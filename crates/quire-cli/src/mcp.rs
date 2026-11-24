@@ -1529,3 +1529,97 @@ fn tool_definitions() -> Value {
     ]"#)
     .expect("valid static MCP tool schema JSON")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_strict_arg_validation_batch_rejection_and_http_path_guards() {
+        let mut srv = McpServer::new_with_verbose(false);
+
+        // JSON-RPC batch arrays return explicit -32600 error rather than silent None.
+        let batch = srv
+            .handle_message(r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#, None)
+            .expect("batch must return error response");
+        assert_eq!(batch["error"]["code"], -32600);
+
+        // Wrong type on top-level volume_id ("1" or -1) is strictly rejected.
+        let bad_type = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_volume_settings","arguments":{"volume_id":"1"}}}"#,
+                None,
+            )
+            .unwrap();
+        assert_eq!(bad_type["result"]["isError"], true);
+        assert!(
+            bad_type["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("non-negative 32-bit integer")
+        );
+
+        let neg_id = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_volume_settings","arguments":{"volume_id":-1}}}"#,
+                None,
+            )
+            .unwrap();
+        assert_eq!(neg_id["result"]["isError"], true);
+
+        // Unknown top-level argument is strictly rejected.
+        let unknown = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"inspect_structure","arguments":{"bogus_flag":true}}}"#,
+                None,
+            )
+            .unwrap();
+        assert_eq!(unknown["result"]["isError"], true);
+        assert!(
+            unknown["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("unknown argument(s): bogus_flag")
+        );
+
+        // Over HTTP, host filesystem paths are refused BEFORE doing any work.
+        let files = Arc::new(FileStore::new().unwrap());
+        let http_ctx = HttpContext {
+            base_url: "http://127.0.0.1:7420".into(),
+            files,
+        };
+        let import_path = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"import_source","arguments":{"path":"/etc/passwd"}}}"#,
+                Some(&http_ctx),
+            )
+            .unwrap();
+        assert_eq!(import_path["result"]["isError"], true);
+        assert!(
+            import_path["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("disabled over HTTP")
+        );
+
+        let compile_path = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"compile_book","arguments":{"write_raw_pdf_path":"/tmp/x.pdf"}}}"#,
+                Some(&http_ctx),
+            )
+            .unwrap();
+        assert_eq!(compile_path["result"]["isError"], true);
+        assert!(
+            compile_path["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("disabled over HTTP")
+        );
+
+        // Slug helper produces clean lowercase ASCII download filenames.
+        assert_eq!(
+            slug_download_name("Lord of the Mysteries: Vol. 1!", "imposed-a4.pdf"),
+            "lord-of-the-mysteries-vol-1-imposed-a4.pdf"
+        );
+    }
+}

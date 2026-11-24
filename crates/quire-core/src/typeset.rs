@@ -980,12 +980,14 @@ fn build_heading_rules(l: &LayoutSpec, chapter_level: usize) -> String {
     let mut rules = String::new();
 
     // Part / Volume / Book divider page styling when containers sit above chapters.
+    // Strictly scoped to `outlined: true` so `#outline`'s own level-1 title ("Contents",
+    // which has `outlined: false`) is NEVER turned into a 100%-height half-title page.
     if chapter_level > 1 {
         for lvl in 1..chapter_level {
             let size_pt = if lvl == 1 { 18 } else { 16 };
             let _ = writeln!(
                 rules,
-                r#"#show heading.where(level: {lvl}): it => block(width: 100%, height: 100%, breakable: false)[
+                r#"#show heading.where(level: {lvl}, outlined: true): it => block(width: 100%, height: 100%, breakable: false)[
   #align(center + horizon)[
     #set par(justify: false, first-line-indent: 0pt)
     #text(size: {size_pt}pt, weight: "regular", tracking: 0.06em)[#it.body]
@@ -995,6 +997,13 @@ fn build_heading_rules(l: &LayoutSpec, chapter_level: usize) -> String {
 ]"#
             );
         }
+        rules.push_str(
+            r#"#show heading.where(level: 1, outlined: false): it => block(above: 0pt, below: 8mm, width: 100%, sticky: true)[
+  #set par(justify: false, first-line-indent: 0pt)
+  #align(center)[#text(size: 15pt, weight: "regular", tracking: 0.04em)[#it.body]]
+]
+"#,
+        );
     }
 
     // Chapter heading rule (disables justification so long headings never have ugly word gaps).

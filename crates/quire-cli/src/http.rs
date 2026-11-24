@@ -811,3 +811,57 @@ fn write_response(
     }
     stream.flush().map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_decode_handles_utf8_and_reserved_characters() {
+        assert_eq!(
+            percent_decode("Caf%C3%A9%20%26%20Book%20%281%29.epub"),
+            "Café & Book (1).epub"
+        );
+        // Malformed percent sequences pass through safely without panicking.
+        assert_eq!(percent_decode("100%ZZ.epub"), "100%ZZ.epub");
+    }
+
+    #[test]
+    fn active_sessions_are_never_evicted_before_idle_ttl() {
+        let state = HttpAppState::new(
+            ServerEndpoints {
+                bind_addr: "127.0.0.1:0".into(),
+                port: 0,
+                lan_enabled: false,
+                auth_token: None,
+                local_mcp_url: "http://127.0.0.1:0/mcp".into(),
+                lan_mcp_url: None,
+            },
+            false,
+        )
+        .unwrap();
+
+        let mut ids = Vec::new();
+        for _ in 0..MAX_ACTIVE_SESSIONS {
+            let (sid, _) = state
+                .create_session()
+                .ok()
+                .expect("session within cap must succeed");
+            ids.push(sid);
+        }
+
+        // 33rd session must fail with AtCapacity rather than evicting session 1!
+        assert!(matches!(
+            state.create_session(),
+            Err(CreateSessionError::AtCapacity)
+        ));
+        assert!(
+            state.get_session(&ids[0]).is_some(),
+            "oldest active session must remain intact"
+        );
+
+        // Deleting one session frees a slot immediately.
+        assert!(state.delete_session(Some(&ids[0])));
+        assert!(state.create_session().is_ok());
+    }
+}

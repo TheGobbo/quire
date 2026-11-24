@@ -1,0 +1,136 @@
+#![allow(dead_code)]
+
+use std::io::Cursor;
+use std::path::Path;
+
+use image::{ImageBuffer, ImageFormat, Rgb};
+use quire_core::archive::export_project_archive;
+use quire_core::model::{Project, Work};
+use quire_core::session::QuireSession;
+use quire_core::typeset::FontRegistry;
+use typst::layout::{Frame, FrameItem, Transform};
+
+pub fn load_test_font_bytes() -> Option<Vec<u8>> {
+    for candidate in [
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSerif-Regular.ttf",
+        "/System/Library/Fonts/Supplemental/Georgia.ttf",
+    ] {
+        if let Ok(bytes) = std::fs::read(Path::new(candidate)) {
+            return Some(bytes);
+        }
+    }
+    None
+}
+
+pub fn load_test_font() -> Option<FontRegistry> {
+    let bytes = load_test_font_bytes()?;
+    let mut fonts = FontRegistry::new();
+    fonts.add_font_bytes(bytes);
+    // Also load italic/bold faces if available so emphasis/strong drop-cap tests exercise real faces.
+    for extra in [
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf",
+    ] {
+        if let Ok(extra_bytes) = std::fs::read(Path::new(extra)) {
+            fonts.add_font_bytes(extra_bytes);
+        }
+    }
+    Some(fonts)
+}
+
+pub fn make_session(work: Work, with_font: bool) -> Option<QuireSession> {
+    let mut session = QuireSession::new();
+    if with_font {
+        let bytes = load_test_font_bytes()?;
+        session.add_font_bytes(bytes);
+    }
+    let archive = export_project_archive(&Project::from_work(work)).expect("export work");
+    session
+        .load_project_archive(&archive)
+        .expect("load work into session");
+    Some(session)
+}
+
+pub fn make_png(width: u32, height: u32) -> Vec<u8> {
+    let img: ImageBuffer<Rgb<u8>, Vec<u8>> =
+        ImageBuffer::from_pixel(width, height, Rgb([180, 90, 45]));
+    let mut cursor = Cursor::new(Vec::new());
+    img.write_to(&mut cursor, ImageFormat::Png)
+        .expect("encode png");
+    cursor.into_inner()
+}
+
+#[derive(Debug, Clone)]
+pub struct LaidOutLine {
+    pub y_pt: f64,
+    pub min_x_pt: f64,
+    pub max_x_pt: f64,
+    pub text: String,
+}
+
+/// Extracts merged text lines with exact Typst baseline coordinates `(y_pt, min_x_pt, max_x_pt)`
+/// from a laid-out page `Frame`.
+pub fn extract_frame_lines(frame: &Frame, min_y_pt: f64, max_y_pt: f64) -> Vec<LaidOutLine> {
+    let mut spans = Vec::new();
+    collect_spans(frame, Transform::identity(), min_y_pt, max_y_pt, &mut spans);
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+
+    let mut lines: Vec<LaidOutLine> = Vec::new();
+    for (y, x0, x1, txt) in spans {
+        if let Some(prev) = lines.last_mut()
+            && (y - prev.y_pt).abs() <= 2.0
+        {
+            prev.min_x_pt = prev.min_x_pt.min(x0);
+            prev.max_x_pt = prev.max_x_pt.max(x1);
+            if !prev.text.is_empty() && !prev.text.ends_with(' ') && !txt.starts_with(' ') {
+                prev.text.push(' ');
+            }
+            prev.text.push_str(&txt);
+        } else {
+            lines.push(LaidOutLine {
+                y_pt: y,
+                min_x_pt: x0,
+                max_x_pt: x1,
+                text: txt,
+            });
+        }
+    }
+    lines
+}
+
+fn collect_spans(
+    frame: &Frame,
+    transform: Transform,
+    min_y_pt: f64,
+    max_y_pt: f64,
+    out: &mut Vec<(f64, f64, f64, String)>,
+) {
+    for (pos, item) in frame.items() {
+        let local = transform.pre_concat(Transform::translate(pos.x, pos.y));
+        match item {
+            FrameItem::Group(group) => {
+                let child = local.pre_concat(group.transform);
+                collect_spans(&group.frame, child, min_y_pt, max_y_pt, out);
+            }
+            FrameItem::Text(text) => {
+                if text.text.trim().is_empty() {
+                    continue;
+                }
+                let y = local.ty.to_pt();
+                if y >= min_y_pt && y <= max_y_pt {
+                    let x0 = local.tx.to_pt();
+                    let w: f64 = text
+                        .glyphs
+                        .iter()
+                        .map(|g| g.x_advance.at(text.size).to_pt())
+                        .sum();
+                    out.push((y, x0, x0 + w, text.text.to_string()));
+                }
+            }
+            _ => {}
+        }
+    }
+}

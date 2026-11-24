@@ -1,0 +1,249 @@
+use lopdf::{Dictionary, Document, Object, Stream};
+use quire_core::impose::{
+    FlipEdge, ImpositionSpec, build_folio_sides, generate_calibration_sheet_pdf, impose_folio_pdf,
+    plan_signatures,
+};
+
+const MM_TO_PT: f64 = 72.0 / 25.4;
+
+/// Builds a minimal synthetic multi-page PDF of given trim size (`w_mm x h_mm`).
+fn synthetic_pdf(page_count: usize, w_mm: f64, h_mm: f64) -> Vec<u8> {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let w = (w_mm * MM_TO_PT) as f32;
+    let h = (h_mm * MM_TO_PT) as f32;
+    let mut kids = Vec::with_capacity(page_count);
+    for idx in 0..page_count {
+        let content = format!("q 0 0 0 rg 10 10 20 20 re f Q % page {}", idx + 1);
+        let content_id = doc.add_object(Object::Stream(Stream::new(
+            Dictionary::new(),
+            content.into_bytes(),
+        )));
+        let mut page = Dictionary::new();
+        page.set("Type", Object::Name(b"Page".to_vec()));
+        page.set("Parent", Object::Reference(pages_id));
+        page.set(
+            "MediaBox",
+            Object::Array(vec![
+                Object::Real(0.0),
+                Object::Real(0.0),
+                Object::Real(w),
+                Object::Real(h),
+            ]),
+        );
+        page.set("Contents", Object::Reference(content_id));
+        kids.push(Object::Reference(doc.add_object(Object::Dictionary(page))));
+    }
+    let mut pages = Dictionary::new();
+    pages.set("Type", Object::Name(b"Pages".to_vec()));
+    pages.set("Count", Object::Integer(page_count as i64));
+    pages.set("Kids", Object::Array(kids));
+    doc.objects.insert(pages_id, Object::Dictionary(pages));
+    let mut cat = Dictionary::new();
+    cat.set("Type", Object::Name(b"Catalog".to_vec()));
+    cat.set("Pages", Object::Reference(pages_id));
+    let cat_id = doc.add_object(Object::Dictionary(cat));
+    doc.trailer.set("Root", Object::Reference(cat_id));
+    let mut out = Vec::new();
+    doc.save_to(&mut out).expect("save synthetic pdf");
+    out
+}
+
+fn decode_page_ops(doc: &Document, page_num: u32) -> String {
+    let page_id = *doc.get_pages().get(&page_num).expect("page exists");
+    let bytes = doc.get_page_content(page_id);
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Physical folding invariant: stack `k` sheets of a signature (sheet 0 outermost, sheet `k-1` innermost),
+/// fold in half so Front is outside and Back is inside, then read pages front-to-back.
+/// The physical sequence MUST equal `0, 1, ..., logical_pages - 1` followed solely by blanks!
+#[test]
+fn folio_sheet_order_physical_folding_invariant_across_page_counts() {
+    for &logical_pages in &[1usize, 4, 8, 9, 34, 39, 50] {
+        for &target_sheets in &[1usize, 2, 4, 6] {
+            for &balance in &[false, true] {
+                let plan = plan_signatures(logical_pages, target_sheets, balance);
+                let sides = build_folio_sides(&plan);
+                assert_eq!(sides.len(), plan.total_sheets * 2);
+
+                // Assemble every folded signature physically by walking Front/Back halves.
+                let mut assembled: Vec<Option<usize>> = Vec::with_capacity(plan.padded_pages);
+                let mut side_cursor = 0usize;
+                for &k in &plan.sheets_per_sig {
+                    let sig_sides = &sides[side_cursor..side_cursor + k * 2];
+                    side_cursor += k * 2;
+                    let mut sig_reading = Vec::with_capacity(k * 4);
+                    // First half of signature (outer -> inner): Front-Right, Back-Left.
+                    for s in 0..k {
+                        let front = sig_sides[s * 2];
+                        let back = sig_sides[s * 2 + 1];
+                        assert!(!front.is_back && back.is_back);
+                        sig_reading.push(front.right_page);
+                        sig_reading.push(back.left_page);
+                    }
+                    // Second half of signature (inner -> outer): Back-Right, Front-Left.
+                    for s in (0..k).rev() {
+                        let front = sig_sides[s * 2];
+                        let back = sig_sides[s * 2 + 1];
+                        sig_reading.push(back.right_page);
+                        sig_reading.push(front.left_page);
+                    }
+                    assembled.extend(sig_reading);
+                }
+
+                assert_eq!(assembled.len(), plan.padded_pages);
+                for (idx, slot) in assembled.iter().enumerate() {
+                    if idx < logical_pages {
+                        assert_eq!(
+                            *slot,
+                            Some(idx),
+                            "mismatch at logical={logical_pages}, target={target_sheets}, balance={balance}, pos={idx}"
+                        );
+                    } else {
+                        assert_eq!(*slot, None, "expected trailing blank at pos={idx}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn mixed_signature_creep_consistency_scaling_warnings_and_marks() {
+    // 39 pages with target 4 sheets balanced -> [4, 3, 3] signatures.
+    // Creep step must use max_sheets_in_sig (4) so sheet 1 shifts identically in 4-sheet & 3-sheet sigs!
+    let a5_pdf = synthetic_pdf(39, 148.0, 210.0);
+    let spec = ImpositionSpec {
+        sheets_per_signature: 4,
+        balance_signatures: true,
+        creep_mm: 1.5,
+        flip_edge: FlipEdge::ShortEdge,
+        fold_marks: true,
+        trim_marks: true,
+        collation_marks: true,
+        ..Default::default()
+    };
+    let imposed = impose_folio_pdf(&a5_pdf, &spec).expect("impose A5 -> A4");
+    assert_eq!(imposed.plan.sheets_per_sig, vec![4, 3, 3]);
+    assert!((imposed.scale_factor - 1.0).abs() < 0.01);
+    assert!(
+        imposed.warnings.is_empty(),
+        "A5 on A4 should impose at 1:1 with zero scaling warnings, got {:?}",
+        imposed.warnings
+    );
+
+    let doc = Document::load_mem(&imposed.pdf_bytes).expect("parse imposed PDF");
+    // Verify /ViewerPreferences sets /PrintScaling /None and /Duplex /DuplexFlipShortEdge.
+    let catalog = doc.catalog().expect("catalog");
+    let vp = catalog
+        .get(b"ViewerPreferences")
+        .expect("ViewerPreferences")
+        .as_dict()
+        .expect("VP dict");
+    assert_eq!(vp.get(b"PrintScaling").unwrap().as_name().unwrap(), b"None");
+    assert_eq!(
+        vp.get(b"Duplex").unwrap().as_name().unwrap(),
+        b"DuplexFlipShortEdge"
+    );
+
+    // Fold marks sit inside laser-printable margins (~5.5..10.5 mm = 15.59..29.76 pt from edges).
+    let front1 = decode_page_ops(&doc, 1);
+    assert!(
+        front1.contains("15.591") && front1.contains("29.764"),
+        "expected laser-printable fold marks at 5.5..10.5 mm, got:\n{front1}"
+    );
+
+    // Sheet 1 of sig 0 (page 3, front of sheet index 1 in 4-sheet sig) and
+    // Sheet 1 of sig 1 (page 11, front of sheet index 1 in 3-sheet sig) must have IDENTICAL creep X shift!
+    let sig0_sheet1 = decode_page_ops(&doc, 3);
+    let sig1_sheet1 = decode_page_ops(&doc, 11);
+    let extract_right_x = |ops: &str| -> f64 {
+        ops.lines()
+            .find(|l| l.contains(" cm /PR Do Q"))
+            .and_then(|l| l.split_whitespace().nth(5))
+            .and_then(|s| s.parse::<f64>().ok())
+            .expect("right-half page placement cm transform")
+    };
+    let x_sig0_s1 = extract_right_x(&sig0_sheet1);
+    let x_sig1_s1 = extract_right_x(&sig1_sheet1);
+    assert!(
+        (x_sig0_s1 - x_sig1_s1).abs() < 1e-3,
+        "mixed-size signature sheet 1 creep diverged: 4-sheet={x_sig0_s1:.4} pt vs 3-sheet={x_sig1_s1:.4} pt"
+    );
+
+    // US Letter (215.9 x 279.4 mm) imposed onto A4 (297 x 210 mm) MUST scale down AND emit a warning!
+    let letter_pdf = synthetic_pdf(8, 215.9, 279.4);
+    let letter_imposed = impose_folio_pdf(&letter_pdf, &spec).expect("impose Letter -> A4");
+    assert!(
+        letter_imposed.scale_factor < 0.75,
+        "expected Letter scaled to fit A4 half, got {}",
+        letter_imposed.scale_factor
+    );
+    assert!(
+        letter_imposed
+            .warnings
+            .iter()
+            .any(|w| w.contains("scaled down to")),
+        "non-1:1 imposition must emit an explicit scaling warning; got {:?}",
+        letter_imposed.warnings
+    );
+}
+
+#[test]
+fn calibration_sheet_axes_flip_edges_and_corner_wedge() {
+    // ShortEdge (+1.0 mm X, -0.5 mm Y)
+    let short_spec = ImpositionSpec {
+        flip_edge: FlipEdge::ShortEdge,
+        back_offset_x_mm: 1.0,
+        back_offset_y_mm: -0.5,
+        ..Default::default()
+    };
+    let short_pdf = generate_calibration_sheet_pdf(&short_spec).expect("short-edge calibration");
+    let short_doc = Document::load_mem(&short_pdf).expect("parse short calibration");
+    assert_eq!(short_doc.get_pages().len(), 2);
+
+    let front_ops = decode_page_ops(&short_doc, 1);
+    let back_ops = decode_page_ops(&short_doc, 2);
+    assert!(front_ops.contains("FRONT TOP-LEFT"));
+    assert!(back_ops.contains("BACK: MUST OVERLAP FRONT WEDGE"));
+    assert!(
+        back_ops.contains("(+5mm +X)") && back_ops.contains("(+5mm +Y)"),
+        "graduated +X/+Y axes must live on BACK for zero mental mirroring"
+    );
+    let dx = format!("{:.4}", 1.0 * MM_TO_PT);
+    let dy = format!("{:.4}", -0.5 * MM_TO_PT);
+    assert!(
+        back_ops.contains(&format!("1 0 0 1 {dx} {dy} cm")),
+        "expected ShortEdge BACK translation ({dx}, {dy}); got:\n{back_ops}"
+    );
+
+    // LongEdge (+1.0 mm X, -0.5 mm Y): upright BACK coordinate frame applies -1 0 0 -1 (W - dx) (H - dy)
+    // so both ShortEdge and LongEdge share identical physical +X right / +Y up when holding BACK upright!
+    let long_spec = ImpositionSpec {
+        flip_edge: FlipEdge::LongEdge,
+        back_offset_x_mm: 1.0,
+        back_offset_y_mm: -0.5,
+        ..Default::default()
+    };
+    let long_pdf = generate_calibration_sheet_pdf(&long_spec).expect("long-edge calibration");
+    let long_doc = Document::load_mem(&long_pdf).expect("parse long calibration");
+    let vp = long_doc
+        .catalog()
+        .unwrap()
+        .get(b"ViewerPreferences")
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    assert_eq!(
+        vp.get(b"Duplex").unwrap().as_name().unwrap(),
+        b"DuplexFlipLongEdge"
+    );
+    let long_back = decode_page_ops(&long_doc, 2);
+    let exp_tx = format!("{:.4}", 297.0 * MM_TO_PT - 1.0 * MM_TO_PT);
+    let exp_ty = format!("{:.4}", 210.0 * MM_TO_PT - (-0.5 * MM_TO_PT));
+    assert!(
+        long_back.contains(&format!("-1 0 0 -1 {exp_tx} {exp_ty} cm")),
+        "expected LongEdge upright BACK matrix ({exp_tx}, {exp_ty}); got:\n{long_back}"
+    );
+}

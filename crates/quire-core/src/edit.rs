@@ -435,8 +435,11 @@ pub fn is_auto_excluded_boilerplate(node: &LiteraryNode) -> bool {
         .join(" ")
         .to_ascii_lowercase();
 
-    // Pure cover wrapper or empty navigation shell
-    if node.kind == NodeKind::FrontMatter && node.word_count() < 15 {
+    // Pure cover wrapper or tiny non-illustrated navigation/copyright shell
+    if node.kind == NodeKind::FrontMatter
+        && node.word_count() < 15
+        && (!has_images || title_low == "cover" || title_low == "title page")
+    {
         return true;
     }
     // Source HTML table of contents (Quire generates a print TOC with exact page numbers)
@@ -494,7 +497,10 @@ pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
             Some(
                 "Source HTML Table of Contents (Quire can generate a print TOC with exact page numbers)",
             )
-        } else if node.kind == NodeKind::FrontMatter && node.word_count() < 15 {
+        } else if node.kind == NodeKind::FrontMatter
+            && node.word_count() < 15
+            && (!has_images || title_low == "cover" || title_low == "title page")
+        {
             Some("Sparse front-matter wrapper (e.g. cover image wrapper)")
         } else if title_low.contains("transcriber") || title_low == "notes" {
             Some("Transcriber or scraper notes")

@@ -1332,4 +1332,72 @@ mod tests {
         let deduped = strip_duplicate_leading_heading(blocks, "Chapter 224: Title");
         assert_eq!(deduped.len(), 1);
     }
+
+    #[test]
+    fn epub_importer_parses_tables_scene_breaks_entities_and_image_plates() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default();
+
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+
+            zw.start_file("OEBPS/content.opf", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><package version="2.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Craft &amp; Lore</dc:title><dc:creator>Binder</dc:creator></metadata><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="p1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="pl" href="plate.xhtml" media-type="application/xhtml+xml"/><item id="img1" href="img.svg" media-type="image/svg+xml"/></manifest><spine toc="ncx"><itemref idref="p1"/><itemref idref="pl"/></spine></package>"#,
+            )
+            .unwrap();
+
+            zw.start_file("OEBPS/toc.ncx", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><ncx><navMap><navPoint><navLabel><text>Chapter 1: Binder&#39;s Craft</text></navLabel><content src="ch1.xhtml"/></navPoint></navMap></ncx>"#,
+            )
+            .unwrap();
+
+            zw.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+            zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ignored</title></head><body><p>Chapter 1: Binder's Craft</p><p>Opening paragraph.</p><p>* * *</p><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Thread</td><td>2</td></tr></table></body></html>"#,
+            )
+            .unwrap();
+
+            zw.start_file("OEBPS/plate.xhtml", opts).unwrap();
+            zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>THE FULL PROJECT GUTENBERG LICENSE</title></head><body><img src="img.svg" alt="Frontispiece Plate"/></body></html>"#,
+            )
+            .unwrap();
+
+            zw.start_file("OEBPS/img.svg", opts).unwrap();
+            zw.write_all(br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#)
+                .unwrap();
+
+            zw.finish().unwrap();
+        }
+
+        let work = EpubImporter
+            .import(&buf.into_inner())
+            .expect("synthetic epub import");
+        assert_eq!(work.metadata.title, "Craft & Lore");
+        assert_eq!(work.tree.len(), 2);
+
+        let ch1 = &work.tree[0];
+        assert_eq!(ch1.title, "Chapter 1: Binder's Craft");
+        // Duplicate leading title paragraph stripped -> Paragraph, SceneBreak, Table!
+        assert_eq!(ch1.blocks.len(), 3);
+        assert!(matches!(ch1.blocks[1], Block::SceneBreak));
+        assert!(
+            matches!(ch1.blocks[2], Block::Table { ref headers, ref rows } if headers.len() == 2 && rows.len() == 1)
+        );
+
+        // Image-only plate must NOT inherit the bogus Gutenberg <title>.
+        let plate = &work.tree[1];
+        assert_eq!(plate.title, "Frontispiece Plate");
+        assert!(!plate.title.contains("GUTENBERG"));
+    }
 }

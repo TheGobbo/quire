@@ -1,0 +1,346 @@
+mod common;
+
+use quire_core::edit::detect_boilerplate;
+use quire_core::error::SessionError;
+use quire_core::model::{
+    AssetId, AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Work, WorkMetadata,
+};
+
+fn sample_cleanup_work() -> Work {
+    Work {
+        metadata: WorkMetadata {
+            title: "Cleanup Suite".into(),
+            authors: vec!["Editor".into()],
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(10),
+            kind: NodeKind::Part,
+            title: "Part I -- \"Beginnings\"".into(),
+            blocks: Vec::new(),
+            children: vec![
+                LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter 1 -- \"Measurements\"".into(),
+                    blocks: vec![
+                        Block::Paragraph(vec![Inline::Text(
+                            "The plank measured 12\" long and 5' tall in the '90s -- ''truly'' rock 'n' roll...".into(),
+                        )]),
+                        Block::Paragraph(vec![Inline::Text(
+                            "Duplicate boilerplate line to delete.".into(),
+                        )]),
+                        Block::Paragraph(vec![Inline::Text(
+                            "Second boilerplate line to delete.".into(),
+                        )]),
+                        Block::Paragraph(vec![Inline::Text(
+                            "İstanbul and Straße met at café.".into(),
+                        )]),
+                    ],
+                    children: Vec::new(),
+                },
+                LiteraryNode {
+                    id: NodeId(2),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter 2 -- \"Untouched\"".into(),
+                    blocks: vec![Block::Paragraph(vec![Inline::Text(
+                        "Straight \"quotes\" outside scoped replace.".into(),
+                    )])],
+                    children: Vec::new(),
+                },
+            ],
+        }],
+        assets: AssetStore::default(),
+    }
+}
+
+#[test]
+fn smart_typography_dry_run_idempotency_and_container_scope() {
+    let mut session = common::make_session(sample_cleanup_work(), false).unwrap();
+
+    // Dry-run scoped to container NodeId(10) previews all descendant nodes without mutating.
+    let dry = session
+        .apply_smart_typography(Some(&[NodeId(10)]), true)
+        .expect("dry-run smart typography");
+    assert!(dry.dry_run);
+    assert!(dry.titles_modified >= 2);
+    assert!(dry.blocks_modified >= 2);
+    assert!(!dry.samples.is_empty());
+    assert!(
+        session
+            .project()
+            .unwrap()
+            .work
+            .find_node(NodeId(1))
+            .unwrap()
+            .title
+            .contains("--"),
+        "dry_run must not mutate titles"
+    );
+
+    // Real run applies smart typography cleanly across container descendants.
+    let applied = session
+        .apply_smart_typography(Some(&[NodeId(10)]), false)
+        .expect("apply smart typography");
+    assert!(!applied.dry_run);
+
+    let ch1 = session
+        .project()
+        .unwrap()
+        .work
+        .find_node(NodeId(1))
+        .unwrap();
+    let Block::Paragraph(inlines) = &ch1.blocks[0] else {
+        panic!("expected paragraph");
+    };
+    let rendered: String = inlines
+        .iter()
+        .map(|i| match i {
+            Inline::Text(t) => t.as_str(),
+            _ => "",
+        })
+        .collect();
+    assert!(
+        rendered.contains("12″"),
+        "expected double-prime for inches: {rendered}"
+    );
+    assert!(
+        rendered.contains("5′"),
+        "expected prime for feet: {rendered}"
+    );
+    assert!(
+        rendered.contains("’90s"),
+        "expected right apostrophe for elision: {rendered}"
+    );
+    assert!(
+        rendered.contains("“truly”"),
+        "expected doubled apostrophes converted to curly quotes: {rendered}"
+    );
+    assert!(
+        rendered.contains("’n’"),
+        "expected rock ’n’ roll apostrophes: {rendered}"
+    );
+    assert!(rendered.contains('—'), "expected em-dash: {rendered}");
+    assert!(rendered.contains('…'), "expected ellipsis: {rendered}");
+
+    // Strict idempotency: running a second time changes nothing.
+    let second = session
+        .apply_smart_typography(Some(&[NodeId(10)]), false)
+        .expect("second pass");
+    assert_eq!(second.titles_modified, 0);
+    assert_eq!(second.blocks_modified, 0);
+}
+
+#[test]
+fn replace_text_dry_run_titles_unicode_boundaries_and_undo() {
+    let mut session = common::make_session(sample_cleanup_work(), false).unwrap();
+    assert_eq!(session.undo_depth(), 0);
+    assert!(matches!(session.undo(), Err(SessionError::NothingToUndo)));
+
+    // Dry-run replace across container with include_titles=true reports matches without mutating.
+    let dry = session
+        .replace_text(Some(&[NodeId(10)]), "Chapter", "Lesson", true, true, true)
+        .expect("dry-run replace");
+    assert!(dry.dry_run);
+    assert_eq!(dry.replacements, 2);
+    assert!(!dry.samples.is_empty());
+    assert!(
+        session
+            .project()
+            .unwrap()
+            .work
+            .find_node(NodeId(1))
+            .unwrap()
+            .title
+            .starts_with("Chapter"),
+        "dry_run replace must not mutate"
+    );
+
+    // Apply replace with include_titles=true, then verify undo reverts it cleanly.
+    let real = session
+        .replace_text(Some(&[NodeId(10)]), "Chapter", "Lesson", true, false, true)
+        .expect("real replace");
+    assert_eq!(real.replacements, 2);
+    assert!(
+        session
+            .project()
+            .unwrap()
+            .work
+            .find_node(NodeId(1))
+            .unwrap()
+            .title
+            .starts_with("Lesson")
+    );
+    assert_eq!(session.undo_depth(), 1);
+
+    // Case-insensitive replace over length-changing Unicode ('İ' -> "i\u{307}") never panics.
+    let uni = session
+        .replace_text(
+            Some(&[NodeId(1)]),
+            "İSTANBUL",
+            "Byzantium",
+            false,
+            false,
+            false,
+        )
+        .expect("unicode case-insensitive replace");
+    assert_eq!(uni.replacements, 1);
+
+    // Multi-block atomic delete_blocks removes indices [1, 2] in one undo step.
+    let deleted = session
+        .delete_blocks(NodeId(1), &[2, 1])
+        .expect("delete_blocks");
+    assert_eq!(deleted, 2);
+    assert_eq!(
+        session
+            .project()
+            .unwrap()
+            .work
+            .find_node(NodeId(1))
+            .unwrap()
+            .blocks
+            .len(),
+        2
+    );
+
+    // Undo restores deleted blocks, then Unicode replace, then title replace.
+    session.undo().expect("undo delete_blocks");
+    assert_eq!(
+        session
+            .project()
+            .unwrap()
+            .work
+            .find_node(NodeId(1))
+            .unwrap()
+            .blocks
+            .len(),
+        4
+    );
+    session.undo().expect("undo unicode replace");
+    session.undo().expect("undo title replace");
+    assert!(
+        session
+            .project()
+            .unwrap()
+            .work
+            .find_node(NodeId(1))
+            .unwrap()
+            .title
+            .starts_with("Chapter")
+    );
+    assert_eq!(session.undo_depth(), 0);
+}
+
+#[test]
+fn boilerplate_detection_preserves_editorial_matter_and_plates() {
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Illustrated Edition".into(),
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::FrontMatter,
+                title: "Copyright".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    "Copyright © 2026 All rights reserved.".into(),
+                )])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::FrontMatter,
+                title: "Preface".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    "The author explains the origin of this chronicle in careful detail. "
+                        .repeat(15),
+                )])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(3),
+                kind: NodeKind::FrontMatter,
+                title: "Frontispiece".into(),
+                blocks: vec![Block::Image {
+                    asset_id: AssetId("plate1".into()),
+                    alt: "Map of the realm".into(),
+                    caption: None,
+                }],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(4),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1: Opening".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    "It was a bright cold day in April. ".repeat(20),
+                )])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(5),
+                kind: NodeKind::BackMatter,
+                title: "Glossary".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    "Folio — a sheet folded once to produce four pages. ".repeat(12),
+                )])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(6),
+                kind: NodeKind::BackMatter,
+                title: "Project Gutenberg License".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    "THE FULL PROJECT GUTENBERG LICENSE please read this before you distribute."
+                        .into(),
+                )])],
+                children: Vec::new(),
+            },
+        ],
+        assets: AssetStore::default(),
+    };
+
+    let default_ids = work.default_book_node_ids();
+    assert!(
+        !default_ids.contains(&NodeId(1)),
+        "copyright wrapper excluded by default"
+    );
+    assert!(
+        default_ids.contains(&NodeId(2)),
+        "Preface must be preserved"
+    );
+    assert!(
+        default_ids.contains(&NodeId(3)),
+        "Image-only plate must be preserved"
+    );
+    assert!(
+        default_ids.contains(&NodeId(4)),
+        "Chapter 1 must be preserved"
+    );
+    assert!(
+        default_ids.contains(&NodeId(5)),
+        "Glossary must be preserved"
+    );
+    assert!(
+        !default_ids.contains(&NodeId(6)),
+        "Gutenberg license excluded by default"
+    );
+
+    let candidates = detect_boilerplate(&work);
+    let flagged_ids: Vec<NodeId> = candidates.iter().map(|c| c.node_id).collect();
+    assert!(flagged_ids.contains(&NodeId(1)));
+    assert!(flagged_ids.contains(&NodeId(6)));
+    assert!(
+        !flagged_ids.contains(&NodeId(3)),
+        "image plate must not be flagged as boilerplate"
+    );
+    assert!(
+        !flagged_ids.contains(&NodeId(4)),
+        "story chapter must not be flagged"
+    );
+    assert!(
+        !flagged_ids.contains(&NodeId(5)),
+        "Glossary must not be flagged"
+    );
+}
