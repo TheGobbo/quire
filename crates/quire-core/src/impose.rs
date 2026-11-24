@@ -207,6 +207,10 @@ pub struct ImposedResult {
     pub pdf_bytes: Vec<u8>,
     pub plan: SignaturePlan,
     pub output_pdf_pages: usize,
+    /// Placement scale factor (`1.0` = true 1:1 print; `< 1.0` means pages were shrunk to fit sheet).
+    pub scale_factor: f64,
+    /// Actionable imposition warnings (e.g. non-1:1 scaling on US Letter or oversized trim).
+    pub warnings: Vec<String>,
 }
 
 struct FormPage {
@@ -249,8 +253,17 @@ pub fn impose_folio_pdf(
     let sheet_h = spec.sheet_height_mm * MM_TO_PT;
     let fold_x = sheet_w * 0.5;
     let num_sigs = plan.sheets_per_sig.len().max(1);
+    let max_sheets_in_sig = plan.sheets_per_sig.iter().copied().max().unwrap_or(1);
+    let creep_step_pt = if max_sheets_in_sig > 1 {
+        spec.creep_mm * MM_TO_PT / (max_sheets_in_sig - 1) as f64
+    } else {
+        0.0
+    };
 
-    // 2. Create fresh root /Pages tree and attach new A4 landscape duplex pages.
+    let mut min_scale = 1.0f64;
+    let mut scaled_src_dims: Option<(f64, f64)> = None;
+
+    // 2. Create fresh root /Pages tree and attach new duplex sheet sides.
     let pages_root_id = doc.new_object_id();
     let mut new_page_ids: Vec<ObjectId> = Vec::with_capacity(sides.len());
 
@@ -258,13 +271,10 @@ pub fn impose_folio_pdf(
         let mut xobjects = Dictionary::new();
         let mut ops = String::with_capacity(384);
 
-        let creep_pt = if side.sheets_in_sig > 1 {
-            spec.creep_mm * MM_TO_PT * (side.sheet_in_sig as f64 / (side.sheets_in_sig - 1) as f64)
-        } else {
-            0.0
-        };
+        let creep_pt = creep_step_pt * side.sheet_in_sig as f64;
 
-        // Optional back-side calibration offset and 180° flip for LongEdge duplexing.
+        // Back-side registration offset always acts in the back side's upright reading frame
+        // (+X right, +Y up when viewing the BACK upright), identically for ShortEdge and LongEdge.
         let rotate_180 = side.is_back && spec.flip_edge == FlipEdge::LongEdge;
         let off_x = if side.is_back {
             spec.back_offset_x_mm * MM_TO_PT
@@ -282,8 +292,8 @@ pub fn impose_folio_pdf(
             let _ = writeln!(
                 ops,
                 "-1 0 0 -1 {:.4} {:.4} cm",
-                sheet_w + off_x,
-                sheet_h + off_y
+                sheet_w - off_x,
+                sheet_h - off_y
             );
         } else if off_x.abs() > 1e-6 || off_y.abs() > 1e-6 {
             let _ = writeln!(ops, "1 0 0 1 {:.4} {:.4} cm", off_x, off_y);
@@ -297,6 +307,10 @@ pub fn impose_folio_pdf(
             let f = &forms[idx];
             xobjects.set("PL", Object::Reference(f.xobj_id));
             let scale = compute_fit_scale(f.width_pt, f.height_pt, half_w, sheet_h);
+            if scale < min_scale {
+                min_scale = scale;
+                scaled_src_dims = Some((f.width_pt / MM_TO_PT, f.height_pt / MM_TO_PT));
+            }
             let w = f.width_pt * scale;
             let h = f.height_pt * scale;
             pair_w = w;
@@ -315,6 +329,10 @@ pub fn impose_folio_pdf(
             let f = &forms[idx];
             xobjects.set("PR", Object::Reference(f.xobj_id));
             let scale = compute_fit_scale(f.width_pt, f.height_pt, half_w, sheet_h);
+            if scale < min_scale {
+                min_scale = scale;
+                scaled_src_dims = Some((f.width_pt / MM_TO_PT, f.height_pt / MM_TO_PT));
+            }
             let w = f.width_pt * scale;
             let h = f.height_pt * scale;
             pair_w = w;
@@ -388,6 +406,10 @@ pub fn impose_folio_pdf(
         .map_err(|e| ImposeError::InvalidStructure(format!("missing PDF catalog: {e}")))?;
     if let Ok(catalog) = doc.get_dictionary_mut(catalog_id) {
         catalog.set("Pages", Object::Reference(pages_root_id));
+        catalog.set(
+            "ViewerPreferences",
+            Object::Dictionary(build_viewer_preferences(spec)),
+        );
         catalog.remove(b"Outlines");
         catalog.remove(b"StructTreeRoot");
         catalog.remove(b"PageLabels");
@@ -400,11 +422,35 @@ pub fn impose_folio_pdf(
     let mut out = Vec::with_capacity(source_pdf.len() + sides.len() * 512);
     doc.save_to(&mut out)?;
 
+    let mut warnings = Vec::new();
+    if min_scale < 0.999 {
+        let (sw, sh) = scaled_src_dims.unwrap_or((0.0, 0.0));
+        warnings.push(format!(
+            "source pages ({sw:.1}×{sh:.1} mm) exceed half of sheet ({:.1}×{:.1} mm) and were scaled down to {:.2}%; adjust trim or sheet size for true 1:1 print",
+            spec.sheet_width_mm * 0.5,
+            spec.sheet_height_mm,
+            min_scale * 100.0
+        ));
+    }
+
     Ok(ImposedResult {
         pdf_bytes: out,
         plan,
         output_pdf_pages: new_page_ids.len(),
+        scale_factor: (min_scale * 10_000.0).round() / 10_000.0,
+        warnings,
     })
+}
+
+fn build_viewer_preferences(spec: &ImpositionSpec) -> Dictionary {
+    let mut vp = Dictionary::new();
+    vp.set("PrintScaling", Object::Name(b"None".to_vec()));
+    let duplex_name = match spec.flip_edge {
+        FlipEdge::ShortEdge => b"DuplexFlipShortEdge".to_vec(),
+        FlipEdge::LongEdge => b"DuplexFlipLongEdge".to_vec(),
+    };
+    vp.set("Duplex", Object::Name(duplex_name));
+    vp
 }
 
 /// Generates a 1-sheet (2-page: Front + Back) A4 duplex alignment calibration PDF.
@@ -470,6 +516,10 @@ pub fn generate_calibration_sheet_pdf(spec: &ImpositionSpec) -> Result<Vec<u8>, 
     let mut catalog = Dictionary::new();
     catalog.set("Type", Object::Name(b"Catalog".to_vec()));
     catalog.set("Pages", Object::Reference(pages_root_id));
+    catalog.set(
+        "ViewerPreferences",
+        Object::Dictionary(build_viewer_preferences(spec)),
+    );
     let catalog_id = doc.add_object(Object::Dictionary(catalog));
     doc.trailer.set("Root", Object::Reference(catalog_id));
 
@@ -484,7 +534,7 @@ fn build_calibration_side_ops(
     sheet_w: f64,
     sheet_h: f64,
 ) -> String {
-    let mut ops = String::with_capacity(2048);
+    let mut ops = String::with_capacity(3072);
     let cx = sheet_w * 0.5;
     let cy = sheet_h * 0.5;
     let margin = 15.0 * MM_TO_PT;
@@ -498,51 +548,107 @@ fn build_calibration_side_ops(
             let _ = writeln!(
                 ops,
                 "-1 0 0 -1 {:.4} {:.4} cm",
-                sheet_w + off_x,
-                sheet_h + off_y
+                sheet_w - off_x,
+                sheet_h - off_y
             );
         } else if off_x.abs() > 1e-6 || off_y.abs() > 1e-6 {
             let _ = writeln!(ops, "1 0 0 1 {:.4} {:.4} cm", off_x, off_y);
         }
     }
 
-    // Outer registration frame + center fold line
+    // Outer registration frame + center fold line (broken cleanly around header & footer text bands).
     let _ = writeln!(
         ops,
-        "0.4 w {:.3} {:.3} {:.3} {:.3} re S",
+        "0.5 w {:.3} {:.3} {:.3} {:.3} re S",
         margin,
         margin,
         sheet_w - 2.0 * margin,
         sheet_h - 2.0 * margin
     );
+    let fold_bot_end = margin + 12.0 * MM_TO_PT;
+    let fold_top_start = sheet_h - margin - 14.0 * MM_TO_PT;
     let _ = writeln!(
         ops,
-        "[3 3] 0 d {:.3} 0 m {:.3} {:.3} l S [] 0 d",
-        cx, cx, sheet_h
+        "[3 3] 0 d {:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} m {:.3} {:.3} l S [] 0 d",
+        cx,
+        5.5 * MM_TO_PT,
+        cx,
+        margin - 1.0 * MM_TO_PT,
+        cx,
+        fold_bot_end,
+        cx,
+        fold_top_start
     );
 
-    // Center & 4 corner crosshairs with +-5mm graduated 0.5mm vernier ticks
+    // Asymmetric flip-edge verification corner triangle:
+    // Front places a filled wedge in TOP-LEFT; Back places a hollow outline wedge in TOP-RIGHT
+    // so when turned like a book page (short-edge), both overlap in the exact same physical corner.
+    let corner_inset = margin + 3.0 * MM_TO_PT;
+    let tri = 8.0 * MM_TO_PT;
+    if !is_back {
+        let x0 = corner_inset;
+        let y0 = sheet_h - corner_inset;
+        let _ = writeln!(
+            ops,
+            "{:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} l h f",
+            x0,
+            y0,
+            x0 + tri,
+            y0,
+            x0,
+            y0 - tri
+        );
+        let _ = writeln!(
+            ops,
+            "BT /F1 7 Tf {:.3} {:.3} Td (FRONT TOP-LEFT) Tj ET",
+            x0 + tri + 2.0,
+            y0 - 6.0
+        );
+    } else {
+        let x0 = sheet_w - corner_inset;
+        let y0 = sheet_h - corner_inset;
+        let _ = writeln!(
+            ops,
+            "0.8 w {:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} l h S",
+            x0,
+            y0,
+            x0 - tri,
+            y0,
+            x0,
+            y0 - tri
+        );
+        let _ = writeln!(
+            ops,
+            "BT /F1 7 Tf {:.3} {:.3} Td (BACK: MUST OVERLAP FRONT WEDGE) Tj ET",
+            x0 - tri - 118.0,
+            y0 - 6.0
+        );
+    }
+
+    // Center & 4 corner crosshairs.
+    // Graduated 0.5 mm / 1.0 mm ticks and +X/+Y arrows live on BACK (reading side) so there is
+    // ZERO mental mirroring across the paper; FRONT draws the clean alignment square.
     let targets = [
-        (cx, cy, 18.0),
-        (margin + 15.0 * MM_TO_PT, margin + 15.0 * MM_TO_PT, 10.0),
+        (cx, cy, 20.0),
+        (margin + 18.0 * MM_TO_PT, margin + 22.0 * MM_TO_PT, 10.0),
         (
-            sheet_w - margin - 15.0 * MM_TO_PT,
-            margin + 15.0 * MM_TO_PT,
+            sheet_w - margin - 18.0 * MM_TO_PT,
+            margin + 22.0 * MM_TO_PT,
             10.0,
         ),
         (
-            margin + 15.0 * MM_TO_PT,
-            sheet_h - margin - 15.0 * MM_TO_PT,
+            margin + 18.0 * MM_TO_PT,
+            sheet_h - margin - 24.0 * MM_TO_PT,
             10.0,
         ),
         (
-            sheet_w - margin - 15.0 * MM_TO_PT,
-            sheet_h - margin - 15.0 * MM_TO_PT,
+            sheet_w - margin - 18.0 * MM_TO_PT,
+            sheet_h - margin - 24.0 * MM_TO_PT,
             10.0,
         ),
     ];
 
-    for (tx, ty, arm_mm) in targets {
+    for (t_idx, (tx, ty, arm_mm)) in targets.into_iter().enumerate() {
         let arm = arm_mm * MM_TO_PT;
         let _ = writeln!(
             ops,
@@ -556,18 +662,18 @@ fn build_calibration_side_ops(
             tx,
             ty + arm
         );
-        // 0.5mm graduation ticks along +-5mm on front; solid square target at center on back.
-        if !is_back {
-            ops.push_str("0.25 w\n");
+        if is_back {
             for step in -10..=10 {
                 if step == 0 {
                     continue;
                 }
                 let d = (step as f64) * 0.5 * MM_TO_PT;
-                let tick = if step % 2 == 0 { 2.4 } else { 1.3 } * MM_TO_PT;
+                let major = step % 2 == 0;
+                let lw = if major { 0.45 } else { 0.25 };
+                let tick = if major { 2.8 } else { 1.5 } * MM_TO_PT;
                 let _ = writeln!(
                     ops,
-                    "{:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} m {:.3} {:.3} l S",
+                    "{lw:.2} w {:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} m {:.3} {:.3} l S",
                     tx + d,
                     ty - tick * 0.5,
                     tx + d,
@@ -578,11 +684,39 @@ fn build_calibration_side_ops(
                     ty + d
                 );
             }
+            if t_idx == 0 {
+                // Clear +X / +Y axis labels on the center target (read directly from BACK upright).
+                let five = 5.0 * MM_TO_PT;
+                let _ = writeln!(
+                    ops,
+                    "BT /F1 7 Tf {:.3} {:.3} Td (+5mm +X) Tj ET",
+                    tx + five + 2.0,
+                    ty + 3.0
+                );
+                let _ = writeln!(
+                    ops,
+                    "BT /F1 7 Tf {:.3} {:.3} Td (-5mm) Tj ET",
+                    tx - five - 18.0,
+                    ty + 3.0
+                );
+                let _ = writeln!(
+                    ops,
+                    "BT /F1 7 Tf {:.3} {:.3} Td (+5mm +Y) Tj ET",
+                    tx + 4.0,
+                    ty + five + 2.0
+                );
+                let _ = writeln!(
+                    ops,
+                    "BT /F1 7 Tf {:.3} {:.3} Td (-5mm) Tj ET",
+                    tx + 4.0,
+                    ty - five - 8.0
+                );
+            }
         } else {
             let box_r = 2.0 * MM_TO_PT;
             let _ = writeln!(
                 ops,
-                "0.7 w {:.3} {:.3} {:.3} {:.3} re S",
+                "0.75 w {:.3} {:.3} {:.3} {:.3} re S",
                 tx - box_r,
                 ty - box_r,
                 box_r * 2.0,
@@ -597,36 +731,36 @@ fn build_calibration_side_ops(
     };
     let side_title = if is_back {
         format!(
-            "QUIRE {} DUPLEX CALIBRATION - BACK  (offset X={:+.2}mm, Y={:+.2}mm)",
+            "QUIRE {} CALIBRATION - BACK (READ THIS SIDE UPRIGHT)  |  offset X={:+.2}mm Y={:+.2}mm",
             crate::model::QUIRE_VERSION,
             spec.back_offset_x_mm,
             spec.back_offset_y_mm
         )
     } else {
         format!(
-            "QUIRE {} DUPLEX CALIBRATION - FRONT  |  {}",
+            "QUIRE {} CALIBRATION - FRONT  |  {}",
             crate::model::QUIRE_VERSION,
             flip_label
         )
     };
     let hint = if is_back {
-        "Hold printed sheet to light: align BACK square inside FRONT crosshair ticks (minor=0.5mm, major=1.0mm)."
+        "Hold to light with BACK facing you upright. Read FRONT square position on BACK ticks (minor=0.5mm, major=1mm): enter that exact X/Y mm (e.g. square at +1mm X -> back_offset_x_mm = +1.0)."
     } else {
-        "Print 1:1 (Actual Size, no fit-to-page). Right=+X, Up=+Y. Adjust back_offset_x_mm / back_offset_y_mm to center."
+        "Print 1:1 Actual Size. Turn sheet like a book page: BACK must read upright & overlap the corner wedge. If BACK is upside down, switch flip_edge."
     };
 
     let _ = writeln!(
         ops,
-        "BT /F1 10 Tf {:.3} {:.3} Td ({}) Tj ET",
-        margin + 28.0 * MM_TO_PT,
-        sheet_h - margin - 7.0 * MM_TO_PT,
+        "BT /F1 9.5 Tf {:.3} {:.3} Td ({}) Tj ET",
+        margin + 6.0 * MM_TO_PT,
+        sheet_h - margin - 10.5 * MM_TO_PT,
         pdf_escape_literal(&side_title)
     );
     let _ = writeln!(
         ops,
-        "BT /F1 8 Tf {:.3} {:.3} Td ({}) Tj ET",
-        margin + 28.0 * MM_TO_PT,
-        margin + 4.0 * MM_TO_PT,
+        "BT /F1 7.5 Tf {:.3} {:.3} Td ({}) Tj ET",
+        margin + 6.0 * MM_TO_PT,
+        margin + 4.5 * MM_TO_PT,
         pdf_escape_literal(hint)
     );
 
@@ -675,39 +809,51 @@ fn draw_print_marks(
     ops.push_str("q 0 0 0 RG 0 0 0 rg 0.25 w\n");
 
     if spec.fold_marks {
-        let tick = 3.5 * MM_TO_PT;
-        // Top & bottom fold hairlines along center spine.
+        // Place fold hairlines inside laser-printable margins (5.5..10.5 mm from sheet edges),
+        // cleanly outside typical 4-5 mm printer dead zones and safely outside the text block.
+        let inset = 5.5 * MM_TO_PT;
+        let len = 5.0 * MM_TO_PT;
         let _ = writeln!(
             ops,
-            "{:.3} 0 m {:.3} {:.3} l {:.3} {:.3} m {:.3} {:.3} l S",
+            "{:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} m {:.3} {:.3} l S",
             fold_x,
+            inset,
             fold_x,
-            tick,
+            inset + len,
             fold_x,
-            sheet_h - tick,
+            sheet_h - inset - len,
             fold_x,
-            sheet_h
+            sheet_h - inset
         );
     }
 
     if spec.trim_marks {
+        // Emit crisp corner crop marks outside the spread whenever there is real trim margin
+        // (>= 2.5 mm from physical sheet edge, e.g. A6 on A4 or trimmed folio), avoiding useless
+        // unprintable 0.09 mm edge hairlines on full-bleed A5-on-A4 sheets.
         let left_x = (fold_x - pair_w).max(0.0);
         let right_x = (fold_x + pair_w).min(sheet_w);
         let bot_y = ((sheet_h - pair_h) * 0.5).max(0.0);
         let top_y = (bot_y + pair_h).min(sheet_h);
-        let len = 3.0 * MM_TO_PT;
-        // Crisp corner ticks at outer edges of the imposed spread.
-        let _ = writeln!(
-            ops,
-            "{lx:.3} {by:.3} m {lx2:.3} {by:.3} l {rx:.3} {by:.3} m {rx2:.3} {by:.3} l \
-             {lx:.3} {ty:.3} m {lx2:.3} {ty:.3} l {rx:.3} {ty:.3} m {rx2:.3} {ty:.3} l S",
-            lx = left_x,
-            lx2 = left_x + len,
-            rx = right_x,
-            rx2 = right_x - len,
-            by = bot_y + 0.25,
-            ty = top_y - 0.25,
-        );
+        let min_margin = 2.5 * MM_TO_PT;
+        let gap = 1.5 * MM_TO_PT;
+        let len = 3.5 * MM_TO_PT;
+        if left_x >= min_margin || bot_y >= min_margin {
+            let mut draw_corner = |cx: f64, cy: f64, sx: f64, sy: f64| {
+                let hx0 = (cx + sx * gap).clamp(0.0, sheet_w);
+                let hx1 = (cx + sx * (gap + len)).clamp(0.0, sheet_w);
+                let vy0 = (cy + sy * gap).clamp(0.0, sheet_h);
+                let vy1 = (cy + sy * (gap + len)).clamp(0.0, sheet_h);
+                let _ = writeln!(
+                    ops,
+                    "{hx0:.3} {cy:.3} m {hx1:.3} {cy:.3} l {cx:.3} {vy0:.3} m {cx:.3} {vy1:.3} l S"
+                );
+            };
+            draw_corner(left_x, bot_y, -1.0, -1.0);
+            draw_corner(right_x, bot_y, 1.0, -1.0);
+            draw_corner(left_x, top_y, -1.0, 1.0);
+            draw_corner(right_x, top_y, 1.0, 1.0);
+        }
     }
 
     // Stepped spine collation mark on the OUTSIDE fold of each signature's outermost sheet (s == 0, front).

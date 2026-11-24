@@ -589,6 +589,8 @@ impl McpServer {
                     "download_url": download_url,
                     "bytes": imposed.pdf_bytes.len(),
                     "output_pdf_pages": imposed.output_pdf_pages,
+                    "scale_factor": imposed.scale_factor,
+                    "warnings": imposed.warnings,
                     "plan": imposed.plan
                 }))
             }
