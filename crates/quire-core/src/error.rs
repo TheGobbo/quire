@@ -24,6 +24,18 @@ pub enum SessionError {
     AssetNotFound(String),
     #[error("volume {0} has no chapters to preview")]
     EmptyVolume(u32),
+    #[error(
+        "volume {volume_id} is too large for a single compile ({words} words, ~{estimated_pages} est. pages; limit {max_words} words / {max_pages} pages); run set_physical_splits (mode: 'auto') first"
+    )]
+    VolumeTooLarge {
+        volume_id: u32,
+        words: usize,
+        estimated_pages: usize,
+        max_words: usize,
+        max_pages: usize,
+    },
+    #[error("nothing to undo")]
+    NothingToUndo,
     #[error("{0}")]
     InvalidInput(String),
     #[error("source import failed")]

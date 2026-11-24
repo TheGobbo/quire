@@ -47,6 +47,48 @@ pub struct ImpositionSpec {
     pub collation_marks: bool,
 }
 
+impl ImpositionSpec {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.sheet_width_mm.is_finite() || !(100.0..=1000.0).contains(&self.sheet_width_mm) {
+            return Err(format!(
+                "sheet_width_mm must be between 100 and 1000 mm (got {})",
+                self.sheet_width_mm
+            ));
+        }
+        if !self.sheet_height_mm.is_finite() || !(100.0..=1000.0).contains(&self.sheet_height_mm) {
+            return Err(format!(
+                "sheet_height_mm must be between 100 and 1000 mm (got {})",
+                self.sheet_height_mm
+            ));
+        }
+        if self.sheets_per_signature == 0 || self.sheets_per_signature > MAX_SHEETS_PER_SIGNATURE {
+            return Err(format!(
+                "sheets_per_signature must be between 1 and {MAX_SHEETS_PER_SIGNATURE} (got {})",
+                self.sheets_per_signature
+            ));
+        }
+        if !self.creep_mm.is_finite() || !(0.0..=15.0).contains(&self.creep_mm) {
+            return Err(format!(
+                "creep_mm must be between 0 and 15 mm (got {})",
+                self.creep_mm
+            ));
+        }
+        if !self.back_offset_x_mm.is_finite() || !(-25.0..=25.0).contains(&self.back_offset_x_mm) {
+            return Err(format!(
+                "back_offset_x_mm must be between -25 and 25 mm (got {})",
+                self.back_offset_x_mm
+            ));
+        }
+        if !self.back_offset_y_mm.is_finite() || !(-25.0..=25.0).contains(&self.back_offset_y_mm) {
+            return Err(format!(
+                "back_offset_y_mm must be between -25 and 25 mm (got {})",
+                self.back_offset_y_mm
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Default for ImpositionSpec {
     fn default() -> Self {
         Self {

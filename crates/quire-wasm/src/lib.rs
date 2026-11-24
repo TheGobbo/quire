@@ -2,7 +2,7 @@ use wasm_bindgen::prelude::*;
 
 use quire_core::error::{SessionError, format_error_chain};
 use quire_core::impose::ImpositionSpec;
-use quire_core::model::{AssetId, ImageSpec, NodeId, NodeKind, QUIRE_VERSION};
+use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
 use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch};
 use quire_core::structure::PhysicalSplitSpec;
 use quire_core::typeset::PreviewFormat;
@@ -96,6 +96,17 @@ impl WasmQuireSession {
         Ok(new_id.0)
     }
 
+    pub fn ungroup_literary(&mut self, container_id: u32) -> Result<usize, JsValue> {
+        self.inner
+            .ungroup_literary(NodeId(container_id))
+            .map_err(session_err)
+    }
+
+    pub fn undo(&mut self) -> Result<String, JsValue> {
+        let report = self.inner.undo().map_err(session_err)?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     pub fn update_node(
         &mut self,
         node_id: u32,
@@ -126,6 +137,7 @@ impl WasmQuireSession {
         target_pages: usize,
         title_prefix: Option<String>,
         subtitle_pattern: Option<String>,
+        respect_containers: bool,
     ) -> Result<String, JsValue> {
         let node_ids: Option<Vec<NodeId>> = match node_ids_json {
             Some(ref raw) => {
@@ -140,6 +152,7 @@ impl WasmQuireSession {
                 target_pages,
                 title_prefix.as_deref(),
                 subtitle_pattern.as_deref(),
+                respect_containers,
             )
             .map_err(session_err)?;
         serde_json::to_string(&vols).map_err(|e| JsValue::from_str(&e.to_string()))
@@ -175,12 +188,22 @@ impl WasmQuireSession {
             .map_err(session_err)
     }
 
+    pub fn delete_blocks(&mut self, node_id: u32, indices_json: &str) -> Result<usize, JsValue> {
+        let indices: Vec<usize> =
+            serde_json::from_str(indices_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        self.inner
+            .delete_blocks(NodeId(node_id), &indices)
+            .map_err(session_err)
+    }
+
     pub fn replace_text(
         &mut self,
         scope_node_ids_json: Option<String>,
         find: &str,
         replace: &str,
         case_sensitive: bool,
+        dry_run: bool,
+        include_titles: bool,
     ) -> Result<String, JsValue> {
         let scope: Option<Vec<NodeId>> = match scope_node_ids_json {
             Some(ref raw) => {
@@ -190,7 +213,14 @@ impl WasmQuireSession {
         };
         let report = self
             .inner
-            .replace_text(scope.as_deref(), find, replace, case_sensitive)
+            .replace_text(
+                scope.as_deref(),
+                find,
+                replace,
+                case_sensitive,
+                dry_run,
+                include_titles,
+            )
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -208,12 +238,14 @@ impl WasmQuireSession {
         serde_json::to_string(&imgs).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    pub fn configure_image(&mut self, asset_id: &str, spec_json: &str) -> Result<(), JsValue> {
-        let spec: ImageSpec =
-            serde_json::from_str(spec_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        self.inner
-            .configure_image(AssetId(asset_id.to_string()), spec)
-            .map_err(session_err)
+    pub fn configure_image(&mut self, asset_id: &str, patch_json: &str) -> Result<String, JsValue> {
+        let patch: ImageSpecPatch =
+            serde_json::from_str(patch_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let updated = self
+            .inner
+            .configure_image(AssetId(asset_id.to_string()), patch)
+            .map_err(session_err)?;
+        serde_json::to_string(&updated).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     pub fn set_typography(&mut self, volume_id: u32, patch_json: &str) -> Result<String, JsValue> {
@@ -384,7 +416,7 @@ pub fn compile_and_impose_epub(
             subtitle: None,
             author_line: None,
             node_ids,
-            include_toc: false,
+            include_toc: Some(false),
             toc: None,
         }])
         .map_err(session_err)?;

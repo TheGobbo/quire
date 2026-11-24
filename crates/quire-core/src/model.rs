@@ -118,6 +118,10 @@ pub enum Block {
     },
     SceneBreak,
     BlockQuote(Vec<Block>),
+    Table {
+        headers: Vec<Vec<Inline>>,
+        rows: Vec<Vec<Vec<Inline>>>,
+    },
     Image {
         asset_id: AssetId,
         alt: String,
@@ -144,6 +148,30 @@ impl Block {
                         buf.push('\n');
                     }
                     buf.push_str(&b.plain_text());
+                }
+            }
+            Block::Table { headers, rows } => {
+                let format_row = |cells: &[Vec<Inline>], dst: &mut String| {
+                    for (ci, cell) in cells.iter().enumerate() {
+                        if ci > 0 {
+                            dst.push_str(" | ");
+                        }
+                        for i in cell {
+                            i.plain_text(dst);
+                        }
+                    }
+                };
+                if !headers.is_empty() {
+                    format_row(headers, &mut buf);
+                    if !rows.is_empty() {
+                        buf.push('\n');
+                    }
+                }
+                for (ri, row) in rows.iter().enumerate() {
+                    if ri > 0 {
+                        buf.push('\n');
+                    }
+                    format_row(row, &mut buf);
                 }
             }
             Block::Image {
@@ -179,6 +207,19 @@ impl Block {
             }
             Block::SceneBreak => 0,
             Block::BlockQuote(blocks) => blocks.iter().map(Block::word_count).sum(),
+            Block::Table { headers, rows } => {
+                let count_cells = |cells: &[Vec<Inline>]| -> usize {
+                    let mut buf = String::new();
+                    for cell in cells {
+                        for i in cell {
+                            i.plain_text(&mut buf);
+                        }
+                        buf.push(' ');
+                    }
+                    buf.split_whitespace().count()
+                };
+                count_cells(headers) + rows.iter().map(|r| count_cells(r)).sum::<usize>()
+            }
             Block::Image { caption, .. } => caption
                 .as_deref()
                 .map(|c| c.split_whitespace().count())
@@ -234,6 +275,48 @@ impl Work {
             .into_iter()
             .filter(|n| n.kind == NodeKind::Chapter)
             .collect()
+    }
+
+    /// Expands a list of `NodeId`s (which may include `Volume`/`Part`/`Book` containers)
+    /// into their constituent leaf reading-order nodes, rejecting unknown IDs.
+    pub fn expand_node_ids(&self, ids: &[NodeId]) -> Result<Vec<NodeId>, String> {
+        fn collect_leaves(node: &LiteraryNode, out: &mut Vec<NodeId>) {
+            if !node.blocks.is_empty() || node.children.is_empty() {
+                out.push(node.id);
+            }
+            for child in &node.children {
+                collect_leaves(child, out);
+            }
+        }
+        let mut expanded = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let node = self
+                .find_node(id)
+                .ok_or_else(|| format!("unknown node_id {}", id.0))?;
+            collect_leaves(node, &mut expanded);
+        }
+        Ok(expanded)
+    }
+
+    /// Returns the default reading-order node IDs for a newly imported work:
+    /// preserves real FrontMatter (Preface, Author's Note) and BackMatter (Glossary, Afterword, Index)
+    /// while skipping only unmistakable non-content boilerplate wrappers (cover-only wrappers,
+    /// source HTML TOC pages, scraper colophons, and pure Gutenberg license pages).
+    pub fn default_book_node_ids(&self) -> Vec<NodeId> {
+        let kept: Vec<NodeId> = self
+            .reading_order_nodes()
+            .into_iter()
+            .filter(|n| !crate::edit::is_auto_excluded_boilerplate(n))
+            .map(|n| n.id)
+            .collect();
+        if kept.is_empty() {
+            self.reading_order_nodes()
+                .into_iter()
+                .map(|n| n.id)
+                .collect()
+        } else {
+            kept
+        }
     }
 
     pub fn find_node(&self, id: NodeId) -> Option<&LiteraryNode> {
@@ -387,24 +470,46 @@ impl Default for TocConfig {
     }
 }
 
+impl TocConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=3).contains(&self.depth) {
+            return Err(format!("toc.depth must be 1, 2, or 3 (got {})", self.depth));
+        }
+        Ok(())
+    }
+}
+
 /// User-supplied chapter-initial / drop-cap mechanism (no bundled ornament bloat).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case")]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DropCapStyle {
     #[default]
     None,
     /// Typographic drop-cap rendered with either the body font or a user-supplied display font.
     Typographic {
+        #[serde(default)]
         font_family: Option<String>,
+        #[serde(default = "default_drop_cap_lines")]
         lines: u8,
+        #[serde(default = "default_drop_cap_gap")]
         gap_mm: f64,
     },
     /// User-supplied woodcut/historiated initial images mapped by uppercase letter (`A`..`Z`).
     WoodcutImages {
         assets_by_letter: BTreeMap<char, AssetId>,
+        #[serde(default = "default_drop_cap_lines")]
         lines: u8,
+        #[serde(default = "default_drop_cap_gap")]
         gap_mm: f64,
     },
+}
+
+fn default_drop_cap_lines() -> u8 {
+    3
+}
+
+fn default_drop_cap_gap() -> f64 {
+    2.0
 }
 
 /// Reversible per-chapter typography nudges (e.g. pulling back a 2-line trailing page).
@@ -470,6 +575,64 @@ fn default_chapter_break_space() -> f64 {
     12.0
 }
 
+/// Partial patch for `configure_image` so updating one field (e.g. `brightness`)
+/// preserves unrelated fields (e.g. `grayscale`, `width_percent`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageSpecPatch {
+    pub placement: Option<ImagePlacement>,
+    pub grayscale: Option<bool>,
+    pub contrast: Option<f32>,
+    pub brightness: Option<f32>,
+    pub width_percent: Option<f64>,
+    pub caption_override: Option<Option<String>>,
+}
+
+impl ImageSpec {
+    pub fn apply_patch(&mut self, patch: ImageSpecPatch) {
+        if let Some(v) = patch.placement {
+            self.placement = v;
+        }
+        if let Some(v) = patch.grayscale {
+            self.grayscale = v;
+        }
+        if let Some(v) = patch.contrast {
+            self.contrast = v;
+        }
+        if let Some(v) = patch.brightness {
+            self.brightness = v;
+        }
+        if let Some(v) = patch.width_percent {
+            self.width_percent = v;
+        }
+        if let Some(v) = patch.caption_override {
+            self.caption_override = v;
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.width_percent.is_finite() || !(5.0..=100.0).contains(&self.width_percent) {
+            return Err(format!(
+                "image width_percent must be between 5 and 100 (got {})",
+                self.width_percent
+            ));
+        }
+        if !self.contrast.is_finite() || !(0.1..=5.0).contains(&self.contrast) {
+            return Err(format!(
+                "image contrast must be between 0.1 and 5.0 (got {})",
+                self.contrast
+            ));
+        }
+        if !self.brightness.is_finite() || !(-1.0..=1.0).contains(&self.brightness) {
+            return Err(format!(
+                "image brightness must be between -1.0 and 1.0 (got {})",
+                self.brightness
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Default for ImageSpec {
     fn default() -> Self {
         Self {
@@ -522,6 +685,164 @@ pub struct LayoutSpec {
     pub scene_break_asset: Option<AssetId>,
     pub drop_cap: DropCapStyle,
     pub chapter_overrides: BTreeMap<NodeId, ChapterOverride>,
+}
+
+impl LayoutSpec {
+    pub fn validate(
+        &self,
+        work_assets: Option<&AssetStore>,
+        custom_assets: Option<&AssetStore>,
+    ) -> Result<(), String> {
+        if !self.trim_width_mm.is_finite() || !(50.0..=500.0).contains(&self.trim_width_mm) {
+            return Err(format!(
+                "trim_width_mm must be between 50 and 500 mm (got {})",
+                self.trim_width_mm
+            ));
+        }
+        if !self.trim_height_mm.is_finite() || !(50.0..=600.0).contains(&self.trim_height_mm) {
+            return Err(format!(
+                "trim_height_mm must be between 50 and 600 mm (got {})",
+                self.trim_height_mm
+            ));
+        }
+        for (name, val) in [
+            ("margin_inner_mm", self.margin_inner_mm),
+            ("margin_outer_mm", self.margin_outer_mm),
+            ("margin_top_mm", self.margin_top_mm),
+            ("margin_bottom_mm", self.margin_bottom_mm),
+        ] {
+            if !val.is_finite() || val < 0.0 {
+                return Err(format!("{name} must be finite and >= 0 (got {val})"));
+            }
+        }
+        if self.margin_inner_mm + self.margin_outer_mm > self.trim_width_mm - 20.0 {
+            return Err(format!(
+                "horizontal margins ({} + {} mm) leave less than 20 mm text width on {} mm trim",
+                self.margin_inner_mm, self.margin_outer_mm, self.trim_width_mm
+            ));
+        }
+        if self.margin_top_mm + self.margin_bottom_mm > self.trim_height_mm - 20.0 {
+            return Err(format!(
+                "vertical margins ({} + {} mm) leave less than 20 mm text height on {} mm trim",
+                self.margin_top_mm, self.margin_bottom_mm, self.trim_height_mm
+            ));
+        }
+        if !self.font_size_pt.is_finite() || !(4.0..=72.0).contains(&self.font_size_pt) {
+            return Err(format!(
+                "font_size_pt must be between 4 and 72 pt (got {})",
+                self.font_size_pt
+            ));
+        }
+        if !self.leading_pt.is_finite()
+            || self.leading_pt < self.font_size_pt
+            || self.leading_pt > self.font_size_pt * 4.0
+        {
+            return Err(format!(
+                "leading_pt ({}) must be between font_size_pt ({}) and 4x font_size_pt",
+                self.leading_pt, self.font_size_pt
+            ));
+        }
+        if !self.indent_em.is_finite() || !(0.0..=10.0).contains(&self.indent_em) {
+            return Err(format!(
+                "indent_em must be between 0 and 10 em (got {})",
+                self.indent_em
+            ));
+        }
+        if !self.chapter_break_space_mm.is_finite()
+            || !(0.0..=100.0).contains(&self.chapter_break_space_mm)
+        {
+            return Err(format!(
+                "chapter_break_space_mm must be between 0 and 100 mm (got {})",
+                self.chapter_break_space_mm
+            ));
+        }
+        if !self.chapter_top_space_mm.is_finite()
+            || !(0.0..=120.0).contains(&self.chapter_top_space_mm)
+        {
+            return Err(format!(
+                "chapter_top_space_mm must be between 0 and 120 mm (got {})",
+                self.chapter_top_space_mm
+            ));
+        }
+        let asset_exists = |aid: &AssetId| -> bool {
+            work_assets.is_some_and(|s| s.get(aid).is_some())
+                || custom_assets.is_some_and(|s| s.get(aid).is_some())
+        };
+        if let Some(ref aid) = self.scene_break_asset
+            && (work_assets.is_some() || custom_assets.is_some())
+            && !asset_exists(aid)
+        {
+            return Err(format!(
+                "scene_break_asset '{}' not found in project",
+                aid.0
+            ));
+        }
+        match &self.drop_cap {
+            DropCapStyle::None => {}
+            DropCapStyle::Typographic { lines, gap_mm, .. } => {
+                if !(2..=5).contains(lines) {
+                    return Err(format!(
+                        "drop_cap.lines must be between 2 and 5 (got {lines})"
+                    ));
+                }
+                if !gap_mm.is_finite() || !(0.0..=20.0).contains(gap_mm) {
+                    return Err(format!(
+                        "drop_cap.gap_mm must be between 0 and 20 mm (got {gap_mm})"
+                    ));
+                }
+            }
+            DropCapStyle::WoodcutImages {
+                assets_by_letter,
+                lines,
+                gap_mm,
+            } => {
+                if !(2..=5).contains(lines) {
+                    return Err(format!(
+                        "drop_cap.lines must be between 2 and 5 (got {lines})"
+                    ));
+                }
+                if !gap_mm.is_finite() || !(0.0..=20.0).contains(gap_mm) {
+                    return Err(format!(
+                        "drop_cap.gap_mm must be between 0 and 20 mm (got {gap_mm})"
+                    ));
+                }
+                if work_assets.is_some() || custom_assets.is_some() {
+                    for (ch, aid) in assets_by_letter {
+                        if !asset_exists(aid) {
+                            return Err(format!(
+                                "drop_cap woodcut asset '{}' for letter '{ch}' not found in project",
+                                aid.0
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for (nid, ov) in &self.chapter_overrides {
+            if !ov.leading_delta_pt.is_finite() || !(-4.0..=4.0).contains(&ov.leading_delta_pt) {
+                return Err(format!(
+                    "chapter_overrides[{}].leading_delta_pt must be between -4 and 4 pt (got {})",
+                    nid.0, ov.leading_delta_pt
+                ));
+            }
+            if !ov.tracking_em.is_finite() || !(-0.1..=0.2).contains(&ov.tracking_em) {
+                return Err(format!(
+                    "chapter_overrides[{}].tracking_em must be between -0.1 and 0.2 em (got {})",
+                    nid.0, ov.tracking_em
+                ));
+            }
+            if let Some(ref aid) = ov.drop_cap_asset
+                && (work_assets.is_some() || custom_assets.is_some())
+                && !asset_exists(aid)
+            {
+                return Err(format!(
+                    "chapter_overrides[{}].drop_cap_asset '{}' not found in project",
+                    nid.0, aid.0
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Default for LayoutSpec {
@@ -589,17 +910,10 @@ pub struct Project {
 }
 
 impl Project {
-    /// Initializes a single-volume default project containing all `Chapter` nodes.
+    /// Initializes a single-volume default project containing all non-boilerplate reading-order
+    /// nodes (preserving real Preface, Author's Note, Glossary, Afterword, and Chapters).
     pub fn from_work(work: Work) -> Self {
-        let chapter_ids: Vec<NodeId> = work.chapter_nodes().into_iter().map(|n| n.id).collect();
-        let node_ids = if chapter_ids.is_empty() {
-            work.reading_order_nodes()
-                .into_iter()
-                .map(|n| n.id)
-                .collect()
-        } else {
-            chapter_ids
-        };
+        let node_ids = work.default_book_node_ids();
         let default_book = PhysicalBook {
             id: 1,
             title: work.metadata.title.clone(),
@@ -618,6 +932,39 @@ impl Project {
             custom_assets: AssetStore::default(),
             image_overrides: BTreeMap::new(),
         }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        for (aid, spec) in &self.image_overrides {
+            if self.work.assets.get(aid).is_none() && self.custom_assets.get(aid).is_none() {
+                return Err(format!(
+                    "image_overrides references unknown asset '{}'",
+                    aid.0
+                ));
+            }
+            spec.validate()?;
+        }
+        for vol in &self.volumes {
+            if !vol.paper_caliper_mm.is_finite() || !(0.04..=0.4).contains(&vol.paper_caliper_mm) {
+                return Err(format!(
+                    "volume {} paper_caliper_mm must be between 0.04 and 0.4 mm (got {})",
+                    vol.id, vol.paper_caliper_mm
+                ));
+            }
+            vol.toc.validate()?;
+            vol.layout
+                .validate(Some(&self.work.assets), Some(&self.custom_assets))?;
+            vol.imposition.validate()?;
+            for &nid in &vol.node_ids {
+                if self.work.find_node(nid).is_none() {
+                    return Err(format!(
+                        "volume {} references missing node_id {}",
+                        vol.id, nid.0
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn volume(&self, id: u32) -> Option<&PhysicalBook> {

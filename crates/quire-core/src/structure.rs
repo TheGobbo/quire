@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
@@ -17,7 +19,7 @@ pub struct PhysicalSplitSpec {
     pub author_line: Option<String>,
     pub node_ids: Vec<NodeId>,
     #[serde(default)]
-    pub include_toc: bool,
+    pub include_toc: Option<bool>,
     #[serde(default)]
     pub toc: Option<TocConfig>,
 }
@@ -38,8 +40,9 @@ pub struct VolumeEstimate {
     pub estimated_spine_mm: f64,
 }
 
-/// Groups a set of top-level literary nodes under a new container node (`Volume`, `Part`, or `Book`).
-/// Does NOT alter physical book splits (literary tree and physical bindings remain decoupled).
+/// Groups a contiguous set of sibling literary nodes (at top-level or inside an existing
+/// container) under a new container (`Volume`, `Part`, or `Book`).
+/// Rejects unknown IDs, duplicates, and non-contiguous selections so grouping never silently reorders the book.
 pub fn group_literary_nodes(
     work: &mut Work,
     kind: NodeKind,
@@ -49,39 +52,114 @@ pub fn group_literary_nodes(
     if !matches!(kind, NodeKind::Part | NodeKind::Volume | NodeKind::Book) {
         return Err("container kind must be part, volume, or book".into());
     }
+    if title.trim().is_empty() {
+        return Err("container title must not be empty".into());
+    }
     if member_ids.is_empty() {
         return Err("member_ids must not be empty".into());
     }
 
-    let first_pos = work
-        .tree
-        .iter()
-        .position(|n| member_ids.contains(&n.id))
-        .ok_or_else(|| "none of the specified member_ids exist at top level".to_string())?;
-
-    let new_id = NodeId(work.max_node_id() + 1);
-    let mut children = Vec::new();
-    let mut remaining = Vec::with_capacity(work.tree.len());
-    for node in std::mem::take(&mut work.tree) {
-        if member_ids.contains(&node.id) {
-            children.push(node);
-        } else {
-            remaining.push(node);
+    let mut unique = HashSet::with_capacity(member_ids.len());
+    for &id in member_ids {
+        if !unique.insert(id) {
+            return Err(format!("duplicate node_id {} in member_ids", id.0));
+        }
+        if work.find_node(id).is_none() {
+            return Err(format!("unknown node_id {}", id.0));
         }
     }
 
-    let container = LiteraryNode {
-        id: new_id,
-        kind,
-        title,
-        blocks: Vec::new(),
-        children,
-    };
+    let new_id = NodeId(work.max_node_id() + 1);
+    let mut title_opt = Some(title);
 
-    let insert_at = first_pos.min(remaining.len());
-    remaining.insert(insert_at, container);
-    work.tree = remaining;
+    fn try_group_in(
+        siblings: &mut Vec<LiteraryNode>,
+        kind: NodeKind,
+        title_opt: &mut Option<String>,
+        new_id: NodeId,
+        target: &HashSet<NodeId>,
+    ) -> Result<bool, String> {
+        let positions: Vec<usize> = siblings
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, n)| target.contains(&n.id).then_some(idx))
+            .collect();
+
+        if !positions.is_empty() {
+            if positions.len() != target.len() {
+                return Err(
+                    "member_ids must all share the same parent container (cannot group across levels)"
+                        .into(),
+                );
+            }
+            let min_pos = positions[0];
+            let max_pos = *positions.last().unwrap();
+            if max_pos - min_pos + 1 != positions.len() {
+                return Err(
+                    "member_ids must be contiguous in reading order (non-contiguous grouping would reorder the book)"
+                        .into(),
+                );
+            }
+
+            let children: Vec<LiteraryNode> = siblings.drain(min_pos..=max_pos).collect();
+            let container = LiteraryNode {
+                id: new_id,
+                kind,
+                title: title_opt.take().unwrap_or_default(),
+                blocks: Vec::new(),
+                children,
+            };
+            siblings.insert(min_pos, container);
+            return Ok(true);
+        }
+
+        for node in siblings.iter_mut() {
+            if try_group_in(&mut node.children, kind, title_opt, new_id, target)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    let grouped = try_group_in(&mut work.tree, kind, &mut title_opt, new_id, &unique)?;
+    if !grouped {
+        return Err("member_ids must all share the same parent container".into());
+    }
     Ok(new_id)
+}
+
+/// Dissolves a literary container (`Volume`, `Part`, or `Book`), restoring its children
+/// in exact reading order at the container's position.
+pub fn ungroup_literary_node(work: &mut Work, container_id: NodeId) -> Result<usize, String> {
+    fn try_ungroup(
+        siblings: &mut Vec<LiteraryNode>,
+        target: NodeId,
+    ) -> Result<Option<usize>, String> {
+        if let Some(pos) = siblings.iter().position(|n| n.id == target) {
+            if !matches!(
+                siblings[pos].kind,
+                NodeKind::Part | NodeKind::Volume | NodeKind::Book
+            ) {
+                return Err(format!(
+                    "node {} is not a container (part, volume, or book)",
+                    target.0
+                ));
+            }
+            let removed = siblings.remove(pos);
+            let restored = removed.children.len();
+            siblings.splice(pos..pos, removed.children);
+            return Ok(Some(restored));
+        }
+        for node in siblings.iter_mut() {
+            if let Some(n) = try_ungroup(&mut node.children, target)? {
+                return Ok(Some(n));
+            }
+        }
+        Ok(None)
+    }
+
+    try_ungroup(&mut work.tree, container_id)?
+        .ok_or_else(|| format!("node {} not found", container_id.0))
 }
 
 /// Renames and/or reclassifies a literary node (e.g. marking scraper notes as `BackMatter`).
@@ -91,6 +169,11 @@ pub fn update_node_metadata(
     title: Option<String>,
     kind: Option<NodeKind>,
 ) -> Result<(), String> {
+    if let Some(ref t) = title
+        && t.trim().is_empty()
+    {
+        return Err("node title must not be empty".into());
+    }
     let node = work
         .find_node_mut(node_id)
         .ok_or_else(|| format!("node {} not found", node_id.0))?;
@@ -103,8 +186,10 @@ pub fn update_node_metadata(
     Ok(())
 }
 
-/// Replaces the project's physical book partition while preserving existing layout/imposition
-/// defaults from the first volume (or `Default`).
+/// Replaces the project's physical book partition while:
+/// - expanding any container (`Volume`/`Part`/`Book`) IDs into their constituent content nodes,
+/// - rejecting empty titles, duplicate node IDs, and overlapping splits across books,
+/// - preserving each existing volume's layout, imposition, TOC, and caliper settings by index.
 pub fn set_physical_splits(
     project: &mut Project,
     specs: Vec<PhysicalSplitSpec>,
@@ -113,36 +198,66 @@ pub fn set_physical_splits(
         return Err("at least one physical volume split is required".into());
     }
 
-    let base_layout = project
-        .volumes
+    let prev_volumes = &project.volumes;
+    let fallback_layout = prev_volumes
         .first()
         .map(|v| v.layout.clone())
         .unwrap_or_default();
-    let base_imposition = project
-        .volumes
+    let fallback_imposition = prev_volumes
         .first()
         .map(|v| v.imposition.clone())
         .unwrap_or_default();
-    let base_caliper = project
-        .volumes
+    let fallback_caliper = prev_volumes
         .first()
         .map(|v| v.paper_caliper_mm)
         .unwrap_or(DEFAULT_PAPER_CALIPER_MM);
 
+    let mut seen_across_books: HashSet<NodeId> = HashSet::new();
     let mut volumes = Vec::with_capacity(specs.len());
+
     for (idx, spec) in specs.into_iter().enumerate() {
+        if spec.title.trim().is_empty() {
+            return Err(format!("physical book {} title must not be empty", idx + 1));
+        }
         if spec.node_ids.is_empty() {
             return Err(format!("physical book {} has empty node_ids", idx + 1));
         }
-        for &nid in &spec.node_ids {
-            if project.work.find_node(nid).is_none() {
-                return Err(format!("unknown node_id {}", nid.0));
+        let expanded_ids = project.work.expand_node_ids(&spec.node_ids)?;
+        if expanded_ids.is_empty() {
+            return Err(format!(
+                "physical book {} resolved to zero content nodes",
+                idx + 1
+            ));
+        }
+        let mut seen_in_book: HashSet<NodeId> = HashSet::with_capacity(expanded_ids.len());
+        for &nid in &expanded_ids {
+            if !seen_in_book.insert(nid) {
+                return Err(format!(
+                    "physical book {} contains duplicate node_id {}",
+                    idx + 1,
+                    nid.0
+                ));
+            }
+            if !seen_across_books.insert(nid) {
+                return Err(format!(
+                    "node_id {} appears in more than one physical book (overlapping splits)",
+                    nid.0
+                ));
             }
         }
-        let mut toc = spec.toc.unwrap_or_default();
-        if spec.include_toc {
-            toc.enabled = true;
+
+        let prev = prev_volumes.get(idx);
+        let mut toc = match spec.toc {
+            Some(explicit_toc) => {
+                explicit_toc.validate()?;
+                explicit_toc
+            }
+            None => prev.map(|v| v.toc.clone()).unwrap_or_default(),
+        };
+        if let Some(inc) = spec.include_toc {
+            toc.enabled = inc;
         }
+
         volumes.push(PhysicalBook {
             id: (idx + 1) as u32,
             title: spec.title,
@@ -150,11 +265,15 @@ pub fn set_physical_splits(
             author_line: spec
                 .author_line
                 .or_else(|| project.work.metadata.authors.first().cloned()),
-            node_ids: spec.node_ids,
+            node_ids: expanded_ids,
             toc,
-            layout: base_layout.clone(),
-            imposition: base_imposition.clone(),
-            paper_caliper_mm: base_caliper,
+            layout: prev
+                .map(|v| v.layout.clone())
+                .unwrap_or_else(|| fallback_layout.clone()),
+            imposition: prev
+                .map(|v| v.imposition.clone())
+                .unwrap_or_else(|| fallback_imposition.clone()),
+            paper_caliper_mm: prev.map(|v| v.paper_caliper_mm).unwrap_or(fallback_caliper),
         });
     }
 
@@ -163,8 +282,8 @@ pub fn set_physical_splits(
 }
 
 /// Estimates how many pages a single chapter node occupies given the real `LayoutSpec`
-/// (accounting for trim, margins, font size, leading, paragraph line-wrap waste,
-/// chapter opening sink, and recto blank-verso overhead).
+/// (accounting for trim, margins, font size, true baseline-to-baseline leading,
+/// paragraph line-wrap waste, chapter opening sink, and recto blank-verso overhead).
 pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
     let body_w_pt = ((layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm)
         * MM_TO_PT)
@@ -173,15 +292,12 @@ pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
         * MM_TO_PT)
         .max(72.0);
 
-    // Average proportional serif character advance is ~0.44 * font_size_pt.
-    // Typst `par.leading` is inter-line gap (`leading_pt - font_size_pt`), so effective
-    // baseline step is `~0.76 * font_size_pt + leading_gap`.
+    // Proportional serif average advance is ~0.44 * font_size_pt.
+    // Baseline-to-baseline line pitch is `layout.leading_pt`.
     let chars_per_line = (body_w_pt / (layout.font_size_pt * 0.44)).max(20.0);
-    let leading_gap = (layout.leading_pt - layout.font_size_pt).max(1.0);
-    let line_step_pt = (layout.font_size_pt * 0.76 + leading_gap).max(6.0);
+    let line_step_pt = layout.leading_pt.max(layout.font_size_pt).max(6.0);
     let lines_per_page = (body_h_pt / line_step_pt).max(10.0);
 
-    // Chapter heading sink + title block consumes ~5–6 lines on page 1 of a chapter.
     let sink_lines = ((layout.chapter_top_space_mm + 16.0) * MM_TO_PT) / line_step_pt;
     let mut total_lines = sink_lines;
 
@@ -192,7 +308,7 @@ pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
                 for i in inlines {
                     i.plain_text(&mut text);
                 }
-                let chars = text.chars().count() as f64 + 3.0; // indent allowance
+                let chars = text.chars().count() as f64 + 3.0;
                 total_lines += (chars / chars_per_line).ceil().max(1.0);
             }
             Block::Heading { .. } => total_lines += 3.0,
@@ -203,7 +319,11 @@ pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
                     total_lines += (chars / (chars_per_line * 0.85)).ceil().max(1.0);
                 }
             }
-            Block::Image { .. } => total_lines += lines_per_page * 0.55,
+            Block::Table { headers, rows } => {
+                let row_count = rows.len() + usize::from(!headers.is_empty());
+                total_lines += (row_count as f64 * 1.4).max(2.0);
+            }
+            Block::Image { .. } => total_lines += lines_per_page * 0.45,
         }
     }
 
@@ -211,7 +331,6 @@ pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
     match layout.chapter_start {
         ChapterStart::Recto => {
             let ceil_p = raw_pages.ceil();
-            // Odd page counts trigger a blank verso (+1 page) half the time on average.
             if (ceil_p as usize) % 2 == 1 {
                 ceil_p + 1.0
             } else {
@@ -224,8 +343,9 @@ pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
 }
 
 /// Automatically partitions `node_ids` into balanced physical books targeting `target_pages` each.
-/// When `calibration_scale` is supplied (from a fast sample Typst compile), multiplies the
-/// layout-aware heuristic so splits hit the target page count tightly.
+/// Supports `{n}`, `{total}`, and `{volume}` placeholders in `subtitle_pattern`, expands container
+/// IDs cleanly, and optionally respects literary container boundaries (`respect_containers`).
+#[allow(clippy::too_many_arguments)]
 pub fn auto_split_physical_books(
     project: &mut Project,
     node_ids: &[NodeId],
@@ -233,58 +353,96 @@ pub fn auto_split_physical_books(
     title_prefix: Option<&str>,
     subtitle_pattern: Option<&str>,
     calibration_scale: Option<f64>,
+    respect_containers: bool,
 ) -> Result<Vec<VolumeEstimate>, String> {
+    if !(24..=1200).contains(&target_pages) {
+        return Err(format!(
+            "target_pages must be between 24 and 1200 (got {target_pages})"
+        ));
+    }
     if node_ids.is_empty() {
         return Err("node_ids must not be empty".into());
     }
+
+    let expanded = project.work.expand_node_ids(node_ids)?;
+    if expanded.is_empty() {
+        return Err("node_ids resolved to zero content nodes".into());
+    }
+
     let layout = project
         .volumes
         .first()
         .map(|v| v.layout.clone())
         .unwrap_or_default();
     let scale = calibration_scale.unwrap_or(1.0).clamp(0.5, 2.0);
-    let target = target_pages.clamp(24, 1200) as f64;
+    let target = target_pages as f64;
     let front_pages = if layout.include_title_page { 2.0 } else { 0.0 };
+    let usable_target = (target - front_pages).max(16.0);
 
-    let mut total_est_pages = 0.0f64;
-    let mut node_pages: Vec<(NodeId, f64)> = Vec::with_capacity(node_ids.len());
-    for &id in node_ids {
+    // Group into contiguous segments if `respect_containers` is requested.
+    type SplitSegment = (Option<String>, Vec<(NodeId, f64)>);
+    let mut segments: Vec<SplitSegment> = Vec::new();
+    for &id in &expanded {
         let node = project
             .work
             .find_node(id)
             .ok_or_else(|| format!("unknown node_id {}", id.0))?;
         let p = estimate_node_pages(node, &layout) * scale;
-        total_est_pages += p;
-        node_pages.push((id, p));
-    }
-
-    let usable_target = (target - front_pages).max(16.0);
-    let num_books = ((total_est_pages / usable_target).round() as usize)
-        .max(1)
-        .min(node_pages.len());
-    let ideal_per_book = (total_est_pages / num_books as f64).max(1.0);
-
-    let mut chunks: Vec<Vec<NodeId>> = Vec::with_capacity(num_books);
-    let mut cur = Vec::new();
-    let mut cur_pages = 0.0f64;
-
-    for (i, (id, p)) in node_pages.into_iter().enumerate() {
-        let remaining_nodes = node_ids.len() - i;
-        let remaining_books = num_books.saturating_sub(chunks.len());
-        if !cur.is_empty()
-            && chunks.len() + 1 < num_books
-            && (cur_pages + p * 0.5 >= ideal_per_book || remaining_nodes == remaining_books)
+        let container_key = if respect_containers {
+            project.work.ancestor_titles(id).into_iter().next()
+        } else {
+            None
+        };
+        if let Some((last_key, last_vec)) = segments.last_mut()
+            && *last_key == container_key
         {
-            chunks.push(std::mem::take(&mut cur));
-            cur_pages = 0.0;
+            last_vec.push((id, p));
+        } else {
+            segments.push((container_key, vec![(id, p)]));
         }
-        cur.push(id);
-        cur_pages += p;
-    }
-    if !cur.is_empty() {
-        chunks.push(cur);
     }
 
+    let mut chunks: Vec<(Option<String>, Vec<NodeId>)> = Vec::new();
+    for (seg_container, seg_nodes) in segments {
+        let seg_total: f64 = seg_nodes.iter().map(|(_, p)| *p).sum();
+        let raw_books = (seg_total / usable_target).max(1.0);
+        // Prefer ceiling whenever rounding down would push books >18% over `target_pages`.
+        let rounded = raw_books.round() as usize;
+        let num_books = if rounded > 0 && (seg_total / rounded as f64) > usable_target * 1.18 {
+            raw_books.ceil() as usize
+        } else {
+            rounded.max(1)
+        }
+        .min(seg_nodes.len());
+        let ideal_per_book = (seg_total / num_books as f64).max(1.0);
+
+        let mut seg_chunks: Vec<Vec<NodeId>> = Vec::with_capacity(num_books);
+        let mut cur = Vec::new();
+        let mut cur_pages = 0.0f64;
+
+        let seg_len = seg_nodes.len();
+        for (i, (id, p)) in seg_nodes.into_iter().enumerate() {
+            let remaining_nodes = seg_len - i;
+            let remaining_books = num_books.saturating_sub(seg_chunks.len());
+            if !cur.is_empty()
+                && seg_chunks.len() + 1 < num_books
+                && (cur_pages + p * 0.5 >= ideal_per_book || remaining_nodes == remaining_books)
+            {
+                seg_chunks.push(std::mem::take(&mut cur));
+                cur_pages = 0.0;
+            }
+            cur.push(id);
+            cur_pages += p;
+        }
+        if !cur.is_empty() {
+            seg_chunks.push(cur);
+        }
+        for c in seg_chunks {
+            chunks.push((seg_container.clone(), c));
+        }
+    }
+
+    let total_books = chunks.len();
     let base_title = title_prefix
         .filter(|s| !s.is_empty())
         .unwrap_or(&project.work.metadata.title);
@@ -293,13 +451,25 @@ pub fn auto_split_physical_books(
     let specs: Vec<PhysicalSplitSpec> = chunks
         .into_iter()
         .enumerate()
-        .map(|(i, ids)| PhysicalSplitSpec {
-            title: base_title.to_string(),
-            subtitle: Some(sub_pat.replace("{n}", &(i + 1).to_string())),
-            author_line: project.work.metadata.authors.first().cloned(),
-            node_ids: ids,
-            include_toc: false,
-            toc: None,
+        .map(|(i, (seg_container, ids))| {
+            let vol_label = seg_container
+                .or_else(|| {
+                    ids.first()
+                        .and_then(|&id| project.work.ancestor_titles(id).into_iter().next())
+                })
+                .unwrap_or_default();
+            let subtitle = sub_pat
+                .replace("{n}", &(i + 1).to_string())
+                .replace("{total}", &total_books.to_string())
+                .replace("{volume}", &vol_label);
+            PhysicalSplitSpec {
+                title: base_title.to_string(),
+                subtitle: Some(subtitle),
+                author_line: project.work.metadata.authors.first().cloned(),
+                node_ids: ids,
+                include_toc: None,
+                toc: None,
+            }
         })
         .collect();
 
@@ -319,7 +489,11 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
             let mut words = 0usize;
             let mut est_body_pages = 0.0f64;
             let mut containers = Vec::new();
-            for &id in &vol.node_ids {
+            let expanded = project
+                .work
+                .expand_node_ids(&vol.node_ids)
+                .unwrap_or_else(|_| vol.node_ids.clone());
+            for &id in &expanded {
                 if let Some(n) = project.work.find_node(id) {
                     words += n.word_count();
                     est_body_pages += estimate_node_pages(n, &vol.layout) * scale;
@@ -341,10 +515,10 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                 volume_id: vol.id,
                 title: vol.title.clone(),
                 subtitle: vol.subtitle.clone(),
-                chapter_count: vol.node_ids.len(),
+                chapter_count: expanded.len(),
                 word_count: words,
-                first_node: vol.node_ids.first().copied(),
-                last_node: vol.node_ids.last().copied(),
+                first_node: expanded.first().copied(),
+                last_node: expanded.last().copied(),
                 literary_containers: containers,
                 estimated_pages: est_pages,
                 estimated_spine_mm: estimate_spine_thickness_mm(padded, vol.paper_caliper_mm),

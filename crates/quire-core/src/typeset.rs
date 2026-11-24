@@ -1065,6 +1065,39 @@ fn emit_block(
             }
             out.push_str("]\n\n");
         }
+        Block::Table { headers, rows } => {
+            let cols = headers
+                .len()
+                .max(rows.iter().map(Vec::len).max().unwrap_or(0))
+                .max(1);
+            let _ = writeln!(
+                out,
+                "#block(breakable: true, above: 3mm, below: 3mm)[#set text(size: 8.8pt)\n#table(columns: {cols}, stroke: (x: none, y: 0.35pt), inset: (x: 4pt, y: 3pt),"
+            );
+            if !headers.is_empty() {
+                out.push_str("  table.header(");
+                for ci in 0..cols {
+                    out.push_str("[#strong[");
+                    if let Some(cell) = headers.get(ci) {
+                        emit_inlines(out, cell);
+                    }
+                    out.push_str("]], ");
+                }
+                out.push_str("),\n");
+            }
+            for row in rows {
+                out.push_str("  ");
+                for ci in 0..cols {
+                    out.push('[');
+                    if let Some(cell) = row.get(ci) {
+                        emit_inlines(out, cell);
+                    }
+                    out.push_str("], ");
+                }
+                out.push('\n');
+            }
+            out.push_str(")]\n\n");
+        }
         Block::Image {
             asset_id,
             alt,

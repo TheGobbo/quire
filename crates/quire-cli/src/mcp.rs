@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use quire_core::error::{SessionError, format_error_chain};
 use quire_core::importer::Importer;
-use quire_core::model::{AssetId, ImageSpec, NodeId, NodeKind, QUIRE_VERSION};
+use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
 use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch};
 use quire_core::structure::PhysicalSplitSpec;
 use quire_core::typeset::PreviewFormat;
@@ -206,6 +206,11 @@ impl McpServer {
                             .map_err(err_str)?;
                         Ok(json!({ "created_node_id": new_id.0 }))
                     }
+                    "ungroup" => {
+                        let node_id = NodeId(req_u32(args, "node_id")?);
+                        let restored = self.session.ungroup_literary(node_id).map_err(err_str)?;
+                        Ok(json!({ "ungrouped": node_id.0, "restored_children": restored }))
+                    }
                     "update" => {
                         let node_id = NodeId(req_u32(args, "node_id")?);
                         let title = args.get("title").and_then(Value::as_str).map(String::from);
@@ -215,7 +220,7 @@ impl McpServer {
                             .map_err(err_str)?;
                         Ok(json!({ "updated": node_id.0 }))
                     }
-                    _ => Err("action must be 'group' or 'update'".into()),
+                    _ => Err("action must be 'group', 'ungroup', or 'update'".into()),
                 }
             }
             "set_physical_splits" => {
@@ -236,12 +241,17 @@ impl McpServer {
                             .unwrap_or(300) as usize;
                         let title_prefix = args.get("title_prefix").and_then(Value::as_str);
                         let subtitle_pattern = args.get("subtitle_pattern").and_then(Value::as_str);
+                        let respect_containers = args
+                            .get("respect_containers")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
                         self.session
                             .auto_split_volumes(
                                 node_ids,
                                 target_pages,
                                 title_prefix,
                                 subtitle_pattern,
+                                respect_containers,
                             )
                             .map_err(err_str)?
                     }
@@ -279,6 +289,15 @@ impl McpServer {
                             .map_err(err_str)?;
                         Ok(json!({ "ok": true }))
                     }
+                    "delete_blocks" => {
+                        let node_id = NodeId(req_u32(args, "node_id")?);
+                        let indices: Vec<usize> = parse_field(args, "block_indices")?;
+                        let deleted = self
+                            .session
+                            .delete_blocks(node_id, &indices)
+                            .map_err(err_str)?;
+                        Ok(json!({ "deleted": deleted }))
+                    }
                     "replace" => {
                         let scope: Option<Vec<NodeId>> = opt_field(args, "scope_node_ids")?;
                         let find = req_str(args, "find")?;
@@ -287,9 +306,24 @@ impl McpServer {
                             .get("case_sensitive")
                             .and_then(Value::as_bool)
                             .unwrap_or(true);
+                        let dry_run = args
+                            .get("dry_run")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let include_titles = args
+                            .get("include_titles")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
                         let report = self
                             .session
-                            .replace_text(scope.as_deref(), find, replace, case_sensitive)
+                            .replace_text(
+                                scope.as_deref(),
+                                find,
+                                replace,
+                                case_sensitive,
+                                dry_run,
+                                include_titles,
+                            )
                             .map_err(err_str)?;
                         serde_json::to_value(report).map_err(|e| e.to_string())
                     }
@@ -306,10 +340,14 @@ impl McpServer {
                         serde_json::to_value(report).map_err(|e| e.to_string())
                     }
                     _ => Err(
-                        "action must be 'edit_block', 'delete_block', 'replace', or 'smart_typography'"
+                        "action must be 'edit_block', 'delete_block', 'delete_blocks', 'replace', or 'smart_typography'"
                             .into(),
                     ),
                 }
+            }
+            "undo" => {
+                let report = self.session.undo().map_err(err_str)?;
+                serde_json::to_value(report).map_err(|e| e.to_string())
             }
             "inspect_images" => {
                 let volume_id = args.get("volume_id").and_then(Value::as_u64).unwrap_or(1) as u32;
@@ -318,11 +356,12 @@ impl McpServer {
             }
             "configure_image" => {
                 let asset_id = AssetId(req_str(args, "asset_id")?.to_string());
-                let spec: ImageSpec = parse_field(args, "spec")?;
-                self.session
-                    .configure_image(asset_id.clone(), spec)
+                let patch: ImageSpecPatch = parse_field(args, "spec")?;
+                let updated = self
+                    .session
+                    .configure_image(asset_id.clone(), patch)
                     .map_err(err_str)?;
-                Ok(json!({ "configured": asset_id.0 }))
+                Ok(json!({ "configured": asset_id.0, "spec": updated }))
             }
             "set_typography" => {
                 let volume_id = args.get("volume_id").and_then(Value::as_u64).unwrap_or(1) as u32;

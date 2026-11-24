@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Block, Inline, LiteraryNode, NodeId, NodeKind, Work};
@@ -21,8 +23,10 @@ pub struct ChapterView {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReplaceReport {
+    pub dry_run: bool,
     pub replacements: usize,
     pub affected_nodes: Vec<NodeId>,
+    pub samples: Vec<TypographyDiffSample>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +80,7 @@ pub fn read_chapter(
                 Block::Heading { .. } => "heading",
                 Block::SceneBreak => "scene_break",
                 Block::BlockQuote(_) => "blockquote",
+                Block::Table { .. } => "table",
                 Block::Image { .. } => "image",
             }
             .to_string(),
@@ -93,7 +98,7 @@ pub fn read_chapter(
     })
 }
 
-/// Replaces the text of a single block (paragraph or heading) cleanly.
+/// Replaces the text of a single block (paragraph, heading, or image caption) cleanly.
 pub fn edit_block_text(
     work: &mut Work,
     node_id: NodeId,
@@ -125,56 +130,145 @@ pub fn edit_block_text(
             };
             Ok(())
         }
-        _ => Err("cannot set plain text on a scene_break or nested blockquote directly".into()),
+        _ => Err(
+            "cannot set plain text on a scene_break, table, or nested blockquote directly".into(),
+        ),
     }
 }
 
 /// Deletes a specific block (e.g. an inline scraper ad or Gutenberg header line).
 pub fn delete_block(work: &mut Work, node_id: NodeId, block_index: usize) -> Result<(), String> {
-    let node = work
-        .find_node_mut(node_id)
-        .ok_or_else(|| format!("node {} not found", node_id.0))?;
-    if block_index >= node.blocks.len() {
-        return Err(format!("block index {block_index} out of bounds"));
-    }
-    node.blocks.remove(block_index);
+    delete_blocks(work, node_id, &[block_index])?;
     Ok(())
 }
 
-/// Deterministic find-and-replace across either specified nodes or the entire work.
+/// Deletes multiple blocks in a node atomically (validates every index before mutating).
+pub fn delete_blocks(
+    work: &mut Work,
+    node_id: NodeId,
+    block_indices: &[usize],
+) -> Result<usize, String> {
+    if block_indices.is_empty() {
+        return Err("block_indices must not be empty".into());
+    }
+    let node = work
+        .find_node_mut(node_id)
+        .ok_or_else(|| format!("node {} not found", node_id.0))?;
+    let len = node.blocks.len();
+    let mut unique: Vec<usize> = Vec::with_capacity(block_indices.len());
+    for &idx in block_indices {
+        if idx >= len {
+            return Err(format!(
+                "block index {idx} out of bounds (total blocks: {len})"
+            ));
+        }
+        if !unique.contains(&idx) {
+            unique.push(idx);
+        }
+    }
+    unique.sort_unstable_by(|a, b| b.cmp(a));
+    for idx in &unique {
+        node.blocks.remove(*idx);
+    }
+    Ok(unique.len())
+}
+
+/// Deterministic find-and-replace across either specified nodes (containers automatically expanded)
+/// or the entire work, with full `dry_run` preview support and before/after diff samples.
 pub fn replace_text(
     work: &mut Work,
     scope: Option<&[NodeId]>,
     find: &str,
     replace: &str,
     case_sensitive: bool,
+    dry_run: bool,
+    include_titles: bool,
 ) -> Result<ReplaceReport, String> {
+    const MAX_SAMPLES: usize = 20;
     if find.is_empty() {
         return Err("find string must not be empty".into());
     }
-    let mut replacements = 0usize;
-    let mut affected_nodes = Vec::new();
 
+    let expanded_scope: Option<HashSet<NodeId>> = match scope {
+        Some(ids) => Some(work.expand_node_ids(ids)?.into_iter().collect()),
+        None => None,
+    };
+
+    let mut report = ReplaceReport {
+        dry_run,
+        replacements: 0,
+        affected_nodes: Vec::new(),
+        samples: Vec::new(),
+    };
+
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         nodes: &mut [LiteraryNode],
-        scope: Option<&[NodeId]>,
+        scope: Option<&HashSet<NodeId>>,
         find: &str,
         replace: &str,
         case_sensitive: bool,
-        replacements: &mut usize,
-        affected: &mut Vec<NodeId>,
+        dry_run: bool,
+        include_titles: bool,
+        report: &mut ReplaceReport,
     ) {
         for node in nodes {
             let in_scope = scope.map(|s| s.contains(&node.id)).unwrap_or(true);
             if in_scope {
                 let mut count = 0usize;
-                count += replace_in_string(&mut node.title, find, replace, case_sensitive);
-                for block in &mut node.blocks {
-                    count += replace_in_block(block, find, replace, case_sensitive);
+                if include_titles {
+                    let before_t = node.title.clone();
+                    let mut candidate_t = before_t.clone();
+                    let tc = replace_in_string(&mut candidate_t, find, replace, case_sensitive);
+                    if tc > 0 {
+                        if report.samples.len() < MAX_SAMPLES {
+                            let (b, a) = excerpt_diff_pair(&before_t, &candidate_t, 140);
+                            report.samples.push(TypographyDiffSample {
+                                node_id: node.id,
+                                block_index: None,
+                                before: b,
+                                after: a,
+                            });
+                        }
+                        if !dry_run {
+                            node.title = candidate_t;
+                        }
+                        count += tc;
+                    }
+                }
+                for (bidx, block) in node.blocks.iter_mut().enumerate() {
+                    let before_text = block.plain_text();
+                    let bc = if dry_run {
+                        let mut clone = block.clone();
+                        let c = replace_in_block(&mut clone, find, replace, case_sensitive);
+                        if c > 0 && report.samples.len() < MAX_SAMPLES {
+                            let (b, a) = excerpt_diff_pair(&before_text, &clone.plain_text(), 140);
+                            report.samples.push(TypographyDiffSample {
+                                node_id: node.id,
+                                block_index: Some(bidx),
+                                before: b,
+                                after: a,
+                            });
+                        }
+                        c
+                    } else {
+                        let c = replace_in_block(block, find, replace, case_sensitive);
+                        if c > 0 && report.samples.len() < MAX_SAMPLES {
+                            let (b, a) = excerpt_diff_pair(&before_text, &block.plain_text(), 140);
+                            report.samples.push(TypographyDiffSample {
+                                node_id: node.id,
+                                block_index: Some(bidx),
+                                before: b,
+                                after: a,
+                            });
+                        }
+                        c
+                    };
+                    count += bc;
                 }
                 if count > 0 {
-                    *replacements += count;
-                    affected.push(node.id);
+                    report.replacements += count;
+                    report.affected_nodes.push(node.id);
                 }
             }
             walk(
@@ -183,42 +277,40 @@ pub fn replace_text(
                 find,
                 replace,
                 case_sensitive,
-                replacements,
-                affected,
+                dry_run,
+                include_titles,
+                report,
             );
         }
     }
 
     walk(
         &mut work.tree,
-        scope,
+        expanded_scope.as_ref(),
         find,
         replace,
         case_sensitive,
-        &mut replacements,
-        &mut affected_nodes,
+        dry_run,
+        include_titles,
+        &mut report,
     );
 
-    Ok(ReplaceReport {
-        replacements,
-        affected_nodes,
-    })
+    Ok(report)
 }
 
-/// Applies (or previews when `dry_run = true`) craft bookbinding smart typography cleanup:
-/// - Straight quotes -> curly typographic quotes
-/// - Fixes stray opening quotes inside contractions (e.g. `Person“s` -> `Person’s`)
-/// - `--` / `---` -> em-dash `—`
-/// - `...` -> ellipsis `…`
-/// - Collapses repeated horizontal spaces
-///
-/// Returns exact counts plus up to 20 before/after sample diffs for transparent inspection.
+/// Applies (or previews when `dry_run = true`) craft bookbinding smart typography cleanup.
+/// Expands container IDs in `scope` and guarantees strict idempotency.
 pub fn apply_smart_typography(
     work: &mut Work,
     scope: Option<&[NodeId]>,
     dry_run: bool,
-) -> TypographyCleanReport {
+) -> Result<TypographyCleanReport, String> {
     const MAX_SAMPLES: usize = 20;
+    let expanded_scope: Option<HashSet<NodeId>> = match scope {
+        Some(ids) => Some(work.expand_node_ids(ids)?.into_iter().collect()),
+        None => None,
+    };
+
     let mut report = TypographyCleanReport {
         dry_run,
         blocks_modified: 0,
@@ -228,7 +320,7 @@ pub fn apply_smart_typography(
 
     fn walk(
         nodes: &mut [LiteraryNode],
-        scope: Option<&[NodeId]>,
+        scope: Option<&HashSet<NodeId>>,
         dry_run: bool,
         report: &mut TypographyCleanReport,
     ) {
@@ -238,11 +330,12 @@ pub fn apply_smart_typography(
                 let cleaned_title = smarten_text(&node.title);
                 if cleaned_title != node.title {
                     if report.samples.len() < MAX_SAMPLES {
+                        let (b, a) = excerpt_diff_pair(&node.title, &cleaned_title, 140);
                         report.samples.push(TypographyDiffSample {
                             node_id: node.id,
                             block_index: None,
-                            before: truncate_diff(&node.title, 140),
-                            after: truncate_diff(&cleaned_title, 140),
+                            before: b,
+                            after: a,
                         });
                     }
                     if !dry_run {
@@ -256,22 +349,24 @@ pub fn apply_smart_typography(
                         let mut clone = block.clone();
                         let ch = smarten_block(&mut clone);
                         if ch && report.samples.len() < MAX_SAMPLES {
+                            let (b, a) = excerpt_diff_pair(&before_text, &clone.plain_text(), 140);
                             report.samples.push(TypographyDiffSample {
                                 node_id: node.id,
                                 block_index: Some(bidx),
-                                before: truncate_diff(&before_text, 140),
-                                after: truncate_diff(&clone.plain_text(), 140),
+                                before: b,
+                                after: a,
                             });
                         }
                         ch
                     } else {
                         let ch = smarten_block(block);
                         if ch && report.samples.len() < MAX_SAMPLES {
+                            let (b, a) = excerpt_diff_pair(&before_text, &block.plain_text(), 140);
                             report.samples.push(TypographyDiffSample {
                                 node_id: node.id,
                                 block_index: Some(bidx),
-                                before: truncate_diff(&before_text, 140),
-                                after: truncate_diff(&block.plain_text(), 140),
+                                before: b,
+                                after: a,
                             });
                         }
                         ch
@@ -285,26 +380,94 @@ pub fn apply_smart_typography(
         }
     }
 
-    walk(&mut work.tree, scope, dry_run, &mut report);
-    report
+    walk(
+        &mut work.tree,
+        expanded_scope.as_ref(),
+        dry_run,
+        &mut report,
+    );
+    Ok(report)
 }
 
-fn truncate_diff(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max_chars).collect();
-        out.push('…');
-        out
+/// Produces a focused window around the first differing character so late-paragraph
+/// changes are immediately visible in dry-run samples.
+fn excerpt_diff_pair(before: &str, after: &str, max_chars: usize) -> (String, String) {
+    let b_chars: Vec<char> = before.chars().collect();
+    let a_chars: Vec<char> = after.chars().collect();
+    if b_chars.len() <= max_chars && a_chars.len() <= max_chars {
+        return (before.to_string(), after.to_string());
     }
+    let diff_pos = b_chars
+        .iter()
+        .zip(a_chars.iter())
+        .position(|(x, y)| x != y)
+        .unwrap_or_else(|| b_chars.len().min(a_chars.len()));
+    let lead_context = max_chars / 3;
+    let start = diff_pos.saturating_sub(lead_context);
+
+    let slice_window = |chars: &[char]| -> String {
+        let end = (start + max_chars).min(chars.len());
+        let mut s = String::new();
+        if start > 0 {
+            s.push('…');
+        }
+        s.extend(&chars[start.min(chars.len())..end]);
+        if end < chars.len() {
+            s.push('…');
+        }
+        s
+    };
+    (slice_window(&b_chars), slice_window(&a_chars))
+}
+
+/// Returns `true` ONLY for unmistakable non-story wrapper / colophon / license nodes
+/// that should be omitted from default volumes (preserving real Preface, Author's Note,
+/// Glossary, Index, Epilogue, and Afterword).
+pub fn is_auto_excluded_boilerplate(node: &LiteraryNode) -> bool {
+    let title_low = node.title.trim().to_ascii_lowercase();
+    let has_images = node.blocks.iter().any(|b| matches!(b, Block::Image { .. }));
+    let sample: String = node
+        .blocks
+        .iter()
+        .take(5)
+        .map(Block::plain_text)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+
+    // Pure cover wrapper or empty navigation shell
+    if node.kind == NodeKind::FrontMatter && node.word_count() < 15 {
+        return true;
+    }
+    // Source HTML table of contents (Quire generates a print TOC with exact page numbers)
+    if title_low == "table of contents" || title_low == "contents" {
+        return true;
+    }
+    // Scraper colophon / information page
+    if (title_low == "information" || title_low == "notes" || node.word_count() < 120)
+        && (sample.contains("9kafe.com") || sample.contains("ebook from "))
+    {
+        return true;
+    }
+    // Dedicated Project Gutenberg full license block (never exclude image plate pages)
+    if !has_images
+        && (title_low.contains("gutenberg")
+            || sample.contains("full project gutenberg")
+            || sample.contains("project gutenberg license"))
+    {
+        return true;
+    }
+    false
 }
 
 /// Inspects nodes and surfaces suspected boilerplate (Project Gutenberg legal text,
-/// webnovel scraper notes, generated HTML TOCs) without silently deleting anything.
+/// webnovel scraper colophons, generated HTML TOCs) without falsely flagging real story
+/// chapters, Glossaries, Indexes, or illustrated plate pages.
 pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
     let mut out = Vec::new();
     for node in work.reading_order_nodes() {
-        let title_low = node.title.to_ascii_lowercase();
+        let title_low = node.title.trim().to_ascii_lowercase();
+        let has_images = node.blocks.iter().any(|b| matches!(b, Block::Image { .. }));
         let sample: String = node
             .blocks
             .iter()
@@ -314,9 +477,18 @@ pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
             .join(" ")
             .to_ascii_lowercase();
 
-        let reason = if title_low.contains("gutenberg") || sample.contains("project gutenberg") {
+        let reason = if !has_images
+            && (title_low.contains("gutenberg")
+                || sample.contains("full project gutenberg")
+                || sample.contains("project gutenberg license")
+                || sample.contains("this ebook is for the use of anyone"))
+        {
             Some("Project Gutenberg boilerplate / license")
-        } else if sample.contains("9kafe.com") || sample.contains("ebook from ") {
+        } else if (title_low == "information" || title_low == "notes" || node.word_count() < 200)
+            && (sample.contains("9kafe.com")
+                || sample.contains("ebook from ")
+                || sample.contains("previous index next"))
+        {
             Some("E-book scraper colophon / notes")
         } else if title_low == "table of contents" || title_low == "contents" {
             Some(
@@ -324,8 +496,8 @@ pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
             )
         } else if node.kind == NodeKind::FrontMatter && node.word_count() < 15 {
             Some("Sparse front-matter wrapper (e.g. cover image wrapper)")
-        } else if node.kind == NodeKind::BackMatter {
-            Some("Back matter / notes / transcriber note")
+        } else if title_low.contains("transcriber") || title_low == "notes" {
+            Some("Transcriber or scraper notes")
         } else {
             None
         };
@@ -356,6 +528,22 @@ fn replace_in_block(block: &mut Block, find: &str, replace: &str, case_sensitive
             .iter_mut()
             .map(|b| replace_in_block(b, find, replace, case_sensitive))
             .sum(),
+        Block::Table { headers, rows } => {
+            let mut total = 0;
+            for cell in headers {
+                for i in cell {
+                    total += replace_in_inline(i, find, replace, case_sensitive);
+                }
+            }
+            for row in rows {
+                for cell in row {
+                    for i in cell {
+                        total += replace_in_inline(i, find, replace, case_sensitive);
+                    }
+                }
+            }
+            total
+        }
         Block::Image {
             caption: Some(c), ..
         } => replace_in_string(c, find, replace, case_sensitive),
@@ -393,8 +581,6 @@ fn replace_in_string(s: &mut String, find: &str, replace: &str, case_sensitive: 
         if needle_chars.is_empty() {
             return 0;
         }
-        // Map every lowercased char back to its originating byte span in `s` so we only
-        // replace matches that start and end cleanly on original UTF-8 char boundaries.
         let mut folded: Vec<char> = Vec::with_capacity(s.len());
         let mut orig_start: Vec<usize> = Vec::with_capacity(s.len());
         let mut orig_end: Vec<usize> = Vec::with_capacity(s.len());
@@ -470,6 +656,22 @@ fn smarten_block(block: &mut Block) -> bool {
             }
             changed
         }
+        Block::Table { headers, rows } => {
+            let mut changed = false;
+            for cell in headers {
+                for i in cell {
+                    changed |= smarten_inline(i);
+                }
+            }
+            for row in rows {
+                for cell in row {
+                    for i in cell {
+                        changed |= smarten_inline(i);
+                    }
+                }
+            }
+            changed
+        }
         Block::Image {
             caption: Some(c), ..
         } => {
@@ -507,11 +709,19 @@ fn smarten_inline(inline: &mut Inline) -> bool {
     }
 }
 
+/// Craft smart-typography normalizer.
+/// - Converts `--`/`---` → `—` and `...` → `…`
+/// - Converts doubled ASCII apostrophes `''` → `"` before curling
+/// - Preserves measurements after digits (`12"` → `12″`, `5'` → `5′`)
+/// - Recognizes leading elision apostrophes (`'90s`, `'tis`, `'twas`, `'em`, `'n'`, `'til`, `'cause`)
+/// - Fixes stray curly quotes inside contractions (`Person“s` → `Person’s`)
+/// - Guaranteed idempotent: `smarten_text(&smarten_text(s)) == smarten_text(s)`
 pub fn smarten_text(input: &str) -> String {
     let s = input
         .replace("---", "—")
         .replace("--", "—")
-        .replace("...", "…");
+        .replace("...", "…")
+        .replace("''", "\"");
 
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len() + 8);
@@ -522,21 +732,38 @@ pub fn smarten_text(input: &str) -> String {
         let next = chars.get(i + 1).copied();
 
         match ch {
+            // Fix stray curly quote trapped inside a contraction (e.g. `Person“s` -> `Person’s`),
+            // ONLY when the trailing word is a real contraction suffix (`s`, `t`, `d`, `m`, `re`, `ve`, `ll`),
+            // so malformed titles like `Mysterious”Philosopher”` stay idempotent instead of degrading.
             '“' | '”'
                 if prev.is_some_and(char::is_alphabetic)
-                    && next.is_some_and(char::is_alphabetic) =>
+                    && is_contraction_suffix(&chars[i + 1..]) =>
             {
                 out.push('’');
             }
             '"' => {
-                let open =
-                    prev.is_none_or(|p| p.is_whitespace() || matches!(p, '(' | '[' | '—' | '‘'));
-                out.push(if open { '“' } else { '”' });
+                if is_measurement_base(prev) && !next.is_some_and(char::is_alphanumeric) {
+                    out.push('″');
+                } else {
+                    let open = prev.is_none_or(|p| {
+                        p.is_whitespace() || matches!(p, '(' | '[' | '{' | '—' | '–' | '‘' | ':')
+                    });
+                    out.push(if open { '“' } else { '”' });
+                }
             }
             '\'' => {
-                let open =
-                    prev.is_none_or(|p| p.is_whitespace() || matches!(p, '(' | '[' | '—' | '“'));
-                out.push(if open { '‘' } else { '’' });
+                if is_measurement_base(prev) && !next.is_some_and(char::is_alphanumeric) {
+                    out.push('′');
+                } else {
+                    let open_pos = prev.is_none_or(|p| {
+                        p.is_whitespace() || matches!(p, '(' | '[' | '{' | '—' | '–' | '“')
+                    });
+                    if open_pos && is_leading_elision(&chars[i + 1..]) {
+                        out.push('’');
+                    } else {
+                        out.push(if open_pos { '‘' } else { '’' });
+                    }
+                }
             }
             ' ' if out.ends_with(' ') => {}
             other => out.push(other),
@@ -547,22 +774,72 @@ pub fn smarten_text(input: &str) -> String {
     out
 }
 
+fn is_measurement_base(prev: Option<char>) -> bool {
+    prev.is_some_and(|c| {
+        c.is_ascii_digit() || matches!(c, '½' | '¼' | '¾' | '⅓' | '⅔' | '⅛' | '⅜' | '⅝' | '⅞')
+    })
+}
+
+fn is_contraction_suffix(rest: &[char]) -> bool {
+    let word: String = rest.iter().take_while(|c| c.is_alphabetic()).collect();
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "s" | "t" | "d" | "m" | "re" | "ve" | "ll"
+    )
+}
+
+fn is_leading_elision(rest: &[char]) -> bool {
+    // Decades / years: `'90s`, `'05`
+    if rest.len() >= 2 && rest[0].is_ascii_digit() && rest[1].is_ascii_digit() {
+        return true;
+    }
+    // Common English leading-apostrophe elisions: `'tis`, `'twas`, `'twere`, `'em`, `'til`, `'cause`, `'round`, `'n'`
+    let word: String = rest.iter().take_while(|c| c.is_alphabetic()).collect();
+    let low = word.to_ascii_lowercase();
+    if low == "n" && rest.get(1) == Some(&'\'') {
+        return true;
+    }
+    matches!(
+        low.as_str(),
+        "tis" | "twas" | "twere" | "twill" | "twould" | "em" | "til" | "cause" | "round" | "neath"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn smarten_fixes_lotm_quote_glitch_and_dashes() {
+    fn smarten_fixes_quotes_measurements_elisions_and_is_idempotent() {
         assert_eq!(
             smarten_text("An Ordinary Person“s Daily Life -- \"hello\"..."),
             "An Ordinary Person’s Daily Life — “hello”…"
         );
+        assert_eq!(
+            smarten_text(r#"Cut 12" x 5' 6" board"#),
+            "Cut 12″ x 5′ 6″ board"
+        );
+        assert_eq!(
+            smarten_text("'90s rock 'n' roll, 'tis 'em"),
+            "’90s rock ’n’ roll, ’tis ’em"
+        );
+        assert_eq!(smarten_text("''But wait''"), "“But wait”");
+
+        // Strict idempotency on tricky / already-malformed inputs
+        for sample in [
+            "The Mysterious\"Philosopher\"",
+            "29:\"Jobs\"",
+            "Cut 12\" x 5' 6\" board -- '90s 'tis ''hello''...",
+            "An Ordinary Person“s Daily Life",
+        ] {
+            let once = smarten_text(sample);
+            let twice = smarten_text(&once);
+            assert_eq!(once, twice, "smarten_text not idempotent on: {sample}");
+        }
     }
 
     #[test]
     fn case_insensitive_replace_never_panics_on_length_changing_unicode() {
-        // 'İ' (2 bytes) lowercases to "i\u{307}" (3 bytes), 'K' (3 bytes) lowercases to "k" (1 byte),
-        // making `s.len() == s.to_lowercase().len()` while byte offsets diverge.
         let mut tricky = "İİK hello HELLO".to_string();
         let _ = replace_in_string(&mut tricky, "i", "X", false);
         let replaced = replace_in_string(&mut tricky, "hello", "world", false);

@@ -320,6 +320,7 @@ fn literary_volume_grouping_and_mid_volume_physical_splitting() {
         Some("Epic Novel"),
         Some("Volume I — Book {n}"),
         None,
+        false,
     )
     .expect("mid-volume split must succeed");
 
@@ -438,11 +439,11 @@ fn portable_quire_archive_smart_typography_dry_run_and_nudge_loop() {
     let mut overrides = BTreeMap::new();
     overrides.insert(
         NodeId(1),
-        ChapterOverride {
+        Some(ChapterOverride {
             leading_delta_pt: -0.4,
             tracking_em: -0.005,
             drop_cap_asset: None,
-        },
+        }),
     );
     let view = session
         .set_typography(
@@ -711,8 +712,8 @@ fn extreme_signature_setting_and_pagination_overflow_never_panic() {
         .unwrap();
     assert!(c.blocks.is_empty());
 
-    // Extreme sheets_per_signature (which would wrap `s * 4` to 0) is clamped safely.
-    let view = session
+    // Extreme sheets_per_signature (which would wrap `s * 4` to 0) is rejected cleanly.
+    let err = session
         .set_imposition(
             1,
             ImpositionPatch {
@@ -720,6 +721,6 @@ fn extreme_signature_setting_and_pagination_overflow_never_panic() {
                 ..Default::default()
             },
         )
-        .unwrap();
-    assert_eq!(view.imposition.sheets_per_signature, 64);
+        .expect_err("out-of-range sheets_per_signature must be rejected");
+    assert!(err.to_string().contains("sheets_per_signature"));
 }

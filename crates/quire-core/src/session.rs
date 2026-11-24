@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use typst::Library;
@@ -8,8 +8,8 @@ use crate::archive::{export_project_archive, import_project_archive};
 use crate::diagnostics::BookDiagnostics;
 use crate::edit::{
     BoilerplateCandidate, ChapterView, ReplaceReport, TypographyCleanReport,
-    apply_smart_typography, delete_block, detect_boilerplate, edit_block_text, read_chapter,
-    replace_text,
+    apply_smart_typography, delete_block, delete_blocks, detect_boilerplate, edit_block_text,
+    read_chapter, replace_text,
 };
 use crate::error::SessionError;
 use crate::images::{ImageDiagnostic, inspect_image};
@@ -19,18 +19,25 @@ use crate::impose::{
 };
 use crate::model::{
     AssetId, ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, FolioPosition,
-    ImageSpec, LayoutSpec, LiteraryNode, NodeId, NodeKind, Project, QUIRE_VERSION, TocConfig,
-    TocStyle,
+    ImageSpec, ImageSpecPatch, LayoutSpec, LiteraryNode, NodeId, NodeKind, PhysicalBook, Project,
+    QUIRE_VERSION, TocConfig, TocStyle,
 };
 use crate::structure::{
     PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, estimate_node_pages,
-    group_literary_nodes, set_physical_splits, summarize_volumes, update_node_metadata,
+    group_literary_nodes, set_physical_splits, summarize_volumes, ungroup_literary_node,
+    update_node_metadata,
 };
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::{
     ChapterPreview, CompiledBook, FontRegistry, PreviewFormat, compile_book_with_library,
     measure_sample_pages_with_library, new_library, preview_chapter,
 };
+
+/// Single-volume compile guardrails to prevent runaway OOM when a user accidentally
+/// compiles an entire unsplit 2.7M-word webnovel as one 8,000-page book.
+pub const MAX_COMPILE_WORDS: usize = 450_000;
+pub const MAX_COMPILE_EST_PAGES: usize = 1_500;
+const MAX_UNDO_DEPTH: usize = 15;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeSummary {
@@ -54,6 +61,7 @@ pub struct StructureReport {
     pub asset_count: usize,
     pub asset_bytes: usize,
     pub loaded_font_families: Vec<String>,
+    pub undo_depth: usize,
     pub volumes: Vec<VolumeEstimate>,
     pub boilerplate_candidates: Vec<BoilerplateCandidate>,
     pub tree: Vec<NodeSummary>,
@@ -70,6 +78,12 @@ pub struct VolumeSettingsView {
     pub layout: LayoutSpec,
     pub imposition: ImpositionSpec,
     pub paper_caliper_mm: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UndoReport {
+    pub reverted_action: String,
+    pub remaining_undo_depth: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -112,9 +126,12 @@ pub struct TypographyPatch {
     pub scene_break_glyph: Option<String>,
     pub scene_break_asset: Option<Option<AssetId>>,
     pub drop_cap: Option<DropCapStyle>,
-    /// Per-chapter nudges merged into `layout.chapter_overrides`.
+    /// Clears all existing `chapter_overrides` before applying any new entries below.
     #[serde(default)]
-    pub chapter_overrides: BTreeMap<NodeId, ChapterOverride>,
+    pub clear_chapter_overrides: Option<bool>,
+    /// Per-chapter nudges merged into `layout.chapter_overrides` (`null` removes an entry).
+    #[serde(default)]
+    pub chapter_overrides: BTreeMap<NodeId, Option<ChapterOverride>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -157,6 +174,14 @@ pub struct NudgeReport {
     pub actions: Vec<NudgeAction>,
 }
 
+/// Lightweight project state snapshot for undo (omits binary `AssetStore` buffers).
+struct ProjectSnapshot {
+    action: String,
+    tree: Vec<LiteraryNode>,
+    volumes: Vec<PhysicalBook>,
+    image_overrides: BTreeMap<AssetId, ImageSpec>,
+}
+
 /// Layer 2 stateful command bus serving MCP, CLI, tests, and the browser WASM worker.
 /// Zero duplicated domain logic across presentation layers.
 pub struct QuireSession {
@@ -164,6 +189,7 @@ pub struct QuireSession {
     fonts: FontRegistry,
     library: LazyHash<Library>,
     compiled_cache: BTreeMap<u32, CompiledBook>,
+    undo_stack: VecDeque<ProjectSnapshot>,
     traces: TraceBuffer,
 }
 
@@ -180,6 +206,7 @@ impl QuireSession {
             fonts: FontRegistry::new(),
             library: new_library(),
             compiled_cache: BTreeMap::new(),
+            undo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             traces: TraceBuffer::default(),
         }
     }
@@ -190,6 +217,10 @@ impl QuireSession {
 
     pub fn is_verbose_logging(&self) -> bool {
         self.traces.is_verbose_stderr()
+    }
+
+    pub fn undo_depth(&self) -> usize {
+        self.undo_stack.len()
     }
 
     /// Exports a privacy-safe diagnostic bundle (version, target, font count, project counts/settings,
@@ -226,6 +257,53 @@ impl QuireSession {
 
     fn project_mut(&mut self) -> Result<&mut Project, SessionError> {
         self.project.as_mut().ok_or(SessionError::NoProject)
+    }
+
+    fn capture_snapshot(&self, action: impl Into<String>) -> Option<ProjectSnapshot> {
+        let p = self.project.as_ref()?;
+        Some(ProjectSnapshot {
+            action: action.into(),
+            tree: p.work.tree.clone(),
+            volumes: p.volumes.clone(),
+            image_overrides: p.image_overrides.clone(),
+        })
+    }
+
+    fn push_snapshot(&mut self, snap: ProjectSnapshot) {
+        if self.undo_stack.len() == MAX_UNDO_DEPTH {
+            self.undo_stack.pop_front();
+        }
+        self.undo_stack.push_back(snap);
+    }
+
+    /// Reverts the most recent mutating text, structure, split, typography, imposition, or image edit.
+    pub fn undo(&mut self) -> Result<UndoReport, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            if self.project.is_none() {
+                return Err(SessionError::NoProject);
+            }
+            let snap = self
+                .undo_stack
+                .pop_back()
+                .ok_or(SessionError::NothingToUndo)?;
+            let action = snap.action;
+            let project = self.project.as_mut().ok_or(SessionError::NoProject)?;
+            project.work.tree = snap.tree;
+            project.volumes = snap.volumes;
+            project.image_overrides = snap.image_overrides;
+            self.compiled_cache.clear();
+            Ok(UndoReport {
+                reverted_action: action,
+                remaining_undo_depth: self.undo_stack.len(),
+            })
+        })();
+        self.record_result("undo", &sw, res, |r| {
+            format!(
+                "reverted={} remaining={}",
+                r.reverted_action, r.remaining_undo_depth
+            )
+        })
     }
 
     fn record_result<T>(
@@ -274,6 +352,7 @@ impl QuireSession {
             let work = importer.import(bytes)?;
             self.project = Some(Project::from_work(work));
             self.compiled_cache.clear();
+            self.undo_stack.clear();
             self.inspect_structure(0, 40)
         })();
         self.record_result("import_source", &sw, res, |r| {
@@ -289,8 +368,10 @@ impl QuireSession {
         let input_bytes = bytes.len();
         let res = (|| {
             let project = import_project_archive(bytes)?;
+            project.validate().map_err(SessionError::InvalidInput)?;
             self.project = Some(project);
             self.compiled_cache.clear();
+            self.undo_stack.clear();
             self.inspect_structure(0, 40)
         })();
         self.record_result("load_project_archive", &sw, res, |r| {
@@ -339,6 +420,7 @@ impl QuireSession {
             asset_count: work.assets.len(),
             asset_bytes: work.assets.total_bytes(),
             loaded_font_families: self.fonts.families(),
+            undo_depth: self.undo_stack.len(),
             volumes: summarize_volumes(project),
             boilerplate_candidates: detect_boilerplate(work),
             tree: slice.iter().map(summarize_node).collect(),
@@ -371,13 +453,41 @@ impl QuireSession {
     ) -> Result<NodeId, SessionError> {
         let sw = Stopwatch::start();
         let count = member_ids.len();
+        let snap = self.capture_snapshot("group_literary");
         let res = (|| {
             let project = self.project_mut()?;
-            group_literary_nodes(&mut project.work, kind, title, member_ids)
-                .map_err(SessionError::InvalidInput)
+            let id = group_literary_nodes(&mut project.work, kind, title, member_ids)
+                .map_err(SessionError::InvalidInput)?;
+            self.compiled_cache.clear();
+            Ok(id)
         })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
         self.record_result("group_literary", &sw, res, |id| {
             format!("grouped {count} nodes into node {}", id.0)
+        })
+    }
+
+    pub fn ungroup_literary(&mut self, container_id: NodeId) -> Result<usize, SessionError> {
+        let sw = Stopwatch::start();
+        let snap = self.capture_snapshot("ungroup_literary");
+        let res = (|| {
+            let project = self.project_mut()?;
+            let restored = ungroup_literary_node(&mut project.work, container_id)
+                .map_err(SessionError::InvalidInput)?;
+            self.compiled_cache.clear();
+            Ok(restored)
+        })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("ungroup_literary", &sw, res, |n| {
+            format!("ungrouped node {} ({n} children restored)", container_id.0)
         })
     }
 
@@ -388,6 +498,7 @@ impl QuireSession {
         kind: Option<NodeKind>,
     ) -> Result<(), SessionError> {
         let sw = Stopwatch::start();
+        let snap = self.capture_snapshot("update_node");
         let res = (|| {
             let project = self.project_mut()?;
             update_node_metadata(&mut project.work, node_id, title, kind)
@@ -395,6 +506,11 @@ impl QuireSession {
             self.compiled_cache.clear();
             Ok(())
         })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
         self.record_result("update_node", &sw, res, |_| {
             format!("updated node {}", node_id.0)
         })
@@ -405,39 +521,43 @@ impl QuireSession {
         specs: Vec<PhysicalSplitSpec>,
     ) -> Result<Vec<VolumeEstimate>, SessionError> {
         let sw = Stopwatch::start();
+        let snap = self.capture_snapshot("set_physical_splits");
         let res = (|| {
             let project = self.project_mut()?;
             let out = set_physical_splits(project, specs).map_err(SessionError::InvalidInput)?;
             self.compiled_cache.clear();
             Ok(out)
         })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
         self.record_result("set_physical_splits", &sw, res, |vols| {
             format!("configured {} physical volume(s)", vols.len())
         })
     }
 
     /// Auto-splits into balanced physical books targeting `target_pages` each,
-    /// using a fast 3-chapter Typst calibration compile when fonts are available
-    /// so actual compiled page counts stay tightly aligned with `target_pages`.
+    /// using a fast 3-chapter Typst calibration compile when fonts are available.
     pub fn auto_split_volumes(
         &mut self,
         node_ids: Option<Vec<NodeId>>,
         target_pages: usize,
         title_prefix: Option<&str>,
         subtitle_pattern: Option<&str>,
+        respect_containers: bool,
     ) -> Result<Vec<VolumeEstimate>, SessionError> {
         let sw = Stopwatch::start();
+        let snap = self.capture_snapshot("auto_split_volumes");
         let res = (|| {
             let (ids, layout) = {
                 let project = self.project()?;
-                let ids = node_ids.unwrap_or_else(|| {
-                    project
-                        .work
-                        .chapter_nodes()
-                        .into_iter()
-                        .map(|n| n.id)
-                        .collect()
-                });
+                let raw_ids = node_ids.unwrap_or_else(|| project.work.default_book_node_ids());
+                let ids = project
+                    .work
+                    .expand_node_ids(&raw_ids)
+                    .map_err(SessionError::InvalidInput)?;
                 let layout = project
                     .volumes
                     .first()
@@ -455,14 +575,20 @@ impl QuireSession {
                 title_prefix,
                 subtitle_pattern,
                 calibration_scale,
+                respect_containers,
             )
             .map_err(SessionError::InvalidInput)?;
             self.compiled_cache.clear();
             Ok(out)
         })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
         self.record_result("auto_split_volumes", &sw, res, |vols| {
             format!(
-                "target={target_pages}pp -> {} physical volume(s)",
+                "target={target_pages}pp respect_containers={respect_containers} -> {} physical volume(s)",
                 vols.len()
             )
         })
@@ -511,6 +637,7 @@ impl QuireSession {
         new_text: String,
     ) -> Result<(), SessionError> {
         let sw = Stopwatch::start();
+        let snap = self.capture_snapshot("edit_block");
         let res = (|| {
             let project = self.project_mut()?;
             edit_block_text(&mut project.work, node_id, block_index, new_text)
@@ -518,6 +645,11 @@ impl QuireSession {
             self.compiled_cache.clear();
             Ok(())
         })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
         self.record_result("edit_block", &sw, res, |_| {
             format!("edited node {} block {block_index}", node_id.0)
         })
@@ -529,6 +661,7 @@ impl QuireSession {
         block_index: usize,
     ) -> Result<(), SessionError> {
         let sw = Stopwatch::start();
+        let snap = self.capture_snapshot("delete_block");
         let res = (|| {
             let project = self.project_mut()?;
             delete_block(&mut project.work, node_id, block_index)
@@ -536,8 +669,37 @@ impl QuireSession {
             self.compiled_cache.clear();
             Ok(())
         })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
         self.record_result("delete_block", &sw, res, |_| {
             format!("deleted node {} block {block_index}", node_id.0)
+        })
+    }
+
+    pub fn delete_blocks(
+        &mut self,
+        node_id: NodeId,
+        block_indices: &[usize],
+    ) -> Result<usize, SessionError> {
+        let sw = Stopwatch::start();
+        let snap = self.capture_snapshot("delete_blocks");
+        let res = (|| {
+            let project = self.project_mut()?;
+            let n = delete_blocks(&mut project.work, node_id, block_indices)
+                .map_err(SessionError::InvalidInput)?;
+            self.compiled_cache.clear();
+            Ok(n)
+        })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("delete_blocks", &sw, res, |n| {
+            format!("deleted {n} block(s) from node {}", node_id.0)
         })
     }
 
@@ -547,20 +709,42 @@ impl QuireSession {
         find: &str,
         replace: &str,
         case_sensitive: bool,
+        dry_run: bool,
+        include_titles: bool,
     ) -> Result<ReplaceReport, SessionError> {
         let sw = Stopwatch::start();
+        let snap = if dry_run {
+            None
+        } else {
+            self.capture_snapshot("replace_text")
+        };
         let res = (|| {
             let project = self.project_mut()?;
-            let report = replace_text(&mut project.work, scope, find, replace, case_sensitive)
-                .map_err(SessionError::InvalidInput)?;
-            if report.replacements > 0 {
+            let report = replace_text(
+                &mut project.work,
+                scope,
+                find,
+                replace,
+                case_sensitive,
+                dry_run,
+                include_titles,
+            )
+            .map_err(SessionError::InvalidInput)?;
+            if !dry_run && report.replacements > 0 {
                 self.compiled_cache.clear();
             }
             Ok(report)
         })();
+        if let Ok(ref r) = res
+            && !dry_run
+            && r.replacements > 0
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
         self.record_result("replace_text", &sw, res, |r| {
             format!(
-                "replacements={} affected_nodes={}",
+                "dry_run={dry_run} replacements={} affected_nodes={}",
                 r.replacements,
                 r.affected_nodes.len()
             )
@@ -573,14 +757,27 @@ impl QuireSession {
         dry_run: bool,
     ) -> Result<TypographyCleanReport, SessionError> {
         let sw = Stopwatch::start();
+        let snap = if dry_run {
+            None
+        } else {
+            self.capture_snapshot("apply_smart_typography")
+        };
         let res = (|| {
             let project = self.project_mut()?;
-            let report = apply_smart_typography(&mut project.work, scope, dry_run);
+            let report = apply_smart_typography(&mut project.work, scope, dry_run)
+                .map_err(SessionError::InvalidInput)?;
             if !dry_run && (report.blocks_modified > 0 || report.titles_modified > 0) {
                 self.compiled_cache.clear();
             }
             Ok(report)
         })();
+        if let Ok(ref r) = res
+            && !dry_run
+            && (r.blocks_modified > 0 || r.titles_modified > 0)
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
         self.record_result("apply_smart_typography", &sw, res, |r| {
             format!(
                 "dry_run={dry_run} titles={} blocks={}",
@@ -602,21 +799,38 @@ impl QuireSession {
         Ok(out)
     }
 
+    /// Merges a partial `ImageSpecPatch` into the asset's existing print configuration
+    /// and validates all bounds before committing.
     pub fn configure_image(
         &mut self,
         asset_id: AssetId,
-        spec: ImageSpec,
-    ) -> Result<(), SessionError> {
+        patch: ImageSpecPatch,
+    ) -> Result<ImageSpec, SessionError> {
         let sw = Stopwatch::start();
+        let snap = self.capture_snapshot("configure_image");
         let res = (|| {
             let project = self.project_mut()?;
-            if project.work.assets.get(&asset_id).is_none() {
+            if project.work.assets.get(&asset_id).is_none()
+                && project.custom_assets.get(&asset_id).is_none()
+            {
                 return Err(SessionError::AssetNotFound(asset_id.0));
             }
-            project.image_overrides.insert(asset_id, spec);
+            let mut merged = project
+                .image_overrides
+                .get(&asset_id)
+                .cloned()
+                .unwrap_or_default();
+            merged.apply_patch(patch);
+            merged.validate().map_err(SessionError::InvalidInput)?;
+            project.image_overrides.insert(asset_id, merged.clone());
             self.compiled_cache.clear();
-            Ok(())
+            Ok(merged)
         })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
         self.record_result("configure_image", &sw, res, |_| {
             "updated image print spec".to_string()
         })
@@ -628,107 +842,138 @@ impl QuireSession {
         patch: TypographyPatch,
     ) -> Result<VolumeSettingsView, SessionError> {
         let sw = Stopwatch::start();
+        let snap = self.capture_snapshot("set_typography");
         let res = (|| {
             {
                 let project = self.project_mut()?;
                 let vol = project
-                    .volume_mut(volume_id)
+                    .volume(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
 
+                let mut next_layout = vol.layout.clone();
+                let mut next_toc = vol.toc.clone();
+
                 if let Some(v) = patch.trim_width_mm {
-                    vol.layout.trim_width_mm = v;
+                    next_layout.trim_width_mm = v;
                 }
                 if let Some(v) = patch.trim_height_mm {
-                    vol.layout.trim_height_mm = v;
+                    next_layout.trim_height_mm = v;
                 }
                 if let Some(v) = patch.margin_inner_mm {
-                    vol.layout.margin_inner_mm = v;
+                    next_layout.margin_inner_mm = v;
                 }
                 if let Some(v) = patch.margin_outer_mm {
-                    vol.layout.margin_outer_mm = v;
+                    next_layout.margin_outer_mm = v;
                 }
                 if let Some(v) = patch.margin_top_mm {
-                    vol.layout.margin_top_mm = v;
+                    next_layout.margin_top_mm = v;
                 }
                 if let Some(v) = patch.margin_bottom_mm {
-                    vol.layout.margin_bottom_mm = v;
+                    next_layout.margin_bottom_mm = v;
                 }
                 if let Some(v) = patch.font_family {
-                    vol.layout.font_family = v;
+                    next_layout.font_family = v;
                 }
                 if let Some(v) = patch.font_size_pt {
-                    vol.layout.font_size_pt = v;
+                    next_layout.font_size_pt = v;
                 }
                 if let Some(v) = patch.leading_pt {
-                    vol.layout.leading_pt = v;
+                    next_layout.leading_pt = v;
                 }
                 if let Some(v) = patch.indent_em {
-                    vol.layout.indent_em = v;
+                    next_layout.indent_em = v;
                 }
                 if let Some(v) = patch.chapter_start {
-                    vol.layout.chapter_start = v;
+                    next_layout.chapter_start = v;
                 }
                 if let Some(v) = patch.chapter_break_space_mm {
-                    vol.layout.chapter_break_space_mm = v;
+                    next_layout.chapter_break_space_mm = v;
                 }
                 if let Some(v) = patch.chapter_top_space_mm {
-                    vol.layout.chapter_top_space_mm = v;
+                    next_layout.chapter_top_space_mm = v;
                 }
                 if let Some(v) = patch.chapter_heading_style {
-                    vol.layout.chapter_heading_style = v;
+                    next_layout.chapter_heading_style = v;
                 }
                 if let Some(v) = patch.include_title_page {
-                    vol.layout.include_title_page = v;
+                    next_layout.include_title_page = v;
                 }
                 if let Some(v) = patch.justify {
-                    vol.layout.justify = v;
+                    next_layout.justify = v;
                 }
                 if let Some(v) = patch.hyphenate {
-                    vol.layout.hyphenate = v;
+                    next_layout.hyphenate = v;
                 }
                 if let Some(v) = patch.widow_orphan_control {
-                    vol.layout.widow_orphan_control = v;
+                    next_layout.widow_orphan_control = v;
                 }
                 if let Some(v) = patch.running_headers {
-                    vol.layout.running_headers = v;
+                    next_layout.running_headers = v;
                 }
                 if let Some(v) = patch.folio_position {
-                    vol.layout.folio_position = v;
+                    next_layout.folio_position = v;
                 }
                 if let Some(v) = patch.include_toc {
-                    vol.toc.enabled = v;
+                    next_toc.enabled = v;
                 }
                 if let Some(tp) = patch.toc {
                     if let Some(e) = tp.enabled {
-                        vol.toc.enabled = e;
+                        next_toc.enabled = e;
                     }
                     if let Some(t) = tp.title {
-                        vol.toc.title = t;
+                        next_toc.title = t;
                     }
                     if let Some(s) = tp.style {
-                        vol.toc.style = s;
+                        next_toc.style = s;
                     }
                     if let Some(d) = tp.depth {
-                        vol.toc.depth = d.clamp(1, 3);
+                        next_toc.depth = d;
                     }
                 }
                 if let Some(v) = patch.scene_break_glyph {
-                    vol.layout.scene_break_glyph = v;
+                    next_layout.scene_break_glyph = v;
                 }
                 if let Some(v) = patch.scene_break_asset {
-                    vol.layout.scene_break_asset = v;
+                    next_layout.scene_break_asset = v;
                 }
                 if let Some(v) = patch.drop_cap {
-                    vol.layout.drop_cap = v;
+                    next_layout.drop_cap = v;
                 }
-                for (nid, ov) in patch.chapter_overrides {
-                    vol.layout.chapter_overrides.insert(nid, ov);
+                if patch.clear_chapter_overrides == Some(true) {
+                    next_layout.chapter_overrides.clear();
                 }
+                for (nid, maybe_ov) in patch.chapter_overrides {
+                    match maybe_ov {
+                        Some(ov) => {
+                            next_layout.chapter_overrides.insert(nid, ov);
+                        }
+                        None => {
+                            next_layout.chapter_overrides.remove(&nid);
+                        }
+                    }
+                }
+
+                // Validate candidate settings strictly BEFORE mutating live volume.
+                next_toc.validate().map_err(SessionError::InvalidInput)?;
+                next_layout
+                    .validate(Some(&project.work.assets), Some(&project.custom_assets))
+                    .map_err(SessionError::InvalidInput)?;
+
+                let vol_mut = project
+                    .volume_mut(volume_id)
+                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                vol_mut.layout = next_layout;
+                vol_mut.toc = next_toc;
             }
 
             self.compiled_cache.remove(&volume_id);
             self.get_volume_settings(volume_id)
         })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
         self.record_result("set_typography", &sw, res, |v| {
             format!(
                 "vol={} size={}pt leading={}pt",
@@ -743,55 +988,75 @@ impl QuireSession {
         patch: ImpositionPatch,
     ) -> Result<VolumeSettingsView, SessionError> {
         let sw = Stopwatch::start();
+        let snap = self.capture_snapshot("set_imposition");
         let res = (|| {
             {
                 let project = self.project_mut()?;
                 let vol = project
-                    .volume_mut(volume_id)
+                    .volume(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                let mut next_imp = vol.imposition.clone();
+                let mut next_caliper = vol.paper_caliper_mm;
 
                 if let Some(v) = patch.sheet_width_mm {
-                    vol.imposition.sheet_width_mm = v;
+                    next_imp.sheet_width_mm = v;
                 }
                 if let Some(v) = patch.sheet_height_mm {
-                    vol.imposition.sheet_height_mm = v;
+                    next_imp.sheet_height_mm = v;
                 }
                 if let Some(v) = patch.sheets_per_signature {
-                    vol.imposition.sheets_per_signature =
-                        v.clamp(1, crate::impose::MAX_SHEETS_PER_SIGNATURE);
+                    next_imp.sheets_per_signature = v;
                 }
                 if let Some(v) = patch.balance_signatures {
-                    vol.imposition.balance_signatures = v;
+                    next_imp.balance_signatures = v;
                 }
                 if let Some(v) = patch.flip_edge {
-                    vol.imposition.flip_edge = v;
+                    next_imp.flip_edge = v;
                 }
                 if let Some(v) = patch.creep_mm {
-                    vol.imposition.creep_mm = v;
+                    next_imp.creep_mm = v;
                 }
                 if let Some(v) = patch.back_offset_x_mm {
-                    vol.imposition.back_offset_x_mm = v;
+                    next_imp.back_offset_x_mm = v;
                 }
                 if let Some(v) = patch.back_offset_y_mm {
-                    vol.imposition.back_offset_y_mm = v;
+                    next_imp.back_offset_y_mm = v;
                 }
                 if let Some(v) = patch.fold_marks {
-                    vol.imposition.fold_marks = v;
+                    next_imp.fold_marks = v;
                 }
                 if let Some(v) = patch.trim_marks {
-                    vol.imposition.trim_marks = v;
+                    next_imp.trim_marks = v;
                 }
                 if let Some(v) = patch.collation_marks {
-                    vol.imposition.collation_marks = v;
+                    next_imp.collation_marks = v;
                 }
                 if let Some(v) = patch.paper_caliper_mm {
-                    vol.paper_caliper_mm = v.clamp(0.04, 0.4);
+                    if !v.is_finite() || !(0.04..=0.4).contains(&v) {
+                        return Err(SessionError::InvalidInput(format!(
+                            "paper_caliper_mm must be between 0.04 and 0.4 mm (got {v})"
+                        )));
+                    }
+                    next_caliper = v;
                 }
+
+                next_imp.validate().map_err(SessionError::InvalidInput)?;
+
+                let vol_mut = project
+                    .volume_mut(volume_id)
+                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                vol_mut.imposition = next_imp;
+                vol_mut.paper_caliper_mm = next_caliper;
             }
 
             self.compiled_cache.remove(&volume_id);
             self.get_volume_settings(volume_id)
         })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
         self.record_result("set_imposition", &sw, res, |v| {
             format!(
                 "vol={} sig_sheets={} creep={}mm",
@@ -802,7 +1067,8 @@ impl QuireSession {
 
     /// Explicit, reversible helper that applies subtle per-chapter `leading_delta_pt` / `tracking_em`
     /// overrides strictly to chapters flagged with 1–4 line trailing pages, re-compiles to verify
-    /// exact impact, and reverts cleanly if `dry_run = true`.
+    /// exact impact, keeps ONLY overrides that actually resolved their chapter, and leaves live
+    /// state completely untouched on `dry_run = true` or compile error.
     pub fn nudge_trailing_pages(
         &mut self,
         volume_id: u32,
@@ -811,17 +1077,37 @@ impl QuireSession {
         dry_run: bool,
     ) -> Result<NudgeReport, SessionError> {
         let sw = Stopwatch::start();
+        let snap = if dry_run {
+            None
+        } else {
+            self.capture_snapshot("nudge_trailing_pages")
+        };
         let res = (|| {
             let before = self.compile_and_inspect(volume_id)?;
 
             let max_lead = max_leading_delta_pt.abs().clamp(0.1, 1.2);
             let max_track = max_tracking_em.abs().clamp(0.0, 0.025);
 
+            // Look up chapter page lengths so long chapters receive a proportionally gentler nudge.
+            let pages_by_chapter: BTreeMap<NodeId, usize> = before
+                .chapters
+                .iter()
+                .map(|c| (c.node_id, c.end_page.saturating_sub(c.start_page) + 1))
+                .collect();
+
             let mut planned: Vec<(NodeId, String, usize, f64, f64)> = Vec::new();
             for stp in &before.short_trailing_pages {
-                let frac = (stp.trailing_lines as f64 / 4.0).clamp(0.35, 1.0);
-                let lead_delta = -((max_lead * frac) * 100.0).round() / 100.0;
-                let track_delta = -((max_track * frac) * 10000.0).round() / 10000.0;
+                let ch_pages = pages_by_chapter
+                    .get(&stp.node_id)
+                    .copied()
+                    .unwrap_or(4)
+                    .max(2) as f64;
+                // Gentle target: ~0.08–0.12 pt per trailing line distributed over chapter length.
+                let needed_lead =
+                    ((stp.trailing_lines as f64 * 0.65) / ch_pages).clamp(0.12, max_lead);
+                let frac = (needed_lead / max_lead).clamp(0.25, 1.0);
+                let lead_delta = -((needed_lead * 100.0).round() / 100.0);
+                let track_delta = -((max_track * frac * 10000.0).round() / 10000.0);
                 planned.push((
                     stp.node_id,
                     stp.title.clone(),
@@ -845,7 +1131,6 @@ impl QuireSession {
                 });
             }
 
-            // Compile against a cloned candidate volume so errors or dry-runs never mutate live state.
             let compiled_candidate = {
                 let project = self.project()?;
                 let mut candidate_vol = project
@@ -872,14 +1157,14 @@ impl QuireSession {
                 )?
             };
 
-            let after = compiled_candidate.diagnostics.clone();
-            let remaining_ids: std::collections::HashSet<NodeId> = after
+            let after_pass1 = compiled_candidate.diagnostics.clone();
+            let remaining_ids: std::collections::HashSet<NodeId> = after_pass1
                 .short_trailing_pages
                 .iter()
                 .map(|s| s.node_id)
                 .collect();
 
-            let actions = planned
+            let actions: Vec<NudgeAction> = planned
                 .iter()
                 .map(|(nid, title, lines, ld, td)| NudgeAction {
                     node_id: *nid,
@@ -891,31 +1176,55 @@ impl QuireSession {
                 })
                 .collect();
 
-            if !dry_run {
-                let vol = self
-                    .project_mut()?
-                    .volume_mut(volume_id)
-                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                for &(nid, _, _, ld, td) in &planned {
-                    let entry = vol.layout.chapter_overrides.entry(nid).or_default();
-                    entry.leading_delta_pt = ld;
-                    entry.tracking_em = td;
+            let resolved_actions: Vec<&NudgeAction> =
+                actions.iter().filter(|a| a.resolved).collect();
+            let had_unresolved = resolved_actions.len() < actions.len();
+
+            // Commit ONLY overrides that actually resolved a short trailing page (never leave useless no-op overrides).
+            let final_after = if !dry_run {
+                if !resolved_actions.is_empty() {
+                    let project = self.project_mut()?;
+                    let vol = project
+                        .volume_mut(volume_id)
+                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                    for act in &resolved_actions {
+                        let entry = vol.layout.chapter_overrides.entry(act.node_id).or_default();
+                        entry.leading_delta_pt = act.leading_delta_pt;
+                        entry.tracking_em = act.tracking_em;
+                    }
+                    if had_unresolved {
+                        self.compiled_cache.remove(&volume_id);
+                        self.compile_and_inspect(volume_id)?
+                    } else {
+                        self.compiled_cache.insert(volume_id, compiled_candidate);
+                        after_pass1
+                    }
+                } else {
+                    before.clone()
                 }
-                self.compiled_cache.insert(volume_id, compiled_candidate);
-            }
+            } else {
+                after_pass1
+            };
 
             Ok(NudgeReport {
                 dry_run,
                 volume_id,
                 before_pages: before.total_pages,
-                after_pages: after.total_pages,
+                after_pages: final_after.total_pages,
                 before_short_trailing: before.short_trailing_pages.len(),
-                after_short_trailing: after.short_trailing_pages.len(),
+                after_short_trailing: final_after.short_trailing_pages.len(),
                 before_sheets: before.signature_plan.total_sheets,
-                after_sheets: after.signature_plan.total_sheets,
+                after_sheets: final_after.signature_plan.total_sheets,
                 actions,
             })
         })();
+        if let Ok(ref r) = res
+            && !dry_run
+            && r.actions.iter().any(|a| a.resolved)
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
         self.record_result("nudge_trailing_pages", &sw, res, |r| {
             format!(
                 "vol={volume_id} dry_run={dry_run} pages={}->{} short={}->{}",
@@ -935,16 +1244,32 @@ impl QuireSession {
     ) -> Result<ChapterPreview, SessionError> {
         let sw = Stopwatch::start();
         let res = (|| {
+            if !(1..=20).contains(&max_pages) {
+                return Err(SessionError::InvalidInput(format!(
+                    "max_pages must be between 1 and 20 (got {max_pages})"
+                )));
+            }
             let project = self.project()?;
             let vol = project
                 .volume(volume_id)
                 .ok_or(SessionError::VolumeNotFound(volume_id))?;
             let target_id = match node_id {
-                Some(id) => id,
-                None => *vol
-                    .node_ids
-                    .first()
-                    .ok_or(SessionError::EmptyVolume(volume_id))?,
+                Some(id) => {
+                    let expanded = project
+                        .work
+                        .expand_node_ids(&[id])
+                        .map_err(SessionError::InvalidInput)?;
+                    *expanded.first().ok_or(SessionError::NodeNotFound(id.0))?
+                }
+                None => {
+                    let expanded = project
+                        .work
+                        .expand_node_ids(&vol.node_ids)
+                        .map_err(SessionError::InvalidInput)?;
+                    *expanded
+                        .first()
+                        .ok_or(SessionError::EmptyVolume(volume_id))?
+                }
             };
             let node = project
                 .work
@@ -979,6 +1304,39 @@ impl QuireSession {
             let vol = project
                 .volume(volume_id)
                 .ok_or(SessionError::VolumeNotFound(volume_id))?;
+
+            vol.layout
+                .validate(Some(&project.work.assets), Some(&project.custom_assets))
+                .map_err(SessionError::InvalidInput)?;
+            vol.toc.validate().map_err(SessionError::InvalidInput)?;
+            vol.imposition
+                .validate()
+                .map_err(SessionError::InvalidInput)?;
+
+            // Pre-compile memory/size guardrail so compiling an unsplit 2.7M-word webnovel
+            // returns an actionable error instead of OOM-killing the process.
+            let expanded = project
+                .work
+                .expand_node_ids(&vol.node_ids)
+                .map_err(SessionError::InvalidInput)?;
+            let mut total_words = 0usize;
+            let mut est_pages = 0.0f64;
+            for &nid in &expanded {
+                if let Some(n) = project.work.find_node(nid) {
+                    total_words = total_words.saturating_add(n.word_count());
+                    est_pages += estimate_node_pages(n, &vol.layout);
+                }
+            }
+            let est_pages_rounded = est_pages.round() as usize;
+            if total_words > MAX_COMPILE_WORDS || est_pages_rounded > MAX_COMPILE_EST_PAGES {
+                return Err(SessionError::VolumeTooLarge {
+                    volume_id,
+                    words: total_words,
+                    estimated_pages: est_pages_rounded,
+                    max_words: MAX_COMPILE_WORDS,
+                    max_pages: MAX_COMPILE_EST_PAGES,
+                });
+            }
 
             let compiled = compile_book_with_library(
                 &project.work,
@@ -1024,6 +1382,7 @@ impl QuireSession {
                 .ok_or(SessionError::VolumeNotFound(volume_id))?
                 .imposition
                 .clone();
+            imp_spec.validate().map_err(SessionError::InvalidInput)?;
             let raw_pdf = &self
                 .compiled_cache
                 .get(&volume_id)
@@ -1051,15 +1410,18 @@ impl QuireSession {
             let spec = match (&self.project, volume_id) {
                 (Some(p), Some(vid)) => p
                     .volume(vid)
-                    .map(|v| v.imposition.clone())
-                    .unwrap_or_default(),
+                    .ok_or(SessionError::VolumeNotFound(vid))?
+                    .imposition
+                    .clone(),
+                (None, Some(vid)) => return Err(SessionError::VolumeNotFound(vid)),
                 (Some(p), None) => p
                     .volumes
                     .first()
                     .map(|v| v.imposition.clone())
                     .unwrap_or_default(),
-                (None, _) => Default::default(),
+                (None, None) => Default::default(),
             };
+            spec.validate().map_err(SessionError::InvalidInput)?;
             Ok(generate_calibration_sheet_pdf(&spec)?)
         })();
         self.record_result("generate_calibration_sheet", &sw, res, |b| {
