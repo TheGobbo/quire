@@ -209,7 +209,6 @@ fn parse_container_opf_path<R: Read + std::io::Seek>(
 
 fn parse_opf(xml: &str, opf_dir: &str) -> Result<OpfData, ImportError> {
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
 
     let mut metadata = WorkMetadata::default();
     let mut manifest = HashMap::new();
@@ -276,7 +275,7 @@ fn parse_opf(xml: &str, opf_dir: &str) -> Result<OpfData, ImportError> {
                 if tag == "metadata" {
                     in_metadata = false;
                 } else if current_meta_tag.as_deref() == Some(tag) {
-                    let val = meta_text.trim().to_string();
+                    let val = collapse_ws(&meta_text);
                     if !val.is_empty() {
                         match tag {
                             "title" if metadata.title.is_empty() => metadata.title = val,
@@ -370,7 +369,6 @@ fn load_toc<R: Read + std::io::Seek>(
 
 fn parse_ncx(xml: &str, ncx_dir: &str) -> Vec<TocEntry> {
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
     let mut entries = Vec::new();
 
     let mut in_nav_map = false;
@@ -512,6 +510,14 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
     let mut in_blockquote = false;
     let mut quote_blocks: Vec<Block> = Vec::new();
 
+    let mut table_depth: usize = 0;
+    let mut table_headers: Vec<Vec<Inline>> = Vec::new();
+    let mut table_rows: Vec<Vec<Vec<Inline>>> = Vec::new();
+    let mut cur_row: Vec<Vec<Inline>> = Vec::new();
+    let mut cur_row_is_header = false;
+    let mut in_cell = false;
+    let mut cell_inlines: Vec<Inline> = Vec::new();
+
     let mut active_heading: Option<u8> = None;
     let mut active_para = false;
     let mut inlines: Vec<Inline> = Vec::new();
@@ -542,7 +548,15 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
             *active_para = false;
             let cleaned = normalize_inlines(std::mem::take(inlines));
             if !cleaned.is_empty() {
-                target.push(Block::Paragraph(cleaned));
+                let mut plain = String::new();
+                for i in &cleaned {
+                    i.plain_text(&mut plain);
+                }
+                if is_text_scene_break(&plain) {
+                    target.push(Block::SceneBreak);
+                } else {
+                    target.push(Block::Paragraph(cleaned));
+                }
             }
         } else {
             inlines.clear();
@@ -591,7 +605,39 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                 }
 
                 match tag.as_str() {
-                    "p" | "li" => {
+                    "table" => {
+                        if table_depth == 0 {
+                            flush_text_block(
+                                &mut active_heading,
+                                &mut active_para,
+                                &mut inlines,
+                                in_blockquote,
+                                &mut quote_blocks,
+                                &mut cur_blocks,
+                            );
+                            table_headers.clear();
+                            table_rows.clear();
+                            cur_row.clear();
+                            cur_row_is_header = false;
+                            in_cell = false;
+                            cell_inlines.clear();
+                        }
+                        table_depth += 1;
+                    }
+                    "tr" if table_depth == 1 => {
+                        cur_row.clear();
+                        cur_row_is_header = false;
+                    }
+                    "th" if table_depth == 1 => {
+                        cur_row_is_header = true;
+                        in_cell = true;
+                        cell_inlines.clear();
+                    }
+                    "td" if table_depth == 1 => {
+                        in_cell = true;
+                        cell_inlines.clear();
+                    }
+                    "p" | "li" if table_depth == 0 => {
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
@@ -602,7 +648,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         );
                         active_para = true;
                     }
-                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if table_depth == 0 => {
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
@@ -614,7 +660,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         let lvl = tag.as_bytes()[1].saturating_sub(b'0').clamp(1, 6);
                         active_heading = Some(lvl);
                     }
-                    "blockquote" => {
+                    "blockquote" if table_depth == 0 => {
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
@@ -628,7 +674,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     "em" | "i" => em_depth += 1,
                     "strong" | "b" => strong_depth += 1,
                     "sup" => sup_depth += 1,
-                    "hr" => {
+                    "hr" if table_depth == 0 => {
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
@@ -640,7 +686,9 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         cur_blocks.push(Block::SceneBreak);
                     }
                     "br" => {
-                        if active_para || active_heading.is_some() {
+                        if in_cell {
+                            cell_inlines.push(Inline::LineBreak);
+                        } else if active_para || active_heading.is_some() {
                             inlines.push(Inline::LineBreak);
                         }
                     }
@@ -687,11 +735,13 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
 
                 match tag.as_str() {
                     "br" => {
-                        if active_para || active_heading.is_some() {
+                        if in_cell {
+                            cell_inlines.push(Inline::LineBreak);
+                        } else if active_para || active_heading.is_some() {
                             inlines.push(Inline::LineBreak);
                         }
                     }
-                    "hr" => {
+                    "hr" if table_depth == 0 => {
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
@@ -722,11 +772,15 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                 if in_title {
                     html_title.push_str(txt);
                 } else if !in_head && skip_depth == 0 {
-                    if !active_para && active_heading.is_none() && !txt.trim().is_empty() {
-                        active_para = true;
-                    }
-                    if active_para || active_heading.is_some() {
-                        push_styled_text(&mut inlines, txt, em_depth, strong_depth, sup_depth);
+                    if in_cell {
+                        push_styled_text(&mut cell_inlines, txt, em_depth, strong_depth, sup_depth);
+                    } else if table_depth == 0 {
+                        if !active_para && active_heading.is_none() && !txt.trim().is_empty() {
+                            active_para = true;
+                        }
+                        if active_para || active_heading.is_some() {
+                            push_styled_text(&mut inlines, txt, em_depth, strong_depth, sup_depth);
+                        }
                     }
                 }
             }
@@ -735,8 +789,18 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                 push_entity_ref(e.as_ref(), &mut decoded);
                 if in_title {
                     html_title.push_str(&decoded);
-                } else if !in_head && skip_depth == 0 && (active_para || active_heading.is_some()) {
-                    push_styled_text(&mut inlines, &decoded, em_depth, strong_depth, sup_depth);
+                } else if !in_head && skip_depth == 0 {
+                    if in_cell {
+                        push_styled_text(
+                            &mut cell_inlines,
+                            &decoded,
+                            em_depth,
+                            strong_depth,
+                            sup_depth,
+                        );
+                    } else if table_depth == 0 && (active_para || active_heading.is_some()) {
+                        push_styled_text(&mut inlines, &decoded, em_depth, strong_depth, sup_depth);
+                    }
                 }
             }
             Ok(Event::End(e)) => {
@@ -745,7 +809,47 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     "head" => in_head = false,
                     "title" => in_title = false,
                     "script" | "style" => skip_depth = skip_depth.saturating_sub(1),
-                    "p" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                    "td" | "th" if table_depth == 1 => {
+                        if in_cell {
+                            in_cell = false;
+                            cur_row.push(normalize_inlines(std::mem::take(&mut cell_inlines)));
+                        }
+                    }
+                    "tr" if table_depth == 1 => {
+                        if in_cell {
+                            in_cell = false;
+                            cur_row.push(normalize_inlines(std::mem::take(&mut cell_inlines)));
+                        }
+                        let has_text = cur_row.iter().any(|c| !c.is_empty());
+                        if has_text {
+                            if cur_row_is_header
+                                && table_headers.is_empty()
+                                && table_rows.is_empty()
+                            {
+                                table_headers = std::mem::take(&mut cur_row);
+                            } else {
+                                table_rows.push(std::mem::take(&mut cur_row));
+                            }
+                        } else {
+                            cur_row.clear();
+                        }
+                    }
+                    "table" => {
+                        if table_depth == 1 && (!table_headers.is_empty() || !table_rows.is_empty())
+                        {
+                            let target = if in_blockquote {
+                                &mut quote_blocks
+                            } else {
+                                &mut cur_blocks
+                            };
+                            target.push(Block::Table {
+                                headers: std::mem::take(&mut table_headers),
+                                rows: std::mem::take(&mut table_rows),
+                            });
+                        }
+                        table_depth = table_depth.saturating_sub(1);
+                    }
+                    "p" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if table_depth == 0 => {
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
@@ -755,7 +859,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             &mut cur_blocks,
                         );
                     }
-                    "blockquote" => {
+                    "blockquote" if table_depth == 0 => {
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
@@ -793,9 +897,22 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
     );
 
     if cur_title.is_empty() {
-        let t = collapse_ws(&html_title);
-        if !t.is_empty() {
-            cur_title = t;
+        let is_image_only_plate =
+            !cur_blocks.is_empty() && cur_blocks.iter().all(|b| matches!(b, Block::Image { .. }));
+        if is_image_only_plate {
+            if let Some(Block::Image { alt, asset_id, .. }) = cur_blocks.first() {
+                let alt_clean = collapse_ws(alt);
+                cur_title = if !alt_clean.is_empty() {
+                    alt_clean
+                } else {
+                    file_stem(&asset_id.0)
+                };
+            }
+        } else {
+            let t = collapse_ws(&html_title);
+            if !t.is_empty() {
+                cur_title = t;
+            }
         }
     }
     if !cur_blocks.is_empty() || !cur_title.is_empty() {
@@ -896,16 +1013,68 @@ fn normalize_inlines(mut inlines: Vec<Inline>) -> Vec<Inline> {
 }
 
 fn strip_duplicate_leading_heading(mut blocks: Vec<Block>, title: &str) -> Vec<Block> {
-    if let Some(Block::Heading { content, .. }) = blocks.first() {
-        let mut h = String::new();
-        for i in content {
-            i.plain_text(&mut h);
+    let norm_title = normalize_heading_compare(title);
+    if norm_title.is_empty() {
+        return blocks;
+    }
+    let matches_first = match blocks.first() {
+        Some(Block::Heading { content, .. }) | Some(Block::Paragraph(content)) => {
+            let mut h = String::new();
+            for i in content {
+                i.plain_text(&mut h);
+            }
+            let norm_first = normalize_heading_compare(&h);
+            !norm_first.is_empty() && norm_first == norm_title
         }
-        if collapse_ws(&h).eq_ignore_ascii_case(&collapse_ws(title)) {
-            blocks.remove(0);
-        }
+        _ => false,
+    };
+    if matches_first {
+        blocks.remove(0);
     }
     blocks
+}
+
+fn normalize_heading_compare(s: &str) -> String {
+    collapse_ws(s)
+        .replace(['’', '‘'], "'")
+        .replace(['“', '”'], "\"")
+        .to_ascii_lowercase()
+}
+
+/// Recognizes standalone typographic scene-break paragraphs such as `* * *`, `***`,
+/// `— — —`, `~~~`, `• • •`, `~ ~ ~`, or `---` (zero letters/digits, >= 2 ornament chars).
+fn is_text_scene_break(plain: &str) -> bool {
+    let trimmed = plain.trim();
+    if trimmed.is_empty() || trimmed.len() > 40 {
+        return false;
+    }
+    let mut glyph_count = 0usize;
+    for ch in trimmed.chars() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        if matches!(
+            ch,
+            '*' | '•'
+                | '·'
+                | '~'
+                | '-'
+                | '–'
+                | '—'
+                | '§'
+                | '◊'
+                | '✦'
+                | '✧'
+                | '❦'
+                | '#'
+                | '+'
+        ) {
+            glyph_count += 1;
+        } else {
+            return false;
+        }
+    }
+    glyph_count >= 3
 }
 
 fn classify_node(path: &str, title: &str, is_first: bool) -> NodeKind {
@@ -1129,5 +1298,38 @@ mod tests {
             "OEBPS/cover-image.jpg"
         );
         assert_eq!(resolve_path("", "OEBPS/page-0.html"), "OEBPS/page-0.html");
+    }
+
+    #[test]
+    fn entity_spaces_preserved_in_opf_and_ncx_titles() {
+        let opf = r#"<package><metadata>
+            <dc:title>Bookbinders &amp; Librarians</dc:title>
+        </metadata></package>"#;
+        let parsed = parse_opf(opf, "OEBPS").unwrap();
+        assert_eq!(parsed.metadata.title, "Bookbinders & Librarians");
+
+        let ncx = r#"<ncx><navMap>
+            <navPoint><navLabel><text>Chapter 27: Siblings&#39; Dinner</text></navLabel><content src="ch27.xhtml"/></navPoint>
+            <navPoint><navLabel><text>1 + 1 &gt; 2</text></navLabel><content src="ch28.xhtml"/></navPoint>
+            <navPoint><navLabel><text>The Mysterious &#34;Philosopher&#34;</text></navLabel><content src="ch29.xhtml"/></navPoint>
+        </navMap></ncx>"#;
+        let toc = parse_ncx(ncx, "OEBPS");
+        assert_eq!(toc[0].label, "Chapter 27: Siblings' Dinner");
+        assert_eq!(toc[1].label, "1 + 1 > 2");
+        assert_eq!(toc[2].label, "The Mysterious \"Philosopher\"");
+    }
+
+    #[test]
+    fn scene_breaks_and_heading_dedup_recognized() {
+        assert!(is_text_scene_break("* * *"));
+        assert!(is_text_scene_break("~~~"));
+        assert!(!is_text_scene_break("Hello * world"));
+
+        let blocks = vec![
+            Block::Paragraph(vec![Inline::Text("Chapter 224: Title".into())]),
+            Block::Paragraph(vec![Inline::Text("Story begins.".into())]),
+        ];
+        let deduped = strip_duplicate_leading_heading(blocks, "Chapter 224: Title");
+        assert_eq!(deduped.len(), 1);
     }
 }
