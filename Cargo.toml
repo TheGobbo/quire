@@ -1,0 +1,54 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/quire-core",
+    "crates/quire-import-epub",
+    "crates/quire-wasm",
+    "crates/quire-cli",
+]
+
+[workspace.package]
+version = "2026.11.24"
+edition = "2024"
+license = "MIT"
+authors = ["Quire Contributors"]
+
+[workspace.dependencies]
+quire-core = { path = "crates/quire-core" }
+quire-import-epub = { path = "crates/quire-import-epub" }
+typst = "0.15.1"
+typst-layout = "0.15.1"
+typst-pdf = "0.15.1"
+typst-svg = "0.15.1"
+lopdf = { version = "0.47.0", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+quick-xml = { version = "0.42.0", features = ["escape-html"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+wasm-bindgen = "0.2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+strip = "symbols"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+strip = true

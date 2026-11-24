@@ -1,0 +1,13 @@
+[package]
+name = "quire-import-epub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+quire-core.workspace = true
+zip.workspace = true
+quick-xml.workspace = true
+
+[lints]
+workspace = true

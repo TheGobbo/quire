@@ -1,0 +1,217 @@
+use std::collections::BTreeMap;
+use std::io::Cursor;
+
+use image::{DynamicImage, GenericImageView, ImageFormat, Luma};
+use serde::{Deserialize, Serialize};
+
+use crate::model::{Asset, AssetId, ImagePlacement, ImageSpec, LayoutSpec};
+
+const MM_PER_INCH: f64 = 25.4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DpiSeverity {
+    Ok,
+    Low,
+    Critical,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageDiagnostic {
+    pub asset_id: AssetId,
+    pub mime: String,
+    pub size_bytes: usize,
+    pub width_px: Option<u32>,
+    pub height_px: Option<u32>,
+    pub placement: ImagePlacement,
+    pub grayscale: bool,
+    pub effective_dpi: Option<f64>,
+    pub severity: DpiSeverity,
+    pub note: Option<String>,
+}
+
+/// Inspects an image asset's pixel dimensions and computes its effective print DPI
+/// at the configured placement and trim geometry.
+pub fn inspect_image(
+    asset_id: &AssetId,
+    asset: &Asset,
+    spec: &ImageSpec,
+    layout: &LayoutSpec,
+) -> ImageDiagnostic {
+    if asset.mime.eq_ignore_ascii_case("image/svg+xml") {
+        return ImageDiagnostic {
+            asset_id: asset_id.clone(),
+            mime: asset.mime.clone(),
+            size_bytes: asset.bytes.len(),
+            width_px: None,
+            height_px: None,
+            placement: spec.placement,
+            grayscale: spec.grayscale,
+            effective_dpi: None,
+            severity: DpiSeverity::Ok,
+            note: Some("vector SVG (resolution-independent)".into()),
+        };
+    }
+
+    let dims = image::ImageReader::new(Cursor::new(&asset.bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|r| r.into_dimensions().ok());
+
+    let Some((w_px, h_px)) = dims else {
+        return ImageDiagnostic {
+            asset_id: asset_id.clone(),
+            mime: asset.mime.clone(),
+            size_bytes: asset.bytes.len(),
+            width_px: None,
+            height_px: None,
+            placement: spec.placement,
+            grayscale: spec.grayscale,
+            effective_dpi: None,
+            severity: DpiSeverity::Low,
+            note: Some("could not decode raster dimensions".into()),
+        };
+    };
+
+    let body_w_mm =
+        (layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm).max(10.0);
+    let body_h_mm =
+        (layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm).max(10.0);
+
+    let (target_w_mm, target_h_mm) = match spec.placement {
+        ImagePlacement::Hidden => {
+            return ImageDiagnostic {
+                asset_id: asset_id.clone(),
+                mime: asset.mime.clone(),
+                size_bytes: asset.bytes.len(),
+                width_px: Some(w_px),
+                height_px: Some(h_px),
+                placement: spec.placement,
+                grayscale: spec.grayscale,
+                effective_dpi: None,
+                severity: DpiSeverity::Ok,
+                note: Some("hidden from print".into()),
+            };
+        }
+        ImagePlacement::Inline => {
+            let w = body_w_mm * (spec.width_percent.clamp(10.0, 100.0) / 100.0);
+            let aspect = f64::from(h_px) / f64::from(w_px.max(1));
+            let h = (w * aspect).min(body_h_mm * 0.85);
+            let actual_w = (h / aspect.max(1e-6)).min(w);
+            (actual_w, h)
+        }
+        ImagePlacement::FullPagePlate => {
+            let aspect = f64::from(h_px) / f64::from(w_px.max(1));
+            let w_from_h = body_h_mm / aspect.max(1e-6);
+            if w_from_h <= body_w_mm {
+                (w_from_h, body_h_mm)
+            } else {
+                (body_w_mm, body_w_mm * aspect)
+            }
+        }
+    };
+
+    let dpi_x = f64::from(w_px) / (target_w_mm / MM_PER_INCH).max(0.01);
+    let dpi_y = f64::from(h_px) / (target_h_mm / MM_PER_INCH).max(0.01);
+    let dpi = dpi_x.min(dpi_y);
+
+    let (severity, note) = if dpi < 150.0 {
+        (
+            DpiSeverity::Critical,
+            Some(format!(
+                "low print resolution ({dpi:.0} DPI < 150); reduce width_percent or use a higher-res source"
+            )),
+        )
+    } else if dpi < 200.0 {
+        (
+            DpiSeverity::Low,
+            Some(format!(
+                "borderline print resolution ({dpi:.0} DPI < 200; 300 DPI recommended for laser print)"
+            )),
+        )
+    } else {
+        (DpiSeverity::Ok, None)
+    };
+
+    ImageDiagnostic {
+        asset_id: asset_id.clone(),
+        mime: asset.mime.clone(),
+        size_bytes: asset.bytes.len(),
+        width_px: Some(w_px),
+        height_px: Some(h_px),
+        placement: spec.placement,
+        grayscale: spec.grayscale,
+        effective_dpi: Some((dpi * 10.0).round() / 10.0),
+        severity,
+        note,
+    }
+}
+
+/// Applies B&W laser grayscale conversion and brightness/contrast levels cleanup
+/// when requested by `ImageSpec`. Returns `(mime, bytes)` ready for Typst embedding.
+pub fn prepare_image_for_print(asset: &Asset, spec: &ImageSpec) -> (String, Vec<u8>) {
+    let needs_processing =
+        spec.grayscale || (spec.contrast - 1.0).abs() > 1e-3 || spec.brightness.abs() > 1e-3;
+
+    if !needs_processing || asset.mime.eq_ignore_ascii_case("image/svg+xml") {
+        return (asset.mime.clone(), asset.bytes.clone());
+    }
+
+    let Ok(img) = image::load_from_memory(&asset.bytes) else {
+        return (asset.mime.clone(), asset.bytes.clone());
+    };
+
+    let contrast = spec.contrast.clamp(0.1, 4.0);
+    let brightness = spec.brightness.clamp(-1.0, 1.0) * 255.0;
+
+    let adjust = |v: u8| -> u8 {
+        let centered = (f32::from(v) - 128.0) * contrast + 128.0 + brightness;
+        centered.clamp(0.0, 255.0).round() as u8
+    };
+
+    let processed: DynamicImage = if spec.grayscale {
+        let mut gray = img.to_luma8();
+        for Luma([p]) in gray.pixels_mut() {
+            *p = adjust(*p);
+        }
+        DynamicImage::ImageLuma8(gray)
+    } else {
+        let (w, h) = img.dimensions();
+        let mut rgba = img.to_rgba8();
+        for px in rgba.pixels_mut() {
+            px[0] = adjust(px[0]);
+            px[1] = adjust(px[1]);
+            px[2] = adjust(px[2]);
+        }
+        let _ = (w, h);
+        DynamicImage::ImageRgba8(rgba)
+    };
+
+    let mut out = Cursor::new(Vec::new());
+    if processed.write_to(&mut out, ImageFormat::Png).is_ok() {
+        ("image/png".to_string(), out.into_inner())
+    } else {
+        (asset.mime.clone(), asset.bytes.clone())
+    }
+}
+
+/// Inspects all image assets referenced by a set of blocks/nodes.
+pub fn inspect_referenced_images(
+    referenced_ids: &[AssetId],
+    assets: &crate::model::AssetStore,
+    overrides: &BTreeMap<AssetId, ImageSpec>,
+    layout: &LayoutSpec,
+) -> Vec<ImageDiagnostic> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for id in referenced_ids {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        if let Some(asset) = assets.get(id) {
+            let spec = overrides.get(id).cloned().unwrap_or_default();
+            out.push(inspect_image(id, asset, &spec, layout));
+        }
+    }
+    out
+}

@@ -1,0 +1,1133 @@
+use std::collections::HashMap;
+use std::io::{Cursor, Read};
+
+use quick_xml::Reader;
+use quick_xml::escape::unescape;
+use quick_xml::events::{BytesStart, Event};
+use zip::ZipArchive;
+
+use quire_core::importer::{ImportError, Importer};
+use quire_core::model::{
+    AssetId, Block, Inline, LiteraryNode, NodeId, NodeKind, Work, WorkMetadata,
+};
+
+/// Per-entry decompressed byte limit inside an EPUB (64 MiB).
+const MAX_EPUB_ENTRY_BYTES: usize = 64 * 1024 * 1024;
+/// Aggregate decompressed byte budget across an entire EPUB (256 MiB).
+const MAX_EPUB_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+
+struct ZipBudget {
+    remaining_total: usize,
+}
+
+impl ZipBudget {
+    fn new() -> Self {
+        Self {
+            remaining_total: MAX_EPUB_TOTAL_BYTES,
+        }
+    }
+}
+
+/// v1 EPUB importer (supports EPUB 2 NCX and EPUB 3 Nav, per-file chapters and fragment-split multi-chapter XHTML).
+pub struct EpubImporter;
+
+impl Importer for EpubImporter {
+    fn format_id(&self) -> &'static str {
+        "epub"
+    }
+
+    fn can_import(&self, filename: &str, head: &[u8]) -> bool {
+        let is_zip = head.len() >= 4 && &head[..4] == b"PK\x03\x04";
+        is_zip && filename.to_ascii_lowercase().ends_with(".epub")
+    }
+
+    fn import(&self, bytes: &[u8]) -> Result<Work, ImportError> {
+        let mut archive = ZipArchive::new(Cursor::new(bytes))
+            .map_err(|e| ImportError::InvalidArchive(e.to_string()))?;
+        let mut budget = ZipBudget::new();
+
+        let opf_path = parse_container_opf_path(&mut archive, &mut budget)?;
+        let opf_dir = parent_dir(&opf_path);
+        let opf_xml = read_zip_string(&mut archive, &opf_path, &mut budget)?;
+        let opf = parse_opf(&opf_xml, &opf_dir)?;
+
+        let toc_entries = load_toc(&mut archive, &opf, &mut budget);
+        let mut toc_by_file: HashMap<String, Vec<TocEntry>> = HashMap::new();
+        for entry in toc_entries {
+            toc_by_file
+                .entry(entry.file_path.clone())
+                .or_default()
+                .push(entry);
+        }
+
+        let mut work = Work {
+            metadata: opf.metadata,
+            tree: Vec::new(),
+            assets: Default::default(),
+        };
+
+        let mut next_node_id = 1u32;
+        let mut seen_assets: HashMap<String, AssetId> = HashMap::new();
+        let mut raw_buf = Vec::with_capacity(32 * 1024);
+
+        for idref in &opf.spine {
+            let Some(item) = opf.manifest.get(idref) else {
+                return Err(ImportError::InvalidStructure(format!(
+                    "spine references unknown manifest idref '{idref}'"
+                )));
+            };
+            if !is_xhtml_media_type(&item.media_type) {
+                continue;
+            }
+
+            raw_buf.clear();
+            read_zip_into(&mut archive, &item.path, &mut raw_buf, &mut budget)?;
+            let xhtml = String::from_utf8_lossy(&raw_buf);
+            let file_dir = parent_dir(&item.path);
+            let file_toc = toc_by_file.get(&item.path);
+
+            let frag_splits: HashMap<&str, &str> = file_toc
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter_map(|e| {
+                            e.fragment
+                                .as_deref()
+                                .filter(|f| !f.is_empty())
+                                .map(|f| (f, e.label.as_str()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let use_fragment_splits = frag_splits.len() >= 2;
+            let default_title = file_toc
+                .and_then(|v| v.first())
+                .map(|e| e.label.clone())
+                .unwrap_or_default();
+
+            let sections = parse_xhtml_sections(
+                &xhtml,
+                &item.path,
+                &file_dir,
+                &default_title,
+                if use_fragment_splits {
+                    Some(&frag_splits)
+                } else {
+                    None
+                },
+                &mut archive,
+                &mut budget,
+                &opf.manifest_by_path,
+                &mut work.assets,
+                &mut seen_assets,
+            )?;
+
+            for (sec_idx, sec) in sections.into_iter().enumerate() {
+                if sec.blocks.is_empty() && sec.title.is_empty() {
+                    continue;
+                }
+                let title = if !sec.title.is_empty() {
+                    sec.title
+                } else {
+                    file_stem(&item.path)
+                };
+                let kind = classify_node(&item.path, &title, sec_idx == 0 && work.tree.is_empty());
+                let blocks = strip_duplicate_leading_heading(sec.blocks, &title);
+
+                work.tree.push(LiteraryNode {
+                    id: NodeId(next_node_id),
+                    kind,
+                    title,
+                    blocks,
+                    children: Vec::new(),
+                });
+                next_node_id += 1;
+            }
+        }
+
+        if work.metadata.title.is_empty() {
+            work.metadata.title = "Untitled".to_string();
+        }
+
+        Ok(work)
+    }
+}
+
+#[derive(Debug)]
+struct ManifestItem {
+    path: String,
+    media_type: String,
+}
+
+struct OpfData {
+    metadata: WorkMetadata,
+    manifest: HashMap<String, ManifestItem>,
+    manifest_by_path: HashMap<String, String>,
+    spine: Vec<String>,
+    toc_id: Option<String>,
+    nav_path: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct TocEntry {
+    label: String,
+    file_path: String,
+    fragment: Option<String>,
+}
+
+struct ParsedSection {
+    title: String,
+    blocks: Vec<Block>,
+}
+
+fn parse_container_opf_path<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    budget: &mut ZipBudget,
+) -> Result<String, ImportError> {
+    let xml = read_zip_string(archive, "META-INF/container.xml", budget)?;
+    let mut reader = Reader::from_str(&xml);
+    reader.config_mut().trim_text(true);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e))
+                if local_name(e.name().as_ref()) == "rootfile" =>
+            {
+                if let Some(path) = attr_value(&e, "full-path") {
+                    return Ok(normalize_path(&path));
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(ImportError::Parse(format!("container.xml: {e}"))),
+            _ => {}
+        }
+    }
+    Err(ImportError::InvalidStructure(
+        "META-INF/container.xml missing rootfile full-path".into(),
+    ))
+}
+
+fn parse_opf(xml: &str, opf_dir: &str) -> Result<OpfData, ImportError> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+
+    let mut metadata = WorkMetadata::default();
+    let mut manifest = HashMap::new();
+    let mut manifest_by_path = HashMap::new();
+    let mut spine = Vec::new();
+    let mut toc_id = None;
+    let mut nav_path = None;
+
+    let mut in_metadata = false;
+    let mut current_meta_tag: Option<String> = None;
+    let mut meta_text = String::new();
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let name = e.name();
+                let tag = local_name(name.as_ref());
+                match tag {
+                    "metadata" => in_metadata = true,
+                    "spine" => toc_id = attr_value(&e, "toc"),
+                    "item" => register_manifest_item(
+                        &e,
+                        opf_dir,
+                        &mut manifest,
+                        &mut manifest_by_path,
+                        &mut nav_path,
+                    ),
+                    "itemref" => {
+                        if let Some(idref) = attr_value(&e, "idref") {
+                            spine.push(idref);
+                        }
+                    }
+                    _ if in_metadata => {
+                        current_meta_tag = Some(tag.to_string());
+                        meta_text.clear();
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Empty(e)) => match local_name(e.name().as_ref()) {
+                "item" => register_manifest_item(
+                    &e,
+                    opf_dir,
+                    &mut manifest,
+                    &mut manifest_by_path,
+                    &mut nav_path,
+                ),
+                "itemref" => {
+                    if let Some(idref) = attr_value(&e, "idref") {
+                        spine.push(idref);
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Text(e)) if current_meta_tag.is_some() => {
+                meta_text.push_str(e.as_ref());
+            }
+            Ok(Event::GeneralRef(e)) if current_meta_tag.is_some() => {
+                push_entity_ref(e.as_ref(), &mut meta_text);
+            }
+            Ok(Event::End(e)) => {
+                let name = e.name();
+                let tag = local_name(name.as_ref());
+                if tag == "metadata" {
+                    in_metadata = false;
+                } else if current_meta_tag.as_deref() == Some(tag) {
+                    let val = meta_text.trim().to_string();
+                    if !val.is_empty() {
+                        match tag {
+                            "title" if metadata.title.is_empty() => metadata.title = val,
+                            "creator" => metadata.authors.push(val),
+                            "language" if metadata.language.is_none() => {
+                                metadata.language = Some(val);
+                            }
+                            "identifier" if metadata.identifier.is_none() => {
+                                metadata.identifier = Some(val);
+                            }
+                            _ => {}
+                        }
+                    }
+                    current_meta_tag = None;
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(ImportError::Parse(format!("OPF: {e}"))),
+            _ => {}
+        }
+    }
+
+    Ok(OpfData {
+        metadata,
+        manifest,
+        manifest_by_path,
+        spine,
+        toc_id,
+        nav_path,
+    })
+}
+
+fn register_manifest_item(
+    e: &BytesStart<'_>,
+    opf_dir: &str,
+    manifest: &mut HashMap<String, ManifestItem>,
+    manifest_by_path: &mut HashMap<String, String>,
+    nav_path: &mut Option<String>,
+) {
+    let Some(id) = attr_value(e, "id") else {
+        return;
+    };
+    let Some(href) = attr_value(e, "href") else {
+        return;
+    };
+    let media_type = attr_value(e, "media-type").unwrap_or_default();
+    let properties = attr_value(e, "properties").unwrap_or_default();
+    let path = resolve_path(opf_dir, &href);
+
+    if properties.split_whitespace().any(|p| p == "nav") {
+        *nav_path = Some(path.clone());
+    }
+    manifest_by_path.insert(path.clone(), media_type.clone());
+    manifest.insert(id, ManifestItem { path, media_type });
+}
+
+fn load_toc<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    opf: &OpfData,
+    budget: &mut ZipBudget,
+) -> Vec<TocEntry> {
+    let ncx_path = opf
+        .toc_id
+        .as_deref()
+        .and_then(|id| opf.manifest.get(id))
+        .map(|m| m.path.clone())
+        .or_else(|| {
+            opf.manifest
+                .values()
+                .find(|m| m.media_type == "application/x-dtbncx+xml")
+                .map(|m| m.path.clone())
+        });
+
+    if let Some(path) = ncx_path
+        && let Ok(xml) = read_zip_string(archive, &path, budget)
+    {
+        let entries = parse_ncx(&xml, &parent_dir(&path));
+        if !entries.is_empty() {
+            return entries;
+        }
+    }
+
+    if let Some(path) = &opf.nav_path
+        && let Ok(xml) = read_zip_string(archive, path, budget)
+    {
+        return parse_epub3_nav(&xml, &parent_dir(path));
+    }
+
+    Vec::new()
+}
+
+fn parse_ncx(xml: &str, ncx_dir: &str) -> Vec<TocEntry> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut entries = Vec::new();
+
+    let mut in_nav_map = false;
+    let mut in_text = false;
+    let mut cur_label = String::new();
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let name = e.name();
+                match local_name(name.as_ref()) {
+                    "navMap" => in_nav_map = true,
+                    "navPoint" if in_nav_map => cur_label.clear(),
+                    "text" if in_nav_map => in_text = true,
+                    "content" if in_nav_map => {
+                        if let Some(src) = attr_value(&e, "src") {
+                            push_toc_href(&mut entries, ncx_dir, &cur_label, &src);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Empty(e)) if in_nav_map => {
+                let name = e.name();
+                if local_name(name.as_ref()) == "content"
+                    && let Some(src) = attr_value(&e, "src")
+                {
+                    push_toc_href(&mut entries, ncx_dir, &cur_label, &src);
+                }
+            }
+            Ok(Event::Text(e)) if in_nav_map && in_text => cur_label.push_str(e.as_ref()),
+            Ok(Event::GeneralRef(e)) if in_nav_map && in_text => {
+                push_entity_ref(e.as_ref(), &mut cur_label);
+            }
+            Ok(Event::End(e)) => {
+                let name = e.name();
+                match local_name(name.as_ref()) {
+                    "navMap" => break,
+                    "text" => in_text = false,
+                    _ => {}
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    entries
+}
+
+fn parse_epub3_nav(xml: &str, nav_dir: &str) -> Vec<TocEntry> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().check_end_names = false;
+    let mut entries = Vec::new();
+
+    let mut in_toc_nav = false;
+    let mut cur_href: Option<String> = None;
+    let mut cur_label = String::new();
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let name = e.name();
+                let tag = local_name(name.as_ref());
+                if tag == "nav" {
+                    let is_toc = attr_value(&e, "type")
+                        .or_else(|| attr_value(&e, "epub:type"))
+                        .map(|v| v.contains("toc"))
+                        .unwrap_or(false);
+                    if is_toc {
+                        in_toc_nav = true;
+                    }
+                } else if in_toc_nav && tag == "a" {
+                    cur_href = attr_value(&e, "href");
+                    cur_label.clear();
+                }
+            }
+            Ok(Event::Text(e)) if cur_href.is_some() => cur_label.push_str(e.as_ref()),
+            Ok(Event::GeneralRef(e)) if cur_href.is_some() => {
+                push_entity_ref(e.as_ref(), &mut cur_label);
+            }
+            Ok(Event::End(e)) => {
+                let name = e.name();
+                let tag = local_name(name.as_ref());
+                if tag == "nav" && in_toc_nav {
+                    break;
+                } else if tag == "a"
+                    && let Some(href) = cur_href.take()
+                {
+                    push_toc_href(&mut entries, nav_dir, &cur_label, &href);
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    entries
+}
+
+fn push_toc_href(entries: &mut Vec<TocEntry>, base_dir: &str, raw_label: &str, raw_href: &str) {
+    let (file_part, frag) = match raw_href.split_once('#') {
+        Some((f, id)) => (f, Some(id.to_string())),
+        None => (raw_href, None),
+    };
+    let file_path = resolve_path(base_dir, &percent_decode(file_part));
+    let label = collapse_ws(raw_label);
+    if !file_path.is_empty() {
+        entries.push(TocEntry {
+            label,
+            file_path,
+            fragment: frag,
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_xhtml_sections<R: Read + std::io::Seek>(
+    xhtml: &str,
+    source_path: &str,
+    file_dir: &str,
+    default_title: &str,
+    fragment_splits: Option<&HashMap<&str, &str>>,
+    archive: &mut ZipArchive<R>,
+    budget: &mut ZipBudget,
+    manifest_by_path: &HashMap<String, String>,
+    assets: &mut quire_core::model::AssetStore,
+    seen_assets: &mut HashMap<String, AssetId>,
+) -> Result<Vec<ParsedSection>, ImportError> {
+    let mut reader = Reader::from_str(xhtml);
+    reader.config_mut().check_end_names = false;
+
+    let mut sections: Vec<ParsedSection> = Vec::new();
+    let mut cur_title = default_title.to_string();
+    let mut cur_blocks: Vec<Block> = Vec::new();
+    let mut html_title = String::new();
+
+    let mut in_head = false;
+    let mut in_title = false;
+    let mut skip_depth: usize = 0;
+    let mut in_blockquote = false;
+    let mut quote_blocks: Vec<Block> = Vec::new();
+
+    let mut active_heading: Option<u8> = None;
+    let mut active_para = false;
+    let mut inlines: Vec<Inline> = Vec::new();
+    let mut em_depth: usize = 0;
+    let mut strong_depth: usize = 0;
+    let mut sup_depth: usize = 0;
+
+    let flush_text_block = |active_heading: &mut Option<u8>,
+                            active_para: &mut bool,
+                            inlines: &mut Vec<Inline>,
+                            in_blockquote: bool,
+                            quote_blocks: &mut Vec<Block>,
+                            cur_blocks: &mut Vec<Block>| {
+        let target = if in_blockquote {
+            quote_blocks
+        } else {
+            cur_blocks
+        };
+        if let Some(level) = active_heading.take() {
+            let cleaned = normalize_inlines(std::mem::take(inlines));
+            if !cleaned.is_empty() {
+                target.push(Block::Heading {
+                    level,
+                    content: cleaned,
+                });
+            }
+        } else if *active_para {
+            *active_para = false;
+            let cleaned = normalize_inlines(std::mem::take(inlines));
+            if !cleaned.is_empty() {
+                target.push(Block::Paragraph(cleaned));
+            }
+        } else {
+            inlines.clear();
+        }
+    };
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                if tag == "head" {
+                    in_head = true;
+                    continue;
+                }
+                if tag == "title" && in_head {
+                    in_title = true;
+                    continue;
+                }
+                if matches!(tag.as_str(), "script" | "style") {
+                    skip_depth += 1;
+                    continue;
+                }
+                if in_head || skip_depth > 0 {
+                    continue;
+                }
+
+                if let Some(splits) = fragment_splits
+                    && let Some(id_val) = attr_value(&e, "id")
+                    && let Some(&new_title) = splits.get(id_val.as_str())
+                {
+                    flush_text_block(
+                        &mut active_heading,
+                        &mut active_para,
+                        &mut inlines,
+                        in_blockquote,
+                        &mut quote_blocks,
+                        &mut cur_blocks,
+                    );
+                    if !cur_blocks.is_empty() {
+                        sections.push(ParsedSection {
+                            title: std::mem::take(&mut cur_title),
+                            blocks: std::mem::take(&mut cur_blocks),
+                        });
+                    }
+                    cur_title = new_title.to_string();
+                }
+
+                match tag.as_str() {
+                    "p" | "li" => {
+                        flush_text_block(
+                            &mut active_heading,
+                            &mut active_para,
+                            &mut inlines,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut cur_blocks,
+                        );
+                        active_para = true;
+                    }
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                        flush_text_block(
+                            &mut active_heading,
+                            &mut active_para,
+                            &mut inlines,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut cur_blocks,
+                        );
+                        let lvl = tag.as_bytes()[1].saturating_sub(b'0').clamp(1, 6);
+                        active_heading = Some(lvl);
+                    }
+                    "blockquote" => {
+                        flush_text_block(
+                            &mut active_heading,
+                            &mut active_para,
+                            &mut inlines,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut cur_blocks,
+                        );
+                        in_blockquote = true;
+                    }
+                    "em" | "i" => em_depth += 1,
+                    "strong" | "b" => strong_depth += 1,
+                    "sup" => sup_depth += 1,
+                    "hr" => {
+                        flush_text_block(
+                            &mut active_heading,
+                            &mut active_para,
+                            &mut inlines,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut cur_blocks,
+                        );
+                        cur_blocks.push(Block::SceneBreak);
+                    }
+                    "br" => {
+                        if active_para || active_heading.is_some() {
+                            inlines.push(Inline::LineBreak);
+                        }
+                    }
+                    "img" | "image" => {
+                        maybe_push_image(
+                            &e,
+                            file_dir,
+                            archive,
+                            budget,
+                            manifest_by_path,
+                            assets,
+                            seen_assets,
+                            &mut cur_blocks,
+                        )?;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                if in_head || skip_depth > 0 {
+                    continue;
+                }
+                let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                if let Some(splits) = fragment_splits
+                    && let Some(id_val) = attr_value(&e, "id")
+                    && let Some(&new_title) = splits.get(id_val.as_str())
+                {
+                    flush_text_block(
+                        &mut active_heading,
+                        &mut active_para,
+                        &mut inlines,
+                        in_blockquote,
+                        &mut quote_blocks,
+                        &mut cur_blocks,
+                    );
+                    if !cur_blocks.is_empty() {
+                        sections.push(ParsedSection {
+                            title: std::mem::take(&mut cur_title),
+                            blocks: std::mem::take(&mut cur_blocks),
+                        });
+                    }
+                    cur_title = new_title.to_string();
+                }
+
+                match tag.as_str() {
+                    "br" => {
+                        if active_para || active_heading.is_some() {
+                            inlines.push(Inline::LineBreak);
+                        }
+                    }
+                    "hr" => {
+                        flush_text_block(
+                            &mut active_heading,
+                            &mut active_para,
+                            &mut inlines,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut cur_blocks,
+                        );
+                        cur_blocks.push(Block::SceneBreak);
+                    }
+                    "img" | "image" => {
+                        maybe_push_image(
+                            &e,
+                            file_dir,
+                            archive,
+                            budget,
+                            manifest_by_path,
+                            assets,
+                            seen_assets,
+                            &mut cur_blocks,
+                        )?;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Text(e)) => {
+                let txt = e.as_ref();
+                if in_title {
+                    html_title.push_str(txt);
+                } else if !in_head && skip_depth == 0 {
+                    if !active_para && active_heading.is_none() && !txt.trim().is_empty() {
+                        active_para = true;
+                    }
+                    if active_para || active_heading.is_some() {
+                        push_styled_text(&mut inlines, txt, em_depth, strong_depth, sup_depth);
+                    }
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                let mut decoded = String::new();
+                push_entity_ref(e.as_ref(), &mut decoded);
+                if in_title {
+                    html_title.push_str(&decoded);
+                } else if !in_head && skip_depth == 0 && (active_para || active_heading.is_some()) {
+                    push_styled_text(&mut inlines, &decoded, em_depth, strong_depth, sup_depth);
+                }
+            }
+            Ok(Event::End(e)) => {
+                let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                match tag.as_str() {
+                    "head" => in_head = false,
+                    "title" => in_title = false,
+                    "script" | "style" => skip_depth = skip_depth.saturating_sub(1),
+                    "p" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                        flush_text_block(
+                            &mut active_heading,
+                            &mut active_para,
+                            &mut inlines,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut cur_blocks,
+                        );
+                    }
+                    "blockquote" => {
+                        flush_text_block(
+                            &mut active_heading,
+                            &mut active_para,
+                            &mut inlines,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut cur_blocks,
+                        );
+                        in_blockquote = false;
+                        if !quote_blocks.is_empty() {
+                            cur_blocks.push(Block::BlockQuote(std::mem::take(&mut quote_blocks)));
+                        }
+                    }
+                    "em" | "i" => em_depth = em_depth.saturating_sub(1),
+                    "strong" | "b" => strong_depth = strong_depth.saturating_sub(1),
+                    "sup" => sup_depth = sup_depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(err) => {
+                return Err(ImportError::Parse(format!("{source_path}: {err}")));
+            }
+            _ => {}
+        }
+    }
+
+    flush_text_block(
+        &mut active_heading,
+        &mut active_para,
+        &mut inlines,
+        in_blockquote,
+        &mut quote_blocks,
+        &mut cur_blocks,
+    );
+
+    if cur_title.is_empty() {
+        let t = collapse_ws(&html_title);
+        if !t.is_empty() {
+            cur_title = t;
+        }
+    }
+    if !cur_blocks.is_empty() || !cur_title.is_empty() {
+        sections.push(ParsedSection {
+            title: cur_title,
+            blocks: cur_blocks,
+        });
+    }
+
+    Ok(sections)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn maybe_push_image<R: Read + std::io::Seek>(
+    e: &BytesStart<'_>,
+    file_dir: &str,
+    archive: &mut ZipArchive<R>,
+    budget: &mut ZipBudget,
+    manifest_by_path: &HashMap<String, String>,
+    assets: &mut quire_core::model::AssetStore,
+    seen_assets: &mut HashMap<String, AssetId>,
+    blocks: &mut Vec<Block>,
+) -> Result<(), ImportError> {
+    let raw_src = attr_value(e, "src")
+        .or_else(|| attr_value(e, "href"))
+        .or_else(|| attr_value(e, "xlink:href"));
+    let Some(src) = raw_src else {
+        return Ok(());
+    };
+    let path = resolve_path(file_dir, &percent_decode(&src));
+    let alt = attr_value(e, "alt").unwrap_or_default();
+
+    let asset_id = if let Some(existing) = seen_assets.get(&path) {
+        existing.clone()
+    } else {
+        let mut img_bytes = Vec::new();
+        match read_zip_into(archive, &path, &mut img_bytes, budget) {
+            Ok(()) => {}
+            Err(ImportError::InvalidArchive(msg)) if msg.contains("decompressed size limit") => {
+                return Err(ImportError::InvalidArchive(msg));
+            }
+            Err(_) => return Ok(()),
+        }
+        let mime = manifest_by_path
+            .get(&path)
+            .cloned()
+            .unwrap_or_else(|| guess_mime(&path).to_string());
+        let id = assets.insert(path.clone(), mime, img_bytes);
+        seen_assets.insert(path, id.clone());
+        id
+    };
+
+    blocks.push(Block::Image {
+        asset_id,
+        alt,
+        caption: None,
+    });
+    Ok(())
+}
+
+fn push_styled_text(
+    inlines: &mut Vec<Inline>,
+    raw: &str,
+    em_depth: usize,
+    strong_depth: usize,
+    sup_depth: usize,
+) {
+    let text = collapse_inline_ws(raw);
+    if text.is_empty() {
+        return;
+    }
+    if sup_depth > 0 {
+        inlines.push(Inline::Superscript(text));
+    } else if strong_depth > 0 {
+        inlines.push(Inline::Strong(vec![Inline::Text(text)]));
+    } else if em_depth > 0 {
+        inlines.push(Inline::Emphasis(vec![Inline::Text(text)]));
+    } else if let Some(Inline::Text(prev)) = inlines.last_mut() {
+        if !(prev.ends_with(' ') && text.starts_with(' ')) {
+            prev.push_str(&text);
+        } else {
+            prev.push_str(text.trim_start());
+        }
+    } else {
+        inlines.push(Inline::Text(text));
+    }
+}
+
+fn normalize_inlines(mut inlines: Vec<Inline>) -> Vec<Inline> {
+    if let Some(Inline::Text(first)) = inlines.first_mut() {
+        *first = first.trim_start().to_string();
+    }
+    if let Some(Inline::Text(last)) = inlines.last_mut() {
+        *last = last.trim_end().to_string();
+    }
+    inlines.retain(|i| !matches!(i, Inline::Text(s) if s.is_empty()));
+    inlines
+}
+
+fn strip_duplicate_leading_heading(mut blocks: Vec<Block>, title: &str) -> Vec<Block> {
+    if let Some(Block::Heading { content, .. }) = blocks.first() {
+        let mut h = String::new();
+        for i in content {
+            i.plain_text(&mut h);
+        }
+        if collapse_ws(&h).eq_ignore_ascii_case(&collapse_ws(title)) {
+            blocks.remove(0);
+        }
+    }
+    blocks
+}
+
+fn classify_node(path: &str, title: &str, is_first: bool) -> NodeKind {
+    let p = path.to_ascii_lowercase();
+    let t = title.to_ascii_lowercase();
+
+    if p.contains("cover")
+        || p.contains("title")
+        || p.contains("toc")
+        || p.contains("table-of-contents")
+        || t == "cover"
+        || t == "\"cover\""
+        || t == "information"
+        || t == "table of contents"
+        || t == "contents"
+        || t.contains("preface")
+        || t.contains("author’s note")
+        || t.contains("author's note")
+        || (is_first && p.contains("wrap"))
+    {
+        return NodeKind::FrontMatter;
+    }
+
+    if p.contains("notes.html")
+        || t == "notes"
+        || t.contains("gutenberg")
+        || t.contains("license")
+        || t == "index"
+        || t == "glossary"
+        || t.contains("transcriber")
+    {
+        return NodeKind::BackMatter;
+    }
+
+    NodeKind::Chapter
+}
+
+fn push_entity_ref(raw: &str, out: &mut String) {
+    let wrapped = format!("&{raw};");
+    if let Ok(resolved) = unescape(&wrapped) {
+        out.push_str(&resolved);
+    } else {
+        out.push(' ');
+    }
+}
+
+fn attr_value(e: &BytesStart<'_>, target: &str) -> Option<String> {
+    for attr in e.attributes().flatten() {
+        let k = attr.key.as_ref();
+        if k == target || local_name(k) == target {
+            let raw = attr.value.as_ref();
+            return Some(
+                unescape(raw)
+                    .map(|c| c.into_owned())
+                    .unwrap_or_else(|_| raw.to_string()),
+            );
+        }
+    }
+    None
+}
+
+fn local_name(name: &str) -> &str {
+    match name.rfind(':') {
+        Some(idx) => &name[idx + 1..],
+        None => name,
+    }
+}
+
+fn read_zip_string<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    path: &str,
+    budget: &mut ZipBudget,
+) -> Result<String, ImportError> {
+    let mut buf = Vec::new();
+    read_zip_into(archive, path, &mut buf, budget)?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn read_zip_into<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    path: &str,
+    out: &mut Vec<u8>,
+    budget: &mut ZipBudget,
+) -> Result<(), ImportError> {
+    let normalized = normalize_path(path);
+    let file = archive
+        .by_name(&normalized)
+        .map_err(|e| ImportError::InvalidArchive(format!("{normalized}: {e}")))?;
+    let allowed = MAX_EPUB_ENTRY_BYTES.min(budget.remaining_total);
+    let start_len = out.len();
+    let mut limited = file.take(allowed.saturating_add(1) as u64);
+    limited
+        .read_to_end(out)
+        .map_err(|e| ImportError::InvalidArchive(format!("{normalized}: {e}")))?;
+    let read_bytes = out.len().saturating_sub(start_len);
+    if read_bytes > allowed {
+        return Err(ImportError::InvalidArchive(format!(
+            "{normalized}: entry exceeds decompressed size limit ({allowed} bytes)"
+        )));
+    }
+    budget.remaining_total = budget.remaining_total.saturating_sub(read_bytes);
+    Ok(())
+}
+
+fn parent_dir(path: &str) -> String {
+    match path.rfind('/') {
+        Some(idx) => path[..idx].to_string(),
+        None => String::new(),
+    }
+}
+
+fn file_stem(path: &str) -> String {
+    let base = path.rsplit('/').next().unwrap_or(path);
+    base.split('.').next().unwrap_or(base).to_string()
+}
+
+fn resolve_path(base_dir: &str, href: &str) -> String {
+    let stripped = href.split('#').next().unwrap_or(href);
+    let combined = if base_dir.is_empty() || stripped.starts_with('/') {
+        stripped.trim_start_matches('/').to_string()
+    } else {
+        format!("{base_dir}/{stripped}")
+    };
+    normalize_path(&combined)
+}
+
+fn normalize_path(path: &str) -> String {
+    let replaced = path.replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in replaced.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((h << 4) | l);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn is_xhtml_media_type(mt: &str) -> bool {
+    let m = mt.to_ascii_lowercase();
+    m.contains("xhtml") || m.contains("html")
+}
+
+fn guess_mime(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+fn collapse_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn collapse_inline_ws(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_ws = false;
+    for ch in s.chars() {
+        if ch.is_whitespace() && ch != '\u{00a0}' {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_parent_relative_paths_like_lotm_cover() {
+        assert_eq!(
+            resolve_path("OEBPS", "../OEBPS/cover-image.jpg"),
+            "OEBPS/cover-image.jpg"
+        );
+        assert_eq!(resolve_path("", "OEBPS/page-0.html"), "OEBPS/page-0.html");
+    }
+}

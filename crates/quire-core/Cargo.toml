@@ -1,0 +1,20 @@
+[package]
+name = "quire-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+typst.workspace = true
+typst-layout.workspace = true
+typst-pdf.workspace = true
+lopdf.workspace = true
+image.workspace = true
+zip.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+typst-svg.workspace = true
+
+[lints]
+workspace = true

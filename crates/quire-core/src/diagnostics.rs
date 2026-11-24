@@ -1,0 +1,461 @@
+use std::collections::{BTreeMap, HashMap};
+
+use serde::{Deserialize, Serialize};
+use typst::foundations::{Label, Selector, Value};
+use typst::introspection::{MetadataElem, PagedPosition};
+use typst::layout::{Frame, FrameItem, Transform};
+use typst_layout::PagedDocument;
+
+use crate::images::{DpiSeverity, ImageDiagnostic, inspect_referenced_images};
+use crate::impose::{ImpositionSpec, SignaturePlan, plan_signatures};
+use crate::model::{
+    AssetId, AssetStore, Block, ImageSpec, LayoutSpec, LiteraryNode, NodeId, PhysicalBook,
+};
+use crate::structure::estimate_spine_thickness_mm;
+
+const MM_TO_PT: f64 = 72.0 / 25.4;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChapterMetrics {
+    pub node_id: NodeId,
+    pub title: String,
+    pub start_page: usize,
+    pub end_page: usize,
+    pub page_span: usize,
+    /// Exact count of body text lines laid out on this chapter's final page.
+    pub trailing_lines: usize,
+    /// Fraction of body text height filled on this chapter's final page (0.0..=1.0).
+    pub trailing_fill_ratio: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShortTrailingPage {
+    pub node_id: NodeId,
+    pub title: String,
+    pub page: usize,
+    pub trailing_lines: usize,
+    pub trailing_fill_ratio: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BreakIssueKind {
+    /// Last line of a paragraph stranded alone at the top of a page.
+    Widow,
+    /// First indented line of a multi-line paragraph stranded alone at the bottom of a page.
+    Orphan,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidowOrphanIssue {
+    pub page: usize,
+    pub kind: BreakIssueKind,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BookDiagnostics {
+    pub total_pages: usize,
+    pub blank_verso_pages: Vec<usize>,
+    pub estimated_spine_mm: f64,
+    pub chapters: Vec<ChapterMetrics>,
+    /// Multi-page chapters whose final page has 1..=4 trailing lines.
+    pub short_trailing_pages: Vec<ShortTrailingPage>,
+    /// Genuine single-line widows and orphans verified across page boundaries.
+    pub widows_and_orphans: Vec<WidowOrphanIssue>,
+    /// Images with low or critical effective print DPI (< 200 DPI).
+    pub image_warnings: Vec<ImageDiagnostic>,
+    pub signature_plan: SignaturePlan,
+    /// If non-zero, the book spills past an exact multiple of full signatures by 1..=4 pages.
+    pub signature_overflow_pages: Option<usize>,
+}
+
+/// Programmatically inspects Typst's laid-out `PagedDocument` frames to compute
+/// exact page counts, blank verso pages, chapter page ranges, trailing-page line counts,
+/// genuine widows/orphans, image DPI warnings, spine thickness, and signature fit.
+#[allow(clippy::too_many_arguments)]
+pub fn analyze_document(
+    document: &PagedDocument,
+    book: &PhysicalBook,
+    nodes: &[&LiteraryNode],
+    titles_by_id: &HashMap<NodeId, String>,
+    assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    imposition: &ImpositionSpec,
+) -> BookDiagnostics {
+    let total_pages = document.pages().len();
+    let label =
+        Label::new(typst::utils::PicoStr::constant("quire-marker")).expect("valid static label");
+    let markers = document
+        .introspector()
+        .elements()
+        .query(&Selector::Label(label));
+
+    let mut starts: HashMap<NodeId, PagedPosition> = HashMap::new();
+    let mut ends: HashMap<NodeId, PagedPosition> = HashMap::new();
+    let mut order: Vec<NodeId> = Vec::new();
+    let mut chapter_start_pages = std::collections::HashSet::new();
+
+    for content in &markers {
+        let Some(meta) = content.to_packed::<MetadataElem>() else {
+            continue;
+        };
+        let Some(loc) = content.location() else {
+            continue;
+        };
+        let Some(pos) = document.introspector().position(loc) else {
+            continue;
+        };
+        let Value::Dict(dict) = &meta.value else {
+            continue;
+        };
+        let kind = dict.get("kind").ok().and_then(|v| match v {
+            Value::Str(s) => Some(s.as_str()),
+            _ => None,
+        });
+        let id = dict.get("id").ok().and_then(|v| match v {
+            Value::Int(n) => u32::try_from(*n).ok().map(NodeId),
+            _ => None,
+        });
+        if let (Some(kind), Some(node_id)) = (kind, id) {
+            match kind {
+                "chapter-start" => {
+                    if !starts.contains_key(&node_id) {
+                        order.push(node_id);
+                    }
+                    chapter_start_pages.insert(pos.page.get());
+                    starts.insert(node_id, pos);
+                }
+                "chapter-end" => {
+                    ends.insert(node_id, pos);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut blank_verso_pages = Vec::new();
+    for (idx, page) in document.pages().iter().enumerate() {
+        let mut all_text = Vec::new();
+        collect_text_spans(
+            &page.frame,
+            Transform::identity(),
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            &mut all_text,
+        );
+        if all_text.is_empty() && !has_visual_items(&page.frame) {
+            blank_verso_pages.push(idx + 1);
+        }
+    }
+
+    let mut chapters = Vec::with_capacity(order.len());
+    let mut short_trailing_pages = Vec::new();
+
+    for node_id in order {
+        let Some(start_pos) = starts.get(&node_id) else {
+            continue;
+        };
+        let end_pos = ends.get(&node_id).unwrap_or(start_pos);
+        let start_page = start_pos.page.get();
+        let end_page = end_pos.page.get();
+        let page_span = end_page.saturating_sub(start_page) + 1;
+
+        let (trailing_lines, trailing_fill_ratio) = if let Some(page) =
+            document.pages().get(end_page.saturating_sub(1))
+        {
+            let min_y_pt = if start_page == end_page {
+                start_pos.point.y.to_pt() - 1.0
+            } else {
+                book.layout.margin_top_mm * MM_TO_PT - 1.5
+            };
+            let max_y_pt = (end_pos.point.y.to_pt() + 2.0)
+                .min((book.layout.trim_height_mm - book.layout.margin_bottom_mm) * MM_TO_PT + 3.0);
+            measure_page_body_lines(&page.frame, &book.layout, min_y_pt, max_y_pt)
+        } else {
+            (0, 0.0)
+        };
+
+        let title = titles_by_id
+            .get(&node_id)
+            .cloned()
+            .unwrap_or_else(|| format!("Node {}", node_id.0));
+
+        if page_span > 1 && (1..=4).contains(&trailing_lines) {
+            short_trailing_pages.push(ShortTrailingPage {
+                node_id,
+                title: title.clone(),
+                page: end_page,
+                trailing_lines,
+                trailing_fill_ratio,
+            });
+        }
+
+        chapters.push(ChapterMetrics {
+            node_id,
+            title,
+            start_page,
+            end_page,
+            page_span,
+            trailing_lines,
+            trailing_fill_ratio,
+        });
+    }
+
+    let widows_and_orphans =
+        detect_widows_and_orphans(document, &book.layout, &chapter_start_pages);
+
+    let mut referenced_images = Vec::new();
+    for node in nodes {
+        collect_node_images(&node.blocks, &mut referenced_images);
+    }
+    let image_warnings =
+        inspect_referenced_images(&referenced_images, assets, image_overrides, &book.layout)
+            .into_iter()
+            .filter(|d| d.severity != DpiSeverity::Ok)
+            .collect();
+
+    let signature_plan = plan_signatures(
+        total_pages,
+        imposition.sheets_per_signature,
+        imposition.balance_signatures,
+    );
+    let full_sig_pages = imposition
+        .sheets_per_signature
+        .clamp(1, crate::impose::MAX_SHEETS_PER_SIGNATURE)
+        * 4;
+    let rem = total_pages % full_sig_pages;
+    let signature_overflow_pages = if total_pages > full_sig_pages && (1..=4).contains(&rem) {
+        Some(rem)
+    } else {
+        None
+    };
+    let estimated_spine_mm =
+        estimate_spine_thickness_mm(signature_plan.padded_pages, book.paper_caliper_mm);
+
+    BookDiagnostics {
+        total_pages,
+        blank_verso_pages,
+        estimated_spine_mm,
+        chapters,
+        short_trailing_pages,
+        widows_and_orphans,
+        image_warnings,
+        signature_plan,
+        signature_overflow_pages,
+    }
+}
+
+fn has_visual_items(frame: &Frame) -> bool {
+    for (_, item) in frame.items() {
+        match item {
+            FrameItem::Image(_, _, _) | FrameItem::Shape(_, _) => return true,
+            FrameItem::Group(g) if has_visual_items(&g.frame) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn collect_node_images(blocks: &[Block], out: &mut Vec<AssetId>) {
+    for b in blocks {
+        match b {
+            Block::Image { asset_id, .. } => out.push(asset_id.clone()),
+            Block::BlockQuote(inner) => collect_node_images(inner, out),
+            _ => {}
+        }
+    }
+}
+
+#[derive(Debug)]
+struct LineBox {
+    y: f64,
+    min_x: f64,
+    max_x: f64,
+    text: String,
+}
+
+/// Scans adjacent body pages for genuine single-line widows and orphans:
+/// - **Widow:** top line of page `p` is unindented (continuing a paragraph from page `p-1`),
+///   ends noticeably short, AND line 2 of page `p` starts a new indented paragraph.
+/// - **Orphan:** bottom line of page `p` is indented (starts a new paragraph) AND the first
+///   line of page `p+1` is unindented (proving the paragraph broke across the page boundary,
+///   avoiding false positives on complete 1-line dialogue paragraphs).
+fn detect_widows_and_orphans(
+    document: &PagedDocument,
+    layout: &LayoutSpec,
+    chapter_start_pages: &std::collections::HashSet<usize>,
+) -> Vec<WidowOrphanIssue> {
+    let mut issues = Vec::new();
+    let min_y = layout.margin_top_mm * MM_TO_PT - 1.5;
+    let max_y = (layout.trim_height_mm - layout.margin_bottom_mm) * MM_TO_PT + 3.0;
+    let body_w =
+        (layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm) * MM_TO_PT;
+    let indent_pt = layout.indent_em * layout.font_size_pt;
+    let indent_thresh = (indent_pt * 0.5).max(3.5);
+
+    let all_lines: Vec<Vec<LineBox>> = document
+        .pages()
+        .iter()
+        .map(|p| extract_body_lines(&p.frame, min_y, max_y))
+        .collect();
+
+    let body_left_for = |page_num: usize| -> f64 {
+        if page_num % 2 == 1 {
+            layout.margin_inner_mm * MM_TO_PT
+        } else {
+            layout.margin_outer_mm * MM_TO_PT
+        }
+    };
+
+    for idx in 0..all_lines.len() {
+        let page_num = idx + 1;
+        let lines = &all_lines[idx];
+        if page_num <= 2 || lines.len() < 3 {
+            continue;
+        }
+        let body_left = body_left_for(page_num);
+
+        // Widow check: requires continuing text from page_num - 1 and not a chapter open page.
+        if !chapter_start_pages.contains(&page_num)
+            && idx > 0
+            && let Some(prev_last) = all_lines[idx - 1].last()
+        {
+            let prev_near_bottom = prev_last.y >= max_y - layout.leading_pt * 2.5;
+            let first = &lines[0];
+            let second = &lines[1];
+            let first_w = (first.max_x - first.min_x).max(0.0);
+            let first_unindented = (first.min_x - body_left).abs() < 3.5;
+            let second_indented = second.min_x > body_left + indent_thresh;
+            if prev_near_bottom
+                && first_unindented
+                && second_indented
+                && first_w > 0.0
+                && first_w < body_w * 0.72
+            {
+                issues.push(WidowOrphanIssue {
+                    page: page_num,
+                    kind: BreakIssueKind::Widow,
+                    snippet: truncate_snippet(&first.text, 64),
+                });
+            }
+        }
+
+        // Orphan check: bottom line starts a paragraph AND page_num + 1 begins unindented (continuation).
+        let next_page_num = page_num + 1;
+        if !chapter_start_pages.contains(&next_page_num)
+            && idx + 1 < all_lines.len()
+            && let Some(next_first) = all_lines[idx + 1].first()
+        {
+            let last = &lines[lines.len() - 1];
+            let near_bottom = last.y >= max_y - layout.leading_pt * 2.2;
+            let last_indented = last.min_x > body_left + indent_thresh;
+            let next_left = body_left_for(next_page_num);
+            let next_unindented = (next_first.min_x - next_left).abs() < 3.5;
+            // Also require the line to actually span most of the line width (not a short 1-line exclamation).
+            let last_full_line = (last.max_x - last.min_x) > (body_w - indent_pt) * 0.78;
+            if near_bottom && last_indented && last_full_line && next_unindented {
+                issues.push(WidowOrphanIssue {
+                    page: page_num,
+                    kind: BreakIssueKind::Orphan,
+                    snippet: truncate_snippet(&last.text, 64),
+                });
+            }
+        }
+    }
+
+    issues
+}
+
+fn truncate_snippet(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn extract_body_lines(frame: &Frame, min_y_pt: f64, max_y_pt: f64) -> Vec<LineBox> {
+    let mut spans: Vec<(f64, f64, f64, String)> = Vec::new();
+    collect_text_spans(frame, Transform::identity(), min_y_pt, max_y_pt, &mut spans);
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+
+    let mut lines: Vec<LineBox> = Vec::new();
+    for (y, x0, x1, txt) in spans {
+        if let Some(prev) = lines.last_mut()
+            && (y - prev.y).abs() <= 2.5
+        {
+            prev.min_x = prev.min_x.min(x0);
+            prev.max_x = prev.max_x.max(x1);
+            if !prev.text.is_empty() && !prev.text.ends_with(' ') && !txt.starts_with(' ') {
+                prev.text.push(' ');
+            }
+            prev.text.push_str(&txt);
+        } else {
+            lines.push(LineBox {
+                y,
+                min_x: x0,
+                max_x: x1,
+                text: txt,
+            });
+        }
+    }
+    lines
+}
+
+fn measure_page_body_lines(
+    frame: &Frame,
+    layout: &LayoutSpec,
+    min_y_pt: f64,
+    max_y_pt: f64,
+) -> (usize, f64) {
+    let lines = extract_body_lines(frame, min_y_pt, max_y_pt);
+    if lines.is_empty() {
+        return (0, 0.0);
+    }
+
+    let body_top = layout.margin_top_mm * MM_TO_PT;
+    let body_height = ((layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm)
+        * MM_TO_PT)
+        .max(1.0);
+    let last_y = lines.last().map(|l| l.y).unwrap_or(body_top);
+    let fill = ((last_y - body_top) / body_height).clamp(0.0, 1.0);
+    (lines.len(), fill)
+}
+
+fn collect_text_spans(
+    frame: &Frame,
+    transform: Transform,
+    min_y_pt: f64,
+    max_y_pt: f64,
+    out: &mut Vec<(f64, f64, f64, String)>,
+) {
+    for (pos, item) in frame.items() {
+        let local = transform.pre_concat(Transform::translate(pos.x, pos.y));
+        match item {
+            FrameItem::Group(group) => {
+                let child = local.pre_concat(group.transform);
+                collect_text_spans(&group.frame, child, min_y_pt, max_y_pt, out);
+            }
+            FrameItem::Text(text) => {
+                if text.text.trim().is_empty() {
+                    continue;
+                }
+                let y = local.ty.to_pt();
+                if y >= min_y_pt && y <= max_y_pt {
+                    let x0 = local.tx.to_pt();
+                    let width_pt: f64 = text
+                        .glyphs
+                        .iter()
+                        .map(|g| g.x_advance.at(text.size).to_pt())
+                        .sum();
+                    out.push((y, x0, x0 + width_pt, text.text.to_string()));
+                }
+            }
+            _ => {}
+        }
+    }
+}
