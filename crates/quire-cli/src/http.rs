@@ -1,10 +1,10 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -15,6 +15,7 @@ use crate::mcp::{HttpContext, McpServer};
 
 const MAX_CONCURRENT_CONNS: usize = 32;
 const MAX_ACTIVE_SESSIONS: usize = 32;
+const SESSION_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADER_LINES: usize = 64;
 
@@ -28,9 +29,18 @@ struct ServerEndpoints {
     lan_mcp_url: Option<String>,
 }
 
+struct SessionEntry {
+    server: Arc<Mutex<McpServer>>,
+    last_active: Instant,
+}
+
+enum CreateSessionError {
+    AtCapacity,
+    Internal(String),
+}
+
 struct SessionTable {
-    map: HashMap<String, Arc<Mutex<McpServer>>>,
-    order: VecDeque<String>,
+    map: HashMap<String, SessionEntry>,
 }
 
 struct HttpAppState {
@@ -49,7 +59,6 @@ impl HttpAppState {
             verbose,
             sessions: Mutex::new(SessionTable {
                 map: HashMap::new(),
-                order: VecDeque::new(),
             }),
             session_counter: AtomicU64::new(1),
             active_conns: AtomicUsize::new(0),
@@ -57,34 +66,45 @@ impl HttpAppState {
         })
     }
 
-    fn create_session(&self) -> Result<(String, Arc<Mutex<McpServer>>), String> {
-        let seq = self.session_counter.fetch_add(1, Ordering::Relaxed);
-        let sid = format!("quire-{}", generate_opaque_token(seq));
-        let srv = Arc::new(Mutex::new(McpServer::new_with_verbose(self.verbose)));
+    fn create_session(&self) -> Result<(String, Arc<Mutex<McpServer>>), CreateSessionError> {
+        let now = Instant::now();
         let mut table = self
             .sessions
             .lock()
-            .map_err(|_| "session table lock poisoned".to_string())?;
-        while table.map.len() >= MAX_ACTIVE_SESSIONS {
-            let Some(oldest) = table.order.pop_front() else {
-                break;
-            };
-            table.map.remove(&oldest);
+            .map_err(|_| CreateSessionError::Internal("session table lock poisoned".to_string()))?;
+
+        // Evict only truly idle sessions (> 30 min) rather than destroying an active client's work.
+        table
+            .map
+            .retain(|_, entry| now.duration_since(entry.last_active) < SESSION_IDLE_TTL);
+
+        if table.map.len() >= MAX_ACTIVE_SESSIONS {
+            return Err(CreateSessionError::AtCapacity);
         }
-        table.order.push_back(sid.clone());
-        table.map.insert(sid.clone(), Arc::clone(&srv));
+
+        let seq = self.session_counter.fetch_add(1, Ordering::Relaxed);
+        let sid = format!("quire-{}", generate_opaque_token(seq));
+        let srv = Arc::new(Mutex::new(McpServer::new_with_verbose(self.verbose)));
+        table.map.insert(
+            sid.clone(),
+            SessionEntry {
+                server: Arc::clone(&srv),
+                last_active: now,
+            },
+        );
         Ok((sid, srv))
     }
 
     fn get_session(&self, sid: &str) -> Option<Arc<Mutex<McpServer>>> {
-        let table = self.sessions.lock().ok()?;
-        table.map.get(sid).cloned()
+        let mut table = self.sessions.lock().ok()?;
+        let entry = table.map.get_mut(sid)?;
+        entry.last_active = Instant::now();
+        Some(Arc::clone(&entry.server))
     }
 
     fn delete_session(&self, sid: Option<&str>) -> bool {
         let Some(id) = sid else { return false };
         if let Ok(mut table) = self.sessions.lock() {
-            table.order.retain(|x| x != id);
             return table.map.remove(id).is_some();
         }
         false
@@ -153,7 +173,9 @@ pub fn run_http_server(
             "  (Loopback only; pass --lan to allow connections from other devices on your LAN.)"
         );
     }
-    eprintln!("  Add to Claude Code: claude mcp add --transport http quire {display_url}");
+    eprintln!(
+        "  Add to Claude Code: claude mcp add --scope user --transport http quire {display_url}"
+    );
     eprintln!(
         "  Full client snippets: quire mcp-config{} --port {actual_port}",
         if lan_enabled { " --lan" } else { "" }
@@ -511,8 +533,25 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
         }
         ("POST", "/mcp") => {
             let raw = String::from_utf8_lossy(&body);
-            let is_init = serde_json::from_str::<serde_json::Value>(&raw)
-                .ok()
+            let parsed = serde_json::from_str::<serde_json::Value>(&raw).ok();
+            if matches!(parsed, Some(serde_json::Value::Array(_))) {
+                return write_json(
+                    &mut stream,
+                    "200 OK",
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": serde_json::Value::Null,
+                        "error": {
+                            "code": -32600,
+                            "message": "invalid request: expected a single JSON-RPC object (batch arrays are not supported)"
+                        }
+                    }),
+                    req_session_id.as_deref(),
+                    cors_origin,
+                );
+            }
+            let is_init = parsed
+                .as_ref()
                 .and_then(|v| {
                     v.get("method")
                         .and_then(|m| m.as_str())
@@ -521,8 +560,27 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
                 .unwrap_or(false);
 
             let (active_sid, srv) = if is_init {
-                let (sid, srv) = state.create_session()?;
-                (sid, srv)
+                match state.create_session() {
+                    Ok((sid, srv)) => (sid, srv),
+                    Err(CreateSessionError::AtCapacity) => {
+                        return write_json(
+                            &mut stream,
+                            "503 Service Unavailable",
+                            &json!({ "error": format!("maximum active MCP sessions reached ({MAX_ACTIVE_SESSIONS}); close an unused session with DELETE /mcp or retry later") }),
+                            None,
+                            cors_origin,
+                        );
+                    }
+                    Err(CreateSessionError::Internal(msg)) => {
+                        return write_json(
+                            &mut stream,
+                            "500 Internal Server Error",
+                            &json!({ "error": msg }),
+                            None,
+                            cors_origin,
+                        );
+                    }
+                }
             } else {
                 let Some(sid) = req_session_id.as_deref() else {
                     return write_json(
@@ -660,10 +718,38 @@ fn query_param(query: &str, key: &str) -> Option<String> {
             && k == key
             && !v.is_empty()
         {
-            return Some(v.replace("%20", " "));
+            return Some(percent_decode(v));
         }
     }
     None
+}
+
+pub(crate) fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn write_json(

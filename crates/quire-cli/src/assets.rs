@@ -147,6 +147,7 @@ pub fn install_local_craft_asset_bytes(
     if !matches!(category, "initials" | "ornaments") {
         return Err("category must be 'initials' or 'ornaments'".into());
     }
+    validate_asset_id(asset_id)?;
     let safe_name = sanitize_filename(raw_filename);
     let mime = guess_mime(Path::new(&safe_name));
     session
@@ -158,6 +159,23 @@ pub fn install_local_craft_asset_bytes(
     let dst = dst_dir.join(&safe_name);
     fs::write(&dst, &bytes).map_err(|e| format!("save asset: {e}"))?;
     Ok(dst.display().to_string())
+}
+
+fn validate_asset_id(asset_id: &str) -> Result<(), String> {
+    let trimmed = asset_id.trim();
+    if trimmed.is_empty()
+        || trimmed != asset_id
+        || trimmed.contains("..")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return Err(
+            "asset_id must be a non-empty identifier without leading/trailing spaces, path separators, '..', or control characters"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 fn list_dir_names(dir: &Path) -> Vec<String> {

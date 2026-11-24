@@ -107,8 +107,9 @@ fn run_mcp_config(args: &[String]) -> Result<(), String> {
         "1) Streamable HTTP (run `quire serve{} --port {port}` first):",
         if lan { " --lan" } else { "" }
     );
-    println!("   Claude Code CLI:");
-    println!("     claude mcp add --transport http quire {http_url}\n");
+    println!("   Claude Code CLI (available in all projects via --scope user):");
+    println!("     claude mcp add --scope user --transport http quire {http_url}");
+    println!("     # Remove later: claude mcp remove --scope user quire\n");
     println!("   JSON config (Claude Desktop / Cursor / T3 Code / generic MCP client):");
     println!(
         r#"     {{
@@ -124,8 +125,9 @@ fn run_mcp_config(args: &[String]) -> Result<(), String> {
     println!("     curl -X POST --data-binary @book.epub \"{upload_url}\"\n");
 
     println!("2) Local stdio (no background server needed):");
-    println!("   Claude Code CLI:");
-    println!("     claude mcp add quire -- \"{exe}\" mcp\n");
+    println!("   Claude Code CLI (available in all projects via --scope user):");
+    println!("     claude mcp add --scope user quire -- \"{exe}\" mcp");
+    println!("     # Remove later: claude mcp remove --scope user quire\n");
     println!("   JSON config:");
     println!(
         r#"     {{
@@ -536,7 +538,7 @@ fn print_usage() {
 Usage:
   quire mcp [--verbose]                            Start local MCP server over stdio
   quire mcp-config [--lan] [--port PORT]           Print ready-to-paste MCP client setup snippets
-  quire serve [--lan] [--host ADDR] [--port PORT] [--verbose]
+  quire serve [--lan] [--host ADDR] [--port PORT] [--token SECRET] [--verbose]
                                                    Start local HTTP + Streamable HTTP MCP server (default 127.0.0.1:7420; --lan binds 0.0.0.0)
   quire calibrate [--out FILE] [--flip short|long] [--offset-x MM] [--offset-y MM]
                                                    Generate 1-sheet A4 duplex alignment calibration PDF

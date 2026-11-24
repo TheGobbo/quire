@@ -27,17 +27,17 @@ Quire is a local-first craft bookbinding engine that turns books (EPUB in v1) in
 imposed, print-ready A4 duplex -> A5 folio signature PDFs.
 
 Recommended workflow:
-1. Import a book with `import_source` (pass server `path`, HTTP `upload_id` from `POST /api/upload`, or `base64_data` + `filename`).
+1. Import a book with `import_source` (stdio: local `path` or `base64_data`; HTTP: `upload_id` from `POST /api/upload` or `base64_data` + `filename`).
 2. Inspect structure & boilerplate with `inspect_structure` and `get_volume_settings`.
-3. Optionally group flat chapters into literary volumes (`organize_literary`) and split into bindable physical books (`set_physical_splits` — `auto` calibrates via Typst against your active layout).
-4. Clean text (`edit_text` with `smart_typography` + `dry_run: true` to preview diffs) and check image print DPI (`inspect_images`, `configure_image`).
-5. Customize craft typography (`set_typography`: `chapter_start` = recto|next_page|same_page, `toc`, `chapter_heading_style`, `folio_position`, margins, fonts, drop caps) and imposition (`set_imposition`: creep, flip_edge, marks, calibration offsets).
-6. For instant before/after typography checks, use `preview_chapter` (compiles only 1 chapter, capped at `max_pages` as vector SVG or compact PDF) before compiling the full volume.
-7. Compile & diagnose (`compile_book`) for exact pages, spine thickness, blank versos, short 1-4 line trailing pages, and signature fit. Use `nudge_trailing_pages` (supports `dry_run: true`) to pull back short trailing pages cleanly.
-8. Export imposed sheets with `impose_pdf` and a 1-sheet registration test with `generate_calibration_sheet`. Over HTTP (`quire serve`), outputs automatically include direct `download_url` links so remote LAN clients never need SCP.
+3. Optionally group/ungroup chapters into literary containers (`organize_literary`: `group`, `ungroup`, `update`) and split into bindable physical books (`set_physical_splits` — `explicit` expands container IDs; `auto` calibrates via Typst against your active layout and supports `respect_containers: true`).
+4. Clean text (`edit_text`: `edit_block`, `delete_block`, `delete_blocks`, `replace` with `dry_run`/`include_titles`, or `smart_typography` with `dry_run: true`) and check image print DPI (`inspect_images`, `configure_image` partial patches). Revert mistakes anytime with `undo`.
+5. Customize craft typography (`set_typography`: `chapter_start` = recto|next_page|same_page, `toc`, `chapter_heading_style`, `folio_position`, margins, fonts, `drop_cap`, `clear_chapter_overrides`) and imposition (`set_imposition`: creep, flip_edge, marks, calibration offsets).
+6. For instant before/after typography checks, use `preview_chapter` (compiles only 1 chapter, 1..=20 pages as vector SVG or compact PDF) before compiling the full volume.
+7. Compile & diagnose (`compile_book`) for exact pages, spine thickness, blank versos, short 1-4 line trailing pages, layout warnings, and signature fit. Use `nudge_trailing_pages` (supports `dry_run: true`) to pull back short trailing pages cleanly.
+8. Export imposed sheets with `impose_pdf` (returns `scale_factor` & `warnings` if trim pages are scaled) and a 1-sheet registration test with `generate_calibration_sheet`. Over HTTP (`quire serve`), host filesystem paths are disabled and outputs include direct `download_url` links.
 9. Save/resume work as a portable `.quire` archive via `project_archive`, and inspect privacy-safe execution traces or bug-report diagnostics via `get_traces`.
 
-All patch/config objects reject unknown keys strictly; check `tools/list` schemas or `get_volume_settings` for exact field names.";
+All tool arguments and patch/config objects reject unknown keys and wrong types strictly; check `tools/list` schemas or `get_volume_settings` for exact field names.";
 
 pub fn env_verbose_enabled() -> bool {
     env::var("QUIRE_LOG")
@@ -92,6 +92,14 @@ impl McpServer {
             }
         };
 
+        if !req.is_object() {
+            return Some(json_rpc_error(
+                Value::Null,
+                -32600,
+                "invalid request: expected a single JSON-RPC object (batch arrays are not supported)",
+            ));
+        }
+
         let id = req.get("id").cloned();
         let Some(method) = req.get("method").and_then(Value::as_str) else {
             return id.map(|i| json_rpc_error(i, -32600, "invalid request: missing method"));
@@ -119,10 +127,19 @@ impl McpServer {
             "tools/list" => Some(json_rpc_ok(id, json!({ "tools": tool_definitions() }))),
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-                let args = params
-                    .get("arguments")
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
+                let args = match params.get("arguments") {
+                    None | Some(Value::Null) => json!({}),
+                    Some(v) if v.is_object() => v.clone(),
+                    Some(_) => {
+                        return Some(json_rpc_ok(
+                            id,
+                            json!({
+                                "content": [{ "type": "text", "text": "invalid 'arguments': expected JSON object" }],
+                                "isError": true
+                            }),
+                        ));
+                    }
+                };
                 match self.dispatch_tool(name, &args, http_ctx) {
                     Ok(payload) => {
                         let text = serde_json::to_string_pretty(&payload)
@@ -152,6 +169,40 @@ impl McpServer {
         }
     }
 
+    fn volume_download_slug(&self, volume_id: u32, suffix: &str) -> String {
+        let title = self
+            .session
+            .project()
+            .ok()
+            .and_then(|p| {
+                p.volumes
+                    .iter()
+                    .find(|v| v.id == volume_id)
+                    .map(|v| {
+                        if let Some(sub) = &v.subtitle
+                            && !sub.trim().is_empty()
+                        {
+                            format!("{}-{}", v.title, sub)
+                        } else {
+                            v.title.clone()
+                        }
+                    })
+                    .or_else(|| Some(p.work.metadata.title.clone()))
+            })
+            .unwrap_or_else(|| format!("book-{volume_id}"));
+        slug_download_name(&title, suffix)
+    }
+
+    fn project_download_slug(&self, suffix: &str) -> String {
+        let title = self
+            .session
+            .project()
+            .ok()
+            .map(|p| p.work.metadata.title.as_str())
+            .unwrap_or("project");
+        slug_download_name(title, suffix)
+    }
+
     fn dispatch_tool(
         &mut self,
         name: &str,
@@ -160,6 +211,7 @@ impl McpServer {
     ) -> Result<Value, String> {
         match name {
             "import_source" => {
+                reject_unknown_keys(args, &["path", "upload_id", "base64_data", "filename"])?;
                 let (filename, bytes) = resolve_input_bytes(args, http_ctx, "book.epub")?;
                 let head = &bytes[..bytes.len().min(64)];
                 let epub = EpubImporter;
@@ -177,8 +229,9 @@ impl McpServer {
                 serde_json::to_value(report).map_err(|e| e.to_string())
             }
             "inspect_structure" => {
-                let offset = args.get("tree_offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let limit = args.get("tree_limit").and_then(Value::as_u64).unwrap_or(50) as usize;
+                reject_unknown_keys(args, &["tree_offset", "tree_limit"])?;
+                let offset = opt_usize(args, "tree_offset", 0)?;
+                let limit = opt_usize(args, "tree_limit", 50)?;
                 let report = self
                     .session
                     .inspect_structure(offset, limit)
@@ -186,7 +239,8 @@ impl McpServer {
                 serde_json::to_value(report).map_err(|e| e.to_string())
             }
             "get_volume_settings" => {
-                let volume_id = args.get("volume_id").and_then(Value::as_u64).unwrap_or(1) as u32;
+                reject_unknown_keys(args, &["volume_id"])?;
+                let volume_id = opt_u32(args, "volume_id", 1)?;
                 let view = self
                     .session
                     .get_volume_settings(volume_id)
@@ -197,6 +251,7 @@ impl McpServer {
                 let action = req_str(args, "action")?;
                 match action {
                     "group" => {
+                        reject_unknown_keys(args, &["action", "kind", "title", "member_ids"])?;
                         let kind: NodeKind = parse_field(args, "kind")?;
                         let title = req_str(args, "title")?.to_string();
                         let member_ids: Vec<NodeId> = parse_field(args, "member_ids")?;
@@ -207,13 +262,15 @@ impl McpServer {
                         Ok(json!({ "created_node_id": new_id.0 }))
                     }
                     "ungroup" => {
+                        reject_unknown_keys(args, &["action", "node_id"])?;
                         let node_id = NodeId(req_u32(args, "node_id")?);
                         let restored = self.session.ungroup_literary(node_id).map_err(err_str)?;
                         Ok(json!({ "ungrouped": node_id.0, "restored_children": restored }))
                     }
                     "update" => {
+                        reject_unknown_keys(args, &["action", "node_id", "title", "kind"])?;
                         let node_id = NodeId(req_u32(args, "node_id")?);
-                        let title = args.get("title").and_then(Value::as_str).map(String::from);
+                        let title = opt_str(args, "title")?.map(String::from);
                         let kind: Option<NodeKind> = opt_field(args, "kind")?;
                         self.session
                             .update_node(node_id, title, kind)
@@ -224,27 +281,30 @@ impl McpServer {
                 }
             }
             "set_physical_splits" => {
-                let mode = args
-                    .get("mode")
-                    .and_then(Value::as_str)
-                    .unwrap_or("explicit");
+                let mode = opt_str(args, "mode")?.unwrap_or("explicit");
                 let summary = match mode {
                     "explicit" => {
+                        reject_unknown_keys(args, &["mode", "splits"])?;
                         let specs: Vec<PhysicalSplitSpec> = parse_field(args, "splits")?;
                         self.session.set_physical_splits(specs).map_err(err_str)?
                     }
                     "auto" => {
+                        reject_unknown_keys(
+                            args,
+                            &[
+                                "mode",
+                                "node_ids",
+                                "target_pages",
+                                "title_prefix",
+                                "subtitle_pattern",
+                                "respect_containers",
+                            ],
+                        )?;
                         let node_ids: Option<Vec<NodeId>> = opt_field(args, "node_ids")?;
-                        let target_pages = args
-                            .get("target_pages")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(300) as usize;
-                        let title_prefix = args.get("title_prefix").and_then(Value::as_str);
-                        let subtitle_pattern = args.get("subtitle_pattern").and_then(Value::as_str);
-                        let respect_containers = args
-                            .get("respect_containers")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
+                        let target_pages = opt_usize(args, "target_pages", 300)?;
+                        let title_prefix = opt_str(args, "title_prefix")?;
+                        let subtitle_pattern = opt_str(args, "subtitle_pattern")?;
+                        let respect_containers = opt_bool(args, "respect_containers", false)?;
                         self.session
                             .auto_split_volumes(
                                 node_ids,
@@ -260,9 +320,10 @@ impl McpServer {
                 serde_json::to_value(summary).map_err(|e| e.to_string())
             }
             "read_chapter" => {
+                reject_unknown_keys(args, &["node_id", "offset", "limit"])?;
                 let node_id = NodeId(req_u32(args, "node_id")?);
-                let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(40) as usize;
+                let offset = opt_usize(args, "offset", 0)?;
+                let limit = opt_usize(args, "limit", 40)?;
                 let view = self
                     .session
                     .read_chapter(node_id, offset, limit)
@@ -273,6 +334,10 @@ impl McpServer {
                 let action = req_str(args, "action")?;
                 match action {
                     "edit_block" => {
+                        reject_unknown_keys(
+                            args,
+                            &["action", "node_id", "block_index", "new_text"],
+                        )?;
                         let node_id = NodeId(req_u32(args, "node_id")?);
                         let block_index = req_u32(args, "block_index")? as usize;
                         let new_text = req_str(args, "new_text")?.to_string();
@@ -282,6 +347,7 @@ impl McpServer {
                         Ok(json!({ "ok": true }))
                     }
                     "delete_block" => {
+                        reject_unknown_keys(args, &["action", "node_id", "block_index"])?;
                         let node_id = NodeId(req_u32(args, "node_id")?);
                         let block_index = req_u32(args, "block_index")? as usize;
                         self.session
@@ -290,6 +356,7 @@ impl McpServer {
                         Ok(json!({ "ok": true }))
                     }
                     "delete_blocks" => {
+                        reject_unknown_keys(args, &["action", "node_id", "block_indices"])?;
                         let node_id = NodeId(req_u32(args, "node_id")?);
                         let indices: Vec<usize> = parse_field(args, "block_indices")?;
                         let deleted = self
@@ -299,21 +366,24 @@ impl McpServer {
                         Ok(json!({ "deleted": deleted }))
                     }
                     "replace" => {
+                        reject_unknown_keys(
+                            args,
+                            &[
+                                "action",
+                                "scope_node_ids",
+                                "find",
+                                "replace",
+                                "case_sensitive",
+                                "dry_run",
+                                "include_titles",
+                            ],
+                        )?;
                         let scope: Option<Vec<NodeId>> = opt_field(args, "scope_node_ids")?;
                         let find = req_str(args, "find")?;
                         let replace = req_str(args, "replace")?;
-                        let case_sensitive = args
-                            .get("case_sensitive")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true);
-                        let dry_run = args
-                            .get("dry_run")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        let include_titles = args
-                            .get("include_titles")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
+                        let case_sensitive = opt_bool(args, "case_sensitive", true)?;
+                        let dry_run = opt_bool(args, "dry_run", false)?;
+                        let include_titles = opt_bool(args, "include_titles", false)?;
                         let report = self
                             .session
                             .replace_text(
@@ -328,11 +398,9 @@ impl McpServer {
                         serde_json::to_value(report).map_err(|e| e.to_string())
                     }
                     "smart_typography" => {
+                        reject_unknown_keys(args, &["action", "scope_node_ids", "dry_run"])?;
                         let scope: Option<Vec<NodeId>> = opt_field(args, "scope_node_ids")?;
-                        let dry_run = args
-                            .get("dry_run")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
+                        let dry_run = opt_bool(args, "dry_run", false)?;
                         let report = self
                             .session
                             .apply_smart_typography(scope.as_deref(), dry_run)
@@ -346,15 +414,18 @@ impl McpServer {
                 }
             }
             "undo" => {
+                reject_unknown_keys(args, &[])?;
                 let report = self.session.undo().map_err(err_str)?;
                 serde_json::to_value(report).map_err(|e| e.to_string())
             }
             "inspect_images" => {
-                let volume_id = args.get("volume_id").and_then(Value::as_u64).unwrap_or(1) as u32;
+                reject_unknown_keys(args, &["volume_id"])?;
+                let volume_id = opt_u32(args, "volume_id", 1)?;
                 let imgs = self.session.inspect_images(volume_id).map_err(err_str)?;
                 serde_json::to_value(imgs).map_err(|e| e.to_string())
             }
             "configure_image" => {
+                reject_unknown_keys(args, &["asset_id", "spec"])?;
                 let asset_id = AssetId(req_str(args, "asset_id")?.to_string());
                 let patch: ImageSpecPatch = parse_field(args, "spec")?;
                 let updated = self
@@ -364,7 +435,10 @@ impl McpServer {
                 Ok(json!({ "configured": asset_id.0, "spec": updated }))
             }
             "set_typography" => {
-                let volume_id = args.get("volume_id").and_then(Value::as_u64).unwrap_or(1) as u32;
+                if args.get("patch").is_some() {
+                    reject_unknown_keys(args, &["volume_id", "patch"])?;
+                }
+                let volume_id = opt_u32(args, "volume_id", 1)?;
                 let patch_val = extract_patch_object(args);
                 let patch: TypographyPatch = serde_json::from_value(patch_val)
                     .map_err(|e| format!("invalid typography patch: {e}"))?;
@@ -375,7 +449,10 @@ impl McpServer {
                 serde_json::to_value(updated).map_err(|e| e.to_string())
             }
             "set_imposition" => {
-                let volume_id = args.get("volume_id").and_then(Value::as_u64).unwrap_or(1) as u32;
+                if args.get("patch").is_some() {
+                    reject_unknown_keys(args, &["volume_id", "patch"])?;
+                }
+                let volume_id = opt_u32(args, "volume_id", 1)?;
                 let patch_val = extract_patch_object(args);
                 let patch: ImpositionPatch = serde_json::from_value(patch_val)
                     .map_err(|e| format!("invalid imposition patch: {e}"))?;
@@ -386,19 +463,25 @@ impl McpServer {
                 serde_json::to_value(updated).map_err(|e| e.to_string())
             }
             "nudge_trailing_pages" => {
-                let volume_id = args.get("volume_id").and_then(Value::as_u64).unwrap_or(1) as u32;
-                let max_leading = args
-                    .get("max_leading_delta_pt")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.5);
-                let max_tracking = args
-                    .get("max_tracking_em")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.01);
-                let dry_run = args
-                    .get("dry_run")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                reject_unknown_keys(
+                    args,
+                    &[
+                        "volume_id",
+                        "max_leading_delta_pt",
+                        "max_tracking_em",
+                        "dry_run",
+                    ],
+                )?;
+                let volume_id = opt_u32(args, "volume_id", 1)?;
+                let max_leading = opt_f64(args, "max_leading_delta_pt", 0.5)?;
+                let max_tracking = opt_f64(args, "max_tracking_em", 0.01)?;
+                if !(0.0..=3.0).contains(&max_leading) {
+                    return Err("max_leading_delta_pt must be between 0.0 and 3.0".into());
+                }
+                if !(0.0..=0.05).contains(&max_tracking) {
+                    return Err("max_tracking_em must be between 0.0 and 0.05".into());
+                }
+                let dry_run = opt_bool(args, "dry_run", false)?;
                 let report = self
                     .session
                     .nudge_trailing_pages(volume_id, max_leading, max_tracking, dry_run)
@@ -406,25 +489,36 @@ impl McpServer {
                 serde_json::to_value(report).map_err(|e| e.to_string())
             }
             "preview_chapter" => {
-                let volume_id = args.get("volume_id").and_then(Value::as_u64).unwrap_or(1) as u32;
-                let node_id = args
-                    .get("node_id")
-                    .and_then(Value::as_u64)
-                    .and_then(|n| u32::try_from(n).ok())
-                    .map(NodeId);
-                let max_pages = args.get("max_pages").and_then(Value::as_u64).unwrap_or(4) as usize;
+                reject_unknown_keys(
+                    args,
+                    &[
+                        "volume_id",
+                        "node_id",
+                        "max_pages",
+                        "format",
+                        "output_path",
+                        "inline_svg",
+                    ],
+                )?;
+                let volume_id = opt_u32(args, "volume_id", 1)?;
+                let node_id = opt_u32_opt(args, "node_id")?.map(NodeId);
+                let max_pages = opt_usize(args, "max_pages", 4)?;
+                if !(1..=20).contains(&max_pages) {
+                    return Err("max_pages must be between 1 and 20".into());
+                }
                 let format: PreviewFormat = opt_field(args, "format")?.unwrap_or_default();
-                let output_path = args.get("output_path").and_then(Value::as_str);
+                let output_path = opt_str(args, "output_path")?;
                 if output_path.is_some() && http_ctx.is_some() {
                     return Err(
                         "server filesystem 'output_path' is disabled over HTTP; download via returned download_url / page_download_urls"
                             .into(),
                     );
                 }
-                let inline_svg = args
-                    .get("inline_svg")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(http_ctx.is_none() && output_path.is_none());
+                let inline_svg = opt_bool(
+                    args,
+                    "inline_svg",
+                    http_ctx.is_none() && output_path.is_none(),
+                )?;
 
                 let preview = self
                     .session
@@ -442,7 +536,10 @@ impl McpServer {
                             fs::write(path, bytes).map_err(|e| format!("write '{path}': {e}"))?;
                         }
                         let download_url = if let Some(ctx) = http_ctx {
-                            let fname = format!("preview-v{volume_id}-n{}.pdf", preview.node_id.0);
+                            let fname = self.volume_download_slug(
+                                volume_id,
+                                &format!("preview-n{}.pdf", preview.node_id.0),
+                            );
                             let (token, _) = ctx.files.put(&fname, "application/pdf", bytes)?;
                             Some(format!("{}/api/files/{token}", ctx.base_url))
                         } else {
@@ -490,10 +587,9 @@ impl McpServer {
                         let page_download_urls = if let Some(ctx) = http_ctx {
                             let mut urls = Vec::with_capacity(preview.svgs.len());
                             for (idx, svg) in preview.svgs.iter().enumerate() {
-                                let fname = format!(
-                                    "preview-v{volume_id}-n{}-p{}.svg",
-                                    preview.node_id.0,
-                                    idx + 1
+                                let fname = self.volume_download_slug(
+                                    volume_id,
+                                    &format!("preview-n{}-p{}.svg", preview.node_id.0, idx + 1),
                                 );
                                 let (token, _) =
                                     ctx.files.put(&fname, "image/svg+xml", svg.as_bytes())?;
@@ -524,25 +620,28 @@ impl McpServer {
                 }
             }
             "compile_book" => {
-                let volume_id = args.get("volume_id").and_then(Value::as_u64).unwrap_or(1) as u32;
+                reject_unknown_keys(args, &["volume_id", "write_raw_pdf_path"])?;
+                let volume_id = opt_u32(args, "volume_id", 1)?;
+                let write_raw_pdf_path = opt_str(args, "write_raw_pdf_path")?;
+                // Fail fast before compiling if HTTP client requests a server filesystem path.
+                if write_raw_pdf_path.is_some() && http_ctx.is_some() {
+                    return Err(
+                        "server filesystem 'write_raw_pdf_path' is disabled over HTTP; use the returned reading_pdf_download_url"
+                            .into(),
+                    );
+                }
                 let diag = self
                     .session
                     .compile_and_inspect(volume_id)
                     .map_err(err_str)?;
                 let mut val = serde_json::to_value(&diag).map_err(|e| e.to_string())?;
                 if let Some(pdf) = self.session.compiled_pdf(volume_id) {
-                    if let Some(out_path) = args.get("write_raw_pdf_path").and_then(Value::as_str) {
-                        if http_ctx.is_some() {
-                            return Err(
-                                "server filesystem 'write_raw_pdf_path' is disabled over HTTP; use the returned reading_pdf_download_url"
-                                    .into(),
-                            );
-                        }
+                    if let Some(out_path) = write_raw_pdf_path {
                         ensure_parent_dir(out_path)?;
                         fs::write(out_path, pdf).map_err(|e| format!("write '{out_path}': {e}"))?;
                     }
                     if let Some(ctx) = http_ctx {
-                        let fname = format!("book-{volume_id}-reading-a5.pdf");
+                        let fname = self.volume_download_slug(volume_id, "reading-a5.pdf");
                         let (token, _) = ctx.files.put(&fname, "application/pdf", pdf)?;
                         if let Some(obj) = val.as_object_mut() {
                             obj.insert(
@@ -555,8 +654,9 @@ impl McpServer {
                 Ok(val)
             }
             "impose_pdf" => {
-                let volume_id = args.get("volume_id").and_then(Value::as_u64).unwrap_or(1) as u32;
-                let output_path = args.get("output_path").and_then(Value::as_str);
+                reject_unknown_keys(args, &["volume_id", "output_path"])?;
+                let volume_id = opt_u32(args, "volume_id", 1)?;
+                let output_path = opt_str(args, "output_path")?;
                 if output_path.is_some() && http_ctx.is_some() {
                     return Err(
                         "server filesystem 'output_path' is disabled over HTTP; download via returned download_url / page_download_urls"
@@ -573,10 +673,7 @@ impl McpServer {
                         .map_err(|e| format!("write '{path}': {e}"))?;
                 }
                 let download_url = if let Some(ctx) = http_ctx {
-                    let fname = output_path
-                        .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()))
-                        .map(String::from)
-                        .unwrap_or_else(|| format!("book-{volume_id}-imposed-a4.pdf"));
+                    let fname = self.volume_download_slug(volume_id, "imposed-a4.pdf");
                     let (token, _) =
                         ctx.files
                             .put(&fname, "application/pdf", &imposed.pdf_bytes)?;
@@ -595,11 +692,9 @@ impl McpServer {
                 }))
             }
             "generate_calibration_sheet" => {
-                let volume_id = args
-                    .get("volume_id")
-                    .and_then(Value::as_u64)
-                    .map(|v| v as u32);
-                let output_path = args.get("output_path").and_then(Value::as_str);
+                reject_unknown_keys(args, &["volume_id", "output_path"])?;
+                let volume_id = opt_u32_opt(args, "volume_id")?;
+                let output_path = opt_str(args, "output_path")?;
                 if output_path.is_some() && http_ctx.is_some() {
                     return Err(
                         "server filesystem 'output_path' is disabled over HTTP; download via returned download_url / page_download_urls"
@@ -636,7 +731,8 @@ impl McpServer {
                 let action = req_str(args, "action")?;
                 match action {
                     "save" => {
-                        let path = args.get("path").and_then(Value::as_str);
+                        reject_unknown_keys(args, &["action", "path"])?;
+                        let path = opt_str(args, "path")?;
                         if path.is_some() && http_ctx.is_some() {
                             return Err(
                                 "server filesystem 'path' is disabled over HTTP; use the returned download_url"
@@ -652,11 +748,9 @@ impl McpServer {
                             fs::write(p, &bytes).map_err(|e| format!("write '{p}': {e}"))?;
                         }
                         let download_url = if let Some(ctx) = http_ctx {
-                            let (token, _) = ctx.files.put(
-                                "project.quire",
-                                "application/octet-stream",
-                                &bytes,
-                            )?;
+                            let fname = self.project_download_slug("project.quire");
+                            let (token, _) =
+                                ctx.files.put(&fname, "application/octet-stream", &bytes)?;
                             Some(format!("{}/api/files/{token}", ctx.base_url))
                         } else {
                             None
@@ -668,6 +762,10 @@ impl McpServer {
                         }))
                     }
                     "load" => {
+                        reject_unknown_keys(
+                            args,
+                            &["action", "path", "upload_id", "base64_data", "filename"],
+                        )?;
                         let (_, bytes) = resolve_input_bytes(args, http_ctx, "project.quire")?;
                         let report = self.session.load_project_archive(&bytes).map_err(err_str)?;
                         serde_json::to_value(report).map_err(|e| e.to_string())
@@ -676,23 +774,40 @@ impl McpServer {
                 }
             }
             "local_assets" => {
-                let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
+                let action = opt_str(args, "action")?.unwrap_or("list");
                 match action {
                     "list" => {
+                        reject_unknown_keys(args, &["action"])?;
                         let listing = list_local_assets();
+                        let library = if http_ctx.is_some() {
+                            json!({
+                                "fonts": listing.fonts,
+                                "initials": listing.initials,
+                                "ornaments": listing.ornaments
+                            })
+                        } else {
+                            serde_json::to_value(listing).map_err(|e| e.to_string())?
+                        };
                         Ok(json!({
-                            "library": listing,
+                            "library": library,
                             "loaded_font_families": self.session.font_families()
                         }))
                     }
                     "register_font" => {
+                        reject_unknown_keys(
+                            args,
+                            &["action", "path", "upload_id", "base64_data", "filename"],
+                        )?;
                         let (saved, faces) = if http_ctx.is_some() {
                             let (filename, bytes) =
                                 resolve_input_bytes(args, http_ctx, "font.ttf")?;
-                            install_local_font_bytes(&mut self.session, &filename, bytes)?
+                            let (_, faces) =
+                                install_local_font_bytes(&mut self.session, &filename, bytes)?;
+                            (None, faces)
                         } else {
                             let path = Path::new(req_str(args, "path")?);
-                            install_local_font(&mut self.session, path)?
+                            let (saved, faces) = install_local_font(&mut self.session, path)?;
+                            (Some(saved), faces)
                         };
                         Ok(json!({
                             "saved_path": saved,
@@ -701,21 +816,39 @@ impl McpServer {
                         }))
                     }
                     "register_asset" => {
+                        reject_unknown_keys(
+                            args,
+                            &[
+                                "action",
+                                "category",
+                                "asset_id",
+                                "path",
+                                "upload_id",
+                                "base64_data",
+                                "filename",
+                            ],
+                        )?;
                         let category = req_str(args, "category")?;
                         let asset_id = req_str(args, "asset_id")?;
                         let saved = if http_ctx.is_some() {
                             let (filename, bytes) =
                                 resolve_input_bytes(args, http_ctx, "asset.png")?;
-                            install_local_craft_asset_bytes(
+                            let _ = install_local_craft_asset_bytes(
                                 &mut self.session,
                                 category,
                                 asset_id,
                                 &filename,
                                 bytes,
-                            )?
+                            )?;
+                            None
                         } else {
                             let path = Path::new(req_str(args, "path")?);
-                            install_local_craft_asset(&mut self.session, category, asset_id, path)?
+                            Some(install_local_craft_asset(
+                                &mut self.session,
+                                category,
+                                asset_id,
+                                path,
+                            )?)
                         };
                         Ok(json!({ "saved_path": saved, "asset_id": asset_id }))
                     }
@@ -723,7 +856,8 @@ impl McpServer {
                 }
             }
             "get_traces" => {
-                let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
+                reject_unknown_keys(args, &["clear"])?;
+                let clear = opt_bool(args, "clear", false)?;
                 let bundle = self.session.export_trace_report();
                 if clear {
                     self.session.clear_traces();
@@ -769,29 +903,23 @@ fn resolve_input_bytes(
     http_ctx: Option<&HttpContext>,
     default_filename: &str,
 ) -> Result<(String, Vec<u8>), String> {
-    if let Some(upload_id) = args.get("upload_id").and_then(Value::as_str) {
+    let filename_override = opt_str(args, "filename")?;
+
+    if let Some(upload_id) = opt_str(args, "upload_id")? {
         let ctx = http_ctx
             .ok_or("upload_id is only available when connected via HTTP (`quire serve`)")?;
         let (entry, bytes) = ctx.files.read_bytes(upload_id)?;
-        let fname = args
-            .get("filename")
-            .and_then(Value::as_str)
-            .unwrap_or(&entry.filename)
-            .to_string();
+        let fname = filename_override.unwrap_or(&entry.filename).to_string();
         return Ok((fname, bytes));
     }
 
-    if let Some(b64) = args.get("base64_data").and_then(Value::as_str) {
+    if let Some(b64) = opt_str(args, "base64_data")? {
         let bytes = decode_base64(b64)?;
-        let fname = args
-            .get("filename")
-            .and_then(Value::as_str)
-            .unwrap_or(default_filename)
-            .to_string();
+        let fname = filename_override.unwrap_or(default_filename).to_string();
         return Ok((fname, bytes));
     }
 
-    if let Some(path) = args.get("path").and_then(Value::as_str) {
+    if let Some(path) = opt_str(args, "path")? {
         if let Some(ctx) = http_ctx {
             return Err(format!(
                 "server filesystem 'path' is disabled over HTTP for security. Upload your file via `POST {}/api/upload?filename={default_filename}` and pass the returned `upload_id`, or pass `base64_data`.",
@@ -815,6 +943,29 @@ fn resolve_input_bytes(
     }
 }
 
+fn slug_download_name(title: &str, suffix: &str) -> String {
+    let mut stem = String::new();
+    let mut prev_dash = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            stem.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !stem.is_empty() {
+            stem.push('-');
+            prev_dash = true;
+        }
+        if stem.len() >= 48 {
+            break;
+        }
+    }
+    let clean = stem.trim_matches('-');
+    if clean.is_empty() {
+        format!("quire-{suffix}")
+    } else {
+        format!("{clean}-{suffix}")
+    }
+}
+
 /// Accepts either `{ "volume_id": 1, "patch": { ... } }` or flat `{ "volume_id": 1, "font_size_pt": 10.5 }`,
 /// removing only `volume_id` so `#[serde(deny_unknown_fields)]` still catches every invalid setting key.
 fn extract_patch_object(args: &Value) -> Value {
@@ -824,6 +975,29 @@ fn extract_patch_object(args: &Value) -> Value {
     let mut obj = args.as_object().cloned().unwrap_or_default();
     obj.remove("volume_id");
     Value::Object(obj)
+}
+
+fn reject_unknown_keys(v: &Value, allowed: &[&str]) -> Result<(), String> {
+    let Some(obj) = v.as_object() else {
+        return Err("arguments must be a JSON object".into());
+    };
+    let unknown: Vec<&str> = obj
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !allowed.contains(k))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(format!(
+            "unknown argument(s): {}; allowed: {}",
+            unknown.join(", "),
+            if allowed.is_empty() {
+                "(none)".to_string()
+            } else {
+                allowed.join(", ")
+            }
+        ));
+    }
+    Ok(())
 }
 
 fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
@@ -861,16 +1035,72 @@ fn ensure_parent_dir(path: &str) -> Result<(), String> {
 }
 
 fn req_str<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing required string field '{key}'"))
+    match v.get(key) {
+        Some(Value::String(s)) => Ok(s.as_str()),
+        Some(_) => Err(format!("invalid '{key}': expected string")),
+        None => Err(format!("missing required string field '{key}'")),
+    }
+}
+
+fn opt_str<'a>(v: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err(format!("invalid '{key}': expected string")),
+    }
 }
 
 fn req_u32(v: &Value, key: &str) -> Result<u32, String> {
-    v.get(key)
-        .and_then(Value::as_u64)
-        .and_then(|n| u32::try_from(n).ok())
-        .ok_or_else(|| format!("missing required integer field '{key}'"))
+    match v.get(key) {
+        Some(val) => val
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| format!("invalid '{key}': expected non-negative 32-bit integer")),
+        None => Err(format!("missing required integer field '{key}'")),
+    }
+}
+
+fn opt_u32(v: &Value, key: &str, default: u32) -> Result<u32, String> {
+    Ok(opt_u32_opt(v, key)?.unwrap_or(default))
+}
+
+fn opt_u32_opt(v: &Value, key: &str) -> Result<Option<u32>, String> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(val) => val
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| format!("invalid '{key}': expected non-negative 32-bit integer")),
+    }
+}
+
+fn opt_usize(v: &Value, key: &str, default: usize) -> Result<usize, String> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(val) => val
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| format!("invalid '{key}': expected non-negative integer")),
+    }
+}
+
+fn opt_f64(v: &Value, key: &str, default: f64) -> Result<f64, String> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(val) => match val.as_f64() {
+            Some(n) if n.is_finite() => Ok(n),
+            _ => Err(format!("invalid '{key}': expected finite number")),
+        },
+    }
+}
+
+fn opt_bool(v: &Value, key: &str, default: bool) -> Result<bool, String> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("invalid '{key}': expected boolean")),
+    }
 }
 
 fn parse_field<T: serde::de::DeserializeOwned>(v: &Value, key: &str) -> Result<T, String> {
@@ -912,12 +1142,13 @@ fn tool_definitions() -> Value {
     serde_json::from_str(r#"[
         {
             "name": "import_source",
-            "description": "Import a source book file (v1: .epub) via server `path`, HTTP `upload_id` (from POST /api/upload), or `base64_data` + `filename`. Returns literary structure, word count, assets, and suspected boilerplate nodes.",
+            "description": "Import a source book file (v1: .epub). Over stdio pass `path` or `base64_data` + `filename`; over HTTP (`quire serve`) pass `upload_id` (from POST /api/upload) or `base64_data` + `filename` (host `path` is disabled over HTTP). Returns literary structure, word count, assets, and suspected boilerplate nodes.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "path": { "type": "string", "description": "Path to file on the Quire server host" },
-                    "upload_id": { "type": "string", "description": "Token returned by POST /api/upload (recommended over LAN)" },
+                    "path": { "type": "string", "description": "Local file path (stdio mode only; disabled over HTTP)" },
+                    "upload_id": { "type": "string", "description": "Token returned by POST /api/upload (recommended over HTTP/LAN)" },
                     "base64_data": { "type": "string", "description": "Base64-encoded file contents for remote import without HTTP upload" },
                     "filename": { "type": "string", "description": "Filename hint (e.g. 'book.epub') when using base64_data" }
                 }
@@ -925,12 +1156,13 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "inspect_structure",
-            "description": "Inspect the active project's literary tree, physical volume splits, layout-aware page & spine estimates, loaded fonts, and boilerplate candidates.",
+            "description": "Inspect the active project's literary tree, physical volume splits, layout-aware page & spine estimates, undo depth, loaded fonts, and boilerplate candidates.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "tree_offset": { "type": "integer", "default": 0 },
-                    "tree_limit": { "type": "integer", "default": 50 }
+                    "tree_offset": { "type": "integer", "minimum": 0, "default": 0 },
+                    "tree_limit": { "type": "integer", "minimum": 0, "default": 50 }
                 }
             }
         },
@@ -939,18 +1171,20 @@ fn tool_definitions() -> Value {
             "description": "Read the exact current typography, TOC, imposition, and paper caliper settings for a physical volume.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "volume_id": { "type": "integer", "default": 1 }
+                    "volume_id": { "type": "integer", "minimum": 1, "default": 1 }
                 }
             }
         },
         {
             "name": "organize_literary",
-            "description": "Group flat chapters into literary containers (volume, part, book) or rename/reclassify a node (front_matter, chapter, back_matter) without altering physical splits.",
+            "description": "Group contiguous sibling nodes into literary containers (volume, part, book), dissolve a container (`ungroup`), or rename/reclassify a node without altering physical splits.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "action": { "type": "string", "enum": ["group", "update"] },
+                    "action": { "type": "string", "enum": ["group", "ungroup", "update"] },
                     "kind": { "type": "string", "enum": ["front_matter", "part", "volume", "book", "chapter", "back_matter"] },
                     "title": { "type": "string" },
                     "member_ids": { "type": "array", "items": { "type": "integer" } },
@@ -961,15 +1195,17 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "set_physical_splits",
-            "description": "Partition literary nodes into physical bindable books (`explicit` splits or `auto` split calibrated against active Typst layout), including mid-literary-volume splits.",
+            "description": "Partition literary nodes into physical bindable books (`explicit` splits or `auto` split calibrated against active Typst layout). Container IDs automatically expand to their leaf descendants; per-volume settings are preserved across re-splits.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "mode": { "type": "string", "enum": ["explicit", "auto"], "default": "explicit" },
                     "splits": {
                         "type": "array",
                         "items": {
                             "type": "object",
+                            "additionalProperties": false,
                             "properties": {
                                 "title": { "type": "string" },
                                 "subtitle": { "type": "string" },
@@ -978,11 +1214,12 @@ fn tool_definitions() -> Value {
                                 "include_toc": { "type": "boolean" },
                                 "toc": {
                                     "type": "object",
+                                    "additionalProperties": false,
                                     "properties": {
                                         "enabled": { "type": "boolean" },
                                         "title": { "type": "string" },
                                         "style": { "type": "string", "enum": ["classic", "clean", "compact"] },
-                                        "depth": { "type": "integer" }
+                                        "depth": { "type": "integer", "minimum": 1, "maximum": 3 }
                                     }
                                 }
                             },
@@ -990,42 +1227,56 @@ fn tool_definitions() -> Value {
                         }
                     },
                     "node_ids": { "type": "array", "items": { "type": "integer" } },
-                    "target_pages": { "type": "integer", "default": 300 },
+                    "target_pages": { "type": "integer", "minimum": 24, "maximum": 1200, "default": 300 },
                     "title_prefix": { "type": "string" },
-                    "subtitle_pattern": { "type": "string", "default": "Book {n}" }
+                    "subtitle_pattern": { "type": "string", "default": "Book {n}", "description": "Supports {n}, {total}, and {volume} placeholders" },
+                    "respect_containers": { "type": "boolean", "default": false, "description": "Keep top-level Part/Volume containers intact when splitting" }
                 }
             }
         },
         {
             "name": "read_chapter",
-            "description": "Read numbered blocks (paragraphs, headings, images) of a literary node for inspection and targeted editing.",
+            "description": "Read numbered blocks (paragraphs, headings, tables, images, scene breaks) of a literary node for inspection and targeted editing.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "node_id": { "type": "integer" },
-                    "offset": { "type": "integer", "default": 0 },
-                    "limit": { "type": "integer", "default": 40 }
+                    "offset": { "type": "integer", "minimum": 0, "default": 0 },
+                    "limit": { "type": "integer", "minimum": 0, "default": 40 }
                 },
                 "required": ["node_id"]
             }
         },
         {
             "name": "edit_text",
-            "description": "Edit a block, delete a boilerplate block, run find/replace, or run craft smart-typography cleanup (returns before/after diff samples and supports `dry_run: true`).",
+            "description": "Edit a block, delete one or multiple boilerplate blocks (`delete_block`/`delete_blocks`), run find/replace (`dry_run` + `include_titles`), or run craft smart-typography cleanup (returns before/after diff samples and supports `dry_run: true`).",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "action": { "type": "string", "enum": ["edit_block", "delete_block", "replace", "smart_typography"] },
+                    "action": { "type": "string", "enum": ["edit_block", "delete_block", "delete_blocks", "replace", "smart_typography"] },
                     "node_id": { "type": "integer" },
                     "block_index": { "type": "integer" },
+                    "block_indices": { "type": "array", "items": { "type": "integer" }, "description": "Block indices for atomic multi-block deletion (`delete_blocks`)" },
                     "new_text": { "type": "string" },
-                    "scope_node_ids": { "type": "array", "items": { "type": "integer" } },
+                    "scope_node_ids": { "type": "array", "items": { "type": "integer" }, "description": "Optional node or container IDs to scope replace/smart_typography" },
                     "find": { "type": "string" },
                     "replace": { "type": "string" },
                     "case_sensitive": { "type": "boolean", "default": true },
-                    "dry_run": { "type": "boolean", "default": false, "description": "Preview smart_typography diffs without modifying text" }
+                    "include_titles": { "type": "boolean", "default": false, "description": "Also apply `replace` to chapter/node titles" },
+                    "dry_run": { "type": "boolean", "default": false, "description": "Preview `replace` or `smart_typography` diffs without modifying text" }
                 },
                 "required": ["action"]
+            }
+        },
+        {
+            "name": "undo",
+            "description": "Revert the most recent mutating text, structure, split, typography, imposition, image, or nudge operation (up to 15 steps).",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
             }
         },
         {
@@ -1033,14 +1284,16 @@ fn tool_definitions() -> Value {
             "description": "List all imported images with pixel dimensions, effective print DPI at current trim/margins, and low-DPI warnings.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "volume_id": { "type": "integer", "default": 1 } }
+                "additionalProperties": false,
+                "properties": { "volume_id": { "type": "integer", "minimum": 1, "default": 1 } }
             }
         },
         {
             "name": "configure_image",
-            "description": "Configure an image's print placement, B&W laser grayscale conversion, contrast/brightness levels, width_percent, or caption. Unknown fields are rejected.",
+            "description": "Partially update an image's print placement, B&W laser grayscale conversion, contrast/brightness levels, width_percent, natural-size DPI cap, or caption. Omitted fields keep their current values; unknown fields are rejected.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "asset_id": { "type": "string" },
                     "spec": {
@@ -1049,9 +1302,10 @@ fn tool_definitions() -> Value {
                         "properties": {
                             "placement": { "type": "string", "enum": ["inline", "full_page_plate", "hidden"] },
                             "grayscale": { "type": "boolean" },
-                            "contrast": { "type": "number", "description": "1.0 = unchanged, >1.0 = punchier B&W" },
-                            "brightness": { "type": "number", "description": "-1.0..1.0 offset" },
-                            "width_percent": { "type": "number", "description": "Inline width % of text column (default 85)" },
+                            "contrast": { "type": "number", "description": "1.0 = unchanged, >1.0 = punchier B&W (0.1..=5.0)" },
+                            "brightness": { "type": "number", "description": "-1.0..=1.0 offset" },
+                            "width_percent": { "type": "number", "description": "Inline width % of text column (5..=100; default 85)" },
+                            "cap_to_natural_size": { "type": "boolean", "description": "Cap inline images so small logos are not upscaled below ~150 DPI (auto-disabled if width_percent is set explicitly)" },
                             "caption_override": { "type": ["string", "null"] }
                         }
                     }
@@ -1065,7 +1319,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "volume_id": { "type": "integer", "default": 1 },
+                    "volume_id": { "type": "integer", "minimum": 1, "default": 1 },
                     "patch": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1078,11 +1332,11 @@ fn tool_definitions() -> Value {
                             "margin_bottom_mm": { "type": "number", "description": "Bottom margin in mm (default: 18)" },
                             "font_family": { "type": "string" },
                             "font_size_pt": { "type": "number" },
-                            "leading_pt": { "type": "number", "description": "Baseline-to-baseline leading in pt (default: 13.5)" },
+                            "leading_pt": { "type": "number", "description": "Exact baseline-to-baseline leading in pt (default: 13.5)" },
                             "indent_em": { "type": "number" },
                             "chapter_start": { "type": "string", "enum": ["recto", "next_page", "same_page"], "description": "Where new chapters begin (recto inserts fully blank verso; next_page uses next page; same_page flows after chapter_break_space_mm)" },
                             "chapter_break_space_mm": { "type": "number", "description": "Vertical padding in mm before chapters when chapter_start='same_page' (default: 12)" },
-                            "chapter_top_space_mm": { "type": "number", "description": "Top sink above chapter heading in mm (default: 14)" },
+                            "chapter_top_space_mm": { "type": "number", "description": "Top sink above chapter heading on fresh pages in mm (default: 14)" },
                             "chapter_heading_style": { "type": "string", "enum": ["centered", "left", "ornamental"] },
                             "include_title_page": { "type": "boolean", "default": true },
                             "justify": { "type": "boolean", "default": true },
@@ -1103,12 +1357,24 @@ fn tool_definitions() -> Value {
                             },
                             "scene_break_glyph": { "type": "string" },
                             "scene_break_asset": { "type": ["string", "null"] },
-                            "drop_cap": { "type": "object" },
+                            "drop_cap": {
+                                "type": "object",
+                                "description": "Tagged by `mode`: {mode:'none'}, {mode:'typographic', lines?:3, font_family?:null}, or {mode:'woodcut_images', assets_by_letter:{'A':'asset-id'}, lines?:3, gap_mm?:2.0}",
+                                "properties": {
+                                    "mode": { "type": "string", "enum": ["none", "typographic", "woodcut_images"] },
+                                    "lines": { "type": "integer", "minimum": 2, "maximum": 6 },
+                                    "font_family": { "type": ["string", "null"] },
+                                    "assets_by_letter": { "type": "object", "additionalProperties": { "type": "string" } },
+                                    "gap_mm": { "type": "number" }
+                                },
+                                "required": ["mode"]
+                            },
+                            "clear_chapter_overrides": { "type": "boolean", "description": "Remove all existing per-chapter overrides before applying `chapter_overrides`" },
                             "chapter_overrides": {
                                 "type": "object",
-                                "description": "Map of node_id string -> { leading_delta_pt, tracking_em, drop_cap_asset }",
+                                "description": "Map of node_id string -> { leading_delta_pt, tracking_em, drop_cap_asset } or null to delete that chapter's override",
                                 "additionalProperties": {
-                                    "type": "object",
+                                    "type": ["object", "null"],
                                     "additionalProperties": false,
                                     "properties": {
                                         "leading_delta_pt": { "type": "number" },
@@ -1128,19 +1394,19 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "volume_id": { "type": "integer", "default": 1 },
+                    "volume_id": { "type": "integer", "minimum": 1, "default": 1 },
                     "patch": {
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
                             "sheet_width_mm": { "type": "number", "description": "Print sheet width in mm (A4 landscape default: 297)" },
                             "sheet_height_mm": { "type": "number", "description": "Print sheet height in mm (A4 landscape default: 210)" },
-                            "sheets_per_signature": { "type": "integer", "description": "Folded sheets per signature (default: 4 = 16 pages)" },
+                            "sheets_per_signature": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Folded sheets per signature (default: 4 = 16 pages)" },
                             "balance_signatures": { "type": "boolean", "default": true },
                             "flip_edge": { "type": "string", "enum": ["short_edge", "long_edge"] },
                             "creep_mm": { "type": "number", "description": "Total inward creep compensation (mm) from outer to inner sheet" },
-                            "back_offset_x_mm": { "type": "number", "description": "Duplex back-side horizontal registration offset (mm)" },
-                            "back_offset_y_mm": { "type": "number", "description": "Duplex back-side vertical registration offset (mm)" },
+                            "back_offset_x_mm": { "type": "number", "description": "Duplex back-side horizontal registration offset (mm) measured upright on BACK" },
+                            "back_offset_y_mm": { "type": "number", "description": "Duplex back-side vertical registration offset (mm) measured upright on BACK" },
                             "fold_marks": { "type": "boolean" },
                             "trim_marks": { "type": "boolean" },
                             "collation_marks": { "type": "boolean" },
@@ -1152,89 +1418,100 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "nudge_trailing_pages",
-            "description": "Explicit, reversible helper that computes subtle per-chapter leading/tracking overrides for chapters ending with 1-4 trailing lines, re-compiles to verify exact impact, and optionally previews with `dry_run: true`.",
+            "description": "Explicit, reversible helper that computes subtle per-chapter leading/tracking overrides for chapters ending with 1-4 trailing lines, re-compiles to verify exact impact, drops no-op overrides, and supports `dry_run: true`.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "volume_id": { "type": "integer", "default": 1 },
-                    "max_leading_delta_pt": { "type": "number", "default": 0.5 },
-                    "max_tracking_em": { "type": "number", "default": 0.01 },
+                    "volume_id": { "type": "integer", "minimum": 1, "default": 1 },
+                    "max_leading_delta_pt": { "type": "number", "minimum": 0, "maximum": 3, "default": 0.5 },
+                    "max_tracking_em": { "type": "number", "minimum": 0, "maximum": 0.05, "default": 0.01 },
                     "dry_run": { "type": "boolean", "default": false }
                 }
             }
         },
         {
             "name": "preview_chapter",
-            "description": "Fast single-chapter preview (default: first chapter of volume, capped at `max_pages`) using the volume's exact typography settings. Exports vector SVGs (default, ideal for instant visual checks) or a compact preview PDF without compiling the whole book.",
+            "description": "Fast single-chapter preview (default: first chapter of volume, 1..=20 pages) using the volume's exact typography settings. Exports vector SVGs (default, ideal for instant visual checks) or a compact preview PDF without compiling the whole book.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "volume_id": { "type": "integer", "default": 1 },
+                    "volume_id": { "type": "integer", "minimum": 1, "default": 1 },
                     "node_id": { "type": "integer", "description": "Optional chapter node_id (defaults to the first chapter in the volume)" },
                     "max_pages": { "type": "integer", "default": 4, "minimum": 1, "maximum": 20 },
                     "format": { "type": "string", "enum": ["svg", "pdf"], "default": "svg" },
-                    "output_path": { "type": "string", "description": "Optional server path to save preview PDF or SVG file(s)" },
+                    "output_path": { "type": "string", "description": "Local file/dir path (stdio mode only; disabled over HTTP)" },
                     "inline_svg": { "type": "boolean", "description": "When format='svg', include raw SVG XML inline in JSON (defaults to false when HTTP download URLs or output_path are used)" }
                 }
             }
         },
         {
             "name": "compile_book",
-            "description": "Typeset a physical volume through embedded Rust Typst and return exact pages, blank verso pages, spine thickness, short 1-4 line trailing chapter pages, verified widows/orphans, image DPI warnings, signature plan, and HTTP `reading_pdf_download_url`.",
+            "description": "Typeset a physical volume through embedded Rust Typst and return exact pages, blank verso pages, spine thickness, short 1-4 line trailing chapter pages, layout warnings (missing fonts, overfull lines, thick spine), verified widows/orphans, image DPI warnings, signature plan, and HTTP `reading_pdf_download_url`.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "volume_id": { "type": "integer", "default": 1 },
-                    "write_raw_pdf_path": { "type": "string", "description": "Optional server path to save the un-imposed reading A5 PDF" }
+                    "volume_id": { "type": "integer", "minimum": 1, "default": 1 },
+                    "write_raw_pdf_path": { "type": "string", "description": "Local path to save the un-imposed reading PDF (stdio mode only; disabled over HTTP)" }
                 }
             }
         },
         {
             "name": "impose_pdf",
-            "description": "Impose a compiled physical volume into a print-ready vector A4 duplex folio signature PDF. Over HTTP (`quire serve`), `output_path` is optional and a direct `download_url` is returned.",
+            "description": "Impose a compiled physical volume into a print-ready vector duplex folio signature PDF (with scale_factor and warnings if trim pages are scaled). Over HTTP (`quire serve`), omit `output_path` and use the returned `download_url`.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "volume_id": { "type": "integer", "default": 1 },
-                    "output_path": { "type": "string", "description": "Optional server path (required in stdio mode; optional over HTTP)" }
+                    "volume_id": { "type": "integer", "minimum": 1, "default": 1 },
+                    "output_path": { "type": "string", "description": "Local output path (required in stdio mode; disabled over HTTP)" }
                 }
             }
         },
         {
             "name": "generate_calibration_sheet",
-            "description": "Generate a 1-sheet (2-page Front+Back) A4 duplex alignment calibration PDF with 0.5mm graduated crosshairs. Returns `download_url` over HTTP.",
+            "description": "Generate a 1-sheet (2-page Front+Back) A4 duplex alignment calibration PDF with graduated 0.5mm BACK crosshairs and asymmetric flip-edge check wedges. Returns `download_url` over HTTP.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "volume_id": { "type": "integer" },
-                    "output_path": { "type": "string", "description": "Optional server path (required in stdio mode; optional over HTTP)" }
+                    "volume_id": { "type": "integer", "minimum": 1 },
+                    "output_path": { "type": "string", "description": "Local output path (required in stdio mode; disabled over HTTP)" }
                 }
             }
         },
         {
             "name": "project_archive",
-            "description": "Save or load a portable single-file `.quire` project archive. Over HTTP, `save` returns `download_url` and `load` accepts `path`, `upload_id`, or `base64_data`.",
+            "description": "Save or load a portable single-file `.quire` project archive. Over HTTP, `save` returns `download_url` and `load` accepts `upload_id` or `base64_data` (host `path` is stdio-only).",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "action": { "type": "string", "enum": ["save", "load"] },
-                    "path": { "type": "string" },
+                    "path": { "type": "string", "description": "Local archive path (stdio mode only; disabled over HTTP)" },
                     "upload_id": { "type": "string" },
-                    "base64_data": { "type": "string" }
+                    "base64_data": { "type": "string" },
+                    "filename": { "type": "string" }
                 },
                 "required": ["action"]
             }
         },
         {
             "name": "local_assets",
-            "description": "List or install persistent local fonts, woodcut initials, and ornaments in the user's local Quire asset library.",
+            "description": "List or install persistent local fonts, woodcut initials, and ornaments in the local Quire asset library. Over HTTP use `upload_id` or `base64_data` (+ `filename`); host `path` is stdio-only.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "action": { "type": "string", "enum": ["list", "register_font", "register_asset"], "default": "list" },
                     "category": { "type": "string", "enum": ["initials", "ornaments"] },
                     "asset_id": { "type": "string" },
-                    "path": { "type": "string" }
+                    "path": { "type": "string", "description": "Local path (stdio mode only; disabled over HTTP)" },
+                    "upload_id": { "type": "string" },
+                    "base64_data": { "type": "string" },
+                    "filename": { "type": "string" }
                 }
             }
         },
@@ -1243,6 +1520,7 @@ fn tool_definitions() -> Value {
             "description": "Export a privacy-safe diagnostic trace bundle (Quire version, target, loaded fonts, project counts/settings, and recent operation timings & error cause chains — zero book text or file paths) for debugging and bug reports.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "clear": { "type": "boolean", "default": false, "description": "Clear the ring buffer after returning the report" }
                 }
