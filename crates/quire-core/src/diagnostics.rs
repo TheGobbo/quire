@@ -68,11 +68,14 @@ pub struct BookDiagnostics {
     pub signature_plan: SignaturePlan,
     /// If non-zero, the book spills past an exact multiple of full signatures by 1..=4 pages.
     pub signature_overflow_pages: Option<usize>,
+    /// Actionable layout, font, overflow, and binding-thickness warnings surfaced during compilation.
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 /// Programmatically inspects Typst's laid-out `PagedDocument` frames to compute
 /// exact page counts, blank verso pages, chapter page ranges, trailing-page line counts,
-/// genuine widows/orphans, image DPI warnings, spine thickness, and signature fit.
+/// genuine widows/orphans, image DPI warnings, spine thickness, signature fit, and warnings.
 #[allow(clippy::too_many_arguments)]
 pub fn analyze_document(
     document: &PagedDocument,
@@ -82,6 +85,7 @@ pub fn analyze_document(
     assets: &AssetStore,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     imposition: &ImpositionSpec,
+    initial_warnings: Vec<String>,
 ) -> BookDiagnostics {
     let total_pages = document.pages().len();
     let label =
@@ -181,7 +185,15 @@ pub fn analyze_document(
             .cloned()
             .unwrap_or_else(|| format!("Node {}", node_id.0));
 
-        if page_span > 1 && (1..=4).contains(&trailing_lines) {
+        let has_visual_on_end = document
+            .pages()
+            .get(end_page.saturating_sub(1))
+            .is_some_and(|p| has_visual_items(&p.frame));
+
+        if page_span > 1
+            && (1..=4).contains(&trailing_lines)
+            && !(has_visual_on_end && trailing_fill_ratio > 0.35)
+        {
             short_trailing_pages.push(ShortTrailingPage {
                 node_id,
                 title: title.clone(),
@@ -233,6 +245,14 @@ pub fn analyze_document(
     let estimated_spine_mm =
         estimate_spine_thickness_mm(signature_plan.padded_pages, book.paper_caliper_mm);
 
+    let mut warnings = initial_warnings;
+    if estimated_spine_mm > 40.0 {
+        warnings.push(format!(
+            "estimated spine thickness ({estimated_spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; consider splitting into smaller physical volumes"
+        ));
+    }
+    detect_line_overflows(document, &book.layout, &mut warnings);
+
     BookDiagnostics {
         total_pages,
         blank_verso_pages,
@@ -243,6 +263,48 @@ pub fn analyze_document(
         image_warnings,
         signature_plan,
         signature_overflow_pages,
+        warnings,
+    }
+}
+
+/// Flags any text line extending noticeably past the outer/right page margin or trim edge.
+fn detect_line_overflows(
+    document: &PagedDocument,
+    layout: &LayoutSpec,
+    warnings: &mut Vec<String>,
+) {
+    let min_y = layout.margin_top_mm * MM_TO_PT - 1.5;
+    let max_y = (layout.trim_height_mm - layout.margin_bottom_mm) * MM_TO_PT + 3.0;
+    let trim_w_pt = layout.trim_width_mm * MM_TO_PT;
+    let mut reported = 0usize;
+
+    for (idx, page) in document.pages().iter().enumerate() {
+        let page_num = idx + 1;
+        let right_margin_pt = if page_num % 2 == 1 {
+            layout.margin_outer_mm * MM_TO_PT
+        } else {
+            layout.margin_inner_mm * MM_TO_PT
+        };
+        let allowed_max_x = trim_w_pt - right_margin_pt + 6.0;
+        for line in extract_body_lines(&page.frame, min_y, max_y) {
+            if line.max_x > allowed_max_x {
+                let over_mm = (line.max_x - (trim_w_pt - right_margin_pt)) / MM_TO_PT;
+                let clipped = if line.max_x > trim_w_pt {
+                    " (clipped past trim edge)"
+                } else {
+                    ""
+                };
+                warnings.push(format!(
+                    "page {page_num}: line overflows right margin by {over_mm:.1} mm{clipped}: \"{}\"",
+                    truncate_snippet(&line.text, 48)
+                ));
+                reported += 1;
+                if reported >= 10 {
+                    return;
+                }
+                break;
+            }
+        }
     }
 }
 

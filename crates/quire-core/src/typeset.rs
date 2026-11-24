@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::io::Cursor;
 use std::num::NonZeroUsize;
 
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,7 @@ use typst_pdf::PdfOptions;
 use typst_svg::SvgOptions;
 
 use crate::diagnostics::{BookDiagnostics, analyze_document};
-use crate::images::prepare_image_for_print;
+use crate::images::{effective_inline_width_mm, prepare_image_for_print};
 use crate::impose::ImpositionSpec;
 use crate::model::{
     AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition,
@@ -114,6 +115,12 @@ impl FontRegistry {
         names.dedup();
         names
     }
+
+    pub fn has_family(&self, family: &str) -> bool {
+        self.book
+            .families()
+            .any(|(name, _)| name.eq_ignore_ascii_case(family))
+    }
 }
 
 struct QuireWorld<'a> {
@@ -192,6 +199,13 @@ impl World for QuireWorld<'_> {
 fn project_file_id(path: &str) -> FileId {
     let vpath = VirtualPath::new(path).expect("valid virtual path");
     RootedPath::new(VirtualRoot::Project, vpath).intern()
+}
+
+/// Prepared virtual asset metadata passed into Typst markup generation.
+#[derive(Debug, Clone)]
+pub struct PreparedAsset {
+    pub vpath: String,
+    pub width_px: Option<u32>,
 }
 
 /// Result of compiling a single physical book through Typst.
@@ -311,17 +325,22 @@ pub fn preview_chapter(
     };
 
     let needed = collect_needed_assets(node, &preview_book.layout);
-    let (virtual_files, asset_paths) =
+    let (virtual_files, prepared_assets) =
         prepare_virtual_assets(&work.assets, extra_assets, image_overrides, Some(&needed));
 
-    let markup = generate_typst_source(work, &preview_book, &[node], &asset_paths, image_overrides);
+    let markup = generate_typst_source(
+        work,
+        &preview_book,
+        &[node],
+        &prepared_assets,
+        image_overrides,
+    );
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
-    let warnings: Vec<String> = warned
-        .warnings
-        .into_iter()
-        .map(|w| w.message.to_string())
-        .collect();
+    let mut warnings = collect_font_warnings(&preview_book.layout, fonts);
+    for w in warned.warnings {
+        warnings.push(w.message.to_string());
+    }
     let document = warned.output.map_err(|errs| {
         let joined = errs
             .into_iter()
@@ -410,50 +429,15 @@ pub fn compile_book_with_library(
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     imposition: &ImpositionSpec,
 ) -> Result<CompiledBook, TypesetError> {
-    if fonts.face_count() == 0 {
-        return Err(TypesetError::NoFonts);
-    }
-
-    let mut titles_by_id: HashMap<NodeId, String> = HashMap::new();
-    let mut nodes: Vec<&LiteraryNode> = Vec::with_capacity(book.node_ids.len());
-    for &id in &book.node_ids {
-        if let Some(node) = work.find_node(id) {
-            titles_by_id.insert(id, node.title.clone());
-            nodes.push(node);
-        }
-    }
-
-    let (virtual_files, asset_paths) =
-        prepare_virtual_assets(&work.assets, extra_assets, image_overrides, None);
-
-    let markup = generate_typst_source(work, book, &nodes, &asset_paths, image_overrides);
-    let world = QuireWorld::new(library, markup, fonts, virtual_files);
-    let warned = typst::compile::<PagedDocument>(&world);
-
-    let warnings: Vec<String> = warned
-        .warnings
-        .into_iter()
-        .map(|w| w.message.to_string())
-        .collect();
-
-    let document = warned.output.map_err(|errs| {
-        let joined = errs
-            .into_iter()
-            .map(|e| e.message.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        TypesetError::Compile(joined)
-    })?;
-
-    let diagnostics = analyze_document(
-        &document,
+    let (document, diagnostics, warnings) = compile_document_with_library(
+        work,
         book,
-        &nodes,
-        &titles_by_id,
-        &work.assets,
+        fonts,
+        library,
+        extra_assets,
         image_overrides,
         imposition,
-    );
+    )?;
 
     let pdf_options = PdfOptions {
         ident: Smart::Auto,
@@ -479,14 +463,97 @@ pub fn compile_book_with_library(
     })
 }
 
+/// Compiles to a Typst `PagedDocument` and runs frame diagnostics (also usable by tests to inspect
+/// exact laid-out text baselines, coordinates, and spacing directly).
+pub fn compile_document_with_library(
+    work: &Work,
+    book: &PhysicalBook,
+    fonts: &FontRegistry,
+    library: &LazyHash<Library>,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    imposition: &ImpositionSpec,
+) -> Result<(PagedDocument, BookDiagnostics, Vec<String>), TypesetError> {
+    if fonts.face_count() == 0 {
+        return Err(TypesetError::NoFonts);
+    }
+
+    let expanded_ids = work
+        .expand_node_ids(&book.node_ids)
+        .unwrap_or_else(|_| book.node_ids.clone());
+    let mut titles_by_id: HashMap<NodeId, String> = HashMap::new();
+    let mut nodes: Vec<&LiteraryNode> = Vec::with_capacity(expanded_ids.len());
+    for id in expanded_ids {
+        if let Some(node) = work.find_node(id) {
+            titles_by_id.insert(id, node.title.clone());
+            nodes.push(node);
+        }
+    }
+
+    let (virtual_files, prepared_assets) =
+        prepare_virtual_assets(&work.assets, extra_assets, image_overrides, None);
+
+    let markup = generate_typst_source(work, book, &nodes, &prepared_assets, image_overrides);
+    let world = QuireWorld::new(library, markup, fonts, virtual_files);
+    let warned = typst::compile::<PagedDocument>(&world);
+
+    let mut warnings = collect_font_warnings(&book.layout, fonts);
+    for w in warned.warnings {
+        warnings.push(w.message.to_string());
+    }
+
+    let document = warned.output.map_err(|errs| {
+        let joined = errs
+            .into_iter()
+            .map(|e| e.message.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        TypesetError::Compile(joined)
+    })?;
+
+    let diagnostics = analyze_document(
+        &document,
+        book,
+        &nodes,
+        &titles_by_id,
+        &work.assets,
+        image_overrides,
+        imposition,
+        warnings.clone(),
+    );
+    Ok((document, diagnostics, warnings))
+}
+
+fn collect_font_warnings(layout: &LayoutSpec, fonts: &FontRegistry) -> Vec<String> {
+    let mut out = Vec::new();
+    if !fonts.has_family(&layout.font_family) {
+        out.push(format!(
+            "requested font '{}' is not loaded (loaded: {}); Typst fell back to another font",
+            layout.font_family,
+            fonts.families().join(", ")
+        ));
+    }
+    if let DropCapStyle::Typographic {
+        font_family: Some(ref dc_font),
+        ..
+    } = layout.drop_cap
+        && !fonts.has_family(dc_font)
+    {
+        out.push(format!(
+            "requested drop-cap font '{dc_font}' is not loaded; Typst fell back to another font"
+        ));
+    }
+    out
+}
+
 fn prepare_virtual_assets(
     work_assets: &AssetStore,
     extra_assets: &AssetStore,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     filter: Option<&HashSet<AssetId>>,
-) -> (HashMap<String, Vec<u8>>, HashMap<AssetId, String>) {
+) -> (HashMap<String, Vec<u8>>, HashMap<AssetId, PreparedAsset>) {
     let mut virtual_files: HashMap<String, Vec<u8>> = HashMap::new();
-    let mut asset_paths: HashMap<AssetId, String> = HashMap::new();
+    let mut prepared: HashMap<AssetId, PreparedAsset> = HashMap::new();
     let mut seq = 0usize;
 
     for store in [work_assets, extra_assets] {
@@ -500,15 +567,30 @@ fn prepare_virtual_assets(
             if spec.placement == ImagePlacement::Hidden {
                 continue;
             }
+            let width_px = if asset.mime.eq_ignore_ascii_case("image/svg+xml") {
+                None
+            } else {
+                image::ImageReader::new(Cursor::new(&asset.bytes))
+                    .with_guessed_format()
+                    .ok()
+                    .and_then(|r| r.into_dimensions().ok())
+                    .map(|(w, _)| w)
+            };
             let (mime, bytes) = prepare_image_for_print(asset, &spec);
             let ext = mime_to_ext(&mime);
             seq += 1;
             let vpath = format!("/assets/a{seq:04}.{ext}");
-            asset_paths.insert(id.clone(), vpath.clone());
+            prepared.insert(
+                id.clone(),
+                PreparedAsset {
+                    vpath: vpath.clone(),
+                    width_px,
+                },
+            );
             virtual_files.insert(vpath, bytes);
         }
     }
-    (virtual_files, asset_paths)
+    (virtual_files, prepared)
 }
 
 fn collect_needed_assets(node: &LiteraryNode, layout: &LayoutSpec) -> HashSet<AssetId> {
@@ -550,7 +632,7 @@ pub fn generate_typst_source(
     work: &Work,
     book: &PhysicalBook,
     nodes: &[&LiteraryNode],
-    asset_paths: &HashMap<AssetId, String>,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
 ) -> String {
     let l = &book.layout;
@@ -566,9 +648,25 @@ pub fn generate_typst_source(
     let min_numbered_page: usize = if l.include_title_page { 3 } else { 1 };
     let cost_pct = if l.widow_orphan_control { "100%" } else { "0%" };
 
+    // Determine whether this book spans literary containers (Volume / Part / Book).
+    // When containers exist, they print as divider pages at heading level 1..depth,
+    // and chapters print below them so `toc.depth` (1, 2, 3) controls exact hierarchy.
+    let max_container_depth = nodes
+        .iter()
+        .map(|n| work.ancestor_titles(n.id).len())
+        .max()
+        .unwrap_or(0)
+        .min(2);
+    let chapter_level = max_container_depth + 1;
+
     let header_body = build_header_snippet(l, header_left, &book.title);
     let footer_body = build_footer_snippet(l);
-    let heading_rule = build_heading_rule(l);
+    let heading_rules = build_heading_rules(l, chapter_level);
+
+    // Explicit `top-edge: 0.72em, bottom-edge: -0.28em` locks Typst's line box height to
+    // EXACTLY 1.00em (`font_size_pt`), so `par.leading = leading_pt - font_size_pt` produces
+    // true baseline-to-baseline pitch equal to `leading_pt` regardless of font metrics.
+    let leading_gap = (l.leading_pt - l.font_size_pt).max(0.0);
 
     let _ = writeln!(
         out,
@@ -586,9 +684,25 @@ pub fn generate_typst_source(
   )
 }}
 
+#let quire-is-toc-page() = {{
+  let starts = query(selector(<quire-toc-start>).before(here()))
+  let ends = query(selector(<quire-toc-end>).after(here()))
+  (
+    starts.len() > 0
+    and ends.len() > 0
+    and starts.last().location().page() <= here().page()
+    and ends.first().location().page() >= here().page()
+  )
+}}
+
+#let quire-is-plate-page() = {{
+  let plates = query(selector(<quire-plate>))
+  plates.any(el => el.location().page() == here().page())
+}}
+
 #let quire-is-chapter-open-page() = {{
-  let starts = query(selector(<quire-chapter-top>).after(here()))
-  starts.len() > 0 and starts.first().location().page() == here().page()
+  let starts = query(selector(<quire-chapter-top>))
+  starts.any(el => el.location().page() == here().page())
 }}
 
 #set page(
@@ -600,81 +714,79 @@ pub fn generate_typst_source(
   footer-descent: 32%,
   header: context {{
     let p = counter(page).get().first()
-    if p < {min_p} or quire-is-blank-page() or quire-is-chapter-open-page() {{ return }}
+    if p < {min_p} or quire-is-blank-page() or quire-is-plate-page() or quire-is-toc-page() or quire-is-chapter-open-page() {{ return }}
     {header_body}
   }},
   footer: context {{
     let p = counter(page).get().first()
-    if p < {min_p} or quire-is-blank-page() {{ return }}
+    if p < {min_p} or quire-is-blank-page() or quire-is-plate-page() {{ return }}
     {footer_body}
   }},
 )
 #set text(
   font: "{font}",
   size: {size}pt,
+  top-edge: 0.72em,
+  bottom-edge: -0.28em,
   lang: "{lang}",
   hyphenate: {hyphenate},
   costs: (widow: {cost_pct}, orphan: {cost_pct}),
 )
 #set par(
   justify: {justify},
-  leading: {leading_gap}pt,
-  spacing: {leading_gap}pt,
-  first-line-indent: (amount: {indent}em, all: false),
+  leading: {leading_gap:.3}pt,
+  spacing: {leading_gap:.3}pt,
+  first-line-indent: (amount: {indent}em, all: true),
 )
-{heading_rule}
-#show heading.where(level: 2): it => block(above: 5mm, below: 2.5mm, width: 100%, sticky: true)[
-  #text(size: 11.5pt, weight: "semibold")[#it.body]
-]
+{heading_rules}
 
-// Pure-Typst drop-cap wrapper (works for both woodcut images and typographic initials).
-#let quire-dropcap(cap, lines: 3, gap: 2mm, text-body) = layout(avail => {{
-  let line-h = {leading}pt
-  let cap-h = line-h * lines - ({leading}pt - {size}pt)
+// Pure-Typst drop-cap wrapper preserving inline styling, exact line-height alignment, and next-paragraph indent.
+#let quire-dropcap(cap, lines: 3, gap: 2mm, tokens) = layout(avail => {{
+  let cap-h = {leading}pt * (lines - 1) + {size}pt * 0.72
   let cap-box = box(height: cap-h, cap)
   let cap-w = measure(cap-box).width
-  let narrow-w = avail.width - cap-w - gap
-  let words = text-body.split(" ")
+  let narrow-w = calc.max(12pt, avail.width - cap-w - gap)
   let wrapped = ()
   let idx = 0
   for _ in range(lines) {{
-    if idx >= words.len() {{ break }}
-    let cur = words.at(idx)
+    if idx >= tokens.len() {{ break }}
+    let cur-plain = tokens.at(idx).at(0)
+    let cur-content = tokens.at(idx).at(1)
     idx += 1
-    while idx < words.len() {{
-      let cand = cur + " " + words.at(idx)
-      if measure(cand).width <= narrow-w {{
-        cur = cand
+    while idx < tokens.len() {{
+      let cand-plain = cur-plain + " " + tokens.at(idx).at(0)
+      if measure(cand-plain).width <= narrow-w {{
+        cur-plain = cand-plain
+        cur-content = [#cur-content #tokens.at(idx).at(1)]
         idx += 1
       }} else {{
         break
       }}
     }}
-    wrapped.push(cur)
+    wrapped.push(cur-content)
   }}
-  let has-rest = idx < words.len()
-  let rest = if has-rest {{ words.slice(idx).join(" ") }} else {{ "" }}
-  block(above: 0pt, below: {leading_gap}pt)[
+  let has-rest = idx < tokens.len()
+  block(above: 0pt, below: if has-rest {{ {leading_gap:.3}pt }} else {{ {leading_gap:.3}pt }})[
     #grid(
       columns: (cap-w, gap, 1fr),
       align: (top + left, top, top + left),
       cap-box,
       [],
-      box(width: 100%, height: cap-h + 2.5pt, clip: true)[
-        #set par(first-line-indent: 0pt, justify: {justify}, leading: {leading_gap}pt, spacing: 0pt)
-        #for (i, ln) in wrapped.enumerate() {{
-          [#ln]
+      {{
+        set par(first-line-indent: 0pt, justify: {justify}, leading: {leading_gap:.3}pt, spacing: 0pt)
+        for (i, ln) in wrapped.enumerate() {{
+          ln
           if i + 1 < wrapped.len() or has-rest {{
             linebreak(justify: {justify})
           }}
         }}
-      ]
+      }}
     )
-    #if has-rest {{
-      v(1pt, weak: false)
-      par(first-line-indent: 0pt, justify: {justify})[#rest]
-    }}
   ]
+  if has-rest {{
+    let rest-items = tokens.slice(idx).map(t => t.at(1))
+    par(first-line-indent: 0pt, justify: {justify})[#rest-items.join([ ])]
+  }}
 }})
 "#,
         title = escape_typst_string(&book.title),
@@ -701,15 +813,16 @@ pub fn generate_typst_source(
         cost_pct = cost_pct,
         justify = l.justify,
         leading = l.leading_pt,
-        leading_gap = (l.leading_pt - l.font_size_pt).max(1.0),
+        leading_gap = leading_gap,
         indent = l.indent_em,
-        heading_rule = heading_rule,
+        heading_rules = heading_rules,
     );
 
     if l.include_title_page {
         let _ = writeln!(
             out,
             r#"#align(center + horizon)[
+  #set par(justify: false, first-line-indent: 0pt)
   #text(size: 20pt)[{title}]
   {subtitle}
   #v(12mm)
@@ -728,20 +841,58 @@ pub fn generate_typst_source(
 
     if book.toc.enabled {
         emit_recto_break(&mut out);
+        out.push_str("#metadata(true) <quire-toc-start>\n");
         out.push_str("#metadata(true) <quire-chapter-top>\n");
         emit_toc(&mut out, &book.toc);
+        out.push_str("#metadata(true) <quire-toc-end>\n");
     }
 
+    let mut active_ancestors: Vec<String> = Vec::new();
+    let mut emitted_any_body = l.include_title_page || book.toc.enabled;
+
     for (idx, node) in nodes.iter().enumerate() {
+        let ancestors: Vec<String> = work
+            .ancestor_titles(node.id)
+            .into_iter()
+            .take(max_container_depth)
+            .collect();
+
+        // Emit half-title divider pages whenever we enter a new literary Volume / Part / Book.
+        let mut common = 0usize;
+        while common < active_ancestors.len()
+            && common < ancestors.len()
+            && active_ancestors[common] == ancestors[common]
+        {
+            common += 1;
+        }
+        let mut just_emitted_divider = false;
+        for (lvl_idx, title) in ancestors.iter().enumerate().skip(common) {
+            if emitted_any_body {
+                emit_recto_break(&mut out);
+            }
+            out.push_str("#metadata(true) <quire-chapter-top>\n");
+            let heading_lvl = lvl_idx + 1;
+            let _ = writeln!(
+                out,
+                "#heading(level: {heading_lvl})[{}] <quire-part-heading>\n",
+                escape_typst_markup(title)
+            );
+            emitted_any_body = true;
+            just_emitted_divider = true;
+        }
+        active_ancestors = ancestors;
+
         emit_chapter(
             &mut out,
             node,
-            idx == 0 && (l.include_title_page || book.toc.enabled),
-            idx > 0,
+            chapter_level,
+            emitted_any_body,
+            idx > 0 && !just_emitted_divider,
             l,
-            asset_paths,
+            prepared_assets,
             image_overrides,
         );
+        emitted_any_body = true;
     }
 
     out
@@ -760,19 +911,19 @@ fn emit_toc(out: &mut String, toc: &crate::model::TocConfig) {
         TocStyle::Classic => {
             let _ = writeln!(
                 out,
-                "#outline(title: [{title}], depth: {depth}, indent: 1em)\n"
+                "#[\n  #set par(first-line-indent: 0pt, justify: false)\n  #outline(title: [{title}], depth: {depth}, indent: 1.2em)\n]\n"
             );
         }
         TocStyle::Clean => {
             let _ = writeln!(
                 out,
-                "#[\n  #show outline.entry: it => link(it.element.location(), it.indented(it.prefix(), it.body() + h(1fr) + it.page()))\n  #outline(title: [{title}], depth: {depth}, indent: 1em)\n]\n"
+                "#[\n  #set par(first-line-indent: 0pt, justify: false)\n  #show outline.entry: it => link(it.element.location(), it.indented(it.prefix(), it.body() + h(1fr) + it.page()))\n  #outline(title: [{title}], depth: {depth}, indent: 1.2em)\n]\n"
             );
         }
         TocStyle::Compact => {
             let _ = writeln!(
                 out,
-                "#[\n  #set text(size: 8.8pt)\n  #set par(leading: 2.2pt, spacing: 2.4pt)\n  #outline(title: [{title}], depth: {depth}, indent: 0.8em)\n]\n"
+                "#[\n  #set text(size: 8.8pt)\n  #set par(first-line-indent: 0pt, justify: false, leading: 2.2pt, spacing: 2.4pt)\n  #outline(title: [{title}], depth: {depth}, indent: 0.9em)\n]\n"
             );
         }
     }
@@ -792,7 +943,7 @@ fn build_header_snippet(l: &LayoutSpec, header_left: &str, book_title: &str) -> 
     if calc.even(p) {{
       grid(columns: (auto, 1fr), [#p], align(right)[#emph[{left_txt}]])
     }} else {{
-      let ch = query(selector(heading.where(level: 1)).before(here()))
+      let ch = query(selector(<quire-chapter-heading>).before(here()))
       let title = if ch.len() > 0 {{ ch.last().body }} else {{ [{right_txt}] }}
       grid(columns: (1fr, auto), align(left)[#emph[#title]], [#p])
     }}"#
@@ -802,7 +953,7 @@ fn build_header_snippet(l: &LayoutSpec, header_left: &str, book_title: &str) -> 
     if calc.even(p) {{
       align(left)[{left_txt}]
     }} else {{
-      let ch = query(selector(heading.where(level: 1)).before(here()))
+      let ch = query(selector(<quire-chapter-heading>).before(here()))
       if ch.len() > 0 {{ align(right)[#ch.last().body] }} else {{ align(right)[{right_txt}] }}
     }}"#
         ),
@@ -819,28 +970,50 @@ fn build_footer_snippet(l: &LayoutSpec) -> String {
                 .to_string()
         }
         FolioPosition::TopOuter => {
-            // Classic craft convention: when folios live in top-outer header, put folio centered at foot ONLY on chapter-open pages.
             "if not quire-is-chapter-open-page() { return }\n    set text(size: 8.5pt)\n    align(center)[#p]"
                 .to_string()
         }
     }
 }
 
-fn build_heading_rule(l: &LayoutSpec) -> String {
-    let top = l.chapter_top_space_mm.max(0.0);
-    match l.chapter_heading_style {
+fn build_heading_rules(l: &LayoutSpec, chapter_level: usize) -> String {
+    let mut rules = String::new();
+
+    // Part / Volume / Book divider page styling when containers sit above chapters.
+    if chapter_level > 1 {
+        for lvl in 1..chapter_level {
+            let size_pt = if lvl == 1 { 18 } else { 16 };
+            let _ = writeln!(
+                rules,
+                r#"#show heading.where(level: {lvl}): it => block(width: 100%, height: 100%, breakable: false)[
+  #align(center + horizon)[
+    #set par(justify: false, first-line-indent: 0pt)
+    #text(size: {size_pt}pt, weight: "regular", tracking: 0.06em)[#it.body]
+    #v(4mm)
+    #line(length: 34mm, stroke: 0.5pt)
+  ]
+]"#
+            );
+        }
+    }
+
+    // Chapter heading rule (disables justification so long headings never have ugly word gaps).
+    let chapter_rule = match l.chapter_heading_style {
         ChapterHeadingStyle::Centered => format!(
-            r#"#show heading.where(level: 1): it => block(above: {top}mm, below: 8mm, width: 100%, sticky: true)[
+            r#"#show heading.where(level: {chapter_level}): it => block(above: 0pt, below: 8mm, width: 100%, sticky: true)[
+  #set par(justify: false, first-line-indent: 0pt)
   #align(center)[#text(size: 15pt, weight: "regular", tracking: 0.04em)[#it.body]]
 ]"#
         ),
         ChapterHeadingStyle::Left => format!(
-            r#"#show heading.where(level: 1): it => block(above: {top}mm, below: 7mm, width: 100%, sticky: true)[
+            r#"#show heading.where(level: {chapter_level}): it => block(above: 0pt, below: 7mm, width: 100%, sticky: true)[
+  #set par(justify: false, first-line-indent: 0pt)
   #align(left)[#text(size: 15pt, weight: "semibold", tracking: 0.02em)[#it.body]]
 ]"#
         ),
         ChapterHeadingStyle::Ornamental => format!(
-            r#"#show heading.where(level: 1): it => block(above: {top}mm, below: 8mm, width: 100%, sticky: true)[
+            r#"#show heading.where(level: {chapter_level}): it => block(above: 0pt, below: 8mm, width: 100%, sticky: true)[
+  #set par(justify: false, first-line-indent: 0pt)
   #align(center)[
     #text(size: 15pt, weight: "regular", tracking: 0.05em)[#it.body]
     #v(2.5mm)
@@ -848,46 +1021,73 @@ fn build_heading_rule(l: &LayoutSpec) -> String {
   ]
 ]"#
         ),
+    };
+    rules.push_str(&chapter_rule);
+    rules.push('\n');
+
+    // In-chapter subheadings (always sticky so headings never strand alone at page bottom).
+    for sub in (chapter_level + 1)..=5 {
+        let sz = if sub == chapter_level + 1 {
+            "11.5pt"
+        } else {
+            "10.5pt"
+        };
+        let _ = writeln!(
+            rules,
+            r#"#show heading.where(level: {sub}): it => block(above: 5mm, below: 2.5mm, width: 100%, sticky: true)[
+  #set par(justify: false, first-line-indent: 0pt)
+  #text(size: {sz}, weight: "semibold")[#it.body]
+]"#
+        );
     }
+
+    rules
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_chapter(
     out: &mut String,
     node: &LiteraryNode,
-    after_front_matter: bool,
-    has_previous_chapter: bool,
+    chapter_level: usize,
+    after_preceding_content: bool,
+    same_page_continuation: bool,
     layout: &LayoutSpec,
-    asset_paths: &HashMap<AssetId, String>,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
 ) {
-    match layout.chapter_start {
+    let starts_fresh_page = match layout.chapter_start {
         ChapterStart::Recto => {
-            if after_front_matter || has_previous_chapter {
+            if after_preceding_content {
                 emit_recto_break(out);
             }
             out.push_str("#metadata(true) <quire-chapter-top>\n");
+            true
         }
         ChapterStart::NextPage => {
-            if after_front_matter || has_previous_chapter {
+            if after_preceding_content {
                 out.push_str("#pagebreak(weak: true)\n");
             }
             out.push_str("#metadata(true) <quire-chapter-top>\n");
+            true
         }
         ChapterStart::SamePage => {
-            if after_front_matter {
+            if after_preceding_content && !same_page_continuation {
                 emit_recto_break(out);
                 out.push_str("#metadata(true) <quire-chapter-top>\n");
-            } else if has_previous_chapter {
+                true
+            } else if same_page_continuation {
                 let _ = writeln!(
                     out,
                     "#v({:.2}mm, weak: true)",
                     layout.chapter_break_space_mm.max(2.0)
                 );
+                false
             } else {
                 out.push_str("#metadata(true) <quire-chapter-top>\n");
+                true
             }
         }
-    }
+    };
 
     let override_cfg = layout.chapter_overrides.get(&node.id);
     let has_override = override_cfg
@@ -898,7 +1098,7 @@ fn emit_chapter(
         out.push_str("#[\n");
         if let Some(ov) = override_cfg {
             if ov.leading_delta_pt.abs() > 1e-6 {
-                let gap = (layout.leading_pt + ov.leading_delta_pt - layout.font_size_pt).max(0.5);
+                let gap = (layout.leading_pt + ov.leading_delta_pt - layout.font_size_pt).max(0.0);
                 let _ = writeln!(out, "#set par(leading: {gap:.3}pt, spacing: {gap:.3}pt)");
             }
             if ov.tracking_em.abs() > 1e-6 {
@@ -912,18 +1112,102 @@ fn emit_chapter(
         "#metadata((kind: \"chapter-start\", id: {})) <quire-marker>",
         node.id.0
     );
-    let _ = writeln!(out, "= {}\n", escape_typst_markup(&node.title));
+    // Explicit non-weak vertical sink at page top so `chapter_top_space_mm` is honored by Typst.
+    if starts_fresh_page && layout.chapter_top_space_mm > 0.01 {
+        let _ = writeln!(out, "#v({:.2}mm, weak: false)", layout.chapter_top_space_mm);
+    }
+    let _ = writeln!(
+        out,
+        "#heading(level: {chapter_level})[{}] <quire-chapter-heading>\n",
+        escape_typst_markup(&node.title)
+    );
 
     let mut drop_cap_applied = false;
-    for block in &node.blocks {
+    let mut suppress_next_indent = true;
+    let mut bi = 0usize;
+    while bi < node.blocks.len() {
+        let block = &node.blocks[bi];
         if !drop_cap_applied && let Block::Paragraph(inlines) = block {
-            if try_emit_drop_cap_paragraph(out, inlines, layout, override_cfg, asset_paths) {
+            if try_emit_drop_cap_paragraph(out, inlines, layout, override_cfg, prepared_assets) {
                 drop_cap_applied = true;
+                suppress_next_indent = false;
+                bi += 1;
                 continue;
             }
             drop_cap_applied = true;
         }
-        emit_block(out, block, layout, asset_paths, image_overrides);
+
+        // Keep an image together with an immediately following short caption paragraph
+        // (e.g. "Fig. 32. ...") inside a single unbreakable block so captions never strand alone.
+        if let Block::Image {
+            asset_id,
+            alt,
+            caption,
+        } = block
+        {
+            let spec = image_overrides.get(asset_id).cloned().unwrap_or_default();
+            let following_caption = node.blocks.get(bi + 1).and_then(|next| {
+                if let Block::Paragraph(inlines) = next {
+                    let plain = next.plain_text();
+                    if is_short_figure_caption(&plain) {
+                        return Some(inlines.as_slice());
+                    }
+                }
+                None
+            });
+            let consumed_caption = following_caption.is_some();
+            emit_image_block(
+                out,
+                asset_id,
+                alt,
+                caption.as_deref(),
+                following_caption,
+                &spec,
+                layout,
+                prepared_assets,
+            );
+            suppress_next_indent = false;
+            bi += if consumed_caption { 2 } else { 1 };
+            continue;
+        }
+
+        match block {
+            Block::Paragraph(inlines) => {
+                emit_paragraph(out, inlines, suppress_next_indent);
+                suppress_next_indent = false;
+            }
+            Block::Heading { level, content } => {
+                let sub_lvl =
+                    (chapter_level + usize::from((*level).saturating_sub(1).max(1))).min(5);
+                let _ = write!(out, "#heading(level: {sub_lvl}, outlined: false)[");
+                emit_inlines(out, content);
+                out.push_str("]\n\n");
+                suppress_next_indent = true;
+            }
+            Block::SceneBreak => {
+                emit_block(
+                    out,
+                    block,
+                    chapter_level,
+                    layout,
+                    prepared_assets,
+                    image_overrides,
+                );
+                suppress_next_indent = true;
+            }
+            _ => {
+                emit_block(
+                    out,
+                    block,
+                    chapter_level,
+                    layout,
+                    prepared_assets,
+                    image_overrides,
+                );
+                suppress_next_indent = false;
+            }
+        }
+        bi += 1;
     }
 
     let _ = writeln!(
@@ -937,123 +1221,379 @@ fn emit_chapter(
     }
 }
 
+fn is_short_figure_caption(plain: &str) -> bool {
+    let trimmed = plain.trim();
+    if trimmed.is_empty() || trimmed.split_whitespace().count() > 35 {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    low.starts_with("fig.")
+        || low.starts_with("fig ")
+        || low.starts_with("figure ")
+        || low.starts_with("plate ")
+        || low.starts_with("diagram ")
+        || low.starts_with("illus.")
+}
+
 fn try_emit_drop_cap_paragraph(
     out: &mut String,
     inlines: &[Inline],
     layout: &LayoutSpec,
     override_cfg: Option<&crate::model::ChapterOverride>,
-    asset_paths: &HashMap<AssetId, String>,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
 ) -> bool {
-    let mut plain = String::new();
-    for i in inlines {
-        i.plain_text(&mut plain);
-    }
-    let trimmed = plain.trim();
-    let mut chars = trimmed.chars();
-    let Some(first_ch) = chars.next() else {
+    let cap_cfg: Option<(String, u8, f64)> =
+        if let Some(asset_id) = override_cfg.and_then(|o| o.drop_cap_asset.as_ref()) {
+            prepared_assets.get(asset_id).map(|pa| {
+                (
+                    format!(
+                        "image(\"{}\", height: 100%)",
+                        escape_typst_string(&pa.vpath)
+                    ),
+                    3,
+                    2.0,
+                )
+            })
+        } else {
+            None
+        };
+
+    let Some((initial_letter, tokens)) = extract_drop_cap_tokens(inlines) else {
         return false;
     };
-    let (initial_letter, rest_str) = if first_ch.is_alphabetic() {
-        (first_ch.to_ascii_uppercase(), chars.as_str().trim_start())
+    if tokens.len() < 5 {
+        return false;
+    }
+
+    let (cap_expr, lines, gap_mm) = if let Some(cfg) = cap_cfg {
+        cfg
     } else {
-        return false;
+        match &layout.drop_cap {
+            DropCapStyle::None => return false,
+            DropCapStyle::Typographic {
+                font_family,
+                lines,
+                gap_mm,
+            } => {
+                let font = font_family.as_deref().unwrap_or(&layout.font_family);
+                let lines = (*lines).clamp(2, 5);
+                let cap_h = layout.leading_pt * f64::from(lines - 1) + layout.font_size_pt * 0.72;
+                let cap_size = cap_h / 0.70;
+                (
+                    format!(
+                        "text(font: \"{}\", size: {:.2}pt, top-edge: \"cap-height\", bottom-edge: \"baseline\")[{}]",
+                        escape_typst_string(font),
+                        cap_size,
+                        escape_typst_markup(&initial_letter.to_string())
+                    ),
+                    lines,
+                    *gap_mm,
+                )
+            }
+            DropCapStyle::WoodcutImages {
+                assets_by_letter,
+                lines,
+                gap_mm,
+            } => {
+                let Some(asset_id) = assets_by_letter.get(&initial_letter) else {
+                    return false;
+                };
+                let Some(pa) = prepared_assets.get(asset_id) else {
+                    return false;
+                };
+                (
+                    format!(
+                        "image(\"{}\", height: 100%)",
+                        escape_typst_string(&pa.vpath)
+                    ),
+                    (*lines).clamp(2, 5),
+                    *gap_mm,
+                )
+            }
+        }
     };
 
-    if rest_str.split_whitespace().count() < 12 {
-        return false;
-    }
+    // Scale drop-cap lines down gently on very short opening paragraphs so they wrap cleanly.
+    let eff_lines = if tokens.len() < 12 {
+        lines.min(2)
+    } else {
+        lines
+    };
 
-    if let Some(asset_id) = override_cfg.and_then(|o| o.drop_cap_asset.as_ref())
-        && let Some(vpath) = asset_paths.get(asset_id)
-    {
-        let _ = writeln!(
+    let _ = write!(
+        out,
+        "#quire-dropcap({cap_expr}, lines: {eff_lines}, gap: {gap_mm:.2}mm, ("
+    );
+    for (plain_tok, markup_tok) in &tokens {
+        let _ = write!(
             out,
-            "#quire-dropcap(image(\"{}\", height: 100%), lines: 3, gap: 2mm, \"{}\")\n",
-            escape_typst_string(vpath),
-            escape_typst_string(rest_str),
+            "(\"{}\", [{}]), ",
+            escape_typst_string(plain_tok),
+            markup_tok
         );
-        return true;
+    }
+    out.push_str("))\n\n");
+    true
+}
+
+/// Extracts the leading alphabetic drop-cap letter and preserves inline emphasis/strong
+/// formatting across every remaining word token as `(plain_for_measure, typst_markup)`.
+fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<(String, String)>)> {
+    let mut initial: Option<char> = None;
+    let mut tokens: Vec<(String, String)> = Vec::new();
+    let mut cur_plain = String::new();
+    let mut cur_markup = String::new();
+
+    fn flush(cur_plain: &mut String, cur_markup: &mut String, tokens: &mut Vec<(String, String)>) {
+        if !cur_plain.is_empty() {
+            tokens.push((std::mem::take(cur_plain), std::mem::take(cur_markup)));
+        }
     }
 
-    match &layout.drop_cap {
-        DropCapStyle::None => false,
-        DropCapStyle::Typographic {
-            font_family,
-            lines,
-            gap_mm,
-        } => {
-            let font = font_family.as_deref().unwrap_or(&layout.font_family);
-            let lines = (*lines).clamp(2, 5);
-            let cap_size = layout.leading_pt * f64::from(lines) * 0.92;
-            let _ = writeln!(
-                out,
-                "#quire-dropcap(text(font: \"{}\", size: {:.2}pt, top-edge: \"cap-height\", bottom-edge: \"baseline\")[{}], lines: {}, gap: {:.2}mm, \"{}\")\n",
-                escape_typst_string(font),
-                cap_size,
-                escape_typst_markup(&initial_letter.to_string()),
-                lines,
-                gap_mm,
-                escape_typst_string(rest_str),
-            );
-            true
+    fn walk(
+        inlines: &[Inline],
+        em: bool,
+        strong: bool,
+        initial: &mut Option<char>,
+        cur_plain: &mut String,
+        cur_markup: &mut String,
+        tokens: &mut Vec<(String, String)>,
+    ) {
+        for inline in inlines {
+            match inline {
+                Inline::Text(s) => {
+                    let mut chars = s.chars().peekable();
+                    if initial.is_none() {
+                        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                            chars.next();
+                        }
+                        if let Some(first) = chars.next() {
+                            if first.is_alphabetic() {
+                                *initial = Some(first.to_ascii_uppercase());
+                                while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                                    chars.next();
+                                }
+                            } else {
+                                return;
+                            }
+                        }
+                    }
+                    let mut seg = String::new();
+                    let push_seg =
+                        |seg: &mut String, cur_plain: &mut String, cur_markup: &mut String| {
+                            if seg.is_empty() {
+                                return;
+                            }
+                            cur_plain.push_str(seg);
+                            let esc = escape_typst_markup(seg);
+                            match (em, strong) {
+                                (true, true) => {
+                                    cur_markup.push_str("#strong[#emph[");
+                                    cur_markup.push_str(&esc);
+                                    cur_markup.push_str("]]");
+                                }
+                                (true, false) => {
+                                    cur_markup.push_str("#emph[");
+                                    cur_markup.push_str(&esc);
+                                    cur_markup.push(']');
+                                }
+                                (false, true) => {
+                                    cur_markup.push_str("#strong[");
+                                    cur_markup.push_str(&esc);
+                                    cur_markup.push(']');
+                                }
+                                (false, false) => cur_markup.push_str(&esc),
+                            }
+                            seg.clear();
+                        };
+
+                    for ch in chars {
+                        if ch.is_whitespace() {
+                            push_seg(&mut seg, cur_plain, cur_markup);
+                            flush(cur_plain, cur_markup, tokens);
+                        } else {
+                            seg.push(ch);
+                        }
+                    }
+                    push_seg(&mut seg, cur_plain, cur_markup);
+                }
+                Inline::Superscript(s) => {
+                    cur_plain.push_str(s);
+                    cur_markup.push_str("#super[");
+                    cur_markup.push_str(&escape_typst_markup(s));
+                    cur_markup.push(']');
+                }
+                Inline::Emphasis(children) => {
+                    walk(
+                        children, true, strong, initial, cur_plain, cur_markup, tokens,
+                    );
+                }
+                Inline::Strong(children) => {
+                    walk(children, em, true, initial, cur_plain, cur_markup, tokens);
+                }
+                Inline::LineBreak => {
+                    flush(cur_plain, cur_markup, tokens);
+                }
+            }
         }
-        DropCapStyle::WoodcutImages {
-            assets_by_letter,
-            lines,
-            gap_mm,
-        } => {
-            let Some(asset_id) = assets_by_letter.get(&initial_letter) else {
-                return false;
-            };
-            let Some(vpath) = asset_paths.get(asset_id) else {
-                return false;
-            };
-            let lines = (*lines).clamp(2, 5);
-            let _ = writeln!(
-                out,
-                "#quire-dropcap(image(\"{}\", height: 100%), lines: {}, gap: {:.2}mm, \"{}\")\n",
-                escape_typst_string(vpath),
-                lines,
-                gap_mm,
-                escape_typst_string(rest_str),
-            );
-            true
+    }
+
+    walk(
+        inlines,
+        false,
+        false,
+        &mut initial,
+        &mut cur_plain,
+        &mut cur_markup,
+        &mut tokens,
+    );
+    flush(&mut cur_plain, &mut cur_markup, &mut tokens);
+    initial.map(|ch| (ch, tokens))
+}
+
+fn emit_paragraph(out: &mut String, inlines: &[Inline], suppress_indent: bool) {
+    let mut rendered = String::new();
+    emit_inlines(&mut rendered, inlines);
+    let safe = escape_leading_numbered_list(&rendered);
+    if suppress_indent {
+        let _ = writeln!(out, "#par(first-line-indent: 0pt)[{safe}]\n");
+    } else {
+        out.push_str(&safe);
+        out.push_str("\n\n");
+    }
+}
+
+/// Escapes leading `"1984. "` style tokens at the start of a paragraph so Typst
+/// never turns year-like sentence openings into numbered lists.
+fn escape_leading_numbered_list(rendered: &str) -> String {
+    let trimmed = rendered.trim_start();
+    let bytes = trimmed.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i > 0 && bytes.get(i) == Some(&b'.') && bytes.get(i + 1) == Some(&b' ') {
+        let mut out = String::with_capacity(trimmed.len() + 1);
+        out.push_str(&trimmed[..i]);
+        out.push_str("\\.");
+        out.push_str(&trimmed[i + 1..]);
+        out
+    } else {
+        rendered.to_string()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_image_block(
+    out: &mut String,
+    asset_id: &AssetId,
+    alt: &str,
+    inline_caption: Option<&str>,
+    following_caption_inlines: Option<&[Inline]>,
+    spec: &ImageSpec,
+    layout: &LayoutSpec,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
+) {
+    if spec.placement == ImagePlacement::Hidden {
+        return;
+    }
+    let body_w_mm =
+        (layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm).max(20.0);
+    let body_h_mm =
+        (layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm).max(20.0);
+
+    // Explicit `caption_override` replaces both inline caption and any paired caption paragraph,
+    // without Typst injecting a conflicting "Figure N:" prefix.
+    let caption_markup: Option<String> = if let Some(ov) = spec
+        .caption_override
+        .as_deref()
+        .filter(|c| !c.trim().is_empty())
+    {
+        Some(escape_typst_markup(ov))
+    } else if let Some(c) = inline_caption.filter(|c| !c.trim().is_empty()) {
+        Some(escape_typst_markup(c))
+    } else if let Some(inlines) = following_caption_inlines {
+        let mut buf = String::new();
+        emit_inlines(&mut buf, inlines);
+        (!buf.trim().is_empty()).then_some(buf)
+    } else {
+        None
+    };
+
+    if let Some(pa) = prepared_assets.get(asset_id) {
+        match spec.placement {
+            ImagePlacement::Inline => {
+                let target_w_mm = effective_inline_width_mm(pa.width_px, body_w_mm, spec);
+                let max_h_mm = (body_h_mm * 0.78).max(30.0);
+                let _ = writeln!(
+                    out,
+                    "#block(breakable: false, width: 100%, above: 3mm, below: 3mm)[#align(center)[\n  #box(height: auto)[#image(\"{}\", width: {:.2}mm, height: auto, fit: \"contain\")]",
+                    escape_typst_string(&pa.vpath),
+                    target_w_mm.min(max_h_mm * 2.0)
+                );
+                if let Some(cap) = caption_markup {
+                    let _ = writeln!(
+                        out,
+                        "  #v(1.8mm)\n  #set par(first-line-indent: 0pt, justify: false)\n  #text(size: 8.5pt, style: \"italic\")[{cap}]"
+                    );
+                }
+                out.push_str("]]\n\n");
+            }
+            ImagePlacement::FullPagePlate => {
+                out.push_str("#pagebreak(weak: true)\n");
+                out.push_str("#metadata(true) <quire-plate>\n");
+                let cap_snippet = caption_markup
+                    .map(|c| {
+                        format!(
+                            "\n  #v(2.5mm)\n  #set par(first-line-indent: 0pt, justify: false)\n  #text(size: 8.5pt, style: \"italic\")[{c}]"
+                        )
+                    })
+                    .unwrap_or_default();
+                let img_h = if cap_snippet.is_empty() { "94%" } else { "86%" };
+                let _ = writeln!(
+                    out,
+                    "#align(center + horizon)[#block(breakable: false)[#image(\"{}\", width: 100%, height: {img_h}, fit: \"contain\"){cap_snippet}]]\n#pagebreak(weak: true)\n",
+                    escape_typst_string(&pa.vpath),
+                );
+            }
+            ImagePlacement::Hidden => {}
         }
+    } else if !alt.is_empty() {
+        let _ = writeln!(out, "#emph[[Image: {}]]\n", escape_typst_markup(alt));
     }
 }
 
 fn emit_block(
     out: &mut String,
     block: &Block,
+    chapter_level: usize,
     layout: &LayoutSpec,
-    asset_paths: &HashMap<AssetId, String>,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
 ) {
     match block {
         Block::Paragraph(inlines) => {
-            emit_inlines(out, inlines);
-            out.push_str("\n\n");
+            emit_paragraph(out, inlines, false);
         }
         Block::Heading { level, content } => {
-            let hashes = "=".repeat((*level).clamp(2, 4) as usize);
-            out.push_str(&hashes);
-            out.push(' ');
+            let sub_lvl = (chapter_level + usize::from((*level).saturating_sub(1).max(1))).min(5);
+            let _ = write!(out, "#heading(level: {sub_lvl}, outlined: false)[");
             emit_inlines(out, content);
-            out.push_str("\n\n");
+            out.push_str("]\n\n");
         }
         Block::SceneBreak => {
             if let Some(orn_id) = &layout.scene_break_asset
-                && let Some(vpath) = asset_paths.get(orn_id)
+                && let Some(pa) = prepared_assets.get(orn_id)
             {
                 let _ = writeln!(
                     out,
-                    "#align(center)[#v(2.5mm)#image(\"{}\", height: 4.5mm)#v(2.5mm)]\n",
-                    escape_typst_string(vpath)
+                    "#block(breakable: false, width: 100%, above: 3mm, below: 3mm)[#align(center)[#image(\"{}\", height: 4.5mm)]]\n",
+                    escape_typst_string(&pa.vpath)
                 );
             } else {
                 let _ = writeln!(
                     out,
-                    "#align(center)[#v(2.5mm){} #v(2.5mm)]\n",
+                    "#block(breakable: false, width: 100%, above: 3mm, below: 3mm)[#set par(first-line-indent: 0pt, justify: false)\n#align(center)[{}]]\n",
                     escape_typst_markup(&layout.scene_break_glyph)
                 );
             }
@@ -1061,7 +1601,14 @@ fn emit_block(
         Block::BlockQuote(blocks) => {
             out.push_str("#pad(left: 8mm, right: 4mm)[\n");
             for b in blocks {
-                emit_block(out, b, layout, asset_paths, image_overrides);
+                emit_block(
+                    out,
+                    b,
+                    chapter_level,
+                    layout,
+                    prepared_assets,
+                    image_overrides,
+                );
             }
             out.push_str("]\n\n");
         }
@@ -1072,7 +1619,7 @@ fn emit_block(
                 .max(1);
             let _ = writeln!(
                 out,
-                "#block(breakable: true, above: 3mm, below: 3mm)[#set text(size: 8.8pt)\n#table(columns: {cols}, stroke: (x: none, y: 0.35pt), inset: (x: 4pt, y: 3pt),"
+                "#block(breakable: true, above: 3mm, below: 3mm)[#set text(size: 8.8pt)\n#set par(first-line-indent: 0pt, justify: false)\n#table(columns: {cols}, stroke: (x: none, y: 0.35pt), inset: (x: 4pt, y: 3pt),"
             );
             if !headers.is_empty() {
                 out.push_str("  table.header(");
@@ -1104,45 +1651,16 @@ fn emit_block(
             caption,
         } => {
             let spec = image_overrides.get(asset_id).cloned().unwrap_or_default();
-            if spec.placement == ImagePlacement::Hidden {
-                return;
-            }
-            let effective_caption = spec
-                .caption_override
-                .as_deref()
-                .or(caption.as_deref())
-                .filter(|c| !c.trim().is_empty());
-
-            if let Some(vpath) = asset_paths.get(asset_id) {
-                match spec.placement {
-                    ImagePlacement::Inline => {
-                        let w_pct = spec.width_percent.clamp(10.0, 100.0);
-                        let _ = writeln!(
-                            out,
-                            "#figure(image(\"{}\", width: {:.1}%, fit: \"contain\"){})\n",
-                            escape_typst_string(vpath),
-                            w_pct,
-                            effective_caption
-                                .map(|c| format!(", caption: [{}]", escape_typst_markup(c)))
-                                .unwrap_or_default()
-                        );
-                    }
-                    ImagePlacement::FullPagePlate => {
-                        out.push_str("#pagebreak(weak: true)\n");
-                        let _ = writeln!(
-                            out,
-                            "#align(center + horizon)[#figure(image(\"{}\", width: 100%, height: 90%, fit: \"contain\"){})]\n#pagebreak(weak: true)\n",
-                            escape_typst_string(vpath),
-                            effective_caption
-                                .map(|c| format!(", caption: [{}]", escape_typst_markup(c)))
-                                .unwrap_or_default()
-                        );
-                    }
-                    ImagePlacement::Hidden => {}
-                }
-            } else if !alt.is_empty() {
-                let _ = writeln!(out, "#emph[[Image: {}]]\n", escape_typst_markup(alt));
-            }
+            emit_image_block(
+                out,
+                asset_id,
+                alt,
+                caption.as_deref(),
+                None,
+                &spec,
+                layout,
+                prepared_assets,
+            );
         }
     }
 }

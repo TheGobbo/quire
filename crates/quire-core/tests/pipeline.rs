@@ -362,6 +362,7 @@ fn image_dpi_detection_and_grayscale_prep() {
         contrast: 1.2,
         brightness: 0.0,
         width_percent: 85.0,
+        cap_to_natural_size: false,
         caption_override: None,
     };
 

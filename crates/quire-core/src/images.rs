@@ -30,6 +30,21 @@ pub struct ImageDiagnostic {
     pub note: Option<String>,
 }
 
+/// Computes the effective inline print width (mm) for a raster image,
+/// capping tiny images so they never upscale below 150 DPI when `spec.cap_to_natural_size` is true.
+pub fn effective_inline_width_mm(w_px: Option<u32>, body_w_mm: f64, spec: &ImageSpec) -> f64 {
+    let pct_w = body_w_mm * (spec.width_percent.clamp(5.0, 100.0) / 100.0);
+    if spec.cap_to_natural_size
+        && let Some(px) = w_px
+        && px > 0
+    {
+        let natural_150dpi_mm = (f64::from(px) / 150.0 * MM_PER_INCH).max(10.0);
+        pct_w.min(natural_150dpi_mm)
+    } else {
+        pct_w
+    }
+}
+
 /// Inspects an image asset's pixel dimensions and computes its effective print DPI
 /// at the configured placement and trim geometry.
 pub fn inspect_image(
@@ -94,7 +109,7 @@ pub fn inspect_image(
             };
         }
         ImagePlacement::Inline => {
-            let w = body_w_mm * (spec.width_percent.clamp(10.0, 100.0) / 100.0);
+            let w = effective_inline_width_mm(Some(w_px), body_w_mm, spec);
             let aspect = f64::from(h_px) / f64::from(w_px.max(1));
             let h = (w * aspect).min(body_h_mm * 0.85);
             let actual_w = (h / aspect.max(1e-6)).min(w);

@@ -551,6 +551,11 @@ pub struct ImageSpec {
     /// Width percentage of body column for `Inline` placement (default `85.0`).
     #[serde(default = "default_width_percent")]
     pub width_percent: f64,
+    /// When true (default), inline images are never upscaled below 150 DPI (prevents tiny logos
+    /// or icons from blowing up to 85% column width). Automatically disabled when `width_percent`
+    /// is explicitly set via `configure_image` unless specified.
+    #[serde(default = "default_true")]
+    pub cap_to_natural_size: bool,
     #[serde(default)]
     pub caption_override: Option<String>,
 }
@@ -585,6 +590,7 @@ pub struct ImageSpecPatch {
     pub contrast: Option<f32>,
     pub brightness: Option<f32>,
     pub width_percent: Option<f64>,
+    pub cap_to_natural_size: Option<bool>,
     pub caption_override: Option<Option<String>>,
 }
 
@@ -604,6 +610,12 @@ impl ImageSpec {
         }
         if let Some(v) = patch.width_percent {
             self.width_percent = v;
+            if patch.cap_to_natural_size.is_none() {
+                self.cap_to_natural_size = false;
+            }
+        }
+        if let Some(v) = patch.cap_to_natural_size {
+            self.cap_to_natural_size = v;
         }
         if let Some(v) = patch.caption_override {
             self.caption_override = v;
@@ -641,6 +653,7 @@ impl Default for ImageSpec {
             contrast: 1.0,
             brightness: 0.0,
             width_percent: 85.0,
+            cap_to_natural_size: true,
             caption_override: None,
         }
     }
