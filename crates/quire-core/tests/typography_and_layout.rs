@@ -10,9 +10,10 @@ use quire_core::impose::ImpositionSpec;
 use quire_core::model::{
     Asset, AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterStart, DEFAULT_PAPER_CALIPER_MM,
     DropCapStyle, FolioPosition, ImagePlacement, ImageSpec, ImageSpecPatch, Inline, LayoutSpec,
-    LiteraryNode, NodeId, NodeKind, PhysicalBook, TocConfig, TocStyle, Work, WorkMetadata,
+    LiteraryNode, NodeId, NodeKind, PageDirection, PhysicalBook, Project, SourceWritingMode,
+    TextDirection, TocConfig, TocStyle, Work, WorkMetadata,
 };
-use quire_core::session::{TocPatch, TypographyPatch};
+use quire_core::session::{ImpositionPatch, TocPatch, TypographyPatch};
 use quire_core::typeset::{
     PreviewFormat, compile_book, compile_document_with_library, new_library,
 };
@@ -935,4 +936,219 @@ fn chapter_start_modes_preview_chapter_nudge_and_layout_warnings() {
         .expect("nested chapter preview");
     assert_eq!(nested_prev.total_chapter_pages, 1);
     assert_eq!(nested_prev.rendered_pages, 1);
+}
+
+#[test]
+fn rtl_arabic_mirrored_folios_sync_warnings_and_japanese_ruby_layout() {
+    let Some(mut fonts) = common::load_test_font() else {
+        return;
+    };
+    for extra in [
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+    ] {
+        if let Ok(bytes) = std::fs::read(extra) {
+            fonts.add_font_bytes(bytes);
+        }
+    }
+    let library = new_library();
+
+    // 1. Arabic RTL work auto-initializes both layout & imposition to right-bound RTL,
+    //    mirrors spine/outer margins and TopOuter folios, and keeps page_direction synced.
+    let ar_para = Block::Paragraph(vec![Inline::Text(
+        "كان يا ما كان في قديم الزمان حكاية طويلة عن الكتب والمكتبات (ISBN 978-1-2345) وتجليد الملازم الورقية بدقة وعناية فائقة. "
+            .repeat(6),
+    )]);
+    let ar_work = Work {
+        metadata: WorkMetadata {
+            title: "ألف ليلة وليلة".into(),
+            authors: vec!["مؤلف تراثي".into()],
+            language: Some("ar".into()),
+            identifier: None,
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "الليلة الأولى".into(),
+            blocks: (0..10).map(|_| ar_para.clone()).collect(),
+            children: Vec::new(),
+        }],
+        assets: AssetStore::default(),
+        source_page_direction: None,
+        source_writing_mode: Some(SourceWritingMode::HorizontalRtl),
+        detected_language: None,
+        import_warnings: Vec::new(),
+    };
+
+    let ar_proj = Project::from_work(ar_work.clone());
+    assert_eq!(ar_proj.volumes[0].layout.text_direction, TextDirection::Rtl);
+    assert_eq!(ar_proj.volumes[0].layout.page_direction, PageDirection::Rtl);
+    assert_eq!(
+        ar_proj.volumes[0].imposition.page_direction,
+        PageDirection::Rtl
+    );
+
+    let mut ar_book = ar_proj.volumes[0].clone();
+    ar_book.layout.include_title_page = false;
+    ar_book.layout.folio_position = FolioPosition::TopOuter;
+    ar_book.layout.running_headers = true;
+    ar_book.layout.margin_inner_mm = 22.0;
+    ar_book.layout.margin_outer_mm = 10.0;
+
+    let (ar_doc, ar_diag, _) = compile_document_with_library(
+        &ar_work,
+        &ar_book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &BTreeMap::new(),
+        &ar_book.imposition,
+    )
+    .expect("compile Arabic RTL book");
+    assert!(
+        ar_diag.total_pages >= 3,
+        "expected >=3 Arabic pages, got {}",
+        ar_diag.total_pages
+    );
+    let trim_w_pt = ar_book.layout.trim_width_mm * MM_TO_PT;
+    // Page 2 (even, index 1): right-bound even page has outer edge on RIGHT, so TopOuter folio "2" sits on RIGHT!
+    let p2_header = common::extract_frame_lines(
+        &ar_doc.pages()[1].frame,
+        0.0,
+        ar_book.layout.margin_top_mm * MM_TO_PT,
+    );
+    let p2_text: String = p2_header
+        .iter()
+        .map(|l| l.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        p2_text.contains('2'),
+        "expected folio 2 in header: {p2_header:?}"
+    );
+    let mut p2_spans = Vec::new();
+    for line in &p2_header {
+        if line.text.contains('2') {
+            p2_spans.push((line.min_x_pt, line.max_x_pt));
+        }
+    }
+    assert!(
+        p2_spans.iter().any(|(_, max_x)| *max_x > trim_w_pt * 0.75),
+        "RTL even page TopOuter folio must sit near physical RIGHT edge; got {p2_header:?}"
+    );
+    // Page 3 (odd, index 2): right-bound odd page has outer edge on LEFT and inner spine on RIGHT!
+    let p3_body = common::extract_frame_lines(
+        &ar_doc.pages()[2].frame,
+        ar_book.layout.margin_top_mm * MM_TO_PT - 2.0,
+        (ar_book.layout.trim_height_mm - ar_book.layout.margin_bottom_mm) * MM_TO_PT + 2.0,
+    );
+    assert!(!p3_body.is_empty());
+    let expected_right_edge = trim_w_pt - ar_book.layout.margin_inner_mm * MM_TO_PT;
+    let max_body_x = p3_body.iter().map(|l| l.max_x_pt).fold(0.0f64, f64::max);
+    assert!(
+        (max_body_x - expected_right_edge).abs() <= 4.0,
+        "RTL odd page spine gutter (22mm) must sit on physical RIGHT (expected ~{expected_right_edge:.1}pt, got {max_body_x:.1}pt)"
+    );
+    let p3_header = common::extract_frame_lines(
+        &ar_doc.pages()[2].frame,
+        0.0,
+        ar_book.layout.margin_top_mm * MM_TO_PT,
+    );
+    assert!(
+        p3_header
+            .iter()
+            .any(|l| l.text.contains('3') && l.min_x_pt < trim_w_pt * 0.25),
+        "RTL odd page TopOuter folio '3' must sit near physical LEFT edge; got {p3_header:?}"
+    );
+
+    // Switching page_direction via set_typography syncs imposition AND warns on RTL text + LTR binding;
+    // switching back via set_imposition syncs layout.page_direction!
+    let mut session = common::make_session(ar_work, true).expect("session");
+    let after_typo = session
+        .set_typography(
+            1,
+            TypographyPatch {
+                page_direction: Some(PageDirection::Ltr),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(after_typo.layout.page_direction, PageDirection::Ltr);
+    assert_eq!(after_typo.imposition.page_direction, PageDirection::Ltr);
+    let mismatch_diag = session.compile_and_inspect(1).unwrap();
+    assert!(
+        mismatch_diag
+            .warnings
+            .iter()
+            .any(|w| w.contains("text_direction is 'rtl' while page_direction is 'ltr'")),
+        "expected RTL/LTR mismatch warning, got {:?}",
+        mismatch_diag.warnings
+    );
+    let after_imp = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                page_direction: Some(PageDirection::Rtl),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(after_imp.layout.page_direction, PageDirection::Rtl);
+    assert_eq!(after_imp.imposition.page_direction, PageDirection::Rtl);
+
+    // 2. Japanese Inline::Ruby renders furigana cleanly above base text with zero fallback parens.
+    let ruby_inline = Inline::Ruby {
+        base: "吾輩".into(),
+        annotation: "わがはい".into(),
+    };
+    let mut plain = String::new();
+    ruby_inline.plain_text(&mut plain);
+    assert_eq!(plain, "吾輩");
+
+    let ja_work = Work {
+        metadata: WorkMetadata {
+            title: "吾輩は猫である".into(),
+            authors: vec!["夏目漱石".into()],
+            language: Some("ja".into()),
+            identifier: None,
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "一".into(),
+            blocks: vec![Block::Paragraph(vec![
+                ruby_inline,
+                Inline::Text("は猫である。名前はまだ無い。".into()),
+            ])],
+            children: Vec::new(),
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let mut ja_book = Project::from_work(ja_work.clone()).volumes[0].clone();
+    ja_book.layout.include_title_page = false;
+    let (ja_doc, _, _) = compile_document_with_library(
+        &ja_work,
+        &ja_book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &BTreeMap::new(),
+        &ja_book.imposition,
+    )
+    .expect("compile Japanese ruby document");
+    let ja_lines = common::extract_frame_lines(&ja_doc.pages()[0].frame, 0.0, 700.0);
+    let rt_line = ja_lines.iter().find(|l| l.text.contains("わがはい"));
+    let base_line = ja_lines.iter().find(|l| l.text.contains("吾輩"));
+    if let (Some(rt), Some(base)) = (rt_line, base_line) {
+        assert!(
+            rt.y_pt < base.y_pt,
+            "furigana must sit physically above base text (rt_y={:.2}, base_y={:.2})",
+            rt.y_pt,
+            base.y_pt
+        );
+    } else {
+        panic!("expected both ruby annotation and base kanji on frame: {ja_lines:?}");
+    }
 }

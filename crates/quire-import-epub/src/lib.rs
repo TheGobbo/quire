@@ -3247,4 +3247,144 @@ mod tests {
                 .any(|w| w.contains("remote image"))
         );
     }
+
+    #[test]
+    fn epub_importer_detects_rtl_misdeclared_lang_vertical_css_and_parses_ruby() {
+        use quire_core::model::Project;
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let build_epub = |opf_lang: &str,
+                          spine_attr: &str,
+                          css: Option<&str>,
+                          html_tag: &str,
+                          body_html: &str|
+         -> Vec<u8> {
+            let mut buf = Cursor::new(Vec::new());
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default();
+
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+
+            let css_manifest = if css.is_some() {
+                r#"<item id="s1" href="style.css" media-type="text/css"/>"#
+            } else {
+                ""
+            };
+            let opf = format!(
+                r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Test</dc:title><dc:language>{opf_lang}</dc:language></metadata><manifest>{css_manifest}<item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine{spine_attr}><itemref idref="c1"/></spine></package>"#
+            );
+            zw.start_file("OEBPS/content.opf", opts).unwrap();
+            zw.write_all(opf.as_bytes()).unwrap();
+
+            if let Some(css_text) = css {
+                zw.start_file("OEBPS/style.css", opts).unwrap();
+                zw.write_all(css_text.as_bytes()).unwrap();
+            }
+
+            let xhtml = format!(
+                r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" {html_tag}><head><title>Ch 1</title></head><body>{body_html}</body></html>"#
+            );
+            zw.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+            zw.write_all(xhtml.as_bytes()).unwrap();
+            zw.finish().unwrap();
+            buf.into_inner()
+        };
+
+        // 1. Misdeclared OPF `en` with Hebrew RTL XHTML (like Wikisource Hebrew EPUBs).
+        let he_bytes = build_epub(
+            "en",
+            "",
+            None,
+            r#"xml:lang="he" lang="he" dir="rtl""#,
+            "<p>שלום עולם</p>",
+        );
+        let he_work = EpubImporter.import(&he_bytes).expect("import Hebrew EPUB");
+        assert_eq!(he_work.detected_language.as_deref(), Some("he"));
+        assert_eq!(he_work.effective_language(), Some("he"));
+        assert_eq!(
+            he_work.source_writing_mode,
+            Some(SourceWritingMode::HorizontalRtl)
+        );
+        assert!(
+            he_work
+                .import_warnings
+                .iter()
+                .any(|w| w.contains("OPF metadata declares language 'en'") && w.contains("'he'")),
+            "expected language mismatch warning, got {:?}",
+            he_work.import_warnings
+        );
+        let he_proj = Project::from_work(he_work);
+        assert_eq!(he_proj.volumes[0].layout.text_direction, TextDirection::Rtl);
+        assert_eq!(he_proj.volumes[0].layout.page_direction, PageDirection::Rtl);
+        assert_eq!(
+            he_proj.volumes[0].imposition.page_direction,
+            PageDirection::Rtl
+        );
+
+        // 2. Japanese EPUB with OPF `page-progression-direction="rtl"`, CSS `writing-mode: vertical-rl`,
+        //    and both `<rb>/<rp>/<rt>` and shorthand HTML5 `<ruby>漢字<rt>かんじ</rt></ruby>` markup.
+        let ja_bytes = build_epub(
+            "ja",
+            r#" page-progression-direction="rtl""#,
+            Some("/* comment */ html { -epub-writing-mode: vertical-rl; }"),
+            r#"xml:lang="ja""#,
+            "<p><ruby><rb>吾輩</rb><rp>（</rp><rt>わがはい</rt><rp>）</rp></ruby>は<ruby>猫<rt>ねこ</rt></ruby>である。</p>",
+        );
+        let ja_work = EpubImporter
+            .import(&ja_bytes)
+            .expect("import Japanese EPUB");
+        assert_eq!(ja_work.source_page_direction, Some(PageDirection::Rtl));
+        assert_eq!(
+            ja_work.source_writing_mode,
+            Some(SourceWritingMode::VerticalRl)
+        );
+        assert!(
+            ja_work
+                .import_warnings
+                .iter()
+                .any(|w| w.contains("vertical-rl") && w.contains("Typst 0.15")),
+            "expected explicit vertical-rl fallback warning, got {:?}",
+            ja_work.import_warnings
+        );
+        let Block::Paragraph(ref inlines) = ja_work.tree[0].blocks[0] else {
+            panic!("expected paragraph block");
+        };
+        assert!(
+            inlines.iter().any(|i| matches!(
+                i,
+                Inline::Ruby { base, annotation } if base == "吾輩" && annotation == "わがはい"
+            )),
+            "expected parsed Ruby(吾輩, わがはい), got {inlines:?}"
+        );
+        assert!(
+            inlines.iter().any(|i| matches!(
+                i,
+                Inline::Ruby { base, annotation } if base == "猫" && annotation == "ねこ"
+            )),
+            "expected parsed shorthand Ruby(猫, ねこ), got {inlines:?}"
+        );
+        let plain = ja_work.tree[0].blocks[0].plain_text();
+        assert_eq!(
+            plain, "吾輩は猫である。",
+            "fallback <rp> parens must be stripped cleanly"
+        );
+
+        // 3. Polish OPF (`pl`) with Gutenberg boilerplate XHTML (`xml:lang="en"`) must keep `pl`!
+        let pl_bytes = build_epub(
+            "pl",
+            "",
+            None,
+            r#"xml:lang="en" lang="en""#,
+            "<p>Zażółć gęślą jaźń.</p>",
+        );
+        let pl_work = EpubImporter.import(&pl_bytes).expect("import Polish EPUB");
+        assert_eq!(pl_work.detected_language, None);
+        assert_eq!(pl_work.effective_language(), Some("pl"));
+        assert!(pl_work.import_warnings.is_empty());
+    }
 }

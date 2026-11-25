@@ -1,8 +1,9 @@
 use lopdf::{Dictionary, Document, Object, Stream};
 use quire_core::impose::{
-    FlipEdge, ImpositionSpec, build_folio_sides, generate_calibration_sheet_pdf, impose_folio_pdf,
-    plan_signatures,
+    FlipEdge, ImpositionSpec, build_folio_sides, build_folio_sides_with_direction,
+    generate_calibration_sheet_pdf, impose_folio_pdf, plan_signatures,
 };
+use quire_core::model::PageDirection;
 
 const MM_TO_PT: f64 = 72.0 / 25.4;
 
@@ -333,4 +334,87 @@ fn calibration_sheet_axes_flip_edges_and_corner_wedge() {
     let small_pdf = generate_calibration_sheet_pdf(&small_spec).expect("100x100 calibration");
     let small_doc = Document::load_mem(&small_pdf).unwrap();
     assert_eq!(small_doc.get_pages().len(), 2);
+}
+
+/// Right-bound (`rtl`) physical folding invariant: stack `k` sheets of a signature
+/// (sheet 0 outermost, sheet `k-1` innermost), fold in half with the spine on the RIGHT,
+/// then read pages from right-bound front cover to back cover.
+/// The physical sequence MUST equal `0, 1, ..., logical_pages - 1` followed solely by blanks!
+#[test]
+fn rtl_folio_sheet_order_physical_folding_invariant_and_viewer_direction() {
+    for &logical_pages in &[1usize, 4, 8, 9, 34, 39, 50] {
+        for &target_sheets in &[1usize, 2, 4, 6] {
+            for &balance in &[false, true] {
+                let plan = plan_signatures(logical_pages, target_sheets, balance);
+                let sides = build_folio_sides_with_direction(&plan, PageDirection::Rtl);
+                assert_eq!(sides.len(), plan.total_sheets * 2);
+
+                let mut assembled: Vec<Option<usize>> = Vec::with_capacity(plan.padded_pages);
+                let mut side_cursor = 0usize;
+                for &k in &plan.sheets_per_sig {
+                    let sig_sides = &sides[side_cursor..side_cursor + k * 2];
+                    side_cursor += k * 2;
+                    let mut sig_reading = Vec::with_capacity(k * 4);
+                    // Right-bound first half (outer -> inner): Front-Left, Back-Right.
+                    for s in 0..k {
+                        let front = sig_sides[s * 2];
+                        let back = sig_sides[s * 2 + 1];
+                        assert!(!front.is_back && back.is_back);
+                        sig_reading.push(front.left_page);
+                        sig_reading.push(back.right_page);
+                    }
+                    // Right-bound second half (inner -> outer): Back-Left, Front-Right.
+                    for s in (0..k).rev() {
+                        let front = sig_sides[s * 2];
+                        let back = sig_sides[s * 2 + 1];
+                        sig_reading.push(back.left_page);
+                        sig_reading.push(front.right_page);
+                    }
+                    assembled.extend(sig_reading);
+                }
+
+                assert_eq!(assembled.len(), plan.padded_pages);
+                for (idx, slot) in assembled.iter().enumerate() {
+                    if idx < logical_pages {
+                        assert_eq!(
+                            *slot,
+                            Some(idx),
+                            "RTL mismatch at logical={logical_pages}, target={target_sheets}, balance={balance}, pos={idx}"
+                        );
+                    } else {
+                        assert_eq!(*slot, None, "expected trailing blank at RTL pos={idx}");
+                    }
+                }
+            }
+        }
+    }
+
+    // Verify `/ViewerPreferences /Direction` emits `/R2L` for right-bound and `/L2R` for left-bound.
+    let pdf = synthetic_pdf(8, 148.0, 210.0);
+    let rtl_spec = ImpositionSpec {
+        page_direction: PageDirection::Rtl,
+        trim_marks: false,
+        ..Default::default()
+    };
+    let rtl_imp = impose_folio_pdf(&pdf, &rtl_spec).expect("impose RTL PDF");
+    let rtl_doc = Document::load_mem(&rtl_imp.pdf_bytes).expect("parse RTL imposed PDF");
+    let rtl_vp = rtl_doc
+        .catalog()
+        .unwrap()
+        .get(b"ViewerPreferences")
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    assert_eq!(rtl_vp.get(b"Direction").unwrap().as_name().unwrap(), b"R2L");
+
+    let ltr_imp = impose_folio_pdf(&pdf, &ImpositionSpec::default()).expect("impose LTR PDF");
+    let ltr_doc = Document::load_mem(&ltr_imp.pdf_bytes).expect("parse LTR imposed PDF");
+    let ltr_vp = ltr_doc
+        .catalog()
+        .unwrap()
+        .get(b"ViewerPreferences")
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    assert_eq!(ltr_vp.get(b"Direction").unwrap().as_name().unwrap(), b"L2R");
 }
