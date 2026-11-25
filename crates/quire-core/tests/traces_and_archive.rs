@@ -77,14 +77,23 @@ fn trace_bundle_records_error_causes_enforces_cap_and_leaks_zero_private_data() 
     }
     let _ = session.import_source(&FailingImporter, b"bad");
 
-    // Multi-word quoted user identifiers (e.g. missing asset error) must be 100% redacted too.
+    // Multi-word quoted user identifiers (e.g. missing asset error) and backtick-quoted serde keys must be 100% redacted too.
     let _ = session.configure_image(
         AssetId("ZQXJ-SECRET-7781 two words".into()),
         Default::default(),
     );
+    let mut bad_field_zip = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut bad_field_zip);
+        zw.start_file("project.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut zw, br#"{"SECRET_ARCHIVE_FIELD_XYZ": 1}"#).unwrap();
+        zw.finish().unwrap();
+    }
+    let _ = session.load_project_archive(&bad_field_zip.into_inner());
 
     let bundle = session.export_trace_report();
-    assert!(bundle.traces.len() >= 4);
+    assert!(bundle.traces.len() >= 5);
     let compile_ev = bundle
         .traces
         .iter()
@@ -104,6 +113,7 @@ fn trace_bundle_records_error_causes_enforces_cap_and_leaks_zero_private_data() 
     assert!(!serialized.contains("secret_book_chapter_99"));
     assert!(!serialized.contains("ZQXJ-SECRET-7781"));
     assert!(!serialized.contains("two words"));
+    assert!(!serialized.contains("SECRET_ARCHIVE_FIELD_XYZ"));
     assert!(serialized.contains("<redacted-path>"));
     assert!(serialized.contains("<redacted>"));
 

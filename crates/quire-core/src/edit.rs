@@ -110,6 +110,12 @@ pub fn edit_block_text(
     let node = work
         .find_node_mut(node_id)
         .ok_or_else(|| format!("node {} not found", node_id.0))?;
+    if node.blocks.is_empty() && !node.children.is_empty() {
+        return Err(format!(
+            "node {} is a container with no direct text blocks; target a child chapter node instead",
+            node_id.0
+        ));
+    }
     let block = node
         .blocks
         .get_mut(block_index)
@@ -133,7 +139,8 @@ pub fn edit_block_text(
             Ok(())
         }
         _ => Err(
-            "cannot set plain text on a scene_break, table, or nested blockquote directly".into(),
+            "cannot set plain text on a scene_break, list, table, or nested blockquote directly"
+                .into(),
         ),
     }
 }
@@ -156,6 +163,12 @@ pub fn delete_blocks(
     let node = work
         .find_node_mut(node_id)
         .ok_or_else(|| format!("node {} not found", node_id.0))?;
+    if node.blocks.is_empty() && !node.children.is_empty() {
+        return Err(format!(
+            "node {} is a container with no direct text blocks; target a child chapter node instead",
+            node_id.0
+        ));
+    }
     let len = node.blocks.len();
     let mut unique: Vec<usize> = Vec::with_capacity(block_indices.len());
     for &idx in block_indices {
@@ -1010,13 +1023,71 @@ fn smarten_inline(inline: &mut Inline) -> bool {
 }
 
 /// Craft smart-typography normalizer.
-/// - Converts `--`/`---` → `—` and `...` → `…`
+/// - Converts `--`/`---` → `—` and `...` → `…` (while leaving URLs untouched)
 /// - Converts doubled ASCII apostrophes `''` → `"` before curling
-/// - Preserves measurements after digits (`12"` → `12″`, `5'` → `5′`)
+/// - Preserves measurements after digits (`12"` → `12″`, `5'` → `5′`, `5'11"` → `5′11″`)
 /// - Recognizes leading elision apostrophes (`'90s`, `'tis`, `'twas`, `'em`, `'n'`, `'til`, `'cause`)
 /// - Fixes stray curly quotes inside contractions (`Person“s` → `Person’s`)
 /// - Guaranteed idempotent: `smarten_text(&smarten_text(s)) == smarten_text(s)`
 pub fn smarten_text(input: &str) -> String {
+    // Split out URL spans (`http://...`, `https://...`, `www....`) so dashes, ellipses,
+    // and apostrophes inside links are never corrupted.
+    let mut result = String::with_capacity(input.len() + 8);
+    let mut double_quote_open = false;
+    let mut pos = 0usize;
+    while pos < input.len() {
+        if let Some((url_start, url_end)) = find_next_url_span(input, pos) {
+            if url_start > pos {
+                smarten_prose_segment(&input[pos..url_start], &mut result, &mut double_quote_open);
+            }
+            result.push_str(&input[url_start..url_end]);
+            pos = url_end;
+        } else {
+            smarten_prose_segment(&input[pos..], &mut result, &mut double_quote_open);
+            break;
+        }
+    }
+    result
+}
+
+fn find_next_url_span(s: &str, from: usize) -> Option<(usize, usize)> {
+    let tail = &s[from..];
+    let mut best: Option<usize> = None;
+    for prefix in ["https://", "http://", "www."] {
+        if let Some(rel) = tail.find(prefix) {
+            let abs = from + rel;
+            // Require start of string or non-alphanumeric boundary before URL prefix.
+            let boundary_ok = abs == 0
+                || s[..abs]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !c.is_alphanumeric());
+            if boundary_ok && best.is_none_or(|b| abs < b) {
+                best = Some(abs);
+            }
+        }
+    }
+    let start = best?;
+    let mut end = start;
+    for (rel, ch) in s[start..].char_indices() {
+        if ch.is_whitespace() || matches!(ch, '<' | '>' | '"' | '“' | '”' | ')' | ']' | '}') {
+            break;
+        }
+        end = start + rel + ch.len_utf8();
+    }
+    // Trim trailing sentence punctuation (`.`, `,`, `;`, `!`, `?`) outside the URL.
+    while end > start {
+        let last = s[start..end].chars().next_back()?;
+        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?') {
+            end -= last.len_utf8();
+        } else {
+            break;
+        }
+    }
+    (end > start).then_some((start, end))
+}
+
+fn smarten_prose_segment(input: &str, out: &mut String, double_quote_open: &mut bool) {
     let s = input
         .replace("---", "—")
         .replace("--", "—")
@@ -1024,8 +1095,6 @@ pub fn smarten_text(input: &str) -> String {
         .replace("''", "\"");
 
     let chars: Vec<char> = s.chars().collect();
-    let mut out = String::with_capacity(s.len() + 8);
-    let mut double_quote_open = false;
     let mut i = 0;
     while i < chars.len() {
         let ch = chars[i];
@@ -1043,15 +1112,15 @@ pub fn smarten_text(input: &str) -> String {
                 out.push('’');
             }
             '“' => {
-                double_quote_open = true;
+                *double_quote_open = true;
                 out.push('“');
             }
             '”' => {
-                double_quote_open = false;
+                *double_quote_open = false;
                 out.push('”');
             }
             '"' => {
-                if !double_quote_open
+                if !*double_quote_open
                     && is_measurement_base(prev)
                     && !next.is_some_and(char::is_alphanumeric)
                 {
@@ -1064,14 +1133,27 @@ pub fn smarten_text(input: &str) -> String {
                     let open = !next_closes
                         && prev.is_none_or(|p| {
                             p.is_whitespace()
-                                || matches!(p, '(' | '[' | '{' | '—' | '–' | '‘' | ':')
+                                || matches!(p, '(' | '[' | '{' | '—' | '–' | '‘' | ':' | '=' | '/')
+                                || (!p.is_alphanumeric()
+                                    && !matches!(
+                                        p,
+                                        '.' | ',' | ';' | '!' | '?' | ')' | ']' | '}' | '’' | '”'
+                                    ))
                         });
-                    double_quote_open = open;
+                    *double_quote_open = open;
                     out.push(if open { '“' } else { '”' });
                 }
             }
             '\'' => {
-                if is_measurement_base(prev) && !next.is_some_and(char::is_alphanumeric) {
+                let is_compound_measurement = is_measurement_base(prev)
+                    && next.is_some_and(|n| n.is_ascii_digit())
+                    && chars[i + 1..]
+                        .iter()
+                        .find(|c| !c.is_ascii_digit())
+                        .is_some_and(|&c| matches!(c, '"' | '″'));
+                if is_measurement_base(prev)
+                    && (!next.is_some_and(char::is_alphanumeric) || is_compound_measurement)
+                {
                     out.push('′');
                 } else {
                     let open_pos = prev.is_none_or(|p| {
@@ -1089,8 +1171,6 @@ pub fn smarten_text(input: &str) -> String {
         }
         i += 1;
     }
-
-    out
 }
 
 fn is_measurement_base(prev: Option<char>) -> bool {
@@ -1148,12 +1228,27 @@ mod tests {
             smarten_text("In \"1999\" we cut 12\" boards"),
             "In “1999” we cut 12″ boards"
         );
+        assert_eq!(
+            smarten_text("He is 5'11\" and ran 1'30\"."),
+            "He is 5′11″ and ran 1′30″."
+        );
+        assert_eq!(
+            smarten_text("key=\"val\" and ★\"star\""),
+            "key=“val” and ★“star”"
+        );
+        assert_eq!(
+            smarten_text("See https://example.com/a--b/it's...ok -- \"nice\"."),
+            "See https://example.com/a--b/it's...ok — “nice”."
+        );
 
         // Strict idempotency on tricky / already-malformed inputs
         for sample in [
             "The Mysterious\"Philosopher\"",
             "29:\"Jobs\"",
             "\"1999\"",
+            "He is 5'11\" and ran 1'30\"",
+            "key=\"val\" and ★\"star\"",
+            "See https://example.com/a--b/it's...ok -- \"nice\".",
             "Cut 12\" x 5' 6\" board -- '90s 'tis ''hello''...",
             "An Ordinary Person“s Daily Life",
         ] {

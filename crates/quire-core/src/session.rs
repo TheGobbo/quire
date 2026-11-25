@@ -37,6 +37,7 @@ use crate::typeset::{
 /// compiles an entire unsplit 2.7M-word webnovel as one 8,000-page book.
 pub const MAX_COMPILE_WORDS: usize = 450_000;
 pub const MAX_COMPILE_EST_PAGES: usize = 1_500;
+pub const MAX_READ_CHAPTER_BLOCKS: usize = 200;
 const MAX_UNDO_DEPTH: usize = 30;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -803,6 +804,11 @@ impl QuireSession {
         offset: usize,
         limit: usize,
     ) -> Result<ChapterView, SessionError> {
+        if limit > MAX_READ_CHAPTER_BLOCKS {
+            return Err(SessionError::InvalidInput(format!(
+                "read_chapter limit must be <= {MAX_READ_CHAPTER_BLOCKS} blocks per call (got {limit}; paginate with offset)"
+            )));
+        }
         let project = self.project()?;
         read_chapter(&project.work, node_id, offset, limit)
             .ok_or(SessionError::NodeNotFound(node_id.0))
@@ -1065,7 +1071,7 @@ impl QuireSession {
                     next_layout.margin_bottom_mm = v;
                 }
                 if let Some(v) = patch.font_family {
-                    next_layout.font_family = v;
+                    next_layout.font_family = v.trim().to_string();
                 }
                 if let Some(v) = patch.font_size_pt {
                     next_layout.font_size_pt = v;
@@ -1131,6 +1137,19 @@ impl QuireSession {
                 }
                 if let Some(mut v) = patch.drop_cap {
                     v.normalize_keys();
+                    if let DropCapStyle::Typographic {
+                        ref mut font_family,
+                        ..
+                    } = v
+                        && let Some(f) = font_family.as_mut()
+                    {
+                        let trimmed = f.trim().to_string();
+                        if trimmed.is_empty() {
+                            *font_family = None;
+                        } else {
+                            *f = trimmed;
+                        }
+                    }
                     next_layout.drop_cap = v;
                 }
                 if patch.clear_chapter_overrides == Some(true) {

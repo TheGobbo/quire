@@ -631,10 +631,14 @@ fn build_calibration_side_ops(
             x0,
             y0 - tri
         );
+        let back_label = "BACK: MUST OVERLAP FRONT WEDGE";
+        let avail_w = (x0 - tri - margin - 6.0).max(40.0);
+        let label_fs = (avail_w / (back_label.len() as f64 * 0.62)).clamp(4.0, 7.0);
+        let label_w = back_label.len() as f64 * label_fs * 0.62;
+        let label_x = (x0 - tri - label_w - 4.0).max(margin + 3.0);
         let _ = writeln!(
             ops,
-            "BT /F1 7 Tf {:.3} {:.3} Td (BACK: MUST OVERLAP FRONT WEDGE) Tj ET",
-            x0 - tri - 138.0,
+            "BT /F1 {label_fs:.2} Tf {label_x:.3} {:.3} Td ({back_label}) Tj ET",
             y0 - 6.0
         );
     }
@@ -799,27 +803,65 @@ fn build_calibration_side_ops(
     let hint = if is_back {
         "Hold to light with BACK facing you upright. Read FRONT square position on BACK ticks (minor=0.5mm, major=1mm, range +-10mm): enter exact X/Y mm (e.g. square at +1mm X -> back_offset_x_mm = +1.0)."
     } else {
-        "Print 1:1 Actual Size. Turn sheet like a book page: BACK must read upright & overlap the corner wedge. If BACK is upside down, switch flip_edge."
+        match spec.flip_edge {
+            FlipEdge::ShortEdge => {
+                "Print 1:1 Actual Size. Flip horizontally along the short edge (like a book page): BACK must read upright & overlap the corner wedge. If BACK is upside down, switch flip_edge."
+            }
+            FlipEdge::LongEdge => {
+                "Print 1:1 Actual Size. Flip vertically along the long edge (top-to-bottom): BACK must read upright & overlap the corner wedge. If BACK is upside down, switch flip_edge."
+            }
+        }
     };
 
+    // Scale title & hint cleanly to fit narrow or portrait sheets (down to 100x100 mm) without clipping.
+    let inner_w = (sheet_w - 2.0 * margin - 12.0 * MM_TO_PT).max(40.0);
+    let title_fs = (inner_w / (side_title.len().max(1) as f64 * 0.56)).clamp(4.0, 9.5);
+    let text_x = margin + 6.0 * MM_TO_PT;
     // Title sits cleanly below the corner flip-edge wedge (wedge spans y = sheet_h - margin - 3..11 mm).
     let _ = writeln!(
         ops,
-        "BT /F1 9.5 Tf {:.3} {:.3} Td ({}) Tj ET",
-        margin + 6.0 * MM_TO_PT,
+        "BT /F1 {title_fs:.2} Tf {text_x:.3} {:.3} Td ({}) Tj ET",
         sheet_h - margin - 14.5 * MM_TO_PT,
         pdf_escape_literal(&side_title)
     );
-    let _ = writeln!(
-        ops,
-        "BT /F1 7.5 Tf {:.3} {:.3} Td ({}) Tj ET",
-        margin + 6.0 * MM_TO_PT,
-        margin + 4.5 * MM_TO_PT,
-        pdf_escape_literal(hint)
-    );
+    let hint_lines = wrap_calibration_text(hint, inner_w, 7.5);
+    let max_line_len = hint_lines.iter().map(String::len).max().unwrap_or(1);
+    let hint_fs = (inner_w / (max_line_len as f64 * 0.52)).clamp(3.8, 7.5);
+    let line_gap = hint_fs * 1.25;
+    for (li, line) in hint_lines.iter().enumerate() {
+        let y = margin + 4.5 * MM_TO_PT + ((hint_lines.len() - 1 - li) as f64) * line_gap;
+        let _ = writeln!(
+            ops,
+            "BT /F1 {hint_fs:.2} Tf {text_x:.3} {y:.3} Td ({}) Tj ET",
+            pdf_escape_literal(line)
+        );
+    }
 
     ops.push_str("Q\n");
     ops
+}
+
+fn wrap_calibration_text(text: &str, max_width_pt: f64, target_fs: f64) -> Vec<String> {
+    let single_w = text.len() as f64 * target_fs * 0.52;
+    if single_w <= max_width_pt {
+        return vec![text.to_string()];
+    }
+    let max_chars = ((max_width_pt / (target_fs * 0.52)).floor() as usize).max(36);
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        if !cur.is_empty() && cur.len() + 1 + word.len() > max_chars && lines.len() < 2 {
+            lines.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
 }
 
 fn pdf_escape_literal(s: &str) -> String {

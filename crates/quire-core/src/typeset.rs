@@ -73,6 +73,8 @@ pub struct ChapterPreview {
     pub format: PreviewFormat,
     pub total_chapter_pages: usize,
     pub rendered_pages: usize,
+    /// `true` when the chapter has more pages than `max_pages` or was truncated to fit preview budgets.
+    pub truncated: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub svgs: Vec<String>,
     #[serde(skip)]
@@ -459,8 +461,12 @@ pub fn preview_chapter(
             effective_node.blocks.len()
         ));
     }
+    let mut seen_typst_warnings = HashSet::new();
     for w in warned.warnings {
-        warnings.push(w.message.to_string());
+        let msg = w.message.to_string();
+        if seen_typst_warnings.insert(msg.clone()) {
+            warnings.push(msg);
+        }
     }
     let document = match warned.output {
         Ok(doc) => doc,
@@ -523,6 +529,7 @@ pub fn preview_chapter(
         format,
         total_chapter_pages,
         rendered_pages,
+        truncated: was_truncated || rendered_pages < total_chapter_pages,
         svgs,
         pdf_bytes,
         warnings,
@@ -639,8 +646,12 @@ pub fn compile_document_with_library(
         image_overrides,
         &bad_assets,
     );
+    let mut seen_typst_warnings = HashSet::new();
     for w in warned.warnings {
-        warnings.push(w.message.to_string());
+        let msg = w.message.to_string();
+        if seen_typst_warnings.insert(msg.clone()) {
+            warnings.push(msg);
+        }
     }
 
     let document = match warned.output {
@@ -710,11 +721,11 @@ fn collect_content_warnings(
             }
         }
     }
-    let has_body_family = fonts.has_family(&layout.font_family);
+    let body_family = layout.font_family.trim();
+    let has_body_family = fonts.has_family(body_family);
     if !has_body_family {
         out.push(format!(
-            "requested font '{}' is not loaded (loaded: {}); Typst fell back to another font",
-            layout.font_family,
+            "requested font '{body_family}' is not loaded (loaded: {}); Typst fell back to another font",
             fonts.families().join(", ")
         ));
     }
@@ -722,11 +733,13 @@ fn collect_content_warnings(
         font_family: Some(ref dc_font),
         ..
     } = layout.drop_cap
-        && !fonts.has_family(dc_font)
     {
-        out.push(format!(
-            "requested drop-cap font '{dc_font}' is not loaded; Typst fell back to another font"
-        ));
+        let dc_trimmed = dc_font.trim();
+        if !dc_trimmed.is_empty() && !fonts.has_family(dc_trimmed) {
+            out.push(format!(
+                "requested drop-cap font '{dc_trimmed}' is not loaded; Typst fell back to another font"
+            ));
+        }
     }
 
     struct ContentScan<'a> {
@@ -871,16 +884,14 @@ fn collect_content_warnings(
     }
 
     let mut out = scan.warnings;
-    if has_body_family && scan.uses_bold && !fonts.family_has_bold(&layout.font_family) {
+    if has_body_family && scan.uses_bold && !fonts.family_has_bold(body_family) {
         out.push(format!(
-            "font family '{}' has no bold face loaded; bold text will render in regular weight",
-            layout.font_family
+            "font family '{body_family}' has no bold face loaded; bold text will render in regular weight"
         ));
     }
-    if has_body_family && scan.uses_italic && !fonts.family_has_italic(&layout.font_family) {
+    if has_body_family && scan.uses_italic && !fonts.family_has_italic(body_family) {
         out.push(format!(
-            "font family '{}' has no italic face loaded; italic text will render in regular style",
-            layout.font_family
+            "font family '{body_family}' has no italic face loaded; italic text will render in regular style"
         ));
     }
     if scan.missing_total > 0 {
@@ -1177,7 +1188,7 @@ fn generate_typst_source_with_options(
         min_p = min_numbered_page,
         header_body = header_body,
         footer_body = footer_body,
-        font = escape_typst_string(&l.font_family),
+        font = escape_typst_string(l.font_family.trim()),
         size = l.font_size_pt,
         lang = work
             .metadata

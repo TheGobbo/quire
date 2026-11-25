@@ -133,8 +133,8 @@ pub fn list_local_assets() -> LocalAssetListing {
     LocalAssetListing {
         root_dir: root.display().to_string(),
         fonts: list_dir_names(&root.join("fonts")),
-        initials: list_dir_names(&root.join("initials")),
-        ornaments: list_dir_names(&root.join("ornaments")),
+        initials: list_dir_stems(&root.join("initials")),
+        ornaments: list_dir_stems(&root.join("ornaments")),
     }
 }
 
@@ -246,6 +246,12 @@ pub(crate) fn install_local_craft_asset_bytes_in(
         return Err("category must be 'initials' or 'ornaments'".into());
     }
     validate_asset_id(asset_id)?;
+    if asset_id.contains('.') {
+        return Err(
+            "asset_id for initials/ornaments should be an identifier without a file extension (e.g. 'fleuron', not 'fleuron.png')"
+                .into(),
+        );
+    }
     let safe_upload = sanitize_filename(raw_filename);
     let ext = Path::new(&safe_upload)
         .extension()
@@ -356,6 +362,24 @@ fn list_dir_names(dir: &Path) -> Vec<String> {
     out
 }
 
+fn list_dir_stems(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            p.is_file()
+                .then(|| p.file_stem().and_then(|s| s.to_str()).map(String::from))
+                .flatten()
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 fn is_font_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -455,6 +479,19 @@ mod tests {
             false,
         )
         .unwrap();
+
+        // Extension in craft asset_id must be rejected cleanly so double extensions never occur.
+        let dot_err = install_local_craft_asset_bytes_in(
+            &tmp,
+            &mut s1,
+            "ornaments",
+            "fleuron.svg",
+            "fleuron.svg",
+            svg_a.to_vec(),
+            false,
+        )
+        .expect_err("dotted craft asset_id must be rejected");
+        assert!(dot_err.contains("without a file extension"));
 
         // Duplicate asset_id without overwrite=true is rejected cleanly.
         assert!(

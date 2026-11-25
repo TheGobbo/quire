@@ -582,28 +582,52 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
             None,
             cors_origin,
         ),
-        ("GET", p) if p.starts_with("/api/files/") => {
+        ("GET" | "HEAD", p) if p.starts_with("/api/files/") => {
             let token = &p["/api/files/".len()..];
             let Some(entry) = state.files.get(token) else {
                 return write_response(
                     &mut stream,
                     "404 Not Found",
                     Some("text/plain; charset=utf-8"),
-                    b"File not found",
+                    if method == "HEAD" {
+                        &[]
+                    } else {
+                        b"File not found"
+                    },
                     None,
                     None,
                     cors_origin,
                 );
             };
-            match fs::read(&entry.path) {
-                Ok(bytes) => {
-                    let kind = if entry.content_type.starts_with("image/svg") {
-                        "inline"
-                    } else {
-                        "attachment"
-                    };
-                    let disp = format!("{kind}; filename=\"{}\"", entry.filename);
-                    write_response(
+            let kind = if entry.content_type.starts_with("image/svg") {
+                "inline"
+            } else {
+                "attachment"
+            };
+            let disp = format!("{kind}; filename=\"{}\"", entry.filename);
+            if method == "HEAD" {
+                match fs::metadata(&entry.path) {
+                    Ok(meta) => write_head_response(
+                        &mut stream,
+                        "200 OK",
+                        Some(&entry.content_type),
+                        meta.len() as usize,
+                        Some(&disp),
+                        cors_origin,
+                    ),
+                    Err(_) => write_response(
+                        &mut stream,
+                        "404 Not Found",
+                        Some("text/plain; charset=utf-8"),
+                        &[],
+                        None,
+                        None,
+                        cors_origin,
+                    ),
+                }
+            } else {
+                match fs::read(&entry.path) {
+                    Ok(bytes) => write_response(
                         &mut stream,
                         "200 OK",
                         Some(&entry.content_type),
@@ -611,17 +635,17 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
                         None,
                         Some(&disp),
                         cors_origin,
-                    )
+                    ),
+                    Err(_) => write_response(
+                        &mut stream,
+                        "404 Not Found",
+                        Some("text/plain; charset=utf-8"),
+                        b"File expired or removed",
+                        None,
+                        None,
+                        cors_origin,
+                    ),
                 }
-                Err(_) => write_response(
-                    &mut stream,
-                    "404 Not Found",
-                    Some("text/plain; charset=utf-8"),
-                    b"File expired or removed",
-                    None,
-                    None,
-                    cors_origin,
-                ),
             }
         }
         ("POST", "/mcp") => {
@@ -901,7 +925,7 @@ fn write_response(
     let mut header = format!(
         "HTTP/1.1 {status}\r\n\
          Access-Control-Allow-Origin: {allow_origin}\r\n\
-         Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n\
+         Access-Control-Allow-Methods: GET, HEAD, POST, DELETE, OPTIONS\r\n\
          Access-Control-Allow-Headers: Content-Type, Accept, Authorization, Mcp-Session-Id, X-Filename\r\n\
          Access-Control-Expose-Headers: Mcp-Session-Id\r\n\
          Content-Length: {}\r\n\
@@ -925,6 +949,37 @@ fn write_response(
     if !body.is_empty() {
         stream.write_all(body).map_err(|e| e.to_string())?;
     }
+    stream.flush().map_err(|e| e.to_string())
+}
+
+fn write_head_response(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: Option<&str>,
+    content_length: usize,
+    content_disposition: Option<&str>,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    let allow_origin = cors_origin.unwrap_or("*");
+    let mut header = format!(
+        "HTTP/1.1 {status}\r\n\
+         Access-Control-Allow-Origin: {allow_origin}\r\n\
+         Access-Control-Allow-Methods: GET, HEAD, POST, DELETE, OPTIONS\r\n\
+         Access-Control-Allow-Headers: Content-Type, Accept, Authorization, Mcp-Session-Id, X-Filename\r\n\
+         Access-Control-Expose-Headers: Mcp-Session-Id\r\n\
+         Content-Length: {content_length}\r\n\
+         Connection: close\r\n"
+    );
+    if let Some(ct) = content_type {
+        header.push_str(&format!("Content-Type: {ct}\r\n"));
+    }
+    if let Some(disp) = content_disposition {
+        header.push_str(&format!("Content-Disposition: {disp}\r\n"));
+    }
+    header.push_str("\r\n");
+    stream
+        .write_all(header.as_bytes())
+        .map_err(|e| e.to_string())?;
     stream.flush().map_err(|e| e.to_string())
 }
 

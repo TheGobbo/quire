@@ -37,14 +37,22 @@ struct ZipIndex {
 }
 
 impl ZipIndex {
-    fn build<R: Read + std::io::Seek>(archive: &ZipArchive<R>) -> Self {
+    fn build<R: Read + std::io::Seek>(archive: &ZipArchive<R>, warnings: &mut Vec<String>) -> Self {
         let mut exact = HashSet::with_capacity(archive.len());
         let mut by_nfc = HashMap::with_capacity(archive.len());
+        let mut warned_dups: HashSet<String> = HashSet::new();
         for name in archive.file_names().flatten() {
             let owned = name.into_owned();
             let norm_nfc: String = normalize_path(&owned).nfc().collect();
-            by_nfc.entry(norm_nfc).or_insert_with(|| owned.clone());
-            exact.insert(owned);
+            if !owned.ends_with('/')
+                && !exact.insert(owned.clone())
+                && warned_dups.insert(owned.clone())
+            {
+                warnings.push(format!(
+                    "EPUB archive contains duplicate entry '{owned}'; using last occurrence"
+                ));
+            }
+            by_nfc.insert(norm_nfc, owned);
         }
         Self { exact, by_nfc }
     }
@@ -74,9 +82,9 @@ impl Importer for EpubImporter {
     fn import(&self, bytes: &[u8]) -> Result<Work, ImportError> {
         let mut archive = ZipArchive::new(Cursor::new(bytes))
             .map_err(|e| ImportError::InvalidArchive(e.to_string()))?;
-        let zip_index = ZipIndex::build(&archive);
-        let mut budget = ZipBudget::new();
         let mut import_warnings: Vec<String> = Vec::new();
+        let zip_index = ZipIndex::build(&archive, &mut import_warnings);
+        let mut budget = ZipBudget::new();
 
         check_drm_encryption(&mut archive, &zip_index, &mut budget, &mut import_warnings);
 
@@ -259,6 +267,14 @@ impl Importer for EpubImporter {
         }
         if work.metadata.title.is_empty() {
             work.metadata.title = "Untitled".to_string();
+        } else if work.metadata.title.chars().count() > 500 {
+            let orig_len = work.metadata.title.chars().count();
+            let mut truncated: String = work.metadata.title.chars().take(499).collect();
+            truncated.push('…');
+            work.metadata.title = truncated;
+            import_warnings.push(format!(
+                "EPUB metadata title was overly long ({orig_len} chars) and was truncated to 500 characters for safe typesetting"
+            ));
         }
         work.import_warnings = import_warnings;
 
@@ -1674,7 +1690,9 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     "li" if table_depth == 0 => {
                         if in_list_item {
                             in_list_item = false;
-                            let cleaned = normalize_inlines(std::mem::take(&mut list_item_inlines));
+                            let mut cleaned =
+                                normalize_inlines(std::mem::take(&mut list_item_inlines));
+                            strip_leading_list_bullet(&mut cleaned);
                             if !cleaned.is_empty() {
                                 list_items.push(cleaned);
                             }
@@ -2100,6 +2118,26 @@ fn normalize_inlines(mut inlines: Vec<Inline>) -> Vec<Inline> {
     inlines
 }
 
+/// Removes a redundant literal bullet (`• ` or `· `) at the start of an HTML `<li>` item
+/// so Quire's list renderer never prints a doubled bullet (`• • item`).
+fn strip_leading_list_bullet(inlines: &mut Vec<Inline>) {
+    let has_more = inlines.len() > 1;
+    if let Some(Inline::Text(first)) = inlines.first_mut() {
+        let trimmed = first.trim_start();
+        if let Some(rest) = trimmed
+            .strip_prefix('•')
+            .or_else(|| trimmed.strip_prefix('·'))
+            .or_else(|| trimmed.strip_prefix('▪'))
+        {
+            let after = rest.trim_start();
+            if !after.is_empty() || has_more {
+                *first = after.to_string();
+            }
+        }
+    }
+    inlines.retain(|i| !matches!(i, Inline::Text(s) if s.is_empty()));
+}
+
 fn strip_duplicate_leading_heading(mut blocks: Vec<Block>, title: &str) -> Vec<Block> {
     let norm_title = normalize_heading_compare(title);
     if norm_title.is_empty() {
@@ -2189,6 +2227,7 @@ fn classify_node(path: &str, title: &str, is_first: bool) -> NodeKind {
         || t == "\"cover\""
         || t == "information"
         || is_toc_title(&t)
+        || (t.contains("gutenberg") && t.contains("header"))
         || t.contains("preface")
         || t.contains("author’s note")
         || t.contains("author's note")
@@ -2425,14 +2464,22 @@ fn guess_mime(path: &str) -> &'static str {
     }
 }
 
+fn is_invisible_junk(ch: char) -> bool {
+    ch == '\u{FEFF}' || (ch.is_control() && !ch.is_whitespace())
+}
+
 fn collapse_ws(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    let cleaned: String = s.chars().filter(|&c| !is_invisible_junk(c)).collect();
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn collapse_inline_ws(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_ws = false;
     for ch in s.chars() {
+        if is_invisible_junk(ch) {
+            continue;
+        }
         if ch.is_whitespace() && ch != '\u{00a0}' {
             if !prev_ws {
                 out.push(' ');

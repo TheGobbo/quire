@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::impose::{SignaturePlan, plan_signatures};
 use crate::model::{
     Block, ChapterStart, DEFAULT_PAPER_CALIPER_MM, LayoutSpec, LiteraryNode, NodeId, NodeKind,
-    PhysicalBook, Project, TocConfig, Work,
+    PhysicalBook, Project, TocConfig, Work, validate_text_field,
 };
 
 const MM_TO_PT: f64 = 72.0 / 25.4;
@@ -61,6 +61,7 @@ pub fn group_literary_nodes(
     if title.trim().is_empty() {
         return Err("container title must not be empty".into());
     }
+    validate_text_field(&title, "title", 500)?;
     if member_ids.is_empty() {
         return Err("member_ids must not be empty".into());
     }
@@ -177,10 +178,11 @@ pub fn update_node_metadata(
     title: Option<String>,
     kind: Option<NodeKind>,
 ) -> Result<bool, String> {
-    if let Some(ref t) = title
-        && t.trim().is_empty()
-    {
-        return Err("node title must not be empty".into());
+    if let Some(ref t) = title {
+        if t.trim().is_empty() {
+            return Err("node title must not be empty".into());
+        }
+        validate_text_field(t, "title", 500)?;
     }
     let node = work
         .find_node_mut(node_id)
@@ -253,6 +255,13 @@ pub fn set_physical_splits(
     for (idx, spec) in specs.into_iter().enumerate() {
         if spec.title.trim().is_empty() {
             return Err(format!("physical book {} title must not be empty", idx + 1));
+        }
+        validate_text_field(&spec.title, "split.title", 500)?;
+        if let Some(ref sub) = spec.subtitle {
+            validate_text_field(sub, "split.subtitle", 500)?;
+        }
+        if let Some(ref auth) = spec.author_line {
+            validate_text_field(auth, "split.author_line", 300)?;
         }
         if spec.node_ids.is_empty() {
             return Err(format!("physical book {} has empty node_ids", idx + 1));

@@ -267,7 +267,7 @@ impl McpServer {
             }
             "get_volume_settings" => {
                 reject_unknown_keys(args, &["volume_id"])?;
-                let volume_id = opt_u32(args, "volume_id", 1)?;
+                let volume_id = opt_volume_id(args, "volume_id", 1)?;
                 let view = self
                     .session
                     .get_volume_settings(volume_id)
@@ -452,7 +452,7 @@ impl McpServer {
             }
             "inspect_images" => {
                 reject_unknown_keys(args, &["volume_id"])?;
-                let volume_id = opt_u32(args, "volume_id", 1)?;
+                let volume_id = opt_volume_id(args, "volume_id", 1)?;
                 let imgs = self.session.inspect_images(volume_id).map_err(err_str)?;
                 serde_json::to_value(imgs).map_err(|e| e.to_string())
             }
@@ -470,7 +470,7 @@ impl McpServer {
                 if args.get("patch").is_some() {
                     reject_unknown_keys(args, &["volume_id", "patch"])?;
                 }
-                let volume_id = opt_u32(args, "volume_id", 1)?;
+                let volume_id = opt_volume_id(args, "volume_id", 1)?;
                 let patch_val = extract_patch_object(args);
                 let patch: TypographyPatch = serde_json::from_value(patch_val)
                     .map_err(|e| format!("invalid typography patch: {e}"))?;
@@ -484,7 +484,7 @@ impl McpServer {
                 if args.get("patch").is_some() {
                     reject_unknown_keys(args, &["volume_id", "patch"])?;
                 }
-                let volume_id = opt_u32(args, "volume_id", 1)?;
+                let volume_id = opt_volume_id(args, "volume_id", 1)?;
                 let patch_val = extract_patch_object(args);
                 let patch: ImpositionPatch = serde_json::from_value(patch_val)
                     .map_err(|e| format!("invalid imposition patch: {e}"))?;
@@ -504,7 +504,7 @@ impl McpServer {
                         "dry_run",
                     ],
                 )?;
-                let volume_id = opt_u32(args, "volume_id", 1)?;
+                let volume_id = opt_volume_id(args, "volume_id", 1)?;
                 let max_leading = opt_f64(args, "max_leading_delta_pt", 0.5)?;
                 let max_tracking = opt_f64(args, "max_tracking_em", 0.01)?;
                 if !(0.0..=3.0).contains(&max_leading) {
@@ -532,7 +532,7 @@ impl McpServer {
                         "inline_svg",
                     ],
                 )?;
-                let volume_id = opt_u32(args, "volume_id", 1)?;
+                let volume_id = opt_volume_id(args, "volume_id", 1)?;
                 let node_id = opt_u32_opt(args, "node_id")?.map(NodeId);
                 let max_pages = opt_usize(args, "max_pages", 4)?;
                 if !(1..=20).contains(&max_pages) {
@@ -583,6 +583,7 @@ impl McpServer {
                             "format": "pdf",
                             "total_chapter_pages": preview.total_chapter_pages,
                             "rendered_pages": preview.rendered_pages,
+                            "truncated": preview.truncated,
                             "bytes": bytes.len(),
                             "output_path": output_path,
                             "download_url": download_url,
@@ -639,6 +640,7 @@ impl McpServer {
                             "format": "svg",
                             "total_chapter_pages": preview.total_chapter_pages,
                             "rendered_pages": preview.rendered_pages,
+                            "truncated": preview.truncated,
                             "svg_byte_lengths": svg_byte_lengths,
                             "written_paths": written_paths,
                             "page_download_urls": page_download_urls,
@@ -653,7 +655,7 @@ impl McpServer {
             }
             "compile_book" => {
                 reject_unknown_keys(args, &["volume_id", "write_raw_pdf_path"])?;
-                let volume_id = opt_u32(args, "volume_id", 1)?;
+                let volume_id = opt_volume_id(args, "volume_id", 1)?;
                 let write_raw_pdf_path = opt_str(args, "write_raw_pdf_path")?;
                 // Fail fast before compiling if HTTP client requests a server filesystem path.
                 if write_raw_pdf_path.is_some() && http_ctx.is_some() {
@@ -687,7 +689,7 @@ impl McpServer {
             }
             "impose_pdf" => {
                 reject_unknown_keys(args, &["volume_id", "output_path"])?;
-                let volume_id = opt_u32(args, "volume_id", 1)?;
+                let volume_id = opt_volume_id(args, "volume_id", 1)?;
                 let output_path = opt_str(args, "output_path")?;
                 if output_path.is_some() && http_ctx.is_some() {
                     return Err(
@@ -725,7 +727,7 @@ impl McpServer {
             }
             "generate_calibration_sheet" => {
                 reject_unknown_keys(args, &["volume_id", "output_path"])?;
-                let volume_id = opt_u32_opt(args, "volume_id")?;
+                let volume_id = opt_volume_id_opt(args, "volume_id")?;
                 let output_path = opt_str(args, "output_path")?;
                 if output_path.is_some() && http_ctx.is_some() {
                     return Err(
@@ -1024,7 +1026,20 @@ fn resolve_input_bytes(
     }
 
     if let Some(b64) = opt_str(args, "base64_data")? {
-        let bytes = decode_base64(b64)?;
+        let trimmed = b64.trim();
+        if trimmed.is_empty() {
+            return Err("base64_data must not be empty".into());
+        }
+        if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:") {
+            return Err(
+                "base64_data must be raw base64 bytes (strip any 'data:...;base64,' URI prefix)"
+                    .into(),
+            );
+        }
+        let bytes = decode_base64(trimmed)?;
+        if bytes.is_empty() {
+            return Err("base64_data decoded to 0 bytes".into());
+        }
         let fname = filename_override.unwrap_or(default_filename).to_string();
         return Ok((fname, bytes));
     }
@@ -1170,8 +1185,17 @@ fn req_u32(v: &Value, key: &str) -> Result<u32, String> {
     }
 }
 
-fn opt_u32(v: &Value, key: &str, default: u32) -> Result<u32, String> {
-    Ok(opt_u32_opt(v, key)?.unwrap_or(default))
+fn opt_volume_id(v: &Value, key: &str, default: u32) -> Result<u32, String> {
+    let val = opt_volume_id_opt(v, key)?.unwrap_or(default);
+    Ok(val)
+}
+
+fn opt_volume_id_opt(v: &Value, key: &str) -> Result<Option<u32>, String> {
+    let parsed = opt_u32_opt(v, key)?;
+    if parsed == Some(0) {
+        return Err(format!("invalid '{key}': must be >= 1"));
+    }
+    Ok(parsed)
 }
 
 fn opt_u32_opt(v: &Value, key: &str) -> Result<Option<u32>, String> {
@@ -1353,7 +1377,7 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "node_id": { "type": "integer" },
                     "offset": { "type": "integer", "minimum": 0, "default": 0 },
-                    "limit": { "type": "integer", "minimum": 0, "default": 40 }
+                    "limit": { "type": "integer", "minimum": 0, "maximum": 200, "default": 40 }
                 },
                 "required": ["node_id"]
             }
@@ -1518,18 +1542,18 @@ fn tool_definitions() -> Value {
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
-                            "sheet_width_mm": { "type": "number", "description": "Print sheet width in mm (A4 landscape default: 297)" },
-                            "sheet_height_mm": { "type": "number", "description": "Print sheet height in mm (A4 landscape default: 210)" },
+                            "sheet_width_mm": { "type": "number", "minimum": 100, "maximum": 1000, "description": "Print sheet width in mm (A4 landscape default: 297)" },
+                            "sheet_height_mm": { "type": "number", "minimum": 100, "maximum": 1000, "description": "Print sheet height in mm (A4 landscape default: 210)" },
                             "sheets_per_signature": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Folded sheets per signature (default: 4 = 16 pages)" },
                             "balance_signatures": { "type": "boolean", "default": true },
                             "flip_edge": { "type": "string", "enum": ["short_edge", "long_edge"] },
-                            "creep_mm": { "type": "number", "description": "Total inward creep compensation (mm) from outer to inner sheet" },
-                            "back_offset_x_mm": { "type": "number", "description": "Duplex back-side horizontal registration offset (mm) measured upright on BACK" },
-                            "back_offset_y_mm": { "type": "number", "description": "Duplex back-side vertical registration offset (mm) measured upright on BACK" },
+                            "creep_mm": { "type": "number", "minimum": 0, "maximum": 15, "description": "Total inward creep compensation (mm) from outer to inner sheet" },
+                            "back_offset_x_mm": { "type": "number", "minimum": -25, "maximum": 25, "description": "Duplex back-side horizontal registration offset (mm) measured upright on BACK" },
+                            "back_offset_y_mm": { "type": "number", "minimum": -25, "maximum": 25, "description": "Duplex back-side vertical registration offset (mm) measured upright on BACK" },
                             "fold_marks": { "type": "boolean" },
                             "trim_marks": { "type": "boolean" },
                             "collation_marks": { "type": "boolean" },
-                            "paper_caliper_mm": { "type": "number", "description": "Single leaf thickness in mm (80gsm default: 0.105)" }
+                            "paper_caliper_mm": { "type": "number", "minimum": 0.04, "maximum": 0.4, "description": "Single leaf thickness in mm (80gsm default: 0.105)" }
                         }
                     }
                 }
@@ -1782,6 +1806,49 @@ mod tests {
             )
             .unwrap();
         assert_eq!(bad_shelf["result"]["isError"], true);
+
+        // volume_id 0 is rejected as < 1 (matching schema minimum: 1), empty base64_data and data: URI fail clearly.
+        let vol0 = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"get_volume_settings","arguments":{"volume_id":0}}}"#,
+                None,
+            )
+            .unwrap();
+        assert_eq!(vol0["result"]["isError"], true);
+        assert!(
+            vol0["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(">= 1")
+        );
+
+        let empty_b64 = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"import_source","arguments":{"base64_data":""}}}"#,
+                None,
+            )
+            .unwrap();
+        assert_eq!(empty_b64["result"]["isError"], true);
+        assert!(
+            empty_b64["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("base64_data must not be empty")
+        );
+
+        let data_uri_b64 = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"import_source","arguments":{"base64_data":"data:application/epub+zip;base64,UEs="}}}"#,
+                None,
+            )
+            .unwrap();
+        assert_eq!(data_uri_b64["result"]["isError"], true);
+        assert!(
+            data_uri_b64["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("URI prefix")
+        );
 
         // Slug helper produces clean lowercase ASCII download filenames.
         assert_eq!(

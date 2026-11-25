@@ -311,6 +311,11 @@ fn calibration_sheet_axes_flip_edges_and_corner_wedge() {
         vp.get(b"Duplex").unwrap().as_name().unwrap(),
         b"DuplexFlipLongEdge"
     );
+    let long_front = decode_page_ops(&long_doc, 1);
+    assert!(
+        long_front.contains("long edge") && !long_front.contains("like a book page"),
+        "LongEdge calibration sheet must instruct vertical long-edge flip, got:\n{long_front}"
+    );
     let long_back = decode_page_ops(&long_doc, 2);
     let exp_tx = format!("{:.4}", 297.0 * MM_TO_PT - 1.0 * MM_TO_PT);
     let exp_ty = format!("{:.4}", 210.0 * MM_TO_PT - (-0.5 * MM_TO_PT));
@@ -318,4 +323,14 @@ fn calibration_sheet_axes_flip_edges_and_corner_wedge() {
         long_back.contains(&format!("-1 0 0 -1 {exp_tx} {exp_ty} cm")),
         "expected LongEdge upright BACK matrix ({exp_tx}, {exp_ty}); got:\n{long_back}"
     );
+
+    // Small square sheet (100x100 mm) generates valid scaled calibration PDF without error.
+    let small_spec = ImpositionSpec {
+        sheet_width_mm: 100.0,
+        sheet_height_mm: 100.0,
+        ..Default::default()
+    };
+    let small_pdf = generate_calibration_sheet_pdf(&small_spec).expect("100x100 calibration");
+    let small_doc = Document::load_mem(&small_pdf).unwrap();
+    assert_eq!(small_doc.get_pages().len(), 2);
 }

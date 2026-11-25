@@ -517,8 +517,24 @@ impl TocConfig {
         if !(1..=3).contains(&self.depth) {
             return Err(format!("toc.depth must be 1, 2, or 3 (got {})", self.depth));
         }
+        validate_text_field(&self.title, "toc.title", 200)?;
         Ok(())
     }
+}
+
+/// Validates a short metadata/typography string: rejects NUL bytes and unbounded lengths
+/// that would break PDF page layout or title-page rendering.
+pub fn validate_text_field(value: &str, field: &str, max_chars: usize) -> Result<(), String> {
+    if value.contains('\0') {
+        return Err(format!("{field} must not contain NUL bytes"));
+    }
+    let count = value.chars().count();
+    if count > max_chars {
+        return Err(format!(
+            "{field} exceeds maximum length of {max_chars} characters (got {count})"
+        ));
+    }
+    Ok(())
 }
 
 /// User-supplied chapter-initial / drop-cap mechanism (no bundled ornament bloat).
@@ -605,11 +621,11 @@ pub struct ImageSpec {
     #[serde(default)]
     pub grayscale: bool,
     /// Linear contrast multiplier (`1.0` = unchanged, `> 1.0` = punchier black/white).
-    #[serde(default = "default_one_f32")]
-    pub contrast: f32,
+    #[serde(default = "default_one_f64")]
+    pub contrast: f64,
     /// Brightness offset in `[-1.0, 1.0]` (`0.0` = unchanged).
     #[serde(default)]
-    pub brightness: f32,
+    pub brightness: f64,
     /// Width percentage of body column for `Inline` placement (default `85.0`).
     #[serde(default = "default_width_percent")]
     pub width_percent: f64,
@@ -622,7 +638,7 @@ pub struct ImageSpec {
     pub caption_override: Option<String>,
 }
 
-fn default_one_f32() -> f32 {
+fn default_one_f64() -> f64 {
     1.0
 }
 
@@ -661,8 +677,8 @@ where
 pub struct ImageSpecPatch {
     pub placement: Option<ImagePlacement>,
     pub grayscale: Option<bool>,
-    pub contrast: Option<f32>,
-    pub brightness: Option<f32>,
+    pub contrast: Option<f64>,
+    pub brightness: Option<f64>,
     pub width_percent: Option<f64>,
     pub cap_to_natural_size: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
@@ -715,6 +731,9 @@ impl ImageSpec {
                 "image brightness must be between -1.0 and 1.0 (got {})",
                 self.brightness
             ));
+        }
+        if let Some(ref cap) = self.caption_override {
+            validate_text_field(cap, "caption_override", 500)?;
         }
         Ok(())
     }
@@ -852,6 +871,8 @@ impl LayoutSpec {
                 self.chapter_top_space_mm
             ));
         }
+        validate_text_field(&self.font_family, "font_family", 160)?;
+        validate_text_field(&self.scene_break_glyph, "scene_break_glyph", 64)?;
         let asset_exists = |aid: &AssetId| -> bool {
             work_assets.is_some_and(|s| s.get(aid).is_some())
                 || custom_assets.is_some_and(|s| s.get(aid).is_some())
@@ -867,7 +888,14 @@ impl LayoutSpec {
         }
         match &self.drop_cap {
             DropCapStyle::None => {}
-            DropCapStyle::Typographic { lines, gap_mm, .. } => {
+            DropCapStyle::Typographic {
+                font_family,
+                lines,
+                gap_mm,
+            } => {
+                if let Some(f) = font_family {
+                    validate_text_field(f, "drop_cap.font_family", 160)?;
+                }
                 if !(2..=5).contains(lines) {
                     return Err(format!(
                         "drop_cap.lines must be between 2 and 5 (got {lines})"

@@ -25,6 +25,12 @@ pub struct ImageDiagnostic {
     pub height_px: Option<u32>,
     pub placement: ImagePlacement,
     pub grayscale: bool,
+    pub contrast: f64,
+    pub brightness: f64,
+    pub width_percent: f64,
+    pub cap_to_natural_size: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_override: Option<String>,
     pub effective_dpi: Option<f64>,
     pub severity: DpiSeverity,
     pub note: Option<String>,
@@ -111,6 +117,11 @@ pub fn inspect_image(
                 height_px: None,
                 placement: spec.placement,
                 grayscale: spec.grayscale,
+                contrast: spec.contrast,
+                brightness: spec.brightness,
+                width_percent: spec.width_percent,
+                cap_to_natural_size: spec.cap_to_natural_size,
+                caption_override: spec.caption_override.clone(),
                 effective_dpi: None,
                 severity: DpiSeverity::Critical,
                 note: Some(format!("unreadable SVG image: {reason}")),
@@ -124,6 +135,11 @@ pub fn inspect_image(
             height_px: None,
             placement: spec.placement,
             grayscale: spec.grayscale,
+            contrast: spec.contrast,
+            brightness: spec.brightness,
+            width_percent: spec.width_percent,
+            cap_to_natural_size: spec.cap_to_natural_size,
+            caption_override: spec.caption_override.clone(),
             effective_dpi: None,
             severity: DpiSeverity::Ok,
             note: Some("vector SVG (resolution-independent)".into()),
@@ -142,6 +158,11 @@ pub fn inspect_image(
                 height_px: None,
                 placement: spec.placement,
                 grayscale: spec.grayscale,
+                contrast: spec.contrast,
+                brightness: spec.brightness,
+                width_percent: spec.width_percent,
+                cap_to_natural_size: spec.cap_to_natural_size,
+                caption_override: spec.caption_override.clone(),
                 effective_dpi: None,
                 severity: DpiSeverity::Critical,
                 note: Some(format!(
@@ -170,6 +191,11 @@ pub fn inspect_image(
                 height_px: Some(h_px),
                 placement: spec.placement,
                 grayscale: spec.grayscale,
+                contrast: spec.contrast,
+                brightness: spec.brightness,
+                width_percent: spec.width_percent,
+                cap_to_natural_size: spec.cap_to_natural_size,
+                caption_override: spec.caption_override.clone(),
                 effective_dpi: None,
                 severity: DpiSeverity::Ok,
                 note: Some("hidden from print".into()),
@@ -231,6 +257,11 @@ pub fn inspect_image(
         height_px: Some(h_px),
         placement: spec.placement,
         grayscale: spec.grayscale,
+        contrast: spec.contrast,
+        brightness: spec.brightness,
+        width_percent: spec.width_percent,
+        cap_to_natural_size: spec.cap_to_natural_size,
+        caption_override: spec.caption_override.clone(),
         effective_dpi: Some(dpi),
         severity,
         note,
@@ -252,8 +283,8 @@ pub fn prepare_image_for_print(asset: &Asset, spec: &ImageSpec) -> (String, Vec<
         return (asset.mime.clone(), asset.bytes.clone());
     };
 
-    let contrast = spec.contrast.clamp(0.1, 5.0);
-    let brightness = spec.brightness.clamp(-1.0, 1.0) * 255.0;
+    let contrast = spec.contrast.clamp(0.1, 5.0) as f32;
+    let brightness = (spec.brightness.clamp(-1.0, 1.0) * 255.0) as f32;
 
     let adjust = |v: u8| -> u8 {
         let centered = (f32::from(v) - 128.0) * contrast + 128.0 + brightness;

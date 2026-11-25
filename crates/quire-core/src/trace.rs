@@ -368,11 +368,12 @@ impl TraceBuffer {
 /// Redacts filesystem/archive paths and single- or multi-word quoted user identifiers
 /// from error strings so shareable trace bundles remain useful without leaking book/asset names.
 pub(crate) fn redact_trace_message(raw: &str) -> String {
-    // 1. Redact complete single- or double-quoted spans first (including multi-word IDs).
+    // 1. Redact complete single-, double-, or backtick-quoted spans first (including multi-word IDs
+    //    and serde field/variant names echoed from tampered archives).
     let mut unquoted = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch == '\'' || ch == '"' {
+        if ch == '\'' || ch == '"' || ch == '`' {
             let quote = ch;
             let mut inner = String::new();
             let mut closed = false;
