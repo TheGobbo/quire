@@ -107,6 +107,18 @@ pub fn inspect_image(
     spec: &ImageSpec,
     layout: &LayoutSpec,
 ) -> ImageDiagnostic {
+    inspect_image_with_caption(asset_id, asset, spec, layout, false)
+}
+
+/// Inspects an image asset while accounting for whether the block carries an inline/paired caption
+/// (which reduces the vertical height budget identically to `typeset.rs`).
+pub fn inspect_image_with_caption(
+    asset_id: &AssetId,
+    asset: &Asset,
+    spec: &ImageSpec,
+    layout: &LayoutSpec,
+    block_has_caption: bool,
+) -> ImageDiagnostic {
     if asset.mime.eq_ignore_ascii_case("image/svg+xml") {
         if let Err(reason) = validate_image_bytes(&asset.mime, &asset.bytes) {
             return ImageDiagnostic {
@@ -176,11 +188,13 @@ pub fn inspect_image(
         (layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm).max(10.0);
     let body_h_mm =
         (layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm).max(10.0);
-    let has_caption = spec
-        .caption_override
-        .as_deref()
-        .is_some_and(|c| !c.trim().is_empty());
+    let has_caption = block_has_caption
+        || spec
+            .caption_override
+            .as_deref()
+            .is_some_and(|c| !c.trim().is_empty());
 
+    let mut height_clamped_note: Option<String> = None;
     let (target_w_mm, target_h_mm) = match spec.placement {
         ImagePlacement::Hidden => {
             return ImageDiagnostic {
@@ -202,6 +216,7 @@ pub fn inspect_image(
             };
         }
         ImagePlacement::Inline => {
+            let requested_w = effective_inline_width_mm(Some(w_px), body_w_mm, spec);
             let (actual_w, actual_h) = effective_inline_box_mm(
                 Some(w_px),
                 Some(h_px),
@@ -210,6 +225,11 @@ pub fn inspect_image(
                 spec,
                 has_caption,
             );
+            if actual_w + 0.5 < requested_w {
+                height_clamped_note = Some(format!(
+                    "effective width clamped from {requested_w:.1} mm to {actual_w:.1} mm to fit page height budget"
+                ));
+            }
             (actual_w, actual_h.unwrap_or(body_h_mm * 0.82))
         }
         ImagePlacement::FullPagePlate => {
@@ -231,13 +251,17 @@ pub fn inspect_image(
     // trigger false "150 DPI < 150" critical alerts due to IEEE-754 rounding noise.
     let dpi = (dpi_x.min(dpi_y) * 10.0).round() / 10.0;
 
-    let (severity, note) = if dpi < 150.0 {
-        (
-            DpiSeverity::Critical,
-            Some(format!(
+    let (severity, mut note) = if dpi < 150.0 {
+        let advice = if spec.cap_to_natural_size && w_px < 60 {
+            format!(
+                "low print resolution ({dpi:.0} DPI < 150; tiny {w_px}x{h_px}px source hits 10 mm minimum inline size — use a higher-res asset, set an explicit small width_percent, or hide)"
+            )
+        } else {
+            format!(
                 "low print resolution ({dpi:.0} DPI < 150); reduce width_percent or use a higher-res source"
-            )),
-        )
+            )
+        };
+        (DpiSeverity::Critical, Some(advice))
     } else if dpi < 200.0 {
         (
             DpiSeverity::Low,
@@ -248,6 +272,12 @@ pub fn inspect_image(
     } else {
         (DpiSeverity::Ok, None)
     };
+    if let Some(clamp_msg) = height_clamped_note {
+        note = Some(match note {
+            Some(existing) => format!("{existing}; {clamp_msg}"),
+            None => clamp_msg,
+        });
+    }
 
     ImageDiagnostic {
         asset_id: asset_id.clone(),
@@ -343,22 +373,25 @@ pub fn prepare_image_for_print(asset: &Asset, spec: &ImageSpec) -> (String, Vec<
     }
 }
 
-/// Inspects all image assets referenced by a set of blocks/nodes.
+/// Inspects all image assets referenced by a set of blocks/nodes, accounting for inline captions.
 pub fn inspect_referenced_images(
-    referenced_ids: &[AssetId],
+    referenced: &[(AssetId, bool)],
     assets: &crate::model::AssetStore,
     overrides: &BTreeMap<AssetId, ImageSpec>,
     layout: &LayoutSpec,
 ) -> Vec<ImageDiagnostic> {
-    let mut seen = std::collections::BTreeSet::new();
+    let mut captioned: BTreeMap<&AssetId, bool> = BTreeMap::new();
+    for (id, has_cap) in referenced {
+        let entry = captioned.entry(id).or_insert(false);
+        *entry |= *has_cap;
+    }
     let mut out = Vec::new();
-    for id in referenced_ids {
-        if !seen.insert(id.clone()) {
-            continue;
-        }
+    for (id, has_cap) in captioned {
         if let Some(asset) = assets.get(id) {
             let spec = overrides.get(id).cloned().unwrap_or_default();
-            out.push(inspect_image(id, asset, &spec, layout));
+            out.push(inspect_image_with_caption(
+                id, asset, &spec, layout, has_cap,
+            ));
         }
     }
     out

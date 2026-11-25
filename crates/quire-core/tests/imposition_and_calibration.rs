@@ -314,10 +314,14 @@ fn calibration_sheet_axes_flip_edges_and_corner_wedge() {
     );
     let long_front = decode_page_ops(&long_doc, 1);
     assert!(
-        long_front.contains("long edge") && !long_front.contains("like a book page"),
-        "LongEdge calibration sheet must instruct vertical long-edge flip, got:\n{long_front}"
+        long_front.contains("LONG-EDGE") && long_front.contains("like a book page"),
+        "LongEdge calibration sheet must instruct turning horizontally like a book page (since PDF back is pre-rotated 180 deg), got:\n{long_front}"
     );
     let long_back = decode_page_ops(&long_doc, 2);
+    assert!(
+        long_back.contains("residual") && long_back.contains("ADD it to your current"),
+        "Calibration BACK must clarify residual reading is added to current back_offset, got:\n{long_back}"
+    );
     let exp_tx = format!("{:.4}", 297.0 * MM_TO_PT - 1.0 * MM_TO_PT);
     let exp_ty = format!("{:.4}", 210.0 * MM_TO_PT - (-0.5 * MM_TO_PT));
     assert!(

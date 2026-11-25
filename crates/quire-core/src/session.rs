@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use typst::Library;
@@ -7,21 +7,21 @@ use typst::utils::LazyHash;
 use crate::archive::{export_project_archive_with_stores, import_project_archive};
 use crate::diagnostics::BookDiagnostics;
 use crate::edit::{
-    BoilerplateCandidate, ChapterView, ReplaceReport, TypographyCleanReport,
+    BoilerplateCandidate, ChapterView, EditBlockResult, ReplaceReport, TypographyCleanReport,
     apply_smart_typography, delete_block, delete_blocks, detect_boilerplate, edit_block_text,
     read_chapter, replace_text,
 };
 use crate::error::SessionError;
-use crate::images::{ImageDiagnostic, inspect_image, validate_image_bytes};
+use crate::images::{ImageDiagnostic, inspect_image_with_caption, validate_image_bytes};
 use crate::importer::Importer;
 use crate::impose::{
     FlipEdge, ImposedResult, ImpositionSpec, generate_calibration_sheet_pdf, impose_folio_pdf,
 };
 use crate::model::{
-    AssetId, AssetStore, ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle,
-    FolioPosition, ImageSpec, ImageSpecPatch, LayoutSpec, LiteraryNode, NodeId, NodeKind,
-    PageDirection, PhysicalBook, Project, QUIRE_VERSION, SourceWritingMode, TextDirection,
-    TocConfig, TocStyle,
+    AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle,
+    FolioPosition, ImagePlacement, ImageSpec, ImageSpecPatch, LayoutSpec, LiteraryNode, NodeId,
+    NodeKind, PageDirection, PhysicalBook, Project, QUIRE_VERSION, SourceWritingMode,
+    TextDirection, TocConfig, TocStyle, is_cjk_traditionally_vertical_language, is_rtl_language,
 };
 use crate::structure::{
     PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, estimate_volume_metrics,
@@ -31,7 +31,7 @@ use crate::structure::{
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::{
     ChapterPreview, CompiledBook, FontRegistry, PreviewFormat, compile_book_with_library,
-    evict_typst_cache, new_library, preview_chapter,
+    evict_typst_cache, is_short_figure_caption, new_library, preview_chapter,
 };
 
 /// Single-volume compile guardrails to prevent runaway OOM when a user accidentally
@@ -88,6 +88,7 @@ pub struct VolumeSettingsView {
     pub subtitle: Option<String>,
     pub author_line: Option<String>,
     pub chapter_count: usize,
+    pub node_count: usize,
     pub toc: TocConfig,
     pub layout: LayoutSpec,
     pub imposition: ImpositionSpec,
@@ -207,10 +208,19 @@ pub struct NudgeReport {
     pub warnings: Vec<String>,
 }
 
-/// Lightweight project state snapshot for undo (omits binary `AssetStore` buffers).
+/// Delta-compressed literary tree delta so non-text edits (typography, imposition, splits,
+/// image overrides, nudges) clone zero bytes of book text and single-chapter edits clone only
+/// the modified node.
+enum TreeSnapshot {
+    Unchanged,
+    Nodes(Vec<(NodeId, LiteraryNode)>),
+    Full(Vec<LiteraryNode>),
+}
+
+/// Lightweight project state snapshot for undo (omits binary `AssetStore` buffers and unchanged text).
 struct ProjectSnapshot {
     action: String,
-    tree: Vec<LiteraryNode>,
+    tree: TreeSnapshot,
     volumes: Vec<PhysicalBook>,
     image_overrides: BTreeMap<AssetId, ImageSpec>,
 }
@@ -344,6 +354,14 @@ impl QuireSession {
         added
     }
 
+    /// Clears all loaded fonts (both user and shared system fonts) and invalidates compiled caches,
+    /// allowing the host to reload the current font library cleanly after removing a user font.
+    pub fn clear_fonts(&mut self) {
+        self.compiled_cache.clear();
+        self.user_fonts.clear();
+        self.fonts = FontRegistry::new();
+    }
+
     /// Registers a user-supplied font file (`.ttf`/`.otf`/`.ttc`). When exporting a `.quire`
     /// archive, any user font whose family is referenced by a volume's typography is embedded
     /// automatically so the archive stays self-contained across Native and Browser WASM.
@@ -353,6 +371,23 @@ impl QuireSession {
             && existing.bytes == bytes
         {
             return existing.face_count;
+        }
+        // Deduplicate identical font payloads across filenames so duplicate files on disk
+        // never register redundant faces into Typst's `FontBook`.
+        if let Some(existing) = self.user_fonts.values().find(|e| e.bytes == bytes) {
+            let face_count = existing.face_count;
+            let families_lower = existing.families_lower.clone();
+            let mime = guess_font_mime(&name).to_string();
+            self.user_fonts.insert(
+                name,
+                UserFontEntry {
+                    mime,
+                    face_count,
+                    families_lower,
+                    bytes,
+                },
+            );
+            return face_count;
         }
         self.compiled_cache.clear();
         let (added, families_lower) = self.fonts.add_font_bytes_with_families(bytes.clone());
@@ -388,11 +423,39 @@ impl QuireSession {
         self.project.as_mut().ok_or(SessionError::NoProject)
     }
 
-    fn capture_snapshot(&self, action: impl Into<String>) -> Option<ProjectSnapshot> {
+    fn capture_meta_snapshot(&self, action: impl Into<String>) -> Option<ProjectSnapshot> {
         let p = self.project.as_ref()?;
         Some(ProjectSnapshot {
             action: action.into(),
-            tree: p.work.tree.clone(),
+            tree: TreeSnapshot::Unchanged,
+            volumes: p.volumes.clone(),
+            image_overrides: p.image_overrides.clone(),
+        })
+    }
+
+    fn capture_node_snapshot(
+        &self,
+        action: impl Into<String>,
+        node_id: NodeId,
+    ) -> Option<ProjectSnapshot> {
+        let p = self.project.as_ref()?;
+        let tree = match p.work.find_node(node_id) {
+            Some(node) => TreeSnapshot::Nodes(vec![(node_id, node.clone())]),
+            None => TreeSnapshot::Unchanged,
+        };
+        Some(ProjectSnapshot {
+            action: action.into(),
+            tree,
+            volumes: p.volumes.clone(),
+            image_overrides: p.image_overrides.clone(),
+        })
+    }
+
+    fn capture_full_snapshot(&self, action: impl Into<String>) -> Option<ProjectSnapshot> {
+        let p = self.project.as_ref()?;
+        Some(ProjectSnapshot {
+            action: action.into(),
+            tree: TreeSnapshot::Full(p.work.tree.clone()),
             volumes: p.volumes.clone(),
             image_overrides: p.image_overrides.clone(),
         })
@@ -406,6 +469,42 @@ impl QuireSession {
         self.redo_stack.clear();
     }
 
+    fn swap_snapshot(
+        &mut self,
+        snap: ProjectSnapshot,
+    ) -> Result<(String, ProjectSnapshot), SessionError> {
+        let project = self.project.as_mut().ok_or(SessionError::NoProject)?;
+        let action = snap.action;
+        let inverse_tree = match snap.tree {
+            TreeSnapshot::Unchanged => TreeSnapshot::Unchanged,
+            TreeSnapshot::Nodes(saved_nodes) => {
+                let mut inv = Vec::with_capacity(saved_nodes.len());
+                for (nid, saved_node) in saved_nodes {
+                    if let Some(slot) = project.work.find_node_mut(nid) {
+                        let prev = std::mem::replace(slot, saved_node);
+                        inv.push((nid, prev));
+                    }
+                }
+                TreeSnapshot::Nodes(inv)
+            }
+            TreeSnapshot::Full(saved_tree) => {
+                TreeSnapshot::Full(std::mem::replace(&mut project.work.tree, saved_tree))
+            }
+        };
+        let inverse_volumes = std::mem::replace(&mut project.volumes, snap.volumes);
+        let inverse_images = std::mem::replace(&mut project.image_overrides, snap.image_overrides);
+        self.compiled_cache.clear();
+        Ok((
+            action.clone(),
+            ProjectSnapshot {
+                action,
+                tree: inverse_tree,
+                volumes: inverse_volumes,
+                image_overrides: inverse_images,
+            },
+        ))
+    }
+
     /// Reverts the most recent mutating text, structure, split, typography, imposition, or image edit.
     pub fn undo(&mut self) -> Result<UndoReport, SessionError> {
         let sw = Stopwatch::start();
@@ -417,18 +516,11 @@ impl QuireSession {
                 .undo_stack
                 .pop_back()
                 .ok_or(SessionError::NothingToUndo)?;
-            let action = snap.action;
-            if let Some(redo_snap) = self.capture_snapshot(action.clone()) {
-                if self.redo_stack.len() == MAX_UNDO_DEPTH {
-                    self.redo_stack.pop_front();
-                }
-                self.redo_stack.push_back(redo_snap);
+            let (action, redo_snap) = self.swap_snapshot(snap)?;
+            if self.redo_stack.len() == MAX_UNDO_DEPTH {
+                self.redo_stack.pop_front();
             }
-            let project = self.project.as_mut().ok_or(SessionError::NoProject)?;
-            project.work.tree = snap.tree;
-            project.volumes = snap.volumes;
-            project.image_overrides = snap.image_overrides;
-            self.compiled_cache.clear();
+            self.redo_stack.push_back(redo_snap);
             Ok(UndoReport {
                 reverted_action: action,
                 remaining_undo_depth: self.undo_stack.len(),
@@ -454,18 +546,11 @@ impl QuireSession {
                 .redo_stack
                 .pop_back()
                 .ok_or(SessionError::NothingToRedo)?;
-            let action = snap.action;
-            if let Some(undo_snap) = self.capture_snapshot(action.clone()) {
-                if self.undo_stack.len() == MAX_UNDO_DEPTH {
-                    self.undo_stack.pop_front();
-                }
-                self.undo_stack.push_back(undo_snap);
+            let (action, undo_snap) = self.swap_snapshot(snap)?;
+            if self.undo_stack.len() == MAX_UNDO_DEPTH {
+                self.undo_stack.pop_front();
             }
-            let project = self.project.as_mut().ok_or(SessionError::NoProject)?;
-            project.work.tree = snap.tree;
-            project.volumes = snap.volumes;
-            project.image_overrides = snap.image_overrides;
-            self.compiled_cache.clear();
+            self.undo_stack.push_back(undo_snap);
             Ok(RedoReport {
                 reapplied_action: action,
                 undo_depth: self.undo_stack.len(),
@@ -634,6 +719,44 @@ impl QuireSession {
             ));
         }
 
+        let eff_lang = work.effective_language().unwrap_or("");
+        if is_rtl_language(eff_lang) {
+            for vol in &project.volumes {
+                if vol.layout.text_direction == TextDirection::Ltr
+                    || vol.layout.page_direction == PageDirection::Ltr
+                {
+                    warnings.push(format!(
+                        "book language '{eff_lang}' is right-to-left, but volume {} is set to text_direction='{}', page_direction='{}'; update with set_typography if loaded from an older archive",
+                        vol.id,
+                        if vol.layout.text_direction == TextDirection::Rtl { "rtl" } else { "ltr" },
+                        if vol.layout.page_direction == PageDirection::Rtl { "rtl" } else { "ltr" },
+                    ));
+                }
+            }
+        }
+        let any_vol_is_ltr_cjk = project.volumes.iter().any(|v| {
+            v.layout.page_direction == PageDirection::Ltr
+                && v.layout.text_direction == TextDirection::Ltr
+        });
+        if is_cjk_traditionally_vertical_language(eff_lang)
+            && work.source_writing_mode != Some(SourceWritingMode::VerticalRl)
+            && work.source_page_direction.is_none()
+            && any_vol_is_ltr_cjk
+        {
+            warnings.push(format!(
+                "book language '{eff_lang}' has no OPF page-progression-direction or vertical CSS; defaulting to horizontal left-bound (LTR) layout — set page_direction: 'rtl' if you prefer right-bound pages"
+            ));
+        }
+
+        let import_warnings: Vec<String> = work
+            .import_warnings
+            .iter()
+            .filter(|w| {
+                !(w.contains("has no OPF page-progression-direction") && !any_vol_is_ltr_cjk)
+            })
+            .cloned()
+            .collect();
+
         Ok(StructureReport {
             quire_version: QUIRE_VERSION,
             title: work.metadata.title.clone(),
@@ -652,7 +775,7 @@ impl QuireSession {
             redo_depth: self.redo_stack.len(),
             volumes: summarize_volumes(project),
             boilerplate_candidates: detect_boilerplate(work),
-            import_warnings: work.import_warnings.clone(),
+            import_warnings,
             warnings,
             tree_truncated: slice_end < total_top,
             tree: slice.iter().map(summarize_node).collect(),
@@ -664,12 +787,22 @@ impl QuireSession {
         let vol = project
             .volume(volume_id)
             .ok_or(SessionError::VolumeNotFound(volume_id))?;
+        let expanded = project
+            .work
+            .expand_node_ids(&vol.node_ids)
+            .unwrap_or_else(|_| vol.node_ids.clone());
+        let chapter_count = expanded
+            .iter()
+            .filter_map(|&id| project.work.find_node(id))
+            .filter(|n| n.kind == NodeKind::Chapter)
+            .count();
         Ok(VolumeSettingsView {
             volume_id: vol.id,
             title: vol.title.clone(),
             subtitle: vol.subtitle.clone(),
             author_line: vol.author_line.clone(),
-            chapter_count: vol.node_ids.len(),
+            chapter_count,
+            node_count: expanded.len(),
             toc: vol.toc.clone(),
             layout: vol.layout.clone(),
             imposition: vol.imposition.clone(),
@@ -685,7 +818,7 @@ impl QuireSession {
     ) -> Result<NodeId, SessionError> {
         let sw = Stopwatch::start();
         let count = member_ids.len();
-        let snap = self.capture_snapshot("group_literary");
+        let snap = self.capture_full_snapshot("group_literary");
         let res = (|| {
             let project = self.project_mut()?;
             let id = group_literary_nodes(&mut project.work, kind, title, member_ids)
@@ -705,7 +838,7 @@ impl QuireSession {
 
     pub fn ungroup_literary(&mut self, container_id: NodeId) -> Result<usize, SessionError> {
         let sw = Stopwatch::start();
-        let snap = self.capture_snapshot("ungroup_literary");
+        let snap = self.capture_full_snapshot("ungroup_literary");
         let res = (|| {
             let project = self.project_mut()?;
             let restored = ungroup_literary_node(&mut project.work, container_id)
@@ -730,7 +863,7 @@ impl QuireSession {
         kind: Option<NodeKind>,
     ) -> Result<(), SessionError> {
         let sw = Stopwatch::start();
-        let snap = self.capture_snapshot("update_node");
+        let snap = self.capture_node_snapshot("update_node", node_id);
         let mut changed = false;
         let res = (|| {
             let project = self.project_mut()?;
@@ -757,7 +890,7 @@ impl QuireSession {
         specs: Vec<PhysicalSplitSpec>,
     ) -> Result<Vec<VolumeEstimate>, SessionError> {
         let sw = Stopwatch::start();
-        let snap = self.capture_snapshot("set_physical_splits");
+        let snap = self.capture_meta_snapshot("set_physical_splits");
         let mut changed = false;
         let res = (|| {
             let project = self.project_mut()?;
@@ -791,7 +924,7 @@ impl QuireSession {
         respect_containers: bool,
     ) -> Result<Vec<VolumeEstimate>, SessionError> {
         let sw = Stopwatch::start();
-        let snap = self.capture_snapshot("auto_split_volumes");
+        let snap = self.capture_meta_snapshot("auto_split_volumes");
         let mut changed = false;
         let res = (|| {
             let project = self.project_mut()?;
@@ -852,23 +985,29 @@ impl QuireSession {
         node_id: NodeId,
         block_index: usize,
         new_text: String,
-    ) -> Result<(), SessionError> {
+    ) -> Result<EditBlockResult, SessionError> {
         let sw = Stopwatch::start();
-        let snap = self.capture_snapshot("edit_block");
+        let snap = self.capture_node_snapshot("edit_block", node_id);
         let res = (|| {
             let project = self.project_mut()?;
-            edit_block_text(&mut project.work, node_id, block_index, new_text)
+            let edit_res = edit_block_text(&mut project.work, node_id, block_index, new_text)
                 .map_err(SessionError::InvalidInput)?;
-            self.compiled_cache.clear();
-            Ok(())
+            if edit_res.changed {
+                self.compiled_cache.clear();
+            }
+            Ok(edit_res)
         })();
-        if res.is_ok()
+        if let Ok(ref edit_res) = res
+            && edit_res.changed
             && let Some(s) = snap
         {
             self.push_snapshot(s);
         }
-        self.record_result("edit_block", &sw, res, |_| {
-            format!("edited node {} block {block_index}", node_id.0)
+        self.record_result("edit_block", &sw, res, |r| {
+            format!(
+                "edited node {} block {block_index} (changed={})",
+                node_id.0, r.changed
+            )
         })
     }
 
@@ -878,7 +1017,7 @@ impl QuireSession {
         block_index: usize,
     ) -> Result<(), SessionError> {
         let sw = Stopwatch::start();
-        let snap = self.capture_snapshot("delete_block");
+        let snap = self.capture_node_snapshot("delete_block", node_id);
         let res = (|| {
             let project = self.project_mut()?;
             delete_block(&mut project.work, node_id, block_index)
@@ -902,7 +1041,7 @@ impl QuireSession {
         block_indices: &[usize],
     ) -> Result<usize, SessionError> {
         let sw = Stopwatch::start();
-        let snap = self.capture_snapshot("delete_blocks");
+        let snap = self.capture_node_snapshot("delete_blocks", node_id);
         let res = (|| {
             let project = self.project_mut()?;
             let n = delete_blocks(&mut project.work, node_id, block_indices)
@@ -933,7 +1072,7 @@ impl QuireSession {
         let snap = if dry_run {
             None
         } else {
-            self.capture_snapshot("replace_text")
+            self.capture_full_snapshot("replace_text")
         };
         let res = (|| {
             let project = self.project_mut()?;
@@ -985,7 +1124,7 @@ impl QuireSession {
         let snap = if dry_run {
             None
         } else {
-            self.capture_snapshot("apply_smart_typography")
+            self.capture_full_snapshot("apply_smart_typography")
         };
         let res = (|| {
             let project = self.project_mut()?;
@@ -1016,10 +1155,68 @@ impl QuireSession {
         let vol = project
             .volume(volume_id)
             .ok_or(SessionError::VolumeNotFound(volume_id))?;
+
+        // Track whether each image renders with an inline or paired figure caption so the
+        // inline height budget matches `compile_book` identically.
+        let mut has_caption_by_id: HashMap<AssetId, bool> = HashMap::new();
+        fn collect_captions(
+            blocks: &[Block],
+            overrides: &BTreeMap<AssetId, ImageSpec>,
+            out: &mut HashMap<AssetId, bool>,
+        ) {
+            for (bi, block) in blocks.iter().enumerate() {
+                match block {
+                    Block::Image {
+                        asset_id, caption, ..
+                    } => {
+                        let spec = overrides.get(asset_id);
+                        let hidden = spec.is_some_and(|s| s.placement == ImagePlacement::Hidden);
+                        let has_inline_cap =
+                            caption.as_deref().is_some_and(|c| !c.trim().is_empty());
+                        let has_ov_cap = spec
+                            .and_then(|s| s.caption_override.as_deref())
+                            .is_some_and(|c| !c.trim().is_empty());
+                        let has_paired_cap = !hidden
+                            && !has_inline_cap
+                            && !has_ov_cap
+                            && blocks.get(bi + 1).is_some_and(|next| {
+                                matches!(next, Block::Paragraph(_))
+                                    && is_short_figure_caption(&next.plain_text())
+                            });
+                        if has_inline_cap || has_ov_cap || has_paired_cap {
+                            out.insert(asset_id.clone(), true);
+                        }
+                    }
+                    Block::BlockQuote(inner) => collect_captions(inner, overrides, out),
+                    _ => {}
+                }
+            }
+        }
+        let expanded = project
+            .work
+            .expand_node_ids(&vol.node_ids)
+            .unwrap_or_else(|_| vol.node_ids.clone());
+        for nid in expanded {
+            if let Some(node) = project.work.find_node(nid) {
+                collect_captions(
+                    &node.blocks,
+                    &project.image_overrides,
+                    &mut has_caption_by_id,
+                );
+            }
+        }
+
         let mut out = Vec::with_capacity(project.work.assets.len());
         for (id, asset) in &project.work.assets.items {
             let spec = project.image_overrides.get(id).cloned().unwrap_or_default();
-            out.push(inspect_image(id, asset, &spec, &vol.layout));
+            let block_has_caption = has_caption_by_id.get(id).copied().unwrap_or(false);
+            out.push(inspect_image_with_caption(
+                id,
+                asset,
+                &spec,
+                &vol.layout,
+                block_has_caption,
+            ));
         }
         Ok(out)
     }
@@ -1032,7 +1229,7 @@ impl QuireSession {
         patch: ImageSpecPatch,
     ) -> Result<ImageSpec, SessionError> {
         let sw = Stopwatch::start();
-        let snap = self.capture_snapshot("configure_image");
+        let snap = self.capture_meta_snapshot("configure_image");
         let mut changed = false;
         let res = (|| {
             let project = self.project_mut()?;
@@ -1073,7 +1270,7 @@ impl QuireSession {
         patch: TypographyPatch,
     ) -> Result<VolumeSettingsView, SessionError> {
         let sw = Stopwatch::start();
-        let snap = self.capture_snapshot("set_typography");
+        let snap = self.capture_meta_snapshot("set_typography");
         let mut changed = false;
         let res = (|| {
             {
@@ -1254,7 +1451,7 @@ impl QuireSession {
         patch: ImpositionPatch,
     ) -> Result<VolumeSettingsView, SessionError> {
         let sw = Stopwatch::start();
-        let snap = self.capture_snapshot("set_imposition");
+        let snap = self.capture_meta_snapshot("set_imposition");
         let mut changed = false;
         let res = (|| {
             {
@@ -1364,7 +1561,7 @@ impl QuireSession {
         let snap = if dry_run {
             None
         } else {
-            self.capture_snapshot("nudge_trailing_pages")
+            self.capture_meta_snapshot("nudge_trailing_pages")
         };
         let mut committed_any = false;
         let res = (|| {

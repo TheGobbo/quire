@@ -21,8 +21,8 @@ use crate::impose::ImpositionSpec;
 use crate::model::{
     AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition,
     ImagePlacement, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, PageDirection,
-    PhysicalBook, TextDirection, TocStyle, Work, is_cjk_traditionally_vertical_language,
-    is_rtl_language, primary_lang_subtag,
+    PhysicalBook, SourceWritingMode, TextDirection, TocStyle, Work,
+    is_cjk_traditionally_vertical_language, is_rtl_language, primary_lang_subtag,
 };
 
 /// Hard post-layout page cap protecting both native servers and the 4 GiB wasm32 heap
@@ -189,6 +189,14 @@ impl FontRegistry {
         let cp = ch as u32;
         self.fonts.iter().any(|f| f.info().coverage.contains(cp))
     }
+
+    /// Returns `true` if a loaded face belonging to `family` contains a glyph for `ch`.
+    pub fn family_has_glyph(&self, family: &str, ch: char) -> bool {
+        let cp = ch as u32;
+        self.fonts
+            .iter()
+            .any(|f| f.info().family.eq_ignore_ascii_case(family) && f.info().coverage.contains(cp))
+    }
 }
 
 struct QuireWorld<'a> {
@@ -260,7 +268,7 @@ impl World for QuireWorld<'_> {
     }
 
     fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
-        Datetime::from_ymd(2026, 11, 24)
+        Datetime::from_ymd(2026, 11, 25)
     }
 }
 
@@ -474,8 +482,9 @@ pub fn preview_chapter(
     let warned = typst::compile::<PagedDocument>(&world);
     let mut warnings = collect_content_warnings(
         work,
+        &preview_book,
         &[effective_node],
-        &preview_book.layout,
+        false,
         fonts,
         image_overrides,
         &bad_assets,
@@ -673,8 +682,9 @@ pub fn compile_document_with_library(
 
     let mut warnings = collect_content_warnings(
         work,
+        book,
         &nodes,
-        &book.layout,
+        true,
         fonts,
         image_overrides,
         &bad_assets,
@@ -723,15 +733,80 @@ pub fn compile_document_with_library(
     Ok((document, diagnostics, warnings))
 }
 
+fn is_hebrew_letter(ch: char) -> bool {
+    matches!(ch as u32, 0x05D0..=0x05EA)
+}
+
+fn is_rtl_script_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0590..=0x05FF // Hebrew
+            | 0x0600..=0x06FF // Arabic
+            | 0x0700..=0x077F // Syriac & Arabic Supplement
+            | 0x0780..=0x07BF // Thaana
+            | 0x07C0..=0x07FF // NKo
+            | 0x08A0..=0x08FF // Arabic Extended-A
+            | 0xFB1D..=0xFDFF // Hebrew & Arabic Presentation Forms-A
+            | 0xFE70..=0xFEFF // Arabic Presentation Forms-B
+    )
+}
+
+fn is_cursive_joining_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0600..=0x06FF // Arabic
+            | 0x0700..=0x077F // Syriac & Arabic Supplement
+            | 0x07C0..=0x07FF // NKo
+            | 0x08A0..=0x08FF // Arabic Extended-A
+            | 0xFB50..=0xFDFF // Arabic Presentation Forms-A
+            | 0xFE70..=0xFEFF // Arabic Presentation Forms-B
+    )
+}
+
+fn first_alphabetic_char(inlines: &[Inline]) -> Option<char> {
+    for inline in inlines {
+        match inline {
+            Inline::Text(s) => {
+                for ch in s.chars() {
+                    if !ch.is_whitespace() {
+                        return ch.is_alphabetic().then_some(ch);
+                    }
+                }
+            }
+            Inline::Emphasis(ch) | Inline::Strong(ch) => {
+                if let Some(c) = first_alphabetic_char(ch) {
+                    return Some(c);
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 fn collect_content_warnings(
     work: &Work,
+    book: &PhysicalBook,
     nodes: &[&LiteraryNode],
-    layout: &LayoutSpec,
+    emit_dividers: bool,
     fonts: &FontRegistry,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     bad_assets: &HashMap<AssetId, String>,
 ) -> Vec<String> {
-    let mut out = work.import_warnings.clone();
+    let layout = &book.layout;
+    // Filter out any legacy static CJK LTR-default hint saved inside older `.quire` archives
+    // once the user has switched the volume to right-bound or RTL layout.
+    let mut out: Vec<String> = work
+        .import_warnings
+        .iter()
+        .filter(|w| {
+            !(w.contains("has no OPF page-progression-direction")
+                && (layout.page_direction == PageDirection::Rtl
+                    || layout.text_direction == TextDirection::Rtl))
+        })
+        .cloned()
+        .collect();
+
     if let Some(ref sb_id) = layout.scene_break_asset
         && let Some(reason) = bad_assets.get(sb_id)
     {
@@ -782,6 +857,9 @@ fn collect_content_warnings(
         bad_assets: &'a HashMap<AssetId, String>,
         uses_bold: bool,
         uses_italic: bool,
+        uses_scene_break: bool,
+        rtl_letters: usize,
+        ltr_letters: usize,
         checked_chars: HashSet<char>,
         missing_chars: Vec<char>,
         missing_total: usize,
@@ -791,13 +869,20 @@ fn collect_content_warnings(
     }
 
     impl ContentScan<'_> {
-        fn scan_str(&mut self, s: &str) {
+        fn scan_str(&mut self, s: &str, count_script: bool) {
             for ch in s.chars() {
                 if ch.is_whitespace()
                     || ch.is_control()
                     || matches!(ch, '\u{00AD}' | '\u{200B}' | '\u{2060}' | '\u{FEFF}')
                 {
                     continue;
+                }
+                if count_script && ch.is_alphabetic() {
+                    if is_rtl_script_char(ch) {
+                        self.rtl_letters += 1;
+                    } else {
+                        self.ltr_letters += 1;
+                    }
                 }
                 if self.checked_chars.insert(ch) && !self.fonts.has_glyph(ch) {
                     self.missing_total += 1;
@@ -812,11 +897,11 @@ fn collect_content_warnings(
             for inline in inlines {
                 match inline {
                     Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
-                        self.scan_str(s);
+                        self.scan_str(s, true);
                     }
                     Inline::Ruby { base, annotation } => {
-                        self.scan_str(base);
-                        self.scan_str(annotation);
+                        self.scan_str(base, true);
+                        self.scan_str(annotation, false);
                     }
                     Inline::Emphasis(ch) => {
                         self.uses_italic = true;
@@ -839,7 +924,9 @@ fn collect_content_warnings(
                     | Block::Heading {
                         content: inlines, ..
                     } => self.scan_inlines(inlines),
-                    Block::SceneBreak => {}
+                    Block::SceneBreak => {
+                        self.uses_scene_break = true;
+                    }
                     Block::BlockQuote(inner) => self.scan_blocks(node_title, inner),
                     Block::List { items, .. } => {
                         for item in items {
@@ -862,13 +949,18 @@ fn collect_content_warnings(
                     Block::Image {
                         asset_id, caption, ..
                     } => {
-                        if let Some(c) = caption {
-                            self.scan_str(c);
+                        let spec = self.image_overrides.get(asset_id);
+                        let hidden = spec.is_some_and(|s| s.placement == ImagePlacement::Hidden);
+                        if !hidden {
+                            if let Some(ov_cap) = spec
+                                .and_then(|s| s.caption_override.as_deref())
+                                .filter(|c| !c.trim().is_empty())
+                            {
+                                self.scan_str(ov_cap, false);
+                            } else if let Some(c) = caption {
+                                self.scan_str(c, false);
+                            }
                         }
-                        let hidden = self
-                            .image_overrides
-                            .get(asset_id)
-                            .is_some_and(|s| s.placement == ImagePlacement::Hidden);
                         if !hidden
                             && let Some(reason) = self.bad_assets.get(asset_id)
                             && self.warned_bad.insert(asset_id.clone())
@@ -880,7 +972,7 @@ fn collect_content_warnings(
                         }
                         if let Some(asset) = self.work.assets.get(asset_id)
                             && asset.mime.eq_ignore_ascii_case("image/svg+xml")
-                            && let Some(spec) = self.image_overrides.get(asset_id)
+                            && let Some(spec) = spec
                             && (spec.grayscale
                                 || (spec.contrast - 1.0).abs() > 1e-3
                                 || spec.brightness.abs() > 1e-3)
@@ -904,6 +996,9 @@ fn collect_content_warnings(
         bad_assets,
         uses_bold: false,
         uses_italic: false,
+        uses_scene_break: false,
+        rtl_letters: 0,
+        ltr_letters: 0,
         checked_chars: HashSet::with_capacity(256),
         missing_chars: Vec::new(),
         missing_total: 0,
@@ -912,21 +1007,89 @@ fn collect_content_warnings(
         warnings: out,
     };
 
-    if layout.scene_break_asset.is_none() {
-        scan.scan_str(&layout.scene_break_glyph);
+    // Scan rendered front-matter / chrome strings: title, subtitle, author, TOC title, container dividers.
+    scan.scan_str(&book.title, false);
+    if let Some(ref sub) = book.subtitle {
+        scan.scan_str(sub, false);
     }
+    let author_str = book
+        .author_line
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| work.metadata.authors.first().map(String::as_str));
+    if let Some(author) = author_str {
+        scan.scan_str(author, false);
+    }
+    if book.toc.enabled {
+        scan.scan_str(&book.toc.title, false);
+    }
+    if emit_dividers {
+        let mut seen_dividers = HashSet::new();
+        for node in nodes {
+            for anc in work.ancestor_titles(node.id).into_iter().take(2) {
+                if seen_dividers.insert(anc.clone()) {
+                    scan.scan_str(&anc, false);
+                }
+            }
+        }
+    }
+
+    let mut skipped_cursive_drop_cap = false;
     for node in nodes {
-        scan.scan_str(&node.title);
+        scan.scan_str(&node.title, false);
         scan.scan_blocks(&node.title, &node.blocks);
+        let has_dc = !matches!(layout.drop_cap, DropCapStyle::None)
+            || layout
+                .chapter_overrides
+                .get(&node.id)
+                .and_then(|o| o.drop_cap_asset.as_ref())
+                .is_some();
+        if has_dc
+            && !skipped_cursive_drop_cap
+            && let Some(Block::Paragraph(inlines)) = node
+                .blocks
+                .iter()
+                .find(|b| matches!(b, Block::Paragraph(_)))
+            && first_alphabetic_char(inlines).is_some_and(is_cursive_joining_char)
+        {
+            skipped_cursive_drop_cap = true;
+        }
+    }
+    if scan.uses_scene_break && layout.scene_break_asset.is_none() {
+        scan.scan_str(&layout.scene_break_glyph, false);
     }
 
     let mut out = scan.warnings;
+    if skipped_cursive_drop_cap {
+        out.push(
+            "drop_cap skipped on chapter(s) starting with cursive-joining script (e.g. Arabic) to preserve letter joining and line alignment"
+                .into(),
+        );
+    }
+
     let eff_lang = work.effective_language().unwrap_or("");
     if is_rtl_language(eff_lang) && layout.text_direction == TextDirection::Ltr {
         out.push(format!(
             "book language '{eff_lang}' is right-to-left, but text_direction is set to 'ltr'; set text_direction: 'rtl' and page_direction: 'rtl' for proper shaping and right-bound binding"
         ));
+    } else if layout.text_direction == TextDirection::Ltr
+        && scan.rtl_letters >= 50
+        && scan.rtl_letters > scan.ltr_letters.saturating_mul(4)
+    {
+        out.push(format!(
+            "body text is predominantly right-to-left script ({} RTL vs {} LTR letters), but text_direction is 'ltr'; set text_direction: 'rtl' and page_direction: 'rtl' for proper shaping and right-bound binding",
+            scan.rtl_letters, scan.ltr_letters
+        ));
+    } else if layout.text_direction == TextDirection::Rtl
+        && scan.ltr_letters >= 50
+        && scan.ltr_letters > scan.rtl_letters.saturating_mul(4)
+    {
+        out.push(format!(
+            "text_direction is 'rtl', but body text is predominantly left-to-right script ({} LTR vs {} RTL letters); punctuation and alignment may misbehave",
+            scan.ltr_letters, scan.rtl_letters
+        ));
     }
+
     if layout.text_direction == TextDirection::Rtl && layout.page_direction == PageDirection::Ltr {
         out.push(
             "text_direction is 'rtl' while page_direction is 'ltr' (left-bound); RTL books normally use right-bound pages (page_direction: 'rtl')"
@@ -941,14 +1104,24 @@ fn collect_content_warnings(
                 .into(),
         );
     }
+    if is_cjk_traditionally_vertical_language(eff_lang)
+        && work.source_writing_mode != Some(SourceWritingMode::VerticalRl)
+        && work.source_page_direction.is_none()
+        && layout.page_direction == PageDirection::Ltr
+        && layout.text_direction == TextDirection::Ltr
+    {
+        out.push(format!(
+            "book language '{eff_lang}' has no OPF page-progression-direction or vertical CSS; defaulting to horizontal left-bound (LTR) layout — set page_direction: 'rtl' if you prefer right-bound pages"
+        ));
+    }
     if has_body_family && scan.uses_bold && !fonts.family_has_bold(body_family) {
         out.push(format!(
-            "font family '{body_family}' has no bold face loaded; bold text will render in regular weight"
+            "font family '{body_family}' has no bold face loaded; bold text will render in regular weight or fall back to another font"
         ));
     }
     if has_body_family && scan.uses_italic && !fonts.family_has_italic(body_family) {
         out.push(format!(
-            "font family '{body_family}' has no italic face loaded; italic text will render in regular style"
+            "font family '{body_family}' has no italic face loaded; italic text will render in regular style or fall back to another font"
         ));
     }
     if scan.missing_total > 0 {
@@ -1458,91 +1631,101 @@ fn build_font_list_expr(
     }
 
     if let Some(reg) = fonts {
-        let mut push_if_loaded = |cand: &str| {
+        let mut push_if_loaded = |cand: &str| -> bool {
             if reg.has_family(cand) && !families.iter().any(|f| f.eq_ignore_ascii_case(cand)) {
                 families.push(cand.to_string());
+                true
+            } else {
+                false
             }
         };
         let lang_raw = effective_lang.unwrap_or("").to_ascii_lowercase();
         let primary_lang = primary_lang_subtag(&lang_raw);
-        match primary_lang.as_str() {
-            "ar" | "ara" | "fa" | "fas" | "per" | "ur" | "urd" => {
-                for c in [
+        let script_fallback: Option<(char, &[&str])> = match primary_lang.as_str() {
+            "ar" | "ara" | "fa" | "fas" | "per" | "ur" | "urd" => Some((
+                'ب',
+                &[
                     "Noto Naskh Arabic",
                     "Noto Kufi Arabic",
                     "Noto Sans Arabic",
                     "Geeza Pro",
-                ] {
-                    push_if_loaded(c);
-                }
-            }
-            "he" | "heb" | "iw" | "yi" | "yid" => {
-                for c in ["Noto Serif Hebrew", "Noto Sans Hebrew", "New Peninim MT"] {
-                    push_if_loaded(c);
-                }
-            }
-            "bn" | "ben" => {
-                for c in ["Noto Serif Bengali", "Noto Sans Bengali", "Kohinoor Bangla"] {
-                    push_if_loaded(c);
-                }
-            }
-            "th" | "tha" => {
-                for c in [
+                ],
+            )),
+            "he" | "heb" | "iw" | "yi" | "yid" => Some((
+                'ש',
+                &["Noto Serif Hebrew", "Noto Sans Hebrew", "New Peninim MT"],
+            )),
+            "bn" | "ben" => Some((
+                'ক',
+                &["Noto Serif Bengali", "Noto Sans Bengali", "Kohinoor Bangla"],
+            )),
+            "th" | "tha" => Some((
+                'ก',
+                &[
                     "Noto Serif Thai",
                     "Noto Looped Thai",
                     "Noto Sans Thai",
                     "Thonburi",
-                ] {
-                    push_if_loaded(c);
-                }
-            }
-            "ja" | "jpn" => {
-                for c in [
+                ],
+            )),
+            "ja" | "jpn" => Some((
+                'あ',
+                &[
                     "Noto Serif CJK JP",
                     "Noto Sans CJK JP",
                     "Hiragino Mincho ProN",
-                ] {
-                    push_if_loaded(c);
-                }
-            }
+                ],
+            )),
             "zh" | "zho" | "chi" => {
                 let traditional = lang_raw.contains("hant")
                     || lang_raw.contains("-tw")
                     || lang_raw.contains("_tw")
                     || lang_raw.contains("-hk")
                     || lang_raw.contains("_hk");
-                let prefs = if traditional {
-                    [
-                        "Noto Serif CJK TC",
-                        "Noto Serif CJK SC",
-                        "Noto Sans CJK TC",
-                        "Noto Sans CJK SC",
-                    ]
+                if traditional {
+                    Some((
+                        '中',
+                        &[
+                            "Noto Serif CJK TC",
+                            "Noto Serif CJK SC",
+                            "Noto Sans CJK TC",
+                            "Noto Sans CJK SC",
+                        ],
+                    ))
                 } else {
-                    [
-                        "Noto Serif CJK SC",
-                        "Noto Serif CJK TC",
-                        "Noto Sans CJK SC",
-                        "Noto Sans CJK TC",
-                    ]
-                };
-                for c in prefs {
-                    push_if_loaded(c);
+                    Some((
+                        '中',
+                        &[
+                            "Noto Serif CJK SC",
+                            "Noto Serif CJK TC",
+                            "Noto Sans CJK SC",
+                            "Noto Sans CJK TC",
+                        ],
+                    ))
                 }
             }
-            "ko" | "kor" => {
-                for c in [
+            "ko" | "kor" => Some((
+                '한',
+                &[
                     "Noto Serif CJK KR",
                     "Noto Sans CJK KR",
                     "Apple SD Gothic Neo",
-                ] {
-                    push_if_loaded(c);
+                ],
+            )),
+            "hi" | "mr" | "sa" | "ne" => Some(('क', &["Noto Serif Devanagari"])),
+            _ => None,
+        };
+        // Only append a same-script fallback when the requested primary family does NOT
+        // already cover that script, and stop after the first matching fallback family so
+        // competing variants (e.g. Looped/Sans Thai) never override an explicit Serif choice.
+        if let Some((sample_ch, candidates)) = script_fallback
+            && (trimmed.is_empty() || !reg.family_has_glyph(trimmed, sample_ch))
+        {
+            for &cand in candidates {
+                if push_if_loaded(cand) {
+                    break;
                 }
             }
-            "hi" | "mr" | "sa" | "ne" => {
-                push_if_loaded("Noto Serif Devanagari");
-            }
-            _ => {}
         }
         push_if_loaded("DejaVu Serif");
     }
@@ -1603,7 +1786,7 @@ fn build_header_snippet(l: &LayoutSpec, header_left: &str, book_title: &str) -> 
     if calc.even(p) {{
       {even_row}
     }} else {{
-      let ch = query(selector(<quire-chapter-heading>).before(here()))
+      let ch = query(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)).before(here()))
       let title = if ch.len() > 0 {{ ch.last().body }} else {{ [{right_txt}] }}
       {odd_row}
     }}"#
@@ -1614,7 +1797,7 @@ fn build_header_snippet(l: &LayoutSpec, header_left: &str, book_title: &str) -> 
     if calc.even(p) {{
       align({even_outer})[{left_txt}]
     }} else {{
-      let ch = query(selector(<quire-chapter-heading>).before(here()))
+      let ch = query(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)).before(here()))
       if ch.len() > 0 {{ align({odd_outer})[#ch.last().body] }} else {{ align({odd_outer})[{right_txt}] }}
     }}"#
         ),
@@ -1642,27 +1825,36 @@ fn build_footer_snippet(l: &LayoutSpec) -> String {
 }
 
 fn build_heading_rules(l: &LayoutSpec) -> String {
-    // Disambiguate Part/Volume/Book divider pages (`<quire-part-heading>`) from Chapter headings
-    // (`<quire-chapter-heading>`) by label rather than fixed heading level, so uneven literary
-    // nesting (e.g. a Part nested inside Volume 1 alongside direct chapters in Volume 1 & Volume 2)
-    // places every chapter at its true depth in `#outline` while keeping exact visual styling.
-    let chapter_body = match l.chapter_heading_style {
-        ChapterHeadingStyle::Centered => {
-            r#"block(above: 0pt, below: 8mm, width: 100%, sticky: true)[
+    // Disambiguate Part/Volume/Book divider pages (`<quire-part-heading>`) from fresh-page
+    // chapter headings (`<quire-chapter-heading>`) and mid-page same_page continuation headings
+    // (`<quire-chapter-heading-flow>`). Folding `chapter_top_space_mm` into the fresh-page heading
+    // block's top inset with `sticky: false` prevents a tall unbreakable opening illustration from
+    // pushing the chapter heading off its odd recto page while leaving a blank `#v(...)` behind.
+    let top_sink = l.chapter_top_space_mm.max(0.0);
+    let chapter_inner = |is_flow: bool| -> String {
+        let sticky = if is_flow { "true" } else { "false" };
+        let inset_part = if !is_flow && top_sink > 0.01 {
+            format!(", inset: (top: {top_sink:.2}mm)")
+        } else {
+            String::new()
+        };
+        match l.chapter_heading_style {
+            ChapterHeadingStyle::Centered => format!(
+                r#"block(above: 0pt, below: 8mm, width: 100%, sticky: {sticky}{inset_part})[
       #set text(hyphenate: false)
       #set par(justify: false, first-line-indent: 0pt)
       #align(center)[#text(size: 15pt, weight: "regular", tracking: 0.04em)[#it.body]]
     ]"#
-        }
-        ChapterHeadingStyle::Left => {
-            r#"block(above: 0pt, below: 7mm, width: 100%, sticky: true)[
+            ),
+            ChapterHeadingStyle::Left => format!(
+                r#"block(above: 0pt, below: 7mm, width: 100%, sticky: {sticky}{inset_part})[
       #set text(hyphenate: false)
       #set par(justify: false, first-line-indent: 0pt)
       #align(start)[#text(size: 15pt, weight: "semibold", tracking: 0.02em)[#it.body]]
     ]"#
-        }
-        ChapterHeadingStyle::Ornamental => {
-            r#"block(above: 0pt, below: 8mm, width: 100%, sticky: true)[
+            ),
+            ChapterHeadingStyle::Ornamental => format!(
+                r#"block(above: 0pt, below: 8mm, width: 100%, sticky: {sticky}{inset_part})[
       #set text(hyphenate: false)
       #set par(justify: false, first-line-indent: 0pt)
       #align(center)[
@@ -1671,8 +1863,11 @@ fn build_heading_rules(l: &LayoutSpec) -> String {
         #line(length: 28mm, stroke: 0.45pt)
       ]
     ]"#
+            ),
         }
     };
+    let chapter_fresh = chapter_inner(false);
+    let chapter_flow = chapter_inner(true);
 
     let mut rules = format!(
         r#"#show heading.where(outlined: true): it => {{
@@ -1687,8 +1882,10 @@ fn build_heading_rules(l: &LayoutSpec) -> String {
         #line(length: 34mm, stroke: 0.5pt)
       ]
     ]
+  }} else if it.has("label") and it.label == <quire-chapter-heading-flow> {{
+    {chapter_flow}
   }} else {{
-    {chapter_body}
+    {chapter_fresh}
   }}
 }}
 #show heading.where(level: 1, outlined: false): it => block(above: 0pt, below: 8mm, width: 100%, sticky: true)[
@@ -1782,13 +1979,14 @@ fn emit_chapter(
         "#metadata((kind: \"chapter-start\", id: {})) <quire-marker>",
         node.id.0
     );
-    // Explicit non-weak vertical sink at page top so `chapter_top_space_mm` is honored by Typst.
-    if starts_fresh_page && layout.chapter_top_space_mm > 0.01 {
-        let _ = writeln!(out, "#v({:.2}mm, weak: false)", layout.chapter_top_space_mm);
-    }
+    let heading_label = if starts_fresh_page {
+        "<quire-chapter-heading>"
+    } else {
+        "<quire-chapter-heading-flow>"
+    };
     let _ = writeln!(
         out,
-        "#heading(level: {chapter_level})[{}] <quire-chapter-heading>\n",
+        "#heading(level: {chapter_level})[{}] {heading_label}\n",
         escape_leading_numbered_list(&escape_typst_markup(&node.title))
     );
 
@@ -1907,7 +2105,7 @@ fn emit_chapter(
     }
 }
 
-fn is_short_figure_caption(plain: &str) -> bool {
+pub(crate) fn is_short_figure_caption(plain: &str) -> bool {
     let trimmed = plain.trim();
     if trimmed.is_empty() || trimmed.split_whitespace().count() > 35 {
         return false;
@@ -1947,7 +2145,8 @@ fn try_emit_drop_cap_paragraph(
     let Some((initial_letter, tokens)) = extract_drop_cap_tokens(inlines) else {
         return false;
     };
-    if tokens.len() < 5 {
+    // Never break a cursive-joining initial letter (e.g. Arabic/Syriac) away from its word.
+    if is_cursive_joining_char(initial_letter) || tokens.len() < 5 {
         return false;
     }
 
@@ -2509,24 +2708,38 @@ fn is_script_self_breaking(ch: char) -> bool {
 
 fn escape_typst_markup_no_wrap(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 4);
-    for ch in s.chars() {
+    let mut chars = s.chars().peekable();
+    let mut prev: Option<char> = None;
+    while let Some(ch) = chars.next() {
+        let next = chars.peek().copied();
         match ch {
             '\\' | '#' | '[' | ']' | '*' | '_' | '`' | '$' | '<' | '>' | '@' | '~' | '/' | '='
             | '+' | '-' => {
                 out.push('\\');
                 out.push(ch);
             }
+            '"' if prev.is_some_and(is_hebrew_letter) && next.is_some_and(is_hebrew_letter) => {
+                out.push_str("\\\"");
+            }
+            '\'' if prev.is_some_and(is_hebrew_letter) => {
+                out.push_str("\\'");
+            }
             _ => out.push(ch),
         }
+        prev = Some(ch);
     }
     out
 }
 
 fn escape_typst_markup_wrapping(out: &mut String, s: &str, run_len: &mut usize) {
-    for ch in s.chars() {
+    let mut chars = s.chars().peekable();
+    let mut prev: Option<char> = None;
+    while let Some(ch) = chars.next() {
+        let next = chars.peek().copied();
         if ch.is_whitespace() {
             *run_len = 0;
             out.push(ch);
+            prev = Some(ch);
             continue;
         }
         match ch {
@@ -2535,8 +2748,15 @@ fn escape_typst_markup_wrapping(out: &mut String, s: &str, run_len: &mut usize) 
                 out.push('\\');
                 out.push(ch);
             }
+            '"' if prev.is_some_and(is_hebrew_letter) && next.is_some_and(is_hebrew_letter) => {
+                out.push_str("\\\"");
+            }
+            '\'' if prev.is_some_and(is_hebrew_letter) => {
+                out.push_str("\\'");
+            }
             _ => out.push(ch),
         }
+        prev = Some(ch);
         if is_script_self_breaking(ch) {
             *run_len = 0;
             continue;

@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2026.11.24"
+version = "2026.11.25"
 edition = "2024"
 license = "MIT"
 authors = ["Quire Contributors"]

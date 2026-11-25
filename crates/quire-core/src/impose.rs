@@ -839,14 +839,14 @@ fn build_calibration_side_ops(
         )
     };
     let hint = if is_back {
-        "Hold to light with BACK facing you upright. Read FRONT square position on BACK ticks (minor=0.5mm, major=1mm, range +-10mm): enter exact X/Y mm (e.g. square at +1mm X -> back_offset_x_mm = +1.0)."
+        "Hold to light with BACK facing you upright. Read residual FRONT square offset on BACK ticks (minor=0.5mm, major=1mm, range +-10mm) and ADD it to your current back_offset_x_mm / back_offset_y_mm."
     } else {
         match spec.flip_edge {
             FlipEdge::ShortEdge => {
-                "Print 1:1 Actual Size. Flip horizontally along the short edge (like a book page): BACK must read upright & overlap the corner wedge. If BACK is upside down, switch flip_edge."
+                "Print 1:1 Actual Size with SHORT-EDGE duplex. Turn sheet horizontally like a book page: BACK must read upright & overlap the corner wedge. If BACK is upside down, switch flip_edge."
             }
             FlipEdge::LongEdge => {
-                "Print 1:1 Actual Size. Flip vertically along the long edge (top-to-bottom): BACK must read upright & overlap the corner wedge. If BACK is upside down, switch flip_edge."
+                "Print 1:1 Actual Size with LONG-EDGE duplex (back pre-rotated 180 deg). Turn sheet horizontally like a book page: BACK must read upright & overlap the corner wedge. If BACK is upside down, switch flip_edge."
             }
         }
     };

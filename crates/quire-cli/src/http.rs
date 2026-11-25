@@ -86,7 +86,8 @@ impl HttpAppState {
             .map_err(|_| CreateSessionError::Internal("session table lock poisoned".to_string()))?;
 
         // 1. Reclaim expired sessions using two-tier TTL (short for empty sessions, long for loaded projects).
-        table.map.retain(|_, entry| {
+        let verbose = self.verbose;
+        table.map.retain(|sid, entry| {
             let has_project = entry
                 .server
                 .lock()
@@ -97,7 +98,11 @@ impl HttpAppState {
             } else {
                 EMPTY_SESSION_TTL
             };
-            now.saturating_duration_since(entry.last_active) < ttl
+            let keep = now.saturating_duration_since(entry.last_active) < ttl;
+            if !keep && verbose {
+                eprintln!("[quire session] expired sid={sid} has_project={has_project}");
+            }
+            keep
         });
 
         // 2. If still at capacity, evict the oldest EMPTY (no-project) session first so bare
@@ -117,6 +122,9 @@ impl HttpAppState {
                 .min_by_key(|(_, entry)| entry.last_active)
                 .map(|(k, _)| k.clone());
             if let Some(evict_id) = oldest_empty {
+                if verbose {
+                    eprintln!("[quire session] evicted empty sid={evict_id} (capacity)");
+                }
                 table.map.remove(&evict_id);
             } else {
                 let oldest_idle_loaded = table
@@ -128,6 +136,9 @@ impl HttpAppState {
                     .min_by_key(|(_, entry)| entry.last_active)
                     .map(|(k, _)| k.clone());
                 if let Some(evict_id) = oldest_idle_loaded {
+                    if verbose {
+                        eprintln!("[quire session] evicted idle loaded sid={evict_id} (capacity)");
+                    }
                     table.map.remove(&evict_id);
                 } else {
                     return Err(CreateSessionError::AtCapacity);
@@ -780,6 +791,12 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
         }
         ("DELETE", "/mcp") => {
             let removed = state.delete_session(req_session_id.as_deref());
+            if state.verbose {
+                eprintln!(
+                    "[quire session] DELETE /mcp sid={} closed={removed}",
+                    req_session_id.as_deref().unwrap_or("<none>")
+                );
+            }
             write_json(
                 &mut stream,
                 "200 OK",

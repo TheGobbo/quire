@@ -17,7 +17,7 @@ use quire_import_epub::EpubImporter;
 use crate::assets::{
     install_local_craft_asset, install_local_craft_asset_bytes, install_local_font,
     install_local_font_bytes, list_local_assets, load_default_fonts, load_local_craft_assets,
-    remove_local_asset,
+    reload_session_fonts, remove_local_asset,
 };
 use crate::bookshelf::{
     bookshelf_root, delete_from_bookshelf_in, list_bookshelf_in, open_from_bookshelf_in,
@@ -147,7 +147,20 @@ impl McpServer {
             "ping" => Some(json_rpc_ok(id, json!({}))),
             "tools/list" => Some(json_rpc_ok(id, json!({ "tools": tool_definitions() }))),
             "tools/call" => {
-                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                if !params.is_object() {
+                    return Some(json_rpc_error(
+                        id,
+                        -32602,
+                        "invalid params: expected JSON object with string field 'name'",
+                    ));
+                }
+                let Some(name) = params.get("name").and_then(Value::as_str) else {
+                    return Some(json_rpc_error(
+                        id,
+                        -32602,
+                        "invalid params: missing required string field 'name'",
+                    ));
+                };
                 let args = match params.get("arguments") {
                     None | Some(Value::Null) => json!({}),
                     Some(v) if v.is_object() => v.clone(),
@@ -311,6 +324,12 @@ impl McpServer {
                 let mode = opt_str(args, "mode")?.unwrap_or("explicit");
                 let summary = match mode {
                     "explicit" => {
+                        if args.get("node_ids").is_some() {
+                            return Err(
+                                "mode 'explicit' expects 'splits: [{ title, node_ids }]' (pass mode: 'auto' to auto-split top-level 'node_ids')"
+                                    .into(),
+                            );
+                        }
                         reject_unknown_keys(args, &["mode", "splits"])?;
                         let specs: Vec<PhysicalSplitSpec> = parse_field(args, "splits")?;
                         self.session.set_physical_splits(specs).map_err(err_str)?
@@ -368,10 +387,17 @@ impl McpServer {
                         let node_id = NodeId(req_u32(args, "node_id")?);
                         let block_index = req_u32(args, "block_index")? as usize;
                         let new_text = req_str(args, "new_text")?.to_string();
-                        self.session
+                        let res = self
+                            .session
                             .edit_block(node_id, block_index, new_text)
                             .map_err(err_str)?;
-                        Ok(json!({ "ok": true }))
+                        let mut out = json!({ "ok": true, "changed": res.changed });
+                        if !res.warnings.is_empty()
+                            && let Some(obj) = out.as_object_mut()
+                        {
+                            obj.insert("warnings".into(), json!(res.warnings));
+                        }
+                        Ok(out)
                     }
                     "delete_block" => {
                         reject_unknown_keys(args, &["action", "node_id", "block_index"])?;
@@ -879,6 +905,7 @@ impl McpServer {
                             args,
                             &[
                                 "action",
+                                "category",
                                 "path",
                                 "upload_id",
                                 "base64_data",
@@ -886,25 +913,41 @@ impl McpServer {
                                 "overwrite",
                             ],
                         )?;
+                        if let Some(cat) = opt_str(args, "category")?
+                            && cat != "fonts"
+                        {
+                            return Err(
+                                "category must be 'fonts' for action 'register_font'".into()
+                            );
+                        }
                         let overwrite = opt_bool(args, "overwrite", false)?;
-                        let (saved, faces) = if http_ctx.is_some() {
+                        let (saved, stored_name, faces) = if http_ctx.is_some() {
                             let (filename, bytes) =
                                 resolve_input_bytes(args, http_ctx, "font.ttf")?;
-                            let (_, faces) = install_local_font_bytes(
+                            let (dst_path, faces) = install_local_font_bytes(
                                 &mut self.session,
                                 &filename,
                                 bytes,
                                 overwrite,
                             )?;
-                            (None, faces)
+                            let stored = Path::new(&dst_path)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .map(String::from);
+                            (None, stored, faces)
                         } else {
                             let path = Path::new(req_str(args, "path")?);
                             let (saved, faces) =
                                 install_local_font(&mut self.session, path, overwrite)?;
-                            (Some(saved), faces)
+                            let stored = Path::new(&saved)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .map(String::from);
+                            (Some(saved), stored, faces)
                         };
                         Ok(json!({
                             "saved_path": saved,
+                            "filename": stored_name,
                             "faces_added": faces,
                             "loaded_font_families": self.session.font_families()
                         }))
@@ -955,11 +998,23 @@ impl McpServer {
                         let category = req_str(args, "category")?;
                         let asset_id = req_str(args, "asset_id")?;
                         let removed = remove_local_asset(category, asset_id)?;
-                        Ok(json!({
+                        if removed && category == "fonts" {
+                            let _ = reload_session_fonts(&mut self.session);
+                        }
+                        let mut out = json!({
                             "category": category,
                             "asset_id": asset_id,
                             "removed": removed
-                        }))
+                        });
+                        if category == "fonts"
+                            && let Some(obj) = out.as_object_mut()
+                        {
+                            obj.insert(
+                                "loaded_font_families".into(),
+                                json!(self.session.font_families()),
+                            );
+                        }
+                        Ok(out)
                     }
                     _ => Err(
                         "action must be 'list', 'register_font', 'register_asset', or 'remove'"
@@ -1360,9 +1415,9 @@ fn tool_definitions() -> Value {
                             "required": ["title", "node_ids"]
                         }
                     },
-                    "node_ids": { "type": "array", "items": { "type": "integer" } },
+                    "node_ids": { "type": "array", "items": { "type": "integer" }, "description": "Optional list of node or container IDs to split (mode='auto' only; for mode='explicit', pass splits: [{ title, node_ids }])" },
                     "target_pages": { "type": "integer", "minimum": 24, "maximum": 1200, "default": 300 },
-                    "title_prefix": { "type": "string" },
+                    "title_prefix": { "type": "string", "description": "Base title for generated volumes in mode='auto' (defaults to book title; volume numbering is formatted via subtitle_pattern)" },
                     "subtitle_pattern": { "type": "string", "default": "Book {n}", "description": "Supports {n}, {total}, and {volume} placeholders" },
                     "respect_containers": { "type": "boolean", "default": false, "description": "Keep top-level Part/Volume containers intact when splitting" }
                 }
@@ -1630,7 +1685,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "project_archive",
-            "description": "Save or load a portable single-file `.quire` project archive. Over HTTP, `save` returns `download_url` and `load` accepts `upload_id` or `base64_data` (host `path` is stdio-only).",
+            "description": "Save or load a portable single-file `.quire` project archive. Over HTTP, `save` returns `download_url` and `load` accepts `upload_id` or `base64_data` (host `path` is stdio-only). Loading an archive replaces the active session project and clears the in-memory undo/redo stack.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1646,7 +1701,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "bookshelf",
-            "description": "Persist, list, resume, roll back checkpoints, or delete book projects in the local `.quire`-backed Bookshelf so work survives restarts without losing edits.",
+            "description": "Persist, list, resume, roll back checkpoints, or delete book projects in the local `.quire`-backed Bookshelf so work survives restarts without losing edits. Opening a project or checkpoint replaces the active session project and clears the in-memory undo/redo stack.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1857,6 +1912,49 @@ mod tests {
         assert_eq!(
             slug_download_name("Lord of the Mysteries: Vol. 1!", "imposed-a4.pdf"),
             "lord-of-the-mysteries-vol-1-imposed-a4.pdf"
+        );
+
+        // A1c-2-01: Missing or non-object `params` on `tools/call` returns JSON-RPC -32602.
+        let bad_params = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":[]}"#,
+                None,
+            )
+            .unwrap();
+        assert_eq!(bad_params["error"]["code"], -32602);
+        let missing_params = srv
+            .handle_message(r#"{"jsonrpc":"2.0","id":14,"method":"tools/call"}"#, None)
+            .unwrap();
+        assert_eq!(missing_params["error"]["code"], -32602);
+
+        // A1c-1-02: `set_physical_splits` in default explicit mode with `node_ids` returns a clear hint.
+        let split_hint = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"set_physical_splits","arguments":{"node_ids":[1,2]}}}"#,
+                None,
+            )
+            .unwrap();
+        assert_eq!(split_hint["result"]["isError"], true);
+        assert!(
+            split_hint["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("mode: 'auto'")
+        );
+
+        // A1c-1-01: `local_assets register_font` accepts optional `category: "fonts"` (and rejects wrong category).
+        let bad_cat = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"local_assets","arguments":{"action":"register_font","category":"ornaments","base64_data":"AAAA"}}}"#,
+                None,
+            )
+            .unwrap();
+        assert_eq!(bad_cat["result"]["isError"], true);
+        assert!(
+            bad_cat["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("category must be 'fonts'")
         );
     }
 

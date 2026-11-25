@@ -15,7 +15,7 @@ pub const MAX_STORED_FILES: usize = 256;
 pub const MAX_STORE_TOTAL_BYTES: usize = 512 * 1024 * 1024;
 /// Maximum lifetime of an uploaded or downloadable temp artifact before eviction (1 hour).
 pub const MAX_FILE_AGE: Duration = Duration::from_secs(60 * 60);
-const MAX_SAFE_FILENAME_LEN: usize = 120;
+const MAX_SAFE_FILENAME_LEN: usize = 80;
 
 struct StoreInner {
     entries: HashMap<String, StoredFile>,

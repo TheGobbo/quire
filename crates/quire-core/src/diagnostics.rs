@@ -9,8 +9,8 @@ use typst_layout::PagedDocument;
 use crate::images::{DpiSeverity, ImageDiagnostic, inspect_referenced_images};
 use crate::impose::{ImpositionSpec, SignaturePlan, plan_signatures};
 use crate::model::{
-    AssetId, AssetStore, Block, ImageSpec, LayoutSpec, LiteraryNode, NodeId, PageDirection,
-    PhysicalBook, TextDirection,
+    AssetId, AssetStore, Block, ChapterStart, ImageSpec, LayoutSpec, LiteraryNode, NodeId,
+    PageDirection, PhysicalBook, TextDirection,
 };
 use crate::structure::estimate_spine_thickness_mm;
 
@@ -157,7 +157,7 @@ pub fn analyze_document(
     let mut chapters = Vec::with_capacity(order.len());
     let mut short_trailing_pages = Vec::new();
 
-    for node_id in order {
+    for (idx_ord, &node_id) in order.iter().enumerate() {
         let Some(start_pos) = starts.get(&node_id) else {
             continue;
         };
@@ -165,6 +165,11 @@ pub fn analyze_document(
         let start_page = start_pos.page.get();
         let end_page = end_pos.page.get();
         let page_span = end_page.saturating_sub(start_page) + 1;
+        let shares_end_with_next = book.layout.chapter_start == ChapterStart::SamePage
+            && order
+                .get(idx_ord + 1)
+                .and_then(|nid| starts.get(nid))
+                .is_some_and(|next_start| next_start.page.get() == end_page);
 
         let (trailing_lines, trailing_fill_ratio) = if let Some(page) =
             document.pages().get(end_page.saturating_sub(1))
@@ -192,6 +197,7 @@ pub fn analyze_document(
             .is_some_and(|p| has_visual_items(&p.frame));
 
         if page_span > 1
+            && !shares_end_with_next
             && (1..=4).contains(&trailing_lines)
             && !(has_visual_on_end && trailing_fill_ratio > 0.35)
         {
@@ -215,8 +221,16 @@ pub fn analyze_document(
         });
     }
 
+    let mut heading_texts = std::collections::HashSet::new();
+    for node in nodes {
+        let t = node.title.trim();
+        if !t.is_empty() {
+            heading_texts.insert(t.to_string());
+        }
+        collect_heading_texts(&node.blocks, &mut heading_texts);
+    }
     let widows_and_orphans =
-        detect_widows_and_orphans(document, &book.layout, &chapter_start_pages);
+        detect_widows_and_orphans(document, &book.layout, &chapter_start_pages, &heading_texts);
 
     let mut referenced_images = Vec::new();
     for node in nodes {
@@ -338,7 +352,9 @@ pub(crate) fn detect_line_overflows(
     let min_y = layout.margin_top_mm * MM_TO_PT - 1.5;
     let max_y = (layout.trim_height_mm - layout.margin_bottom_mm) * MM_TO_PT + 3.0;
     let trim_w_pt = layout.trim_width_mm * MM_TO_PT;
+    const MAX_REPORTED: usize = 10;
     let mut reported = 0usize;
+    let mut suppressed = 0usize;
 
     for (idx, page) in document.pages().iter().enumerate() {
         let page_num = idx + 1;
@@ -347,40 +363,47 @@ pub(crate) fn detect_line_overflows(
         let allowed_max_x = trim_w_pt - right_margin_pt + 6.0;
         for line in extract_body_lines(&page.frame, min_y, max_y) {
             if line.max_x > allowed_max_x {
-                let over_mm = (line.max_x - (trim_w_pt - right_margin_pt)) / MM_TO_PT;
-                let clipped = if line.max_x > trim_w_pt {
-                    " (clipped past trim edge)"
+                if reported < MAX_REPORTED {
+                    let over_mm = (line.max_x - (trim_w_pt - right_margin_pt)) / MM_TO_PT;
+                    let clipped = if line.max_x > trim_w_pt {
+                        " (clipped past trim edge)"
+                    } else {
+                        ""
+                    };
+                    warnings.push(format!(
+                        "page {page_num}: line overflows right margin by {over_mm:.1} mm{clipped}: \"{}\"",
+                        truncate_snippet(&line.text, 48)
+                    ));
+                    reported += 1;
                 } else {
-                    ""
-                };
-                warnings.push(format!(
-                    "page {page_num}: line overflows right margin by {over_mm:.1} mm{clipped}: \"{}\"",
-                    truncate_snippet(&line.text, 48)
-                ));
-                reported += 1;
-                if reported >= 10 {
-                    return;
+                    suppressed += 1;
                 }
                 break;
             }
             if line.min_x < allowed_min_x {
-                let over_mm = (left_margin_pt - line.min_x) / MM_TO_PT;
-                let clipped = if line.min_x < 0.0 {
-                    " (clipped past trim edge)"
+                if reported < MAX_REPORTED {
+                    let over_mm = (left_margin_pt - line.min_x) / MM_TO_PT;
+                    let clipped = if line.min_x < 0.0 {
+                        " (clipped past trim edge)"
+                    } else {
+                        ""
+                    };
+                    warnings.push(format!(
+                        "page {page_num}: line overflows left margin by {over_mm:.1} mm{clipped}: \"{}\"",
+                        truncate_snippet(&line.text, 48)
+                    ));
+                    reported += 1;
                 } else {
-                    ""
-                };
-                warnings.push(format!(
-                    "page {page_num}: line overflows left margin by {over_mm:.1} mm{clipped}: \"{}\"",
-                    truncate_snippet(&line.text, 48)
-                ));
-                reported += 1;
-                if reported >= 10 {
-                    return;
+                    suppressed += 1;
                 }
                 break;
             }
         }
+    }
+    if suppressed > 0 {
+        warnings.push(format!(
+            "… and {suppressed} more page(s) with line overflows (showing first {MAX_REPORTED})"
+        ));
     }
 }
 
@@ -395,10 +418,36 @@ fn has_visual_items(frame: &Frame) -> bool {
     false
 }
 
-fn collect_node_images(blocks: &[Block], out: &mut Vec<AssetId>) {
+fn collect_heading_texts(blocks: &[Block], out: &mut std::collections::HashSet<String>) {
     for b in blocks {
         match b {
-            Block::Image { asset_id, .. } => out.push(asset_id.clone()),
+            Block::Heading { .. } => {
+                let t = b.plain_text();
+                let trimmed = t.trim();
+                if !trimmed.is_empty() {
+                    out.insert(trimmed.to_string());
+                }
+            }
+            Block::BlockQuote(inner) => collect_heading_texts(inner, out),
+            _ => {}
+        }
+    }
+}
+
+fn collect_node_images(blocks: &[Block], out: &mut Vec<(AssetId, bool)>) {
+    for (idx, b) in blocks.iter().enumerate() {
+        match b {
+            Block::Image {
+                asset_id, caption, ..
+            } => {
+                let has_inline_cap = caption.as_deref().is_some_and(|c| !c.trim().is_empty());
+                let has_paired_cap = !has_inline_cap
+                    && blocks.get(idx + 1).is_some_and(|next| {
+                        matches!(next, Block::Paragraph(_))
+                            && crate::typeset::is_short_figure_caption(&next.plain_text())
+                    });
+                out.push((asset_id.clone(), has_inline_cap || has_paired_cap));
+            }
             Block::BlockQuote(inner) => collect_node_images(inner, out),
             _ => {}
         }
@@ -423,8 +472,15 @@ fn detect_widows_and_orphans(
     document: &PagedDocument,
     layout: &LayoutSpec,
     chapter_start_pages: &std::collections::HashSet<usize>,
+    heading_texts: &std::collections::HashSet<String>,
 ) -> Vec<WidowOrphanIssue> {
     let mut issues = Vec::new();
+    // Without measurable paragraph first-line indentation, layout coordinates alone cannot
+    // distinguish paragraph starts from continuations reliably (avoids false positives on
+    // complete 1-line dialogue paragraphs when `indent_em == 0`).
+    if layout.indent_em < 0.2 {
+        return issues;
+    }
     let min_y = layout.margin_top_mm * MM_TO_PT - 1.5;
     let max_y = (layout.trim_height_mm - layout.margin_bottom_mm) * MM_TO_PT + 3.0;
     let body_w =
@@ -440,6 +496,10 @@ fn detect_widows_and_orphans(
 
     let trim_w_pt = layout.trim_width_mm * MM_TO_PT;
     let is_rtl_text = layout.text_direction == TextDirection::Rtl;
+    let is_heading_line = |line: &LineBox| -> bool {
+        let trimmed = line.text.trim();
+        heading_texts.contains(trimmed)
+    };
     let line_is_unindented = |line: &LineBox, page_num: usize| -> bool {
         let (left_m, right_m) = page_horizontal_margins_pt(page_num, layout);
         if is_rtl_text {
@@ -478,6 +538,8 @@ fn detect_widows_and_orphans(
             let first_unindented = line_is_unindented(first, page_num);
             let second_indented = line_is_indented(second, page_num);
             if prev_near_bottom
+                && !is_heading_line(first)
+                && !is_heading_line(prev_last)
                 && first_unindented
                 && second_indented
                 && first_w > 0.0
@@ -503,7 +565,13 @@ fn detect_widows_and_orphans(
             let next_unindented = line_is_unindented(next_first, next_page_num);
             // Also require the line to actually span most of the line width (not a short 1-line exclamation).
             let last_full_line = (last.max_x - last.min_x) > (body_w - indent_pt) * 0.78;
-            if near_bottom && last_indented && last_full_line && next_unindented {
+            if near_bottom
+                && !is_heading_line(last)
+                && !is_heading_line(next_first)
+                && last_indented
+                && last_full_line
+                && next_unindented
+            {
                 issues.push(WidowOrphanIssue {
                     page: page_num,
                     kind: BreakIssueKind::Orphan,

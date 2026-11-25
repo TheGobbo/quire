@@ -1152,3 +1152,417 @@ fn rtl_arabic_mirrored_folios_sync_warnings_and_japanese_ruby_layout() {
         panic!("expected both ruby annotation and base kanji on frame: {ja_lines:?}");
     }
 }
+
+#[test]
+fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_undo() {
+    let Some(mut fonts) = common::load_test_font() else {
+        return;
+    };
+    for extra in [
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSerifHebrew-Regular.ttf",
+    ] {
+        if let Ok(bytes) = std::fs::read(extra) {
+            fonts.add_font_bytes(bytes);
+        }
+    }
+    let library = new_library();
+
+    // 1. F3b-TH-01: Ornamental heading + tight trim + tall opening image MUST keep Chapter 2
+    //    on an ODD recto page (never stranding #v(14mm) on a blank odd page and pushing heading to even verso!).
+    let tall_png = common::make_png(600, 900);
+    let mut assets = AssetStore::default();
+    assets.insert("OEBPS/tall.png", "image/png", tall_png);
+    let recto_work = Work {
+        metadata: WorkMetadata {
+            title: "Recto Parity Test".into(),
+            authors: vec!["Binder".into()],
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    "Opening chapter prose on page 3.".into(),
+                )])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "Chapter 2: Tall Opening Plate".into(),
+                blocks: vec![
+                    Block::Image {
+                        asset_id: AssetId("OEBPS/tall.png".into()),
+                        alt: "Tall figure".into(),
+                        caption: None,
+                    },
+                    Block::Paragraph(vec![Inline::Text(
+                        "Body prose following the tall opening illustration.".into(),
+                    )]),
+                ],
+                children: Vec::new(),
+            },
+        ],
+        assets,
+        ..Default::default()
+    };
+    let mut recto_book = Project::from_work(recto_work.clone()).volumes[0].clone();
+    recto_book.layout.trim_width_mm = 125.0;
+    recto_book.layout.trim_height_mm = 176.0;
+    recto_book.layout.margin_top_mm = 15.0;
+    recto_book.layout.margin_bottom_mm = 15.0;
+    recto_book.layout.font_size_pt = 12.0;
+    recto_book.layout.leading_pt = 16.0;
+    recto_book.layout.chapter_heading_style = ChapterHeadingStyle::Ornamental;
+    recto_book.layout.chapter_start = ChapterStart::Recto;
+
+    let (_, recto_diag, _) = compile_document_with_library(
+        &recto_work,
+        &recto_book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &BTreeMap::new(),
+        &recto_book.imposition,
+    )
+    .expect("compile tall-image recto test");
+    let ch2 = recto_diag
+        .chapters
+        .iter()
+        .find(|c| c.node_id == NodeId(2))
+        .expect("chapter 2 range");
+    assert_eq!(
+        ch2.start_page % 2,
+        1,
+        "Chapter 2 with tall opening image MUST start on an ODD recto page, got page {}",
+        ch2.start_page
+    );
+    assert!(
+        recto_diag.blank_verso_pages.iter().all(|&p| p % 2 == 0),
+        "blank_verso_pages must never contain an odd recto page: {:?}",
+        recto_diag.blank_verso_pages
+    );
+
+    // 2. D1a-2-01 / D1a-2-02 / F1b-ILL-04 / D1a-2-03: Missing-glyph scan covers title, author,
+    //    TOC title, and image caption_override, while ignoring unused scene_break_glyph.
+    let mut glyph_assets = AssetStore::default();
+    glyph_assets.insert("OEBPS/pic.png", "image/png", common::make_png(200, 200));
+    let glyph_work = Work {
+        metadata: WorkMetadata {
+            title: "བོད Title".into(),    // Tibetan (uncovered in Liberation Serif)
+            authors: vec!["ខ្មែរ".into()], // Khmer
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![
+                Block::Paragraph(vec![Inline::Text("Plain ASCII body text.".into())]),
+                Block::Image {
+                    asset_id: AssetId("OEBPS/pic.png".into()),
+                    alt: "Pic".into(),
+                    caption: None,
+                },
+            ],
+            children: Vec::new(),
+        }],
+        assets: glyph_assets,
+        ..Default::default()
+    };
+    let mut glyph_book = Project::from_work(glyph_work.clone()).volumes[0].clone();
+    glyph_book.toc.enabled = true;
+    glyph_book.toc.title = "ᏣᎳᎩ".into(); // Cherokee in TOC title
+    let mut glyph_ov = BTreeMap::new();
+    glyph_ov.insert(
+        AssetId("OEBPS/pic.png".into()),
+        ImageSpec {
+            caption_override: Some("Caption 🦊".into()),
+            ..Default::default()
+        },
+    );
+    let (_, glyph_diag, _) = compile_document_with_library(
+        &glyph_work,
+        &glyph_book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &glyph_ov,
+        &glyph_book.imposition,
+    )
+    .expect("compile glyph-scan work");
+    let miss_warn = glyph_diag
+        .warnings
+        .iter()
+        .find(|w| w.contains("no glyph in loaded fonts"))
+        .expect("must warn on uncovered title/author/toc/caption_override glyphs");
+    assert!(
+        miss_warn.contains("U+0F56"),
+        "expected Tibetan title glyph in {miss_warn}"
+    );
+
+    // Unused scene_break_glyph with Tibetan characters must NOT warn when no SceneBreak block exists!
+    let clean_work = Work {
+        metadata: WorkMetadata {
+            title: "Clean Book".into(),
+            authors: vec!["Author".into()],
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Ch 1".into(),
+            blocks: vec![Block::Paragraph(vec![Inline::Text(
+                "Plain text only.".into(),
+            )])],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let mut sb_book = Project::from_work(clean_work.clone()).volumes[0].clone();
+    sb_book.layout.scene_break_glyph = "བོད".into();
+    let (_, sb_diag, _) = compile_document_with_library(
+        &clean_work,
+        &sb_book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &BTreeMap::new(),
+        &sb_book.imposition,
+    )
+    .unwrap();
+    assert!(
+        !sb_diag
+            .warnings
+            .iter()
+            .any(|w| w.contains("no glyph in loaded fonts")),
+        "unused scene_break_glyph must not emit false glyph warning: {:?}",
+        sb_diag.warnings
+    );
+
+    // 3. E0-01: Arabic drop cap is skipped with warning; F1a-01: RTL on Latin warns; F2a-01: indent_em=0 has 0 false widows.
+    let ar_work = Work {
+        metadata: WorkMetadata {
+            title: "عربي".into(),
+            language: Some("ar".into()),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "الأول".into(),
+            blocks: vec![Block::Paragraph(vec![Inline::Text(
+                "كان يا ما كان في قديم الزمان حكاية طويلة جدا عن الكتب.".into(),
+            )])],
+            children: Vec::new(),
+        }],
+        source_writing_mode: Some(SourceWritingMode::HorizontalRtl),
+        ..Default::default()
+    };
+    let mut ar_book = Project::from_work(ar_work.clone()).volumes[0].clone();
+    ar_book.layout.drop_cap = DropCapStyle::Typographic {
+        font_family: None,
+        lines: 3,
+        gap_mm: 2.0,
+    };
+    let (_, ar_diag, _) = compile_document_with_library(
+        &ar_work,
+        &ar_book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &BTreeMap::new(),
+        &ar_book.imposition,
+    )
+    .unwrap();
+    assert!(
+        ar_diag
+            .warnings
+            .iter()
+            .any(|w| w.contains("drop_cap skipped") && w.contains("cursive-joining")),
+        "expected Arabic drop_cap skip warning, got {:?}",
+        ar_diag.warnings
+    );
+
+    // RTL on Latin body text warns explicitly (F1a-01).
+    let latin_work = Work {
+        metadata: WorkMetadata {
+            title: "Latin Book".into(),
+            language: Some("en".into()),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![Block::Paragraph(vec![Inline::Text(
+                "This is an English paragraph with well over fifty Latin letters to test script mismatch detection."
+                    .into(),
+            )])],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let mut rtl_latin_book = Project::from_work(latin_work.clone()).volumes[0].clone();
+    rtl_latin_book.layout.text_direction = TextDirection::Rtl;
+    rtl_latin_book.layout.page_direction = PageDirection::Rtl;
+    let (_, rtl_latin_diag, _) = compile_document_with_library(
+        &latin_work,
+        &rtl_latin_book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &BTreeMap::new(),
+        &rtl_latin_book.imposition,
+    )
+    .unwrap();
+    assert!(
+        rtl_latin_diag
+            .warnings
+            .iter()
+            .any(|w| w.contains("predominantly left-to-right script")),
+        "expected RTL-on-Latin script mismatch warning, got {:?}",
+        rtl_latin_diag.warnings
+    );
+
+    // 4. E0-05: Raw Hebrew acronym `צה"ל` does NOT get curled into `”` by Typst smartquotes.
+    let he_work = Work {
+        metadata: WorkMetadata {
+            title: "עברית".into(),
+            language: Some("he".into()),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "פרק".into(),
+            blocks: vec![Block::Paragraph(vec![Inline::Text(
+                "צה\"ל ור' יוסף".into(),
+            )])],
+            children: Vec::new(),
+        }],
+        source_writing_mode: Some(SourceWritingMode::HorizontalRtl),
+        ..Default::default()
+    };
+    let mut he_book = Project::from_work(he_work.clone()).volumes[0].clone();
+    he_book.layout.include_title_page = false;
+    let (he_doc, _, _) = compile_document_with_library(
+        &he_work,
+        &he_book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &BTreeMap::new(),
+        &he_book.imposition,
+    )
+    .unwrap();
+    let he_text: String = common::extract_frame_lines(&he_doc.pages()[0].frame, 0.0, 700.0)
+        .into_iter()
+        .map(|l| l.text)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        !he_text.contains('\u{201D}') && !he_text.contains('\u{2019}'),
+        "Hebrew acronym/geresh must not become curly quotes in Typst output: {he_text:?}"
+    );
+
+    // 5. G1a-ZH-01 (CJK/Thai word counts), F1c-01 (chapter_count vs node_count), E2c-01 (dynamic CJK hint),
+    //    and G3b-01 (delta undo/redo across meta + single-node edits).
+    let cjk_work = Work {
+        metadata: WorkMetadata {
+            title: "紅樓夢".into(),
+            language: Some("zh".into()),
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::FrontMatter,
+                title: "序".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    "滿紙荒唐言一把辛酸淚都云作者痴誰解其中味此開卷第一回也作者自云因曾歷過一番夢幻之後故將真事隱去".into(),
+                )])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "第一回".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    "甄士隱夢幻識通靈賈雨村風塵懷閨秀".into(),
+                )])],
+                children: Vec::new(),
+            },
+        ],
+        ..Default::default()
+    };
+    assert!(
+        cjk_work.total_words() >= 15,
+        "CJK word count must estimate ~2 chars/word, got {}",
+        cjk_work.total_words()
+    );
+    let mut sess = common::make_session(cjk_work, true).unwrap();
+    let st_ltr = sess.inspect_structure(0, 10).unwrap();
+    assert_eq!(st_ltr.chapter_count, 1);
+    assert_eq!(st_ltr.volumes[0].chapter_count, 1);
+    assert_eq!(st_ltr.volumes[0].node_count, 2);
+    assert!(
+        st_ltr
+            .warnings
+            .iter()
+            .any(|w| w.contains("defaulting to horizontal left-bound")),
+        "expected CJK LTR hint when left-bound: {:?}",
+        st_ltr.warnings
+    );
+
+    // Switching to page_direction: rtl clears the CJK LTR hint AND tests delta undo/redo!
+    sess.set_typography(
+        1,
+        TypographyPatch {
+            page_direction: Some(PageDirection::Rtl),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let st_rtl = sess.inspect_structure(0, 10).unwrap();
+    assert!(
+        !st_rtl
+            .warnings
+            .iter()
+            .any(|w| w.contains("defaulting to horizontal left-bound")),
+        "CJK LTR hint must vanish once switched to rtl: {:?}",
+        st_rtl.warnings
+    );
+    let vol_view = sess.get_volume_settings(1).unwrap();
+    assert_eq!(vol_view.chapter_count, 1);
+    assert_eq!(vol_view.node_count, 2);
+
+    // Edit chapter 2 text, undo both text + typography, then redo both!
+    let edit_res = sess
+        .edit_block(NodeId(2), 0, "甄士隱夢幻識通靈。".into())
+        .unwrap();
+    assert!(edit_res.changed);
+    assert_eq!(sess.undo_depth(), 2);
+    // No-op edit_block must NOT push undo or clear redo!
+    sess.undo().unwrap();
+    assert_eq!(sess.redo_depth(), 1);
+    let noop = sess
+        .edit_block(NodeId(2), 0, "甄士隱夢幻識通靈賈雨村風塵懷閨秀".into())
+        .unwrap();
+    assert!(!noop.changed);
+    assert_eq!(sess.redo_depth(), 1, "no-op edit must preserve redo stack");
+    sess.redo().unwrap();
+    assert_eq!(
+        sess.read_chapter(NodeId(2), 0, 10).unwrap().blocks[0].text,
+        "甄士隱夢幻識通靈。"
+    );
+    sess.undo().unwrap();
+    sess.undo().unwrap();
+    assert_eq!(
+        sess.get_volume_settings(1).unwrap().layout.page_direction,
+        PageDirection::Ltr
+    );
+}

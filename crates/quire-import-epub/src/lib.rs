@@ -11,8 +11,7 @@ use zip::ZipArchive;
 use quire_core::importer::{ImportError, Importer};
 use quire_core::model::{
     AssetId, Block, Inline, LiteraryNode, NodeId, NodeKind, PageDirection, SourceWritingMode,
-    TextDirection, Work, WorkMetadata, is_cjk_traditionally_vertical_language, is_rtl_language,
-    primary_lang_subtag,
+    TextDirection, Work, WorkMetadata, is_rtl_language, primary_lang_subtag,
 };
 
 /// Per-entry decompressed byte limit inside an EPUB (64 MiB).
@@ -101,6 +100,7 @@ impl Importer for EpubImporter {
             &mut import_warnings,
         )?;
         let opf = parse_opf(&opf_xml, &opf_dir)?;
+        import_warnings.extend(opf.warnings.iter().cloned());
 
         let toc_entries = load_toc(
             &mut archive,
@@ -127,13 +127,14 @@ impl Importer for EpubImporter {
             import_warnings: Vec::new(),
         };
 
-        let mut any_vertical_css = scan_css_vertical_writing_mode(
-            &mut archive,
-            &zip_index,
-            &opf.manifest,
-            &mut budget,
-            &mut import_warnings,
-        );
+        let mut any_vertical_css = opf.primary_writing_mode == Some(SourceWritingMode::VerticalRl)
+            || scan_css_vertical_writing_mode(
+                &mut archive,
+                &zip_index,
+                &opf.manifest,
+                &mut budget,
+                &mut import_warnings,
+            );
         let mut rtl_files = 0usize;
         let mut ltr_files = 0usize;
         let mut xhtml_lang_counts: HashMap<String, (String, usize)> = HashMap::new();
@@ -326,11 +327,21 @@ impl Importer for EpubImporter {
         let eff_lang = work.effective_language().unwrap_or("").to_string();
         if any_vertical_css {
             work.source_writing_mode = Some(SourceWritingMode::VerticalRl);
-            import_warnings.push(
-                "EPUB CSS declares vertical-rl (tategaki) writing mode; Typst 0.15 does not yet support native vertical text layout, so Quire will typeset horizontally (set page_direction: 'rtl' if you want right-bound pages)"
-                    .into(),
-            );
-        } else if (rtl_files > 0 && rtl_files >= ltr_files) || is_rtl_language(&eff_lang) {
+            if opf.page_progression_direction == Some(PageDirection::Rtl) {
+                import_warnings.push(
+                    "EPUB declares vertical-rl (tategaki) writing mode with right-bound page progression; Typst 0.15 does not yet support native vertical text layout, so Quire will typeset horizontally with right-bound pages (page_direction: 'rtl')"
+                        .into(),
+                );
+            } else {
+                import_warnings.push(
+                    "EPUB declares vertical-rl (tategaki) writing mode; Typst 0.15 does not yet support native vertical text layout, so Quire will typeset horizontally (set page_direction: 'rtl' if you want right-bound pages)"
+                        .into(),
+                );
+            }
+        } else if (rtl_files > 0 && rtl_files >= ltr_files)
+            || opf.primary_writing_mode == Some(SourceWritingMode::HorizontalRtl)
+            || is_rtl_language(&eff_lang)
+        {
             work.source_writing_mode = Some(SourceWritingMode::HorizontalRtl);
             if opf.page_progression_direction == Some(PageDirection::Ltr) {
                 import_warnings.push(
@@ -338,21 +349,17 @@ impl Importer for EpubImporter {
                         .into(),
                 );
             }
-        } else if ltr_files > 0 || opf.page_progression_direction == Some(PageDirection::Ltr) {
+        } else if ltr_files > 0
+            || opf.primary_writing_mode == Some(SourceWritingMode::HorizontalLtr)
+            || opf.page_progression_direction == Some(PageDirection::Ltr)
+        {
             work.source_writing_mode = Some(SourceWritingMode::HorizontalLtr);
         }
 
-        if is_cjk_traditionally_vertical_language(&eff_lang)
-            && work.source_writing_mode != Some(SourceWritingMode::VerticalRl)
-            && opf.page_progression_direction.is_none()
-        {
-            import_warnings.push(format!(
-                "EPUB language '{eff_lang}' has no OPF page-progression-direction or vertical CSS; defaulting to horizontal left-bound (LTR) layout — set page_direction: 'rtl' if you prefer right-bound pages"
-            ));
-        }
-
         if work.tree.is_empty() {
-            import_warnings.push("EPUB spine contains no readable XHTML chapters".into());
+            return Err(ImportError::InvalidStructure(
+                "EPUB spine contains no readable XHTML chapters".into(),
+            ));
         }
         if work.metadata.title.is_empty() {
             work.metadata.title = "Untitled".to_string();
@@ -383,6 +390,8 @@ struct OpfData {
     manifest_by_path: HashMap<String, String>,
     spine: Vec<String>,
     page_progression_direction: Option<PageDirection>,
+    primary_writing_mode: Option<SourceWritingMode>,
+    warnings: Vec<String>,
     toc_id: Option<String>,
     nav_path: Option<String>,
 }
@@ -569,6 +578,8 @@ fn parse_opf(xml: &str, opf_dir: &str) -> Result<OpfData, ImportError> {
     let mut manifest_by_path = HashMap::new();
     let mut spine = Vec::new();
     let mut page_progression_direction = None;
+    let mut primary_writing_mode = None;
+    let mut warnings = Vec::new();
     let mut toc_id = None;
     let mut nav_path = None;
 
@@ -586,12 +597,18 @@ fn parse_opf(xml: &str, opf_dir: &str) -> Result<OpfData, ImportError> {
                     "spine" => {
                         toc_id = attr_value(&e, "toc");
                         if let Some(ppd) = attr_value(&e, "page-progression-direction") {
-                            page_progression_direction =
-                                match ppd.trim().to_ascii_lowercase().as_str() {
-                                    "rtl" => Some(PageDirection::Rtl),
-                                    "ltr" => Some(PageDirection::Ltr),
-                                    _ => None,
-                                };
+                            let norm = ppd.trim().to_ascii_lowercase();
+                            page_progression_direction = match norm.as_str() {
+                                "rtl" => Some(PageDirection::Rtl),
+                                "ltr" => Some(PageDirection::Ltr),
+                                "" | "default" => None,
+                                _ => {
+                                    warnings.push(format!(
+                                        "OPF spine declares unrecognized page-progression-direction='{ppd}'; ignoring"
+                                    ));
+                                    None
+                                }
+                            };
                         }
                     }
                     "item" => register_manifest_item(
@@ -605,6 +622,16 @@ fn parse_opf(xml: &str, opf_dir: &str) -> Result<OpfData, ImportError> {
                         if let Some(idref) = attr_value(&e, "idref") {
                             spine.push(idref);
                         }
+                    }
+                    "meta" if in_metadata => {
+                        inspect_writing_mode_meta(
+                            &e,
+                            "OPF metadata",
+                            &mut primary_writing_mode,
+                            &mut warnings,
+                        );
+                        current_meta_tag = Some(tag.to_string());
+                        meta_text.clear();
                     }
                     _ if in_metadata => {
                         current_meta_tag = Some(tag.to_string());
@@ -625,6 +652,14 @@ fn parse_opf(xml: &str, opf_dir: &str) -> Result<OpfData, ImportError> {
                     if let Some(idref) = attr_value(&e, "idref") {
                         spine.push(idref);
                     }
+                }
+                "meta" if in_metadata => {
+                    inspect_writing_mode_meta(
+                        &e,
+                        "OPF metadata",
+                        &mut primary_writing_mode,
+                        &mut warnings,
+                    );
                 }
                 _ => {}
             },
@@ -669,9 +704,40 @@ fn parse_opf(xml: &str, opf_dir: &str) -> Result<OpfData, ImportError> {
         manifest_by_path,
         spine,
         page_progression_direction,
+        primary_writing_mode,
+        warnings,
         toc_id,
         nav_path,
     })
+}
+
+fn inspect_writing_mode_meta(
+    e: &BytesStart<'_>,
+    origin: &str,
+    out_mode: &mut Option<SourceWritingMode>,
+    warnings: &mut Vec<String>,
+) {
+    let Some(name) = attr_value(e, "name") else {
+        return;
+    };
+    if !name.trim().eq_ignore_ascii_case("primary-writing-mode") {
+        return;
+    }
+    let Some(content) = attr_value(e, "content") else {
+        return;
+    };
+    let norm = content.trim().to_ascii_lowercase();
+    match norm.as_str() {
+        "vertical-rl" | "tb-rl" => *out_mode = Some(SourceWritingMode::VerticalRl),
+        "horizontal-rl" => *out_mode = Some(SourceWritingMode::HorizontalRtl),
+        "horizontal-lr" | "horizontal-tb" => *out_mode = Some(SourceWritingMode::HorizontalLtr),
+        "" => {}
+        _ => {
+            warnings.push(format!(
+                "{origin} declares unrecognized primary-writing-mode='{content}'; ignoring"
+            ));
+        }
+    }
 }
 
 fn register_manifest_item(
@@ -902,6 +968,19 @@ fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
                             "rb" if ruby.active => ruby.start_rb(),
                             "rt" if ruby.active => ruby.start_rt(),
                             "rp" if ruby.active => ruby.in_rp = true,
+                            "span" => {
+                                if !ruby.active {
+                                    if classify_ruby_span(&e, false)
+                                        == Some(RubySpanRole::Container)
+                                    {
+                                        ruby.start_span();
+                                    }
+                                } else {
+                                    let role =
+                                        classify_ruby_span(&e, true).unwrap_or(RubySpanRole::Other);
+                                    ruby.enter_span(role);
+                                }
+                            }
                             "em" | "i" => em_depth += 1,
                             "strong" | "b" => strong_depth += 1,
                             "sup" => sup_depth += 1,
@@ -958,6 +1037,9 @@ fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
                                 sup_depth,
                                 sub_depth,
                             );
+                        }
+                        "span" if !ruby.span_stack.is_empty() => {
+                            ruby.leave_span(&mut buf, em_depth, strong_depth, sup_depth, sub_depth);
                         }
                         "em" | "i" => em_depth = em_depth.saturating_sub(1),
                         "strong" | "b" => strong_depth = strong_depth.saturating_sub(1),
@@ -1215,6 +1297,13 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     continue;
                 }
                 if in_head {
+                    if tag == "meta" {
+                        let mut meta_mode = None;
+                        inspect_writing_mode_meta(&e, source_path, &mut meta_mode, import_warnings);
+                        if meta_mode == Some(SourceWritingMode::VerticalRl) {
+                            doc_meta.has_vertical_style = true;
+                        }
+                    }
                     continue;
                 }
                 if skip_depth > 0 {
@@ -1531,6 +1620,24 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     "rb" if ruby.active => ruby.start_rb(),
                     "rt" if ruby.active => ruby.start_rt(),
                     "rp" if ruby.active => ruby.in_rp = true,
+                    "span" => {
+                        if !ruby.active {
+                            if classify_ruby_span(&e, false) == Some(RubySpanRole::Container) {
+                                if !in_cell
+                                    && !in_list_item
+                                    && table_depth == 0
+                                    && !active_para
+                                    && active_heading.is_none()
+                                {
+                                    active_para = true;
+                                }
+                                ruby.start_span();
+                            }
+                        } else {
+                            let role = classify_ruby_span(&e, true).unwrap_or(RubySpanRole::Other);
+                            ruby.enter_span(role);
+                        }
+                    }
                     "hr" if table_depth == 0 => {
                         flush_text_block(
                             &mut active_heading,
@@ -1588,7 +1695,18 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                 }
             }
             Ok(Event::Empty(e)) => {
-                if in_head || skip_depth > 0 || footnote_aside_depth > 0 || noteref_depth > 0 {
+                if in_head {
+                    let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                    if tag == "meta" {
+                        let mut meta_mode = None;
+                        inspect_writing_mode_meta(&e, source_path, &mut meta_mode, import_warnings);
+                        if meta_mode == Some(SourceWritingMode::VerticalRl) {
+                            doc_meta.has_vertical_style = true;
+                        }
+                    }
+                    continue;
+                }
+                if skip_depth > 0 || footnote_aside_depth > 0 || noteref_depth > 0 {
                     continue;
                 }
                 let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
@@ -1933,6 +2051,16 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         };
                         ruby.finish_into(target, em_depth, strong_depth, sup_depth, sub_depth);
                     }
+                    "span" if !ruby.span_stack.is_empty() => {
+                        let target = if in_cell {
+                            &mut cell_inlines
+                        } else if in_list_item {
+                            &mut list_item_inlines
+                        } else {
+                            &mut inlines
+                        };
+                        ruby.leave_span(target, em_depth, strong_depth, sup_depth, sub_depth);
+                    }
                     "em" | "i" => em_depth = em_depth.saturating_sub(1),
                     "strong" | "b" => strong_depth = strong_depth.saturating_sub(1),
                     "sup" => sup_depth = sup_depth.saturating_sub(1),
@@ -2098,6 +2226,34 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
     Ok((sections, doc_meta))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RubySpanRole {
+    Container,
+    Rb,
+    Rt,
+    Rp,
+    Other,
+}
+
+fn classify_ruby_span(e: &BytesStart<'_>, ruby_active: bool) -> Option<RubySpanRole> {
+    let cls = attr_value(e, "class")?;
+    let mut role = None;
+    for tok in cls.split_whitespace() {
+        match tok.to_ascii_lowercase().as_str() {
+            "ruby" if !ruby_active => return Some(RubySpanRole::Container),
+            "xhtml_rb" | "rb" if ruby_active => role = Some(RubySpanRole::Rb),
+            "xhtml_rt" | "rt" if ruby_active => role = Some(RubySpanRole::Rt),
+            "xhtml_rp" | "rp" if ruby_active => role = Some(RubySpanRole::Rp),
+            _ => {}
+        }
+    }
+    if ruby_active {
+        Some(role.unwrap_or(RubySpanRole::Other))
+    } else {
+        None
+    }
+}
+
 #[derive(Default)]
 struct RubyState {
     active: bool,
@@ -2106,6 +2262,7 @@ struct RubyState {
     base: String,
     rt: String,
     pairs: Vec<(String, String)>,
+    span_stack: Vec<RubySpanRole>,
 }
 
 impl RubyState {
@@ -2116,11 +2273,49 @@ impl RubyState {
         self.base.clear();
         self.rt.clear();
         self.pairs.clear();
+        self.span_stack.clear();
     }
 
     fn start(&mut self) {
         self.reset();
         self.active = true;
+    }
+
+    fn start_span(&mut self) {
+        self.reset();
+        self.active = true;
+        self.span_stack.push(RubySpanRole::Container);
+    }
+
+    fn enter_span(&mut self, role: RubySpanRole) {
+        match role {
+            RubySpanRole::Rb => self.start_rb(),
+            RubySpanRole::Rt => self.start_rt(),
+            RubySpanRole::Rp => self.in_rp = true,
+            RubySpanRole::Container | RubySpanRole::Other => {}
+        }
+        self.span_stack.push(role);
+    }
+
+    fn leave_span(
+        &mut self,
+        target: &mut Vec<Inline>,
+        em_depth: usize,
+        strong_depth: usize,
+        sup_depth: usize,
+        sub_depth: usize,
+    ) {
+        let Some(role) = self.span_stack.pop() else {
+            return;
+        };
+        match role {
+            RubySpanRole::Rp => self.in_rp = false,
+            RubySpanRole::Rt => self.end_rt(),
+            RubySpanRole::Container => {
+                self.finish_into(target, em_depth, strong_depth, sup_depth, sub_depth);
+            }
+            RubySpanRole::Rb | RubySpanRole::Other => {}
+        }
     }
 
     fn start_rb(&mut self) {
@@ -3327,13 +3522,13 @@ mod tests {
         );
 
         // 2. Japanese EPUB with OPF `page-progression-direction="rtl"`, CSS `writing-mode: vertical-rl`,
-        //    and both `<rb>/<rp>/<rt>` and shorthand HTML5 `<ruby>漢字<rt>かんじ</rt></ruby>` markup.
+        //    both `<rb>/<rp>/<rt>` & shorthand HTML5 `<ruby>`, AND Gutenberg `<span class="ruby"><span class="xhtml_rb">`.
         let ja_bytes = build_epub(
             "ja",
             r#" page-progression-direction="rtl""#,
             Some("/* comment */ html { -epub-writing-mode: vertical-rl; }"),
             r#"xml:lang="ja""#,
-            "<p><ruby><rb>吾輩</rb><rp>（</rp><rt>わがはい</rt><rp>）</rp></ruby>は<ruby>猫<rt>ねこ</rt></ruby>である。</p>",
+            r#"<p><ruby><rb>吾輩</rb><rp>（</rp><rt>わがはい</rt><rp>）</rp></ruby>は<ruby>猫<rt>ねこ</rt></ruby>と<span class="ruby"><span class="xhtml_rb">佐伯</span><span class="rp">（</span><span class="rt">さへぎ</span><span class="rp">）</span></span>である。</p>"#,
         );
         let ja_work = EpubImporter
             .import(&ja_bytes)
@@ -3347,10 +3542,19 @@ mod tests {
             ja_work
                 .import_warnings
                 .iter()
-                .any(|w| w.contains("vertical-rl") && w.contains("Typst 0.15")),
-            "expected explicit vertical-rl fallback warning, got {:?}",
+                .any(|w| w.contains("vertical-rl") && w.contains("right-bound pages")),
+            "expected explicit vertical-rl + rtl notice, got {:?}",
             ja_work.import_warnings
         );
+        // E1c-02: OPF page-progression-direction="rtl" MUST be honored even with vertical-rl CSS!
+        let ja_proj = Project::from_work(ja_work.clone());
+        assert_eq!(ja_proj.volumes[0].layout.text_direction, TextDirection::Ltr);
+        assert_eq!(ja_proj.volumes[0].layout.page_direction, PageDirection::Rtl);
+        assert_eq!(
+            ja_proj.volumes[0].imposition.page_direction,
+            PageDirection::Rtl
+        );
+
         let Block::Paragraph(ref inlines) = ja_work.tree[0].blocks[0] else {
             panic!("expected paragraph block");
         };
@@ -3368,10 +3572,17 @@ mod tests {
             )),
             "expected parsed shorthand Ruby(猫, ねこ), got {inlines:?}"
         );
+        assert!(
+            inlines.iter().any(|i| matches!(
+                i,
+                Inline::Ruby { base, annotation } if base == "佐伯" && annotation == "さへぎ"
+            )),
+            "expected parsed Gutenberg span-ruby Ruby(佐伯, さへぎ), got {inlines:?}"
+        );
         let plain = ja_work.tree[0].blocks[0].plain_text();
         assert_eq!(
-            plain, "吾輩は猫である。",
-            "fallback <rp> parens must be stripped cleanly"
+            plain, "吾輩は猫と佐伯である。",
+            "fallback <rp>/<span class=rp> parens and span-ruby rt readings must not inline-flatten"
         );
 
         // 3. Polish OPF (`pl`) with Gutenberg boilerplate XHTML (`xml:lang="en"`) must keep `pl`!
@@ -3386,5 +3597,65 @@ mod tests {
         assert_eq!(pl_work.detected_language, None);
         assert_eq!(pl_work.effective_language(), Some("pl"));
         assert!(pl_work.import_warnings.is_empty());
+
+        // 4. A2a-1-03 & A2a-1-04: `<meta name="primary-writing-mode" content="vertical-rl"/>`
+        //    detected cleanly, and unrecognized `page-progression-direction` surfaces a warning.
+        let mut pwm_buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut pwm_buf);
+            let opts = SimpleFileOptions::default();
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+            zw.start_file("OEBPS/content.opf", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>PWM</dc:title><dc:language>ja</dc:language><meta name="primary-writing-mode" content="vertical-rl"/></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine page-progression-direction="sideways"><itemref idref="c1"/></spine></package>"#,
+            )
+            .unwrap();
+            zw.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+            zw.write_all(r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body><p>本文</p></body></html>"#.as_bytes()).unwrap();
+            zw.finish().unwrap();
+        }
+        let pwm_work = EpubImporter.import(&pwm_buf.into_inner()).unwrap();
+        assert_eq!(
+            pwm_work.source_writing_mode,
+            Some(SourceWritingMode::VerticalRl)
+        );
+        assert!(
+            pwm_work
+                .import_warnings
+                .iter()
+                .any(|w| w.contains("vertical-rl"))
+        );
+        assert!(
+            pwm_work
+                .import_warnings
+                .iter()
+                .any(|w| w.contains("unrecognized page-progression-direction='sideways'"))
+        );
+
+        // 5. A1a-1-01: Spineless 0-chapter EPUB is rejected cleanly rather than creating an empty project.
+        let mut empty_buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut empty_buf);
+            let opts = SimpleFileOptions::default();
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+            zw.start_file("OEBPS/content.opf", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Empty</dc:title></metadata><manifest/><spine/></package>"#,
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        let err = EpubImporter
+            .import(&empty_buf.into_inner())
+            .expect_err("spineless 0-chapter EPUB must fail import");
+        assert!(err.to_string().contains("no readable XHTML chapters"));
     }
 }

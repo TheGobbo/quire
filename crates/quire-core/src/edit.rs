@@ -2,7 +2,14 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Block, Inline, LiteraryNode, NodeId, NodeKind, Work};
+use crate::model::{Block, Inline, LiteraryNode, NodeId, NodeKind, Work, primary_lang_subtag};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditBlockResult {
+    pub changed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadableBlock {
@@ -100,13 +107,16 @@ pub fn read_chapter(
     })
 }
 
-/// Replaces the text of a single block (paragraph, heading, or image caption) cleanly.
+/// Updates the text of a single block (paragraph, heading, or image caption) cleanly.
+/// Returns `changed: false` on a no-op edit without destroying inline ruby/styling, and
+/// splices only the changed character span so untouched `Inline::Ruby`, `Emphasis`, `Strong`,
+/// `Superscript`, `Subscript`, and `Footnote` nodes survive targeted typo fixes.
 pub fn edit_block_text(
     work: &mut Work,
     node_id: NodeId,
     block_index: usize,
     new_text: String,
-) -> Result<(), String> {
+) -> Result<EditBlockResult, String> {
     let node = work
         .find_node_mut(node_id)
         .ok_or_else(|| format!("node {} not found", node_id.0))?;
@@ -122,27 +132,265 @@ pub fn edit_block_text(
         .ok_or_else(|| format!("block index {block_index} out of bounds"))?;
 
     match block {
-        Block::Paragraph(inlines) => {
-            *inlines = vec![Inline::Text(new_text)];
-            Ok(())
-        }
-        Block::Heading { content, .. } => {
-            *content = vec![Inline::Text(new_text)];
-            Ok(())
+        Block::Paragraph(inlines)
+        | Block::Heading {
+            content: inlines, ..
+        } => {
+            let old_plain = plain_text_of_inlines(inlines);
+            if new_text == old_plain {
+                return Ok(EditBlockResult {
+                    changed: false,
+                    warnings: Vec::new(),
+                });
+            }
+            let warnings = splice_inlines_preserving_structure(inlines, &old_plain, &new_text);
+            Ok(EditBlockResult {
+                changed: true,
+                warnings,
+            })
         }
         Block::Image { caption, .. } => {
-            *caption = if new_text.trim().is_empty() {
+            let next = if new_text.trim().is_empty() {
                 None
             } else {
                 Some(new_text)
             };
-            Ok(())
+            if *caption == next {
+                return Ok(EditBlockResult {
+                    changed: false,
+                    warnings: Vec::new(),
+                });
+            }
+            *caption = next;
+            Ok(EditBlockResult {
+                changed: true,
+                warnings: Vec::new(),
+            })
         }
         _ => Err(
             "cannot set plain text on a scene_break, list, table, or nested blockquote directly"
                 .into(),
         ),
     }
+}
+
+fn plain_text_of_inlines(inlines: &[Inline]) -> String {
+    let mut s = String::new();
+    for i in inlines {
+        i.plain_text(&mut s);
+    }
+    s
+}
+
+fn inline_plain_char_len(inline: &Inline) -> usize {
+    let mut s = String::new();
+    inline.plain_text(&mut s);
+    s.chars().count()
+}
+
+/// Applies the minimal single-span character diff between `old_plain` and `new_text` directly
+/// inside `inlines`, keeping every untouched `Inline::Ruby`, `Emphasis`, `Strong`, `Footnote`,
+/// `Superscript`, `Subscript`, and `LineBreak` node completely intact.
+fn splice_inlines_preserving_structure(
+    inlines: &mut Vec<Inline>,
+    old_plain: &str,
+    new_text: &str,
+) -> Vec<String> {
+    let old_chars: Vec<char> = old_plain.chars().collect();
+    let new_chars: Vec<char> = new_text.chars().collect();
+
+    let mut prefix = 0usize;
+    while prefix < old_chars.len()
+        && prefix < new_chars.len()
+        && old_chars[prefix] == new_chars[prefix]
+    {
+        prefix += 1;
+    }
+
+    let mut suffix = 0usize;
+    while suffix + prefix < old_chars.len()
+        && suffix + prefix < new_chars.len()
+        && old_chars[old_chars.len() - 1 - suffix] == new_chars[new_chars.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let old_start = prefix;
+    let old_end = old_chars.len() - suffix;
+    let replacement: String = new_chars[prefix..new_chars.len() - suffix].iter().collect();
+
+    struct SpliceCtx<'a> {
+        old_start: usize,
+        old_end: usize,
+        replacement: &'a str,
+        inserted: bool,
+        lost_ruby: usize,
+        lost_footnotes: usize,
+    }
+
+    fn splice_str(s: &str, node_start: usize, ctx: &mut SpliceCtx<'_>) -> String {
+        let chars: Vec<char> = s.chars().collect();
+        let node_end = node_start + chars.len();
+        let cut_start = ctx.old_start.clamp(node_start, node_end) - node_start;
+        let cut_end = ctx.old_end.clamp(node_start, node_end) - node_start;
+        let mut out = String::with_capacity(s.len() + ctx.replacement.len());
+        out.extend(&chars[..cut_start]);
+        if !ctx.inserted {
+            out.push_str(ctx.replacement);
+            ctx.inserted = true;
+        }
+        out.extend(&chars[cut_end..]);
+        out
+    }
+
+    fn walk(nodes: Vec<Inline>, pos: &mut usize, ctx: &mut SpliceCtx<'_>) -> Vec<Inline> {
+        let mut out = Vec::with_capacity(nodes.len() + 1);
+        for node in nodes {
+            // Handle pure insertion landing cleanly at a node boundary before a non-Text node
+            // (so inserting adjacent to an Inline::Ruby or Inline::Footnote leaves it untouched).
+            if ctx.old_start == ctx.old_end
+                && !ctx.inserted
+                && *pos == ctx.old_start
+                && !matches!(node, Inline::Text(_))
+            {
+                if !ctx.replacement.is_empty() {
+                    out.push(Inline::Text(ctx.replacement.to_string()));
+                }
+                ctx.inserted = true;
+            }
+
+            let len = inline_plain_char_len(&node);
+            let node_start = *pos;
+            let node_end = node_start + len;
+
+            // Entirely before or entirely after the edited range (and not a pure insertion inside it).
+            let untouched = if ctx.old_start == ctx.old_end {
+                ctx.inserted || ctx.old_start < node_start || ctx.old_start > node_end
+            } else {
+                node_end <= ctx.old_start || node_start >= ctx.old_end
+            };
+
+            if untouched {
+                out.push(node);
+                *pos = node_end;
+                continue;
+            }
+
+            // Pure insertion at the exact end of a non-Text node: keep the node untouched and
+            // let the next boundary (or trailing flush) emit the inserted text.
+            if ctx.old_start == ctx.old_end
+                && ctx.old_start == node_end
+                && !matches!(node, Inline::Text(_))
+            {
+                out.push(node);
+                *pos = node_end;
+                continue;
+            }
+
+            match node {
+                Inline::Text(s) => {
+                    let next = splice_str(&s, node_start, ctx);
+                    if !next.is_empty() {
+                        out.push(Inline::Text(next));
+                    }
+                    *pos = node_end;
+                }
+                Inline::Superscript(s) => {
+                    let next = splice_str(&s, node_start, ctx);
+                    if !next.is_empty() {
+                        out.push(Inline::Superscript(next));
+                    }
+                    *pos = node_end;
+                }
+                Inline::Subscript(s) => {
+                    let next = splice_str(&s, node_start, ctx);
+                    if !next.is_empty() {
+                        out.push(Inline::Subscript(next));
+                    }
+                    *pos = node_end;
+                }
+                Inline::Emphasis(children) => {
+                    let next = walk(children, pos, ctx);
+                    if !next.is_empty() {
+                        out.push(Inline::Emphasis(next));
+                    }
+                }
+                Inline::Strong(children) => {
+                    let next = walk(children, pos, ctx);
+                    if !next.is_empty() {
+                        out.push(Inline::Strong(next));
+                    }
+                }
+                Inline::Ruby { base, .. } => {
+                    ctx.lost_ruby += 1;
+                    let next = splice_str(&base, node_start, ctx);
+                    if !next.is_empty() {
+                        out.push(Inline::Text(next));
+                    }
+                    *pos = node_end;
+                }
+                Inline::Footnote(children) => {
+                    ctx.lost_footnotes += 1;
+                    let mut fn_plain = String::new();
+                    Inline::Footnote(children).plain_text(&mut fn_plain);
+                    let next = splice_str(&fn_plain, node_start, ctx);
+                    if !next.is_empty() {
+                        out.push(Inline::Text(next));
+                    }
+                    *pos = node_end;
+                }
+                Inline::LineBreak => {
+                    if !ctx.inserted {
+                        if !ctx.replacement.is_empty() {
+                            out.push(Inline::Text(ctx.replacement.to_string()));
+                        }
+                        ctx.inserted = true;
+                    }
+                    *pos = node_end;
+                }
+            }
+        }
+        out
+    }
+
+    let mut ctx = SpliceCtx {
+        old_start,
+        old_end,
+        replacement: &replacement,
+        inserted: false,
+        lost_ruby: 0,
+        lost_footnotes: 0,
+    };
+    let mut pos = 0usize;
+    let orig = std::mem::take(inlines);
+    let mut next = walk(orig, &mut pos, &mut ctx);
+    let (inserted, lost_ruby, lost_footnotes) = (ctx.inserted, ctx.lost_ruby, ctx.lost_footnotes);
+    if !inserted && !replacement.is_empty() {
+        next.push(Inline::Text(replacement));
+    }
+
+    let mut warnings = Vec::new();
+    if plain_text_of_inlines(&next) != new_text {
+        *inlines = vec![Inline::Text(new_text.to_string())];
+        warnings.push(
+            "block structure could not be partially spliced; replaced block with plain text".into(),
+        );
+    } else {
+        *inlines = next;
+        if lost_ruby > 0 {
+            warnings.push(format!(
+                "edited span overlapped {} ruby/furigana annotation(s) which were replaced by plain text; untouched ruby annotations in this block were preserved",
+                lost_ruby
+            ));
+        }
+        if lost_footnotes > 0 {
+            warnings.push(format!(
+                "edited span overlapped {} inline footnote(s) which were flattened to plain text",
+                lost_footnotes
+            ));
+        }
+    }
+    warnings
 }
 
 /// Deletes a specific block (e.g. an inline scraper ad or Gutenberg header line).
@@ -334,16 +582,19 @@ pub fn apply_smart_typography(
         samples: Vec::new(),
     };
 
+    let lang = work.effective_language().map(str::to_string);
+
     fn walk(
         nodes: &mut [LiteraryNode],
         scope: Option<&HashSet<NodeId>>,
+        lang: Option<&str>,
         dry_run: bool,
         report: &mut TypographyCleanReport,
     ) {
         for node in nodes {
             let in_scope = scope.map(|s| s.contains(&node.id)).unwrap_or(true);
             if in_scope {
-                let cleaned_title = smarten_text(&node.title);
+                let cleaned_title = smarten_text_for_lang(&node.title, lang);
                 if cleaned_title != node.title {
                     if report.samples.len() < MAX_SAMPLES {
                         let (b, a) = excerpt_diff_pair(&node.title, &cleaned_title, 140);
@@ -363,7 +614,7 @@ pub fn apply_smart_typography(
                     let before_text = block.plain_text();
                     let changed = if dry_run {
                         let mut clone = block.clone();
-                        let ch = smarten_block(&mut clone);
+                        let ch = smarten_block(&mut clone, lang);
                         if ch && report.samples.len() < MAX_SAMPLES {
                             let (b, a) = excerpt_diff_pair(&before_text, &clone.plain_text(), 140);
                             report.samples.push(TypographyDiffSample {
@@ -375,7 +626,7 @@ pub fn apply_smart_typography(
                         }
                         ch
                     } else {
-                        let ch = smarten_block(block);
+                        let ch = smarten_block(block, lang);
                         if ch && report.samples.len() < MAX_SAMPLES {
                             let (b, a) = excerpt_diff_pair(&before_text, &block.plain_text(), 140);
                             report.samples.push(TypographyDiffSample {
@@ -392,13 +643,14 @@ pub fn apply_smart_typography(
                     }
                 }
             }
-            walk(&mut node.children, scope, dry_run, report);
+            walk(&mut node.children, scope, lang, dry_run, report);
         }
     }
 
     walk(
         &mut work.tree,
         expanded_scope.as_ref(),
+        lang.as_deref(),
         dry_run,
         &mut report,
     );
@@ -947,7 +1199,7 @@ fn replace_in_string(s: &mut String, find: &str, replace: &str, case_sensitive: 
     }
 }
 
-fn smarten_block(block: &mut Block) -> bool {
+fn smarten_block(block: &mut Block, lang: Option<&str>) -> bool {
     match block {
         Block::Paragraph(inlines)
         | Block::Heading {
@@ -955,14 +1207,14 @@ fn smarten_block(block: &mut Block) -> bool {
         } => {
             let mut changed = false;
             for i in inlines {
-                changed |= smarten_inline(i);
+                changed |= smarten_inline(i, lang);
             }
             changed
         }
         Block::BlockQuote(blocks) => {
             let mut changed = false;
             for b in blocks {
-                changed |= smarten_block(b);
+                changed |= smarten_block(b, lang);
             }
             changed
         }
@@ -970,7 +1222,7 @@ fn smarten_block(block: &mut Block) -> bool {
             let mut changed = false;
             for item in items {
                 for i in item {
-                    changed |= smarten_inline(i);
+                    changed |= smarten_inline(i, lang);
                 }
             }
             changed
@@ -979,13 +1231,13 @@ fn smarten_block(block: &mut Block) -> bool {
             let mut changed = false;
             for cell in headers {
                 for i in cell {
-                    changed |= smarten_inline(i);
+                    changed |= smarten_inline(i, lang);
                 }
             }
             for row in rows {
                 for cell in row {
                     for i in cell {
-                        changed |= smarten_inline(i);
+                        changed |= smarten_inline(i, lang);
                     }
                 }
             }
@@ -994,7 +1246,7 @@ fn smarten_block(block: &mut Block) -> bool {
         Block::Image {
             caption: Some(c), ..
         } => {
-            let next = smarten_text(c);
+            let next = smarten_text_for_lang(c, lang);
             if next != *c {
                 *c = next;
                 true
@@ -1006,10 +1258,10 @@ fn smarten_block(block: &mut Block) -> bool {
     }
 }
 
-fn smarten_inline(inline: &mut Inline) -> bool {
+fn smarten_inline(inline: &mut Inline, lang: Option<&str>) -> bool {
     match inline {
         Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
-            let next = smarten_text(s);
+            let next = smarten_text_for_lang(s, lang);
             if next != *s {
                 *s = next;
                 true
@@ -1020,7 +1272,7 @@ fn smarten_inline(inline: &mut Inline) -> bool {
         Inline::Emphasis(children) | Inline::Strong(children) | Inline::Footnote(children) => {
             let mut changed = false;
             for c in children {
-                changed |= smarten_inline(c);
+                changed |= smarten_inline(c, lang);
             }
             changed
         }
@@ -1028,28 +1280,103 @@ fn smarten_inline(inline: &mut Inline) -> bool {
     }
 }
 
-/// Craft smart-typography normalizer.
-/// - Converts `--`/`---` → `—` and `...` → `…` (while leaving URLs untouched)
+fn quote_pair_for_lang(lang: Option<&str>) -> (char, char) {
+    let primary = lang.map(primary_lang_subtag).unwrap_or_default();
+    match primary.as_str() {
+        "el" | "ell" | "gre" | "ar" | "ara" | "fa" | "fas" | "per" | "fr" | "fra" | "fre"
+        | "ru" | "rus" => ('«', '»'),
+        "pl" | "pol" => ('„', '”'),
+        "de" | "deu" | "ger" | "cs" | "ces" | "cze" | "sk" | "slk" | "slo" => ('„', '“'),
+        _ => ('“', '”'),
+    }
+}
+
+fn is_hebrew_letter(ch: char) -> bool {
+    matches!(ch as u32, 0x05D0..=0x05EA)
+}
+
+fn is_cjk_open_boundary(ch: char) -> bool {
+    matches!(
+        ch,
+        '「' | '『' | '（' | '【' | '〈' | '《' | '〔' | '、' | '。' | '：' | '；' | '・'
+    )
+}
+
+/// Replaces ONLY exact 3-dot runs (`...`) with `…`, leaving 4+ dot decorative separators
+/// (such as 6–8 dot Arabic poetry dividers) untouched instead of turning them into mixed `……..`.
+fn replace_exact_triple_dots(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut dots = 0usize;
+    for ch in input.chars() {
+        if ch == '.' {
+            dots += 1;
+        } else {
+            if dots == 3 {
+                out.push('…');
+            } else {
+                for _ in 0..dots {
+                    out.push('.');
+                }
+            }
+            dots = 0;
+            out.push(ch);
+        }
+    }
+    if dots == 3 {
+        out.push('…');
+    } else {
+        for _ in 0..dots {
+            out.push('.');
+        }
+    }
+    out
+}
+
+/// Craft smart-typography normalizer (default English/Latin quote style).
+/// - Converts `--`/`---` → `—` and exact `...` → `…` (leaving URLs and 4+ dot leaders untouched)
 /// - Converts doubled ASCII apostrophes `''` → `"` before curling
 /// - Preserves measurements after digits (`12"` → `12″`, `5'` → `5′`, `5'11"` → `5′11″`)
-/// - Recognizes leading elision apostrophes (`'90s`, `'tis`, `'twas`, `'em`, `'n'`, `'til`, `'cause`)
+/// - Converts Hebrew acronym quotes (`צה"ל` → `צה״ל`) and geresh (`ר'` → `ר׳`) cleanly
+/// - Recognizes leading elision apostrophes (`'90s`, `'tis`, `'twas`, `'twixt`, `'em`, `'n'`, `'til`, `'cause`)
 /// - Fixes stray curly quotes inside contractions (`Person“s` → `Person’s`)
 /// - Guaranteed idempotent: `smarten_text(&smarten_text(s)) == smarten_text(s)`
 pub fn smarten_text(input: &str) -> String {
+    smarten_text_for_lang(input, None)
+}
+
+/// Language-aware craft smart-typography normalizer (`«»` for Greek/Arabic/French/Russian,
+/// `„”` for Polish, `„“` for German/Czech/Slovak, `“”` default, Hebrew gershayim/geresh).
+pub fn smarten_text_for_lang(input: &str, lang: Option<&str>) -> String {
     // Split out URL spans (`http://...`, `https://...`, `www....`) so dashes, ellipses,
     // and apostrophes inside links are never corrupted.
+    let (open_dq, close_dq) = quote_pair_for_lang(lang);
     let mut result = String::with_capacity(input.len() + 8);
     let mut double_quote_open = false;
+    let mut single_quote_open = false;
     let mut pos = 0usize;
     while pos < input.len() {
         if let Some((url_start, url_end)) = find_next_url_span(input, pos) {
             if url_start > pos {
-                smarten_prose_segment(&input[pos..url_start], &mut result, &mut double_quote_open);
+                smarten_prose_segment(
+                    &input[pos..url_start],
+                    open_dq,
+                    close_dq,
+                    &mut result,
+                    &mut double_quote_open,
+                    &mut single_quote_open,
+                );
             }
             result.push_str(&input[url_start..url_end]);
             pos = url_end;
         } else {
-            smarten_prose_segment(&input[pos..], &mut result, &mut double_quote_open);
+            smarten_prose_segment(
+                &input[pos..],
+                open_dq,
+                close_dq,
+                &mut result,
+                &mut double_quote_open,
+                &mut single_quote_open,
+            );
             break;
         }
     }
@@ -1093,11 +1420,18 @@ fn find_next_url_span(s: &str, from: usize) -> Option<(usize, usize)> {
     (end > start).then_some((start, end))
 }
 
-fn smarten_prose_segment(input: &str, out: &mut String, double_quote_open: &mut bool) {
-    let s = input
+fn smarten_prose_segment(
+    input: &str,
+    open_dq: char,
+    close_dq: char,
+    out: &mut String,
+    double_quote_open: &mut bool,
+    single_quote_open: &mut bool,
+) {
+    let dotted = replace_exact_triple_dots(input);
+    let s = dotted
         .replace("---", "—")
         .replace("--", "—")
-        .replace("...", "…")
         .replace("''", "\"");
 
     let chars: Vec<char> = s.chars().collect();
@@ -1108,25 +1442,44 @@ fn smarten_prose_segment(input: &str, out: &mut String, double_quote_open: &mut 
         let next = chars.get(i + 1).copied();
 
         match ch {
-            // Fix stray curly quote trapped inside a contraction (e.g. `Person“s` -> `Person’s`),
+            // Fix stray curly quote trapped inside an English contraction (e.g. `Person“s` -> `Person’s`),
             // ONLY when the trailing word is a real contraction suffix (`s`, `t`, `d`, `m`, `re`, `ve`, `ll`),
             // so malformed titles like `Mysterious”Philosopher”` stay idempotent instead of degrading.
             '“' | '”'
-                if prev.is_some_and(char::is_alphabetic)
+                if prev.is_some_and(|c| c.is_ascii_alphabetic())
                     && is_contraction_suffix(&chars[i + 1..]) =>
             {
                 out.push('’');
             }
             '“' => {
-                *double_quote_open = true;
+                *double_quote_open = close_dq != '“';
                 out.push('“');
             }
             '”' => {
                 *double_quote_open = false;
                 out.push('”');
             }
+            '«' | '„' => {
+                *double_quote_open = true;
+                out.push(ch);
+            }
+            '»' => {
+                *double_quote_open = false;
+                out.push(ch);
+            }
+            '‘' => {
+                *single_quote_open = true;
+                out.push('‘');
+            }
+            '’' => {
+                *single_quote_open = false;
+                out.push('’');
+            }
             '"' => {
-                if !*double_quote_open
+                if prev.is_some_and(is_hebrew_letter) && next.is_some_and(is_hebrew_letter) {
+                    // Hebrew acronym gershayim (e.g. צה"ל -> צה״ל).
+                    out.push('\u{05F4}');
+                } else if !*double_quote_open
                     && is_measurement_base(prev)
                     && !next.is_some_and(char::is_alphanumeric)
                 {
@@ -1134,11 +1487,25 @@ fn smarten_prose_segment(input: &str, out: &mut String, double_quote_open: &mut 
                 } else {
                     let next_closes = next.is_none_or(|n| {
                         n.is_whitespace()
-                            || matches!(n, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']')
+                            || matches!(
+                                n,
+                                '.' | ','
+                                    | ';'
+                                    | ':'
+                                    | '!'
+                                    | '?'
+                                    | ')'
+                                    | ']'
+                                    | '」'
+                                    | '』'
+                                    | '、'
+                                    | '。'
+                            )
                     });
                     let open = !next_closes
                         && prev.is_none_or(|p| {
                             p.is_whitespace()
+                                || is_cjk_open_boundary(p)
                                 || matches!(p, '(' | '[' | '{' | '—' | '–' | '‘' | ':' | '=' | '/')
                                 || (!p.is_alphanumeric()
                                     && !matches!(
@@ -1147,7 +1514,7 @@ fn smarten_prose_segment(input: &str, out: &mut String, double_quote_open: &mut 
                                     ))
                         });
                     *double_quote_open = open;
-                    out.push(if open { '“' } else { '”' });
+                    out.push(if open { open_dq } else { close_dq });
                 }
             }
             '\'' => {
@@ -1161,14 +1528,23 @@ fn smarten_prose_segment(input: &str, out: &mut String, double_quote_open: &mut 
                     && (!next.is_some_and(char::is_alphanumeric) || is_compound_measurement)
                 {
                     out.push('′');
+                } else if !*single_quote_open && prev.is_some_and(is_hebrew_letter) {
+                    // Hebrew abbreviation / letter geresh (e.g. ר' -> ר׳, ג' -> ג׳).
+                    out.push('\u{05F3}');
                 } else {
                     let open_pos = prev.is_none_or(|p| {
-                        p.is_whitespace() || matches!(p, '(' | '[' | '{' | '—' | '–' | '“')
+                        p.is_whitespace()
+                            || is_cjk_open_boundary(p)
+                            || matches!(p, '(' | '[' | '{' | '—' | '–' | '“' | '«' | '„')
                     });
                     if open_pos && is_leading_elision(&chars[i + 1..]) {
                         out.push('’');
+                    } else if open_pos {
+                        *single_quote_open = true;
+                        out.push('‘');
                     } else {
-                        out.push(if open_pos { '‘' } else { '’' });
+                        *single_quote_open = false;
+                        out.push('’');
                     }
                 }
             }
@@ -1198,7 +1574,7 @@ fn is_leading_elision(rest: &[char]) -> bool {
     if rest.len() >= 2 && rest[0].is_ascii_digit() && rest[1].is_ascii_digit() {
         return true;
     }
-    // Common English leading-apostrophe elisions: `'tis`, `'twas`, `'twere`, `'em`, `'til`, `'cause`, `'round`, `'n'`
+    // Common English leading-apostrophe elisions: `'tis`, `'twas`, `'twixt`, `'em`, `'til`, `'cause`, `'round`, `'n'`
     let word: String = rest.iter().take_while(|c| c.is_alphabetic()).collect();
     let low = word.to_ascii_lowercase();
     if low == "n" && rest.get(1) == Some(&'\'') {
@@ -1206,7 +1582,25 @@ fn is_leading_elision(rest: &[char]) -> bool {
     }
     matches!(
         low.as_str(),
-        "tis" | "twas" | "twere" | "twill" | "twould" | "em" | "til" | "cause" | "round" | "neath"
+        "tis"
+            | "twas"
+            | "twere"
+            | "twill"
+            | "twould"
+            | "twixt"
+            | "gainst"
+            | "mongst"
+            | "bove"
+            | "fore"
+            | "mid"
+            | "midst"
+            | "scuse"
+            | "spec"
+            | "em"
+            | "til"
+            | "cause"
+            | "round"
+            | "neath"
     )
 }
 
@@ -1294,5 +1688,141 @@ mod tests {
         let replaced = replace_in_string(&mut tricky, "hello", "world", false);
         assert_eq!(replaced, 2);
         assert!(tricky.ends_with("world world"));
+    }
+
+    #[test]
+    fn edit_block_preserves_ruby_on_noop_and_targeted_edits_and_warns_on_overlap() {
+        let mut work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "一".into(),
+                blocks: vec![Block::Paragraph(vec![
+                    Inline::Ruby {
+                        base: "吾輩".into(),
+                        annotation: "わがはい".into(),
+                    },
+                    Inline::Text("は".into()),
+                    Inline::Ruby {
+                        base: "猫".into(),
+                        annotation: "ねこ".into(),
+                    },
+                    Inline::Text("である。誤字あり。".into()),
+                ])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+
+        // 1. No-op edit returns changed = false and keeps every Inline::Ruby intact.
+        let noop =
+            edit_block_text(&mut work, NodeId(1), 0, "吾輩は猫である。誤字あり。".into()).unwrap();
+        assert!(!noop.changed);
+        assert!(noop.warnings.is_empty());
+        let Block::Paragraph(ref inlines) = work.tree[0].blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(
+            inlines
+                .iter()
+                .filter(|i| matches!(i, Inline::Ruby { .. }))
+                .count(),
+            2
+        );
+
+        // 2. Fixing a typo outside the ruby spans preserves BOTH Inline::Ruby nodes!
+        let typo =
+            edit_block_text(&mut work, NodeId(1), 0, "吾輩は猫である。修正済み。".into()).unwrap();
+        assert!(typo.changed);
+        assert!(typo.warnings.is_empty());
+        assert_eq!(
+            work.tree[0].blocks[0].plain_text(),
+            "吾輩は猫である。修正済み。"
+        );
+        let Block::Paragraph(ref inlines) = work.tree[0].blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(
+            inlines
+                .iter()
+                .filter(|i| matches!(i, Inline::Ruby { .. }))
+                .count(),
+            2,
+            "untouched ruby annotations must survive typo edit: {inlines:?}"
+        );
+
+        // 3. Overwriting directly across ONE ruby span keeps the OTHER ruby and emits a clear warning.
+        let overwrite =
+            edit_block_text(&mut work, NodeId(1), 0, "吾輩は犬である。修正済み。".into()).unwrap();
+        assert!(overwrite.changed);
+        assert_eq!(overwrite.warnings.len(), 1);
+        assert!(overwrite.warnings[0].contains("1 ruby/furigana"));
+        assert_eq!(
+            work.tree[0].blocks[0].plain_text(),
+            "吾輩は犬である。修正済み。"
+        );
+        let Block::Paragraph(ref inlines) = work.tree[0].blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert!(inlines.iter().any(|i| matches!(
+            i,
+            Inline::Ruby { base, annotation } if base == "吾輩" && annotation == "わがはい"
+        )));
+    }
+
+    #[test]
+    fn smarten_text_for_lang_handles_greek_polish_hebrew_japanese_twixt_and_dot_leaders() {
+        // Greek / Arabic / French / Russian use guillemets.
+        assert_eq!(
+            smarten_text_for_lang("Είπε \"καλημέρα\" σήμερα.", Some("el")),
+            "Είπε «καλημέρα» σήμερα."
+        );
+        assert_eq!(
+            smarten_text_for_lang("قال \"مرحبا\" اليوم.", Some("ar")),
+            "قال «مرحبا» اليوم."
+        );
+        // Polish uses „…”; German uses „…“.
+        assert_eq!(
+            smarten_text_for_lang("Powiedział \"cześć\".", Some("pl")),
+            "Powiedział „cześć”."
+        );
+        assert_eq!(
+            smarten_text_for_lang("Er sagte \"Hallo\".", Some("de")),
+            "Er sagte „Hallo“."
+        );
+        // Hebrew acronyms get gershayim (U+05F4) and abbreviations get geresh (U+05F3).
+        assert_eq!(
+            smarten_text_for_lang("צה\"ל ור' יוסף אמרו \"שלום\".", Some("he")),
+            "צה\u{05F4}ל ור\u{05F3} יוסף אמרו “שלום”."
+        );
+        // Japanese CJK opening boundaries curl opening single quotes properly.
+        assert_eq!(
+            smarten_text_for_lang("「'き'」、'x' ... --", Some("ja")),
+            "「‘き’」、‘x’ … —"
+        );
+        // Leading elision `'twixt` gets right apostrophe.
+        assert_eq!(
+            smarten_text("many a slip 'twixt the cup and the lip"),
+            "many a slip ’twixt the cup and the lip"
+        );
+        // 8-dot Arabic poem separator is NOT turned into mixed `……..`, while exact `...` -> `…`.
+        assert_eq!(
+            smarten_text_for_lang("رسا ........ وناد ...", Some("ar")),
+            "رسا ........ وناد …"
+        );
+
+        // Strict idempotency across all language variants.
+        for (lang, sample) in [
+            (Some("el"), "Είπε \"καλημέρα\"..."),
+            (Some("ar"), "قال \"مرحبا\" ........ وناد ..."),
+            (Some("pl"), "Powiedział \"cześć\" -- 'twixt"),
+            (Some("de"), "Er sagte \"Hallo\"..."),
+            (Some("he"), "צה\"ל ור' יוסף אמרו \"שלום\""),
+            (Some("ja"), "「'き'」、'x' ... --"),
+        ] {
+            let once = smarten_text_for_lang(sample, lang);
+            let twice = smarten_text_for_lang(&once, lang);
+            assert_eq!(once, twice, "not idempotent for lang={lang:?}: {sample}");
+        }
     }
 }

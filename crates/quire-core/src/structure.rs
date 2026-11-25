@@ -30,7 +30,10 @@ pub struct VolumeEstimate {
     pub volume_id: u32,
     pub title: String,
     pub subtitle: Option<String>,
+    /// Number of `NodeKind::Chapter` nodes assigned to this volume (matches `StructureReport.chapter_count` sums).
     pub chapter_count: usize,
+    /// Total assigned reading-order nodes (including any FrontMatter / BackMatter).
+    pub node_count: usize,
     pub word_count: usize,
     pub first_node: Option<NodeId>,
     pub last_node: Option<NodeId>,
@@ -667,6 +670,7 @@ pub fn auto_split_physical_books(
     }
 
     let mut chunks: Vec<(Option<String>, Vec<NodeId>)> = Vec::new();
+    let mut split_container_warnings: Vec<String> = Vec::new();
     for (seg_container, seg_nodes) in segments {
         let seg_total: f64 = seg_nodes.iter().map(|(_, p)| *p).sum();
         let raw_books = (seg_total / usable_target).max(1.0);
@@ -678,6 +682,15 @@ pub fn auto_split_physical_books(
             rounded.max(1)
         }
         .min(seg_nodes.len());
+
+        if respect_containers
+            && num_books > 1
+            && let Some(ref cname) = seg_container
+        {
+            split_container_warnings.push(format!(
+                "respect_containers: container '{cname}' (~{seg_total:.0} est. pages) exceeded target_pages ({target_pages}) and was split across {num_books} physical volumes"
+            ));
+        }
 
         let mut seg_chunks: Vec<Vec<NodeId>> = Vec::with_capacity(num_books);
         let mut cur = Vec::new();
@@ -749,6 +762,9 @@ pub fn auto_split_physical_books(
             est.estimated_signature_plan = sc.estimated_signature_plan;
         }
     }
+    if let Some(first) = estimates.first_mut() {
+        first.warnings.extend(split_container_warnings);
+    }
     let overshoot_limit = ((target_pages as f64) * 1.35).ceil() as usize;
     for est in &mut estimates {
         if est.estimated_pages > overshoot_limit {
@@ -785,11 +801,21 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                     "estimated spine thickness ({spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; consider splitting into smaller physical volumes"
                 ));
             }
+            let chapter_count = expanded
+                .iter()
+                .filter(|&&id| {
+                    project
+                        .work
+                        .find_node(id)
+                        .is_some_and(|n| n.kind == NodeKind::Chapter)
+                })
+                .count();
             VolumeEstimate {
                 volume_id: vol.id,
                 title: vol.title.clone(),
                 subtitle: vol.subtitle.clone(),
-                chapter_count: expanded.len(),
+                chapter_count,
+                node_count: expanded.len(),
                 word_count: words,
                 first_node: expanded.first().copied(),
                 last_node: expanded.last().copied(),

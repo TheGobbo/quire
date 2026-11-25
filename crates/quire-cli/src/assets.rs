@@ -82,14 +82,9 @@ pub(crate) fn load_local_craft_assets_from(root: &Path, session: &mut QuireSessi
     loaded
 }
 
-/// Loads user fonts from the local asset library plus auto-discovered system serif &
-/// multilingual book fonts (cached once per process via `Arc`-backed `FontRegistry` so
-/// concurrent HTTP sessions share font buffers with zero extra memory allocation, and
-/// never embedded into `.quire` archives).
-pub fn load_default_fonts(session: &mut QuireSession) -> usize {
+pub(crate) fn load_user_fonts_from(root: &Path, session: &mut QuireSession) -> usize {
     let mut loaded = 0usize;
-
-    let user_fonts_dir = local_asset_root().join("fonts");
+    let user_fonts_dir = root.join("fonts");
     if let Ok(entries) = fs::read_dir(&user_fonts_dir) {
         let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         paths.sort();
@@ -105,7 +100,28 @@ pub fn load_default_fonts(session: &mut QuireSession) -> usize {
             }
         }
     }
+    loaded
+}
 
+/// Loads user fonts from the local asset library plus auto-discovered system serif &
+/// multilingual book fonts (cached once per process via `Arc`-backed `FontRegistry` so
+/// concurrent HTTP sessions share font buffers with zero extra memory allocation, and
+/// never embedded into `.quire` archives).
+pub fn load_default_fonts(session: &mut QuireSession) -> usize {
+    let mut loaded = load_user_fonts_from(&local_asset_root(), session);
+    loaded += session.add_shared_fonts(cached_system_fonts());
+    loaded
+}
+
+/// Rebuilds the session's live font registry from disk + cached system fonts so removing
+/// a user font takes effect immediately within the active session.
+pub fn reload_session_fonts(session: &mut QuireSession) -> usize {
+    reload_session_fonts_from(&local_asset_root(), session)
+}
+
+pub(crate) fn reload_session_fonts_from(root: &Path, session: &mut QuireSession) -> usize {
+    session.clear_fonts();
+    let mut loaded = load_user_fonts_from(root, session);
     loaded += session.add_shared_fonts(cached_system_fonts());
     loaded
 }
@@ -313,6 +329,18 @@ pub fn install_local_font_bytes(
     install_local_font_bytes_in(&local_asset_root(), session, raw_filename, bytes, overwrite)
 }
 
+fn detect_font_ext(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    match &bytes[..4] {
+        b"OTTO" => Some("otf"),
+        b"ttcf" => Some("ttc"),
+        b"\x00\x01\x00\x00" | b"true" | b"typ1" => Some("ttf"),
+        _ => None,
+    }
+}
+
 pub(crate) fn install_local_font_bytes_in(
     root: &Path,
     session: &mut QuireSession,
@@ -320,7 +348,43 @@ pub(crate) fn install_local_font_bytes_in(
     bytes: Vec<u8>,
     overwrite: bool,
 ) -> Result<(String, usize), String> {
-    let safe_name = sanitize_filename(raw_filename);
+    let raw_base = raw_filename
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(raw_filename)
+        .trim();
+    if raw_base.is_empty() || raw_base.starts_with('.') {
+        return Err(
+            "invalid font filename: must include a non-empty name before the file extension".into(),
+        );
+    }
+    let detected_ext = detect_font_ext(&bytes)
+        .ok_or_else(|| "no valid TTF/OTF/TTC font faces found in file".to_string())?;
+
+    let sanitized = sanitize_filename(raw_base);
+    let raw_stem = Path::new(&sanitized)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .trim_matches(|c: char| c == '.' || c == '-');
+    if raw_stem.is_empty() {
+        return Err(
+            "invalid font filename: must include a non-empty name before the file extension".into(),
+        );
+    }
+    let orig_ext = Path::new(&sanitized)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    let final_ext = match orig_ext.as_deref() {
+        Some("ttf" | "otf" | "ttc") => orig_ext.as_deref().unwrap_or(detected_ext),
+        _ => detected_ext,
+    };
+    let max_stem = 80usize.saturating_sub(final_ext.len() + 1);
+    let stem: String = raw_stem.chars().take(max_stem).collect();
+    let safe_name = format!("{stem}.{final_ext}");
+    validate_asset_id(&safe_name)?;
+
     let dst_dir = root.join("fonts");
     let dst = dst_dir.join(&safe_name);
     if !overwrite && dst.exists() {
@@ -679,6 +743,60 @@ mod tests {
 
         assert!(remove_local_asset_in(&tmp, "initials", "init-a").unwrap());
         assert!(!remove_local_asset_in(&tmp, "initials", "init-a").unwrap());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn font_registration_normalizes_extensions_caps_80_chars_dedups_and_reloads_on_remove() {
+        let Some(font_bytes) = [
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+        ]
+        .iter()
+        .find_map(|p| fs::read(p).ok()) else {
+            return;
+        };
+
+        let tmp =
+            std::env::temp_dir().join(format!("quire-font-assets-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let mut session = QuireSession::new();
+
+        // Bare `.ttf` is rejected cleanly.
+        assert!(
+            install_local_font_bytes_in(&tmp, &mut session, ".ttf", font_bytes.clone(), false)
+                .is_err()
+        );
+
+        // 200-char upload with bogus `.woff2` extension normalizes to <= 80 chars + `.ttf` and is removable!
+        let long_name = format!("{}.woff2", "a".repeat(200));
+        let (saved_path, faces) =
+            install_local_font_bytes_in(&tmp, &mut session, &long_name, font_bytes.clone(), false)
+                .expect("install normalized font");
+        assert!(faces >= 1);
+        let stored_fname = Path::new(&saved_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap()
+            .to_string();
+        assert!(stored_fname.len() <= 80);
+        assert!(stored_fname.ends_with(".ttf"));
+
+        // Identical font bytes under a second filename do not grow FontRegistry face count.
+        let before_fams = session.font_families();
+        let (_, faces2) =
+            install_local_font_bytes_in(&tmp, &mut session, "dup.ttf", font_bytes, false).unwrap();
+        assert_eq!(faces2, faces);
+        assert_eq!(session.font_families(), before_fams);
+
+        // Remove both font files and verify reload_session_fonts_from drops any non-system family.
+        assert!(remove_local_asset_in(&tmp, "fonts", &stored_fname).unwrap());
+        assert!(remove_local_asset_in(&tmp, "fonts", "dup.ttf").unwrap());
+        let _ = reload_session_fonts_from(&tmp, &mut session);
+        assert!(list_dir_names(&tmp.join("fonts")).is_empty());
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

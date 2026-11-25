@@ -1893,7 +1893,7 @@ dependencies = [
 
 [[package]]
 name = "quire-cli"
-version = "2026.11.24"
+version = "2026.11.25"
 dependencies = [
  "ctrlc",
  "mimalloc",
@@ -1905,7 +1905,7 @@ dependencies = [
 
 [[package]]
 name = "quire-core"
-version = "2026.11.24"
+version = "2026.11.25"
 dependencies = [
  "comemo",
  "image",
@@ -1922,7 +1922,7 @@ dependencies = [
 
 [[package]]
 name = "quire-import-epub"
-version = "2026.11.24"
+version = "2026.11.25"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -1934,7 +1934,7 @@ dependencies = [
 
 [[package]]
 name = "quire-wasm"
-version = "2026.11.24"
+version = "2026.11.25"
 dependencies = [
  "quire-core",
  "quire-import-epub",

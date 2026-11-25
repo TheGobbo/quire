@@ -188,9 +188,11 @@ impl WasmQuireSession {
         block_index: usize,
         new_text: &str,
     ) -> Result<(), JsValue> {
-        self.inner
+        let _ = self
+            .inner
             .edit_block(NodeId(node_id), block_index, new_text.to_string())
-            .map_err(session_err)
+            .map_err(session_err)?;
+        Ok(())
     }
 
     pub fn delete_block(&mut self, node_id: u32, block_index: usize) -> Result<(), JsValue> {

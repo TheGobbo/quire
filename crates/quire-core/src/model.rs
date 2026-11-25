@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::impose::ImpositionSpec;
 
-/// CalVer display version (`YYYY.MM.DD`).
-pub const QUIRE_VERSION: &str = "2026.11.24";
+/// CalVer display version (`YYYY.MM.DD`), derived from workspace `Cargo.toml`.
+pub const QUIRE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Default uncoated 80gsm book paper leaf caliper in millimeters (~0.105 mm per leaf).
 pub const DEFAULT_PAPER_CALIPER_MM: f64 = 0.105;
@@ -222,6 +222,45 @@ pub enum Block {
     },
 }
 
+/// Script-aware word count: counts whitespace-delimited tokens normally for spaced scripts,
+/// and estimates word-equivalents for space-less scripts (~2 CJK ideographs/kana ≈ 1 word,
+/// ~5 Thai/Lao/Khmer/Myanmar characters ≈ 1 word) so CJK/Thai counts and compile guardrails
+/// stay proportional to real book length.
+pub fn count_script_words(text: &str) -> usize {
+    let mut words = 0usize;
+    for tok in text.split_whitespace() {
+        let mut cjk_chars = 0usize;
+        let mut sea_chars = 0usize;
+        let mut other_alnum = false;
+        for ch in tok.chars() {
+            let cp = ch as u32;
+            if matches!(
+                cp,
+                0x3040..=0x30FF
+                    | 0x3400..=0x4DBF
+                    | 0x4E00..=0x9FFF
+                    | 0xF900..=0xFAFF
+                    | 0x20000..=0x2FA1F
+            ) {
+                cjk_chars += 1;
+            } else if matches!(
+                cp,
+                0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF
+            ) {
+                sea_chars += 1;
+            } else if ch.is_alphanumeric() {
+                other_alnum = true;
+            }
+        }
+        if cjk_chars > 0 || sea_chars > 0 {
+            words += cjk_chars.div_ceil(2) + sea_chars.div_ceil(5) + usize::from(other_alnum);
+        } else {
+            words += 1;
+        }
+    }
+    words
+}
+
 impl Block {
     pub fn plain_text(&self) -> String {
         let mut buf = String::new();
@@ -311,7 +350,7 @@ impl Block {
                 for i in inlines {
                     i.plain_text(&mut buf);
                 }
-                buf.split_whitespace().count()
+                count_script_words(&buf)
             }
             Block::SceneBreak => 0,
             Block::BlockQuote(blocks) => blocks.iter().map(Block::word_count).sum(),
@@ -322,7 +361,7 @@ impl Block {
                     for i in item {
                         i.plain_text(&mut buf);
                     }
-                    buf.split_whitespace().count()
+                    count_script_words(&buf)
                 })
                 .sum(),
             Block::Table { headers, rows } => {
@@ -334,14 +373,11 @@ impl Block {
                         }
                         buf.push(' ');
                     }
-                    buf.split_whitespace().count()
+                    count_script_words(&buf)
                 };
                 count_cells(headers) + rows.iter().map(|r| count_cells(r)).sum::<usize>()
             }
-            Block::Image { caption, .. } => caption
-                .as_deref()
-                .map(|c| c.split_whitespace().count())
-                .unwrap_or(0),
+            Block::Image { caption, .. } => caption.as_deref().map(count_script_words).unwrap_or(0),
         }
     }
 }
@@ -1168,8 +1204,6 @@ impl Project {
             || is_rtl_language(eff_lang)
         {
             (TextDirection::Rtl, PageDirection::Rtl)
-        } else if work.source_writing_mode == Some(SourceWritingMode::VerticalRl) {
-            (TextDirection::Ltr, PageDirection::Ltr)
         } else if work.source_page_direction == Some(PageDirection::Rtl) {
             (TextDirection::Ltr, PageDirection::Rtl)
         } else {
