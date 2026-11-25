@@ -9,6 +9,8 @@ name = "quire"
 path = "src/main.rs"
 
 [dependencies]
+ctrlc = { version = "3.5.3", features = ["termination"] }
+mimalloc = "0.1.52"
 quire-core.workspace = true
 quire-import-epub.workspace = true
 serde.workspace = true

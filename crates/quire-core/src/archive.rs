@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
+use serde::Serialize;
 use thiserror::Error;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::model::{AssetId, Project};
+use crate::model::{AssetId, AssetStore, ImageSpec, PhysicalBook, Project, Work};
 
 /// Per-entry decompressed byte limit for `.quire` archives (64 MiB).
 pub const MAX_ARCHIVE_ENTRY_BYTES: usize = 64 * 1024 * 1024;
@@ -24,20 +26,51 @@ pub enum ArchiveError {
     MissingManifest,
     #[error("missing asset entry in archive")]
     MissingAsset,
+    #[error("unsafe or disallowed archive entry path '{0}'")]
+    InvalidEntryPath(String),
     #[error("archive exceeds decompressed size limit ({0} bytes)")]
     SizeLimitExceeded(usize),
 }
 
+#[derive(Serialize)]
+struct ExportManifest<'a> {
+    version: &'a str,
+    work: &'a Work,
+    volumes: &'a [PhysicalBook],
+    custom_assets: &'a AssetStore,
+    #[serde(skip_serializing_if = "AssetStore::is_empty")]
+    custom_fonts: &'a AssetStore,
+    image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
+}
+
 /// Exports a complete `Project` (literary tree, physical splits, typography/imposition specs,
-/// imported book assets, and user custom assets) as a portable `.quire` ZIP archive.
+/// imported book assets, custom craft assets, and custom fonts) as a portable `.quire` ZIP archive.
 pub fn export_project_archive(project: &Project) -> Result<Vec<u8>, ArchiveError> {
+    export_project_archive_with_stores(project, &project.custom_assets, &project.custom_fonts)
+}
+
+/// Zero-copy variant allowing `QuireSession` to filter `custom_assets` and populate
+/// referenced `custom_fonts` on export without cloning `project.work` or mutating live state.
+pub(crate) fn export_project_archive_with_stores(
+    project: &Project,
+    custom_assets: &AssetStore,
+    custom_fonts: &AssetStore,
+) -> Result<Vec<u8>, ArchiveError> {
     let mut cursor = Cursor::new(Vec::new());
     let mut writer = ZipWriter::new(&mut cursor);
 
     let json_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let bin_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
 
-    let manifest = serde_json::to_vec_pretty(project)?;
+    let manifest_view = ExportManifest {
+        version: &project.version,
+        work: &project.work,
+        volumes: &project.volumes,
+        custom_assets,
+        custom_fonts,
+        image_overrides: &project.image_overrides,
+    };
+    let manifest = serde_json::to_vec_pretty(&manifest_view)?;
     writer.start_file("project.json", json_opts)?;
     writer.write_all(&manifest)?;
 
@@ -47,10 +80,16 @@ pub fn export_project_archive(project: &Project) -> Result<Vec<u8>, ArchiveError
         writer.write_all(&asset.bytes)?;
     }
 
-    for (id, asset) in &project.custom_assets.items {
+    for (id, asset) in &custom_assets.items {
         let entry = format!("custom_assets/{}", encode_asset_key(id));
         writer.start_file(entry, bin_opts)?;
         writer.write_all(&asset.bytes)?;
+    }
+
+    for (id, font) in &custom_fonts.items {
+        let entry = format!("custom_fonts/{}", encode_asset_key(id));
+        writer.start_file(entry, bin_opts)?;
+        writer.write_all(&font.bytes)?;
     }
 
     writer.finish()?;
@@ -58,9 +97,11 @@ pub fn export_project_archive(project: &Project) -> Result<Vec<u8>, ArchiveError
 }
 
 /// Imports a portable `.quire` ZIP archive back into a lossless `Project`.
-/// Enforces bounded decompression budgets and rejects archives missing declared asset blobs.
+/// Rejects path-traversal or unexpected archive entries, enforces bounded decompression
+/// budgets, and rejects archives missing declared asset or font blobs.
 pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
+    validate_archive_entry_paths(&archive)?;
     let mut remaining_total = MAX_ARCHIVE_TOTAL_BYTES;
 
     let manifest_bytes = match archive.by_name("project.json") {
@@ -79,7 +120,33 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
         asset.bytes = read_archive_asset(&mut archive, "custom_assets", id, &mut remaining_total)?;
     }
 
+    for (id, font) in &mut project.custom_fonts.items {
+        font.bytes = read_archive_asset(&mut archive, "custom_fonts", id, &mut remaining_total)?;
+    }
+
     Ok(project)
+}
+
+fn validate_archive_entry_paths<R: Read + std::io::Seek>(
+    archive: &ZipArchive<R>,
+) -> Result<(), ArchiveError> {
+    for entry in archive.file_names() {
+        let name = entry?;
+        let has_unsafe = name.is_empty()
+            || name.starts_with('/')
+            || name.starts_with('\\')
+            || name.contains('\\')
+            || name.contains('\0')
+            || name.split('/').any(|seg| seg == "..");
+        let allowed_prefix = name == "project.json"
+            || name.starts_with("assets/")
+            || name.starts_with("custom_assets/")
+            || name.starts_with("custom_fonts/");
+        if has_unsafe || !allowed_prefix {
+            return Err(ArchiveError::InvalidEntryPath(name.into_owned()));
+        }
+    }
+    Ok(())
 }
 
 fn read_archive_asset<R: Read + std::io::Seek>(

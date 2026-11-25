@@ -4,6 +4,10 @@ mod files;
 mod http;
 mod mcp;
 
+#[cfg(not(target_env = "msvc"))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -240,6 +244,7 @@ fn run_calibrate(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
+    spec.validate()?;
     let pdf = generate_calibration_sheet_pdf(&spec).map_err(|e| format_error_chain(&e))?;
     if let Some(parent) = out.parent()
         && !parent.as_os_str().is_empty()
@@ -441,6 +446,7 @@ fn run_stress(args: &[String]) -> Result<(), String> {
         flip_edge,
         ..ImpositionSpec::default()
     };
+    imp_spec.validate()?;
 
     let book = PhysicalBook {
         id: 1,

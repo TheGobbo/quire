@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -546,6 +546,26 @@ pub enum DropCapStyle {
     },
 }
 
+impl DropCapStyle {
+    /// Normalizes `WoodcutImages` letter keys to uppercase so lowercase inputs like `'a'`
+    /// match chapter opening initials reliably.
+    pub fn normalize_keys(&mut self) {
+        if let DropCapStyle::WoodcutImages {
+            assets_by_letter, ..
+        } = self
+        {
+            let mut normalized = BTreeMap::new();
+            for (ch, aid) in std::mem::take(assets_by_letter) {
+                let upper = ch.to_uppercase().next().unwrap_or(ch);
+                if ch == upper || !normalized.contains_key(&upper) {
+                    normalized.insert(upper, aid);
+                }
+            }
+            *assets_by_letter = normalized;
+        }
+    }
+}
+
 fn default_drop_cap_lines() -> u8 {
     3
 }
@@ -974,6 +994,11 @@ pub struct Project {
     pub work: Work,
     pub volumes: Vec<PhysicalBook>,
     pub custom_assets: AssetStore,
+    /// User-registered font files referenced by this project's typography (populated on `.quire`
+    /// archive export so archives remain portable across Native and Browser WASM without bundling
+    /// system/default fonts).
+    #[serde(default, skip_serializing_if = "AssetStore::is_empty")]
+    pub custom_fonts: AssetStore,
     #[serde(default)]
     pub image_overrides: BTreeMap<AssetId, ImageSpec>,
 }
@@ -1023,8 +1048,81 @@ impl Project {
             work,
             volumes: vec![default_book],
             custom_assets: AssetStore::default(),
+            custom_fonts: AssetStore::default(),
             image_overrides: BTreeMap::new(),
         }
+    }
+
+    /// Returns the set of `AssetId`s actually referenced by this project's volumes, blocks,
+    /// or `image_overrides` so `.quire` archive export omits unused local library assets.
+    pub fn referenced_custom_asset_ids(&self) -> HashSet<AssetId> {
+        fn collect_block_images(blocks: &[Block], out: &mut HashSet<AssetId>) {
+            for b in blocks {
+                match b {
+                    Block::Image { asset_id, .. } => {
+                        out.insert(asset_id.clone());
+                    }
+                    Block::BlockQuote(inner) => collect_block_images(inner, out),
+                    _ => {}
+                }
+            }
+        }
+        fn walk_tree(nodes: &[LiteraryNode], out: &mut HashSet<AssetId>) {
+            for n in nodes {
+                collect_block_images(&n.blocks, out);
+                walk_tree(&n.children, out);
+            }
+        }
+
+        let mut refs = HashSet::new();
+        walk_tree(&self.work.tree, &mut refs);
+        for aid in self.image_overrides.keys() {
+            if self.custom_assets.get(aid).is_some() {
+                refs.insert(aid.clone());
+            }
+        }
+        for vol in &self.volumes {
+            if let Some(ref aid) = vol.layout.scene_break_asset {
+                refs.insert(aid.clone());
+            }
+            if let DropCapStyle::WoodcutImages {
+                assets_by_letter, ..
+            } = &vol.layout.drop_cap
+            {
+                for aid in assets_by_letter.values() {
+                    refs.insert(aid.clone());
+                }
+            }
+            for ov in vol.layout.chapter_overrides.values() {
+                if let Some(ref aid) = ov.drop_cap_asset {
+                    refs.insert(aid.clone());
+                }
+            }
+        }
+        refs
+    }
+
+    /// Returns the lowercased set of font families referenced by any volume's body typography
+    /// or typographic drop cap.
+    pub fn referenced_font_families(&self) -> HashSet<String> {
+        let mut fams = HashSet::new();
+        for vol in &self.volumes {
+            let body = vol.layout.font_family.trim();
+            if !body.is_empty() {
+                fams.insert(body.to_ascii_lowercase());
+            }
+            if let DropCapStyle::Typographic {
+                font_family: Some(ref dc_font),
+                ..
+            } = vol.layout.drop_cap
+            {
+                let trimmed = dc_font.trim();
+                if !trimmed.is_empty() {
+                    fams.insert(trimmed.to_ascii_lowercase());
+                }
+            }
+        }
+        fams
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -1037,6 +1135,20 @@ impl Project {
         if self.volumes.is_empty() {
             return Err("project must contain at least one physical volume".into());
         }
+        fn check_unique_node_ids(
+            nodes: &[LiteraryNode],
+            seen: &mut HashSet<NodeId>,
+        ) -> Result<(), String> {
+            for node in nodes {
+                if !seen.insert(node.id) {
+                    return Err(format!("duplicate node_id {} in work tree", node.id.0));
+                }
+                check_unique_node_ids(&node.children, seen)?;
+            }
+            Ok(())
+        }
+        let mut seen_tree_ids = HashSet::new();
+        check_unique_node_ids(&self.work.tree, &mut seen_tree_ids)?;
         for (aid, spec) in &self.image_overrides {
             if self.work.assets.get(aid).is_none() && self.custom_assets.get(aid).is_none() {
                 return Err(format!(

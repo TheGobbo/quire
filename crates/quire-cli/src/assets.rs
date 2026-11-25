@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use quire_core::error::format_error_chain;
+use quire_core::images::validate_image_bytes;
 use quire_core::session::QuireSession;
 
 use crate::files::sanitize_filename;
@@ -69,8 +70,10 @@ pub(crate) fn load_local_craft_assets_from(root: &Path, session: &mut QuireSessi
             }
             if let Ok(bytes) = fs::read(&path) {
                 let mime = guess_mime(&path);
-                session.ensure_custom_asset(stem, mime, bytes);
-                loaded += 1;
+                if validate_image_bytes(mime, &bytes).is_ok() {
+                    session.ensure_custom_asset(stem, mime, bytes);
+                    loaded += 1;
+                }
             }
         }
     }
@@ -84,12 +87,17 @@ pub fn load_default_fonts(session: &mut QuireSession) -> usize {
 
     let user_fonts_dir = local_asset_root().join("fonts");
     if let Ok(entries) = fs::read_dir(&user_fonts_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
             if is_font_file(&path)
                 && let Ok(bytes) = fs::read(&path)
             {
-                loaded += session.add_font_bytes(bytes);
+                let file_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("user-font.ttf");
+                loaded += session.add_user_font_bytes(file_name, bytes);
             }
         }
     }
@@ -170,7 +178,7 @@ pub(crate) fn install_local_font_bytes_in(
             "font '{safe_name}' already exists in local library; pass overwrite: true or remove it first"
         ));
     }
-    let faces = session.add_font_bytes(bytes.clone());
+    let faces = session.add_user_font_bytes(&safe_name, bytes.clone());
     if faces == 0 {
         return Err("no valid TTF/OTF/TTC font faces found in file".into());
     }
@@ -255,6 +263,8 @@ pub(crate) fn install_local_craft_asset_bytes_in(
     }
 
     let mime = guess_mime(Path::new(&stored_name));
+    validate_image_bytes(mime, &bytes)
+        .map_err(|reason| format!("invalid image asset '{asset_id}': {reason}"))?;
     // Register in active project if one is loaded (still allow installing to the persistent
     // library even before a book is imported so assets are ready for future projects).
     if session.has_project() {
@@ -318,13 +328,16 @@ fn validate_asset_id(asset_id: &str) -> Result<(), String> {
     let trimmed = asset_id.trim();
     if trimmed.is_empty()
         || trimmed != asset_id
+        || trimmed.len() > 80
+        || trimmed.starts_with('-')
+        || trimmed.starts_with('.')
         || trimmed.contains("..")
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.chars().any(|c| c.is_control())
     {
         return Err(
-            "asset_id must be a non-empty identifier without leading/trailing spaces, path separators, '..', or control characters"
+            "asset_id must be 1..=80 characters without leading '-' or '.', spaces at ends, path separators, '..', or control characters"
                 .into(),
         );
     }
@@ -396,14 +409,39 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
 
         let mut s1 = session_with_project();
+        let svg_a =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text>A</text></svg>"#;
+        let svg_b =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text>B</text></svg>"#;
+
+        // Corrupt non-image bytes must be rejected cleanly before touching session or disk.
+        let bad_err = install_local_craft_asset_bytes_in(
+            &tmp,
+            &mut s1,
+            "initials",
+            "bad-img",
+            "broken.png",
+            b"NOT_A_VALID_PNG".to_vec(),
+            false,
+        )
+        .expect_err("corrupt image bytes must be rejected");
+        assert!(bad_err.contains("invalid image asset"));
+        assert!(
+            s1.project()
+                .unwrap()
+                .custom_assets
+                .get(&AssetId("bad-img".into()))
+                .is_none()
+        );
+
         // Two distinct asset_ids uploaded with the SAME raw filename must NOT collide!
         install_local_craft_asset_bytes_in(
             &tmp,
             &mut s1,
             "initials",
             "init-a",
-            "same.png",
-            b"BYTES_A".to_vec(),
+            "same.svg",
+            svg_a.to_vec(),
             false,
         )
         .unwrap();
@@ -412,8 +450,8 @@ mod tests {
             &mut s1,
             "initials",
             "init-b",
-            "same.png",
-            b"BYTES_B".to_vec(),
+            "same.svg",
+            svg_b.to_vec(),
             false,
         )
         .unwrap();
@@ -425,8 +463,8 @@ mod tests {
                 &mut s1,
                 "initials",
                 "init-a",
-                "same.png",
-                b"CLOBBER".to_vec(),
+                "same.svg",
+                svg_b.to_vec(),
                 false,
             )
             .is_err()
@@ -442,14 +480,14 @@ mod tests {
                 .get(&AssetId("init-a".into()))
                 .unwrap()
                 .bytes,
-            b"BYTES_A"
+            svg_a
         );
         assert_eq!(
             p2.custom_assets
                 .get(&AssetId("init-b".into()))
                 .unwrap()
                 .bytes,
-            b"BYTES_B"
+            svg_b
         );
 
         assert!(remove_local_asset_in(&tmp, "initials", "init-a").unwrap());

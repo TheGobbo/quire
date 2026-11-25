@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use typst::Library;
 use typst::utils::LazyHash;
 
-use crate::archive::{export_project_archive, import_project_archive};
+use crate::archive::{export_project_archive_with_stores, import_project_archive};
 use crate::diagnostics::BookDiagnostics;
 use crate::edit::{
     BoilerplateCandidate, ChapterView, ReplaceReport, TypographyCleanReport,
@@ -12,15 +12,15 @@ use crate::edit::{
     read_chapter, replace_text,
 };
 use crate::error::SessionError;
-use crate::images::{ImageDiagnostic, inspect_image};
+use crate::images::{ImageDiagnostic, inspect_image, validate_image_bytes};
 use crate::importer::Importer;
 use crate::impose::{
     FlipEdge, ImposedResult, ImpositionSpec, generate_calibration_sheet_pdf, impose_folio_pdf,
 };
 use crate::model::{
-    AssetId, ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, FolioPosition,
-    ImageSpec, ImageSpecPatch, LayoutSpec, LiteraryNode, NodeId, NodeKind, PhysicalBook, Project,
-    QUIRE_VERSION, TocConfig, TocStyle,
+    AssetId, AssetStore, ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle,
+    FolioPosition, ImageSpec, ImageSpecPatch, LayoutSpec, LiteraryNode, NodeId, NodeKind,
+    PhysicalBook, Project, QUIRE_VERSION, TocConfig, TocStyle,
 };
 use crate::structure::{
     PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, estimate_volume_metrics,
@@ -199,11 +199,21 @@ struct ProjectSnapshot {
     image_overrides: BTreeMap<AssetId, ImageSpec>,
 }
 
+/// User-registered font buffer tracked separately from system/bundled fallback fonts
+/// so `.quire` archives embed ONLY referenced user fonts for Native ↔ Browser WASM portability.
+struct UserFontEntry {
+    mime: String,
+    face_count: usize,
+    families_lower: Vec<String>,
+    bytes: Vec<u8>,
+}
+
 /// Layer 2 stateful command bus serving MCP, CLI, tests, and the browser WASM worker.
 /// Zero duplicated domain logic across presentation layers.
 pub struct QuireSession {
     project: Option<Project>,
     fonts: FontRegistry,
+    user_fonts: BTreeMap<String, UserFontEntry>,
     library: LazyHash<Library>,
     compiled_cache: BTreeMap<u32, CompiledBook>,
     undo_stack: VecDeque<ProjectSnapshot>,
@@ -231,6 +241,7 @@ impl QuireSession {
         Self {
             project: None,
             fonts: FontRegistry::new(),
+            user_fonts: BTreeMap::new(),
             library: new_library(),
             compiled_cache: BTreeMap::new(),
             undo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
@@ -288,6 +299,7 @@ impl QuireSession {
         self.traces.clear();
     }
 
+    /// Registers a system or bundled fallback font (never embedded inside `.quire` archives).
     pub fn add_font_bytes(&mut self, bytes: Vec<u8>) -> usize {
         self.compiled_cache.clear();
         let added = self.fonts.add_font_bytes(bytes);
@@ -296,6 +308,38 @@ impl QuireSession {
                 "add_font_bytes",
                 None,
                 format!("registered {added} font face(s)"),
+            );
+        }
+        added
+    }
+
+    /// Registers a user-supplied font file (`.ttf`/`.otf`/`.ttc`). When exporting a `.quire`
+    /// archive, any user font whose family is referenced by a volume's typography is embedded
+    /// automatically so the archive stays self-contained across Native and Browser WASM.
+    pub fn add_user_font_bytes(&mut self, name: impl Into<String>, bytes: Vec<u8>) -> usize {
+        let name = name.into();
+        if let Some(existing) = self.user_fonts.get(&name)
+            && existing.bytes == bytes
+        {
+            return existing.face_count;
+        }
+        self.compiled_cache.clear();
+        let (added, families_lower) = self.fonts.add_font_bytes_with_families(bytes.clone());
+        if added > 0 {
+            let mime = guess_font_mime(&name).to_string();
+            self.user_fonts.insert(
+                name,
+                UserFontEntry {
+                    mime,
+                    face_count: added,
+                    families_lower,
+                    bytes,
+                },
+            );
+            self.traces.record_ok(
+                "add_user_font_bytes",
+                None,
+                format!("registered {added} user font face(s)"),
             );
         }
         added
@@ -428,7 +472,9 @@ impl QuireSession {
     ) -> Result<AssetId, SessionError> {
         let sw = Stopwatch::start();
         let byte_len = bytes.len();
+        let mime = mime.into();
         let res = (|| {
+            validate_image_bytes(&mime, &bytes).map_err(SessionError::InvalidInput)?;
             let project = self.project_mut()?;
             let aid = project.custom_assets.insert(id, mime, bytes);
             self.compiled_cache.clear();
@@ -467,9 +513,16 @@ impl QuireSession {
         let sw = Stopwatch::start();
         let input_bytes = bytes.len();
         let res = (|| {
-            let project = import_project_archive(bytes)?;
+            let mut project = import_project_archive(bytes)?;
+            for vol in &mut project.volumes {
+                vol.layout.drop_cap.normalize_keys();
+            }
             project.validate().map_err(SessionError::InvalidInput)?;
+            let archived_fonts = std::mem::take(&mut project.custom_fonts.items);
             self.project = Some(project);
+            for (id, font_asset) in archived_fonts {
+                let _ = self.add_user_font_bytes(id.0, font_asset.bytes);
+            }
             self.compiled_cache.clear();
             self.undo_stack.clear();
             self.redo_stack.clear();
@@ -489,7 +542,35 @@ impl QuireSession {
         let sw = Stopwatch::start();
         let res = (|| {
             let project = self.project()?;
-            Ok(export_project_archive(project)?)
+            let ref_assets = project.referenced_custom_asset_ids();
+            let mut filtered_custom_assets = AssetStore::default();
+            for (id, asset) in &project.custom_assets.items {
+                if ref_assets.contains(id) {
+                    filtered_custom_assets.insert(
+                        id.0.clone(),
+                        asset.mime.clone(),
+                        asset.bytes.clone(),
+                    );
+                }
+            }
+
+            let ref_families = project.referenced_font_families();
+            let mut embedded_fonts = AssetStore::default();
+            for (fname, entry) in &self.user_fonts {
+                if entry
+                    .families_lower
+                    .iter()
+                    .any(|fam| ref_families.contains(fam))
+                {
+                    embedded_fonts.insert(fname.clone(), entry.mime.clone(), entry.bytes.clone());
+                }
+            }
+
+            Ok(export_project_archive_with_stores(
+                project,
+                &filtered_custom_assets,
+                &embedded_fonts,
+            )?)
         })();
         self.record_result("export_project_archive", &sw, res, |b| {
             format!("exported {} bytes", b.len())
@@ -1048,7 +1129,8 @@ impl QuireSession {
                 if let Some(v) = patch.scene_break_asset {
                     next_layout.scene_break_asset = v;
                 }
-                if let Some(v) = patch.drop_cap {
+                if let Some(mut v) = patch.drop_cap {
+                    v.normalize_keys();
                     next_layout.drop_cap = v;
                 }
                 if patch.clear_chapter_overrides == Some(true) {
@@ -1616,6 +1698,17 @@ impl QuireSession {
         self.record_result("generate_calibration_sheet", &sw, res, |b| {
             format!("generated {} bytes (2 pages)", b.len())
         })
+    }
+}
+
+fn guess_font_mime(name: &str) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".otf") {
+        "font/otf"
+    } else if lower.ends_with(".ttc") {
+        "font/collection"
+    } else {
+        "font/ttf"
     }
 }
 

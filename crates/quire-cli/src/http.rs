@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,9 @@ const MAX_ACTIVE_SESSIONS: usize = 32;
 const EMPTY_SESSION_TTL: Duration = Duration::from_secs(2 * 60);
 /// Generous TTL for sessions holding a loaded book project so a binder pausing work doesn't lose edits.
 const PROJECT_SESSION_TTL: Duration = Duration::from_secs(8 * 60 * 60);
+/// When all 32 slots hold loaded projects, evict the oldest session idle for at least 30 minutes
+/// before returning 503 so abandoned sessions never lock out active users for 8 hours.
+const IDLE_LOADED_EVICT_AFTER: Duration = Duration::from_secs(30 * 60);
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADER_LINES: usize = 64;
 
@@ -70,7 +73,13 @@ impl HttpAppState {
     }
 
     fn create_session(&self) -> Result<(String, Arc<Mutex<McpServer>>), CreateSessionError> {
-        let now = Instant::now();
+        self.create_session_at(Instant::now())
+    }
+
+    fn create_session_at(
+        &self,
+        now: Instant,
+    ) -> Result<(String, Arc<Mutex<McpServer>>), CreateSessionError> {
         let mut table = self
             .sessions
             .lock()
@@ -88,11 +97,12 @@ impl HttpAppState {
             } else {
                 EMPTY_SESSION_TTL
             };
-            now.duration_since(entry.last_active) < ttl
+            now.saturating_duration_since(entry.last_active) < ttl
         });
 
         // 2. If still at capacity, evict the oldest EMPTY (no-project) session first so bare
-        //    `initialize` floods can never lock out real users — while active projects stay protected.
+        //    `initialize` floods can never lock out real users; if all slots hold loaded projects,
+        //    evict the oldest loaded session idle for >= 30 minutes before returning 503.
         if table.map.len() >= MAX_ACTIVE_SESSIONS {
             let oldest_empty = table
                 .map
@@ -109,7 +119,19 @@ impl HttpAppState {
             if let Some(evict_id) = oldest_empty {
                 table.map.remove(&evict_id);
             } else {
-                return Err(CreateSessionError::AtCapacity);
+                let oldest_idle_loaded = table
+                    .map
+                    .iter()
+                    .filter(|(_, entry)| {
+                        now.saturating_duration_since(entry.last_active) >= IDLE_LOADED_EVICT_AFTER
+                    })
+                    .min_by_key(|(_, entry)| entry.last_active)
+                    .map(|(k, _)| k.clone());
+                if let Some(evict_id) = oldest_idle_loaded {
+                    table.map.remove(&evict_id);
+                } else {
+                    return Err(CreateSessionError::AtCapacity);
+                }
             }
         }
 
@@ -228,8 +250,30 @@ pub fn run_http_server(
         eprintln!("  Verbose:    enabled (mirroring session traces to stderr)");
     }
 
-    for stream in listener.incoming() {
-        let Ok(mut stream) = stream else { continue };
+    let shutdown = Arc::new(AtomicBool::new(false));
+    {
+        let flag = Arc::clone(&shutdown);
+        let _ = ctrlc::set_handler(move || {
+            flag.store(true, Ordering::SeqCst);
+        });
+    }
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("set_nonblocking: {e}"))?;
+
+    while !shutdown.load(Ordering::Relaxed) {
+        let mut stream = match listener.accept() {
+            Ok((s, _)) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+        };
+        let _ = stream.set_nonblocking(false);
         let prev = state.active_conns.fetch_add(1, Ordering::AcqRel);
         if prev >= MAX_CONCURRENT_CONNS {
             state.active_conns.fetch_sub(1, Ordering::AcqRel);
@@ -253,6 +297,12 @@ pub fn run_http_server(
         });
     }
 
+    // Drain in-flight HTTP requests briefly and remove temporary files cleanly before exiting.
+    let drain_deadline = Instant::now() + Duration::from_secs(2);
+    while state.active_conns.load(Ordering::Acquire) > 0 && Instant::now() < drain_deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    state.files.cleanup();
     Ok(())
 }
 
@@ -968,9 +1018,50 @@ mod tests {
         ));
         assert!(
             state2.get_session(&loaded_ids[0]).is_some(),
-            "loaded project session must NEVER be silently evicted"
+            "recently active loaded project session must NEVER be silently evicted"
         );
+
+        // Once the oldest loaded session has been idle >= 30 min (even well under the 8h TTL),
+        // a 33rd client evicts that idle loaded session instead of deadlocking for 8 hours!
+        let oldest_sid = loaded_ids[1].clone();
+        let future_now = Instant::now() + IDLE_LOADED_EVICT_AFTER + Duration::from_secs(1);
+        {
+            let mut tbl = state2.sessions.lock().unwrap();
+            // Keep all other sessions "fresh" relative to future_now except `oldest_sid`.
+            for (k, entry) in tbl.map.iter_mut() {
+                if k != &oldest_sid {
+                    entry.last_active = future_now;
+                }
+            }
+        }
+        assert!(
+            state2.create_session_at(future_now).is_ok(),
+            "idle (>30m) loaded session should be evicted when all 32 slots are full"
+        );
+        assert!(
+            state2.get_session(&oldest_sid).is_none(),
+            "evicted idle loaded session should be removed"
+        );
+
         assert!(state2.delete_session(Some(&loaded_ids[0])));
-        assert!(state2.create_session().is_ok());
+        assert!(state2.create_session_at(future_now).is_ok());
+
+        // Verify FileStore creates mode 0700 directory on Unix and removes it on Drop.
+        let store_path = {
+            let fs_store = FileStore::new().unwrap();
+            let p = fs_store.root_dir().to_path_buf();
+            assert!(p.is_dir());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o700, "temp file store must be mode 0700");
+            }
+            p
+        };
+        assert!(
+            !store_path.exists(),
+            "FileStore Drop must remove its temporary directory"
+        );
     }
 }

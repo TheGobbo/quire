@@ -201,3 +201,172 @@ fn archive_collision_free_keys_missing_asset_rejection_and_deterministic_pdf() {
     assert_eq!(pdf1, pdf2, "compiled Typst PDF must be deterministic");
     assert_eq!(imp1, imp2, "imposed folio PDF must be deterministic");
 }
+
+#[test]
+fn archive_embeds_only_referenced_user_fonts_and_assets_and_rejects_unsafe_paths_and_duplicate_ids()
+{
+    let Some(font_bytes) = common::load_test_font_bytes() else {
+        return;
+    };
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Portable Craft Book".into(),
+            authors: vec!["Binder".into()],
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![
+                Block::Paragraph(vec![Inline::Text("First paragraph of the book.".into())]),
+                Block::SceneBreak,
+                Block::Paragraph(vec![Inline::Text(
+                    "Second paragraph after ornament.".into(),
+                )]),
+            ],
+            children: Vec::new(),
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+
+    let mut s1 = QuireSession::new();
+    // Register the test font as a USER font so we can test portable embedding.
+    let added = s1.add_user_font_bytes("MyCustomBookSerif.ttf", font_bytes.clone());
+    assert!(added > 0);
+    let user_family = s1.font_families()[0].clone();
+
+    let initial_archive = export_project_archive(&Project::from_work(work)).unwrap();
+    s1.load_project_archive(&initial_archive).unwrap();
+
+    // Add one REFERENCED custom ornament and one UNUSED custom ornament.
+    let svg_used =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><path d="M0 5 H20"/></svg>"#;
+    let svg_unused =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><circle cx="10" cy="5" r="4"/></svg>"#;
+    s1.add_custom_asset("used-ornament", "image/svg+xml", svg_used.to_vec())
+        .unwrap();
+    s1.add_custom_asset("unused-ornament", "image/svg+xml", svg_unused.to_vec())
+        .unwrap();
+    s1.set_typography(
+        1,
+        TypographyPatch {
+            font_family: Some(user_family.clone()),
+            scene_break_asset: Some(Some(AssetId("used-ornament".into()))),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Export portable `.quire` archive: must embed ONLY referenced user font + referenced ornament.
+    let exported = s1.export_project_archive().unwrap();
+    let inspected = import_project_archive(&exported).unwrap();
+    assert!(
+        inspected
+            .custom_assets
+            .get(&AssetId("used-ornament".into()))
+            .is_some(),
+        "referenced scene_break_asset must be embedded in archive"
+    );
+    assert!(
+        inspected
+            .custom_assets
+            .get(&AssetId("unused-ornament".into()))
+            .is_none(),
+        "unused custom asset must NOT bloat exported archive"
+    );
+    assert!(
+        inspected
+            .custom_fonts
+            .get(&AssetId("MyCustomBookSerif.ttf".into()))
+            .is_some(),
+        "referenced user font must be embedded in archive"
+    );
+
+    // Fresh session with ZERO pre-loaded fonts loads archive and compiles cleanly!
+    let mut s_fresh = QuireSession::new();
+    assert!(s_fresh.font_families().is_empty());
+    s_fresh.load_project_archive(&exported).unwrap();
+    assert!(
+        s_fresh
+            .font_families()
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case(&user_family)),
+        "embedded user font must be registered automatically on archive load"
+    );
+    let diag = s_fresh.compile_and_inspect(1).unwrap();
+    assert!(
+        !diag
+            .warnings
+            .iter()
+            .any(|w| w.contains("not found in loaded fonts")),
+        "fresh session must compile with zero missing-font warnings: {:?}",
+        diag.warnings
+    );
+
+    // System/bundled fonts registered via `add_font_bytes` must NEVER be embedded in `.quire`.
+    let mut s_sys = QuireSession::new();
+    s_sys.add_font_bytes(font_bytes);
+    s_sys.load_project_archive(&initial_archive).unwrap();
+    let sys_exported = s_sys.export_project_archive().unwrap();
+    let sys_inspected = import_project_archive(&sys_exported).unwrap();
+    assert!(
+        sys_inspected.custom_fonts.is_empty(),
+        "system/bundled fonts must NOT be embedded in .quire archives"
+    );
+
+    // Duplicate NodeId in work tree must be rejected on archive load.
+    let dup_work = Work {
+        metadata: WorkMetadata {
+            title: "Dup IDs".into(),
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(7),
+                kind: NodeKind::Chapter,
+                title: "A".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text("One".into())])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(7),
+                kind: NodeKind::Chapter,
+                title: "B".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text("Two".into())])],
+                children: Vec::new(),
+            },
+        ],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let dup_zip = export_project_archive(&Project::from_work(dup_work)).unwrap();
+    let mut s_dup = QuireSession::new();
+    let dup_err = s_dup
+        .load_project_archive(&dup_zip)
+        .expect_err("duplicate NodeId in tree must be rejected");
+    assert!(
+        dup_err.to_string().contains("duplicate node_id 7"),
+        "unexpected error: {dup_err}"
+    );
+
+    // Path-traversal entry inside a `.quire` ZIP must be rejected upfront.
+    let mut bad_zip = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut bad_zip);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("project.json", opts).unwrap();
+        std::io::Write::write_all(&mut zw, b"{}").unwrap();
+        zw.start_file("../escape.txt", opts).unwrap();
+        std::io::Write::write_all(&mut zw, b"evil").unwrap();
+        zw.finish().unwrap();
+    }
+    let path_err = import_project_archive(&bad_zip.into_inner())
+        .expect_err("path traversal ZIP entry must be rejected");
+    assert!(
+        path_err.to_string().contains("unsafe or disallowed"),
+        "unexpected error: {path_err}"
+    );
+}

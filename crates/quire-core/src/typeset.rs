@@ -104,16 +104,28 @@ impl FontRegistry {
     /// Loads all faces from a `.ttf`, `.otf`, or `.ttc` byte buffer.
     /// Returns the number of faces registered.
     pub fn add_font_bytes(&mut self, bytes: Vec<u8>) -> usize {
+        self.add_font_bytes_with_families(bytes).0
+    }
+
+    /// Loads all faces from a `.ttf`, `.otf`, or `.ttc` byte buffer and returns
+    /// `(faces_added, distinct_lowercase_family_names)`.
+    pub fn add_font_bytes_with_families(&mut self, bytes: Vec<u8>) -> (usize, Vec<String>) {
         let data = Bytes::new(bytes);
         let mut added = 0;
+        let mut families = Vec::new();
         let mut book = (*self.book).clone();
         for font in Font::iter(data) {
-            book.push(font.info().clone());
+            let info = font.info().clone();
+            let fam_lower = info.family.to_ascii_lowercase();
+            if !families.contains(&fam_lower) {
+                families.push(fam_lower);
+            }
+            book.push(info);
             self.fonts.push(font);
             added += 1;
         }
         self.book = LazyHash::new(book);
-        added
+        (added, families)
     }
 
     pub fn face_count(&self) -> usize {

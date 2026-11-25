@@ -1,6 +1,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,7 @@ use quire_core::error::format_error_chain;
 use quire_core::session::{QuireSession, StructureReport};
 
 const MAX_CHECKPOINTS: usize = 8;
+static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookshelfEntry {
@@ -45,30 +47,6 @@ pub fn bookshelf_root() -> PathBuf {
             .join("bookshelf");
     }
     PathBuf::from(".quire-bookshelf")
-}
-
-pub fn list_bookshelf() -> Vec<BookshelfEntry> {
-    list_bookshelf_in(&bookshelf_root())
-}
-
-pub fn save_to_bookshelf(
-    session: &mut QuireSession,
-    project_id: Option<&str>,
-    label: Option<&str>,
-) -> Result<BookshelfEntry, String> {
-    save_to_bookshelf_in(&bookshelf_root(), session, project_id, label)
-}
-
-pub fn open_from_bookshelf(
-    session: &mut QuireSession,
-    project_id: &str,
-    checkpoint: Option<&str>,
-) -> Result<StructureReport, String> {
-    open_from_bookshelf_in(&bookshelf_root(), session, project_id, checkpoint)
-}
-
-pub fn delete_from_bookshelf(project_id: &str) -> Result<bool, String> {
-    delete_from_bookshelf_in(&bookshelf_root(), project_id)
 }
 
 pub(crate) fn list_bookshelf_in(root: &Path) -> Vec<BookshelfEntry> {
@@ -134,9 +112,13 @@ pub(crate) fn save_to_bookshelf_in(
         .map(|d| d.as_secs())
         .unwrap_or(0);
 
-    // Preserve the previous saved archive as a rolling checkpoint before overwriting `current.quire`.
+    // Preserve the previous saved archive as a rolling checkpoint before overwriting `current.quire`,
+    // skipping redundant checkpoints when saving identical bytes twice in a row.
     let current_path = proj_dir.join("current.quire");
-    if current_path.exists() {
+    let unchanged = fs::read(&current_path)
+        .map(|existing| existing == archive_bytes)
+        .unwrap_or(false);
+    if current_path.exists() && !unchanged {
         let cp_tag = label
             .map(slugify_id)
             .filter(|s| !s.is_empty())
@@ -147,7 +129,9 @@ pub(crate) fn save_to_bookshelf_in(
         prune_old_checkpoints(&cp_dir, MAX_CHECKPOINTS);
     }
 
-    atomic_write(&current_path, &archive_bytes)?;
+    if !unchanged {
+        atomic_write(&current_path, &archive_bytes)?;
+    }
 
     let checkpoints = list_checkpoints(&cp_dir);
     let entry = BookshelfEntry {
@@ -199,11 +183,16 @@ pub(crate) fn delete_from_bookshelf_in(root: &Path, project_id: &str) -> Result<
 }
 
 fn atomic_write(dst: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = dst.with_extension("tmp");
-    fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let fname = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("bookshelf");
+    let tmp = dst.with_file_name(format!(".{fname}.tmp-{}-{seq}", std::process::id()));
+    fs::write(&tmp, bytes).map_err(|e| format!("write temporary bookshelf file: {e}"))?;
     fs::rename(&tmp, dst).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("commit {}: {e}", dst.display())
+        format!("commit bookshelf file: {e}")
     })
 }
 
@@ -250,12 +239,13 @@ fn validate_slug_id(id: &str, field: &str) -> Result<(), String> {
     if trimmed.is_empty()
         || trimmed != id
         || trimmed.len() > 80
+        || trimmed.starts_with('-')
         || !trimmed
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     {
         return Err(format!(
-            "{field} must be 1..=80 ASCII letters, digits, '-' or '_'"
+            "{field} must be 1..=80 ASCII letters, digits, '-' or '_' (not starting with '-')"
         ));
     }
     Ok(())
@@ -338,6 +328,13 @@ mod tests {
         let first = save_to_bookshelf_in(&tmp, &mut s1, Some("lotm-bind"), None).unwrap();
         assert_eq!(first.project_id, "lotm-bind");
         assert!(first.checkpoints.is_empty());
+
+        // Saving identical bytes again must NOT create a duplicate checkpoint.
+        let dup = save_to_bookshelf_in(&tmp, &mut s1, Some("lotm-bind"), None).unwrap();
+        assert!(
+            dup.checkpoints.is_empty(),
+            "identical re-save must not spawn redundant checkpoints"
+        );
 
         // Edit text and save a second revision -> previous state becomes a checkpoint.
         s1.edit_block(NodeId(1), 0, "Revised craft copy.".into())

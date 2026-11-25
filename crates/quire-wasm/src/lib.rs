@@ -37,6 +37,12 @@ impl WasmQuireSession {
         self.inner.add_font_bytes(font_bytes.to_vec())
     }
 
+    /// Registers a user-supplied font file so it is embedded when exporting `.quire` archives
+    /// if referenced by the project's typography.
+    pub fn add_user_font_bytes(&mut self, name: &str, font_bytes: &[u8]) -> usize {
+        self.inner.add_user_font_bytes(name, font_bytes.to_vec())
+    }
+
     pub fn font_families(&self) -> Result<String, JsValue> {
         serde_json::to_string(&self.inner.font_families())
             .map_err(|e| JsValue::from_str(&e.to_string()))

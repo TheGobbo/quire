@@ -20,7 +20,8 @@ use crate::assets::{
     remove_local_asset,
 };
 use crate::bookshelf::{
-    delete_from_bookshelf, list_bookshelf, open_from_bookshelf, save_to_bookshelf,
+    bookshelf_root, delete_from_bookshelf_in, list_bookshelf_in, open_from_bookshelf_in,
+    save_to_bookshelf_in,
 };
 use crate::files::FileStore;
 
@@ -69,6 +70,9 @@ pub struct HttpContext {
 /// Shared identically by stdio (`quire mcp`) and Streamable HTTP (`quire serve`, isolated per session).
 pub struct McpServer {
     pub session: QuireSession,
+    active_bookshelf_id: Option<String>,
+    #[cfg(test)]
+    bookshelf_root_override: Option<std::path::PathBuf>,
 }
 
 impl McpServer {
@@ -80,7 +84,20 @@ impl McpServer {
         let mut session = QuireSession::new();
         session.set_verbose_logging(verbose);
         let _ = load_default_fonts(&mut session);
-        Self { session }
+        Self {
+            session,
+            active_bookshelf_id: None,
+            #[cfg(test)]
+            bookshelf_root_override: None,
+        }
+    }
+
+    fn resolve_bookshelf_root(&self) -> std::path::PathBuf {
+        #[cfg(test)]
+        if let Some(ref root) = self.bookshelf_root_override {
+            return root.clone();
+        }
+        bookshelf_root()
     }
 
     /// Processes a single JSON-RPC 2.0 request. Returns `None` for notifications.
@@ -234,6 +251,7 @@ impl McpServer {
                     .session
                     .import_source(importer, &bytes)
                     .map_err(err_str)?;
+                self.active_bookshelf_id = None;
                 let _ = load_local_craft_assets(&mut self.session);
                 serde_json::to_value(report).map_err(|e| e.to_string())
             }
@@ -782,6 +800,7 @@ impl McpServer {
                         )?;
                         let (_, bytes) = resolve_input_bytes(args, http_ctx, "project.quire")?;
                         let report = self.session.load_project_archive(&bytes).map_err(err_str)?;
+                        self.active_bookshelf_id = None;
                         let _ = load_local_craft_assets(&mut self.session);
                         serde_json::to_value(report).map_err(|e| e.to_string())
                     }
@@ -790,32 +809,44 @@ impl McpServer {
             }
             "bookshelf" => {
                 let action = opt_str(args, "action")?.unwrap_or("list");
+                let root = self.resolve_bookshelf_root();
                 match action {
                     "list" => {
                         reject_unknown_keys(args, &["action"])?;
-                        let entries = list_bookshelf();
+                        let entries = list_bookshelf_in(&root);
                         Ok(json!({ "projects": entries }))
                     }
                     "save" => {
                         reject_unknown_keys(args, &["action", "project_id", "label"])?;
                         let project_id = opt_str(args, "project_id")?;
                         let label = opt_str(args, "label")?;
-                        let entry = save_to_bookshelf(&mut self.session, project_id, label)?;
+                        let effective_id = project_id.or(self.active_bookshelf_id.as_deref());
+                        let entry =
+                            save_to_bookshelf_in(&root, &mut self.session, effective_id, label)?;
+                        self.active_bookshelf_id = Some(entry.project_id.clone());
                         serde_json::to_value(entry).map_err(|e| e.to_string())
                     }
                     "open" => {
                         reject_unknown_keys(args, &["action", "project_id", "checkpoint"])?;
                         let project_id = req_str(args, "project_id")?;
                         let checkpoint = opt_str(args, "checkpoint")?;
-                        let report =
-                            open_from_bookshelf(&mut self.session, project_id, checkpoint)?;
+                        let report = open_from_bookshelf_in(
+                            &root,
+                            &mut self.session,
+                            project_id,
+                            checkpoint,
+                        )?;
+                        self.active_bookshelf_id = Some(project_id.to_string());
                         let _ = load_local_craft_assets(&mut self.session);
                         serde_json::to_value(report).map_err(|e| e.to_string())
                     }
                     "delete" => {
                         reject_unknown_keys(args, &["action", "project_id"])?;
                         let project_id = req_str(args, "project_id")?;
-                        let deleted = delete_from_bookshelf(project_id)?;
+                        let deleted = delete_from_bookshelf_in(&root, project_id)?;
+                        if deleted && self.active_bookshelf_id.as_deref() == Some(project_id) {
+                            self.active_bookshelf_id = None;
+                        }
                         Ok(json!({ "project_id": project_id, "deleted": deleted }))
                     }
                     _ => Err("action must be 'list', 'save', 'open', or 'delete'".into()),
@@ -1351,7 +1382,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "undo",
-            "description": "Revert the most recent mutating text, structure, split, typography, imposition, image, or nudge operation (up to 15 steps).",
+            "description": "Revert the most recent mutating text, structure, split, typography, imposition, image, or nudge operation (up to 30 steps).",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1594,7 +1625,7 @@ fn tool_definitions() -> Value {
                 "additionalProperties": false,
                 "properties": {
                     "action": { "type": "string", "enum": ["list", "save", "open", "delete"], "default": "list" },
-                    "project_id": { "type": "string", "description": "Stable project slug (1..=80 ASCII alphanumeric, '-', '_'; defaults to slug of book title on save)" },
+                    "project_id": { "type": "string", "description": "Stable project slug (1..=80 ASCII alphanumeric, '-', '_', not starting with '-'; defaults to active bookshelf project or slug of book title on save)" },
                     "label": { "type": "string", "description": "Optional short checkpoint tag when overwriting an existing saved project" },
                     "checkpoint": { "type": "string", "description": "Optional checkpoint filename from `list` to restore an earlier revision on `open`" }
                 }
@@ -1757,5 +1788,108 @@ mod tests {
             slug_download_name("Lord of the Mysteries: Vol. 1!", "imposed-a4.pdf"),
             "lord-of-the-mysteries-vol-1-imposed-a4.pdf"
         );
+    }
+
+    #[test]
+    fn mcp_bookshelf_open_remembers_project_id_and_woodcut_keys_normalize() {
+        use quire_core::archive::export_project_archive;
+        use quire_core::model::{
+            AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
+        };
+
+        let tmp =
+            std::env::temp_dir().join(format!("quire-mcp-bookshelf-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Different Book Title".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    "Alpha paragraph text.".into(),
+                )])],
+                children: Vec::new(),
+            }],
+            assets: AssetStore::default(),
+            ..Default::default()
+        };
+        let archive = export_project_archive(&Project::from_work(work)).unwrap();
+
+        let mut s1 = McpServer::new_with_verbose(false);
+        s1.bookshelf_root_override = Some(tmp.clone());
+        s1.session.load_project_archive(&archive).unwrap();
+
+        // Save under custom project_id "custom-slug-42".
+        let saved = s1
+            .dispatch_tool(
+                "bookshelf",
+                &json!({ "action": "save", "project_id": "custom-slug-42" }),
+                None,
+            )
+            .unwrap();
+        assert_eq!(saved["project_id"], "custom-slug-42");
+
+        // Fresh session opens "custom-slug-42", edits a block, and saves WITHOUT project_id
+        // -> must update "custom-slug-42" (creating a checkpoint), NOT a new "different-book-title"!
+        let mut s2 = McpServer::new_with_verbose(false);
+        s2.bookshelf_root_override = Some(tmp.clone());
+        s2.dispatch_tool(
+            "bookshelf",
+            &json!({ "action": "open", "project_id": "custom-slug-42" }),
+            None,
+        )
+        .unwrap();
+        s2.session
+            .edit_block(NodeId(1), 0, "Updated craft text.".into())
+            .unwrap();
+        let resaved = s2
+            .dispatch_tool("bookshelf", &json!({ "action": "save" }), None)
+            .unwrap();
+        assert_eq!(resaved["project_id"], "custom-slug-42");
+        assert_eq!(resaved["checkpoints"].as_array().unwrap().len(), 1);
+
+        let listed = s2
+            .dispatch_tool("bookshelf", &json!({ "action": "list" }), None)
+            .unwrap();
+        assert_eq!(listed["projects"].as_array().unwrap().len(), 1);
+
+        // Lowercase woodcut drop-cap keys ('a') normalize automatically to uppercase ('A').
+        let svg =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text>A</text></svg>"#;
+        s2.session
+            .add_custom_asset("init-a", "image/svg+xml", svg.to_vec())
+            .unwrap();
+        let typo = s2
+            .dispatch_tool(
+                "set_typography",
+                &json!({
+                    "volume_id": 1,
+                    "patch": {
+                        "drop_cap": {
+                            "mode": "woodcut_images",
+                            "assets_by_letter": { "a": "init-a" },
+                            "lines": 3
+                        }
+                    }
+                }),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            typo["layout"]["drop_cap"]["assets_by_letter"]["A"],
+            "init-a"
+        );
+        assert!(
+            typo["layout"]["drop_cap"]["assets_by_letter"]
+                .get("a")
+                .is_none()
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
