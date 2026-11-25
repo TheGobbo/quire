@@ -251,6 +251,22 @@ pub fn analyze_document(
             "estimated spine thickness ({estimated_spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; consider splitting into smaller physical volumes"
         ));
     }
+    let min_safe_gutter_mm = (estimated_spine_mm * 0.35 + 4.0).max(8.0);
+    if book.layout.margin_inner_mm < min_safe_gutter_mm {
+        warnings.push(format!(
+            "inner gutter margin ({:.1} mm) is narrow for a {:.1} mm spine (>= {:.1} mm recommended so text stays legible near the fold)",
+            book.layout.margin_inner_mm, estimated_spine_mm, min_safe_gutter_mm
+        ));
+    }
+    for node in nodes {
+        let low = node.title.trim().to_ascii_lowercase();
+        if (low == "index" || low.starts_with("index ")) && node_looks_like_static_index(node) {
+            warnings.push(format!(
+                "node {} ('{}') appears to contain static page numbers from the source edition that will not match newly typeset pages; exclude it or update entries manually",
+                node.id.0, node.title
+            ));
+        }
+    }
     detect_line_overflows(document, &book.layout, &mut warnings);
 
     BookDiagnostics {
@@ -393,7 +409,7 @@ fn detect_widows_and_orphans(
                 && first_unindented
                 && second_indented
                 && first_w > 0.0
-                && first_w < body_w * 0.72
+                && first_w < body_w * 0.96
             {
                 issues.push(WidowOrphanIssue {
                     page: page_num,
@@ -427,6 +443,25 @@ fn detect_widows_and_orphans(
     }
 
     issues
+}
+
+fn node_looks_like_static_index(node: &LiteraryNode) -> bool {
+    let mut numeric_entries = 0usize;
+    for b in node.blocks.iter().take(40) {
+        let plain = b.plain_text();
+        let trimmed = plain.trim().trim_end_matches(['.', ',', ';']);
+        let last_tok = trimmed.split_whitespace().last().unwrap_or("");
+        if last_tok.len() <= 4
+            && !last_tok.is_empty()
+            && last_tok.chars().all(|c| c.is_ascii_digit())
+        {
+            numeric_entries += 1;
+            if numeric_entries >= 3 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn truncate_snippet(s: &str, max_chars: usize) -> String {

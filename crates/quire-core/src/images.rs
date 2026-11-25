@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::io::Cursor;
 
-use image::{DynamicImage, GenericImageView, ImageFormat, Luma};
+use image::{ColorType, DynamicImage, GrayImage, ImageFormat, Luma, Rgb, Rgba};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Asset, AssetId, ImagePlacement, ImageSpec, LayoutSpec};
@@ -42,6 +42,30 @@ pub fn effective_inline_width_mm(w_px: Option<u32>, body_w_mm: f64, spec: &Image
         pct_w.min(natural_150dpi_mm)
     } else {
         pct_w
+    }
+}
+
+/// Computes the exact inline print box `(width_mm, height_mm)` bounded to BOTH column width
+/// and body text height so tall illustrations never overflow into the bottom margin or folio,
+/// and `inspect_images` DPI matches the exact printed dimensions.
+pub fn effective_inline_box_mm(
+    w_px: Option<u32>,
+    h_px: Option<u32>,
+    body_w_mm: f64,
+    body_h_mm: f64,
+    spec: &ImageSpec,
+    has_caption: bool,
+) -> (f64, Option<f64>) {
+    let w = effective_inline_width_mm(w_px, body_w_mm, spec);
+    let max_h = (body_h_mm * if has_caption { 0.74 } else { 0.82 }).max(24.0);
+    match (w_px, h_px) {
+        (Some(wp), Some(hp)) if wp > 0 && hp > 0 => {
+            let aspect = f64::from(hp) / f64::from(wp);
+            let h = (w * aspect).min(max_h);
+            let actual_w = (h / aspect.max(1e-6)).min(w);
+            (actual_w, Some(h))
+        }
+        _ => (w.min(max_h * 2.0), None),
     }
 }
 
@@ -109,11 +133,17 @@ pub fn inspect_image(
             };
         }
         ImagePlacement::Inline => {
-            let w = effective_inline_width_mm(Some(w_px), body_w_mm, spec);
-            let aspect = f64::from(h_px) / f64::from(w_px.max(1));
-            let h = (w * aspect).min(body_h_mm * 0.85);
-            let actual_w = (h / aspect.max(1e-6)).min(w);
-            (actual_w, h)
+            let (actual_w, actual_h) = effective_inline_box_mm(
+                Some(w_px),
+                Some(h_px),
+                body_w_mm,
+                body_h_mm,
+                spec,
+                spec.caption_override
+                    .as_deref()
+                    .is_some_and(|c| !c.trim().is_empty()),
+            );
+            (actual_w, actual_h.unwrap_or(body_h_mm * 0.82))
         }
         ImagePlacement::FullPagePlate => {
             let aspect = f64::from(h_px) / f64::from(w_px.max(1));
@@ -128,7 +158,9 @@ pub fn inspect_image(
 
     let dpi_x = f64::from(w_px) / (target_w_mm / MM_PER_INCH).max(0.01);
     let dpi_y = f64::from(h_px) / (target_h_mm / MM_PER_INCH).max(0.01);
-    let dpi = dpi_x.min(dpi_y);
+    // Round to 0.1 DPI BEFORE threshold comparisons so exact 150.0 DPI images never
+    // trigger false "150 DPI < 150" critical alerts due to IEEE-754 rounding noise.
+    let dpi = (dpi_x.min(dpi_y) * 10.0).round() / 10.0;
 
     let (severity, note) = if dpi < 150.0 {
         (
@@ -156,14 +188,15 @@ pub fn inspect_image(
         height_px: Some(h_px),
         placement: spec.placement,
         grayscale: spec.grayscale,
-        effective_dpi: Some((dpi * 10.0).round() / 10.0),
+        effective_dpi: Some(dpi),
         severity,
         note,
     }
 }
 
-/// Applies B&W laser grayscale conversion and brightness/contrast levels cleanup
-/// when requested by `ImageSpec`. Returns `(mime, bytes)` ready for Typst embedding.
+/// Applies B&W laser grayscale conversion (compositing alpha over white paper) and
+/// brightness/contrast levels cleanup while preserving channel compactness.
+/// Returns `(mime, bytes)` ready for Typst embedding.
 pub fn prepare_image_for_print(asset: &Asset, spec: &ImageSpec) -> (String, Vec<u8>) {
     let needs_processing =
         spec.grayscale || (spec.contrast - 1.0).abs() > 1e-3 || spec.brightness.abs() > 1e-3;
@@ -176,7 +209,7 @@ pub fn prepare_image_for_print(asset: &Asset, spec: &ImageSpec) -> (String, Vec<
         return (asset.mime.clone(), asset.bytes.clone());
     };
 
-    let contrast = spec.contrast.clamp(0.1, 4.0);
+    let contrast = spec.contrast.clamp(0.1, 5.0);
     let brightness = spec.brightness.clamp(-1.0, 1.0) * 255.0;
 
     let adjust = |v: u8| -> u8 {
@@ -185,20 +218,46 @@ pub fn prepare_image_for_print(asset: &Asset, spec: &ImageSpec) -> (String, Vec<
     };
 
     let processed: DynamicImage = if spec.grayscale {
+        // Composite any alpha channel onto white paper (#FFFFFF) before luminance conversion
+        // so transparent PNGs print on clean white paper instead of solid black toner blocks.
+        let rgba = img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        let mut gray: GrayImage = image::ImageBuffer::new(w, h);
+        for (dst, Rgba([r, g, b, a])) in gray.pixels_mut().zip(rgba.pixels()) {
+            let alpha = f32::from(*a) / 255.0;
+            let inv = 1.0 - alpha;
+            let rr = f32::from(*r) * alpha + 255.0 * inv;
+            let gg = f32::from(*g) * alpha + 255.0 * inv;
+            let bb = f32::from(*b) * alpha + 255.0 * inv;
+            let luma = (0.2126 * rr + 0.7152 * gg + 0.0722 * bb)
+                .clamp(0.0, 255.0)
+                .round() as u8;
+            *dst = Luma([adjust(luma)]);
+        }
+        DynamicImage::ImageLuma8(gray)
+    } else if matches!(img.color(), ColorType::L8 | ColorType::L16) {
+        // Preserve 1-channel grayscale when applying levels without forcing grayscale=true.
         let mut gray = img.to_luma8();
         for Luma([p]) in gray.pixels_mut() {
             *p = adjust(*p);
         }
         DynamicImage::ImageLuma8(gray)
-    } else {
-        let (w, h) = img.dimensions();
-        let mut rgba = img.to_rgba8();
-        for px in rgba.pixels_mut() {
-            px[0] = adjust(px[0]);
-            px[1] = adjust(px[1]);
-            px[2] = adjust(px[2]);
+    } else if !img.color().has_alpha() {
+        // Preserve 3-channel RGB without fabricating an unused alpha channel.
+        let mut rgb = img.to_rgb8();
+        for Rgb([r, g, b]) in rgb.pixels_mut() {
+            *r = adjust(*r);
+            *g = adjust(*g);
+            *b = adjust(*b);
         }
-        let _ = (w, h);
+        DynamicImage::ImageRgb8(rgb)
+    } else {
+        let mut rgba = img.to_rgba8();
+        for Rgba([r, g, b, _]) in rgba.pixels_mut() {
+            *r = adjust(*r);
+            *g = adjust(*g);
+            *b = adjust(*b);
+        }
         DynamicImage::ImageRgba8(rgba)
     };
 

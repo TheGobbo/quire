@@ -336,6 +336,19 @@ pub(crate) fn estimate_block_lines(block: &Block, layout: &LayoutSpec) -> f64 {
                 .map(|b| (visual_char_units(&b.plain_text()) / q_cpl).ceil().max(1.0))
                 .sum()
         }
+        Block::List { items, .. } => {
+            let l_cpl = (chars_per_line * 0.90).max(1.0);
+            items
+                .iter()
+                .map(|item| {
+                    let mut text = String::new();
+                    for i in item {
+                        i.plain_text(&mut text);
+                    }
+                    (visual_char_units(&text) / l_cpl).ceil().max(1.0)
+                })
+                .sum()
+        }
         Block::Table { headers, rows } => {
             let row_count = rows.len() + usize::from(!headers.is_empty());
             (row_count as f64 * 1.4).max(2.0)
@@ -381,6 +394,17 @@ pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
                 for b in inner {
                     let chars = visual_char_units(&b.plain_text());
                     total_lines += (chars / q_cpl).ceil().max(1.0);
+                }
+            }
+            Block::List { items, .. } => {
+                let l_cpl = (chars_per_line * 0.90).max(1.0);
+                for item in items {
+                    let mut text = String::new();
+                    for i in item {
+                        i.plain_text(&mut text);
+                    }
+                    let chars = visual_char_units(&text);
+                    total_lines += (chars / l_cpl).ceil().max(1.0);
                 }
             }
             Block::Table { headers, rows } => {

@@ -80,6 +80,8 @@ pub fn read_chapter(
                 Block::Heading { .. } => "heading",
                 Block::SceneBreak => "scene_break",
                 Block::BlockQuote(_) => "blockquote",
+                Block::List { ordered: true, .. } => "ordered_list",
+                Block::List { ordered: false, .. } => "unordered_list",
                 Block::Table { .. } => "table",
                 Block::Image { .. } => "image",
             }
@@ -420,9 +422,18 @@ fn excerpt_diff_pair(before: &str, after: &str, max_chars: usize) -> (String, St
     (slice_window(&b_chars), slice_window(&a_chars))
 }
 
+fn is_cover_title(title_low: &str) -> bool {
+    let trimmed = title_low.trim_matches(|c: char| matches!(c, '"' | '\'' | '“' | '”'));
+    trimmed == "cover"
+        || trimmed == "cover page"
+        || trimmed == "title page"
+        || trimmed.ends_with("-cover")
+        || trimmed.ends_with("_cover")
+}
+
 /// Returns `true` ONLY for unmistakable non-story wrapper / colophon / license nodes
 /// that should be omitted from default volumes (preserving real Preface, Author's Note,
-/// Glossary, Index, Epilogue, and Afterword).
+/// Glossary, Index, Epilogue, Afterword, and illustrated Frontispiece plates).
 pub fn is_auto_excluded_boilerplate(node: &LiteraryNode) -> bool {
     let title_low = node.title.trim().to_ascii_lowercase();
     let has_images = node.blocks.iter().any(|b| matches!(b, Block::Image { .. }));
@@ -438,12 +449,23 @@ pub fn is_auto_excluded_boilerplate(node: &LiteraryNode) -> bool {
     // Pure cover wrapper or tiny non-illustrated navigation/copyright shell
     if node.kind == NodeKind::FrontMatter
         && node.word_count() < 15
-        && (!has_images || title_low == "cover" || title_low == "title page")
+        && (!has_images || is_cover_title(&title_low))
+    {
+        return true;
+    }
+    // Auxiliary click-to-zoom lightbox image wrapper pages (e.g. Gutenberg *.wrap-*.xhtml)
+    if node.kind == NodeKind::BackMatter
+        && node.word_count() <= 3
+        && (title_low.starts_with("image wrapper:") || title_low.contains("gutenberg"))
     {
         return true;
     }
     // Source HTML table of contents (Quire generates a print TOC with exact page numbers)
     if title_low == "table of contents" || title_low == "contents" {
+        return true;
+    }
+    // Transcriber's note (flagged in detect_boilerplate too)
+    if title_low.contains("transcriber") {
         return true;
     }
     // Scraper colophon / information page
@@ -452,11 +474,12 @@ pub fn is_auto_excluded_boilerplate(node: &LiteraryNode) -> bool {
     {
         return true;
     }
-    // Dedicated Project Gutenberg full license block (never exclude image plate pages)
+    // Dedicated Project Gutenberg full license / header block (never exclude real image plates)
     if !has_images
         && (title_low.contains("gutenberg")
             || sample.contains("full project gutenberg")
-            || sample.contains("project gutenberg license"))
+            || sample.contains("project gutenberg license")
+            || sample.contains("this ebook is for the use of anyone"))
     {
         return true;
     }
@@ -487,6 +510,11 @@ pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
                 || sample.contains("this ebook is for the use of anyone"))
         {
             Some("Project Gutenberg boilerplate / license")
+        } else if node.kind == NodeKind::BackMatter
+            && node.word_count() <= 3
+            && (title_low.starts_with("image wrapper:") || title_low.contains("gutenberg"))
+        {
+            Some("Auxiliary lightbox image wrapper page (excluded from default volume)")
         } else if (title_low == "information" || title_low == "notes" || node.word_count() < 200)
             && (sample.contains("9kafe.com")
                 || sample.contains("ebook from ")
@@ -499,7 +527,7 @@ pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
             )
         } else if node.kind == NodeKind::FrontMatter
             && node.word_count() < 15
-            && (!has_images || title_low == "cover" || title_low == "title page")
+            && (!has_images || is_cover_title(&title_low))
         {
             Some("Sparse front-matter wrapper (e.g. cover image wrapper)")
         } else if title_low.contains("transcriber") || title_low == "notes" {
@@ -534,6 +562,14 @@ fn replace_in_block(block: &mut Block, find: &str, replace: &str, case_sensitive
             .iter_mut()
             .map(|b| replace_in_block(b, find, replace, case_sensitive))
             .sum(),
+        Block::List { items, .. } => items
+            .iter_mut()
+            .map(|item| {
+                item.iter_mut()
+                    .map(|i| replace_in_inline(i, find, replace, case_sensitive))
+                    .sum::<usize>()
+            })
+            .sum(),
         Block::Table { headers, rows } => {
             let mut total = 0;
             for cell in headers {
@@ -564,13 +600,15 @@ fn replace_in_inline(
     case_sensitive: bool,
 ) -> usize {
     match inline {
-        Inline::Text(s) | Inline::Superscript(s) => {
+        Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
             replace_in_string(s, find, replace, case_sensitive)
         }
-        Inline::Emphasis(children) | Inline::Strong(children) => children
-            .iter_mut()
-            .map(|c| replace_in_inline(c, find, replace, case_sensitive))
-            .sum(),
+        Inline::Emphasis(children) | Inline::Strong(children) | Inline::Footnote(children) => {
+            children
+                .iter_mut()
+                .map(|c| replace_in_inline(c, find, replace, case_sensitive))
+                .sum()
+        }
         Inline::LineBreak => 0,
     }
 }
@@ -662,6 +700,15 @@ fn smarten_block(block: &mut Block) -> bool {
             }
             changed
         }
+        Block::List { items, .. } => {
+            let mut changed = false;
+            for item in items {
+                for i in item {
+                    changed |= smarten_inline(i);
+                }
+            }
+            changed
+        }
         Block::Table { headers, rows } => {
             let mut changed = false;
             for cell in headers {
@@ -695,7 +742,7 @@ fn smarten_block(block: &mut Block) -> bool {
 
 fn smarten_inline(inline: &mut Inline) -> bool {
     match inline {
-        Inline::Text(s) | Inline::Superscript(s) => {
+        Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
             let next = smarten_text(s);
             if next != *s {
                 *s = next;
@@ -704,7 +751,7 @@ fn smarten_inline(inline: &mut Inline) -> bool {
                 false
             }
         }
-        Inline::Emphasis(children) | Inline::Strong(children) => {
+        Inline::Emphasis(children) | Inline::Strong(children) | Inline::Footnote(children) => {
             let mut changed = false;
             for c in children {
                 changed |= smarten_inline(c);
@@ -751,9 +798,15 @@ pub fn smarten_text(input: &str) -> String {
                 if is_measurement_base(prev) && !next.is_some_and(char::is_alphanumeric) {
                     out.push('″');
                 } else {
-                    let open = prev.is_none_or(|p| {
-                        p.is_whitespace() || matches!(p, '(' | '[' | '{' | '—' | '–' | '‘' | ':')
+                    let next_closes = next.is_none_or(|n| {
+                        n.is_whitespace()
+                            || matches!(n, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']')
                     });
+                    let open = !next_closes
+                        && prev.is_none_or(|p| {
+                            p.is_whitespace()
+                                || matches!(p, '(' | '[' | '{' | '—' | '–' | '‘' | ':')
+                        });
                     out.push(if open { '“' } else { '”' });
                 }
             }

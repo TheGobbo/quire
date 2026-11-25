@@ -91,17 +91,26 @@ pub enum Inline {
     Emphasis(Vec<Inline>),
     Strong(Vec<Inline>),
     Superscript(String),
+    Subscript(String),
+    Footnote(Vec<Inline>),
     LineBreak,
 }
 
 impl Inline {
     pub fn plain_text(&self, out: &mut String) {
         match self {
-            Inline::Text(s) | Inline::Superscript(s) => out.push_str(s),
+            Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => out.push_str(s),
             Inline::Emphasis(children) | Inline::Strong(children) => {
                 for c in children {
                     c.plain_text(out);
                 }
+            }
+            Inline::Footnote(children) => {
+                out.push_str(" [");
+                for c in children {
+                    c.plain_text(out);
+                }
+                out.push(']');
             }
             Inline::LineBreak => out.push(' '),
         }
@@ -118,6 +127,10 @@ pub enum Block {
     },
     SceneBreak,
     BlockQuote(Vec<Block>),
+    List {
+        ordered: bool,
+        items: Vec<Vec<Inline>>,
+    },
     Table {
         headers: Vec<Vec<Inline>>,
         rows: Vec<Vec<Vec<Inline>>>,
@@ -148,6 +161,21 @@ impl Block {
                         buf.push('\n');
                     }
                     buf.push_str(&b.plain_text());
+                }
+            }
+            Block::List { ordered, items } => {
+                for (idx, item) in items.iter().enumerate() {
+                    if idx > 0 {
+                        buf.push('\n');
+                    }
+                    if *ordered {
+                        buf.push_str(&format!("{}. ", idx + 1));
+                    } else {
+                        buf.push_str("• ");
+                    }
+                    for i in item {
+                        i.plain_text(&mut buf);
+                    }
                 }
             }
             Block::Table { headers, rows } => {
@@ -207,6 +235,16 @@ impl Block {
             }
             Block::SceneBreak => 0,
             Block::BlockQuote(blocks) => blocks.iter().map(Block::word_count).sum(),
+            Block::List { items, .. } => items
+                .iter()
+                .map(|item| {
+                    let mut buf = String::new();
+                    for i in item {
+                        i.plain_text(&mut buf);
+                    }
+                    buf.split_whitespace().count()
+                })
+                .sum(),
             Block::Table { headers, rows } => {
                 let count_cells = |cells: &[Vec<Inline>]| -> usize {
                     let mut buf = String::new();

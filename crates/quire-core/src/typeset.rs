@@ -9,7 +9,7 @@ use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration, Smart};
 use typst::layout::PageRanges;
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
-use typst::text::{Font, FontBook};
+use typst::text::{Font, FontBook, FontStyle};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 use typst_layout::PagedDocument;
@@ -17,7 +17,7 @@ use typst_pdf::PdfOptions;
 use typst_svg::SvgOptions;
 
 use crate::diagnostics::{BookDiagnostics, analyze_document};
-use crate::images::{effective_inline_width_mm, prepare_image_for_print};
+use crate::images::{effective_inline_box_mm, prepare_image_for_print};
 use crate::impose::ImpositionSpec;
 use crate::model::{
     AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition,
@@ -137,6 +137,29 @@ impl FontRegistry {
             .families()
             .any(|(name, _)| name.eq_ignore_ascii_case(family))
     }
+
+    pub fn family_has_bold(&self, family: &str) -> bool {
+        self.fonts.iter().any(|f| {
+            f.info().family.eq_ignore_ascii_case(family)
+                && f.info().variant.weight.to_number() >= 600
+        })
+    }
+
+    pub fn family_has_italic(&self, family: &str) -> bool {
+        self.fonts.iter().any(|f| {
+            f.info().family.eq_ignore_ascii_case(family)
+                && matches!(
+                    f.info().variant.style,
+                    FontStyle::Italic | FontStyle::Oblique
+                )
+        })
+    }
+
+    /// Returns `true` if at least one loaded font face contains a glyph for `ch`.
+    pub fn has_glyph(&self, ch: char) -> bool {
+        let cp = ch as u32;
+        self.fonts.iter().any(|f| f.info().coverage.contains(cp))
+    }
 }
 
 struct QuireWorld<'a> {
@@ -222,6 +245,7 @@ fn project_file_id(path: &str) -> FileId {
 pub struct PreparedAsset {
     pub vpath: String,
     pub width_px: Option<u32>,
+    pub height_px: Option<u32>,
 }
 
 /// Result of compiling a single physical book through Typst.
@@ -410,7 +434,13 @@ pub fn preview_chapter(
     );
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
-    let mut warnings = collect_font_warnings(&preview_book.layout, fonts);
+    let mut warnings = collect_content_warnings(
+        work,
+        &[effective_node],
+        &preview_book.layout,
+        fonts,
+        image_overrides,
+    );
     if was_truncated {
         warnings.push(format!(
             "chapter exceeded preview budget and was truncated to its opening {} blocks for fast preview",
@@ -587,7 +617,7 @@ pub fn compile_document_with_library(
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
 
-    let mut warnings = collect_font_warnings(&book.layout, fonts);
+    let mut warnings = collect_content_warnings(work, &nodes, &book.layout, fonts, image_overrides);
     for w in warned.warnings {
         warnings.push(w.message.to_string());
     }
@@ -628,9 +658,16 @@ pub fn compile_document_with_library(
     Ok((document, diagnostics, warnings))
 }
 
-fn collect_font_warnings(layout: &LayoutSpec, fonts: &FontRegistry) -> Vec<String> {
+fn collect_content_warnings(
+    work: &Work,
+    nodes: &[&LiteraryNode],
+    layout: &LayoutSpec,
+    fonts: &FontRegistry,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+) -> Vec<String> {
     let mut out = Vec::new();
-    if !fonts.has_family(&layout.font_family) {
+    let has_body_family = fonts.has_family(&layout.font_family);
+    if !has_body_family {
         out.push(format!(
             "requested font '{}' is not loaded (loaded: {}); Typst fell back to another font",
             layout.font_family,
@@ -647,6 +684,157 @@ fn collect_font_warnings(layout: &LayoutSpec, fonts: &FontRegistry) -> Vec<Strin
             "requested drop-cap font '{dc_font}' is not loaded; Typst fell back to another font"
         ));
     }
+
+    struct ContentScan<'a> {
+        fonts: &'a FontRegistry,
+        work: &'a Work,
+        image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
+        uses_bold: bool,
+        uses_italic: bool,
+        checked_chars: HashSet<char>,
+        missing_chars: Vec<char>,
+        missing_total: usize,
+        warned_svgs: HashSet<AssetId>,
+        warnings: Vec<String>,
+    }
+
+    impl ContentScan<'_> {
+        fn scan_str(&mut self, s: &str) {
+            for ch in s.chars() {
+                if ch.is_whitespace()
+                    || ch.is_control()
+                    || matches!(ch, '\u{00AD}' | '\u{200B}' | '\u{2060}' | '\u{FEFF}')
+                {
+                    continue;
+                }
+                if self.checked_chars.insert(ch) && !self.fonts.has_glyph(ch) {
+                    self.missing_total += 1;
+                    if self.missing_chars.len() < 6 {
+                        self.missing_chars.push(ch);
+                    }
+                }
+            }
+        }
+
+        fn scan_inlines(&mut self, inlines: &[Inline]) {
+            for inline in inlines {
+                match inline {
+                    Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
+                        self.scan_str(s);
+                    }
+                    Inline::Emphasis(ch) => {
+                        self.uses_italic = true;
+                        self.scan_inlines(ch);
+                    }
+                    Inline::Strong(ch) => {
+                        self.uses_bold = true;
+                        self.scan_inlines(ch);
+                    }
+                    Inline::Footnote(ch) => self.scan_inlines(ch),
+                    Inline::LineBreak => {}
+                }
+            }
+        }
+
+        fn scan_blocks(&mut self, blocks: &[Block]) {
+            for block in blocks {
+                match block {
+                    Block::Paragraph(inlines)
+                    | Block::Heading {
+                        content: inlines, ..
+                    } => self.scan_inlines(inlines),
+                    Block::SceneBreak => {}
+                    Block::BlockQuote(inner) => self.scan_blocks(inner),
+                    Block::List { items, .. } => {
+                        for item in items {
+                            self.scan_inlines(item);
+                        }
+                    }
+                    Block::Table { headers, rows } => {
+                        if !headers.is_empty() {
+                            self.uses_bold = true;
+                        }
+                        for cell in headers {
+                            self.scan_inlines(cell);
+                        }
+                        for row in rows {
+                            for cell in row {
+                                self.scan_inlines(cell);
+                            }
+                        }
+                    }
+                    Block::Image {
+                        asset_id, caption, ..
+                    } => {
+                        if let Some(c) = caption {
+                            self.scan_str(c);
+                        }
+                        if let Some(asset) = self.work.assets.get(asset_id)
+                            && asset.mime.eq_ignore_ascii_case("image/svg+xml")
+                            && let Some(spec) = self.image_overrides.get(asset_id)
+                            && (spec.grayscale
+                                || (spec.contrast - 1.0).abs() > 1e-3
+                                || spec.brightness.abs() > 1e-3)
+                            && self.warned_svgs.insert(asset_id.clone())
+                        {
+                            self.warnings.push(format!(
+                                "vector SVG '{}' ignores grayscale/levels raster settings and will print in its original SVG colors",
+                                asset_id.0
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut scan = ContentScan {
+        fonts,
+        work,
+        image_overrides,
+        uses_bold: false,
+        uses_italic: false,
+        checked_chars: HashSet::with_capacity(256),
+        missing_chars: Vec::new(),
+        missing_total: 0,
+        warned_svgs: HashSet::new(),
+        warnings: out,
+    };
+
+    if layout.scene_break_asset.is_none() {
+        scan.scan_str(&layout.scene_break_glyph);
+    }
+    for node in nodes {
+        scan.scan_str(&node.title);
+        scan.scan_blocks(&node.blocks);
+    }
+
+    let mut out = scan.warnings;
+    if has_body_family && scan.uses_bold && !fonts.family_has_bold(&layout.font_family) {
+        out.push(format!(
+            "font family '{}' has no bold face loaded; bold text will render in regular weight",
+            layout.font_family
+        ));
+    }
+    if has_body_family && scan.uses_italic && !fonts.family_has_italic(&layout.font_family) {
+        out.push(format!(
+            "font family '{}' has no italic face loaded; italic text will render in regular style",
+            layout.font_family
+        ));
+    }
+    if scan.missing_total > 0 {
+        let samples: String = scan
+            .missing_chars
+            .iter()
+            .map(|c| format!("'{c}' (U+{:04X})", *c as u32))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push(format!(
+            "{} distinct character(s) have no glyph in loaded fonts (e.g. {samples}) and may render blank/tofu; register a font covering these scripts via local_assets",
+            scan.missing_total
+        ));
+    }
+
     out
 }
 
@@ -671,14 +859,13 @@ fn prepare_virtual_assets(
             if spec.placement == ImagePlacement::Hidden {
                 continue;
             }
-            let width_px = if asset.mime.eq_ignore_ascii_case("image/svg+xml") {
+            let dims = if asset.mime.eq_ignore_ascii_case("image/svg+xml") {
                 None
             } else {
                 image::ImageReader::new(Cursor::new(&asset.bytes))
                     .with_guessed_format()
                     .ok()
                     .and_then(|r| r.into_dimensions().ok())
-                    .map(|(w, _)| w)
             };
             let (mime, bytes) = prepare_image_for_print(asset, &spec);
             let ext = mime_to_ext(&mime);
@@ -688,7 +875,8 @@ fn prepare_virtual_assets(
                 id.clone(),
                 PreparedAsset {
                     vpath: vpath.clone(),
-                    width_px,
+                    width_px: dims.map(|(w, _)| w),
+                    height_px: dims.map(|(_, h)| h),
                 },
             );
             virtual_files.insert(vpath, bytes);
@@ -776,11 +964,10 @@ fn generate_typst_source_with_options(
     } else {
         0
     };
-    let chapter_level = max_container_depth + 1;
 
     let header_body = build_header_snippet(l, header_left, &book.title);
     let footer_body = build_footer_snippet(l);
-    let heading_rules = build_heading_rules(l, chapter_level);
+    let heading_rules = build_heading_rules(l);
 
     // Explicit `top-edge: 0.72em, bottom-edge: -0.28em` locks Typst's line box height to
     // EXACTLY 1.00em (`font_size_pt`), so `par.leading = leading_pt - font_size_pt` produces
@@ -819,6 +1006,11 @@ fn generate_typst_source_with_options(
   plates.any(el => el.location().page() == here().page())
 }}
 
+#let quire-is-divider-page() = {{
+  let divs = query(selector(<quire-divider-page>))
+  divs.any(el => el.location().page() == here().page())
+}}
+
 #let quire-is-chapter-open-page() = {{
   let starts = query(selector(<quire-chapter-top>))
   starts.any(el => el.location().page() == here().page())
@@ -833,12 +1025,12 @@ fn generate_typst_source_with_options(
   footer-descent: 32%,
   header: context {{
     let p = counter(page).get().first()
-    if p < {min_p} or quire-is-blank-page() or quire-is-plate-page() or quire-is-toc-page() or quire-is-chapter-open-page() {{ return }}
+    if p < {min_p} or quire-is-blank-page() or quire-is-plate-page() or quire-is-divider-page() or quire-is-toc-page() or quire-is-chapter-open-page() {{ return }}
     {header_body}
   }},
   footer: context {{
     let p = counter(page).get().first()
-    if p < {min_p} or quire-is-blank-page() or quire-is-plate-page() {{ return }}
+    if p < {min_p} or quire-is-blank-page() or quire-is-plate-page() or quire-is-divider-page() {{ return }}
     {footer_body}
   }},
 )
@@ -941,6 +1133,7 @@ fn generate_typst_source_with_options(
         let _ = writeln!(
             out,
             r#"#align(center + horizon)[
+  #set text(hyphenate: false)
   #set par(justify: false, first-line-indent: 0pt)
   #text(size: 20pt)[{title}]
   {subtitle}
@@ -970,11 +1163,14 @@ fn generate_typst_source_with_options(
     let mut emitted_any_body = l.include_title_page || book.toc.enabled;
 
     for (idx, node) in nodes.iter().enumerate() {
-        let ancestors: Vec<String> = work
-            .ancestor_titles(node.id)
-            .into_iter()
-            .take(max_container_depth)
-            .collect();
+        let ancestors: Vec<String> = if emit_dividers {
+            work.ancestor_titles(node.id)
+                .into_iter()
+                .take(max_container_depth)
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         // Emit half-title divider pages whenever we enter a new literary Volume / Part / Book.
         let mut common = 0usize;
@@ -989,6 +1185,7 @@ fn generate_typst_source_with_options(
             if emitted_any_body {
                 emit_recto_break(&mut out);
             }
+            out.push_str("#metadata(true) <quire-divider-page>\n");
             out.push_str("#metadata(true) <quire-chapter-top>\n");
             let heading_lvl = lvl_idx + 1;
             let _ = writeln!(
@@ -999,12 +1196,17 @@ fn generate_typst_source_with_options(
             emitted_any_body = true;
             just_emitted_divider = true;
         }
+        let node_chapter_level = if emit_dividers {
+            (ancestors.len() + 1).min(3)
+        } else {
+            1
+        };
         active_ancestors = ancestors;
 
         emit_chapter(
             &mut out,
             node,
-            chapter_level,
+            node_chapter_level,
             emitted_any_body,
             idx > 0 && !just_emitted_divider,
             l,
@@ -1095,74 +1297,70 @@ fn build_footer_snippet(l: &LayoutSpec) -> String {
     }
 }
 
-fn build_heading_rules(l: &LayoutSpec, chapter_level: usize) -> String {
-    let mut rules = String::new();
-
-    // Part / Volume / Book divider page styling when containers sit above chapters.
-    // Strictly scoped to `outlined: true` so `#outline`'s own level-1 title ("Contents",
-    // which has `outlined: false`) is NEVER turned into a 100%-height half-title page.
-    if chapter_level > 1 {
-        for lvl in 1..chapter_level {
-            let size_pt = if lvl == 1 { 18 } else { 16 };
-            let _ = writeln!(
-                rules,
-                r#"#show heading.where(level: {lvl}, outlined: true): it => block(width: 100%, height: 100%, breakable: false)[
-  #align(center + horizon)[
-    #set par(justify: false, first-line-indent: 0pt)
-    #text(size: {size_pt}pt, weight: "regular", tracking: 0.06em)[#it.body]
-    #v(4mm)
-    #line(length: 34mm, stroke: 0.5pt)
-  ]
-]"#
-            );
+fn build_heading_rules(l: &LayoutSpec) -> String {
+    // Disambiguate Part/Volume/Book divider pages (`<quire-part-heading>`) from Chapter headings
+    // (`<quire-chapter-heading>`) by label rather than fixed heading level, so uneven literary
+    // nesting (e.g. a Part nested inside Volume 1 alongside direct chapters in Volume 1 & Volume 2)
+    // places every chapter at its true depth in `#outline` while keeping exact visual styling.
+    let chapter_body = match l.chapter_heading_style {
+        ChapterHeadingStyle::Centered => {
+            r#"block(above: 0pt, below: 8mm, width: 100%, sticky: true)[
+      #set text(hyphenate: false)
+      #set par(justify: false, first-line-indent: 0pt)
+      #align(center)[#text(size: 15pt, weight: "regular", tracking: 0.04em)[#it.body]]
+    ]"#
         }
-        rules.push_str(
-            r#"#show heading.where(level: 1, outlined: false): it => block(above: 0pt, below: 8mm, width: 100%, sticky: true)[
+        ChapterHeadingStyle::Left => {
+            r#"block(above: 0pt, below: 7mm, width: 100%, sticky: true)[
+      #set text(hyphenate: false)
+      #set par(justify: false, first-line-indent: 0pt)
+      #align(left)[#text(size: 15pt, weight: "semibold", tracking: 0.02em)[#it.body]]
+    ]"#
+        }
+        ChapterHeadingStyle::Ornamental => {
+            r#"block(above: 0pt, below: 8mm, width: 100%, sticky: true)[
+      #set text(hyphenate: false)
+      #set par(justify: false, first-line-indent: 0pt)
+      #align(center)[
+        #text(size: 15pt, weight: "regular", tracking: 0.05em)[#it.body]
+        #v(2.5mm)
+        #line(length: 28mm, stroke: 0.45pt)
+      ]
+    ]"#
+        }
+    };
+
+    let mut rules = format!(
+        r#"#show heading.where(outlined: true): it => {{
+  if it.has("label") and it.label == <quire-part-heading> {{
+    let sz = if it.level == 1 {{ 18pt }} else {{ 16pt }}
+    block(width: 100%, height: 100%, breakable: false)[
+      #align(center + horizon)[
+        #set text(hyphenate: false)
+        #set par(justify: false, first-line-indent: 0pt)
+        #text(size: sz, weight: "regular", tracking: 0.06em)[#it.body]
+        #v(4mm)
+        #line(length: 34mm, stroke: 0.5pt)
+      ]
+    ]
+  }} else {{
+    {chapter_body}
+  }}
+}}
+#show heading.where(level: 1, outlined: false): it => block(above: 0pt, below: 8mm, width: 100%, sticky: true)[
+  #set text(hyphenate: false)
   #set par(justify: false, first-line-indent: 0pt)
   #align(center)[#text(size: 15pt, weight: "regular", tracking: 0.04em)[#it.body]]
 ]
-"#,
-        );
-    }
-
-    // Chapter heading rule (disables justification so long headings never have ugly word gaps).
-    let chapter_rule = match l.chapter_heading_style {
-        ChapterHeadingStyle::Centered => format!(
-            r#"#show heading.where(level: {chapter_level}): it => block(above: 0pt, below: 8mm, width: 100%, sticky: true)[
-  #set par(justify: false, first-line-indent: 0pt)
-  #align(center)[#text(size: 15pt, weight: "regular", tracking: 0.04em)[#it.body]]
-]"#
-        ),
-        ChapterHeadingStyle::Left => format!(
-            r#"#show heading.where(level: {chapter_level}): it => block(above: 0pt, below: 7mm, width: 100%, sticky: true)[
-  #set par(justify: false, first-line-indent: 0pt)
-  #align(left)[#text(size: 15pt, weight: "semibold", tracking: 0.02em)[#it.body]]
-]"#
-        ),
-        ChapterHeadingStyle::Ornamental => format!(
-            r#"#show heading.where(level: {chapter_level}): it => block(above: 0pt, below: 8mm, width: 100%, sticky: true)[
-  #set par(justify: false, first-line-indent: 0pt)
-  #align(center)[
-    #text(size: 15pt, weight: "regular", tracking: 0.05em)[#it.body]
-    #v(2.5mm)
-    #line(length: 28mm, stroke: 0.45pt)
-  ]
-]"#
-        ),
-    };
-    rules.push_str(&chapter_rule);
-    rules.push('\n');
+"#
+    );
 
     // In-chapter subheadings (always sticky so headings never strand alone at page bottom).
-    for sub in (chapter_level + 1)..=5 {
-        let sz = if sub == chapter_level + 1 {
-            "11.5pt"
-        } else {
-            "10.5pt"
-        };
+    for sub in 2..=6 {
+        let sz = if sub <= 2 { "11.5pt" } else { "10.5pt" };
         let _ = writeln!(
             rules,
-            r#"#show heading.where(level: {sub}): it => block(above: 5mm, below: 2.5mm, width: 100%, sticky: true)[
+            r#"#show heading.where(level: {sub}, outlined: false): it => block(above: 5mm, below: 2.5mm, width: 100%, sticky: true)[
   #set par(justify: false, first-line-indent: 0pt)
   #text(size: {sz}, weight: "semibold")[#it.body]
 ]"#
@@ -1551,6 +1749,19 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<(String, Str
                     cur_markup.push_str(&escape_typst_markup(s));
                     cur_markup.push(']');
                 }
+                Inline::Subscript(s) => {
+                    cur_plain.push_str(s);
+                    cur_markup.push_str("#sub[");
+                    cur_markup.push_str(&escape_typst_markup(s));
+                    cur_markup.push(']');
+                }
+                Inline::Footnote(children) => {
+                    let mut fn_buf = String::new();
+                    emit_inlines(&mut fn_buf, children);
+                    cur_markup.push_str("#footnote[");
+                    cur_markup.push_str(&fn_buf);
+                    cur_markup.push(']');
+                }
                 Inline::Emphasis(children) => {
                     walk(
                         children, true, strong, initial, cur_plain, cur_markup, tokens,
@@ -1651,13 +1862,22 @@ fn emit_image_block(
     if let Some(pa) = prepared_assets.get(asset_id) {
         match spec.placement {
             ImagePlacement::Inline => {
-                let target_w_mm = effective_inline_width_mm(pa.width_px, body_w_mm, spec);
-                let max_h_mm = (body_h_mm * 0.78).max(30.0);
+                let (target_w_mm, target_h_mm) = effective_inline_box_mm(
+                    pa.width_px,
+                    pa.height_px,
+                    body_w_mm,
+                    body_h_mm,
+                    spec,
+                    caption_markup.is_some(),
+                );
+                let h_expr = target_h_mm
+                    .map(|h| format!("{h:.2}mm"))
+                    .unwrap_or_else(|| "auto".to_string());
                 let _ = writeln!(
                     out,
-                    "#block(breakable: false, width: 100%, above: 3mm, below: 3mm)[#align(center)[\n  #box(height: auto)[#image(\"{}\", width: {:.2}mm, height: auto, fit: \"contain\")]",
+                    "#block(breakable: false, width: 100%, above: 3mm, below: 3mm)[#align(center)[\n  #box(height: auto)[#image(\"{}\", width: {:.2}mm, height: {h_expr}, fit: \"contain\")]",
                     escape_typst_string(&pa.vpath),
-                    target_w_mm.min(max_h_mm * 2.0)
+                    target_w_mm
                 );
                 if let Some(cap) = caption_markup {
                     let _ = writeln!(
@@ -1710,18 +1930,27 @@ fn emit_block(
             out.push_str("]\n\n");
         }
         Block::SceneBreak => {
+            // Lock scene-break vertical rhythm to an exact multiple of `leading_pt` so
+            // body lines following the break stay aligned to the facing page's baseline grid.
+            let lead = layout.leading_pt;
+            let gap = (layout.leading_pt - layout.font_size_pt).max(0.0);
             if let Some(orn_id) = &layout.scene_break_asset
                 && let Some(pa) = prepared_assets.get(orn_id)
             {
                 let _ = writeln!(
                     out,
-                    "#block(breakable: false, width: 100%, above: 3mm, below: 3mm)[#align(center)[#image(\"{}\", height: 4.5mm)]]\n",
-                    escape_typst_string(&pa.vpath)
+                    "#block(breakable: false, width: 100%, height: {lead:.3}pt, above: {:.3}pt, below: {:.3}pt)[#align(center + horizon)[#image(\"{}\", height: {:.2}pt)]]\n",
+                    lead + gap,
+                    lead + gap,
+                    escape_typst_string(&pa.vpath),
+                    (lead * 0.9).max(8.0)
                 );
             } else {
                 let _ = writeln!(
                     out,
-                    "#block(breakable: false, width: 100%, above: 3mm, below: 3mm)[#set par(first-line-indent: 0pt, justify: false)\n#align(center)[{}]]\n",
+                    "#block(breakable: false, width: 100%, height: {lead:.3}pt, above: {:.3}pt, below: {:.3}pt)[#set par(first-line-indent: 0pt, justify: false)\n#align(center + horizon)[{}]]\n",
+                    lead + gap,
+                    lead + gap,
                     escape_typst_markup(&layout.scene_break_glyph)
                 );
             }
@@ -1739,6 +1968,21 @@ fn emit_block(
                 );
             }
             out.push_str("]\n\n");
+        }
+        Block::List { ordered, items } => {
+            if !items.is_empty() {
+                let fn_name = if *ordered { "enum" } else { "list" };
+                let _ = writeln!(
+                    out,
+                    "#block(above: 2mm, below: 2mm)[#set par(first-line-indent: 0pt)\n#{fn_name}("
+                );
+                for item in items {
+                    out.push_str("  [");
+                    emit_inlines(out, item);
+                    out.push_str("],\n");
+                }
+                out.push_str(")]\n\n");
+            }
         }
         Block::Table { headers, rows } => {
             let cols = headers
@@ -1810,6 +2054,16 @@ fn emit_inlines(out: &mut String, inlines: &[Inline]) {
             Inline::Superscript(s) => {
                 out.push_str("#super[");
                 out.push_str(&escape_typst_markup(s));
+                out.push(']');
+            }
+            Inline::Subscript(s) => {
+                out.push_str("#sub[");
+                out.push_str(&escape_typst_markup(s));
+                out.push(']');
+            }
+            Inline::Footnote(children) => {
+                out.push_str("#footnote[");
+                emit_inlines(out, children);
                 out.push(']');
             }
             Inline::LineBreak => out.push_str("\\\n"),

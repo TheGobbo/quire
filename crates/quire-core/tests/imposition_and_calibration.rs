@@ -128,9 +128,24 @@ fn mixed_signature_creep_consistency_scaling_warnings_and_marks() {
     assert_eq!(imposed.plan.sheets_per_sig, vec![4, 3, 3]);
     assert!((imposed.scale_factor - 1.0).abs() < 0.01);
     assert!(
-        imposed.warnings.is_empty(),
-        "A5 on A4 should impose at 1:1 with zero scaling warnings, got {:?}",
+        imposed
+            .warnings
+            .iter()
+            .any(|w| w.contains("trim_marks is enabled")),
+        "full-bleed A5 on A4 with trim_marks=true must warn that trim marks were omitted; got {:?}",
         imposed.warnings
+    );
+
+    // With trim_marks disabled, 1:1 A5 on A4 produces zero warnings.
+    let no_trim = ImpositionSpec {
+        trim_marks: false,
+        ..spec.clone()
+    };
+    assert!(
+        impose_folio_pdf(&a5_pdf, &no_trim)
+            .unwrap()
+            .warnings
+            .is_empty()
     );
 
     let doc = Document::load_mem(&imposed.pdf_bytes).expect("parse imposed PDF");
@@ -147,11 +162,16 @@ fn mixed_signature_creep_consistency_scaling_warnings_and_marks() {
         b"DuplexFlipShortEdge"
     );
 
-    // Fold marks sit inside laser-printable margins (~5.5..10.5 mm = 15.59..29.76 pt from edges).
+    // Fold marks sit inside laser-printable margins (~5.5..10.5 mm = 15.59..29.76 pt from edges),
+    // and each page half is clipped to its own side of the fold (`re W n`) so creep never crosses the spine.
     let front1 = decode_page_ops(&doc, 1);
     assert!(
         front1.contains("15.591") && front1.contains("29.764"),
         "expected laser-printable fold marks at 5.5..10.5 mm, got:\n{front1}"
+    );
+    assert!(
+        front1.contains("re W n"),
+        "imposed half pages must be clipped to their half-sheet: {front1}"
     );
 
     // Sheet 1 of sig 0 (page 3, front of sheet index 1 in 4-sheet sig) and
@@ -159,11 +179,13 @@ fn mixed_signature_creep_consistency_scaling_warnings_and_marks() {
     let sig0_sheet1 = decode_page_ops(&doc, 3);
     let sig1_sheet1 = decode_page_ops(&doc, 11);
     let extract_right_x = |ops: &str| -> f64 {
-        ops.lines()
+        let line = ops
+            .lines()
             .find(|l| l.contains(" cm /PR Do Q"))
-            .and_then(|l| l.split_whitespace().nth(5))
-            .and_then(|s| s.parse::<f64>().ok())
-            .expect("right-half page placement cm transform")
+            .expect("right-half page placement cm transform");
+        let toks: Vec<&str> = line.split_whitespace().collect();
+        let cm_pos = toks.iter().position(|&t| t == "cm").expect("cm operator");
+        toks[cm_pos - 2].parse::<f64>().expect("tx f64")
     };
     let x_sig0_s1 = extract_right_x(&sig0_sheet1);
     let x_sig1_s1 = extract_right_x(&sig1_sheet1);
@@ -171,6 +193,40 @@ fn mixed_signature_creep_consistency_scaling_warnings_and_marks() {
         (x_sig0_s1 - x_sig1_s1).abs() < 1e-3,
         "mixed-size signature sheet 1 creep diverged: 4-sheet={x_sig0_s1:.4} pt vs 3-sheet={x_sig1_s1:.4} pt"
     );
+
+    // High signature count (56 signatures): collation bars must scale down smoothly and NEVER overlap.
+    let many_sig_pdf = synthetic_pdf(224, 148.0, 210.0);
+    let many_spec = ImpositionSpec {
+        sheets_per_signature: 1,
+        balance_signatures: false,
+        trim_marks: false,
+        fold_marks: false,
+        collation_marks: true,
+        ..Default::default()
+    };
+    let many_imp = impose_folio_pdf(&many_sig_pdf, &many_spec).expect("impose 56 sigs");
+    assert_eq!(many_imp.plan.sheets_per_sig.len(), 56);
+    let many_doc = Document::load_mem(&many_imp.pdf_bytes).unwrap();
+    let mut bar_ranges: Vec<(f64, f64)> = Vec::new();
+    for sig_i in 0..56u32 {
+        let front_ops = decode_page_ops(&many_doc, sig_i * 2 + 1);
+        let rect_line = front_ops
+            .lines()
+            .find(|l| l.ends_with(" re f"))
+            .expect("collation bar rect");
+        let toks: Vec<&str> = rect_line.split_whitespace().collect();
+        let y_bot: f64 = toks[1].parse().unwrap();
+        let h: f64 = toks[3].parse().unwrap();
+        bar_ranges.push((y_bot, y_bot + h));
+    }
+    for pair in bar_ranges.windows(2) {
+        assert!(
+            pair[1].1 < pair[0].0,
+            "adjacent collation bars overlapped: prev={:?} next={:?}",
+            pair[0],
+            pair[1]
+        );
+    }
 
     // US Letter (215.9 x 279.4 mm) imposed onto A4 (297 x 210 mm) MUST scale down AND emit a warning!
     let letter_pdf = synthetic_pdf(8, 215.9, 279.4);
@@ -208,8 +264,10 @@ fn calibration_sheet_axes_flip_edges_and_corner_wedge() {
     assert!(front_ops.contains("FRONT TOP-LEFT"));
     assert!(back_ops.contains("BACK: MUST OVERLAP FRONT WEDGE"));
     assert!(
-        back_ops.contains("(+5mm +X)") && back_ops.contains("(+5mm +Y)"),
-        "graduated +X/+Y axes must live on BACK for zero mental mirroring"
+        back_ops.contains("(+5mm)")
+            && back_ops.contains("(+10mm +X)")
+            && back_ops.contains("(+10mm +Y)"),
+        "graduated ±5/±10mm +X/+Y axes must live on BACK for zero mental mirroring"
     );
     let dx = format!("{:.4}", 1.0 * MM_TO_PT);
     let dy = format!("{:.4}", -0.5 * MM_TO_PT);

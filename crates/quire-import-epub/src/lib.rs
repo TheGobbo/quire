@@ -127,12 +127,24 @@ impl Importer for EpubImporter {
                 if sec.blocks.is_empty() && sec.title.is_empty() {
                     continue;
                 }
+                if sec.is_continuation
+                    && sec_idx == 0
+                    && let Some(prev) = work.tree.last_mut()
+                    && prev.kind == NodeKind::Chapter
+                {
+                    prev.blocks.extend(sec.blocks);
+                    continue;
+                }
                 let title = if !sec.title.is_empty() {
                     sec.title
                 } else {
                     file_stem(&item.path)
                 };
-                let kind = classify_node(&item.path, &title, sec_idx == 0 && work.tree.is_empty());
+                let kind = if sec.is_lightbox_wrapper {
+                    NodeKind::BackMatter
+                } else {
+                    classify_node(&item.path, &title, sec_idx == 0 && work.tree.is_empty())
+                };
                 let blocks = strip_duplicate_leading_heading(sec.blocks, &title);
 
                 work.tree.push(LiteraryNode {
@@ -179,6 +191,8 @@ struct TocEntry {
 struct ParsedSection {
     title: String,
     blocks: Vec<Block>,
+    is_continuation: bool,
+    is_lightbox_wrapper: bool,
 }
 
 fn parse_container_opf_path<R: Read + std::io::Seek>(
@@ -483,6 +497,152 @@ fn push_toc_href(entries: &mut Vec<TocEntry>, base_dir: &str, raw_label: &str, r
     }
 }
 
+/// Pre-scans an XHTML document for EPUB3 footnote/endnote `<aside>` definitions keyed by `id`
+/// so `epub:type="noteref"` links can resolve them cleanly into `Inline::Footnote(...)`.
+fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
+    let mut defs: HashMap<String, Vec<Inline>> = HashMap::new();
+    let mut reader = Reader::from_str(xhtml);
+    reader.config_mut().check_end_names = false;
+
+    let mut active_id: Option<String> = None;
+    let mut depth: usize = 0;
+    let mut buf: Vec<Inline> = Vec::new();
+    let mut em_depth = 0usize;
+    let mut strong_depth = 0usize;
+    let mut sup_depth = 0usize;
+    let mut sub_depth = 0usize;
+    let mut skip_backlink_depth = 0usize;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                if active_id.is_none() {
+                    if is_footnote_container(&tag, &e)
+                        && let Some(id) = attr_value(&e, "id")
+                        && !id.is_empty()
+                    {
+                        active_id = Some(id);
+                        depth = 1;
+                        buf.clear();
+                        em_depth = 0;
+                        strong_depth = 0;
+                        sup_depth = 0;
+                        sub_depth = 0;
+                        skip_backlink_depth = 0;
+                    }
+                } else {
+                    depth += 1;
+                    if skip_backlink_depth > 0
+                        || (tag == "a"
+                            && attr_value(&e, "role")
+                                .as_deref()
+                                .is_some_and(|r| r.contains("doc-backlink")))
+                    {
+                        skip_backlink_depth += 1;
+                    } else {
+                        match tag.as_str() {
+                            "em" | "i" => em_depth += 1,
+                            "strong" | "b" => strong_depth += 1,
+                            "sup" => sup_depth += 1,
+                            "sub" => sub_depth += 1,
+                            "br" => buf.push(Inline::LineBreak),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Ok(Event::Text(e)) if active_id.is_some() && skip_backlink_depth == 0 => {
+                push_styled_text(
+                    &mut buf,
+                    e.as_ref(),
+                    em_depth,
+                    strong_depth,
+                    sup_depth,
+                    sub_depth,
+                );
+            }
+            Ok(Event::GeneralRef(e)) if active_id.is_some() && skip_backlink_depth == 0 => {
+                let mut decoded = String::new();
+                push_entity_ref(e.as_ref(), &mut decoded);
+                push_styled_text(
+                    &mut buf,
+                    &decoded,
+                    em_depth,
+                    strong_depth,
+                    sup_depth,
+                    sub_depth,
+                );
+            }
+            Ok(Event::End(e)) if active_id.is_some() => {
+                let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                if skip_backlink_depth > 0 {
+                    skip_backlink_depth -= 1;
+                } else {
+                    match tag.as_str() {
+                        "em" | "i" => em_depth = em_depth.saturating_sub(1),
+                        "strong" | "b" => strong_depth = strong_depth.saturating_sub(1),
+                        "sup" => sup_depth = sup_depth.saturating_sub(1),
+                        "sub" => sub_depth = sub_depth.saturating_sub(1),
+                        _ => {}
+                    }
+                }
+                depth = depth.saturating_sub(1);
+                if depth == 0
+                    && let Some(id) = active_id.take()
+                {
+                    let cleaned = normalize_inlines(std::mem::take(&mut buf));
+                    if !cleaned.is_empty() {
+                        defs.insert(id, cleaned);
+                    }
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    defs
+}
+
+fn is_footnote_container(tag: &str, e: &BytesStart<'_>) -> bool {
+    if !matches!(tag, "aside" | "div" | "section" | "li" | "p") {
+        return false;
+    }
+    let etype = attr_value(e, "type")
+        .or_else(|| attr_value(e, "epub:type"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let role = attr_value(e, "role")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    etype
+        .split_whitespace()
+        .any(|t| matches!(t, "footnote" | "endnote" | "rearnote" | "note"))
+        || matches!(role.as_str(), "doc-footnote" | "doc-endnote")
+}
+
+fn is_noteref_anchor(e: &BytesStart<'_>) -> bool {
+    let etype = attr_value(e, "type")
+        .or_else(|| attr_value(e, "epub:type"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let role = attr_value(e, "role")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    etype.split_whitespace().any(|t| t == "noteref") || role == "doc-noteref"
+}
+
+fn is_pg_boilerplate_header(tag: &str, e: &BytesStart<'_>) -> bool {
+    if !matches!(tag, "header" | "section") {
+        return false;
+    }
+    let id = attr_value(e, "id").unwrap_or_default().to_ascii_lowercase();
+    let class = attr_value(e, "class")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    id == "pg-header" || (class.contains("pg-boilerplate") && class.contains("pgheader"))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn parse_xhtml_sections<R: Read + std::io::Seek>(
     xhtml: &str,
@@ -496,19 +656,40 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
     assets: &mut quire_core::model::AssetStore,
     seen_assets: &mut HashMap<String, AssetId>,
 ) -> Result<Vec<ParsedSection>, ImportError> {
+    let footnote_defs = collect_footnote_defs(xhtml);
+    let mut referenced_footnotes: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+
     let mut reader = Reader::from_str(xhtml);
     reader.config_mut().check_end_names = false;
 
     let mut sections: Vec<ParsedSection> = Vec::new();
-    let mut cur_title = default_title.to_string();
+    // When splitting a multi-chapter XHTML file by TOC fragment anchors, blocks appearing
+    // BEFORE the first anchor belong to the preceding chapter (continuation), not the first anchor's title.
+    let mut cur_title = if fragment_splits.is_some() {
+        String::new()
+    } else {
+        default_title.to_string()
+    };
+    let mut cur_is_continuation = fragment_splits.is_some();
     let mut cur_blocks: Vec<Block> = Vec::new();
     let mut html_title = String::new();
+    let mut is_cover_page = source_path.to_ascii_lowercase().contains("cover");
+    let mut is_lightbox_wrapper = source_path.to_ascii_lowercase().contains(".wrap-");
 
     let mut in_head = false;
     let mut in_title = false;
     let mut skip_depth: usize = 0;
+    let mut footnote_aside_depth: usize = 0;
+    let mut noteref_depth: usize = 0;
+    let mut pg_header_depth: usize = 0;
     let mut in_blockquote = false;
     let mut quote_blocks: Vec<Block> = Vec::new();
+
+    let mut in_list: Option<bool> = None;
+    let mut list_items: Vec<Vec<Inline>> = Vec::new();
+    let mut in_list_item = false;
+    let mut list_item_inlines: Vec<Inline> = Vec::new();
 
     let mut table_depth: usize = 0;
     let mut table_headers: Vec<Vec<Inline>> = Vec::new();
@@ -524,6 +705,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
     let mut em_depth: usize = 0;
     let mut strong_depth: usize = 0;
     let mut sup_depth: usize = 0;
+    let mut sub_depth: usize = 0;
 
     let flush_text_block = |active_heading: &mut Option<u8>,
                             active_para: &mut bool,
@@ -563,6 +745,33 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
         }
     };
 
+    let flush_list = |in_list: &mut Option<bool>,
+                      in_list_item: &mut bool,
+                      list_item_inlines: &mut Vec<Inline>,
+                      list_items: &mut Vec<Vec<Inline>>,
+                      in_blockquote: bool,
+                      quote_blocks: &mut Vec<Block>,
+                      cur_blocks: &mut Vec<Block>| {
+        if *in_list_item {
+            *in_list_item = false;
+            let cleaned = normalize_inlines(std::mem::take(list_item_inlines));
+            if !cleaned.is_empty() {
+                list_items.push(cleaned);
+            }
+        }
+        if let Some(ordered) = in_list.take() {
+            let items = std::mem::take(list_items);
+            if !items.is_empty() {
+                let target = if in_blockquote {
+                    quote_blocks
+                } else {
+                    cur_blocks
+                };
+                target.push(Block::List { ordered, items });
+            }
+        }
+    };
+
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
@@ -582,6 +791,71 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                 if in_head || skip_depth > 0 {
                     continue;
                 }
+                if footnote_aside_depth > 0 {
+                    footnote_aside_depth += 1;
+                    continue;
+                }
+                if noteref_depth > 0 {
+                    noteref_depth += 1;
+                    continue;
+                }
+
+                if tag == "body" {
+                    let cls = attr_value(&e, "class")
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    let et = attr_value(&e, "type")
+                        .or_else(|| attr_value(&e, "epub:type"))
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if cls.contains("cover") || et.contains("cover") {
+                        is_cover_page = true;
+                    }
+                }
+
+                // Skip footnote definition containers from body flow (they are emitted inline at their noteref).
+                if is_footnote_container(&tag, &e)
+                    && let Some(id) = attr_value(&e, "id")
+                    && footnote_defs.contains_key(&id)
+                {
+                    footnote_aside_depth = 1;
+                    continue;
+                }
+
+                // Isolate Project Gutenberg `<header class="pg-boilerplate pgheader" id="pg-header">`
+                // into its own dedicated section so real series/half-title text right after it is never dropped.
+                if pg_header_depth > 0 {
+                    pg_header_depth += 1;
+                } else if is_pg_boilerplate_header(&tag, &e) {
+                    flush_text_block(
+                        &mut active_heading,
+                        &mut active_para,
+                        &mut inlines,
+                        in_blockquote,
+                        &mut quote_blocks,
+                        &mut cur_blocks,
+                    );
+                    flush_list(
+                        &mut in_list,
+                        &mut in_list_item,
+                        &mut list_item_inlines,
+                        &mut list_items,
+                        in_blockquote,
+                        &mut quote_blocks,
+                        &mut cur_blocks,
+                    );
+                    if !cur_blocks.is_empty() {
+                        sections.push(ParsedSection {
+                            title: std::mem::take(&mut cur_title),
+                            blocks: std::mem::take(&mut cur_blocks),
+                            is_continuation: cur_is_continuation,
+                            is_lightbox_wrapper: false,
+                        });
+                    }
+                    cur_title = "Project Gutenberg Header".to_string();
+                    cur_is_continuation = false;
+                    pg_header_depth = 1;
+                }
 
                 if let Some(splits) = fragment_splits
                     && let Some(id_val) = attr_value(&e, "id")
@@ -595,22 +869,66 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         &mut quote_blocks,
                         &mut cur_blocks,
                     );
+                    flush_list(
+                        &mut in_list,
+                        &mut in_list_item,
+                        &mut list_item_inlines,
+                        &mut list_items,
+                        in_blockquote,
+                        &mut quote_blocks,
+                        &mut cur_blocks,
+                    );
                     if !cur_blocks.is_empty() {
                         sections.push(ParsedSection {
                             title: std::mem::take(&mut cur_title),
                             blocks: std::mem::take(&mut cur_blocks),
+                            is_continuation: cur_is_continuation,
+                            is_lightbox_wrapper: false,
                         });
                     }
                     cur_title = new_title.to_string();
+                    cur_is_continuation = false;
                 }
 
                 match tag.as_str() {
+                    "a" => {
+                        if let Some(href) = attr_value(&e, "href")
+                            && let Some((_, frag)) = href.split_once('#')
+                            && !frag.is_empty()
+                            && let Some(fn_inlines) = footnote_defs.get(frag)
+                            && (is_noteref_anchor(&e) || !fn_inlines.is_empty())
+                        {
+                            referenced_footnotes.insert(frag.to_string());
+                            let target_inlines = if in_cell {
+                                &mut cell_inlines
+                            } else if in_list_item {
+                                &mut list_item_inlines
+                            } else {
+                                if !active_para && active_heading.is_none() {
+                                    active_para = true;
+                                }
+                                &mut inlines
+                            };
+                            target_inlines.push(Inline::Footnote(fn_inlines.clone()));
+                            noteref_depth = 1;
+                            continue;
+                        }
+                    }
                     "table" => {
                         if table_depth == 0 {
                             flush_text_block(
                                 &mut active_heading,
                                 &mut active_para,
                                 &mut inlines,
+                                in_blockquote,
+                                &mut quote_blocks,
+                                &mut cur_blocks,
+                            );
+                            flush_list(
+                                &mut in_list,
+                                &mut in_list_item,
+                                &mut list_item_inlines,
+                                &mut list_items,
                                 in_blockquote,
                                 &mut quote_blocks,
                                 &mut cur_blocks,
@@ -637,7 +955,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         in_cell = true;
                         cell_inlines.clear();
                     }
-                    "p" | "li" if table_depth == 0 => {
+                    "ol" | "ul" if table_depth == 0 => {
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
@@ -646,13 +964,67 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             &mut quote_blocks,
                             &mut cur_blocks,
                         );
-                        active_para = true;
+                        flush_list(
+                            &mut in_list,
+                            &mut in_list_item,
+                            &mut list_item_inlines,
+                            &mut list_items,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut cur_blocks,
+                        );
+                        in_list = Some(tag == "ol");
+                    }
+                    "li" if table_depth == 0 => {
+                        if in_list.is_some() {
+                            if in_list_item {
+                                let cleaned =
+                                    normalize_inlines(std::mem::take(&mut list_item_inlines));
+                                if !cleaned.is_empty() {
+                                    list_items.push(cleaned);
+                                }
+                            }
+                            in_list_item = true;
+                            list_item_inlines.clear();
+                        } else {
+                            flush_text_block(
+                                &mut active_heading,
+                                &mut active_para,
+                                &mut inlines,
+                                in_blockquote,
+                                &mut quote_blocks,
+                                &mut cur_blocks,
+                            );
+                            active_para = true;
+                        }
+                    }
+                    "p" if table_depth == 0 => {
+                        if !in_list_item {
+                            flush_text_block(
+                                &mut active_heading,
+                                &mut active_para,
+                                &mut inlines,
+                                in_blockquote,
+                                &mut quote_blocks,
+                                &mut cur_blocks,
+                            );
+                            active_para = true;
+                        }
                     }
                     "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if table_depth == 0 => {
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
                             &mut inlines,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut cur_blocks,
+                        );
+                        flush_list(
+                            &mut in_list,
+                            &mut in_list_item,
+                            &mut list_item_inlines,
+                            &mut list_items,
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
@@ -669,11 +1041,21 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             &mut quote_blocks,
                             &mut cur_blocks,
                         );
+                        flush_list(
+                            &mut in_list,
+                            &mut in_list_item,
+                            &mut list_item_inlines,
+                            &mut list_items,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut cur_blocks,
+                        );
                         in_blockquote = true;
                     }
                     "em" | "i" => em_depth += 1,
                     "strong" | "b" => strong_depth += 1,
                     "sup" => sup_depth += 1,
+                    "sub" => sub_depth += 1,
                     "hr" if table_depth == 0 => {
                         flush_text_block(
                             &mut active_heading,
@@ -683,16 +1065,33 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             &mut quote_blocks,
                             &mut cur_blocks,
                         );
+                        flush_list(
+                            &mut in_list,
+                            &mut in_list_item,
+                            &mut list_item_inlines,
+                            &mut list_items,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut cur_blocks,
+                        );
                         cur_blocks.push(Block::SceneBreak);
                     }
                     "br" => {
                         if in_cell {
                             cell_inlines.push(Inline::LineBreak);
+                        } else if in_list_item {
+                            list_item_inlines.push(Inline::LineBreak);
                         } else if active_para || active_heading.is_some() {
                             inlines.push(Inline::LineBreak);
                         }
                     }
                     "img" | "image" => {
+                        if attr_value(&e, "class")
+                            .as_deref()
+                            .is_some_and(|c| c.contains("x-ebookmaker-wrapper"))
+                        {
+                            is_lightbox_wrapper = true;
+                        }
                         maybe_push_image(
                             &e,
                             file_dir,
@@ -708,7 +1107,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                 }
             }
             Ok(Event::Empty(e)) => {
-                if in_head || skip_depth > 0 {
+                if in_head || skip_depth > 0 || footnote_aside_depth > 0 || noteref_depth > 0 {
                     continue;
                 }
                 let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
@@ -724,19 +1123,33 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         &mut quote_blocks,
                         &mut cur_blocks,
                     );
+                    flush_list(
+                        &mut in_list,
+                        &mut in_list_item,
+                        &mut list_item_inlines,
+                        &mut list_items,
+                        in_blockquote,
+                        &mut quote_blocks,
+                        &mut cur_blocks,
+                    );
                     if !cur_blocks.is_empty() {
                         sections.push(ParsedSection {
                             title: std::mem::take(&mut cur_title),
                             blocks: std::mem::take(&mut cur_blocks),
+                            is_continuation: cur_is_continuation,
+                            is_lightbox_wrapper: false,
                         });
                     }
                     cur_title = new_title.to_string();
+                    cur_is_continuation = false;
                 }
 
                 match tag.as_str() {
                     "br" => {
                         if in_cell {
                             cell_inlines.push(Inline::LineBreak);
+                        } else if in_list_item {
+                            list_item_inlines.push(Inline::LineBreak);
                         } else if active_para || active_heading.is_some() {
                             inlines.push(Inline::LineBreak);
                         }
@@ -750,9 +1163,24 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             &mut quote_blocks,
                             &mut cur_blocks,
                         );
+                        flush_list(
+                            &mut in_list,
+                            &mut in_list_item,
+                            &mut list_item_inlines,
+                            &mut list_items,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut cur_blocks,
+                        );
                         cur_blocks.push(Block::SceneBreak);
                     }
                     "img" | "image" => {
+                        if attr_value(&e, "class")
+                            .as_deref()
+                            .is_some_and(|c| c.contains("x-ebookmaker-wrapper"))
+                        {
+                            is_lightbox_wrapper = true;
+                        }
                         maybe_push_image(
                             &e,
                             file_dir,
@@ -771,15 +1199,42 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                 let txt = e.as_ref();
                 if in_title {
                     html_title.push_str(txt);
-                } else if !in_head && skip_depth == 0 {
+                } else if !in_head
+                    && skip_depth == 0
+                    && footnote_aside_depth == 0
+                    && noteref_depth == 0
+                {
                     if in_cell {
-                        push_styled_text(&mut cell_inlines, txt, em_depth, strong_depth, sup_depth);
+                        push_styled_text(
+                            &mut cell_inlines,
+                            txt,
+                            em_depth,
+                            strong_depth,
+                            sup_depth,
+                            sub_depth,
+                        );
+                    } else if in_list_item {
+                        push_styled_text(
+                            &mut list_item_inlines,
+                            txt,
+                            em_depth,
+                            strong_depth,
+                            sup_depth,
+                            sub_depth,
+                        );
                     } else if table_depth == 0 {
                         if !active_para && active_heading.is_none() && !txt.trim().is_empty() {
                             active_para = true;
                         }
                         if active_para || active_heading.is_some() {
-                            push_styled_text(&mut inlines, txt, em_depth, strong_depth, sup_depth);
+                            push_styled_text(
+                                &mut inlines,
+                                txt,
+                                em_depth,
+                                strong_depth,
+                                sup_depth,
+                                sub_depth,
+                            );
                         }
                     }
                 }
@@ -789,7 +1244,11 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                 push_entity_ref(e.as_ref(), &mut decoded);
                 if in_title {
                     html_title.push_str(&decoded);
-                } else if !in_head && skip_depth == 0 {
+                } else if !in_head
+                    && skip_depth == 0
+                    && footnote_aside_depth == 0
+                    && noteref_depth == 0
+                {
                     if in_cell {
                         push_styled_text(
                             &mut cell_inlines,
@@ -797,18 +1256,53 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             em_depth,
                             strong_depth,
                             sup_depth,
+                            sub_depth,
+                        );
+                    } else if in_list_item {
+                        push_styled_text(
+                            &mut list_item_inlines,
+                            &decoded,
+                            em_depth,
+                            strong_depth,
+                            sup_depth,
+                            sub_depth,
                         );
                     } else if table_depth == 0 && (active_para || active_heading.is_some()) {
-                        push_styled_text(&mut inlines, &decoded, em_depth, strong_depth, sup_depth);
+                        push_styled_text(
+                            &mut inlines,
+                            &decoded,
+                            em_depth,
+                            strong_depth,
+                            sup_depth,
+                            sub_depth,
+                        );
                     }
                 }
             }
             Ok(Event::End(e)) => {
                 let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                if tag == "head" {
+                    in_head = false;
+                    continue;
+                }
+                if tag == "title" {
+                    in_title = false;
+                    continue;
+                }
+                if matches!(tag.as_str(), "script" | "style") {
+                    skip_depth = skip_depth.saturating_sub(1);
+                    continue;
+                }
+                if footnote_aside_depth > 0 {
+                    footnote_aside_depth -= 1;
+                    continue;
+                }
+                if noteref_depth > 0 {
+                    noteref_depth -= 1;
+                    continue;
+                }
+
                 match tag.as_str() {
-                    "head" => in_head = false,
-                    "title" => in_title = false,
-                    "script" | "style" => skip_depth = skip_depth.saturating_sub(1),
                     "td" | "th" if table_depth == 1 => {
                         if in_cell {
                             in_cell = false;
@@ -849,7 +1343,48 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         }
                         table_depth = table_depth.saturating_sub(1);
                     }
-                    "p" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if table_depth == 0 => {
+                    "li" if table_depth == 0 => {
+                        if in_list_item {
+                            in_list_item = false;
+                            let cleaned = normalize_inlines(std::mem::take(&mut list_item_inlines));
+                            if !cleaned.is_empty() {
+                                list_items.push(cleaned);
+                            }
+                        } else {
+                            flush_text_block(
+                                &mut active_heading,
+                                &mut active_para,
+                                &mut inlines,
+                                in_blockquote,
+                                &mut quote_blocks,
+                                &mut cur_blocks,
+                            );
+                        }
+                    }
+                    "ol" | "ul" if table_depth == 0 => {
+                        flush_list(
+                            &mut in_list,
+                            &mut in_list_item,
+                            &mut list_item_inlines,
+                            &mut list_items,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut cur_blocks,
+                        );
+                    }
+                    "p" if table_depth == 0 => {
+                        if !in_list_item {
+                            flush_text_block(
+                                &mut active_heading,
+                                &mut active_para,
+                                &mut inlines,
+                                in_blockquote,
+                                &mut quote_blocks,
+                                &mut cur_blocks,
+                            );
+                        }
+                    }
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if table_depth == 0 => {
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
@@ -868,6 +1403,15 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             &mut quote_blocks,
                             &mut cur_blocks,
                         );
+                        flush_list(
+                            &mut in_list,
+                            &mut in_list_item,
+                            &mut list_item_inlines,
+                            &mut list_items,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut cur_blocks,
+                        );
                         in_blockquote = false;
                         if !quote_blocks.is_empty() {
                             cur_blocks.push(Block::BlockQuote(std::mem::take(&mut quote_blocks)));
@@ -876,7 +1420,41 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     "em" | "i" => em_depth = em_depth.saturating_sub(1),
                     "strong" | "b" => strong_depth = strong_depth.saturating_sub(1),
                     "sup" => sup_depth = sup_depth.saturating_sub(1),
+                    "sub" => sub_depth = sub_depth.saturating_sub(1),
                     _ => {}
+                }
+
+                if pg_header_depth > 0 {
+                    pg_header_depth -= 1;
+                    if pg_header_depth == 0 {
+                        flush_text_block(
+                            &mut active_heading,
+                            &mut active_para,
+                            &mut inlines,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut cur_blocks,
+                        );
+                        flush_list(
+                            &mut in_list,
+                            &mut in_list_item,
+                            &mut list_item_inlines,
+                            &mut list_items,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut cur_blocks,
+                        );
+                        if !cur_blocks.is_empty() {
+                            sections.push(ParsedSection {
+                                title: std::mem::take(&mut cur_title),
+                                blocks: std::mem::take(&mut cur_blocks),
+                                is_continuation: false,
+                                is_lightbox_wrapper: false,
+                            });
+                        }
+                        cur_title = "Half Title".to_string();
+                        cur_is_continuation = false;
+                    }
                 }
             }
             Ok(Event::Eof) => break,
@@ -895,8 +1473,71 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
         &mut quote_blocks,
         &mut cur_blocks,
     );
+    flush_list(
+        &mut in_list,
+        &mut in_list_item,
+        &mut list_item_inlines,
+        &mut list_items,
+        in_blockquote,
+        &mut quote_blocks,
+        &mut cur_blocks,
+    );
 
-    if cur_title.is_empty() {
+    // Preserve any unreferenced footnote definitions at chapter end so zero content is silently dropped.
+    if footnote_defs.len() > referenced_footnotes.len() {
+        let mut unref: Vec<(&String, &Vec<Inline>)> = footnote_defs
+            .iter()
+            .filter(|(id, _)| !referenced_footnotes.contains(*id))
+            .collect();
+        unref.sort_by_key(|(id, _)| id.as_str());
+        for (_, note_inlines) in unref {
+            cur_blocks.push(Block::Paragraph(note_inlines.clone()));
+        }
+    }
+
+    // Strip trivial "back" navigation link from Gutenberg click-to-zoom lightbox image wrappers
+    // and never let them inherit a bogus `<title>` such as "THE FULL PROJECT GUTENBERG LICENSE".
+    let is_image_plus_back = is_lightbox_wrapper
+        || (cur_blocks.len() == 2
+            && matches!(cur_blocks[0], Block::Image { .. })
+            && cur_blocks[1]
+                .plain_text()
+                .trim()
+                .eq_ignore_ascii_case("back"));
+    if is_image_plus_back {
+        is_lightbox_wrapper = true;
+        cur_blocks.retain(|b| !b.plain_text().trim().eq_ignore_ascii_case("back"));
+    }
+
+    let cleaned_html_title = collapse_ws(&html_title);
+    let trimmed_html_title = cleaned_html_title
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '“' | '”'))
+        .to_string();
+    if trimmed_html_title.eq_ignore_ascii_case("cover")
+        || trimmed_html_title.eq_ignore_ascii_case("cover page")
+    {
+        is_cover_page = true;
+    }
+
+    if is_cover_page && cur_title.is_empty() {
+        cur_title = "Cover".to_string();
+    } else if is_lightbox_wrapper {
+        let stem = cur_blocks
+            .iter()
+            .find_map(|b| match b {
+                Block::Image { alt, asset_id, .. } => {
+                    let a = collapse_ws(alt);
+                    if !a.is_empty() {
+                        Some(a)
+                    } else {
+                        Some(file_stem(&asset_id.0))
+                    }
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| file_stem(source_path));
+        cur_title = format!("Image Wrapper: {stem}");
+    } else if cur_title.is_empty() && !cur_is_continuation {
         let is_image_only_plate =
             !cur_blocks.is_empty() && cur_blocks.iter().all(|b| matches!(b, Block::Image { .. }));
         if is_image_only_plate {
@@ -908,17 +1549,16 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     file_stem(&asset_id.0)
                 };
             }
-        } else {
-            let t = collapse_ws(&html_title);
-            if !t.is_empty() {
-                cur_title = t;
-            }
+        } else if !cleaned_html_title.is_empty() {
+            cur_title = cleaned_html_title;
         }
     }
     if !cur_blocks.is_empty() || !cur_title.is_empty() {
         sections.push(ParsedSection {
             title: cur_title,
             blocks: cur_blocks,
+            is_continuation: cur_is_continuation,
+            is_lightbox_wrapper,
         });
     }
 
@@ -979,6 +1619,7 @@ fn push_styled_text(
     em_depth: usize,
     strong_depth: usize,
     sup_depth: usize,
+    sub_depth: usize,
 ) {
     let text = collapse_inline_ws(raw);
     if text.is_empty() {
@@ -986,6 +1627,12 @@ fn push_styled_text(
     }
     if sup_depth > 0 {
         inlines.push(Inline::Superscript(text));
+    } else if sub_depth > 0 {
+        inlines.push(Inline::Subscript(text));
+    } else if strong_depth > 0 && em_depth > 0 {
+        inlines.push(Inline::Strong(vec![Inline::Emphasis(vec![Inline::Text(
+            text,
+        )])]));
     } else if strong_depth > 0 {
         inlines.push(Inline::Strong(vec![Inline::Text(text)]));
     } else if em_depth > 0 {
@@ -1042,13 +1689,14 @@ fn normalize_heading_compare(s: &str) -> String {
 }
 
 /// Recognizes standalone typographic scene-break paragraphs such as `* * *`, `***`,
-/// `— — —`, `~~~`, `• • •`, `~ ~ ~`, or `---` (zero letters/digits, >= 2 ornament chars).
+/// `— — —`, `~~~`, `• • •`, `---`, or a lone asterism/ornament (`⁂`, `*`, `❦`, `✦`).
 fn is_text_scene_break(plain: &str) -> bool {
     let trimmed = plain.trim();
     if trimmed.is_empty() || trimmed.len() > 40 {
         return false;
     }
     let mut glyph_count = 0usize;
+    let mut first_glyph: Option<char> = None;
     for ch in trimmed.chars() {
         if ch.is_whitespace() {
             continue;
@@ -1066,15 +1714,26 @@ fn is_text_scene_break(plain: &str) -> bool {
                 | '✦'
                 | '✧'
                 | '❦'
+                | '⁂'
+                | '⁑'
+                | '⁎'
                 | '#'
                 | '+'
         ) {
+            if first_glyph.is_none() {
+                first_glyph = Some(ch);
+            }
             glyph_count += 1;
         } else {
             return false;
         }
     }
     glyph_count >= 3
+        || (glyph_count == 1
+            && matches!(
+                first_glyph,
+                Some('⁂' | '⁑' | '⁎' | '*' | '❦' | '✦' | '✧' | '◊' | '§')
+            ))
 }
 
 fn classify_node(path: &str, title: &str, is_first: bool) -> NodeKind {

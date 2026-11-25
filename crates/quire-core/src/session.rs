@@ -1338,12 +1338,13 @@ impl QuireSession {
             if !self.compiled_cache.contains_key(&volume_id) {
                 self.compile_and_inspect(volume_id)?;
             }
-            let imp_spec = self
-                .project()?
-                .volume(volume_id)
-                .ok_or(SessionError::VolumeNotFound(volume_id))?
-                .imposition
-                .clone();
+            let (imp_spec, margin_inner_mm) = {
+                let vol = self
+                    .project()?
+                    .volume(volume_id)
+                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                (vol.imposition.clone(), vol.layout.margin_inner_mm)
+            };
             imp_spec.validate().map_err(SessionError::InvalidInput)?;
             let raw_pdf = &self
                 .compiled_cache
@@ -1351,7 +1352,14 @@ impl QuireSession {
                 .ok_or_else(|| SessionError::InvalidInput("missing compiled book in cache".into()))?
                 .pdf_bytes;
 
-            Ok(impose_folio_pdf(raw_pdf, &imp_spec)?)
+            let mut imposed = impose_folio_pdf(raw_pdf, &imp_spec)?;
+            if imp_spec.creep_mm > 0.0 && imp_spec.creep_mm >= margin_inner_mm - 2.0 {
+                imposed.warnings.push(format!(
+                    "creep_mm ({:.1} mm) approaches or exceeds margin_inner_mm ({:.1} mm); innermost sheets are clipped at the spine fold and text near the gutter may clip",
+                    imp_spec.creep_mm, margin_inner_mm
+                ));
+            }
+            Ok(imposed)
         })();
         self.record_result("impose_pdf", &sw, res, |r| {
             format!(
