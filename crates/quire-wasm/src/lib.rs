@@ -48,6 +48,10 @@ impl WasmQuireSession {
             .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    pub fn has_project(&self) -> bool {
+        self.inner.has_project()
+    }
+
     pub fn add_custom_asset(
         &mut self,
         id: &str,
@@ -59,6 +63,25 @@ impl WasmQuireSession {
             .add_custom_asset(id, mime, bytes.to_vec())
             .map_err(session_err)?;
         Ok(aid.0)
+    }
+
+    pub fn custom_asset_ids(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.inner.custom_asset_ids())
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn get_asset_mime(&self, asset_id: &str) -> Result<String, JsValue> {
+        self.inner
+            .get_asset(&AssetId(asset_id.to_string()))
+            .map(|(mime, _)| mime.to_string())
+            .ok_or_else(|| session_err(SessionError::AssetNotFound(asset_id.to_string())))
+    }
+
+    pub fn get_asset_bytes(&self, asset_id: &str) -> Result<Vec<u8>, JsValue> {
+        self.inner
+            .get_asset(&AssetId(asset_id.to_string()))
+            .map(|(_, bytes)| bytes.to_vec())
+            .ok_or_else(|| session_err(SessionError::AssetNotFound(asset_id.to_string())))
     }
 
     pub fn import_epub(&mut self, epub_bytes: &[u8]) -> Result<String, JsValue> {
@@ -187,12 +210,12 @@ impl WasmQuireSession {
         node_id: u32,
         block_index: usize,
         new_text: &str,
-    ) -> Result<(), JsValue> {
-        let _ = self
+    ) -> Result<String, JsValue> {
+        let res = self
             .inner
             .edit_block(NodeId(node_id), block_index, new_text.to_string())
             .map_err(session_err)?;
-        Ok(())
+        serde_json::to_string(&res).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     pub fn delete_block(&mut self, node_id: u32, block_index: usize) -> Result<(), JsValue> {
@@ -238,10 +261,20 @@ impl WasmQuireSession {
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    pub fn apply_smart_typography(&mut self, dry_run: bool) -> Result<String, JsValue> {
+    pub fn apply_smart_typography(
+        &mut self,
+        scope_node_ids_json: Option<String>,
+        dry_run: bool,
+    ) -> Result<String, JsValue> {
+        let scope: Option<Vec<NodeId>> = match scope_node_ids_json {
+            Some(ref raw) => {
+                Some(serde_json::from_str(raw).map_err(|e| JsValue::from_str(&e.to_string()))?)
+            }
+            None => None,
+        };
         let report = self
             .inner
-            .apply_smart_typography(None, dry_run)
+            .apply_smart_typography(scope.as_deref(), dry_run)
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }

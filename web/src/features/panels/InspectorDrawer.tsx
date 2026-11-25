@@ -1,0 +1,360 @@
+import { Check, Copy, Eraser, Image as ImageIcon, RefreshCw, Sparkles, X } from '@/ui/icons';
+import { useCallback, useEffect, useState } from 'react';
+import type { NudgeReport } from '@/client/types';
+import styles from '@/components/studio.module.css';
+import { useI18n } from '@/i18n';
+import { type InspectorTabId, useStudio } from '@/state/studioStore';
+import {
+  QBadge,
+  QButton,
+  QNumberInput,
+  QTabs,
+  QTabsList,
+  QTabsPanel,
+  QTabsTab,
+} from '@/ui';
+
+export function InspectorDrawer() {
+  const { t, tp, formatNumber } = useI18n();
+  const {
+    inspectorOpen,
+    setInspectorOpen,
+    inspectorTab,
+    setInspectorTab,
+    structure,
+    diagnostics,
+    imposedOutput,
+    volumeSettings,
+    selectNode,
+    setActiveSpreadPage,
+    setCanvasView,
+    setImagesModalOpen,
+    nudgeTrailingPages,
+    updateTypography,
+    getTraces,
+    pushToast,
+  } = useStudio();
+
+  const [maxLeadingDelta, setMaxLeadingDelta] = useState(0.35);
+  const [maxTrackingEm, setMaxTrackingEm] = useState(0.01);
+  const [nudgePreview, setNudgePreview] = useState<NudgeReport | null>(null);
+  const [nudgeBusy, setNudgeBusy] = useState(false);
+
+  const [traceJson, setTraceJson] = useState<string>('');
+  const [traceCopied, setTraceCopied] = useState(false);
+
+  const loadTraces = useCallback(async () => {
+    const data = await getTraces(false);
+    setTraceJson(JSON.stringify(data ?? [], null, 2));
+  }, [getTraces]);
+
+  useEffect(() => {
+    if (!inspectorOpen || inspectorTab !== 'traces') return;
+    let cancelled = false;
+    void getTraces(false).then((data) => {
+      if (!cancelled) {
+        setTraceJson(JSON.stringify(data ?? [], null, 2));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [inspectorOpen, inspectorTab, getTraces]);
+
+  if (!inspectorOpen) return null;
+
+  const shortTrailing = diagnostics?.short_trailing_pages ?? [];
+  const widows = diagnostics?.widows_and_orphans ?? [];
+  const imageWarnings = diagnostics?.image_warnings ?? [];
+  const allWarnings = [
+    ...(structure?.import_warnings ?? []),
+    ...(structure?.warnings ?? []),
+    ...(diagnostics?.warnings ?? []),
+    ...(imposedOutput?.warnings ?? []),
+  ];
+  const overrideCount = Object.keys(volumeSettings?.layout.chapter_overrides ?? {}).length;
+
+  const handleNudge = async (dryRun: boolean) => {
+    setNudgeBusy(true);
+    try {
+      const report = await nudgeTrailingPages({
+        maxLeadingDeltaPt: maxLeadingDelta,
+        maxTrackingEm,
+        dryRun,
+      });
+      setNudgePreview(report);
+    } finally {
+      setNudgeBusy(false);
+    }
+  };
+
+  const handleCopyTraces = async () => {
+    try {
+      await navigator.clipboard.writeText(traceJson);
+      setTraceCopied(true);
+      pushToast('ok', t('common.copied'));
+      window.setTimeout(() => setTraceCopied(false), 1800);
+    } catch {
+      pushToast('warn', 'Clipboard unavailable');
+    }
+  };
+
+  return (
+    <section
+      className={styles.inspectorDrawer}
+      aria-label={t('status.inspectorToggle')}
+      data-testid="craft-inspector"
+    >
+      <QTabs<InspectorTabId> value={inspectorTab} onChange={setInspectorTab}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            borderBlockEnd: '1px solid var(--q-border-subtle)',
+            paddingInlineEnd: 8,
+            background: 'var(--q-bg-chrome)',
+          }}
+        >
+          <QTabsList compact ariaLabel={t('status.inspectorToggle')}>
+            <QTabsTab value="trailing" testId="inspector-tab-trailing">
+              {t('inspector.tab.trailing')} ({shortTrailing.length})
+            </QTabsTab>
+            <QTabsTab value="widows" testId="inspector-tab-widows">
+              {t('inspector.tab.widows')} ({widows.length})
+            </QTabsTab>
+            <QTabsTab value="images" testId="inspector-tab-images">
+              {t('inspector.tab.images')} ({imageWarnings.length})
+            </QTabsTab>
+            <QTabsTab value="warnings" testId="inspector-tab-warnings">
+              {t('inspector.tab.warnings')} ({allWarnings.length})
+            </QTabsTab>
+            <QTabsTab value="traces" testId="inspector-tab-traces">
+              {t('inspector.tab.traces')}
+            </QTabsTab>
+          </QTabsList>
+
+          <QButton
+            variant="ghost"
+            size="xs"
+            ariaLabel="Close Inspector"
+            icon={<X size={14} />}
+            onClick={() => setInspectorOpen(false)}
+          />
+        </div>
+
+        <QTabsPanel value="trailing" className={styles.inspectorBody}>
+          <div className={styles.formRow}>
+            <QNumberInput
+              label="Max leading Δ (pt)"
+              value={maxLeadingDelta}
+              min={0.05}
+              max={1.5}
+              step={0.05}
+              onChange={setMaxLeadingDelta}
+            />
+            <QNumberInput
+              label="Max tracking (em)"
+              value={maxTrackingEm}
+              min={0}
+              max={0.05}
+              step={0.005}
+              onChange={setMaxTrackingEm}
+            />
+            <QButton
+              variant="secondary"
+              size="xs"
+              disabled={!structure || nudgeBusy}
+              icon={<Sparkles size={13} />}
+              testId="inspector-nudge-preview"
+              onClick={() => void handleNudge(true)}
+            >
+              {t('inspector.nudgePreview')}
+            </QButton>
+            <QButton
+              variant="primary"
+              size="xs"
+              disabled={!structure || nudgeBusy}
+              testId="inspector-nudge-apply"
+              onClick={() => void handleNudge(false)}
+            >
+              {t('inspector.nudgeApply')}
+            </QButton>
+            {overrideCount > 0 && (
+              <QButton
+                variant="ghost"
+                size="xs"
+                icon={<Eraser size={13} />}
+                testId="inspector-clear-overrides"
+                onClick={() => {
+                  setNudgePreview(null);
+                  void updateTypography({ clear_chapter_overrides: true });
+                }}
+              >
+                {t('inspector.clearOverrides')} ({overrideCount})
+              </QButton>
+            )}
+          </div>
+
+          {nudgePreview && (
+            <div className={styles.diagRow} data-testid="nudge-preview-summary">
+              <span>
+                {nudgePreview.dry_run ? 'Dry-run:' : 'Applied:'} {nudgePreview.before_pages} →{' '}
+                {nudgePreview.after_pages} pp · short ends {nudgePreview.before_short_trailing} →{' '}
+                {nudgePreview.after_short_trailing} · sheets {nudgePreview.before_sheets} →{' '}
+                {nudgePreview.after_sheets}
+              </span>
+              <QBadge tone={nudgePreview.after_short_trailing < nudgePreview.before_short_trailing ? 'ok' : 'neutral'}>
+                {nudgePreview.actions.filter((a) => a.resolved).length} resolved
+              </QBadge>
+            </div>
+          )}
+
+          {shortTrailing.length === 0 ? (
+            <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
+              {t('inspector.noTrailing')}
+            </div>
+          ) : (
+            shortTrailing.map((item) => (
+              <div key={`${item.node_id}-${item.page}`} className={styles.diagRow}>
+                <span>
+                  <strong>{item.title}</strong> —{' '}
+                  {tp('inspector.trailingLines', item.trailing_lines, {
+                    lines: item.trailing_lines,
+                    page: item.page,
+                  })}{' '}
+                  ({formatNumber(item.trailing_fill_ratio * 100, 0)}% full)
+                </span>
+                <div className={styles.ribbonRow}>
+                  <QButton
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => {
+                      setActiveSpreadPage(item.page);
+                      setCanvasView('spread');
+                    }}
+                  >
+                    {t('canvas.pageNum', { page: item.page })}
+                  </QButton>
+                  <QButton
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => void selectNode(item.node_id, true)}
+                  >
+                    {t('canvas.editChapterFromPage')}
+                  </QButton>
+                </div>
+              </div>
+            ))
+          )}
+        </QTabsPanel>
+
+        <QTabsPanel value="widows" className={styles.inspectorBody}>
+          {widows.length === 0 ? (
+            <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
+              {t('inspector.noWidows')}
+            </div>
+          ) : (
+            widows.map((w, idx) => (
+              <div key={`${w.page}-${idx}`} className={styles.diagRow}>
+                <span>
+                  <QBadge tone="warn">{w.kind}</QBadge>{' '}
+                  <strong>{t('canvas.pageNum', { page: w.page })}</strong> — “{w.snippet}”
+                </span>
+                <QButton
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    setActiveSpreadPage(w.page);
+                    setCanvasView('spread');
+                  }}
+                >
+                  {t('common.open')}
+                </QButton>
+              </div>
+            ))
+          )}
+        </QTabsPanel>
+
+        <QTabsPanel value="images" className={styles.inspectorBody}>
+          <div className={styles.ribbonRow}>
+            <QButton
+              variant="secondary"
+              size="xs"
+              icon={<ImageIcon size={13} />}
+              onClick={() => setImagesModalOpen(true)}
+            >
+              {t('images.openGallery')}
+            </QButton>
+          </div>
+          {imageWarnings.length === 0 ? (
+            <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
+              {t('inspector.noImageWarnings')}
+            </div>
+          ) : (
+            imageWarnings.map((img) => (
+              <div key={img.asset_id} className={styles.diagRow}>
+                <span>
+                  <QBadge tone={img.severity === 'critical' ? 'danger' : 'warn'}>
+                    {img.effective_dpi ? `${Math.round(img.effective_dpi)} DPI` : img.severity}
+                  </QBadge>{' '}
+                  <strong>{img.asset_id}</strong> {img.note ? `— ${img.note}` : ''}
+                </span>
+                <QButton variant="ghost" size="xs" onClick={() => setImagesModalOpen(true)}>
+                  {t('common.open')}
+                </QButton>
+              </div>
+            ))
+          )}
+        </QTabsPanel>
+
+        <QTabsPanel value="warnings" className={styles.inspectorBody}>
+          {allWarnings.length === 0 ? (
+            <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
+              {t('inspector.noWarnings')}
+            </div>
+          ) : (
+            allWarnings.map((msg, idx) => (
+              <div key={idx} className={styles.diagRow}>
+                <span>{msg}</span>
+              </div>
+            ))
+          )}
+        </QTabsPanel>
+
+        <QTabsPanel value="traces" className={styles.inspectorBody}>
+          <div className={styles.ribbonRow}>
+            <QButton
+              variant="secondary"
+              size="xs"
+              ariaLabel="Refresh Traces"
+              icon={<RefreshCw size={12} />}
+              onClick={() => void loadTraces()}
+            >
+              {t('common.refresh')}
+            </QButton>
+            <QButton
+              variant="secondary"
+              size="xs"
+              icon={traceCopied ? <Check size={12} /> : <Copy size={12} />}
+              onClick={() => void handleCopyTraces()}
+            >
+              {t('inspector.copyTraces')}
+            </QButton>
+            <QButton
+              variant="ghost"
+              size="xs"
+              onClick={async () => {
+                const cleared = await getTraces(true);
+                setTraceJson(JSON.stringify(cleared ?? [], null, 2));
+              }}
+            >
+              {t('inspector.clearTraces')}
+            </QButton>
+          </div>
+          <pre className={styles.codeBlock}>{traceJson || '[]'}</pre>
+        </QTabsPanel>
+      </QTabs>
+    </section>
+  );
+}

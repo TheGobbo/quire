@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Quire
+GenericName=Bookbinding Studio
+Comment=Typeset EPUB books and impose print-ready duplex signatures
+Exec=quire
+Icon=quire
+Terminal=false
+Categories=Office;Publishing;Graphics;
+MimeType=application/epub+zip;
+Keywords=bookbinding;epub;typeset;typst;imposition;signatures;

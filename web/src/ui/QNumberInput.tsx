@@ -1,0 +1,96 @@
+import {
+  NumberInput,
+  NumberInputControl,
+  NumberInputDecrement,
+  NumberInputGroup,
+  NumberInputIncrement,
+} from '@ui-sdk/react/number-input';
+import { useId } from 'react';
+import styles from './ui.module.css';
+
+export interface QNumberInputProps {
+  label?: string;
+  value: number;
+  onChange: (value: number) => void;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  disabled?: boolean;
+  ariaLabel?: string;
+  testId?: string;
+  width?: number;
+}
+
+export function QNumberInput({
+  label,
+  value,
+  onChange,
+  min,
+  max,
+  step = 1,
+  unit,
+  disabled = false,
+  ariaLabel,
+  testId,
+  width,
+}: QNumberInputProps) {
+  const id = useId();
+  return (
+    <NumberInput
+      value={value}
+      min={min}
+      max={max}
+      step={step}
+      disabled={disabled}
+      onValueCommit={(next) => {
+        if (next !== null && Number.isFinite(next) && next !== value) {
+          onChange(next);
+        }
+      }}
+      onValueChange={(next, details) => {
+        if (
+          next !== null &&
+          Number.isFinite(next) &&
+          next !== value &&
+          (details.source === 'agent' ||
+            details.reason === 'increment-press' ||
+            details.reason === 'decrement-press' ||
+            details.reason === 'imperative')
+        ) {
+          onChange(next);
+        }
+      }}
+      className={styles.numRoot}
+      data-q-slot="number-input"
+    >
+      {label && (
+        <label htmlFor={id} className={styles.fieldLabel}>
+          {label}
+        </label>
+      )}
+      <NumberInputGroup className={styles.numGroup}>
+        <NumberInputControl
+          id={id}
+          aria-label={ariaLabel ?? label}
+          data-testid={testId}
+          className={styles.numControl}
+          style={width ? { width } : undefined}
+        />
+        {unit && <span className={styles.numUnit}>{unit}</span>}
+        <NumberInputDecrement
+          aria-label={`Decrease ${ariaLabel ?? label ?? 'value'}`}
+          className={styles.numStepBtn}
+        >
+          −
+        </NumberInputDecrement>
+        <NumberInputIncrement
+          aria-label={`Increase ${ariaLabel ?? label ?? 'value'}`}
+          className={styles.numStepBtn}
+        >
+          +
+        </NumberInputIncrement>
+      </NumberInputGroup>
+    </NumberInput>
+  );
+}

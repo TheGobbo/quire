@@ -1,0 +1,127 @@
+/*
+ * Quire Semantic Design Tokens — Default "Bindery / Editorial Craft" Flavour.
+ *
+ * Local Native users can override any `--q-*` custom property (or `[data-q-slot]` rules)
+ * by creating `~/.local/share/quire/theme.css` (served automatically at `/api/theme.css`).
+ */
+
+:root,
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  /* Surfaces */
+  --q-bg-workbench: #ebe6dc;
+  --q-bg-chrome: #f3efe7;
+  --q-bg-ribbon: #faf8f4;
+  --q-bg-surface: #ffffff;
+  --q-bg-surface-subtle: #f5f2eb;
+  --q-bg-hover: #eae4d9;
+  --q-bg-active: #e2dacb;
+  --q-bg-input: #ffffff;
+  --q-bg-backdrop: rgba(24, 21, 18, 0.45);
+  --q-bg-paper: #fffdf9;
+
+  /* Ink / Text */
+  --q-ink-primary: #1f1d1a;
+  --q-ink-secondary: #59534b;
+  --q-ink-muted: #7d766b;
+  --q-ink-on-accent: #fffdf9;
+
+  /* Borders */
+  --q-border-subtle: #dfd8cc;
+  --q-border-strong: #c6bdb0;
+  --q-border-focus: #9e3a28;
+
+  /* Craft Accent (Oxblood / Terracotta Buckram) */
+  --q-accent: #9e3a28;
+  --q-accent-hover: #852e1f;
+  --q-accent-subtle: rgba(158, 58, 40, 0.11);
+
+  /* Semantic Status */
+  --q-ok: #2d6a4f;
+  --q-ok-subtle: rgba(45, 106, 79, 0.12);
+  --q-warn: #a4600e;
+  --q-warn-subtle: rgba(164, 96, 14, 0.13);
+  --q-danger: #b42318;
+  --q-danger-subtle: rgba(180, 35, 24, 0.12);
+
+  /* Elevation */
+  --q-shadow-sm: 0 1px 2px rgba(28, 24, 18, 0.08);
+  --q-shadow-md: 0 6px 20px rgba(28, 24, 18, 0.12);
+  --q-shadow-paper: 0 2px 6px rgba(28, 24, 18, 0.12), 0 10px 28px rgba(28, 24, 18, 0.1);
+  --q-shadow-gutter: inset 0 0 16px rgba(28, 24, 18, 0.14);
+
+  /* Typography */
+  --q-font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --q-font-serif: 'Liberation Serif', Georgia, 'Times New Roman', serif;
+  --q-font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+
+  --q-text-xs: 0.72rem;
+  --q-text-sm: 0.8125rem;
+  --q-text-md: 0.875rem;
+  --q-text-lg: 1.05rem;
+  --q-text-xl: 1.35rem;
+
+  /* Spacing & Geometry */
+  --q-space-1: 4px;
+  --q-space-2: 8px;
+  --q-space-3: 12px;
+  --q-space-4: 16px;
+  --q-space-5: 24px;
+
+  --q-radius-xs: 3px;
+  --q-radius-sm: 5px;
+  --q-radius-md: 8px;
+  --q-radius-lg: 12px;
+
+  --q-topbar-h: 40px;
+  --q-ribbon-tabs-h: 32px;
+  --q-ribbon-panel-h: 82px;
+  --q-statusbar-h: 28px;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --q-bg-workbench: #12110f;
+  --q-bg-chrome: #1a1815;
+  --q-bg-ribbon: #22201c;
+  --q-bg-surface: #26231f;
+  --q-bg-surface-subtle: #1e1c18;
+  --q-bg-hover: #2f2b26;
+  --q-bg-active: #39342d;
+  --q-bg-input: #171513;
+  --q-bg-backdrop: rgba(8, 7, 6, 0.68);
+  --q-bg-paper: #fdfbf6;
+
+  /* Ink / Text */
+  --q-ink-primary: #efeae0;
+  --q-ink-secondary: #b4aba0;
+  --q-ink-muted: #847c71;
+  --q-ink-on-accent: #fffdf9;
+
+  /* Borders */
+  --q-border-subtle: #332f29;
+  --q-border-strong: #4a443b;
+  --q-border-focus: #df745c;
+
+  /* Craft Accent */
+  --q-accent: #d46a52;
+  --q-accent-hover: #e27e67;
+  --q-accent-subtle: rgba(212, 106, 82, 0.18);
+
+  /* Semantic Status */
+  --q-ok: #52b788;
+  --q-ok-subtle: rgba(82, 183, 136, 0.16);
+  --q-warn: #e9a23b;
+  --q-warn-subtle: rgba(233, 162, 59, 0.18);
+  --q-danger: #f0655b;
+  --q-danger-subtle: rgba(240, 101, 91, 0.18);
+
+  /* Elevation */
+  --q-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --q-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --q-shadow-paper: 0 3px 10px rgba(0, 0, 0, 0.45), 0 14px 36px rgba(0, 0, 0, 0.45);
+  --q-shadow-gutter: inset 0 0 16px rgba(28, 24, 18, 0.18);
+}

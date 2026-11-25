@@ -1,0 +1,187 @@
+name: Release Quire Native Binaries
+
+on:
+  push:
+    tags:
+      - '20[0-9][0-9].[0-9][0-9].[0-9][0-9]*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Build frontend assets for native embedding
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          # Native build.rs skips .wasm and browser fonts; provide a lightweight stub so Vite builds cleanly
+          # without compiling wasm32 on every native runner.
+          mkdir -p src/wasm-pkg
+          cat <<'EOF' > src/wasm-pkg/quire_wasm.js
+          export default async function init() {}
+          export class WasmSession {}
+          EOF
+          cat <<'EOF' > src/wasm-pkg/quire_wasm.d.ts
+          export default function init(input?: RequestInfo | URL | Response | BufferSource | WebAssembly.Module): Promise<unknown>;
+          export class WasmSession { [key: string]: any; }
+          EOF
+          pnpm build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+  build-native:
+    needs: build-ui
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: linux_x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: tar.gz
+          - key: macos_arm64
+            os: macos-14
+            target: aarch64-apple-darwin
+            ext: app.zip
+          - key: macos_x86_64
+            os: macos-13
+            target: x86_64-apple-darwin
+            ext: app.zip
+          - key: windows_x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build native quire binary
+        run: cargo build --release --target ${{ matrix.target }} -p quire-cli
+
+      - name: Package Linux tarball + desktop launcher
+        if: matrix.key == 'linux_x86_64'
+        shell: bash
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          STAGE="dist/quire-${VER}-linux-x86_64"
+          mkdir -p "$STAGE"
+          cp "target/${{ matrix.target }}/release/quire" "$STAGE/quire"
+          cp packaging/linux/quire.desktop "$STAGE/quire.desktop"
+          cp web/public/favicon.svg "$STAGE/quire.svg"
+          chmod +x "$STAGE/quire"
+          tar -C dist -czf "dist/quire-${VER}-linux-x86_64.tar.gz" "quire-${VER}-linux-x86_64"
+
+      - name: Package macOS lightweight Quire.app bundle
+        if: startsWith(matrix.key, 'macos_')
+        shell: bash
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          ARCH="${matrix.key#macos_}"
+          APP="dist/Quire.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp "target/${{ matrix.target }}/release/quire" "$APP/Contents/MacOS/quire"
+          chmod +x "$APP/Contents/MacOS/quire"
+          cp web/public/favicon.svg "$APP/Contents/Resources/quire.svg"
+          cat <<EOF > "$APP/Contents/Info.plist"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Quire</string>
+            <key>CFBundleDisplayName</key><string>Quire</string>
+            <key>CFBundleIdentifier</key><string>party.magician.quire</string>
+            <key>CFBundleVersion</key><string>${VER}</string>
+            <key>CFBundleShortVersionString</key><string>${VER}</string>
+            <key>CFBundleExecutable</key><string>quire</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSUIElement</key><true/>
+          </dict>
+          </plist>
+          EOF
+          (cd dist && zip -r "Quire-${VER}-macos-${ARCH}.app.zip" Quire.app)
+
+      - name: Package Windows executable zip
+        if: matrix.key == 'windows_x86_64'
+        shell: pwsh
+        run: |
+          $ver = $env:GITHUB_REF_NAME -replace '^v', ''
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "target/${{ matrix.target }}/release/quire.exe" -DestinationPath "dist/quire-$ver-windows-x86_64.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.key }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+
+  publish-release:
+    needs: build-native
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Compute SHA-256 checksums and generate release.json
+        shell: bash
+        run: |
+          cd release-files
+          sha256sum * > SHA256SUMS.txt
+          VER="${GITHUB_REF_NAME#v}"
+          REPO="${GITHUB_REPOSITORY}"
+          BASE="https://github.com/${REPO}/releases/download/${GITHUB_REF_NAME}"
+          python3 - <<PY
+          import json, os, hashlib, datetime
+          ver = os.environ["GITHUB_REF_NAME"].lstrip("v")
+          base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{os.environ['GITHUB_REF_NAME']}"
+          files = {
+            "linux_x86_64": f"quire-{ver}-linux-x86_64.tar.gz",
+            "macos_arm64": f"Quire-{ver}-macos-arm64.app.zip",
+            "macos_x86_64": f"Quire-{ver}-macos-x86_64.app.zip",
+            "windows_x86_64": f"quire-{ver}-windows-x86_64.zip",
+          }
+          assets = {}
+          for k, fname in files.items():
+            if os.path.exists(fname):
+              h = hashlib.sha256(open(fname, "rb").read()).hexdigest()
+              assets[k] = {"filename": fname, "url": f"{base}/{fname}", "sha256": h}
+          manifest = {
+            "version": ver,
+            "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "release_url": f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/tag/{os.environ['GITHUB_REF_NAME']}",
+            "notes": f"Quire {ver} native release.",
+            "assets": assets,
+          }
+          with open("release.json", "w") as f:
+            json.dump(manifest, f, indent=2)
+          PY
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-files/*
+          generate_release_notes: true

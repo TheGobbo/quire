@@ -1,0 +1,517 @@
+export type NodeKind =
+  | 'front_matter'
+  | 'part'
+  | 'volume'
+  | 'book'
+  | 'chapter'
+  | 'back_matter';
+
+export type PageDirection = 'ltr' | 'rtl';
+export type TextDirection = 'ltr' | 'rtl';
+export type SourceWritingMode = 'horizontal_ltr' | 'horizontal_rtl' | 'vertical_rl';
+export type ChapterStart = 'recto' | 'next_page' | 'same_page';
+export type ChapterHeadingStyle = 'centered' | 'left' | 'ornamental';
+export type FolioPosition = 'bottom_center' | 'bottom_outer' | 'top_outer';
+export type TocStyle = 'classic' | 'clean' | 'compact';
+export type FlipEdge = 'short_edge' | 'long_edge';
+export type ImagePlacement = 'inline' | 'full_page_plate' | 'hidden';
+export type DpiSeverity = 'ok' | 'low' | 'critical';
+
+export interface TocConfig {
+  enabled: boolean;
+  title: string;
+  style: TocStyle;
+  depth: number;
+}
+
+export type DropCapStyle =
+  | { mode: 'none' }
+  | { mode: 'typographic'; font_family?: string | null; lines: number; gap_mm: number }
+  | {
+      mode: 'woodcut_images';
+      assets_by_letter: Record<string, string>;
+      lines: number;
+      gap_mm: number;
+    };
+
+export interface ChapterOverride {
+  leading_delta_pt: number;
+  tracking_em: number;
+  drop_cap_asset?: string | null;
+}
+
+export interface LayoutSpec {
+  trim_width_mm: number;
+  trim_height_mm: number;
+  margin_inner_mm: number;
+  margin_outer_mm: number;
+  margin_top_mm: number;
+  margin_bottom_mm: number;
+  font_family: string;
+  font_size_pt: number;
+  leading_pt: number;
+  indent_em: number;
+  text_direction: TextDirection;
+  page_direction: PageDirection;
+  chapter_start: ChapterStart;
+  chapter_break_space_mm: number;
+  chapter_top_space_mm: number;
+  chapter_heading_style: ChapterHeadingStyle;
+  include_title_page: boolean;
+  justify: boolean;
+  hyphenate: boolean;
+  widow_orphan_control: boolean;
+  running_headers: boolean;
+  folio_position: FolioPosition;
+  scene_break_glyph: string;
+  scene_break_asset?: string | null;
+  drop_cap: DropCapStyle;
+  chapter_overrides: Record<string, ChapterOverride>;
+}
+
+export interface ImpositionSpec {
+  sheet_width_mm: number;
+  sheet_height_mm: number;
+  sheets_per_signature: number;
+  balance_signatures: boolean;
+  flip_edge: FlipEdge;
+  creep_mm: number;
+  back_offset_x_mm: number;
+  back_offset_y_mm: number;
+  fold_marks: boolean;
+  trim_marks: boolean;
+  collation_marks: boolean;
+  page_direction: PageDirection;
+}
+
+export interface SignaturePlan {
+  logical_pages: number;
+  padded_pages: number;
+  blank_pages: number;
+  total_sheets: number;
+  sheets_per_sig: number[];
+}
+
+export interface NodeSummary {
+  id: number;
+  kind: NodeKind;
+  title: string;
+  word_count: number;
+  block_count: number;
+  children: NodeSummary[];
+}
+
+export interface VolumeEstimate {
+  volume_id: number;
+  title: string;
+  subtitle?: string | null;
+  chapter_count: number;
+  node_count: number;
+  word_count: number;
+  first_node?: number | null;
+  last_node?: number | null;
+  literary_containers: string[];
+  estimated_pages: number;
+  estimated_spine_mm: number;
+  estimated_signature_plan: SignaturePlan;
+  warnings?: string[];
+}
+
+export interface BoilerplateCandidate {
+  node_id: number;
+  title: string;
+  kind: NodeKind;
+  word_count: number;
+  reason: string;
+}
+
+export interface StructureReport {
+  quire_version: string;
+  title: string;
+  authors: string[];
+  language?: string | null;
+  detected_language?: string | null;
+  source_page_direction?: PageDirection | null;
+  source_writing_mode?: SourceWritingMode | null;
+  total_nodes: number;
+  chapter_count: number;
+  total_words: number;
+  asset_count: number;
+  asset_bytes: number;
+  loaded_font_families: string[];
+  undo_depth: number;
+  redo_depth: number;
+  volumes: VolumeEstimate[];
+  boilerplate_candidates: BoilerplateCandidate[];
+  import_warnings?: string[];
+  warnings?: string[];
+  tree_truncated: boolean;
+  tree: NodeSummary[];
+}
+
+export interface VolumeSettingsView {
+  volume_id: number;
+  title: string;
+  subtitle?: string | null;
+  author_line?: string | null;
+  chapter_count: number;
+  node_count: number;
+  toc: TocConfig;
+  layout: LayoutSpec;
+  imposition: ImpositionSpec;
+  paper_caliper_mm: number;
+}
+
+export interface PhysicalSplitSpec {
+  title: string;
+  subtitle?: string;
+  author_line?: string;
+  node_ids: number[];
+  include_toc?: boolean;
+  toc?: Partial<TocConfig>;
+}
+
+export interface ReadableBlock {
+  index: number;
+  kind: string;
+  text: string;
+}
+
+export interface ChapterView {
+  node_id: number;
+  kind: NodeKind;
+  title: string;
+  word_count: number;
+  total_blocks: number;
+  blocks: ReadableBlock[];
+}
+
+export interface EditBlockResult {
+  changed: boolean;
+  warnings?: string[];
+}
+
+export interface TypographyDiffSample {
+  node_id: number;
+  block_index?: number | null;
+  before: string;
+  after: string;
+}
+
+export interface ReplaceReport {
+  dry_run: boolean;
+  replacements: number;
+  affected_nodes: number[];
+  samples: TypographyDiffSample[];
+}
+
+export interface TypographyCleanReport {
+  dry_run: boolean;
+  blocks_modified: number;
+  titles_modified: number;
+  samples: TypographyDiffSample[];
+}
+
+export interface UndoReport {
+  reverted_action: string;
+  remaining_undo_depth: number;
+  redo_depth: number;
+}
+
+export interface RedoReport {
+  reapplied_action: string;
+  undo_depth: number;
+  remaining_redo_depth: number;
+}
+
+export interface ImageDiagnostic {
+  asset_id: string;
+  mime: string;
+  size_bytes: number;
+  width_px?: number | null;
+  height_px?: number | null;
+  placement: ImagePlacement;
+  grayscale: boolean;
+  contrast: number;
+  brightness: number;
+  width_percent: number;
+  cap_to_natural_size: boolean;
+  caption_override?: string | null;
+  effective_dpi?: number | null;
+  severity: DpiSeverity;
+  note?: string | null;
+}
+
+export interface ImageSpecPatch {
+  placement?: ImagePlacement;
+  grayscale?: boolean;
+  contrast?: number;
+  brightness?: number;
+  width_percent?: number;
+  cap_to_natural_size?: boolean;
+  caption_override?: string | null;
+}
+
+export interface TypographyPatch {
+  trim_width_mm?: number;
+  trim_height_mm?: number;
+  margin_inner_mm?: number;
+  margin_outer_mm?: number;
+  margin_top_mm?: number;
+  margin_bottom_mm?: number;
+  font_family?: string;
+  font_size_pt?: number;
+  leading_pt?: number;
+  indent_em?: number;
+  text_direction?: TextDirection;
+  page_direction?: PageDirection;
+  chapter_start?: ChapterStart;
+  chapter_break_space_mm?: number;
+  chapter_top_space_mm?: number;
+  chapter_heading_style?: ChapterHeadingStyle;
+  include_title_page?: boolean;
+  justify?: boolean;
+  hyphenate?: boolean;
+  widow_orphan_control?: boolean;
+  running_headers?: boolean;
+  folio_position?: FolioPosition;
+  include_toc?: boolean;
+  toc?: Partial<TocConfig>;
+  scene_break_glyph?: string;
+  scene_break_asset?: string | null;
+  drop_cap?: DropCapStyle;
+  clear_chapter_overrides?: boolean;
+  chapter_overrides?: Record<string, ChapterOverride | null>;
+}
+
+export interface ImpositionPatch {
+  sheet_width_mm?: number;
+  sheet_height_mm?: number;
+  sheets_per_signature?: number;
+  balance_signatures?: boolean;
+  flip_edge?: FlipEdge;
+  creep_mm?: number;
+  back_offset_x_mm?: number;
+  back_offset_y_mm?: number;
+  fold_marks?: boolean;
+  trim_marks?: boolean;
+  collation_marks?: boolean;
+  page_direction?: PageDirection;
+  paper_caliper_mm?: number;
+}
+
+export interface ChapterMetrics {
+  node_id: number;
+  title: string;
+  start_page: number;
+  end_page: number;
+  page_span: number;
+  trailing_lines: number;
+  trailing_fill_ratio: number;
+}
+
+export interface ShortTrailingPage {
+  node_id: number;
+  title: string;
+  page: number;
+  trailing_lines: number;
+  trailing_fill_ratio: number;
+}
+
+export interface WidowOrphanIssue {
+  page: number;
+  kind: 'widow' | 'orphan';
+  snippet: string;
+}
+
+export interface BookDiagnostics {
+  total_pages: number;
+  blank_verso_pages: number[];
+  estimated_spine_mm: number;
+  chapters: ChapterMetrics[];
+  short_trailing_pages: ShortTrailingPage[];
+  widows_and_orphans: WidowOrphanIssue[];
+  image_warnings: ImageDiagnostic[];
+  signature_plan: SignaturePlan;
+  signature_overflow_pages?: number | null;
+  warnings: string[];
+  reading_pdf_download_url?: string;
+}
+
+export interface NudgeAction {
+  node_id: number;
+  title: string;
+  before_trailing_lines: number;
+  leading_delta_pt: number;
+  tracking_em: number;
+  resolved: boolean;
+}
+
+export interface NudgeReport {
+  dry_run: boolean;
+  volume_id: number;
+  before_pages: number;
+  after_pages: number;
+  before_short_trailing: number;
+  after_short_trailing: number;
+  before_sheets: number;
+  after_sheets: number;
+  actions: NudgeAction[];
+  warnings?: string[];
+}
+
+export interface ChapterPreview {
+  node_id: number;
+  title: string;
+  format: 'svg' | 'pdf';
+  total_chapter_pages: number;
+  rendered_pages: number;
+  truncated: boolean;
+  svgs?: string[];
+  page_download_urls?: string[];
+  warnings: string[];
+}
+
+export interface ImposedOutput {
+  pdfBytes: Uint8Array;
+  outputPdfPages?: number;
+  scaleFactor?: number;
+  warnings: string[];
+  plan?: SignaturePlan;
+}
+
+export interface BookshelfEntry {
+  project_id: string;
+  title: string;
+  authors: string[];
+  volume_count: number;
+  total_words: number;
+  saved_at_unix: number;
+  archive_bytes: number;
+  checkpoints: string[];
+}
+
+export interface LocalAssetListing {
+  fonts: string[];
+  initials: string[];
+  ornaments: string[];
+  loaded_font_families: string[];
+}
+
+export type RuntimeMode = 'browser_wasm' | 'local_native';
+
+export interface RuntimeCapabilities {
+  bookshelf: boolean;
+  localAssets: boolean;
+  localMcp: boolean;
+  customThemeCss: boolean;
+  canShutdown: boolean;
+  draftRecovery: boolean;
+}
+
+export interface RuntimeInfo {
+  mode: RuntimeMode;
+  version: string;
+  capabilities: RuntimeCapabilities;
+  localMcpUrl?: string;
+  lanMcpUrl?: string | null;
+  customThemeCssPresent?: boolean;
+  customThemeCssPath?: string | null;
+}
+
+export interface AssetBinary {
+  mime: string;
+  bytes: Uint8Array;
+}
+
+export interface QuireClient {
+  readonly info: RuntimeInfo;
+  init(): Promise<RuntimeInfo>;
+  dispose(): Promise<void>;
+
+  importEpub(filename: string, bytes: Uint8Array): Promise<StructureReport>;
+  inspectStructure(offset?: number, limit?: number): Promise<StructureReport>;
+  getVolumeSettings(volumeId: number): Promise<VolumeSettingsView>;
+
+  organizeLiteraryGroup(
+    kind: Extract<NodeKind, 'part' | 'volume' | 'book'>,
+    title: string,
+    memberIds: number[],
+  ): Promise<number>;
+  ungroupLiterary(containerId: number): Promise<number>;
+  updateNode(nodeId: number, title?: string, kind?: NodeKind): Promise<void>;
+
+  setPhysicalSplits(specs: PhysicalSplitSpec[]): Promise<VolumeEstimate[]>;
+  autoSplitVolumes(opts: {
+    nodeIds?: number[];
+    targetPages: number;
+    titlePrefix?: string;
+    subtitlePattern?: string;
+    respectContainers: boolean;
+  }): Promise<VolumeEstimate[]>;
+
+  readChapter(nodeId: number, offset?: number, limit?: number): Promise<ChapterView>;
+  editBlock(nodeId: number, blockIndex: number, newText: string): Promise<EditBlockResult>;
+  deleteBlock(nodeId: number, blockIndex: number): Promise<void>;
+  deleteBlocks(nodeId: number, blockIndices: number[]): Promise<number>;
+  replaceText(opts: {
+    scopeNodeIds?: number[];
+    find: string;
+    replace: string;
+    caseSensitive: boolean;
+    dryRun: boolean;
+    includeTitles: boolean;
+  }): Promise<ReplaceReport>;
+  applySmartTypography(opts: {
+    scopeNodeIds?: number[];
+    dryRun: boolean;
+  }): Promise<TypographyCleanReport>;
+
+  undo(): Promise<UndoReport>;
+  redo(): Promise<RedoReport>;
+
+  inspectImages(volumeId: number): Promise<ImageDiagnostic[]>;
+  configureImage(assetId: string, patch: ImageSpecPatch): Promise<void>;
+  getAssetBytes(assetId: string): Promise<AssetBinary>;
+
+  setTypography(volumeId: number, patch: TypographyPatch): Promise<VolumeSettingsView>;
+  setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView>;
+  nudgeTrailingPages(opts: {
+    volumeId: number;
+    maxLeadingDeltaPt: number;
+    maxTrackingEm: number;
+    dryRun: boolean;
+  }): Promise<NudgeReport>;
+
+  previewChapterSvg(
+    volumeId: number,
+    nodeId?: number,
+    maxPages?: number,
+  ): Promise<ChapterPreview>;
+  compileBook(volumeId: number): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array }>;
+  imposePdf(volumeId: number): Promise<ImposedOutput>;
+  calibrationSheetPdf(volumeId?: number): Promise<Uint8Array>;
+
+  exportProjectArchive(): Promise<Uint8Array>;
+  loadProjectArchive(filename: string, bytes: Uint8Array): Promise<StructureReport>;
+
+  listFontFamilies(): Promise<string[]>;
+  registerUserFont(filename: string, bytes: Uint8Array, overwrite?: boolean): Promise<string[]>;
+  registerCraftAsset(
+    category: 'initials' | 'ornaments',
+    assetId: string,
+    filename: string,
+    bytes: Uint8Array,
+    overwrite?: boolean,
+  ): Promise<void>;
+  listLocalAssets(): Promise<LocalAssetListing>;
+  removeLocalAsset?(category: 'fonts' | 'initials' | 'ornaments', assetId: string): Promise<boolean>;
+
+  listBookshelf?(): Promise<BookshelfEntry[]>;
+  saveToBookshelf?(projectId?: string, label?: string): Promise<BookshelfEntry>;
+  openFromBookshelf?(projectId: string, checkpoint?: string): Promise<StructureReport>;
+  deleteFromBookshelf?(projectId: string): Promise<boolean>;
+
+  getTraces(clear?: boolean): Promise<unknown>;
+  shutdownServer?(): Promise<void>;
+}

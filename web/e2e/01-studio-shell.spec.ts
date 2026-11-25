@@ -1,0 +1,86 @@
+import { expect, test } from '@playwright/test';
+
+test.describe('Studio Shell, Theme & Explicit Updates', () => {
+  test('boots with zero background phone-home, toggles theme, checks CalVer updates, and renders /download', async ({
+    page,
+  }, testInfo) => {
+    let releaseFetches = 0;
+    let mockVersion = '2026.11.25';
+
+    await page.route('**/release.json', async (route) => {
+      releaseFetches++;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          version: mockVersion,
+          notes: 'Test release manifest',
+          assets: {
+            linux_x86_64: {
+              filename: `quire-${mockVersion}-linux-x86_64.tar.gz`,
+              url: 'https://example.invalid/linux.tar.gz',
+              sha256: 'deadbeef',
+            },
+            macos_arm64: {
+              filename: `Quire-${mockVersion}-macos-arm64.app.zip`,
+              url: 'https://example.invalid/macos-arm64.zip',
+              sha256: 'cafebabe',
+            },
+            macos_x86_64: {
+              filename: `Quire-${mockVersion}-macos-x86_64.app.zip`,
+              url: 'https://example.invalid/macos-x86_64.zip',
+              sha256: 'feedface',
+            },
+            windows_x86_64: {
+              filename: `quire-${mockVersion}-windows-x86_64.zip`,
+              url: 'https://example.invalid/windows.zip',
+              sha256: 'baadf00d',
+            },
+          },
+        }),
+      });
+    });
+
+    await page.goto('/');
+    const studio = page.locator('[data-quire-studio]');
+    const expectedMode = testInfo.project.name === 'local-native' ? 'local_native' : 'browser_wasm';
+    await expect(studio).toHaveAttribute('data-quire-runtime', expectedMode);
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+
+    // Never phones home on startup.
+    expect(releaseFetches).toBe(0);
+
+    // Light / Dark toggle updates root data-theme.
+    const initialTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+    await page.getByTestId('btn-theme-toggle').click();
+    const toggledTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+    expect(toggledTheme).not.toBe(initialTheme);
+
+    // Settings dialog: Local MCP snippet (Native) + CalVer up-to-date & update-available checks.
+    await page.getByTestId('btn-settings').click();
+    await expect(page.getByTestId('settings-dialog')).toBeVisible();
+    if (expectedMode === 'local_native') {
+      await expect(page.getByTestId('settings-mcp-url-block')).toContainText(
+        'http://127.0.0.1:7429/mcp',
+      );
+    }
+
+    await page.getByTestId('settings-check-updates').click();
+    await expect(page.getByTestId('settings-update-result')).toContainText('up to date');
+    expect(releaseFetches).toBe(1);
+
+    mockVersion = '2027.01.15';
+    await page.getByTestId('settings-check-updates').click();
+    await expect(page.getByTestId('settings-update-result')).toContainText('2027.01.15');
+    expect(releaseFetches).toBe(2);
+
+    // Navigate to /download, verify all 4 platform cards, and return cleanly to Studio.
+    await page.getByTestId('settings-dialog').getByRole('button', { name: 'Download' }).click();
+    await expect(page.getByTestId('download-view')).toBeVisible();
+    for (const key of ['linux_x86_64', 'macos_arm64', 'macos_x86_64', 'windows_x86_64']) {
+      await expect(page.getByTestId(`download-card-${key}`)).toBeVisible();
+    }
+    await page.getByTestId('download-back-studio').click();
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+  });
+});

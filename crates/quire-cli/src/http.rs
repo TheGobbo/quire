@@ -2,16 +2,28 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use quire_core::model::QUIRE_VERSION;
+use quire_core::model::{AssetId, QUIRE_VERSION};
 
+use crate::assets::{custom_theme_css_path, read_custom_theme_css_from};
+use crate::embedded_ui;
 use crate::files::{FileStore, MAX_FILE_BYTES, generate_opaque_token};
 use crate::mcp::{HttpContext, McpServer};
+
+pub struct HttpServerOptions {
+    pub host: String,
+    pub port: u16,
+    pub verbose: bool,
+    pub auth_token: Option<String>,
+    pub open_browser: bool,
+    pub fallback_port_on_busy: bool,
+}
 
 const MAX_CONCURRENT_CONNS: usize = 32;
 const MAX_ACTIVE_SESSIONS: usize = 32;
@@ -56,10 +68,17 @@ struct HttpAppState {
     session_counter: AtomicU64,
     active_conns: AtomicUsize,
     files: Arc<FileStore>,
+    shutdown: Arc<AtomicBool>,
+    #[cfg(test)]
+    theme_css_override: Option<std::path::PathBuf>,
 }
 
 impl HttpAppState {
-    fn new(endpoints: ServerEndpoints, verbose: bool) -> Result<Self, String> {
+    fn new(
+        endpoints: ServerEndpoints,
+        verbose: bool,
+        shutdown: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
         Ok(Self {
             endpoints,
             verbose,
@@ -69,7 +88,18 @@ impl HttpAppState {
             session_counter: AtomicU64::new(1),
             active_conns: AtomicUsize::new(0),
             files: Arc::new(FileStore::new()?),
+            shutdown,
+            #[cfg(test)]
+            theme_css_override: None,
         })
+    }
+
+    fn resolve_theme_css_path(&self) -> std::path::PathBuf {
+        #[cfg(test)]
+        if let Some(ref p) = self.theme_css_override {
+            return p.clone();
+        }
+        custom_theme_css_path()
     }
 
     fn create_session(&self) -> Result<(String, Arc<Mutex<McpServer>>), CreateSessionError> {
@@ -189,43 +219,62 @@ impl Drop for ConnGuard {
     }
 }
 
-/// Runs Quire's zero-bloat local HTTP + Streamable HTTP MCP server (`POST /mcp`,
-/// `POST /api/upload`, `GET /api/files/<token>`), with strict per-client isolated MCP sessions,
+/// Runs Quire's zero-bloat local HTTP + Streamable HTTP MCP + embedded Studio UI server
+/// (`GET /`, `POST /mcp`, `POST /api/upload`, `GET /api/files/<token>`, `GET /api/asset`,
+/// `GET /api/theme.css`, `POST /api/shutdown`), with strict per-client isolated MCP sessions,
 /// bounded request/storage limits, and loopback Origin validation.
-pub fn run_http_server(
-    host: &str,
-    port: u16,
-    verbose: bool,
-    auth_token: Option<String>,
-) -> Result<(), String> {
-    let addr = format!("{host}:{port}");
-    let listener = TcpListener::bind(&addr).map_err(|e| format!("bind {addr}: {e}"))?;
+pub fn run_http_server(opts: HttpServerOptions) -> Result<(), String> {
+    let addr = format!("{}:{}", opts.host, opts.port);
+    let listener = match TcpListener::bind(&addr) {
+        Ok(l) => l,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::AddrInUse
+                && opts.fallback_port_on_busy
+                && opts.port != 0 =>
+        {
+            let fallback_addr = format!("{}:0", opts.host);
+            eprintln!(
+                "Port {} is already in use; selecting an available local port...",
+                opts.port
+            );
+            TcpListener::bind(&fallback_addr).map_err(|fe| format!("bind {fallback_addr}: {fe}"))?
+        }
+        Err(e) => return Err(format!("bind {addr}: {e}")),
+    };
     let local_addr = listener
         .local_addr()
         .map_err(|e| format!("local_addr: {e}"))?;
     let actual_port = local_addr.port();
     let lan_enabled = !local_addr.ip().is_loopback();
 
-    let local_mcp_url = format!("http://127.0.0.1:{actual_port}/mcp");
-    let lan_mcp_url = if lan_enabled {
+    let local_ui_url = format!("http://127.0.0.1:{actual_port}");
+    let local_mcp_url = format!("{local_ui_url}/mcp");
+    let lan_ui_url = if lan_enabled {
         let lan_ip = if local_addr.ip().is_unspecified() {
             detect_lan_ipv4()
         } else {
             Some(local_addr.ip())
         };
-        lan_ip.map(|ip| format!("http://{ip}:{actual_port}/mcp"))
+        lan_ip.map(|ip| format!("http://{ip}:{actual_port}"))
     } else {
         None
     };
+    let lan_mcp_url = lan_ui_url.as_deref().map(|u| format!("{u}/mcp"));
 
     let display_url = lan_mcp_url.as_deref().unwrap_or(&local_mcp_url);
     eprintln!("Quire v{QUIRE_VERSION} HTTP + MCP server listening on http://{local_addr}");
+    if embedded_ui::has_ui() {
+        eprintln!("  Studio UI:  {local_ui_url}");
+        if let Some(ref lan_ui) = lan_ui_url {
+            eprintln!("  LAN UI:     {lan_ui}");
+        }
+    }
     eprintln!("  Local MCP:  {local_mcp_url}");
     if lan_enabled {
         if let Some(ref lan_url) = lan_mcp_url {
             eprintln!("  LAN MCP:    {lan_url}");
         }
-        if auth_token.is_some() {
+        if opts.auth_token.is_some() {
             eprintln!("  Auth:       Bearer token required (Authorization: Bearer <token>)");
         } else {
             eprintln!(
@@ -233,7 +282,7 @@ pub fn run_http_server(
             );
         }
     } else {
-        if auth_token.is_some() {
+        if opts.auth_token.is_some() {
             eprintln!("  Auth:       Bearer token required (Authorization: Bearer <token>)");
         }
         eprintln!(
@@ -248,20 +297,24 @@ pub fn run_http_server(
         if lan_enabled { " --lan" } else { "" }
     );
 
+    let shutdown = Arc::new(AtomicBool::new(false));
     let endpoints = ServerEndpoints {
         bind_addr: local_addr.to_string(),
         port: actual_port,
         lan_enabled,
-        auth_token,
+        auth_token: opts.auth_token,
         local_mcp_url,
         lan_mcp_url,
     };
-    let state = Arc::new(HttpAppState::new(endpoints, verbose)?);
-    if verbose {
+    let state = Arc::new(HttpAppState::new(
+        endpoints,
+        opts.verbose,
+        Arc::clone(&shutdown),
+    )?);
+    if opts.verbose {
         eprintln!("  Verbose:    enabled (mirroring session traces to stderr)");
     }
 
-    let shutdown = Arc::new(AtomicBool::new(false));
     {
         let flag = Arc::clone(&shutdown);
         let _ = ctrlc::set_handler(move || {
@@ -271,6 +324,10 @@ pub fn run_http_server(
     listener
         .set_nonblocking(true)
         .map_err(|e| format!("set_nonblocking: {e}"))?;
+
+    if opts.open_browser {
+        open_browser_url(&local_ui_url);
+    }
 
     while !shutdown.load(Ordering::Relaxed) {
         let mut stream = match listener.accept() {
@@ -350,6 +407,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
     let mut content_length: Option<usize> = None;
     let mut host_header: Option<String> = None;
     let mut origin_header: Option<String> = None;
+    let mut accept_header: Option<String> = None;
     let mut auth_header: Option<String> = None;
     let mut req_session_id: Option<String> = None;
     let mut x_filename: Option<String> = None;
@@ -414,6 +472,8 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
                 host_header = Some(val.to_string());
             } else if key.eq_ignore_ascii_case("origin") && !val.is_empty() {
                 origin_header = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("accept") && !val.is_empty() {
+                accept_header = Some(val.to_string());
             } else if key.eq_ignore_ascii_case("authorization") && !val.is_empty() {
                 auth_header = Some(val.to_string());
             } else if key.eq_ignore_ascii_case("mcp-session-id") && !val.is_empty() {
@@ -452,9 +512,11 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
         );
     }
 
-    // Optional Bearer token authentication (case-insensitive scheme per RFC 7235; always allows GET /health).
+    // Optional Bearer token authentication (case-insensitive scheme per RFC 7235).
+    // Protects `/mcp` and all `/api/*` endpoints while keeping `/health` and static UI shell reachable.
+    let requires_auth = path == "/mcp" || path.starts_with("/api/");
     if let Some(ref expected) = endpoints.auth_token
-        && path != "/health"
+        && requires_auth
     {
         let provided = auth_header.as_deref().and_then(|h| {
             let (scheme, tok) = h.split_once(' ')?;
@@ -501,16 +563,35 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
     let request_mcp_url = format!("{base_url}/mcp");
 
     match (method, path) {
-        ("GET", "/") => {
+        ("GET" | "HEAD", "/") => {
+            if embedded_ui::has_ui()
+                && !prefers_json_over_html(accept_header.as_deref())
+                && let Some(index) = embedded_ui::spa_index()
+            {
+                return write_embedded_asset(&mut stream, method, index, cors_origin);
+            }
+            if method == "HEAD" {
+                return write_head_response(
+                    &mut stream,
+                    "200 OK",
+                    Some("application/json; charset=utf-8"),
+                    0,
+                    None,
+                    cors_origin,
+                );
+            }
             let payload = json!({
                 "name": "quire",
                 "version": QUIRE_VERSION,
                 "status": "ok",
+                "ui_embedded": embedded_ui::has_ui(),
                 "mcp_url": request_mcp_url,
                 "endpoints": {
                     "mcp": "/mcp",
                     "upload": "/api/upload?filename=book.epub",
                     "files": "/api/files/<token>",
+                    "asset": "/api/asset?id=<asset_id>",
+                    "theme_css": "/api/theme.css",
                     "info": "/api/info",
                     "health": "/health"
                 },
@@ -530,10 +611,16 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
             write_json(&mut stream, "200 OK", &payload, None, cors_origin)
         }
         ("GET", "/api/info") => {
+            let theme_path = state.resolve_theme_css_path();
+            let theme_present = theme_path.is_file();
             let payload = json!({
                 "name": "quire",
                 "mode": "local_native",
                 "version": QUIRE_VERSION,
+                "ui_embedded": embedded_ui::has_ui(),
+                "can_shutdown": !endpoints.lan_enabled,
+                "custom_theme_css_present": theme_present,
+                "custom_theme_css_path": (!endpoints.lan_enabled).then(|| theme_path.display().to_string()),
                 "bind_addr": endpoints.bind_addr,
                 "port": endpoints.port,
                 "lan_enabled": endpoints.lan_enabled,
@@ -545,6 +632,149 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
                 "lan_mcp_url": endpoints.lan_mcp_url
             });
             write_json(&mut stream, "200 OK", &payload, None, cors_origin)
+        }
+        ("GET" | "HEAD", "/api/theme.css") => {
+            let theme_path = state.resolve_theme_css_path();
+            match read_custom_theme_css_from(&theme_path) {
+                Ok(Some(css_bytes)) => {
+                    if method == "HEAD" {
+                        write_head_response(
+                            &mut stream,
+                            "200 OK",
+                            Some("text/css; charset=utf-8"),
+                            css_bytes.len(),
+                            None,
+                            cors_origin,
+                        )
+                    } else {
+                        write_response_with_cache(
+                            &mut stream,
+                            "200 OK",
+                            Some("text/css; charset=utf-8"),
+                            &css_bytes,
+                            None,
+                            None,
+                            Some("no-cache"),
+                            cors_origin,
+                        )
+                    }
+                }
+                Ok(None) => write_response(
+                    &mut stream,
+                    "204 No Content",
+                    None,
+                    &[],
+                    None,
+                    None,
+                    cors_origin,
+                ),
+                Err(e) => write_json(
+                    &mut stream,
+                    "413 Payload Too Large",
+                    &json!({ "error": e }),
+                    None,
+                    cors_origin,
+                ),
+            }
+        }
+        ("GET" | "HEAD", "/api/asset") => {
+            let Some(sid) = req_session_id.as_deref() else {
+                return write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({ "error": "missing Mcp-Session-Id header" }),
+                    None,
+                    cors_origin,
+                );
+            };
+            let Some(asset_id) = query_param(query, "id") else {
+                return write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({ "error": "missing required 'id' query parameter" }),
+                    Some(sid),
+                    cors_origin,
+                );
+            };
+            let Some(srv) = state.get_session(sid) else {
+                return write_json(
+                    &mut stream,
+                    "404 Not Found",
+                    &json!({ "error": "unknown or expired Mcp-Session-Id" }),
+                    None,
+                    cors_origin,
+                );
+            };
+            let asset_data = {
+                let Ok(guard) = srv.lock() else {
+                    return write_json(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        &json!({ "error": "session state invalidated" }),
+                        None,
+                        cors_origin,
+                    );
+                };
+                guard
+                    .session
+                    .get_asset(&AssetId(asset_id))
+                    .map(|(mime, bytes)| (mime.to_string(), bytes.to_vec()))
+            };
+            let Some((mime, bytes)) = asset_data else {
+                return write_response(
+                    &mut stream,
+                    "404 Not Found",
+                    Some("text/plain; charset=utf-8"),
+                    if method == "HEAD" {
+                        &[]
+                    } else {
+                        b"Asset not found"
+                    },
+                    Some(sid),
+                    None,
+                    cors_origin,
+                );
+            };
+            if method == "HEAD" {
+                write_head_response(
+                    &mut stream,
+                    "200 OK",
+                    Some(&mime),
+                    bytes.len(),
+                    None,
+                    cors_origin,
+                )
+            } else {
+                write_response_with_cache(
+                    &mut stream,
+                    "200 OK",
+                    Some(&mime),
+                    &bytes,
+                    Some(sid),
+                    None,
+                    Some("private, max-age=300"),
+                    cors_origin,
+                )
+            }
+        }
+        ("POST", "/api/shutdown") => {
+            if endpoints.lan_enabled {
+                return write_json(
+                    &mut stream,
+                    "403 Forbidden",
+                    &json!({ "error": "HTTP shutdown is disabled in --lan mode" }),
+                    None,
+                    cors_origin,
+                );
+            }
+            state.shutdown.store(true, Ordering::SeqCst);
+            write_json(
+                &mut stream,
+                "200 OK",
+                &json!({ "shutting_down": true }),
+                None,
+                cors_origin,
+            )
         }
         ("POST", "/api/upload") => {
             if body.is_empty() {
@@ -814,6 +1044,30 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
             None,
             cors_origin,
         ),
+        ("GET" | "HEAD", p)
+            if embedded_ui::has_ui()
+                && !p.starts_with("/api/")
+                && p != "/mcp"
+                && p != "/health" =>
+        {
+            if let Some(asset) = embedded_ui::lookup(p) {
+                write_embedded_asset(&mut stream, method, asset, cors_origin)
+            } else if !p.contains('.')
+                && let Some(index) = embedded_ui::spa_index()
+            {
+                write_embedded_asset(&mut stream, method, index, cors_origin)
+            } else {
+                write_response(
+                    &mut stream,
+                    "404 Not Found",
+                    Some("text/plain; charset=utf-8"),
+                    if method == "HEAD" { &[] } else { b"Not Found" },
+                    None,
+                    None,
+                    cors_origin,
+                )
+            }
+        }
         _ => write_response(
             &mut stream,
             "404 Not Found",
@@ -823,6 +1077,77 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
             None,
             cors_origin,
         ),
+    }
+}
+
+fn prefers_json_over_html(accept: Option<&str>) -> bool {
+    let Some(raw) = accept else {
+        return false;
+    };
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("application/json") && !lower.contains("text/html")
+}
+
+fn open_browser_url(url: &str) {
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        c.arg(url);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", "", url]);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    let res = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if let Err(e) = res {
+        eprintln!("  Note: could not open browser automatically ({e}); visit {url}");
+    }
+}
+
+fn write_embedded_asset(
+    stream: &mut TcpStream,
+    method: &str,
+    asset: &embedded_ui::EmbeddedAsset,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    let cache_control = if embedded_ui::is_immutable_asset(asset.path) {
+        Some("public, max-age=31536000, immutable")
+    } else {
+        Some("no-cache")
+    };
+    if method == "HEAD" {
+        write_head_response(
+            stream,
+            "200 OK",
+            Some(asset.content_type),
+            asset.bytes.len(),
+            None,
+            cors_origin,
+        )
+    } else {
+        write_response_with_cache(
+            stream,
+            "200 OK",
+            Some(asset.content_type),
+            asset.bytes,
+            None,
+            None,
+            cache_control,
+            cors_origin,
+        )
     }
 }
 
@@ -938,6 +1263,29 @@ fn write_response(
     content_disposition: Option<&str>,
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
+    write_response_with_cache(
+        stream,
+        status,
+        content_type,
+        body,
+        session_id,
+        content_disposition,
+        None,
+        cors_origin,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_response_with_cache(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: Option<&str>,
+    body: &[u8],
+    session_id: Option<&str>,
+    content_disposition: Option<&str>,
+    cache_control: Option<&str>,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
     let allow_origin = cors_origin.unwrap_or("*");
     let mut header = format!(
         "HTTP/1.1 {status}\r\n\
@@ -957,6 +1305,9 @@ fn write_response(
     }
     if let Some(disp) = content_disposition {
         header.push_str(&format!("Content-Disposition: {disp}\r\n"));
+    }
+    if let Some(cc) = cache_control {
+        header.push_str(&format!("Cache-Control: {cc}\r\n"));
     }
     header.push_str("\r\n");
 
@@ -1042,6 +1393,7 @@ mod tests {
                 lan_mcp_url: None,
             },
             false,
+            Arc::new(AtomicBool::new(false)),
         )
         .unwrap();
 
@@ -1071,6 +1423,7 @@ mod tests {
                 lan_mcp_url: None,
             },
             false,
+            Arc::new(AtomicBool::new(false)),
         )
         .unwrap();
         let mut loaded_ids = Vec::new();
@@ -1135,5 +1488,164 @@ mod tests {
             !store_path.exists(),
             "FileStore Drop must remove its temporary directory"
         );
+    }
+
+    fn send_raw_http(state: &Arc<HttpAppState>, raw_req: &str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let st = Arc::clone(state);
+        let srv_handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle_connection(stream, &st).unwrap();
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        client.write_all(raw_req.as_bytes()).unwrap();
+        client.flush().unwrap();
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        srv_handle.join().unwrap();
+        resp
+    }
+
+    #[test]
+    fn phase2_http_endpoints_serve_assets_theme_css_and_loopback_only_shutdown() {
+        use quire_core::archive::export_project_archive;
+        use quire_core::model::{AssetStore, LiteraryNode, NodeId, NodeKind, Project, Work};
+
+        let tmp_theme =
+            std::env::temp_dir().join(format!("quire-theme-test-{}.css", std::process::id()));
+        let _ = fs::remove_file(&tmp_theme);
+
+        let shutdown_flag = Arc::new(AtomicBool::new(false));
+        let mut state_raw = HttpAppState::new(
+            ServerEndpoints {
+                bind_addr: "127.0.0.1:7420".into(),
+                port: 7420,
+                lan_enabled: false,
+                auth_token: None,
+                local_mcp_url: "http://127.0.0.1:7420/mcp".into(),
+                lan_mcp_url: None,
+            },
+            false,
+            Arc::clone(&shutdown_flag),
+        )
+        .unwrap();
+        state_raw.theme_css_override = Some(tmp_theme.clone());
+        let state = Arc::new(state_raw);
+
+        // 1. Missing theme.css -> 204 No Content.
+        let no_theme = send_raw_http(
+            &state,
+            "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(no_theme.starts_with("HTTP/1.1 204 No Content"));
+
+        // 2. Present theme.css -> 200 OK with text/css body.
+        fs::write(&tmp_theme, ":root { --q-accent: #123456; }").unwrap();
+        let has_theme = send_raw_http(
+            &state,
+            "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(has_theme.starts_with("HTTP/1.1 200 OK"));
+        assert!(has_theme.contains("Content-Type: text/css; charset=utf-8"));
+        assert!(has_theme.contains("--q-accent: #123456"));
+
+        // 3. Session-scoped GET /api/asset serves imported and custom assets with exact MIME.
+        let mut work_assets = AssetStore::default();
+        let svg_bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"/>"#;
+        work_assets.insert("fig-1", "image/svg+xml", svg_bytes.to_vec());
+        let archive = export_project_archive(&Project::from_work(Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch 1".into(),
+                blocks: Vec::new(),
+                children: Vec::new(),
+            }],
+            assets: work_assets,
+            ..Default::default()
+        }))
+        .unwrap();
+        let (sid, srv) = state.create_session().ok().unwrap();
+        {
+            let mut guard = srv.lock().unwrap();
+            guard.session.load_project_archive(&archive).unwrap();
+            guard
+                .session
+                .add_custom_asset("orn-1", "image/svg+xml", svg_bytes.to_vec())
+                .unwrap();
+            assert_eq!(guard.session.custom_asset_ids(), vec!["orn-1"]);
+        }
+
+        let missing_sid = send_raw_http(
+            &state,
+            "GET /api/asset?id=fig-1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(missing_sid.starts_with("HTTP/1.1 400 Bad Request"));
+
+        let asset_ok = send_raw_http(
+            &state,
+            &format!(
+                "GET /api/asset?id=fig-1 HTTP/1.1\r\nHost: 127.0.0.1\r\nMcp-Session-Id: {sid}\r\n\r\n"
+            ),
+        );
+        assert!(asset_ok.starts_with("HTTP/1.1 200 OK"));
+        assert!(asset_ok.contains("Content-Type: image/svg+xml"));
+        assert!(asset_ok.contains("<svg "));
+
+        let custom_ok = send_raw_http(
+            &state,
+            &format!(
+                "GET /api/asset?id=orn-1 HTTP/1.1\r\nHost: 127.0.0.1\r\nMcp-Session-Id: {sid}\r\n\r\n"
+            ),
+        );
+        assert!(custom_ok.starts_with("HTTP/1.1 200 OK"));
+
+        // 4. Loopback POST /api/shutdown triggers shutdown flag.
+        assert!(!shutdown_flag.load(Ordering::SeqCst));
+        let shut_ok = send_raw_http(
+            &state,
+            "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
+        );
+        assert!(shut_ok.starts_with("HTTP/1.1 200 OK"));
+        assert!(shutdown_flag.load(Ordering::SeqCst));
+
+        // 5. LAN mode refuses POST /api/shutdown with 403 and hides host theme path in /api/info.
+        let lan_shutdown = Arc::new(AtomicBool::new(false));
+        let lan_state = Arc::new(
+            HttpAppState::new(
+                ServerEndpoints {
+                    bind_addr: "0.0.0.0:7420".into(),
+                    port: 7420,
+                    lan_enabled: true,
+                    auth_token: None,
+                    local_mcp_url: "http://127.0.0.1:7420/mcp".into(),
+                    lan_mcp_url: Some("http://192.168.1.10:7420/mcp".into()),
+                },
+                false,
+                Arc::clone(&lan_shutdown),
+            )
+            .unwrap(),
+        );
+        let lan_deny = send_raw_http(
+            &lan_state,
+            "POST /api/shutdown HTTP/1.1\r\nHost: 192.168.1.10:7420\r\nContent-Length: 0\r\n\r\n",
+        );
+        assert!(lan_deny.starts_with("HTTP/1.1 403 Forbidden"));
+        assert!(!lan_shutdown.load(Ordering::SeqCst));
+
+        let lan_info = send_raw_http(
+            &lan_state,
+            "GET /api/info HTTP/1.1\r\nHost: 192.168.1.10:7420\r\n\r\n",
+        );
+        assert!(lan_info.contains("\"can_shutdown\":false"));
+        assert!(lan_info.contains("\"custom_theme_css_path\":null"));
+
+        // 6. Accept header negotiation helper for GET /.
+        assert!(prefers_json_over_html(Some("application/json")));
+        assert!(!prefers_json_over_html(Some("text/html,application/json")));
+        assert!(!prefers_json_over_html(None));
+
+        let _ = fs::remove_file(&tmp_theme);
     }
 }

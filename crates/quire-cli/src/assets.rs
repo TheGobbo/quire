@@ -20,6 +20,62 @@ pub struct LocalAssetListing {
     pub ornaments: Vec<String>,
 }
 
+/// Maximum size for an optional Local Native user-supplied `theme.css` override (256 KiB).
+pub const MAX_CUSTOM_THEME_CSS_BYTES: usize = 256 * 1024;
+
+/// Base Quire user data directory (`$QUIRE_DATA_DIR`, `$XDG_DATA_HOME/quire`,
+/// or `~/.local/share/quire`).
+pub fn quire_data_root() -> PathBuf {
+    if let Ok(dir) = env::var("QUIRE_DATA_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
+    }
+    if let Ok(xdg) = env::var("XDG_DATA_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("quire");
+    }
+    if let Ok(home) = env::var("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("quire");
+    }
+    PathBuf::from(".quire-data")
+}
+
+/// Optional Local Native user theme stylesheet path (`<data_root>/theme.css`).
+pub fn custom_theme_css_path() -> PathBuf {
+    quire_data_root().join("theme.css")
+}
+
+/// Reads an optional user-supplied `theme.css` override (capped at `MAX_CUSTOM_THEME_CSS_BYTES`).
+pub(crate) fn read_custom_theme_css_from(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let meta = match fs::metadata(path) {
+        Ok(m) if m.is_file() => m,
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("stat custom theme CSS: {e}")),
+    };
+    if meta.len() as usize > MAX_CUSTOM_THEME_CSS_BYTES {
+        return Err(format!(
+            "custom theme.css exceeds maximum size of {} bytes",
+            MAX_CUSTOM_THEME_CSS_BYTES
+        ));
+    }
+    let bytes = fs::read(path).map_err(|e| format!("read custom theme CSS: {e}"))?;
+    if bytes.len() > MAX_CUSTOM_THEME_CSS_BYTES {
+        return Err(format!(
+            "custom theme.css exceeds maximum size of {} bytes",
+            MAX_CUSTOM_THEME_CSS_BYTES
+        ));
+    }
+    Ok(Some(bytes))
+}
+
 /// Persistent local asset library root (`$QUIRE_DATA_DIR/assets`, `$XDG_DATA_HOME/quire/assets`,
 /// or `~/.local/share/quire/assets`).
 pub fn local_asset_root() -> PathBuf {

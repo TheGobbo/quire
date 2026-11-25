@@ -114,15 +114,16 @@ pub(crate) fn save_to_bookshelf_in(
 
     // Preserve the previous saved archive as a rolling checkpoint before overwriting `current.quire`,
     // skipping redundant checkpoints when saving identical bytes twice in a row.
+    // If the user explicitly supplies a checkpoint tag on an initial save, also persist that
+    // tagged checkpoint immediately so it is visible and restorable in the Bookshelf UI.
     let current_path = proj_dir.join("current.quire");
+    let existed = current_path.exists();
     let unchanged = fs::read(&current_path)
         .map(|existing| existing == archive_bytes)
         .unwrap_or(false);
-    if current_path.exists() && !unchanged {
-        let cp_tag = label
-            .map(slugify_id)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "auto".to_string());
+    let explicit_tag = label.map(slugify_id).filter(|s| !s.is_empty());
+    if existed && !unchanged {
+        let cp_tag = explicit_tag.unwrap_or_else(|| "auto".to_string());
         let cp_name = unique_checkpoint_name(&cp_dir, now_unix, &cp_tag);
         let cp_path = cp_dir.join(&cp_name);
         let _ = fs::copy(&current_path, &cp_path);
@@ -131,6 +132,13 @@ pub(crate) fn save_to_bookshelf_in(
 
     if !unchanged {
         atomic_write(&current_path, &archive_bytes)?;
+    }
+
+    if !existed && let Some(cp_tag) = label.map(slugify_id).filter(|s| !s.is_empty()) {
+        let cp_name = unique_checkpoint_name(&cp_dir, now_unix, &cp_tag);
+        let cp_path = cp_dir.join(&cp_name);
+        atomic_write(&cp_path, &archive_bytes)?;
+        prune_old_checkpoints(&cp_dir, MAX_CHECKPOINTS);
     }
 
     let checkpoints = list_checkpoints(&cp_dir);

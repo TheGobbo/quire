@@ -1,0 +1,292 @@
+import type {
+  AssetBinary,
+  BookDiagnostics,
+  ChapterPreview,
+  ChapterView,
+  EditBlockResult,
+  ImageDiagnostic,
+  ImageSpecPatch,
+  ImposedOutput,
+  ImpositionPatch,
+  LocalAssetListing,
+  NodeKind,
+  NudgeReport,
+  PhysicalSplitSpec,
+  QuireClient,
+  RedoReport,
+  ReplaceReport,
+  RuntimeInfo,
+  StructureReport,
+  TypographyCleanReport,
+  TypographyPatch,
+  UndoReport,
+  VolumeEstimate,
+  VolumeSettingsView,
+} from './types';
+
+interface PendingCall {
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+}
+
+function guessImageMime(filename: string): string {
+  const ext = filename.toLowerCase().split('.').pop();
+  switch (ext) {
+    case 'svg':
+      return 'image/svg+xml';
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'webp':
+      return 'image/webp';
+    case 'gif':
+      return 'image/gif';
+    default:
+      return 'image/png';
+  }
+}
+
+export class WasmWorkerQuireClient implements QuireClient {
+  private worker: Worker | null = null;
+  private seq = 1;
+  private pending = new Map<number, PendingCall>();
+
+  public info: RuntimeInfo = {
+    mode: 'browser_wasm',
+    version: '2026.11.25',
+    capabilities: {
+      bookshelf: false,
+      localAssets: false,
+      localMcp: false,
+      customThemeCss: false,
+      canShutdown: false,
+      draftRecovery: true,
+    },
+  };
+
+  async init(): Promise<RuntimeInfo> {
+    if (!this.worker) {
+      this.worker = new Worker(new URL('./quire.worker.ts', import.meta.url), {
+        type: 'module',
+      });
+      this.worker.onmessage = (event: MessageEvent<{ id: number; ok: boolean; result?: unknown; error?: string }>) => {
+        const { id, ok, result, error } = event.data;
+        const entry = this.pending.get(id);
+        if (!entry) return;
+        this.pending.delete(id);
+        if (ok) {
+          entry.resolve(result);
+        } else {
+          entry.reject(new Error(error || 'WASM worker call failed'));
+        }
+      };
+      this.worker.onerror = (event) => {
+        const err = new Error(event.message || 'WASM worker crashed');
+        for (const entry of this.pending.values()) {
+          entry.reject(err);
+        }
+        this.pending.clear();
+      };
+    }
+
+    const res = await this.call<{ version: string }>('init');
+    this.info = { ...this.info, version: res.version };
+    return this.info;
+  }
+
+  async dispose(): Promise<void> {
+    this.worker?.terminate();
+    this.worker = null;
+    this.pending.clear();
+  }
+
+  private call<T>(method: string, args: unknown[] = [], transfer: Transferable[] = []): Promise<T> {
+    if (!this.worker) {
+      return Promise.reject(new Error('WASM worker not started'));
+    }
+    const id = this.seq++;
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, {
+        resolve: resolve as (v: unknown) => void,
+        reject,
+      });
+      if (transfer.length > 0) {
+        this.worker!.postMessage({ id, method, args }, transfer);
+      } else {
+        this.worker!.postMessage({ id, method, args });
+      }
+    });
+  }
+
+  importEpub(_filename: string, bytes: Uint8Array): Promise<StructureReport> {
+    const copy = new Uint8Array(bytes);
+    return this.call('importEpub', [copy], [copy.buffer]);
+  }
+
+  inspectStructure(offset = 0, limit = 200): Promise<StructureReport> {
+    return this.call('inspectStructure', [offset, limit]);
+  }
+
+  getVolumeSettings(volumeId: number): Promise<VolumeSettingsView> {
+    return this.call('getVolumeSettings', [volumeId]);
+  }
+
+  organizeLiteraryGroup(
+    kind: Extract<NodeKind, 'part' | 'volume' | 'book'>,
+    title: string,
+    memberIds: number[],
+  ): Promise<number> {
+    return this.call('organizeLiteraryGroup', [kind, title, memberIds]);
+  }
+
+  ungroupLiterary(containerId: number): Promise<number> {
+    return this.call('ungroupLiterary', [containerId]);
+  }
+
+  updateNode(nodeId: number, title?: string, kind?: NodeKind): Promise<void> {
+    return this.call('updateNode', [nodeId, title, kind]);
+  }
+
+  setPhysicalSplits(specs: PhysicalSplitSpec[]): Promise<VolumeEstimate[]> {
+    return this.call('setPhysicalSplits', [specs]);
+  }
+
+  autoSplitVolumes(opts: {
+    nodeIds?: number[];
+    targetPages: number;
+    titlePrefix?: string;
+    subtitlePattern?: string;
+    respectContainers: boolean;
+  }): Promise<VolumeEstimate[]> {
+    return this.call('autoSplitVolumes', [opts]);
+  }
+
+  readChapter(nodeId: number, offset = 0, limit = 80): Promise<ChapterView> {
+    return this.call('readChapter', [nodeId, offset, limit]);
+  }
+
+  editBlock(nodeId: number, blockIndex: number, newText: string): Promise<EditBlockResult> {
+    return this.call('editBlock', [nodeId, blockIndex, newText]);
+  }
+
+  deleteBlock(nodeId: number, blockIndex: number): Promise<void> {
+    return this.call('deleteBlock', [nodeId, blockIndex]);
+  }
+
+  deleteBlocks(nodeId: number, blockIndices: number[]): Promise<number> {
+    return this.call('deleteBlocks', [nodeId, blockIndices]);
+  }
+
+  replaceText(opts: {
+    scopeNodeIds?: number[];
+    find: string;
+    replace: string;
+    caseSensitive: boolean;
+    dryRun: boolean;
+    includeTitles: boolean;
+  }): Promise<ReplaceReport> {
+    return this.call('replaceText', [opts]);
+  }
+
+  applySmartTypography(opts: {
+    scopeNodeIds?: number[];
+    dryRun: boolean;
+  }): Promise<TypographyCleanReport> {
+    return this.call('applySmartTypography', [opts]);
+  }
+
+  undo(): Promise<UndoReport> {
+    return this.call('undo');
+  }
+
+  redo(): Promise<RedoReport> {
+    return this.call('redo');
+  }
+
+  inspectImages(volumeId: number): Promise<ImageDiagnostic[]> {
+    return this.call('inspectImages', [volumeId]);
+  }
+
+  configureImage(assetId: string, patch: ImageSpecPatch): Promise<void> {
+    return this.call('configureImage', [assetId, patch]);
+  }
+
+  getAssetBytes(assetId: string): Promise<AssetBinary> {
+    return this.call('getAssetBytes', [assetId]);
+  }
+
+  setTypography(volumeId: number, patch: TypographyPatch): Promise<VolumeSettingsView> {
+    return this.call('setTypography', [volumeId, patch]);
+  }
+
+  setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView> {
+    return this.call('setImposition', [volumeId, patch]);
+  }
+
+  nudgeTrailingPages(opts: {
+    volumeId: number;
+    maxLeadingDeltaPt: number;
+    maxTrackingEm: number;
+    dryRun: boolean;
+  }): Promise<NudgeReport> {
+    return this.call('nudgeTrailingPages', [opts]);
+  }
+
+  previewChapterSvg(
+    volumeId: number,
+    nodeId?: number,
+    maxPages = 4,
+  ): Promise<ChapterPreview> {
+    return this.call('previewChapterSvg', [volumeId, nodeId, maxPages]);
+  }
+
+  compileBook(
+    volumeId: number,
+  ): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array }> {
+    return this.call('compileBook', [volumeId]);
+  }
+
+  imposePdf(volumeId: number): Promise<ImposedOutput> {
+    return this.call('imposePdf', [volumeId]);
+  }
+
+  calibrationSheetPdf(volumeId?: number): Promise<Uint8Array> {
+    return this.call('calibrationSheetPdf', [volumeId]);
+  }
+
+  exportProjectArchive(): Promise<Uint8Array> {
+    return this.call('exportProjectArchive');
+  }
+
+  loadProjectArchive(_filename: string, bytes: Uint8Array): Promise<StructureReport> {
+    const copy = new Uint8Array(bytes);
+    return this.call('loadProjectArchive', [copy], [copy.buffer]);
+  }
+
+  listFontFamilies(): Promise<string[]> {
+    return this.call('listFontFamilies');
+  }
+
+  registerUserFont(filename: string, bytes: Uint8Array): Promise<string[]> {
+    const copy = new Uint8Array(bytes);
+    return this.call('registerUserFont', [filename, copy], [copy.buffer]);
+  }
+
+  registerCraftAsset(
+    category: 'initials' | 'ornaments',
+    assetId: string,
+    filename: string,
+    bytes: Uint8Array,
+  ): Promise<void> {
+    const copy = new Uint8Array(bytes);
+    return this.call('registerCraftAsset', [category, assetId, guessImageMime(filename), copy], [copy.buffer]);
+  }
+
+  listLocalAssets(): Promise<LocalAssetListing> {
+    return this.call('listLocalAssets');
+  }
+
+  getTraces(clear = false): Promise<unknown> {
+    return this.call('getTraces', [clear]);
+  }
+}

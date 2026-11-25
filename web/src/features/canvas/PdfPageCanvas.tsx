@@ -1,0 +1,120 @@
+import { useEffect, useRef, useState } from 'react';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+
+let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
+
+async function loadPdfJs() {
+  if (!pdfjsPromise) {
+    pdfjsPromise = (async () => {
+      const [pdfjs, workerUrlMod] = await Promise.all([
+        import('pdfjs-dist'),
+        import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+      ]);
+      pdfjs.GlobalWorkerOptions.workerSrc = workerUrlMod.default;
+      return pdfjs;
+    })();
+  }
+  return pdfjsPromise;
+}
+
+export function usePdfDocument(pdfBytes: Uint8Array | null) {
+  const [loaded, setLoaded] = useState<{
+    source: Uint8Array;
+    doc: PDFDocumentProxy | null;
+    numPages: number;
+    error: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!pdfBytes || pdfBytes.byteLength === 0) {
+      return;
+    }
+    let cancelled = false;
+    let activeTask: { destroy: () => Promise<void> } | null = null;
+    (async () => {
+      try {
+        const pdfjs = await loadPdfJs();
+        // Pass a copy so PDF.js worker transferring the buffer does not detach caller's bytes.
+        const task = pdfjs.getDocument({ data: new Uint8Array(pdfBytes) });
+        activeTask = task;
+        const loadedDoc = await task.promise;
+        if (cancelled) {
+          void task.destroy();
+          return;
+        }
+        setLoaded({ source: pdfBytes, doc: loadedDoc, numPages: loadedDoc.numPages, error: null });
+      } catch (err) {
+        if (!cancelled) {
+          setLoaded({
+            source: pdfBytes,
+            doc: null,
+            numPages: 0,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (activeTask) {
+        void activeTask.destroy();
+      }
+    };
+  }, [pdfBytes]);
+
+  if (!pdfBytes || loaded?.source !== pdfBytes) {
+    return { doc: null, numPages: 0, error: null };
+  }
+  return { doc: loaded.doc, numPages: loaded.numPages, error: loaded.error };
+}
+
+export function PdfPageCanvas({
+  doc,
+  pageNumber,
+  scale,
+  testId,
+}: {
+  doc: PDFDocumentProxy;
+  pageNumber: number;
+  scale: number;
+  testId?: string;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
+
+    (async () => {
+      try {
+        const page = await doc.getPage(pageNumber);
+        if (cancelled) return;
+        const viewport = page.getViewport({ scale });
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        canvas.width = Math.floor(viewport.width * dpr);
+        canvas.height = Math.floor(viewport.height * dpr);
+        canvas.style.width = `${Math.floor(viewport.width)}px`;
+        canvas.style.height = `${Math.floor(viewport.height)}px`;
+
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        renderTask = page.render({ canvasContext: ctx, viewport, canvas });
+        await renderTask.promise;
+      } catch {
+        // Ignore expected render cancellation when flipping pages quickly.
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      renderTask?.cancel();
+    };
+  }, [doc, pageNumber, scale]);
+
+  return <canvas ref={canvasRef} data-testid={testId} style={{ display: 'block' }} />;
+}

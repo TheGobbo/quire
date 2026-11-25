@@ -1,0 +1,69 @@
+import { X } from './icons';
+import React from 'react';
+import styles from './ui.module.css';
+
+export type QBadgeTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'danger';
+
+export function QBadge({
+  children,
+  tone = 'neutral',
+  className,
+  testId,
+}: {
+  children: React.ReactNode;
+  tone?: QBadgeTone;
+  className?: string;
+  testId?: string;
+}) {
+  return (
+    <span
+      data-testid={testId}
+      data-q-slot="badge"
+      className={`${styles.badge} ${styles[`badge-${tone}`]} ${className ?? ''}`}
+    >
+      {children}
+    </span>
+  );
+}
+
+export function QSeparator() {
+  return <div role="separator" className={styles.separator} data-q-slot="separator" />;
+}
+
+export interface ToastNotice {
+  id: number;
+  tone: 'ok' | 'warn' | 'danger' | 'neutral';
+  message: string;
+}
+
+export function QToastStack({
+  toasts,
+  onDismiss,
+}: {
+  toasts: ToastNotice[];
+  onDismiss: (id: number) => void;
+}) {
+  if (toasts.length === 0) return null;
+  return (
+    <div className={styles.toastStack} role="region" aria-live="polite" data-testid="toast-stack">
+      {toasts.map((toast) => (
+        <div
+          key={toast.id}
+          role={toast.tone === 'danger' ? 'alert' : 'status'}
+          data-testid={`toast-${toast.tone}`}
+          className={`${styles.toastItem} ${toast.tone !== 'neutral' ? styles[`toast-${toast.tone}`] : ''}`}
+        >
+          <span>{toast.message}</span>
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={() => onDismiss(toast.id)}
+            className={`${styles.btn} ${styles['btn-ghost']} ${styles['btn-xs']} ${styles['btn-iconOnly']}`}
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}

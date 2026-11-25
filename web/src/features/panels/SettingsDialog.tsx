@@ -1,0 +1,266 @@
+import { Check, Copy, Download, RefreshCw } from '@/ui/icons';
+import { useState } from 'react';
+import {
+  compareCalVer,
+  DEFAULT_RELEASE_MANIFEST_URL,
+  fetchReleaseManifest,
+  type ReleaseManifest,
+} from '@/client/version';
+import styles from '@/components/studio.module.css';
+import { useI18n } from '@/i18n';
+import { useStudio } from '@/state/studioStore';
+import { type ThemePreference, useTheme } from '@/theme/ThemeProvider';
+import { QBadge, QButton, QDialog, QSegmentedControl, QSelect, QSeparator } from '@/ui';
+
+export function SettingsDialog() {
+  const { t, locale, locales, setLocale } = useI18n();
+  const { preference, setPreference } = useTheme();
+  const { runtime, settingsOpen, setSettingsOpen, setRoute, pushToast } = useStudio();
+
+  const [checking, setChecking] = useState(false);
+  const [updateState, setUpdateState] = useState<
+    | { kind: 'idle' }
+    | { kind: 'up_to_date'; latest: string }
+    | { kind: 'available'; manifest: ReleaseManifest }
+    | { kind: 'error'; message: string }
+  >({ kind: 'idle' });
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const isNative = runtime?.mode === 'local_native';
+  const currentVersion = runtime?.version ?? '2026.11.25';
+  const mcpUrl = runtime?.localMcpUrl ?? 'http://127.0.0.1:7420/mcp';
+  const claudeCmd = `claude mcp add --transport http quire ${mcpUrl}`;
+  const mcpJsonSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        quire: {
+          url: mcpUrl,
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  const copyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      pushToast('ok', t('common.copied'));
+      window.setTimeout(() => setCopiedKey(null), 1800);
+    } catch {
+      pushToast('warn', 'Clipboard unavailable');
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    setChecking(true);
+    try {
+      const url = isNative ? DEFAULT_RELEASE_MANIFEST_URL : '/release.json';
+      const manifest = await fetchReleaseManifest(url);
+      if (compareCalVer(currentVersion, manifest.version) < 0) {
+        setUpdateState({ kind: 'available', manifest });
+      } else {
+        setUpdateState({ kind: 'up_to_date', latest: manifest.version });
+      }
+    } catch (err) {
+      setUpdateState({
+        kind: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <QDialog
+      open={settingsOpen}
+      onOpenChange={setSettingsOpen}
+      title={t('settings.title')}
+      wide
+      testId="settings-dialog"
+      footer={
+        <QButton variant="primary" size="sm" onClick={() => setSettingsOpen(false)}>
+          {t('common.close')}
+        </QButton>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        {/* Runtime Mode */}
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className={styles.blockCardHeader}>
+            <strong>{t('settings.runtime')}</strong>
+            <QBadge tone={isNative ? 'ok' : 'accent'}>
+              {isNative ? t('settings.runtimeNative') : t('settings.runtimeBrowser')}
+            </QBadge>
+          </div>
+          {!isNative && (
+            <div className={`${styles.banner} ${styles.bannerWarn}`}>
+              <span style={{ fontSize: 'var(--q-text-xs)' }}>{t('settings.browserDisclaimer')}</span>
+              <QButton
+                variant="primary"
+                size="xs"
+                icon={<Download size={13} />}
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setRoute('download');
+                }}
+              >
+                {t('file.downloadNative')}
+              </QButton>
+            </div>
+          )}
+        </section>
+
+        <QSeparator />
+
+        {/* Appearance & Language */}
+        <section className={styles.formGrid}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.appearance')}</strong>
+            <QSegmentedControl<ThemePreference>
+              value={preference}
+              ariaLabel={t('settings.appearance')}
+              testId="settings-theme-control"
+              options={[
+                { value: 'light', label: t('settings.themeLight') },
+                { value: 'dark', label: t('settings.themeDark') },
+                { value: 'system', label: t('settings.themeSystem') },
+              ]}
+              onChange={setPreference}
+            />
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.language')}</strong>
+            <QSelect
+              value={locale}
+              ariaLabel={t('settings.language')}
+              testId="settings-locale-select"
+              options={locales.map((l) => ({ value: l.code, label: l.label }))}
+              onChange={(code) => void setLocale(code)}
+            />
+          </div>
+        </section>
+
+        {/* Custom Theme CSS (Local Native) */}
+        {isNative && (
+          <>
+            <QSeparator />
+            <section style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.customTheme')}</strong>
+              <span style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>
+                {runtime.customThemeCssPresent
+                  ? t('settings.customThemePresent', {
+                      path: runtime.customThemeCssPath ?? 'theme.css',
+                    })
+                  : t('settings.customThemeHint', {
+                      path: runtime.customThemeCssPath ?? '~/.local/share/quire/theme.css',
+                    })}
+              </span>
+            </section>
+          </>
+        )}
+
+        {/* Local MCP Server */}
+        {isNative && (
+          <>
+            <QSeparator />
+            <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className={styles.blockCardHeader}>
+                <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.mcpTitle')}</strong>
+                <div className={styles.ribbonRow}>
+                  <QButton
+                    variant="primary"
+                    size="xs"
+                    testId="settings-copy-mcp-url"
+                    icon={copiedKey === 'url' ? <Check size={12} /> : <Copy size={12} />}
+                    onClick={() => void copyText('url', mcpUrl)}
+                  >
+                    {t('settings.copyMcpUrl')}
+                  </QButton>
+                  <QButton
+                    variant="secondary"
+                    size="xs"
+                    testId="settings-copy-claude-cmd"
+                    icon={copiedKey === 'claude' ? <Check size={12} /> : <Copy size={12} />}
+                    onClick={() => void copyText('claude', claudeCmd)}
+                  >
+                    {t('settings.copyClaudeCmd')}
+                  </QButton>
+                </div>
+              </div>
+              <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
+                {mcpUrl}
+                {'\n'}
+                {claudeCmd}
+              </pre>
+              <pre className={styles.codeBlock}>{mcpJsonSnippet}</pre>
+            </section>
+          </>
+        )}
+
+        <QSeparator />
+
+        {/* Version & Explicit Check for Updates */}
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className={styles.blockCardHeader}>
+            <div>
+              <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.versionTitle')}</strong>
+              <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>
+                {t('settings.currentVersion', { version: currentVersion })} · {t('settings.noPhoneHome')}
+              </div>
+            </div>
+            <QButton
+              variant="secondary"
+              size="sm"
+              disabled={checking}
+              testId="settings-check-updates"
+              icon={<RefreshCw size={13} />}
+              onClick={() => void handleCheckUpdates()}
+            >
+              {checking ? t('settings.checkingUpdates') : t('settings.checkUpdates')}
+            </QButton>
+          </div>
+
+          {updateState.kind === 'up_to_date' && (
+            <div className={styles.diagRow} data-testid="settings-update-result">
+              <span>{t('settings.upToDate', { version: updateState.latest })}</span>
+              <QBadge tone="ok">{updateState.latest}</QBadge>
+            </div>
+          )}
+
+          {updateState.kind === 'available' && (
+            <div className={`${styles.banner} ${styles.bannerWarn}`} data-testid="settings-update-result">
+              <span>
+                {t('settings.updateAvailable', {
+                  latest: updateState.manifest.version,
+                  current: currentVersion,
+                })}
+              </span>
+              <QButton
+                variant="primary"
+                size="xs"
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setRoute('download');
+                }}
+              >
+                {t('common.download')}
+              </QButton>
+            </div>
+          )}
+
+          {updateState.kind === 'error' && (
+            <div className={styles.diagRow} data-testid="settings-update-result">
+              <span style={{ color: 'var(--q-danger)' }}>
+                {t('settings.updateError', { error: updateState.message })}
+              </span>
+            </div>
+          )}
+        </section>
+      </div>
+    </QDialog>
+  );
+}

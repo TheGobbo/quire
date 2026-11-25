@@ -1,5 +1,6 @@
 mod assets;
 mod bookshelf;
+mod embedded_ui;
 mod files;
 mod http;
 mod mcp;
@@ -35,7 +36,10 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h" | "help") {
+    if args.is_empty() {
+        return run_serve_interactive();
+    }
+    if matches!(args[0].as_str(), "--help" | "-h" | "help") {
         print_usage();
         return Ok(());
     }
@@ -147,9 +151,22 @@ fn run_mcp_config(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn run_serve_interactive() -> Result<(), String> {
+    let auth_token = env::var("QUIRE_TOKEN").ok().filter(|s| !s.is_empty());
+    http::run_http_server(http::HttpServerOptions {
+        host: String::from("127.0.0.1"),
+        port: 7420,
+        verbose: mcp::env_verbose_enabled(),
+        auth_token,
+        open_browser: true,
+        fallback_port_on_busy: true,
+    })
+}
+
 fn run_serve(args: &[String]) -> Result<(), String> {
     let mut host: Option<String> = None;
     let mut lan = false;
+    let mut open_browser = false;
     let mut verbose = mcp::env_verbose_enabled();
     let mut auth_token = env::var("QUIRE_TOKEN").ok().filter(|s| !s.is_empty());
     let mut port: u16 = 7420;
@@ -158,6 +175,9 @@ fn run_serve(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--lan" => {
                 lan = true;
+            }
+            "--open" => {
+                open_browser = true;
             }
             "--verbose" | "-v" => {
                 verbose = true;
@@ -180,9 +200,10 @@ fn run_serve(args: &[String]) -> Result<(), String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: quire serve [--lan] [--host ADDR] [--port PORT] [--token SECRET] [--verbose]\n\
+                    "Usage: quire serve [--open] [--lan] [--host ADDR] [--port PORT] [--token SECRET] [--verbose]\n\
                      \n\
                      Options:\n\
+                       --open           Open the Quire Studio UI in your default web browser\n\
                        --lan            Bind 0.0.0.0 so devices on your local network can connect\n\
                        --host ADDR      Explicit bind address (default: 127.0.0.1, or 0.0.0.0 with --lan)\n\
                        --port PORT      TCP port to listen on (default: 7420)\n\
@@ -202,7 +223,14 @@ fn run_serve(args: &[String]) -> Result<(), String> {
             String::from("127.0.0.1")
         }
     });
-    http::run_http_server(&bind_host, port, verbose, auth_token)
+    http::run_http_server(http::HttpServerOptions {
+        host: bind_host,
+        port,
+        verbose,
+        auth_token,
+        open_browser,
+        fallback_port_on_busy: false,
+    })
 }
 
 fn run_calibrate(args: &[String]) -> Result<(), String> {
@@ -543,14 +571,16 @@ fn print_usage() {
         "Quire {QUIRE_VERSION} — Local-First Craft Bookbinding Engine
 
 Usage:
+  quire                                            Launch local Studio UI + MCP server and open browser
+  quire serve [--open] [--lan] [--host ADDR] [--port PORT] [--token SECRET] [--verbose]
+                                                   Start local HTTP + Studio UI + Streamable HTTP MCP server (default 127.0.0.1:7420; --lan binds 0.0.0.0)
   quire mcp [--verbose]                            Start local MCP server over stdio
   quire mcp-config [--lan] [--port PORT]           Print ready-to-paste MCP client setup snippets
-  quire serve [--lan] [--host ADDR] [--port PORT] [--token SECRET] [--verbose]
-                                                   Start local HTTP + Streamable HTTP MCP server (default 127.0.0.1:7420; --lan binds 0.0.0.0)
   quire calibrate [--out FILE] [--flip short|long] [--offset-x MM] [--offset-y MM]
                                                    Generate 1-sheet A4 duplex alignment calibration PDF
   quire stress <epub-path> [OPTIONS]               Benchmark ingest, typesetting, diagnostics, and imposition
   quire --version                                  Print CalVer version
+  quire --help                                     Show this help message
 
 Environment:
   QUIRE_LOG=debug                                  Mirror privacy-safe trace logs to stderr"

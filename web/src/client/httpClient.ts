@@ -1,0 +1,550 @@
+import type {
+  AssetBinary,
+  BookDiagnostics,
+  BookshelfEntry,
+  ChapterPreview,
+  ChapterView,
+  EditBlockResult,
+  ImageDiagnostic,
+  ImageSpecPatch,
+  ImposedOutput,
+  ImpositionPatch,
+  LocalAssetListing,
+  NodeKind,
+  NudgeReport,
+  PhysicalSplitSpec,
+  QuireClient,
+  RedoReport,
+  ReplaceReport,
+  RuntimeInfo,
+  StructureReport,
+  TypographyCleanReport,
+  TypographyPatch,
+  UndoReport,
+  VolumeEstimate,
+  VolumeSettingsView,
+} from './types';
+
+interface JsonRpcResponse {
+  jsonrpc: string;
+  id?: number | null;
+  result?: {
+    content?: Array<{ type: string; text?: string }>;
+    isError?: boolean;
+    [key: string]: unknown;
+  };
+  error?: { code: number; message: string };
+}
+
+interface RawApiInfo {
+  mode: string;
+  version: string;
+  can_shutdown?: boolean;
+  custom_theme_css_present?: boolean;
+  custom_theme_css_path?: string | null;
+  local_mcp_url?: string;
+  lan_mcp_url?: string | null;
+}
+
+export class LocalHttpQuireClient implements QuireClient {
+  private sessionId: string | null = null;
+  private rpcSeq = 1;
+  private readonly baseUrl: string;
+  private readonly authToken?: string;
+  public info: RuntimeInfo;
+
+  constructor(baseUrl = '', initialInfo?: RawApiInfo, authToken?: string) {
+    this.baseUrl = baseUrl.replace(/\/$/, '');
+    this.authToken = authToken;
+    this.info = this.mapRuntimeInfo(initialInfo);
+  }
+
+  private mapRuntimeInfo(raw?: RawApiInfo): RuntimeInfo {
+    return {
+      mode: 'local_native',
+      version: raw?.version ?? '2026.11.25',
+      capabilities: {
+        bookshelf: true,
+        localAssets: true,
+        localMcp: true,
+        customThemeCss: true,
+        canShutdown: Boolean(raw?.can_shutdown),
+        draftRecovery: false,
+      },
+      localMcpUrl: raw?.local_mcp_url ?? `${window.location.origin}/mcp`,
+      lanMcpUrl: raw?.lan_mcp_url ?? null,
+      customThemeCssPresent: Boolean(raw?.custom_theme_css_present),
+      customThemeCssPath: raw?.custom_theme_css_path ?? null,
+    };
+  }
+
+  private headers(extra?: Record<string, string>): Record<string, string> {
+    const out: Record<string, string> = { ...extra };
+    if (this.sessionId) {
+      out['Mcp-Session-Id'] = this.sessionId;
+    }
+    if (this.authToken) {
+      out.Authorization = `Bearer ${this.authToken}`;
+    }
+    return out;
+  }
+
+  async init(): Promise<RuntimeInfo> {
+    const infoResp = await fetch(`${this.baseUrl}/api/info`, {
+      headers: this.headers(),
+    });
+    if (!infoResp.ok) {
+      throw new Error(`Failed to reach Local Native server (/api/info: ${infoResp.status})`);
+    }
+    const rawInfo = (await infoResp.json()) as RawApiInfo;
+    this.info = this.mapRuntimeInfo(rawInfo);
+
+    await this.rpc('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'quire-web-ui', version: this.info.version },
+    });
+    return this.info;
+  }
+
+  async dispose(): Promise<void> {
+    if (!this.sessionId) return;
+    const sid = this.sessionId;
+    this.sessionId = null;
+    try {
+      await fetch(`${this.baseUrl}/mcp`, {
+        method: 'DELETE',
+        headers: this.headers({ 'Mcp-Session-Id': sid }),
+      });
+    } catch {
+      // Best-effort cleanup on unload.
+    }
+  }
+
+  private async rpc(method: string, params?: Record<string, unknown>): Promise<JsonRpcResponse> {
+    const id = this.rpcSeq++;
+    const resp = await fetch(`${this.baseUrl}/mcp`, {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+    });
+    const sid = resp.headers.get('Mcp-Session-Id');
+    if (sid) {
+      this.sessionId = sid;
+    }
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      throw new Error(`HTTP ${resp.status}: ${errText || resp.statusText}`);
+    }
+    const data = (await resp.json()) as JsonRpcResponse;
+    if (data.error) {
+      throw new Error(data.error.message);
+    }
+    return data;
+  }
+
+  private async callTool<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
+    const resp = await this.rpc('tools/call', { name, arguments: args });
+    const text = resp.result?.content?.[0]?.text ?? '';
+    if (resp.result?.isError) {
+      throw new Error(text || `Tool '${name}' failed`);
+    }
+    if (!text) return undefined as T;
+    return JSON.parse(text) as T;
+  }
+
+  private async uploadFile(filename: string, bytes: Uint8Array): Promise<string> {
+    const q = encodeURIComponent(filename);
+    const body = new Uint8Array(bytes);
+    const resp = await fetch(`${this.baseUrl}/api/upload?filename=${q}`, {
+      method: 'POST',
+      headers: this.headers({
+        'Content-Type': 'application/octet-stream',
+        'X-Filename': filename,
+      }),
+      body,
+    });
+    if (!resp.ok) {
+      const msg = await resp.text().catch(() => resp.statusText);
+      throw new Error(`Upload failed (${resp.status}): ${msg}`);
+    }
+    const json = (await resp.json()) as { upload_id: string };
+    return json.upload_id;
+  }
+
+  private async fetchBinary(url: string): Promise<Uint8Array> {
+    const target = url.startsWith('http') ? url : `${this.baseUrl}${url}`;
+    const resp = await fetch(target, { headers: this.headers() });
+    if (!resp.ok) {
+      throw new Error(`Download failed (${resp.status})`);
+    }
+    return new Uint8Array(await resp.arrayBuffer());
+  }
+
+  async importEpub(filename: string, bytes: Uint8Array): Promise<StructureReport> {
+    const uploadId = await this.uploadFile(filename, bytes);
+    return this.callTool<StructureReport>('import_source', { upload_id: uploadId });
+  }
+
+  async inspectStructure(offset = 0, limit = 200): Promise<StructureReport> {
+    return this.callTool<StructureReport>('inspect_structure', {
+      tree_offset: offset,
+      tree_limit: limit,
+    });
+  }
+
+  async getVolumeSettings(volumeId: number): Promise<VolumeSettingsView> {
+    return this.callTool<VolumeSettingsView>('get_volume_settings', { volume_id: volumeId });
+  }
+
+  async organizeLiteraryGroup(
+    kind: Extract<NodeKind, 'part' | 'volume' | 'book'>,
+    title: string,
+    memberIds: number[],
+  ): Promise<number> {
+    const res = await this.callTool<{ created_node_id: number }>('organize_literary', {
+      action: 'group',
+      kind,
+      title,
+      member_ids: memberIds,
+    });
+    return res.created_node_id;
+  }
+
+  async ungroupLiterary(containerId: number): Promise<number> {
+    const res = await this.callTool<{ restored_children: number }>('organize_literary', {
+      action: 'ungroup',
+      node_id: containerId,
+    });
+    return res.restored_children;
+  }
+
+  async updateNode(nodeId: number, title?: string, kind?: NodeKind): Promise<void> {
+    const args: Record<string, unknown> = { action: 'update', node_id: nodeId };
+    if (title !== undefined) args.title = title;
+    if (kind !== undefined) args.kind = kind;
+    await this.callTool('organize_literary', args);
+  }
+
+  async setPhysicalSplits(specs: PhysicalSplitSpec[]): Promise<VolumeEstimate[]> {
+    return this.callTool<VolumeEstimate[]>('set_physical_splits', {
+      mode: 'explicit',
+      splits: specs,
+    });
+  }
+
+  async autoSplitVolumes(opts: {
+    nodeIds?: number[];
+    targetPages: number;
+    titlePrefix?: string;
+    subtitlePattern?: string;
+    respectContainers: boolean;
+  }): Promise<VolumeEstimate[]> {
+    const args: Record<string, unknown> = {
+      mode: 'auto',
+      target_pages: opts.targetPages,
+      respect_containers: opts.respectContainers,
+    };
+    if (opts.nodeIds && opts.nodeIds.length > 0) args.node_ids = opts.nodeIds;
+    if (opts.titlePrefix) args.title_prefix = opts.titlePrefix;
+    if (opts.subtitlePattern) args.subtitle_pattern = opts.subtitlePattern;
+    return this.callTool<VolumeEstimate[]>('set_physical_splits', args);
+  }
+
+  async readChapter(nodeId: number, offset = 0, limit = 80): Promise<ChapterView> {
+    return this.callTool<ChapterView>('read_chapter', { node_id: nodeId, offset, limit });
+  }
+
+  async editBlock(nodeId: number, blockIndex: number, newText: string): Promise<EditBlockResult> {
+    return this.callTool<EditBlockResult>('edit_text', {
+      action: 'edit_block',
+      node_id: nodeId,
+      block_index: blockIndex,
+      new_text: newText,
+    });
+  }
+
+  async deleteBlock(nodeId: number, blockIndex: number): Promise<void> {
+    await this.callTool('edit_text', {
+      action: 'delete_block',
+      node_id: nodeId,
+      block_index: blockIndex,
+    });
+  }
+
+  async deleteBlocks(nodeId: number, blockIndices: number[]): Promise<number> {
+    const res = await this.callTool<{ deleted: number }>('edit_text', {
+      action: 'delete_blocks',
+      node_id: nodeId,
+      block_indices: blockIndices,
+    });
+    return res.deleted;
+  }
+
+  async replaceText(opts: {
+    scopeNodeIds?: number[];
+    find: string;
+    replace: string;
+    caseSensitive: boolean;
+    dryRun: boolean;
+    includeTitles: boolean;
+  }): Promise<ReplaceReport> {
+    const args: Record<string, unknown> = {
+      action: 'replace',
+      find: opts.find,
+      replace: opts.replace,
+      case_sensitive: opts.caseSensitive,
+      dry_run: opts.dryRun,
+      include_titles: opts.includeTitles,
+    };
+    if (opts.scopeNodeIds && opts.scopeNodeIds.length > 0) {
+      args.scope_node_ids = opts.scopeNodeIds;
+    }
+    return this.callTool<ReplaceReport>('edit_text', args);
+  }
+
+  async applySmartTypography(opts: {
+    scopeNodeIds?: number[];
+    dryRun: boolean;
+  }): Promise<TypographyCleanReport> {
+    const args: Record<string, unknown> = {
+      action: 'smart_typography',
+      dry_run: opts.dryRun,
+    };
+    if (opts.scopeNodeIds && opts.scopeNodeIds.length > 0) {
+      args.scope_node_ids = opts.scopeNodeIds;
+    }
+    return this.callTool<TypographyCleanReport>('edit_text', args);
+  }
+
+  async undo(): Promise<UndoReport> {
+    return this.callTool<UndoReport>('undo');
+  }
+
+  async redo(): Promise<RedoReport> {
+    return this.callTool<RedoReport>('redo');
+  }
+
+  async inspectImages(volumeId: number): Promise<ImageDiagnostic[]> {
+    return this.callTool<ImageDiagnostic[]>('inspect_images', { volume_id: volumeId });
+  }
+
+  async configureImage(assetId: string, patch: ImageSpecPatch): Promise<void> {
+    await this.callTool('configure_image', { asset_id: assetId, spec: patch });
+  }
+
+  async getAssetBytes(assetId: string): Promise<AssetBinary> {
+    const resp = await fetch(`${this.baseUrl}/api/asset?id=${encodeURIComponent(assetId)}`, {
+      headers: this.headers(),
+    });
+    if (!resp.ok) {
+      throw new Error(`Asset '${assetId}' unavailable (${resp.status})`);
+    }
+    const mime = resp.headers.get('Content-Type') ?? 'application/octet-stream';
+    return { mime, bytes: new Uint8Array(await resp.arrayBuffer()) };
+  }
+
+  async setTypography(volumeId: number, patch: TypographyPatch): Promise<VolumeSettingsView> {
+    return this.callTool<VolumeSettingsView>('set_typography', { volume_id: volumeId, patch });
+  }
+
+  async setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView> {
+    return this.callTool<VolumeSettingsView>('set_imposition', { volume_id: volumeId, patch });
+  }
+
+  async nudgeTrailingPages(opts: {
+    volumeId: number;
+    maxLeadingDeltaPt: number;
+    maxTrackingEm: number;
+    dryRun: boolean;
+  }): Promise<NudgeReport> {
+    return this.callTool<NudgeReport>('nudge_trailing_pages', {
+      volume_id: opts.volumeId,
+      max_leading_delta_pt: opts.maxLeadingDeltaPt,
+      max_tracking_em: opts.maxTrackingEm,
+      dry_run: opts.dryRun,
+    });
+  }
+
+  async previewChapterSvg(
+    volumeId: number,
+    nodeId?: number,
+    maxPages = 4,
+  ): Promise<ChapterPreview> {
+    const args: Record<string, unknown> = {
+      volume_id: volumeId,
+      max_pages: maxPages,
+      format: 'svg',
+      inline_svg: true,
+    };
+    if (nodeId !== undefined) args.node_id = nodeId;
+    return this.callTool<ChapterPreview>('preview_chapter', args);
+  }
+
+  async compileBook(
+    volumeId: number,
+  ): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array }> {
+    const diag = await this.callTool<BookDiagnostics>('compile_book', { volume_id: volumeId });
+    if (!diag.reading_pdf_download_url) {
+      throw new Error('Server did not return reading_pdf_download_url');
+    }
+    const pdfBytes = await this.fetchBinary(diag.reading_pdf_download_url);
+    return { diagnostics: diag, pdfBytes };
+  }
+
+  async imposePdf(volumeId: number): Promise<ImposedOutput> {
+    const res = await this.callTool<{
+      download_url?: string;
+      output_pdf_pages: number;
+      scale_factor: number;
+      warnings: string[];
+      plan: ImposedOutput['plan'];
+    }>('impose_pdf', { volume_id: volumeId });
+    if (!res.download_url) {
+      throw new Error('Server did not return imposed PDF download_url');
+    }
+    const pdfBytes = await this.fetchBinary(res.download_url);
+    return {
+      pdfBytes,
+      outputPdfPages: res.output_pdf_pages,
+      scaleFactor: res.scale_factor,
+      warnings: res.warnings ?? [],
+      plan: res.plan,
+    };
+  }
+
+  async calibrationSheetPdf(volumeId?: number): Promise<Uint8Array> {
+    const args: Record<string, unknown> = {};
+    if (volumeId !== undefined) args.volume_id = volumeId;
+    const res = await this.callTool<{ download_url?: string }>(
+      'generate_calibration_sheet',
+      args,
+    );
+    if (!res.download_url) {
+      throw new Error('Server did not return calibration download_url');
+    }
+    return this.fetchBinary(res.download_url);
+  }
+
+  async exportProjectArchive(): Promise<Uint8Array> {
+    const res = await this.callTool<{ download_url?: string }>('project_archive', {
+      action: 'save',
+    });
+    if (!res.download_url) {
+      throw new Error('Server did not return archive download_url');
+    }
+    return this.fetchBinary(res.download_url);
+  }
+
+  async loadProjectArchive(filename: string, bytes: Uint8Array): Promise<StructureReport> {
+    const uploadId = await this.uploadFile(filename, bytes);
+    return this.callTool<StructureReport>('project_archive', {
+      action: 'load',
+      upload_id: uploadId,
+    });
+  }
+
+  async listFontFamilies(): Promise<string[]> {
+    const res = await this.listLocalAssets();
+    return res.loaded_font_families;
+  }
+
+  async registerUserFont(
+    filename: string,
+    bytes: Uint8Array,
+    overwrite = true,
+  ): Promise<string[]> {
+    const uploadId = await this.uploadFile(filename, bytes);
+    const res = await this.callTool<{ loaded_font_families: string[] }>('local_assets', {
+      action: 'register_font',
+      upload_id: uploadId,
+      overwrite,
+    });
+    return res.loaded_font_families;
+  }
+
+  async registerCraftAsset(
+    category: 'initials' | 'ornaments',
+    assetId: string,
+    filename: string,
+    bytes: Uint8Array,
+    overwrite = true,
+  ): Promise<void> {
+    const uploadId = await this.uploadFile(filename, bytes);
+    await this.callTool('local_assets', {
+      action: 'register_asset',
+      category,
+      asset_id: assetId,
+      upload_id: uploadId,
+      overwrite,
+    });
+  }
+
+  async listLocalAssets(): Promise<LocalAssetListing> {
+    const res = await this.callTool<{
+      library: { fonts: string[]; initials: string[]; ornaments: string[] };
+      loaded_font_families: string[];
+    }>('local_assets', { action: 'list' });
+    return {
+      fonts: res.library.fonts ?? [],
+      initials: res.library.initials ?? [],
+      ornaments: res.library.ornaments ?? [],
+      loaded_font_families: res.loaded_font_families ?? [],
+    };
+  }
+
+  async removeLocalAsset(
+    category: 'fonts' | 'initials' | 'ornaments',
+    assetId: string,
+  ): Promise<boolean> {
+    const res = await this.callTool<{ removed: boolean }>('local_assets', {
+      action: 'remove',
+      category,
+      asset_id: assetId,
+    });
+    return res.removed;
+  }
+
+  async listBookshelf(): Promise<BookshelfEntry[]> {
+    const res = await this.callTool<{ projects: BookshelfEntry[] }>('bookshelf', {
+      action: 'list',
+    });
+    return res.projects ?? [];
+  }
+
+  async saveToBookshelf(projectId?: string, label?: string): Promise<BookshelfEntry> {
+    const args: Record<string, unknown> = { action: 'save' };
+    if (projectId) args.project_id = projectId;
+    if (label) args.label = label;
+    return this.callTool<BookshelfEntry>('bookshelf', args);
+  }
+
+  async openFromBookshelf(projectId: string, checkpoint?: string): Promise<StructureReport> {
+    const args: Record<string, unknown> = { action: 'open', project_id: projectId };
+    if (checkpoint) args.checkpoint = checkpoint;
+    return this.callTool<StructureReport>('bookshelf', args);
+  }
+
+  async deleteFromBookshelf(projectId: string): Promise<boolean> {
+    const res = await this.callTool<{ deleted: boolean }>('bookshelf', {
+      action: 'delete',
+      project_id: projectId,
+    });
+    return res.deleted;
+  }
+
+  async getTraces(clear = false): Promise<unknown> {
+    return this.callTool<unknown>('get_traces', { clear });
+  }
+
+  async shutdownServer(): Promise<void> {
+    const resp = await fetch(`${this.baseUrl}/api/shutdown`, {
+      method: 'POST',
+      headers: this.headers(),
+    });
+    if (!resp.ok) {
+      const msg = await resp.text().catch(() => resp.statusText);
+      throw new Error(`Shutdown refused (${resp.status}): ${msg}`);
+    }
+  }
+}

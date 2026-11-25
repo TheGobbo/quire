@@ -297,6 +297,32 @@ impl QuireSession {
         self.project.is_some()
     }
 
+    /// Looks up raw binary asset bytes (imported EPUB image or custom initial/ornament)
+    /// by `AssetId`, returning `(mime, bytes)` for thumbnail previews and client inspection.
+    pub fn get_asset(&self, id: &AssetId) -> Option<(&str, &[u8])> {
+        let project = self.project.as_ref()?;
+        project
+            .work
+            .assets
+            .get(id)
+            .or_else(|| project.custom_assets.get(id))
+            .map(|a| (a.mime.as_str(), a.bytes.as_slice()))
+    }
+
+    /// Returns the sorted list of custom craft asset IDs (initials/ornaments) available
+    /// in the active project.
+    pub fn custom_asset_ids(&self) -> Vec<String> {
+        let Some(project) = self.project.as_ref() else {
+            return Vec::new();
+        };
+        project
+            .custom_assets
+            .items
+            .keys()
+            .map(|id| id.0.clone())
+            .collect()
+    }
+
     /// Inserts a reusable craft asset into the active project only if that `AssetId`
     /// is not already present (used to make persistent local initials/ornaments available
     /// across projects without clobbering archive-embedded custom assets).

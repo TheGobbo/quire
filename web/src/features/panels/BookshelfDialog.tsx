@@ -1,0 +1,190 @@
+import { BookMarked, FolderOpen, History, RefreshCw, Save, Trash2 } from '@/ui/icons';
+import { useEffect, useState } from 'react';
+import styles from '@/components/studio.module.css';
+import { useI18n } from '@/i18n';
+import { useStudio } from '@/state/studioStore';
+import { QBadge, QButton, QDialog, QInput } from '@/ui';
+
+export function BookshelfDialog() {
+  const { t, formatDate, formatNumber } = useI18n();
+  const {
+    runtime,
+    structure,
+    bookshelfOpen,
+    setBookshelfOpen,
+    bookshelf,
+    refreshBookshelf,
+    saveToBookshelf,
+    openFromBookshelf,
+    deleteFromBookshelf,
+    exportArchive,
+    setRoute,
+  } = useStudio();
+
+  const [label, setLabel] = useState('');
+  const canBookshelf = runtime?.capabilities.bookshelf ?? false;
+
+  useEffect(() => {
+    if (bookshelfOpen && canBookshelf) {
+      void refreshBookshelf();
+    }
+  }, [bookshelfOpen, canBookshelf, refreshBookshelf]);
+
+  return (
+    <QDialog
+      open={bookshelfOpen}
+      onOpenChange={setBookshelfOpen}
+      title={t('bookshelf.title')}
+      wide
+      testId="bookshelf-dialog"
+      footer={
+        <>
+          {canBookshelf && (
+            <QButton
+              variant="secondary"
+              size="sm"
+              ariaLabel="Refresh Bookshelf"
+              icon={<RefreshCw size={14} />}
+              onClick={() => void refreshBookshelf()}
+            >
+              {t('common.refresh')}
+            </QButton>
+          )}
+          <QButton variant="primary" size="sm" onClick={() => setBookshelfOpen(false)}>
+            {t('common.close')}
+          </QButton>
+        </>
+      }
+    >
+      {!canBookshelf ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className={`${styles.banner} ${styles.bannerWarn}`}>
+            <span>{t('bookshelf.browserNotice')}</span>
+          </div>
+          <div className={styles.ribbonRow}>
+            {structure && (
+              <QButton variant="primary" size="sm" onClick={() => void exportArchive()}>
+                {t('file.exportArchive')}
+              </QButton>
+            )}
+            <QButton
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setBookshelfOpen(false);
+                setRoute('download');
+              }}
+            >
+              {t('file.downloadNative')}
+            </QButton>
+          </div>
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {structure && (
+            <div className={styles.banner}>
+              <div style={{ flex: 1 }}>
+                <QInput
+                  label={t('bookshelf.saveLabel')}
+                  value={label}
+                  onChange={setLabel}
+                  placeholder={t('bookshelf.savePlaceholder')}
+                  testId="bookshelf-label-input"
+                />
+              </div>
+              <QButton
+                variant="primary"
+                size="sm"
+                icon={<Save size={14} />}
+                testId="bookshelf-save-btn"
+                onClick={async () => {
+                  await saveToBookshelf(undefined, label.trim() || undefined);
+                  setLabel('');
+                }}
+              >
+                {t('bookshelf.saveButton')}
+              </QButton>
+            </div>
+          )}
+
+          {bookshelf.length === 0 ? (
+            <div style={{ fontSize: 'var(--q-text-sm)', color: 'var(--q-ink-muted)' }}>
+              {t('bookshelf.empty')}
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {bookshelf.map((entry) => (
+                <div
+                  key={entry.project_id}
+                  className={styles.blockCard}
+                  data-testid={`bookshelf-entry-${entry.project_id}`}
+                >
+                  <div className={styles.blockCardHeader}>
+                    <div className={styles.ribbonRow}>
+                      <BookMarked size={15} />
+                      <strong>{entry.title}</strong>
+                      <QBadge tone="neutral">{entry.project_id}</QBadge>
+                    </div>
+                    <div className={styles.ribbonRow}>
+                      <QButton
+                        variant="primary"
+                        size="xs"
+                        icon={<FolderOpen size={13} />}
+                        testId={`bookshelf-open-${entry.project_id}`}
+                        onClick={() => void openFromBookshelf(entry.project_id)}
+                      >
+                        {t('bookshelf.openLatest')}
+                      </QButton>
+                      <QButton
+                        variant="danger"
+                        size="xs"
+                        icon={<Trash2 size={13} />}
+                        agentConfirm={`Delete ${entry.title} from Local Bookshelf`}
+                        onClick={() => void deleteFromBookshelf(entry.project_id)}
+                      >
+                        {t('common.delete')}
+                      </QButton>
+                    </div>
+                  </div>
+
+                  <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>
+                    {entry.authors.join(', ') || 'Unknown author'} · {entry.volume_count} vol ·{' '}
+                    {formatNumber(entry.total_words, 0)} words ·{' '}
+                    {Math.max(1, Math.round(entry.archive_bytes / 1024))} KB ·{' '}
+                    {formatDate(entry.saved_at_unix)}
+                  </div>
+
+                  {entry.checkpoints.length > 0 && (
+                    <div className={styles.formRow}>
+                      <span
+                        style={{
+                          fontSize: 'var(--q-text-xs)',
+                          color: 'var(--q-ink-muted)',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                        }}
+                      >
+                        <History size={12} /> {t('bookshelf.checkpoints')}:
+                      </span>
+                      {entry.checkpoints.map((cp) => (
+                        <QButton
+                          key={cp}
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => void openFromBookshelf(entry.project_id, cp)}
+                        >
+                          {t('bookshelf.restoreCheckpoint')} {cp}
+                        </QButton>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </QDialog>
+  );
+}
