@@ -441,6 +441,11 @@ pub fn impose_folio_pdf(
                 .into(),
         );
     }
+    if spec.collation_marks && num_sigs > 140 {
+        warnings.push(format!(
+            "collation_marks enabled with {num_sigs} signatures (> 140); stepped spine marks will pack closely and may become hard to distinguish visually"
+        ));
+    }
 
     Ok(ImposedResult {
         pdf_bytes: out,
@@ -888,7 +893,7 @@ fn draw_print_marks(
         let min_margin = 2.5 * MM_TO_PT;
         let gap = 1.5 * MM_TO_PT;
         let len = 3.5 * MM_TO_PT;
-        if left_x >= min_margin || bot_y >= min_margin {
+        if left_x >= min_margin && bot_y >= min_margin {
             drew_trim_marks = true;
             let mut draw_corner = |cx: f64, cy: f64, sx: f64, sy: f64| {
                 let hx0 = (cx + sx * gap).clamp(0.0, sheet_w);

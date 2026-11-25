@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::io::Cursor;
 use std::num::NonZeroUsize;
 
 use serde::{Deserialize, Serialize};
@@ -16,8 +15,8 @@ use typst_layout::PagedDocument;
 use typst_pdf::PdfOptions;
 use typst_svg::SvgOptions;
 
-use crate::diagnostics::{BookDiagnostics, analyze_document};
-use crate::images::{effective_inline_box_mm, prepare_image_for_print};
+use crate::diagnostics::{BookDiagnostics, analyze_document, detect_line_overflows};
+use crate::images::{effective_inline_box_mm, prepare_image_for_print, validate_image_bytes};
 use crate::impose::ImpositionSpec;
 use crate::model::{
     AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition,
@@ -420,7 +419,7 @@ pub fn preview_chapter(
     let effective_node = sliced_node_owned.as_ref().unwrap_or(node);
 
     let needed = collect_needed_assets(effective_node, &preview_book.layout);
-    let (virtual_files, prepared_assets) =
+    let (virtual_files, prepared_assets, bad_assets) =
         prepare_virtual_assets(&work.assets, extra_assets, image_overrides, Some(&needed));
 
     // Never spend preview pages on outer Volume/Part half-title dividers; preview the chapter itself.
@@ -440,6 +439,7 @@ pub fn preview_chapter(
         &preview_book.layout,
         fonts,
         image_overrides,
+        &bad_assets,
     );
     if was_truncated {
         warnings.push(format!(
@@ -462,6 +462,8 @@ pub fn preview_chapter(
             return Err(TypesetError::Compile(joined));
         }
     };
+
+    detect_line_overflows(&document, &preview_book.layout, &mut warnings);
 
     let total_chapter_pages = document.pages().len();
     let limit = target_pages_clamped.min(total_chapter_pages.max(1));
@@ -610,14 +612,21 @@ pub fn compile_document_with_library(
         }
     }
 
-    let (virtual_files, prepared_assets) =
+    let (virtual_files, prepared_assets, bad_assets) =
         prepare_virtual_assets(&work.assets, extra_assets, image_overrides, None);
 
     let markup = generate_typst_source(work, book, &nodes, &prepared_assets, image_overrides);
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
 
-    let mut warnings = collect_content_warnings(work, &nodes, &book.layout, fonts, image_overrides);
+    let mut warnings = collect_content_warnings(
+        work,
+        &nodes,
+        &book.layout,
+        fonts,
+        image_overrides,
+        &bad_assets,
+    );
     for w in warned.warnings {
         warnings.push(w.message.to_string());
     }
@@ -664,8 +673,31 @@ fn collect_content_warnings(
     layout: &LayoutSpec,
     fonts: &FontRegistry,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    bad_assets: &HashMap<AssetId, String>,
 ) -> Vec<String> {
     let mut out = work.import_warnings.clone();
+    if let Some(ref sb_id) = layout.scene_break_asset
+        && let Some(reason) = bad_assets.get(sb_id)
+    {
+        out.push(format!(
+            "unreadable scene_break_asset '{}' ({reason}); fell back to text scene break",
+            sb_id.0
+        ));
+    }
+    if let DropCapStyle::WoodcutImages {
+        ref assets_by_letter,
+        ..
+    } = layout.drop_cap
+    {
+        for (ch, aid) in assets_by_letter {
+            if let Some(reason) = bad_assets.get(aid) {
+                out.push(format!(
+                    "unreadable woodcut drop-cap asset '{}' for letter '{ch}' ({reason}); fell back to regular opening paragraph",
+                    aid.0
+                ));
+            }
+        }
+    }
     let has_body_family = fonts.has_family(&layout.font_family);
     if !has_body_family {
         out.push(format!(
@@ -689,12 +721,14 @@ fn collect_content_warnings(
         fonts: &'a FontRegistry,
         work: &'a Work,
         image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
+        bad_assets: &'a HashMap<AssetId, String>,
         uses_bold: bool,
         uses_italic: bool,
         checked_chars: HashSet<char>,
         missing_chars: Vec<char>,
         missing_total: usize,
         warned_svgs: HashSet<AssetId>,
+        warned_bad: HashSet<AssetId>,
         warnings: Vec<String>,
     }
 
@@ -736,7 +770,7 @@ fn collect_content_warnings(
             }
         }
 
-        fn scan_blocks(&mut self, blocks: &[Block]) {
+        fn scan_blocks(&mut self, node_title: &str, blocks: &[Block]) {
             for block in blocks {
                 match block {
                     Block::Paragraph(inlines)
@@ -744,7 +778,7 @@ fn collect_content_warnings(
                         content: inlines, ..
                     } => self.scan_inlines(inlines),
                     Block::SceneBreak => {}
-                    Block::BlockQuote(inner) => self.scan_blocks(inner),
+                    Block::BlockQuote(inner) => self.scan_blocks(node_title, inner),
                     Block::List { items, .. } => {
                         for item in items {
                             self.scan_inlines(item);
@@ -769,6 +803,19 @@ fn collect_content_warnings(
                         if let Some(c) = caption {
                             self.scan_str(c);
                         }
+                        let hidden = self
+                            .image_overrides
+                            .get(asset_id)
+                            .is_some_and(|s| s.placement == ImagePlacement::Hidden);
+                        if !hidden
+                            && let Some(reason) = self.bad_assets.get(asset_id)
+                            && self.warned_bad.insert(asset_id.clone())
+                        {
+                            self.warnings.push(format!(
+                                "unreadable image '{}' in '{}' ({reason}); skipped with placeholder — replace asset or set placement to 'hidden'",
+                                asset_id.0, node_title
+                            ));
+                        }
                         if let Some(asset) = self.work.assets.get(asset_id)
                             && asset.mime.eq_ignore_ascii_case("image/svg+xml")
                             && let Some(spec) = self.image_overrides.get(asset_id)
@@ -792,12 +839,14 @@ fn collect_content_warnings(
         fonts,
         work,
         image_overrides,
+        bad_assets,
         uses_bold: false,
         uses_italic: false,
         checked_chars: HashSet::with_capacity(256),
         missing_chars: Vec::new(),
         missing_total: 0,
         warned_svgs: HashSet::new(),
+        warned_bad: HashSet::new(),
         warnings: out,
     };
 
@@ -806,7 +855,7 @@ fn collect_content_warnings(
     }
     for node in nodes {
         scan.scan_str(&node.title);
-        scan.scan_blocks(&node.blocks);
+        scan.scan_blocks(&node.title, &node.blocks);
     }
 
     let mut out = scan.warnings;
@@ -838,14 +887,21 @@ fn collect_content_warnings(
     out
 }
 
+type PreparedAssetsBundle = (
+    HashMap<String, Vec<u8>>,
+    HashMap<AssetId, PreparedAsset>,
+    HashMap<AssetId, String>,
+);
+
 fn prepare_virtual_assets(
     work_assets: &AssetStore,
     extra_assets: &AssetStore,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     filter: Option<&HashSet<AssetId>>,
-) -> (HashMap<String, Vec<u8>>, HashMap<AssetId, PreparedAsset>) {
+) -> PreparedAssetsBundle {
     let mut virtual_files: HashMap<String, Vec<u8>> = HashMap::new();
     let mut prepared: HashMap<AssetId, PreparedAsset> = HashMap::new();
+    let mut bad_assets: HashMap<AssetId, String> = HashMap::new();
     let mut seq = 0usize;
 
     for store in [work_assets, extra_assets] {
@@ -859,13 +915,12 @@ fn prepare_virtual_assets(
             if spec.placement == ImagePlacement::Hidden {
                 continue;
             }
-            let dims = if asset.mime.eq_ignore_ascii_case("image/svg+xml") {
-                None
-            } else {
-                image::ImageReader::new(Cursor::new(&asset.bytes))
-                    .with_guessed_format()
-                    .ok()
-                    .and_then(|r| r.into_dimensions().ok())
+            let dims = match validate_image_bytes(&asset.mime, &asset.bytes) {
+                Ok(d) => d,
+                Err(reason) => {
+                    bad_assets.insert(id.clone(), reason);
+                    continue;
+                }
             };
             let (mime, bytes) = prepare_image_for_print(asset, &spec);
             let ext = mime_to_ext(&mime);
@@ -882,7 +937,7 @@ fn prepare_virtual_assets(
             virtual_files.insert(vpath, bytes);
         }
     }
-    (virtual_files, prepared)
+    (virtual_files, prepared, bad_assets)
 }
 
 fn collect_needed_assets(node: &LiteraryNode, layout: &LayoutSpec) -> HashSet<AssetId> {
@@ -1445,7 +1500,7 @@ fn emit_chapter(
     let _ = writeln!(
         out,
         "#heading(level: {chapter_level})[{}] <quire-chapter-heading>\n",
-        escape_typst_markup(&node.title)
+        escape_leading_numbered_list(&escape_typst_markup(&node.title))
     );
 
     let mut drop_cap_applied = false;
@@ -1464,7 +1519,9 @@ fn emit_chapter(
         }
 
         // Keep an image together with an immediately following short caption paragraph
-        // (e.g. "Fig. 32. ...") inside a single unbreakable block so captions never strand alone.
+        // (e.g. "Fig. 32. ...") inside a single unbreakable block—ONLY when the image is
+        // visible and has no explicit caption or caption_override, so hiding or editing
+        // an image never silently swallows a separate following paragraph block.
         if let Block::Image {
             asset_id,
             alt,
@@ -1472,15 +1529,25 @@ fn emit_chapter(
         } = block
         {
             let spec = image_overrides.get(asset_id).cloned().unwrap_or_default();
-            let following_caption = node.blocks.get(bi + 1).and_then(|next| {
-                if let Block::Paragraph(inlines) = next {
-                    let plain = next.plain_text();
-                    if is_short_figure_caption(&plain) {
-                        return Some(inlines.as_slice());
+            let allow_following_pair = spec.placement != ImagePlacement::Hidden
+                && caption.as_deref().is_none_or(|c| c.trim().is_empty())
+                && spec
+                    .caption_override
+                    .as_deref()
+                    .is_none_or(|c| c.trim().is_empty());
+            let following_caption = if allow_following_pair {
+                node.blocks.get(bi + 1).and_then(|next| {
+                    if let Block::Paragraph(inlines) = next {
+                        let plain = next.plain_text();
+                        if is_short_figure_caption(&plain) {
+                            return Some(inlines.as_slice());
+                        }
                     }
-                }
+                    None
+                })
+            } else {
                 None
-            });
+            };
             let consumed_caption = following_caption.is_some();
             emit_image_block(
                 out,
@@ -1505,9 +1572,13 @@ fn emit_chapter(
             Block::Heading { level, content } => {
                 let sub_lvl =
                     (chapter_level + usize::from((*level).saturating_sub(1).max(1))).min(5);
-                let _ = write!(out, "#heading(level: {sub_lvl}, outlined: false)[");
-                emit_inlines(out, content);
-                out.push_str("]\n\n");
+                let mut h_rendered = String::new();
+                emit_inlines(&mut h_rendered, content);
+                let safe_h = escape_leading_numbered_list(&h_rendered);
+                let _ = writeln!(
+                    out,
+                    "#heading(level: {sub_lvl}, outlined: false)[{safe_h}]\n"
+                );
                 suppress_next_indent = true;
             }
             Block::SceneBreak => {
@@ -1802,8 +1873,8 @@ fn emit_paragraph(out: &mut String, inlines: &[Inline], suppress_indent: bool) {
     }
 }
 
-/// Escapes leading `"1984. "` style tokens at the start of a paragraph so Typst
-/// never turns year-like sentence openings into numbered lists.
+/// Escapes leading `"1984. "` or `"1) "` tokens at the start of a paragraph, heading,
+/// or caption so Typst never turns them into numbered lists with hanging indents.
 fn escape_leading_numbered_list(rendered: &str) -> String {
     let trimmed = rendered.trim_start();
     let bytes = trimmed.as_bytes();
@@ -1811,10 +1882,14 @@ fn escape_leading_numbered_list(rendered: &str) -> String {
     while i < bytes.len() && bytes[i].is_ascii_digit() {
         i += 1;
     }
-    if i > 0 && bytes.get(i) == Some(&b'.') && bytes.get(i + 1) == Some(&b' ') {
+    if i > 0
+        && matches!(bytes.get(i), Some(b'.' | b')'))
+        && bytes.get(i + 1).is_some_and(u8::is_ascii_whitespace)
+    {
         let mut out = String::with_capacity(trimmed.len() + 1);
         out.push_str(&trimmed[..i]);
-        out.push_str("\\.");
+        out.push('\\');
+        out.push(bytes[i] as char);
         out.push_str(&trimmed[i + 1..]);
         out
     } else {
@@ -1848,13 +1923,14 @@ fn emit_image_block(
         .as_deref()
         .filter(|c| !c.trim().is_empty())
     {
-        Some(escape_typst_markup(ov))
+        Some(escape_leading_numbered_list(&escape_typst_markup(ov)))
     } else if let Some(c) = inline_caption.filter(|c| !c.trim().is_empty()) {
-        Some(escape_typst_markup(c))
+        Some(escape_leading_numbered_list(&escape_typst_markup(c)))
     } else if let Some(inlines) = following_caption_inlines {
         let mut buf = String::new();
         emit_inlines(&mut buf, inlines);
-        (!buf.trim().is_empty()).then_some(buf)
+        let safe = escape_leading_numbered_list(&buf);
+        (!safe.trim().is_empty()).then_some(safe)
     } else {
         None
     };
@@ -1906,8 +1982,17 @@ fn emit_image_block(
             }
             ImagePlacement::Hidden => {}
         }
-    } else if !alt.is_empty() {
-        let _ = writeln!(out, "#emph[[Image: {}]]\n", escape_typst_markup(alt));
+    } else {
+        let label = if !alt.is_empty() {
+            format!("[Unreadable or missing image: {} ({})]", asset_id.0, alt)
+        } else {
+            format!("[Unreadable or missing image: {}]", asset_id.0)
+        };
+        let _ = writeln!(
+            out,
+            "#block(breakable: false, width: 100%, above: 2.5mm, below: 2.5mm, inset: 2.5mm, stroke: 0.4pt + luma(160))[#align(center)[#text(size: 8.5pt, style: \"italic\")[{}]]]\n",
+            escape_typst_markup(&label)
+        );
     }
 }
 
@@ -1925,9 +2010,13 @@ fn emit_block(
         }
         Block::Heading { level, content } => {
             let sub_lvl = (chapter_level + usize::from((*level).saturating_sub(1).max(1))).min(5);
-            let _ = write!(out, "#heading(level: {sub_lvl}, outlined: false)[");
-            emit_inlines(out, content);
-            out.push_str("]\n\n");
+            let mut h_rendered = String::new();
+            emit_inlines(&mut h_rendered, content);
+            let safe_h = escape_leading_numbered_list(&h_rendered);
+            let _ = writeln!(
+                out,
+                "#heading(level: {sub_lvl}, outlined: false)[{safe_h}]\n"
+            );
         }
         Block::SceneBreak => {
             // Lock scene-break vertical rhythm to an exact multiple of `leading_pt` so
@@ -2038,42 +2127,66 @@ fn emit_block(
 }
 
 fn emit_inlines(out: &mut String, inlines: &[Inline]) {
+    let mut run_len = 0usize;
+    emit_inlines_with_wrap(out, inlines, &mut run_len);
+}
+
+/// Emits Typst inline markup while inserting zero-width soft break opportunities (`\u{200B}`)
+/// inside overly-long whitespace-free runs (e.g. URLs or adjacent unspaced `<em>` tokens)
+/// so text wraps cleanly inside the print column instead of clipping past the trim edge.
+fn emit_inlines_with_wrap(out: &mut String, inlines: &[Inline], run_len: &mut usize) {
     for inline in inlines {
         match inline {
-            Inline::Text(s) => out.push_str(&escape_typst_markup(s)),
+            Inline::Text(s) => escape_typst_markup_wrapping(out, s, run_len),
             Inline::Emphasis(children) => {
+                if *run_len >= 16 {
+                    out.push('\u{200B}');
+                    *run_len = 0;
+                }
                 out.push_str("#emph[");
-                emit_inlines(out, children);
+                emit_inlines_with_wrap(out, children, run_len);
                 out.push(']');
             }
             Inline::Strong(children) => {
+                if *run_len >= 16 {
+                    out.push('\u{200B}');
+                    *run_len = 0;
+                }
                 out.push_str("#strong[");
-                emit_inlines(out, children);
+                emit_inlines_with_wrap(out, children, run_len);
                 out.push(']');
             }
             Inline::Superscript(s) => {
                 out.push_str("#super[");
-                out.push_str(&escape_typst_markup(s));
+                escape_typst_markup_wrapping(out, s, run_len);
                 out.push(']');
             }
             Inline::Subscript(s) => {
                 out.push_str("#sub[");
-                out.push_str(&escape_typst_markup(s));
+                escape_typst_markup_wrapping(out, s, run_len);
                 out.push(']');
             }
             Inline::Footnote(children) => {
                 out.push_str("#footnote[");
-                emit_inlines(out, children);
+                let mut fn_run = 0usize;
+                emit_inlines_with_wrap(out, children, &mut fn_run);
                 out.push(']');
             }
-            Inline::LineBreak => out.push_str("\\\n"),
+            Inline::LineBreak => {
+                out.push_str("\\\n");
+                *run_len = 0;
+            }
         }
     }
 }
 
-fn escape_typst_markup(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 8);
+fn escape_typst_markup_wrapping(out: &mut String, s: &str, run_len: &mut usize) {
     for ch in s.chars() {
+        if ch.is_whitespace() {
+            *run_len = 0;
+            out.push(ch);
+            continue;
+        }
         match ch {
             '\\' | '#' | '[' | ']' | '*' | '_' | '`' | '$' | '<' | '>' | '@' | '~' | '/' | '='
             | '+' | '-' => {
@@ -2082,7 +2195,22 @@ fn escape_typst_markup(s: &str) -> String {
             }
             _ => out.push(ch),
         }
+        *run_len += 1;
+        let is_break_punct = matches!(
+            ch,
+            '/' | '-' | '_' | '.' | ',' | ';' | ':' | '?' | '&' | '=' | ']' | ')' | '—' | '…'
+        );
+        if (*run_len >= 24 && is_break_punct) || *run_len >= 36 {
+            out.push('\u{200B}');
+            *run_len = 0;
+        }
     }
+}
+
+fn escape_typst_markup(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    let mut run_len = 0usize;
+    escape_typst_markup_wrapping(&mut out, s, &mut run_len);
     out
 }
 

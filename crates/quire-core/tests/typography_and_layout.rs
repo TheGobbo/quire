@@ -741,9 +741,14 @@ fn chapter_start_modes_preview_chapter_nudge_and_layout_warnings() {
     let parsed = lopdf::Document::load_mem(pdf_prev.pdf_bytes.as_deref().unwrap()).unwrap();
     assert_eq!(parsed.get_pages().len(), 2);
 
-    // Nudge dry-run leaves chapter_overrides completely untouched.
-    let nudge_dry = session.nudge_trailing_pages(1, 0.5, 0.01, true).unwrap();
-    assert!(nudge_dry.dry_run);
+    // Nudge dry-run leaves chapter_overrides completely untouched, AND max_leading_delta_pt < 0.12
+    // (including 0.0 and 0.1) MUST NEVER panic!
+    for small_lead in [0.0, 0.05, 0.1, 0.5] {
+        let nudge_dry = session
+            .nudge_trailing_pages(1, small_lead, 0.01, true)
+            .unwrap();
+        assert!(nudge_dry.dry_run);
+    }
     assert!(
         session
             .get_volume_settings(1)
@@ -752,6 +757,87 @@ fn chapter_start_modes_preview_chapter_nudge_and_layout_warnings() {
             .chapter_overrides
             .is_empty()
     );
+
+    // Overlong unbreakable inline run (like MoL's adjacent unspaced `<em>` tokens) soft-wraps
+    // cleanly without clipping off paper, and corrupt JPEG images compile safely with a named warning.
+    let mut bad_assets = AssetStore::default();
+    bad_assets.insert("OEBPS/corrupt.jpg", "image/jpeg", vec![0xFF, 0xD8, 0x00]);
+    let edge_work = Work {
+        metadata: WorkMetadata {
+            title: "Edge Wrap & Bad Image".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "1. Numbered Heading".into(),
+            blocks: vec![
+                Block::Paragraph(
+                    [
+                        "Greetings,",
+                        "Zorian",
+                        "Kazinski,",
+                        "I",
+                        "have",
+                        "been",
+                        "wanting",
+                        "to",
+                        "meet",
+                        "you",
+                        "for",
+                        "a",
+                        "while",
+                        "now.",
+                        "You",
+                        "and",
+                        "I",
+                        "need",
+                        "to",
+                        "have",
+                        "a",
+                        "long,",
+                        "looong",
+                        "talk…",
+                    ]
+                    .into_iter()
+                    .map(|w| Inline::Emphasis(vec![Inline::Text(w.into())]))
+                    .collect(),
+                ),
+                Block::Image {
+                    asset_id: AssetId("OEBPS/corrupt.jpg".into()),
+                    alt: "Broken scan".into(),
+                    caption: Some("1) Numbered Caption".into()),
+                },
+            ],
+            children: Vec::new(),
+        }],
+        assets: bad_assets,
+        ..Default::default()
+    };
+    let Some(mut edge_session) = common::make_session(edge_work, true) else {
+        return;
+    };
+    let edge_diag = edge_session
+        .compile_and_inspect(1)
+        .expect("corrupt image must not crash whole book compile");
+    assert!(
+        edge_diag
+            .warnings
+            .iter()
+            .any(|w| w.contains("OEBPS/corrupt.jpg") && w.contains("unreadable image")),
+        "expected named unreadable-image warning, got {:?}",
+        edge_diag.warnings
+    );
+    assert!(
+        !edge_diag
+            .warnings
+            .iter()
+            .any(|w| w.contains("clipped past trim edge")),
+        "soft-wrapped unspaced run must not clip off paper; got {:?}",
+        edge_diag.warnings
+    );
+    let edge_imgs = edge_session.inspect_images(1).unwrap();
+    assert_eq!(edge_imgs[0].severity, DpiSeverity::Critical);
 
     // Missing font family, missing glyphs (CJK/fleuron), thin inner margin, and static Index
     // all surface actionable warnings rather than silently degrading print quality.

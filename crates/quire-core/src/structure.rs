@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::impose::{SignaturePlan, plan_signatures};
 use crate::model::{
     Block, ChapterStart, DEFAULT_PAPER_CALIPER_MM, LayoutSpec, LiteraryNode, NodeId, NodeKind,
     PhysicalBook, Project, TocConfig, Work,
@@ -38,6 +39,9 @@ pub struct VolumeEstimate {
     /// Layout-aware page estimate computed from actual trim, margins, font size, leading, and paragraph density.
     pub estimated_pages: usize,
     pub estimated_spine_mm: f64,
+    /// Pre-compile signature estimate from `estimated_pages` and this volume's imposition settings
+    /// so binders can inspect signature count and blank padding before running a full compile.
+    pub estimated_signature_plan: SignaturePlan,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
@@ -375,13 +379,7 @@ pub fn set_physical_splits(
         }
     }
 
-    let omitted_chapters: Vec<u32> = project
-        .work
-        .default_book_node_ids()
-        .into_iter()
-        .filter(|id| !seen_across_books.contains(id))
-        .map(|id| id.0)
-        .collect();
+    let omitted_chapters = unassigned_non_boilerplate_nodes(project);
     if !omitted_chapters.is_empty()
         && let Some(first) = estimates.first_mut()
     {
@@ -398,6 +396,25 @@ pub fn set_physical_splits(
     }
 
     Ok(estimates)
+}
+
+/// Returns IDs of non-boilerplate default-book nodes that are not assigned to any physical volume.
+pub fn unassigned_non_boilerplate_nodes(project: &Project) -> Vec<u32> {
+    let mut assigned: HashSet<NodeId> = HashSet::new();
+    for vol in &project.volumes {
+        if let Ok(expanded) = project.work.expand_node_ids(&vol.node_ids) {
+            assigned.extend(expanded);
+        } else {
+            assigned.extend(vol.node_ids.iter().copied());
+        }
+    }
+    project
+        .work
+        .default_book_node_ids()
+        .into_iter()
+        .filter(|id| !assigned.contains(id))
+        .map(|id| id.0)
+        .collect()
 }
 
 /// Counts Latin-equivalent character units in `text`, weighting wide CJK / fullwidth
@@ -652,21 +669,24 @@ pub fn auto_split_physical_books(
             rounded.max(1)
         }
         .min(seg_nodes.len());
-        let ideal_per_book = (seg_total / num_books as f64).max(1.0);
 
         let mut seg_chunks: Vec<Vec<NodeId>> = Vec::with_capacity(num_books);
         let mut cur = Vec::new();
         let mut cur_pages = 0.0f64;
+        let mut remaining_pages = seg_total;
 
         let seg_len = seg_nodes.len();
         for (i, (id, p)) in seg_nodes.into_iter().enumerate() {
             let remaining_nodes = seg_len - i;
-            let remaining_books = num_books.saturating_sub(seg_chunks.len());
+            let remaining_books = num_books.saturating_sub(seg_chunks.len()).max(1);
+            // Recompute running ideal from remaining pages so rounding drift never piles onto the final volume.
+            let dynamic_ideal = (remaining_pages / remaining_books as f64).max(1.0);
             if !cur.is_empty()
                 && seg_chunks.len() + 1 < num_books
-                && (cur_pages + p * 0.5 >= ideal_per_book || remaining_nodes == remaining_books)
+                && (cur_pages + p * 0.5 >= dynamic_ideal || remaining_nodes == remaining_books)
             {
                 seg_chunks.push(std::mem::take(&mut cur));
+                remaining_pages = (remaining_pages - cur_pages).max(0.0);
                 cur_pages = 0.0;
             }
             cur.push(id);
@@ -711,8 +731,25 @@ pub fn auto_split_physical_books(
         })
         .collect();
 
-    set_physical_splits(project, specs)?;
-    Ok(summarize_volumes_with_scale(project, scale))
+    let mut estimates = set_physical_splits(project, specs)?;
+    if (scale - 1.0).abs() > 1e-6 {
+        let scaled = summarize_volumes_with_scale(project, scale);
+        for (est, sc) in estimates.iter_mut().zip(scaled) {
+            est.estimated_pages = sc.estimated_pages;
+            est.estimated_spine_mm = sc.estimated_spine_mm;
+            est.estimated_signature_plan = sc.estimated_signature_plan;
+        }
+    }
+    let overshoot_limit = ((target_pages as f64) * 1.35).ceil() as usize;
+    for est in &mut estimates {
+        if est.estimated_pages > overshoot_limit {
+            est.warnings.push(format!(
+                "volume {} estimated size ({} pages) exceeds target_pages ({target_pages}) by more than 35% (large chapter or container boundary)",
+                est.volume_id, est.estimated_pages
+            ));
+        }
+    }
+    Ok(estimates)
 }
 
 pub fn summarize_volumes(project: &Project) -> Vec<VolumeEstimate> {
@@ -726,8 +763,13 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
         .map(|vol| {
             let (words, est_pages, containers, expanded) =
                 estimate_volume_metrics(&project.work, vol, scale);
-            let padded = est_pages.div_ceil(4) * 4;
-            let spine_mm = estimate_spine_thickness_mm(padded, vol.paper_caliper_mm);
+            let est_sig_plan = plan_signatures(
+                est_pages,
+                vol.imposition.sheets_per_signature,
+                vol.imposition.balance_signatures,
+            );
+            let spine_mm =
+                estimate_spine_thickness_mm(est_sig_plan.padded_pages, vol.paper_caliper_mm);
             let mut warnings = Vec::new();
             if spine_mm > 40.0 {
                 warnings.push(format!(
@@ -745,6 +787,7 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                 literary_containers: containers,
                 estimated_pages: est_pages,
                 estimated_spine_mm: spine_mm,
+                estimated_signature_plan: est_sig_plan,
                 warnings,
             }
         })

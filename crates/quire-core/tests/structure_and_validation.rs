@@ -196,7 +196,7 @@ fn physical_splits_expand_containers_preserve_settings_and_reject_overlaps() {
         .expect_err("reversed node_ids must be rejected");
     assert!(rev_err.to_string().contains("reading order"));
 
-    // Gapped splits surface an explicit warning about skipped/omitted chapters.
+    // Gapped splits surface an explicit warning about skipped/omitted chapters across split & inspect.
     let gapped = session
         .set_physical_splits(vec![PhysicalSplitSpec {
             title: "Gapped".into(),
@@ -207,6 +207,7 @@ fn physical_splits_expand_containers_preserve_settings_and_reject_overlaps() {
             toc: None,
         }])
         .expect("gapped split allowed with warning");
+    assert!(gapped[0].estimated_signature_plan.total_sheets >= 1);
     assert!(
         gapped[0]
             .warnings
@@ -214,6 +215,53 @@ fn physical_splits_expand_containers_preserve_settings_and_reject_overlaps() {
             .any(|w| w.contains("skips") && w.contains("2")),
         "gapped split must warn about skipped node 2: {:?}",
         gapped[0].warnings
+    );
+    let st_partial = session.inspect_structure(0, 10).unwrap();
+    assert!(
+        st_partial
+            .warnings
+            .iter()
+            .any(|w| w.contains("not assigned to any physical volume")),
+        "inspect_structure must surface unassigned chapters: {:?}",
+        st_partial.warnings
+    );
+    // Identical re-split does not burn an undo slot.
+    let undo_before_noop = session.undo_depth();
+    session
+        .set_physical_splits(vec![PhysicalSplitSpec {
+            title: "Gapped".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(1), NodeId(3)],
+            include_toc: None,
+            toc: None,
+        }])
+        .unwrap();
+    assert_eq!(session.undo_depth(), undo_before_noop);
+
+    // Auto-split restricted via node_ids warns on unassigned chapters, and preview_chapter
+    // rejects a node outside the requested physical volume.
+    let auto_sub = session
+        .auto_split_volumes(Some(vec![NodeId(1), NodeId(2)]), 100, None, None, false)
+        .unwrap();
+    assert!(
+        auto_sub[0]
+            .warnings
+            .iter()
+            .any(|w| w.contains("not assigned to any physical volume")),
+        "subset auto-split must warn on unassigned chapters: {:?}",
+        auto_sub[0].warnings
+    );
+    assert!(
+        session
+            .preview_chapter(
+                1,
+                Some(NodeId(4)),
+                1,
+                quire_core::typeset::PreviewFormat::Svg
+            )
+            .is_err(),
+        "preview_chapter must reject a node outside volume 1"
     );
 
     // Auto-split with respect_containers=true keeps Volume I and Volume II unsplit across boundaries

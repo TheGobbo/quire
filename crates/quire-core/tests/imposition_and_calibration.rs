@@ -244,6 +244,20 @@ fn mixed_signature_creep_consistency_scaling_warnings_and_marks() {
         "non-1:1 imposition must emit an explicit scaling warning; got {:?}",
         letter_imposed.warnings
     );
+
+    // Scaled 200x300 mm page fills 210 mm height flush (bot_y == 0): MUST omit trim marks with warning
+    // rather than drawing degenerate zero-length strokes on y = 0!
+    let tall_spec = ImpositionSpec {
+        trim_marks: true,
+        ..Default::default()
+    };
+    let tall_pdf = synthetic_pdf(4, 200.0, 300.0);
+    let tall_imp = impose_folio_pdf(&tall_pdf, &tall_spec).expect("impose 200x300 -> A4");
+    assert!(
+        tall_imp.warnings.iter().any(|w| w.contains("trim_marks")),
+        "scaled full-height sheet must omit trim marks and warn; got {:?}",
+        tall_imp.warnings
+    );
 }
 
 #[test]

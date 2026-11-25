@@ -561,34 +561,23 @@ fn replace_in_block(block: &mut Block, find: &str, replace: &str, case_sensitive
         Block::Paragraph(inlines)
         | Block::Heading {
             content: inlines, ..
-        } => inlines
-            .iter_mut()
-            .map(|i| replace_in_inline(i, find, replace, case_sensitive))
-            .sum(),
+        } => replace_in_inlines(inlines, find, replace, case_sensitive),
         Block::BlockQuote(blocks) => blocks
             .iter_mut()
             .map(|b| replace_in_block(b, find, replace, case_sensitive))
             .sum(),
         Block::List { items, .. } => items
             .iter_mut()
-            .map(|item| {
-                item.iter_mut()
-                    .map(|i| replace_in_inline(i, find, replace, case_sensitive))
-                    .sum::<usize>()
-            })
+            .map(|item| replace_in_inlines(item, find, replace, case_sensitive))
             .sum(),
         Block::Table { headers, rows } => {
             let mut total = 0;
             for cell in headers {
-                for i in cell {
-                    total += replace_in_inline(i, find, replace, case_sensitive);
-                }
+                total += replace_in_inlines(cell, find, replace, case_sensitive);
             }
             for row in rows {
                 for cell in row {
-                    for i in cell {
-                        total += replace_in_inline(i, find, replace, case_sensitive);
-                    }
+                    total += replace_in_inlines(cell, find, replace, case_sensitive);
                 }
             }
             total
@@ -600,24 +589,275 @@ fn replace_in_block(block: &mut Block, find: &str, replace: &str, case_sensitive
     }
 }
 
-fn replace_in_inline(
-    inline: &mut Inline,
+/// Replaces matches across an inline sequence—including phrases that cross `Emphasis`/`Strong`
+/// boundaries or `LineBreak`s—so `replace_text` matches the exact visible text shown by `read_chapter`.
+fn replace_in_inlines(
+    inlines: &mut Vec<Inline>,
     find: &str,
     replace: &str,
     case_sensitive: bool,
 ) -> usize {
-    match inline {
-        Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
-            replace_in_string(s, find, replace, case_sensitive)
-        }
-        Inline::Emphasis(children) | Inline::Strong(children) | Inline::Footnote(children) => {
-            children
-                .iter_mut()
-                .map(|c| replace_in_inline(c, find, replace, case_sensitive))
-                .sum()
-        }
-        Inline::LineBreak => 0,
+    if find.is_empty() || inlines.is_empty() {
+        return 0;
     }
+
+    // Also run inside footnotes independently (footnotes render in brackets in plain_text,
+    // and their body text shouldn't merge across the enclosing sentence boundary).
+    let mut footnote_hits = 0usize;
+    fn replace_footnotes(
+        inlines: &mut [Inline],
+        find: &str,
+        replace: &str,
+        case_sensitive: bool,
+        hits: &mut usize,
+    ) {
+        for i in inlines {
+            match i {
+                Inline::Footnote(children) => {
+                    *hits += replace_in_inlines(children, find, replace, case_sensitive);
+                }
+                Inline::Emphasis(children) | Inline::Strong(children) => {
+                    replace_footnotes(children, find, replace, case_sensitive, hits);
+                }
+                _ => {}
+            }
+        }
+    }
+    replace_footnotes(inlines, find, replace, case_sensitive, &mut footnote_hits);
+
+    // Flatten non-footnote leaves in reading order while tracking each byte's leaf owner.
+    #[derive(Clone, Copy)]
+    struct CharOwner {
+        leaf_id: usize,
+        byte_start: usize,
+        byte_end: usize,
+        is_linebreak: bool,
+    }
+
+    let mut flat = String::new();
+    let mut owners: Vec<CharOwner> = Vec::new();
+    let mut leaf_count = 0usize;
+
+    fn collect_leaves(
+        inlines: &[Inline],
+        flat: &mut String,
+        owners: &mut Vec<CharOwner>,
+        leaf_count: &mut usize,
+    ) {
+        for inline in inlines {
+            match inline {
+                Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
+                    let id = *leaf_count;
+                    *leaf_count += 1;
+                    for (b_idx, ch) in s.char_indices() {
+                        flat.push(ch);
+                        owners.push(CharOwner {
+                            leaf_id: id,
+                            byte_start: b_idx,
+                            byte_end: b_idx + ch.len_utf8(),
+                            is_linebreak: false,
+                        });
+                    }
+                }
+                Inline::Emphasis(children) | Inline::Strong(children) => {
+                    collect_leaves(children, flat, owners, leaf_count);
+                }
+                Inline::LineBreak => {
+                    let id = *leaf_count;
+                    *leaf_count += 1;
+                    flat.push(' ');
+                    owners.push(CharOwner {
+                        leaf_id: id,
+                        byte_start: 0,
+                        byte_end: 0,
+                        is_linebreak: true,
+                    });
+                }
+                Inline::Footnote(_) => {}
+            }
+        }
+    }
+
+    collect_leaves(inlines, &mut flat, &mut owners, &mut leaf_count);
+    let ranges = find_match_char_ranges(&flat, find, case_sensitive);
+    if ranges.is_empty() {
+        return footnote_hits;
+    }
+
+    // Build per-leaf edit operations: for text leaves, sorted non-overlapping (byte_start, byte_end, repl);
+    // for LineBreak leaves, either keep, delete (`Some("")`), or replace with `Inline::Text(repl)`.
+    let mut text_edits: Vec<Vec<(usize, usize, String)>> = vec![Vec::new(); leaf_count];
+    let mut lb_edits: Vec<Option<String>> = vec![None; leaf_count];
+
+    for &(c_start, c_end) in &ranges {
+        if c_start >= c_end || c_end > owners.len() {
+            continue;
+        }
+        let mut placed_replacement = false;
+        let mut idx = c_start;
+        while idx < c_end {
+            let owner = owners[idx];
+            if owner.is_linebreak {
+                let repl = if !placed_replacement {
+                    placed_replacement = true;
+                    replace.to_string()
+                } else {
+                    String::new()
+                };
+                lb_edits[owner.leaf_id] = Some(repl);
+                idx += 1;
+            } else {
+                let lid = owner.leaf_id;
+                let b_start = owner.byte_start;
+                let mut b_end = owner.byte_end;
+                idx += 1;
+                while idx < c_end && !owners[idx].is_linebreak && owners[idx].leaf_id == lid {
+                    b_end = owners[idx].byte_end;
+                    idx += 1;
+                }
+                let repl = if !placed_replacement {
+                    placed_replacement = true;
+                    replace.to_string()
+                } else {
+                    String::new()
+                };
+                text_edits[lid].push((b_start, b_end, repl));
+            }
+        }
+    }
+
+    fn apply_edits(
+        inlines: &mut Vec<Inline>,
+        text_edits: &[Vec<(usize, usize, String)>],
+        lb_edits: &[Option<String>],
+        cursor: &mut usize,
+    ) {
+        let mut i = 0;
+        while i < inlines.len() {
+            match &mut inlines[i] {
+                Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
+                    let id = *cursor;
+                    *cursor += 1;
+                    if !text_edits[id].is_empty() {
+                        let mut out = String::with_capacity(s.len());
+                        let mut pos = 0;
+                        for (bs, be, repl) in &text_edits[id] {
+                            out.push_str(&s[pos..*bs]);
+                            out.push_str(repl);
+                            pos = *be;
+                        }
+                        out.push_str(&s[pos..]);
+                        *s = out;
+                    }
+                    if s.is_empty() {
+                        inlines.remove(i);
+                        continue;
+                    }
+                    i += 1;
+                }
+                Inline::Emphasis(children) | Inline::Strong(children) => {
+                    apply_edits(children, text_edits, lb_edits, cursor);
+                    if children.is_empty() {
+                        inlines.remove(i);
+                        continue;
+                    }
+                    i += 1;
+                }
+                Inline::LineBreak => {
+                    let id = *cursor;
+                    *cursor += 1;
+                    if let Some(ref repl) = lb_edits[id] {
+                        if repl.is_empty() {
+                            inlines.remove(i);
+                            continue;
+                        }
+                        inlines[i] = Inline::Text(repl.clone());
+                    }
+                    i += 1;
+                }
+                Inline::Footnote(_) => {
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    let mut cursor = 0usize;
+    apply_edits(inlines, &text_edits, &lb_edits, &mut cursor);
+    footnote_hits + ranges.len()
+}
+
+/// Returns non-overlapping `(char_start, char_end)` match ranges in `s`, handling Unicode
+/// length-changing case folds safely without ever slicing mid-character.
+fn find_match_char_ranges(s: &str, find: &str, case_sensitive: bool) -> Vec<(usize, usize)> {
+    if find.is_empty() || s.is_empty() {
+        return Vec::new();
+    }
+    if case_sensitive {
+        let mut byte_to_char: Vec<(usize, usize)> = Vec::new();
+        for (ci, (bi, _)) in s.char_indices().enumerate() {
+            byte_to_char.push((bi, ci));
+        }
+        let total_chars = byte_to_char.len();
+        let to_char_idx = |byte_pos: usize| -> usize {
+            if byte_pos >= s.len() {
+                total_chars
+            } else {
+                byte_to_char
+                    .binary_search_by_key(&byte_pos, |&(b, _)| b)
+                    .map(|idx| byte_to_char[idx].1)
+                    .unwrap_or(total_chars)
+            }
+        };
+        let mut ranges = Vec::new();
+        let mut search_from = 0usize;
+        while let Some(rel) = s[search_from..].find(find) {
+            let bs = search_from + rel;
+            let be = bs + find.len();
+            ranges.push((to_char_idx(bs), to_char_idx(be)));
+            search_from = be;
+        }
+        return ranges;
+    }
+
+    let needle_chars: Vec<char> = find.to_lowercase().chars().collect();
+    if needle_chars.is_empty() {
+        return Vec::new();
+    }
+    let mut folded: Vec<char> = Vec::with_capacity(s.len());
+    let mut orig_char_idx: Vec<usize> = Vec::with_capacity(s.len());
+    let mut is_char_start: Vec<bool> = Vec::with_capacity(s.len());
+    let mut is_char_end: Vec<bool> = Vec::with_capacity(s.len());
+
+    for (ci, ch) in s.chars().enumerate() {
+        let lower: Vec<char> = ch.to_lowercase().collect();
+        let last_idx = lower.len().saturating_sub(1);
+        for (k, lc) in lower.into_iter().enumerate() {
+            folded.push(lc);
+            orig_char_idx.push(ci);
+            is_char_start.push(k == 0);
+            is_char_end.push(k == last_idx);
+        }
+    }
+
+    let nlen = needle_chars.len();
+    if folded.len() < nlen {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    let mut fi = 0usize;
+    while fi + nlen <= folded.len() {
+        if is_char_start[fi]
+            && is_char_end[fi + nlen - 1]
+            && folded[fi..fi + nlen] == needle_chars[..]
+        {
+            ranges.push((orig_char_idx[fi], orig_char_idx[fi + nlen - 1] + 1));
+            fi += nlen;
+        } else {
+            fi += 1;
+        }
+    }
+    ranges
 }
 
 fn replace_in_string(s: &mut String, find: &str, replace: &str, case_sensitive: bool) -> usize {
@@ -785,6 +1025,7 @@ pub fn smarten_text(input: &str) -> String {
 
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len() + 8);
+    let mut double_quote_open = false;
     let mut i = 0;
     while i < chars.len() {
         let ch = chars[i];
@@ -801,8 +1042,19 @@ pub fn smarten_text(input: &str) -> String {
             {
                 out.push('’');
             }
+            '“' => {
+                double_quote_open = true;
+                out.push('“');
+            }
+            '”' => {
+                double_quote_open = false;
+                out.push('”');
+            }
             '"' => {
-                if is_measurement_base(prev) && !next.is_some_and(char::is_alphanumeric) {
+                if !double_quote_open
+                    && is_measurement_base(prev)
+                    && !next.is_some_and(char::is_alphanumeric)
+                {
                     out.push('″');
                 } else {
                     let next_closes = next.is_none_or(|n| {
@@ -814,6 +1066,7 @@ pub fn smarten_text(input: &str) -> String {
                             p.is_whitespace()
                                 || matches!(p, '(' | '[' | '{' | '—' | '–' | '‘' | ':')
                         });
+                    double_quote_open = open;
                     out.push(if open { '“' } else { '”' });
                 }
             }
@@ -890,11 +1143,17 @@ mod tests {
             "’90s rock ’n’ roll, ’tis ’em"
         );
         assert_eq!(smarten_text("''But wait''"), "“But wait”");
+        assert_eq!(smarten_text("\"1999\""), "“1999”");
+        assert_eq!(
+            smarten_text("In \"1999\" we cut 12\" boards"),
+            "In “1999” we cut 12″ boards"
+        );
 
         // Strict idempotency on tricky / already-malformed inputs
         for sample in [
             "The Mysterious\"Philosopher\"",
             "29:\"Jobs\"",
+            "\"1999\"",
             "Cut 12\" x 5' 6\" board -- '90s 'tis ''hello''...",
             "An Ordinary Person“s Daily Life",
         ] {
@@ -902,6 +1161,29 @@ mod tests {
             let twice = smarten_text(&once);
             assert_eq!(once, twice, "smarten_text not idempotent on: {sample}");
         }
+    }
+
+    #[test]
+    fn replace_matches_across_emphasis_and_linebreak_boundaries() {
+        let mut blk = Block::Paragraph(vec![
+            Inline::Text("White Pigskin.—".into()),
+            Inline::Emphasis(vec![Inline::Text("Basle".into())]),
+            Inline::Text(", 1512.".into()),
+        ]);
+        assert_eq!(blk.plain_text(), "White Pigskin.—Basle, 1512.");
+        let n = replace_in_block(&mut blk, "—Basle, 1512", "—BASLE, 1512", true);
+        assert_eq!(n, 1);
+        assert_eq!(blk.plain_text(), "White Pigskin.—BASLE, 1512.");
+
+        // Double-space spanning Text(" ") + LineBreak must match just like read_chapter shows.
+        let mut lb_blk = Block::Paragraph(vec![
+            Inline::Text("SERIES ".into()),
+            Inline::LineBreak,
+            Inline::Text("OF BOOKS".into()),
+        ]);
+        assert_eq!(lb_blk.plain_text(), "SERIES  OF BOOKS");
+        assert_eq!(replace_in_block(&mut lb_blk, "  ", " ", true), 1);
+        assert_eq!(lb_blk.plain_text(), "SERIES OF BOOKS");
     }
 
     #[test]

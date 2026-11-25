@@ -208,13 +208,13 @@ impl Block {
                 caption,
             } => {
                 buf.push_str(&format!("[Image: {}]", asset_id.0));
-                if !alt.is_empty() {
-                    buf.push(' ');
-                    buf.push_str(alt);
-                }
                 if let Some(c) = caption {
                     buf.push_str(" — ");
                     buf.push_str(c);
+                } else if !alt.is_empty() {
+                    buf.push_str(" (alt: ");
+                    buf.push_str(alt);
+                    buf.push(')');
                 }
             }
         }
@@ -946,7 +946,7 @@ impl Default for LayoutSpec {
 
 /// One physical bindable volume — strictly decoupled from the literary hierarchy.
 /// Can span any chosen subset of literary nodes (including splitting inside a literary volume).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PhysicalBook {
     pub id: u32,
     pub title: String,

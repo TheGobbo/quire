@@ -69,6 +69,30 @@ pub fn effective_inline_box_mm(
     }
 }
 
+/// Verifies that raw image bytes can actually be decoded cleanly (catching truncated PNGs,
+/// garbage JPEGs, unsupported CMYK JPEGs, and malformed SVGs before Typst compile).
+/// Returns `Ok(Some((w, h)))` for valid raster images, `Ok(None)` for valid SVG, or `Err(reason)`.
+pub fn validate_image_bytes(mime: &str, bytes: &[u8]) -> Result<Option<(u32, u32)>, String> {
+    if bytes.is_empty() {
+        return Err("empty image file (0 bytes)".into());
+    }
+    if mime.eq_ignore_ascii_case("image/svg+xml") {
+        let txt = std::str::from_utf8(bytes)
+            .map_err(|_| "SVG asset is not valid UTF-8 text".to_string())?;
+        if !txt.contains("<svg") {
+            return Err("SVG asset is missing a root <svg> element".into());
+        }
+        return Ok(None);
+    }
+    let decoded = image::load_from_memory(bytes)
+        .map_err(|e| format!("failed to decode raster image: {e}"))?;
+    let (w, h) = (decoded.width(), decoded.height());
+    if w == 0 || h == 0 {
+        return Err("raster image has zero width or height".into());
+    }
+    Ok(Some((w, h)))
+}
+
 /// Inspects an image asset's pixel dimensions and computes its effective print DPI
 /// at the configured placement and trim geometry.
 pub fn inspect_image(
@@ -78,6 +102,20 @@ pub fn inspect_image(
     layout: &LayoutSpec,
 ) -> ImageDiagnostic {
     if asset.mime.eq_ignore_ascii_case("image/svg+xml") {
+        if let Err(reason) = validate_image_bytes(&asset.mime, &asset.bytes) {
+            return ImageDiagnostic {
+                asset_id: asset_id.clone(),
+                mime: asset.mime.clone(),
+                size_bytes: asset.bytes.len(),
+                width_px: None,
+                height_px: None,
+                placement: spec.placement,
+                grayscale: spec.grayscale,
+                effective_dpi: None,
+                severity: DpiSeverity::Critical,
+                note: Some(format!("unreadable SVG image: {reason}")),
+            };
+        }
         return ImageDiagnostic {
             asset_id: asset_id.clone(),
             mime: asset.mime.clone(),
@@ -92,30 +130,35 @@ pub fn inspect_image(
         };
     }
 
-    let dims = image::ImageReader::new(Cursor::new(&asset.bytes))
-        .with_guessed_format()
-        .ok()
-        .and_then(|r| r.into_dimensions().ok());
-
-    let Some((w_px, h_px)) = dims else {
-        return ImageDiagnostic {
-            asset_id: asset_id.clone(),
-            mime: asset.mime.clone(),
-            size_bytes: asset.bytes.len(),
-            width_px: None,
-            height_px: None,
-            placement: spec.placement,
-            grayscale: spec.grayscale,
-            effective_dpi: None,
-            severity: DpiSeverity::Low,
-            note: Some("could not decode raster dimensions".into()),
-        };
+    let (w_px, h_px) = match validate_image_bytes(&asset.mime, &asset.bytes) {
+        Ok(Some(dims)) => dims,
+        Ok(None) => unreachable!("non-SVG image always returns raster dimensions"),
+        Err(reason) => {
+            return ImageDiagnostic {
+                asset_id: asset_id.clone(),
+                mime: asset.mime.clone(),
+                size_bytes: asset.bytes.len(),
+                width_px: None,
+                height_px: None,
+                placement: spec.placement,
+                grayscale: spec.grayscale,
+                effective_dpi: None,
+                severity: DpiSeverity::Critical,
+                note: Some(format!(
+                    "undecodable raster image ({reason}); replace or set placement to 'hidden'"
+                )),
+            };
+        }
     };
 
     let body_w_mm =
         (layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm).max(10.0);
     let body_h_mm =
         (layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm).max(10.0);
+    let has_caption = spec
+        .caption_override
+        .as_deref()
+        .is_some_and(|c| !c.trim().is_empty());
 
     let (target_w_mm, target_h_mm) = match spec.placement {
         ImagePlacement::Hidden => {
@@ -139,17 +182,17 @@ pub fn inspect_image(
                 body_w_mm,
                 body_h_mm,
                 spec,
-                spec.caption_override
-                    .as_deref()
-                    .is_some_and(|c| !c.trim().is_empty()),
+                has_caption,
             );
             (actual_w, actual_h.unwrap_or(body_h_mm * 0.82))
         }
         ImagePlacement::FullPagePlate => {
+            // Match Typst's exact plate height budget (94% uncaptioned, 86% with caption).
+            let plate_h_mm = body_h_mm * if has_caption { 0.86 } else { 0.94 };
             let aspect = f64::from(h_px) / f64::from(w_px.max(1));
-            let w_from_h = body_h_mm / aspect.max(1e-6);
+            let w_from_h = plate_h_mm / aspect.max(1e-6);
             if w_from_h <= body_w_mm {
-                (w_from_h, body_h_mm)
+                (w_from_h, plate_h_mm)
             } else {
                 (body_w_mm, body_w_mm * aspect)
             }

@@ -24,8 +24,8 @@ use crate::model::{
 };
 use crate::structure::{
     PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, estimate_volume_metrics,
-    group_literary_nodes, set_physical_splits, summarize_volumes, ungroup_literary_node,
-    update_node_metadata,
+    group_literary_nodes, set_physical_splits, summarize_volumes, unassigned_non_boilerplate_nodes,
+    ungroup_literary_node, update_node_metadata,
 };
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::{
@@ -37,7 +37,7 @@ use crate::typeset::{
 /// compiles an entire unsplit 2.7M-word webnovel as one 8,000-page book.
 pub const MAX_COMPILE_WORDS: usize = 450_000;
 pub const MAX_COMPILE_EST_PAGES: usize = 1_500;
-const MAX_UNDO_DEPTH: usize = 15;
+const MAX_UNDO_DEPTH: usize = 30;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeSummary {
@@ -67,6 +67,8 @@ pub struct StructureReport {
     pub boilerplate_candidates: Vec<BoilerplateCandidate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub import_warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     pub tree_truncated: bool,
     pub tree: Vec<NodeSummary>,
 }
@@ -185,6 +187,8 @@ pub struct NudgeReport {
     pub before_sheets: usize,
     pub after_sheets: usize,
     pub actions: Vec<NudgeAction>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Lightweight project state snapshot for undo (omits binary `AssetStore` buffers).
@@ -507,6 +511,17 @@ impl QuireSession {
             &work.tree[tree_offset..slice_end]
         };
 
+        let mut warnings = Vec::new();
+        let unassigned = unassigned_non_boilerplate_nodes(project);
+        if !unassigned.is_empty() {
+            let sample: Vec<String> = unassigned.iter().take(5).map(u32::to_string).collect();
+            warnings.push(format!(
+                "{} non-boilerplate chapter(s) are not assigned to any physical volume (e.g. node_id: {})",
+                unassigned.len(),
+                sample.join(", ")
+            ));
+        }
+
         Ok(StructureReport {
             quire_version: QUIRE_VERSION,
             title: work.metadata.title.clone(),
@@ -523,6 +538,7 @@ impl QuireSession {
             volumes: summarize_volumes(project),
             boilerplate_candidates: detect_boilerplate(work),
             import_warnings: work.import_warnings.clone(),
+            warnings,
             tree_truncated: slice_end < total_top,
             tree: slice.iter().map(summarize_node).collect(),
         })
@@ -627,13 +643,19 @@ impl QuireSession {
     ) -> Result<Vec<VolumeEstimate>, SessionError> {
         let sw = Stopwatch::start();
         let snap = self.capture_snapshot("set_physical_splits");
+        let mut changed = false;
         let res = (|| {
             let project = self.project_mut()?;
+            let before_vols = project.volumes.clone();
             let out = set_physical_splits(project, specs).map_err(SessionError::InvalidInput)?;
-            self.compiled_cache.clear();
+            changed = project.volumes != before_vols;
+            if changed {
+                self.compiled_cache.clear();
+            }
             Ok(out)
         })();
         if res.is_ok()
+            && changed
             && let Some(s) = snap
         {
             self.push_snapshot(s);
@@ -655,8 +677,10 @@ impl QuireSession {
     ) -> Result<Vec<VolumeEstimate>, SessionError> {
         let sw = Stopwatch::start();
         let snap = self.capture_snapshot("auto_split_volumes");
+        let mut changed = false;
         let res = (|| {
             let project = self.project_mut()?;
+            let before_vols = project.volumes.clone();
             let raw_ids = node_ids.unwrap_or_else(|| project.work.default_book_node_ids());
             let ids = project
                 .work
@@ -672,10 +696,14 @@ impl QuireSession {
                 respect_containers,
             )
             .map_err(SessionError::InvalidInput)?;
-            self.compiled_cache.clear();
+            changed = project.volumes != before_vols;
+            if changed {
+                self.compiled_cache.clear();
+            }
             Ok(out)
         })();
         if res.is_ok()
+            && changed
             && let Some(s) = snap
         {
             self.push_snapshot(s);
@@ -789,6 +817,14 @@ impl QuireSession {
         };
         let res = (|| {
             let project = self.project_mut()?;
+            if case_sensitive && find == replace {
+                return Ok(ReplaceReport {
+                    dry_run,
+                    replacements: 0,
+                    affected_nodes: Vec::new(),
+                    samples: Vec::new(),
+                });
+            }
             let report = replace_text(
                 &mut project.work,
                 scope,
@@ -1176,10 +1212,28 @@ impl QuireSession {
         } else {
             self.capture_snapshot("nudge_trailing_pages")
         };
+        let mut committed_any = false;
         let res = (|| {
+            if !max_leading_delta_pt.is_finite() || !(0.0..=3.0).contains(&max_leading_delta_pt) {
+                return Err(SessionError::InvalidInput(format!(
+                    "max_leading_delta_pt must be between 0.0 and 3.0 (got {max_leading_delta_pt})"
+                )));
+            }
+            if !max_tracking_em.is_finite() || !(0.0..=0.05).contains(&max_tracking_em) {
+                return Err(SessionError::InvalidInput(format!(
+                    "max_tracking_em must be between 0.0 and 0.05 (got {max_tracking_em})"
+                )));
+            }
             let before = self.compile_and_inspect(volume_id)?;
+            let is_same_page = self
+                .project()?
+                .volume(volume_id)
+                .ok_or(SessionError::VolumeNotFound(volume_id))?
+                .layout
+                .chapter_start
+                == ChapterStart::SamePage;
 
-            let max_lead = max_leading_delta_pt.abs().clamp(0.1, 1.2);
+            let max_lead = max_leading_delta_pt.abs().clamp(0.0, 1.2);
             let max_track = max_tracking_em.abs().clamp(0.0, 0.025);
 
             // Look up chapter page lengths so long chapters receive a proportionally gentler nudge.
@@ -1190,25 +1244,33 @@ impl QuireSession {
                 .collect();
 
             let mut planned: Vec<(NodeId, String, usize, f64, f64)> = Vec::new();
-            for stp in &before.short_trailing_pages {
-                let ch_pages = pages_by_chapter
-                    .get(&stp.node_id)
-                    .copied()
-                    .unwrap_or(4)
-                    .max(2) as f64;
-                // Gentle target: ~0.08–0.12 pt per trailing line distributed over chapter length.
-                let needed_lead =
-                    ((stp.trailing_lines as f64 * 0.65) / ch_pages).clamp(0.12, max_lead);
-                let frac = (needed_lead / max_lead).clamp(0.25, 1.0);
-                let lead_delta = -((needed_lead * 100.0).round() / 100.0);
-                let track_delta = -((max_track * frac * 10000.0).round() / 10000.0);
-                planned.push((
-                    stp.node_id,
-                    stp.title.clone(),
-                    stp.trailing_lines,
-                    lead_delta,
-                    track_delta,
-                ));
+            if max_lead > 1e-6 || max_track > 1e-6 {
+                for stp in &before.short_trailing_pages {
+                    let ch_pages = pages_by_chapter
+                        .get(&stp.node_id)
+                        .copied()
+                        .unwrap_or(4)
+                        .max(2) as f64;
+                    let raw_lead = (stp.trailing_lines as f64 * 0.65) / ch_pages;
+                    let (lead_delta, frac) = if max_lead > 1e-6 {
+                        let min_lead = 0.12_f64.min(max_lead);
+                        let needed_lead = raw_lead.clamp(min_lead, max_lead);
+                        let f = (needed_lead / max_lead).clamp(0.25, 1.0);
+                        (-((needed_lead * 100.0).round() / 100.0), f)
+                    } else {
+                        (0.0, (raw_lead / 0.5).clamp(0.25, 1.0))
+                    };
+                    let track_delta = -((max_track * frac * 10000.0).round() / 10000.0);
+                    if lead_delta.abs() > 1e-6 || track_delta.abs() > 1e-6 {
+                        planned.push((
+                            stp.node_id,
+                            stp.title.clone(),
+                            stp.trailing_lines,
+                            lead_delta,
+                            track_delta,
+                        ));
+                    }
+                }
             }
 
             if planned.is_empty() {
@@ -1217,11 +1279,12 @@ impl QuireSession {
                     volume_id,
                     before_pages: before.total_pages,
                     after_pages: before.total_pages,
-                    before_short_trailing: 0,
-                    after_short_trailing: 0,
+                    before_short_trailing: before.short_trailing_pages.len(),
+                    after_short_trailing: before.short_trailing_pages.len(),
                     before_sheets: before.signature_plan.total_sheets,
                     after_sheets: before.signature_plan.total_sheets,
                     actions: Vec::new(),
+                    warnings: Vec::new(),
                 });
             }
 
@@ -1258,7 +1321,7 @@ impl QuireSession {
                 .map(|s| s.node_id)
                 .collect();
 
-            let actions: Vec<NudgeAction> = planned
+            let mut actions: Vec<NudgeAction> = planned
                 .iter()
                 .map(|(nid, title, lines, ld, td)| NudgeAction {
                     node_id: *nid,
@@ -1269,6 +1332,22 @@ impl QuireSession {
                     resolved: !remaining_ids.contains(nid),
                 })
                 .collect();
+
+            let mut warnings = Vec::new();
+            // Under `chapter_start = same_page`, tightening earlier chapters reflows downstream chapters
+            // and can create as many new short pages as it removes. Guard against non-improving churn.
+            let same_page_no_net_gain = is_same_page
+                && after_pass1.short_trailing_pages.len() >= before.short_trailing_pages.len();
+            if same_page_no_net_gain {
+                warnings.push(format!(
+                    "chapter_start is 'same_page' and nudging did not reduce total short trailing pages ({} -> {}); skipped committing overrides to avoid reshuffling downstream chapters",
+                    before.short_trailing_pages.len(),
+                    after_pass1.short_trailing_pages.len()
+                ));
+                for act in &mut actions {
+                    act.resolved = false;
+                }
+            }
 
             let resolved_actions: Vec<&NudgeAction> =
                 actions.iter().filter(|a| a.resolved).collect();
@@ -1286,6 +1365,7 @@ impl QuireSession {
                         entry.leading_delta_pt = act.leading_delta_pt;
                         entry.tracking_em = act.tracking_em;
                     }
+                    committed_any = true;
                     if had_unresolved {
                         self.compiled_cache.remove(&volume_id);
                         self.compile_and_inspect(volume_id)?
@@ -1296,6 +1376,8 @@ impl QuireSession {
                 } else {
                     before.clone()
                 }
+            } else if same_page_no_net_gain {
+                before.clone()
             } else {
                 after_pass1
             };
@@ -1310,11 +1392,12 @@ impl QuireSession {
                 before_sheets: before.signature_plan.total_sheets,
                 after_sheets: final_after.signature_plan.total_sheets,
                 actions,
+                warnings,
             })
         })();
-        if let Ok(ref r) = res
+        if res.is_ok()
             && !dry_run
-            && r.actions.iter().any(|a| a.resolved)
+            && committed_any
             && let Some(s) = snap
         {
             self.push_snapshot(s);
@@ -1347,23 +1430,28 @@ impl QuireSession {
             let vol = project
                 .volume(volume_id)
                 .ok_or(SessionError::VolumeNotFound(volume_id))?;
+            let vol_expanded = project
+                .work
+                .expand_node_ids(&vol.node_ids)
+                .map_err(SessionError::InvalidInput)?;
             let target_id = match node_id {
                 Some(id) => {
                     let expanded = project
                         .work
                         .expand_node_ids(&[id])
                         .map_err(SessionError::InvalidInput)?;
-                    *expanded.first().ok_or(SessionError::NodeNotFound(id.0))?
+                    let first = *expanded.first().ok_or(SessionError::NodeNotFound(id.0))?;
+                    if !vol_expanded.contains(&first) {
+                        return Err(SessionError::InvalidInput(format!(
+                            "node {} is not assigned to physical volume {volume_id}",
+                            id.0
+                        )));
+                    }
+                    first
                 }
-                None => {
-                    let expanded = project
-                        .work
-                        .expand_node_ids(&vol.node_ids)
-                        .map_err(SessionError::InvalidInput)?;
-                    *expanded
-                        .first()
-                        .ok_or(SessionError::EmptyVolume(volume_id))?
-                }
+                None => *vol_expanded
+                    .first()
+                    .ok_or(SessionError::EmptyVolume(volume_id))?,
             };
             let node = project
                 .work
@@ -1421,7 +1509,7 @@ impl QuireSession {
                 });
             }
 
-            let compiled = compile_book_with_library(
+            let mut compiled = compile_book_with_library(
                 &project.work,
                 vol,
                 &self.fonts,
@@ -1430,6 +1518,16 @@ impl QuireSession {
                 &project.image_overrides,
                 &vol.imposition,
             )?;
+
+            let unassigned = unassigned_non_boilerplate_nodes(project);
+            if !unassigned.is_empty() {
+                let sample: Vec<String> = unassigned.iter().take(5).map(u32::to_string).collect();
+                compiled.diagnostics.warnings.push(format!(
+                    "{} non-boilerplate chapter(s) are not assigned to any physical volume (e.g. node_id: {})",
+                    unassigned.len(),
+                    sample.join(", ")
+                ));
+            }
 
             let diag = compiled.diagnostics.clone();
             self.compiled_cache.insert(volume_id, compiled);

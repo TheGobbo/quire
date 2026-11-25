@@ -237,7 +237,7 @@ pub fn analyze_document(
         .clamp(1, crate::impose::MAX_SHEETS_PER_SIGNATURE)
         * 4;
     let rem = total_pages % full_sig_pages;
-    let signature_overflow_pages = if total_pages > full_sig_pages && (1..=4).contains(&rem) {
+    let signature_overflow_pages = if total_pages > full_sig_pages && rem > 0 {
         Some(rem)
     } else {
         None
@@ -256,6 +256,27 @@ pub fn analyze_document(
         warnings.push(format!(
             "inner gutter margin ({:.1} mm) is narrow for a {:.1} mm spine (>= {:.1} mm recommended so text stays legible near the fold)",
             book.layout.margin_inner_mm, estimated_spine_mm, min_safe_gutter_mm
+        ));
+    }
+    if book.layout.margin_outer_mm < 5.0
+        || book.layout.margin_top_mm < 5.0
+        || book.layout.margin_bottom_mm < 5.0
+    {
+        warnings.push(format!(
+            "outer/top/bottom margins ({:.1}/{:.1}/{:.1} mm) are below 5.0 mm; text may reach the trim edge or unprintable printer dead zone",
+            book.layout.margin_outer_mm, book.layout.margin_top_mm, book.layout.margin_bottom_mm
+        ));
+    }
+    let half_sheet_w = imposition.sheet_width_mm * 0.5;
+    if book.layout.trim_width_mm > half_sheet_w + 0.2
+        || book.layout.trim_height_mm > imposition.sheet_height_mm + 0.2
+    {
+        warnings.push(format!(
+            "trim size ({:.1}×{:.1} mm) exceeds half of the configured imposition sheet ({:.1}×{:.1} mm); impose_pdf will scale pages down instead of printing 1:1",
+            book.layout.trim_width_mm,
+            book.layout.trim_height_mm,
+            half_sheet_w,
+            imposition.sheet_height_mm
         ));
     }
     for node in nodes {
@@ -284,7 +305,7 @@ pub fn analyze_document(
 }
 
 /// Flags any text line extending noticeably past the outer/right page margin or trim edge.
-fn detect_line_overflows(
+pub(crate) fn detect_line_overflows(
     document: &PagedDocument,
     layout: &LayoutSpec,
     warnings: &mut Vec<String>,
