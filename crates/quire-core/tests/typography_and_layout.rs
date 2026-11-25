@@ -1565,4 +1565,141 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
         sess.get_volume_settings(1).unwrap().layout.page_direction,
         PageDirection::Ltr
     );
+
+    // 6. F2a-01 / F2c-01 (indent_em = 0.0 -> 0 false widows), F3b-JA2-02 (same_page shared page
+    //    not flagged in short_trailing_pages), F1b-ILL-01/03 (paired caption + height-budget clamping),
+    //    and B3b-01 (legacy LTR archive of RTL book warns in inspect_structure).
+    let long_para = Block::Paragraph(vec![Inline::Text(
+        "The bookbinder folded crisp rag paper carefully along the grain, pressing each signature flat with a bone folder before sewing on linen tapes. "
+            .repeat(6),
+    )]);
+    let flow_work = Work {
+        metadata: WorkMetadata {
+            title: "Flow & Captions".into(),
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![
+                    long_para.clone(),
+                    long_para.clone(),
+                    long_para.clone(),
+                    long_para.clone(),
+                    long_para.clone(),
+                ],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "Chapter 2".into(),
+                blocks: vec![long_para.clone(), long_para],
+                children: Vec::new(),
+            },
+        ],
+        ..Default::default()
+    };
+    let mut flow_book = Project::from_work(flow_work.clone()).volumes[0].clone();
+    flow_book.layout.include_title_page = false;
+    flow_book.layout.indent_em = 0.0;
+    flow_book.layout.chapter_start = ChapterStart::SamePage;
+    let (_, flow_diag, _) = compile_document_with_library(
+        &flow_work,
+        &flow_book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &BTreeMap::new(),
+        &flow_book.imposition,
+    )
+    .unwrap();
+    assert!(
+        flow_diag.widows_and_orphans.is_empty(),
+        "indent_em = 0.0 must not emit false widows: {:?}",
+        flow_diag.widows_and_orphans
+    );
+    assert!(
+        !flow_diag
+            .short_trailing_pages
+            .iter()
+            .any(|s| s.node_id == NodeId(1)),
+        "chapter 1 sharing its end page with chapter 2 under same_page must not be flagged short: {:?}",
+        flow_diag.short_trailing_pages
+    );
+
+    // F1b-ILL-01 / F1b-ILL-03: Tall portrait image paired with a following "Fig. 1." caption
+    // uses the captioned height budget and reports clamping when width_percent is height-limited.
+    let mut tall_cap_assets = AssetStore::default();
+    tall_cap_assets.insert(
+        "OEBPS/tall_fig.png",
+        "image/png",
+        common::make_png(400, 1200),
+    );
+    let tall_cap_work = Work {
+        metadata: WorkMetadata {
+            title: "Illustrated".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Ch 1".into(),
+            blocks: vec![
+                Block::Image {
+                    asset_id: AssetId("OEBPS/tall_fig.png".into()),
+                    alt: "Tall figure".into(),
+                    caption: None,
+                },
+                Block::Paragraph(vec![Inline::Text("Fig. 1. Tall portrait diagram.".into())]),
+            ],
+            children: Vec::new(),
+        }],
+        assets: tall_cap_assets,
+        ..Default::default()
+    };
+    let mut tall_cap_sess = common::make_session(tall_cap_work, true).unwrap();
+    tall_cap_sess
+        .configure_image(
+            AssetId("OEBPS/tall_fig.png".into()),
+            quire_core::model::ImageSpecPatch {
+                width_percent: Some(100.0),
+                cap_to_natural_size: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let img_diags = tall_cap_sess.inspect_images(1).unwrap();
+    assert!(
+        img_diags[0]
+            .note
+            .as_deref()
+            .is_some_and(|n| n.contains("clamped") && n.contains("page height budget")),
+        "expected height-budget clamp note on tall 100%-width image with paired caption: {:?}",
+        img_diags[0]
+    );
+    assert!(
+        img_diags[0].effective_dpi.is_some_and(|dpi| dpi > 220.0),
+        "paired Fig. 1. caption must tighten height budget so effective DPI matches compile_book (~234 DPI, not ~206 uncaptioned): {:?}",
+        img_diags[0]
+    );
+
+    // B3b-01: Legacy pre-RTL archive of an Arabic book loaded with ltr/ltr warns in inspect_structure.
+    let mut legacy_ar_proj = Project::from_work(ar_work);
+    legacy_ar_proj.volumes[0].layout.text_direction = TextDirection::Ltr;
+    legacy_ar_proj.volumes[0].layout.page_direction = PageDirection::Ltr;
+    legacy_ar_proj.volumes[0].imposition.page_direction = PageDirection::Ltr;
+    let legacy_bytes = quire_core::archive::export_project_archive(&legacy_ar_proj).unwrap();
+    let mut legacy_sess = quire_core::session::QuireSession::new();
+    let legacy_report = legacy_sess.load_project_archive(&legacy_bytes).unwrap();
+    assert!(
+        legacy_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("is right-to-left") && w.contains("older archive")),
+        "expected legacy RTL archive warning in inspect_structure, got {:?}",
+        legacy_report.warnings
+    );
 }

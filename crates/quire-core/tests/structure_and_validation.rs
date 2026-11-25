@@ -526,4 +526,26 @@ fn oom_compile_guard_rejects_oversized_extreme_layouts_and_bounds_giant_preview(
         cjk_est >= 35 && cjk_est >= latin_est * 2,
         "CJK wide chars must estimate >= 2x equal-char Latin ({cjk_est} vs {latin_est} est. pages)"
     );
+
+    // 4) B2c-ko-01: auto_split_volumes(respect_containers: true) warns explicitly when an
+    //    oversize container exceeds target_pages and must be split across physical volumes.
+    let mut big_container_sess = common::make_session(make_flat_work(12, 3_500), false).unwrap();
+    let all_ids: Vec<NodeId> = (1..=12).map(NodeId).collect();
+    big_container_sess
+        .group_literary(NodeKind::Volume, "Oversize Volume I".into(), &all_ids)
+        .unwrap();
+    let vols = big_container_sess
+        .auto_split_volumes(None, 40, Some("Big Book"), None, true)
+        .unwrap();
+    assert!(
+        vols.len() >= 2,
+        "oversize container must split across >= 2 physical volumes"
+    );
+    assert!(
+        vols.iter()
+            .flat_map(|v| &v.warnings)
+            .any(|w| w.contains("Oversize Volume I") && w.contains("exceeded target_pages")),
+        "expected oversize container split warning, got {:?}",
+        vols.iter().map(|v| &v.warnings).collect::<Vec<_>>()
+    );
 }

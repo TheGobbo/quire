@@ -2804,3 +2804,45 @@ fn mime_to_ext(mime: &str) -> &'static str {
         _ => "bin",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_fallback_skips_competing_same_script_families_when_primary_covers_script() {
+        let mut reg = FontRegistry::new();
+        let loaded_serif =
+            std::fs::read("/usr/share/fonts/truetype/noto/NotoSerifThai-Regular.ttf")
+                .map(|b| reg.add_font_bytes(b))
+                .unwrap_or(0);
+        let loaded_sans = std::fs::read("/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf")
+            .or_else(|_| std::fs::read("/usr/share/fonts/truetype/noto/NotoLoopedThai-Regular.ttf"))
+            .map(|b| reg.add_font_bytes(b))
+            .unwrap_or(0);
+        let loaded_latin =
+            std::fs::read("/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf")
+                .map(|b| reg.add_font_bytes(b))
+                .unwrap_or(0);
+        if loaded_serif == 0 || loaded_sans == 0 || loaded_latin == 0 {
+            return;
+        }
+
+        // Primary covers Thai -> competing Sans/Looped Thai fallback must NOT be appended.
+        let expr_primary_thai = build_font_list_expr("Noto Serif Thai", Some("th"), Some(&reg));
+        assert!(expr_primary_thai.contains("Noto Serif Thai"));
+        assert!(
+            !expr_primary_thai.contains("Noto Sans Thai")
+                && !expr_primary_thai.contains("Noto Looped Thai"),
+            "competing same-script fallback should not be appended when primary covers script: {expr_primary_thai}"
+        );
+
+        // Primary is Latin (lacks Thai) -> appends ONLY the first preferred Thai fallback, not multiple.
+        let expr_latin = build_font_list_expr("Liberation Serif", Some("th"), Some(&reg));
+        assert!(expr_latin.contains("Noto Serif Thai"));
+        assert!(
+            !expr_latin.contains("Noto Sans Thai") && !expr_latin.contains("Noto Looped Thai"),
+            "fallback list should stop after first loaded same-script family: {expr_latin}"
+        );
+    }
+}
