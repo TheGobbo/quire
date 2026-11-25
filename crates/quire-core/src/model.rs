@@ -290,6 +290,10 @@ pub struct Work {
     pub metadata: WorkMetadata,
     pub tree: Vec<LiteraryNode>,
     pub assets: AssetStore,
+    /// Non-fatal warnings recorded during source ingestion (encoding fallbacks, missing/remote
+    /// images, DRM declarations, duplicate spine entries, etc.) so nothing is dropped silently.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub import_warnings: Vec<String>,
 }
 
 impl Work {

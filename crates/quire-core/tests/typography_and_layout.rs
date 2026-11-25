@@ -44,6 +44,7 @@ fn exact_baseline_leading_and_chapter_top_space_measured_on_frames() {
             children: Vec::new(),
         }],
         assets: AssetStore::default(),
+        ..Default::default()
     };
 
     let measure = |leading_pt: f64, top_space_mm: f64| -> (f64, f64) {
@@ -190,6 +191,7 @@ fn literary_dividers_multilevel_toc_blank_versos_and_rich_blocks() {
             ],
         }],
         assets: AssetStore::default(),
+        ..Default::default()
     };
 
     let book = PhysicalBook {
@@ -331,6 +333,7 @@ fn drop_cap_preserves_inlines_and_next_paragraph_indent_plus_woodcut_mode() {
             children: Vec::new(),
         }],
         assets: AssetStore::default(),
+        ..Default::default()
     };
 
     let layout = LayoutSpec {
@@ -576,6 +579,7 @@ fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
             children: Vec::new(),
         }],
         assets,
+        ..Default::default()
     };
     let mut overrides = BTreeMap::new();
     overrides.insert(
@@ -674,6 +678,7 @@ fn chapter_start_modes_preview_chapter_nudge_and_layout_warnings() {
             })
             .collect(),
         assets: AssetStore::default(),
+        ..Default::default()
     };
 
     let Some(mut session) = common::make_session(work, true) else {
@@ -788,6 +793,7 @@ fn chapter_start_modes_preview_chapter_nudge_and_layout_warnings() {
             },
         ],
         assets: AssetStore::default(),
+        ..Default::default()
     };
     let Some(mut w_session) = common::make_session(warned_work, true) else {
         return;

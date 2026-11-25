@@ -1857,8 +1857,11 @@ dependencies = [
 name = "quire-import-epub"
 version = "2026.11.24"
 dependencies = [
+ "base64 0.22.1",
+ "image",
  "quick-xml 0.42.0",
  "quire-core",
+ "unicode-normalization",
  "zip",
 ]
 

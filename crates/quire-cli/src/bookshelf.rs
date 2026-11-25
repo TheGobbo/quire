@@ -321,6 +321,7 @@ mod tests {
                 children: Vec::new(),
             }],
             assets: AssetStore::default(),
+            ..Default::default()
         };
         let mut s = QuireSession::new();
         let bytes = export_project_archive(&Project::from_work(work)).unwrap();

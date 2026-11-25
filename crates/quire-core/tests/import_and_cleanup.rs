@@ -51,6 +51,7 @@ fn sample_cleanup_work() -> Work {
             ],
         }],
         assets: AssetStore::default(),
+        ..Default::default()
     }
 }
 
@@ -350,6 +351,7 @@ fn boilerplate_detection_preserves_editorial_matter_and_plates() {
             },
         ],
         assets: AssetStore::default(),
+        ..Default::default()
     };
 
     let default_ids = work.default_book_node_ids();

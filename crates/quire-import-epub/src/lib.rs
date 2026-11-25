@@ -1,9 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 
+use base64::Engine as _;
 use quick_xml::Reader;
 use quick_xml::escape::unescape;
 use quick_xml::events::{BytesStart, Event};
+use unicode_normalization::UnicodeNormalization;
 use zip::ZipArchive;
 
 use quire_core::importer::{ImportError, Importer};
@@ -28,6 +30,34 @@ impl ZipBudget {
     }
 }
 
+/// Pre-indexed ZIP entry names supporting exact lookup plus Unicode NFC/NFD fallback.
+struct ZipIndex {
+    exact: HashSet<String>,
+    by_nfc: HashMap<String, String>,
+}
+
+impl ZipIndex {
+    fn build<R: Read + std::io::Seek>(archive: &ZipArchive<R>) -> Self {
+        let mut exact = HashSet::with_capacity(archive.len());
+        let mut by_nfc = HashMap::with_capacity(archive.len());
+        for name in archive.file_names().flatten() {
+            let owned = name.into_owned();
+            let norm_nfc: String = normalize_path(&owned).nfc().collect();
+            by_nfc.entry(norm_nfc).or_insert_with(|| owned.clone());
+            exact.insert(owned);
+        }
+        Self { exact, by_nfc }
+    }
+
+    fn resolve<'a>(&'a self, normalized_path: &'a str) -> Option<&'a str> {
+        if self.exact.contains(normalized_path) {
+            return Some(normalized_path);
+        }
+        let key: String = normalized_path.nfc().collect();
+        self.by_nfc.get(&key).map(String::as_str)
+    }
+}
+
 /// v1 EPUB importer (supports EPUB 2 NCX and EPUB 3 Nav, per-file chapters and fragment-split multi-chapter XHTML).
 pub struct EpubImporter;
 
@@ -44,14 +74,31 @@ impl Importer for EpubImporter {
     fn import(&self, bytes: &[u8]) -> Result<Work, ImportError> {
         let mut archive = ZipArchive::new(Cursor::new(bytes))
             .map_err(|e| ImportError::InvalidArchive(e.to_string()))?;
+        let zip_index = ZipIndex::build(&archive);
         let mut budget = ZipBudget::new();
+        let mut import_warnings: Vec<String> = Vec::new();
 
-        let opf_path = parse_container_opf_path(&mut archive, &mut budget)?;
+        check_drm_encryption(&mut archive, &zip_index, &mut budget, &mut import_warnings);
+
+        let opf_path =
+            parse_container_opf_path(&mut archive, &zip_index, &mut budget, &mut import_warnings)?;
         let opf_dir = parent_dir(&opf_path);
-        let opf_xml = read_zip_string(&mut archive, &opf_path, &mut budget)?;
+        let opf_xml = read_zip_string(
+            &mut archive,
+            &zip_index,
+            &opf_path,
+            &mut budget,
+            &mut import_warnings,
+        )?;
         let opf = parse_opf(&opf_xml, &opf_dir)?;
 
-        let toc_entries = load_toc(&mut archive, &opf, &mut budget);
+        let toc_entries = load_toc(
+            &mut archive,
+            &zip_index,
+            &opf,
+            &mut budget,
+            &mut import_warnings,
+        );
         let mut toc_by_file: HashMap<String, Vec<TocEntry>> = HashMap::new();
         for entry in toc_entries {
             toc_by_file
@@ -64,13 +111,24 @@ impl Importer for EpubImporter {
             metadata: opf.metadata,
             tree: Vec::new(),
             assets: Default::default(),
+            import_warnings: Vec::new(),
         };
 
         let mut next_node_id = 1u32;
         let mut seen_assets: HashMap<String, AssetId> = HashMap::new();
+        let mut seen_spine_idrefs: HashSet<&str> = HashSet::new();
+        let mut seen_titles: HashSet<String> = HashSet::new();
+        let mut linked_image_targets: HashMap<AssetId, String> = HashMap::new();
+        let mut lightbox_full_images: HashMap<String, AssetId> = HashMap::new();
+        let mut data_uri_seq = 0usize;
         let mut raw_buf = Vec::with_capacity(32 * 1024);
 
         for idref in &opf.spine {
+            if !seen_spine_idrefs.insert(idref.as_str()) {
+                import_warnings.push(format!(
+                    "OPF spine repeats itemref '{idref}'; duplicate chapter content imported"
+                ));
+            }
             let Some(item) = opf.manifest.get(idref) else {
                 return Err(ImportError::InvalidStructure(format!(
                     "spine references unknown manifest idref '{idref}'"
@@ -81,8 +139,14 @@ impl Importer for EpubImporter {
             }
 
             raw_buf.clear();
-            read_zip_into(&mut archive, &item.path, &mut raw_buf, &mut budget)?;
-            let xhtml = String::from_utf8_lossy(&raw_buf);
+            read_zip_into(
+                &mut archive,
+                &zip_index,
+                &item.path,
+                &mut raw_buf,
+                &mut budget,
+            )?;
+            let xhtml = decode_xml_bytes(&raw_buf, &item.path, &mut import_warnings);
             let file_dir = parent_dir(&item.path);
             let file_toc = toc_by_file.get(&item.path);
 
@@ -123,20 +187,41 @@ impl Importer for EpubImporter {
                     None
                 },
                 &mut archive,
+                &zip_index,
                 &mut budget,
                 &opf.manifest_by_path,
                 &mut work.assets,
                 &mut seen_assets,
+                &mut data_uri_seq,
+                &mut linked_image_targets,
+                &mut import_warnings,
             )?;
 
             for (sec_idx, sec) in sections.into_iter().enumerate() {
                 if sec.blocks.is_empty() && sec.title.is_empty() {
                     continue;
                 }
+                if sec.is_lightbox_wrapper
+                    && sec.blocks.len() == 1
+                    && let Block::Image { ref asset_id, .. } = sec.blocks[0]
+                {
+                    lightbox_full_images.insert(item.path.clone(), asset_id.clone());
+                }
                 if sec.is_continuation
                     && sec_idx == 0
                     && let Some(prev) = work.tree.last_mut()
                     && prev.kind == NodeKind::Chapter
+                {
+                    prev.blocks.extend(sec.blocks);
+                    continue;
+                }
+                // Merge a heading-less table-only TOC continuation whose `<title>` duplicates an
+                // earlier chapter onto the immediately preceding empty TOC node (e.g. Gutenberg PT "INDICE").
+                if sec.used_html_title_fallback
+                    && seen_titles.contains(&sec.title)
+                    && let Some(prev) = work.tree.last_mut()
+                    && prev.blocks.is_empty()
+                    && is_toc_title(&prev.title)
                 {
                     prev.blocks.extend(sec.blocks);
                     continue;
@@ -152,6 +237,7 @@ impl Importer for EpubImporter {
                     classify_node(&item.path, &title, sec_idx == 0 && work.tree.is_empty())
                 };
                 let blocks = strip_duplicate_leading_heading(sec.blocks, &title);
+                seen_titles.insert(title.clone());
 
                 work.tree.push(LiteraryNode {
                     id: NodeId(next_node_id),
@@ -164,9 +250,17 @@ impl Importer for EpubImporter {
             }
         }
 
+        // Upgrade inline thumbnails wrapped in `<a href="wrapper.xhtml"><img src="thumb"/></a>`
+        // to their higher-resolution counterpart inside the lightbox wrapper page.
+        upgrade_lightbox_thumbnails(&mut work, &linked_image_targets, &lightbox_full_images);
+
+        if work.tree.is_empty() {
+            import_warnings.push("EPUB spine contains no readable XHTML chapters".into());
+        }
         if work.metadata.title.is_empty() {
             work.metadata.title = "Untitled".to_string();
         }
+        work.import_warnings = import_warnings;
 
         Ok(work)
     }
@@ -199,28 +293,155 @@ struct ParsedSection {
     blocks: Vec<Block>,
     is_continuation: bool,
     is_lightbox_wrapper: bool,
+    used_html_title_fallback: bool,
+}
+
+fn check_drm_encryption<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    zip_index: &ZipIndex,
+    budget: &mut ZipBudget,
+    warnings: &mut Vec<String>,
+) {
+    let mut raw = Vec::new();
+    if read_zip_into(
+        archive,
+        zip_index,
+        "META-INF/encryption.xml",
+        &mut raw,
+        budget,
+    )
+    .is_err()
+    {
+        return;
+    }
+    let xml = String::from_utf8_lossy(&raw);
+    let mut reader = Reader::from_str(&xml);
+    let mut has_non_font_encryption = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e))
+                if local_name(e.name().as_ref()).eq_ignore_ascii_case("EncryptionMethod") =>
+            {
+                let alg = attr_value(&e, "Algorithm")
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let is_font_obfuscation =
+                    alg.contains("idpf.org/2008/embedding") || alg.contains("adobe.com/pdf/enc");
+                if !is_font_obfuscation {
+                    has_non_font_encryption = true;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    if has_non_font_encryption {
+        warnings.push(
+            "EPUB contains META-INF/encryption.xml declaring encrypted/DRM content; protected chapters may fail to parse or render as unreadable text"
+                .into(),
+        );
+    }
+}
+
+fn upgrade_lightbox_thumbnails(
+    work: &mut Work,
+    linked_image_targets: &HashMap<AssetId, String>,
+    lightbox_full_images: &HashMap<String, AssetId>,
+) {
+    if linked_image_targets.is_empty() || lightbox_full_images.is_empty() {
+        return;
+    }
+    let pixel_area = |id: &AssetId| -> Option<u64> {
+        let asset = work.assets.get(id)?;
+        let (w, h) = image::ImageReader::new(Cursor::new(&asset.bytes))
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+            .ok()?;
+        Some(u64::from(w) * u64::from(h))
+    };
+
+    let mut upgrade_map: HashMap<AssetId, AssetId> = HashMap::new();
+    for (thumb_id, wrapper_path) in linked_image_targets {
+        if let Some(full_id) = lightbox_full_images.get(wrapper_path)
+            && full_id != thumb_id
+            && let (Some(thumb_area), Some(full_area)) = (pixel_area(thumb_id), pixel_area(full_id))
+            && full_area > thumb_area
+        {
+            upgrade_map.insert(thumb_id.clone(), full_id.clone());
+        }
+    }
+    if upgrade_map.is_empty() {
+        return;
+    }
+
+    fn rewrite_blocks(blocks: &mut [Block], upgrade_map: &HashMap<AssetId, AssetId>) {
+        for b in blocks {
+            match b {
+                Block::Image { asset_id, .. } => {
+                    if let Some(better) = upgrade_map.get(asset_id) {
+                        *asset_id = better.clone();
+                    }
+                }
+                Block::BlockQuote(inner) => rewrite_blocks(inner, upgrade_map),
+                _ => {}
+            }
+        }
+    }
+
+    for node in &mut work.tree {
+        if node.title.starts_with("Image Wrapper:") {
+            continue;
+        }
+        rewrite_blocks(&mut node.blocks, &upgrade_map);
+    }
+}
+
+fn is_toc_title(title: &str) -> bool {
+    matches!(
+        title.trim().to_ascii_lowercase().as_str(),
+        "table of contents" | "contents" | "indice" | "índice" | "sumario" | "sumário"
+    )
 }
 
 fn parse_container_opf_path<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
+    zip_index: &ZipIndex,
     budget: &mut ZipBudget,
+    warnings: &mut Vec<String>,
 ) -> Result<String, ImportError> {
-    let xml = read_zip_string(archive, "META-INF/container.xml", budget)?;
+    let xml = read_zip_string(
+        archive,
+        zip_index,
+        "META-INF/container.xml",
+        budget,
+        warnings,
+    )?;
     let mut reader = Reader::from_str(&xml);
     reader.config_mut().trim_text(true);
+    let mut fallback_path: Option<String> = None;
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) | Ok(Event::Empty(e))
                 if local_name(e.name().as_ref()) == "rootfile" =>
             {
                 if let Some(path) = attr_value(&e, "full-path") {
-                    return Ok(normalize_path(&path));
+                    let norm = normalize_path(&percent_decode(&path));
+                    if zip_index.resolve(&norm).is_some() {
+                        return Ok(norm);
+                    }
+                    if fallback_path.is_none() {
+                        fallback_path = Some(norm);
+                    }
                 }
             }
             Ok(Event::Eof) => break,
             Err(e) => return Err(ImportError::Parse(format!("container.xml: {e}"))),
             _ => {}
         }
+    }
+    if let Some(p) = fallback_path {
+        return Ok(p);
     }
     Err(ImportError::InvalidStructure(
         "META-INF/container.xml missing rootfile full-path".into(),
@@ -343,7 +564,7 @@ fn register_manifest_item(
     };
     let media_type = attr_value(e, "media-type").unwrap_or_default();
     let properties = attr_value(e, "properties").unwrap_or_default();
-    let path = resolve_path(opf_dir, &href);
+    let path = resolve_path(opf_dir, &percent_decode(&href));
 
     if properties.split_whitespace().any(|p| p == "nav") {
         *nav_path = Some(path.clone());
@@ -354,8 +575,10 @@ fn register_manifest_item(
 
 fn load_toc<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
+    zip_index: &ZipIndex,
     opf: &OpfData,
     budget: &mut ZipBudget,
+    warnings: &mut Vec<String>,
 ) -> Vec<TocEntry> {
     let ncx_path = opf
         .toc_id
@@ -370,7 +593,7 @@ fn load_toc<R: Read + std::io::Seek>(
         });
 
     if let Some(path) = ncx_path
-        && let Ok(xml) = read_zip_string(archive, &path, budget)
+        && let Ok(xml) = read_zip_string(archive, zip_index, &path, budget, warnings)
     {
         let entries = parse_ncx(&xml, &parent_dir(&path));
         if !entries.is_empty() {
@@ -379,7 +602,7 @@ fn load_toc<R: Read + std::io::Seek>(
     }
 
     if let Some(path) = &opf.nav_path
-        && let Ok(xml) = read_zip_string(archive, path, budget)
+        && let Ok(xml) = read_zip_string(archive, zip_index, path, budget, warnings)
     {
         return parse_epub3_nav(&xml, &parent_dir(path));
     }
@@ -638,15 +861,53 @@ fn is_noteref_anchor(e: &BytesStart<'_>) -> bool {
     etype.split_whitespace().any(|t| t == "noteref") || role == "doc-noteref"
 }
 
-fn is_pg_boilerplate_header(tag: &str, e: &BytesStart<'_>) -> bool {
-    if !matches!(tag, "header" | "section") {
-        return false;
+fn pg_boilerplate_section_title(tag: &str, e: &BytesStart<'_>) -> Option<&'static str> {
+    if !matches!(tag, "header" | "section" | "footer" | "div") {
+        return None;
     }
     let id = attr_value(e, "id").unwrap_or_default().to_ascii_lowercase();
     let class = attr_value(e, "class")
         .unwrap_or_default()
         .to_ascii_lowercase();
-    id == "pg-header" || (class.contains("pg-boilerplate") && class.contains("pgheader"))
+    if id == "pg-header" || (class.contains("pg-boilerplate") && class.contains("pgheader")) {
+        Some("Project Gutenberg Header")
+    } else if id == "pg-footer" || (class.contains("pg-boilerplate") && class.contains("pgfooter"))
+    {
+        Some("Project Gutenberg Footer")
+    } else {
+        None
+    }
+}
+
+fn is_skipped_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "script" | "style" | "button" | "iframe" | "audio" | "video" | "object" | "noscript"
+    )
+}
+
+fn is_hidden_element(e: &BytesStart<'_>) -> bool {
+    for attr in e.attributes().flatten() {
+        let k = local_name(attr.key.as_ref());
+        if k.eq_ignore_ascii_case("hidden") {
+            return true;
+        }
+        if k.eq_ignore_ascii_case("style") {
+            let v = attr.value.as_ref().to_ascii_lowercase();
+            for decl in v.split(';') {
+                if let Some((prop, val)) = decl.split_once(':')
+                    && prop.trim() == "display"
+                    && val
+                        .split_whitespace()
+                        .next()
+                        .is_some_and(|tok| tok == "none" || tok == "none!important")
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -657,14 +918,17 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
     default_title: &str,
     fragment_splits: Option<&HashMap<&str, &str>>,
     archive: &mut ZipArchive<R>,
+    zip_index: &ZipIndex,
     budget: &mut ZipBudget,
     manifest_by_path: &HashMap<String, String>,
     assets: &mut quire_core::model::AssetStore,
     seen_assets: &mut HashMap<String, AssetId>,
+    data_uri_seq: &mut usize,
+    linked_image_targets: &mut HashMap<AssetId, String>,
+    import_warnings: &mut Vec<String>,
 ) -> Result<Vec<ParsedSection>, ImportError> {
     let footnote_defs = collect_footnote_defs(xhtml);
-    let mut referenced_footnotes: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
+    let mut referenced_footnotes: HashSet<String> = HashSet::new();
 
     let mut reader = Reader::from_str(xhtml);
     reader.config_mut().check_end_names = false;
@@ -689,7 +953,11 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
     let mut skip_depth: usize = 0;
     let mut footnote_aside_depth: usize = 0;
     let mut noteref_depth: usize = 0;
-    let mut pg_header_depth: usize = 0;
+    let mut pg_boilerplate_depth: usize = 0;
+    let mut pg_boilerplate_is_header = false;
+    let mut saw_pg_footer = false;
+    let mut active_link_href: Option<String> = None;
+    let mut link_depth: usize = 0;
     let mut in_blockquote = false;
     let mut quote_blocks: Vec<Block> = Vec::new();
 
@@ -791,11 +1059,15 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     in_title = true;
                     continue;
                 }
-                if matches!(tag.as_str(), "script" | "style") {
+                if in_head {
+                    continue;
+                }
+                if skip_depth > 0 {
                     skip_depth += 1;
                     continue;
                 }
-                if in_head || skip_depth > 0 {
+                if is_skipped_tag(&tag) || is_hidden_element(&e) {
+                    skip_depth = 1;
                     continue;
                 }
                 if footnote_aside_depth > 0 {
@@ -829,11 +1101,11 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     continue;
                 }
 
-                // Isolate Project Gutenberg `<header class="pg-boilerplate pgheader" id="pg-header">`
-                // into its own dedicated section so real series/half-title text right after it is never dropped.
-                if pg_header_depth > 0 {
-                    pg_header_depth += 1;
-                } else if is_pg_boilerplate_header(&tag, &e) {
+                // Isolate Project Gutenberg `#pg-header` and `#pg-footer` boilerplate containers
+                // into dedicated sections so adjacent real text (Half Title / final chapter) stays intact.
+                if pg_boilerplate_depth > 0 {
+                    pg_boilerplate_depth += 1;
+                } else if let Some(pg_title) = pg_boilerplate_section_title(&tag, &e) {
                     flush_text_block(
                         &mut active_heading,
                         &mut active_para,
@@ -852,16 +1124,26 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         &mut cur_blocks,
                     );
                     if !cur_blocks.is_empty() {
+                        let flushed_title = if cur_title.is_empty() && !cur_is_continuation {
+                            collapse_ws(&html_title)
+                        } else {
+                            std::mem::take(&mut cur_title)
+                        };
                         sections.push(ParsedSection {
-                            title: std::mem::take(&mut cur_title),
+                            title: flushed_title,
                             blocks: std::mem::take(&mut cur_blocks),
                             is_continuation: cur_is_continuation,
                             is_lightbox_wrapper: false,
+                            used_html_title_fallback: false,
                         });
                     }
-                    cur_title = "Project Gutenberg Header".to_string();
+                    cur_title = pg_title.to_string();
                     cur_is_continuation = false;
-                    pg_header_depth = 1;
+                    pg_boilerplate_is_header = pg_title == "Project Gutenberg Header";
+                    if !pg_boilerplate_is_header {
+                        saw_pg_footer = true;
+                    }
+                    pg_boilerplate_depth = 1;
                 }
 
                 if let Some(splits) = fragment_splits
@@ -891,6 +1173,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             blocks: std::mem::take(&mut cur_blocks),
                             is_continuation: cur_is_continuation,
                             is_lightbox_wrapper: false,
+                            used_html_title_fallback: false,
                         });
                     }
                     cur_title = new_title.to_string();
@@ -898,28 +1181,42 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     matched_any_fragment = true;
                 }
 
+                if link_depth > 0 {
+                    link_depth += 1;
+                }
+
                 match tag.as_str() {
                     "a" => {
-                        if let Some(href) = attr_value(&e, "href")
-                            && let Some((_, frag)) = href.split_once('#')
-                            && !frag.is_empty()
-                            && let Some(fn_inlines) = footnote_defs.get(frag)
-                            && (is_noteref_anchor(&e) || !fn_inlines.is_empty())
-                        {
-                            referenced_footnotes.insert(frag.to_string());
-                            let target_inlines = if in_cell {
-                                &mut cell_inlines
-                            } else if in_list_item {
-                                &mut list_item_inlines
-                            } else {
-                                if !active_para && active_heading.is_none() {
-                                    active_para = true;
-                                }
-                                &mut inlines
-                            };
-                            target_inlines.push(Inline::Footnote(fn_inlines.clone()));
-                            noteref_depth = 1;
-                            continue;
+                        if let Some(href) = attr_value(&e, "href") {
+                            if let Some((_, frag)) = href.split_once('#')
+                                && !frag.is_empty()
+                                && let Some(fn_inlines) = footnote_defs.get(frag)
+                                && (is_noteref_anchor(&e) || !fn_inlines.is_empty())
+                            {
+                                referenced_footnotes.insert(frag.to_string());
+                                let target_inlines = if in_cell {
+                                    &mut cell_inlines
+                                } else if in_list_item {
+                                    &mut list_item_inlines
+                                } else {
+                                    if !active_para && active_heading.is_none() {
+                                        active_para = true;
+                                    }
+                                    &mut inlines
+                                };
+                                target_inlines.push(Inline::Footnote(fn_inlines.clone()));
+                                noteref_depth = 1;
+                                link_depth = link_depth.saturating_sub(1);
+                                continue;
+                            }
+                            if !href.trim().starts_with('#')
+                                && !href.trim().starts_with("http://")
+                                && !href.trim().starts_with("https://")
+                            {
+                                active_link_href =
+                                    Some(resolve_path(file_dir, &percent_decode(&href)));
+                                link_depth = 1;
+                            }
                         }
                     }
                     "table" => {
@@ -1102,12 +1399,18 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         }
                         maybe_push_image(
                             &e,
+                            source_path,
                             file_dir,
                             archive,
+                            zip_index,
                             budget,
                             manifest_by_path,
                             assets,
                             seen_assets,
+                            data_uri_seq,
+                            active_link_href.as_deref(),
+                            linked_image_targets,
+                            import_warnings,
                             &mut cur_blocks,
                         )?;
                     }
@@ -1119,6 +1422,9 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     continue;
                 }
                 let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                if is_skipped_tag(&tag) || is_hidden_element(&e) {
+                    continue;
+                }
                 if let Some(splits) = fragment_splits
                     && let Some(id_val) = attr_value(&e, "id")
                     && let Some(&new_title) = splits.get(id_val.as_str())
@@ -1146,6 +1452,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             blocks: std::mem::take(&mut cur_blocks),
                             is_continuation: cur_is_continuation,
                             is_lightbox_wrapper: false,
+                            used_html_title_fallback: false,
                         });
                     }
                     cur_title = new_title.to_string();
@@ -1192,12 +1499,18 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         }
                         maybe_push_image(
                             &e,
+                            source_path,
                             file_dir,
                             archive,
+                            zip_index,
                             budget,
                             manifest_by_path,
                             assets,
                             seen_assets,
+                            data_uri_seq,
+                            active_link_href.as_deref(),
+                            linked_image_targets,
+                            import_warnings,
                             &mut cur_blocks,
                         )?;
                     }
@@ -1298,8 +1611,8 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     in_title = false;
                     continue;
                 }
-                if matches!(tag.as_str(), "script" | "style") {
-                    skip_depth = skip_depth.saturating_sub(1);
+                if skip_depth > 0 {
+                    skip_depth -= 1;
                     continue;
                 }
                 if footnote_aside_depth > 0 {
@@ -1309,6 +1622,12 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                 if noteref_depth > 0 {
                     noteref_depth -= 1;
                     continue;
+                }
+                if link_depth > 0 {
+                    link_depth -= 1;
+                    if link_depth == 0 {
+                        active_link_href = None;
+                    }
                 }
 
                 match tag.as_str() {
@@ -1433,9 +1752,9 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     _ => {}
                 }
 
-                if pg_header_depth > 0 {
-                    pg_header_depth -= 1;
-                    if pg_header_depth == 0 {
+                if pg_boilerplate_depth > 0 {
+                    pg_boilerplate_depth -= 1;
+                    if pg_boilerplate_depth == 0 {
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
@@ -1459,9 +1778,14 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                 blocks: std::mem::take(&mut cur_blocks),
                                 is_continuation: false,
                                 is_lightbox_wrapper: false,
+                                used_html_title_fallback: false,
                             });
                         }
-                        cur_title = "Half Title".to_string();
+                        if pg_boilerplate_is_header {
+                            cur_title = "Half Title".to_string();
+                        } else {
+                            cur_title.clear();
+                        }
                         cur_is_continuation = false;
                     }
                 }
@@ -1528,6 +1852,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
         is_cover_page = true;
     }
 
+    let mut used_html_title_fallback = false;
     if is_cover_page && cur_title.is_empty() {
         cur_title = "Cover".to_string();
     } else if is_lightbox_wrapper {
@@ -1558,8 +1883,9 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     file_stem(&asset_id.0)
                 };
             }
-        } else if !cleaned_html_title.is_empty() {
+        } else if !cleaned_html_title.is_empty() && !(saw_pg_footer && cur_blocks.is_empty()) {
             cur_title = cleaned_html_title;
+            used_html_title_fallback = true;
         }
     }
     // If no TOC fragment anchor ever matched in this file, treat it as a normal standalone section
@@ -1577,6 +1903,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
             blocks: cur_blocks,
             is_continuation: cur_is_continuation,
             is_lightbox_wrapper,
+            used_html_title_fallback,
         });
     }
 
@@ -1586,12 +1913,18 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
 #[allow(clippy::too_many_arguments)]
 fn maybe_push_image<R: Read + std::io::Seek>(
     e: &BytesStart<'_>,
+    source_path: &str,
     file_dir: &str,
     archive: &mut ZipArchive<R>,
+    zip_index: &ZipIndex,
     budget: &mut ZipBudget,
     manifest_by_path: &HashMap<String, String>,
     assets: &mut quire_core::model::AssetStore,
     seen_assets: &mut HashMap<String, AssetId>,
+    data_uri_seq: &mut usize,
+    active_link_href: Option<&str>,
+    linked_image_targets: &mut HashMap<AssetId, String>,
+    import_warnings: &mut Vec<String>,
     blocks: &mut Vec<Block>,
 ) -> Result<(), ImportError> {
     let raw_src = attr_value(e, "src")
@@ -1600,19 +1933,66 @@ fn maybe_push_image<R: Read + std::io::Seek>(
     let Some(src) = raw_src else {
         return Ok(());
     };
-    let path = resolve_path(file_dir, &percent_decode(&src));
+    let trimmed_src = src.trim();
     let alt = attr_value(e, "alt").unwrap_or_default();
+
+    // Handle inline data:image/...;base64,... URIs directly instead of dropping them.
+    if trimmed_src.len() >= 5 && trimmed_src[..5].eq_ignore_ascii_case("data:") {
+        match decode_data_uri_image(trimmed_src) {
+            Some((mime, img_bytes)) => {
+                *data_uri_seq += 1;
+                let ext = mime_to_ext(&mime);
+                let id_str = format!("embedded/data-image-{:04}.{ext}", *data_uri_seq);
+                let asset_id = assets.insert(id_str, mime, img_bytes);
+                if let Some(link) = active_link_href {
+                    linked_image_targets.insert(asset_id.clone(), link.to_string());
+                }
+                blocks.push(Block::Image {
+                    asset_id,
+                    alt,
+                    caption: None,
+                });
+            }
+            None => {
+                import_warnings.push(format!(
+                    "{source_path}: unsupported or malformed data: URI image was omitted"
+                ));
+            }
+        }
+        return Ok(());
+    }
+
+    // Warn explicitly on external remote URLs rather than dropping silently.
+    if trimmed_src
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || trimmed_src
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+    {
+        import_warnings.push(format!(
+            "{source_path}: remote image '{trimmed_src}' is not fetched offline and was omitted"
+        ));
+        return Ok(());
+    }
+
+    let path = resolve_path(file_dir, &percent_decode(trimmed_src));
 
     let asset_id = if let Some(existing) = seen_assets.get(&path) {
         existing.clone()
     } else {
         let mut img_bytes = Vec::new();
-        match read_zip_into(archive, &path, &mut img_bytes, budget) {
+        match read_zip_into(archive, zip_index, &path, &mut img_bytes, budget) {
             Ok(()) => {}
             Err(ImportError::InvalidArchive(msg)) if msg.contains("decompressed size limit") => {
                 return Err(ImportError::InvalidArchive(msg));
             }
-            Err(_) => return Ok(()),
+            Err(_) => {
+                import_warnings.push(format!(
+                    "{source_path}: missing image '{path}' not found in EPUB archive"
+                ));
+                return Ok(());
+            }
         }
         let mime = manifest_by_path
             .get(&path)
@@ -1623,12 +2003,55 @@ fn maybe_push_image<R: Read + std::io::Seek>(
         id
     };
 
+    if let Some(link) = active_link_href {
+        linked_image_targets.insert(asset_id.clone(), link.to_string());
+    }
     blocks.push(Block::Image {
         asset_id,
         alt,
         caption: None,
     });
     Ok(())
+}
+
+fn decode_data_uri_image(uri: &str) -> Option<(String, Vec<u8>)> {
+    let rest = uri.get(5..)?;
+    let (meta, payload) = rest.split_once(',')?;
+    let mut parts = meta.split(';');
+    let mime = parts.next()?.trim().to_ascii_lowercase();
+    if !mime.starts_with("image/") {
+        return None;
+    }
+    let is_base64 = parts.any(|p| p.trim().eq_ignore_ascii_case("base64"));
+    if is_base64 {
+        let compact: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(compact.as_bytes())
+            .ok()?;
+        if bytes.is_empty() || bytes.len() > MAX_EPUB_ENTRY_BYTES {
+            return None;
+        }
+        Some((mime, bytes))
+    } else if mime == "image/svg+xml" {
+        let decoded = percent_decode(payload);
+        if decoded.is_empty() {
+            return None;
+        }
+        Some((mime, decoded.into_bytes()))
+    } else {
+        None
+    }
+}
+
+fn mime_to_ext(mime: &str) -> &'static str {
+    match mime {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/svg+xml" => "svg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => "bin",
+    }
 }
 
 fn push_styled_text(
@@ -1765,8 +2188,7 @@ fn classify_node(path: &str, title: &str, is_first: bool) -> NodeKind {
         || t == "cover"
         || t == "\"cover\""
         || t == "information"
-        || t == "table of contents"
-        || t == "contents"
+        || is_toc_title(&t)
         || t.contains("preface")
         || t.contains("author’s note")
         || t.contains("author's note")
@@ -1822,23 +2244,27 @@ fn local_name(name: &str) -> &str {
 
 fn read_zip_string<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
+    zip_index: &ZipIndex,
     path: &str,
     budget: &mut ZipBudget,
+    warnings: &mut Vec<String>,
 ) -> Result<String, ImportError> {
     let mut buf = Vec::new();
-    read_zip_into(archive, path, &mut buf, budget)?;
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+    read_zip_into(archive, zip_index, path, &mut buf, budget)?;
+    Ok(decode_xml_bytes(&buf, path, warnings))
 }
 
 fn read_zip_into<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
+    zip_index: &ZipIndex,
     path: &str,
     out: &mut Vec<u8>,
     budget: &mut ZipBudget,
 ) -> Result<(), ImportError> {
     let normalized = normalize_path(path);
+    let actual_name = zip_index.resolve(&normalized).unwrap_or(&normalized);
     let file = archive
-        .by_name(&normalized)
+        .by_name(actual_name)
         .map_err(|e| ImportError::InvalidArchive(format!("{normalized}: {e}")))?;
     let allowed = MAX_EPUB_ENTRY_BYTES.min(budget.remaining_total);
     let start_len = out.len();
@@ -1856,6 +2282,62 @@ fn read_zip_into<R: Read + std::io::Seek>(
     Ok(())
 }
 
+/// Decodes XML/XHTML bytes handling UTF-16 LE/BE (with or without BOM), UTF-8 (with or
+/// without BOM), and legacy Windows-1252/Latin-1 chapters (recording a warning on fallback).
+fn decode_xml_bytes(raw: &[u8], path: &str, warnings: &mut Vec<String>) -> String {
+    // 1) UTF-16 LE BOM or BOM-less LE XML (`<\0`)
+    if raw.starts_with(&[0xFF, 0xFE]) || (raw.len() >= 4 && raw[0] == b'<' && raw[1] == 0) {
+        let body = raw.strip_prefix(&[0xFF, 0xFE]).unwrap_or(raw);
+        let units: Vec<u16> = body
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    // 2) UTF-16 BE BOM or BOM-less BE XML (`\0<`)
+    if raw.starts_with(&[0xFE, 0xFF]) || (raw.len() >= 4 && raw[0] == 0 && raw[1] == b'<') {
+        let body = raw.strip_prefix(&[0xFE, 0xFF]).unwrap_or(raw);
+        let units: Vec<u16> = body
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_be_bytes(c))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    // 3) UTF-8 (fast path)
+    let body = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
+    if let Ok(s) = std::str::from_utf8(body) {
+        return s.to_string();
+    }
+    // 4) Non-UTF-8 legacy single-byte encoding (Latin-1 / Windows-1252) -> decode cleanly + warn
+    warnings.push(format!(
+        "{path}: non-UTF-8 bytes detected; decoded as Windows-1252/Latin-1"
+    ));
+    decode_windows_1252(body)
+}
+
+fn decode_windows_1252(bytes: &[u8]) -> String {
+    const CP1252_80_9F: [char; 32] = [
+        '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}',
+        '\u{017D}', '\u{008F}', '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}',
+        '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}',
+        '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
+    ];
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        if (0x80..=0x9F).contains(&b) {
+            out.push(CP1252_80_9F[(b - 0x80) as usize]);
+        } else {
+            out.push(b as char);
+        }
+    }
+    out
+}
+
 fn parent_dir(path: &str) -> String {
     match path.rfind('/') {
         Some(idx) => path[..idx].to_string(),
@@ -1869,7 +2351,7 @@ fn file_stem(path: &str) -> String {
 }
 
 fn resolve_path(base_dir: &str, href: &str) -> String {
-    let stripped = href.split('#').next().unwrap_or(href);
+    let stripped = href.split(['#', '?']).next().unwrap_or(href);
     let combined = if base_dir.is_empty() || stripped.starts_with('/') {
         stripped.trim_start_matches('/').to_string()
     } else {
@@ -2199,6 +2681,177 @@ mod tests {
                 .iter()
                 .any(|b| b.plain_text().trim().eq_ignore_ascii_case("back")),
             "trivial 'back' link must be stripped from lightbox wrapper"
+        );
+    }
+
+    #[test]
+    fn epub_importer_handles_encodings_percent_hrefs_hidden_text_data_uris_drm_and_lightbox_upgrade()
+     {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let make_png = |w: u32, h: u32| -> Vec<u8> {
+            let img: image::ImageBuffer<image::Rgb<u8>, Vec<u8>> =
+                image::ImageBuffer::from_pixel(w, h, image::Rgb([120, 80, 40]));
+            let mut cur = Cursor::new(Vec::new());
+            img.write_to(&mut cur, image::ImageFormat::Png).unwrap();
+            cur.into_inner()
+        };
+        let thumb_png = make_png(100, 100);
+        let full_png = make_png(400, 400);
+        let data_uri_b64 = base64::engine::general_purpose::STANDARD.encode(make_png(16, 16));
+
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default();
+
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+
+            zw.start_file("META-INF/encryption.xml", opts).unwrap();
+            zw.write_all(
+                br#"<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/></EncryptedData></encryption>"#,
+            )
+            .unwrap();
+
+            // Percent-encoded manifest href ("My%20Chapter.xhtml") + UTF-16 + Latin-1 + lightbox wrapper.
+            zw.start_file("OEBPS/content.opf", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Robustness</dc:title></metadata><manifest><item id="c1" href="My%20Chapter.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="utf16.xhtml" media-type="application/xhtml+xml"/><item id="c3" href="latin1.xhtml" media-type="application/xhtml+xml"/><item id="lb" href="plate.wrap-0.html.xhtml" media-type="application/xhtml+xml"/><item id="th" href="thumb.png" media-type="image/png"/><item id="full" href="full.png" media-type="image/png"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/><itemref idref="c3"/><itemref idref="lb"/></spine></package>"#,
+            )
+            .unwrap();
+
+            // Chapter 1: hidden display:none text, button fallback, data: URI image, missing + remote images,
+            // linked thumbnail -> lightbox wrapper, and #pg-footer boilerplate.
+            let ch1_html = format!(
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter One</title></head><body><p style="display: none">SECRET-HIDDEN</p><p hidden="hidden">ATTR-HIDDEN</p><button>CLICK-ME</button><p>Visible prose.</p><p><a href="plate.wrap-0.html.xhtml"><img src="thumb.png" alt="Plate"/></a></p><p><img src="data:image/png;base64,{data_uri_b64}" alt="InlineData"/></p><p><img src="missing.png" alt="Gone"/><img src="https://example.invalid/pic.png" alt="Remote"/></p><section id="pg-footer" class="pg-boilerplate pgfooter"><p>*** END OF THE PROJECT GUTENBERG EBOOK ***</p></section></body></html>"#
+            );
+            zw.start_file("OEBPS/My Chapter.xhtml", opts).unwrap();
+            zw.write_all(ch1_html.as_bytes()).unwrap();
+
+            // Chapter 2: UTF-16 LE with BOM.
+            let u16_src = r#"<?xml version="1.0" encoding="utf-16"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>UTF16 Chapter</title></head><body><p>Decoded cleanly from UTF-16.</p></body></html>"#;
+            let mut u16_bytes = vec![0xFFu8, 0xFEu8];
+            for unit in u16_src.encode_utf16() {
+                u16_bytes.extend_from_slice(&unit.to_le_bytes());
+            }
+            zw.start_file("OEBPS/utf16.xhtml", opts).unwrap();
+            zw.write_all(&u16_bytes).unwrap();
+
+            // Chapter 3: Latin-1 bytes in a file declared UTF-8 ("Café naïve").
+            let mut l1_bytes = b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Latin1</title></head><body><p>Caf".to_vec();
+            l1_bytes.push(0xE9); // é in Latin-1
+            l1_bytes.extend_from_slice(b" na");
+            l1_bytes.push(0xEF); // ï in Latin-1
+            l1_bytes.extend_from_slice(b"ve</p></body></html>");
+            zw.start_file("OEBPS/latin1.xhtml", opts).unwrap();
+            zw.write_all(&l1_bytes).unwrap();
+
+            // Lightbox wrapper holding the full-size 400x400 plate.
+            zw.start_file("OEBPS/plate.wrap-0.html.xhtml", opts)
+                .unwrap();
+            zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Wrapper</title></head><body><img class="x-ebookmaker-wrapper" src="full.png" alt="Full Plate"/><p><a title="back" href="My%20Chapter.xhtml">back</a></p></body></html>"#,
+            )
+            .unwrap();
+
+            zw.start_file("OEBPS/thumb.png", opts).unwrap();
+            zw.write_all(&thumb_png).unwrap();
+            zw.start_file("OEBPS/full.png", opts).unwrap();
+            zw.write_all(&full_png).unwrap();
+
+            zw.finish().unwrap();
+        }
+
+        let work = EpubImporter
+            .import(&buf.into_inner())
+            .expect("robustness epub import");
+
+        // Chapter 1: hidden & button text dropped; linked thumbnail upgraded to full.png; data: URI decoded; #pg-footer split off.
+        let ch1 = work
+            .tree
+            .iter()
+            .find(|n| n.title == "Chapter One")
+            .expect("percent-decoded Chapter One imported");
+        let ch1_text: String = ch1
+            .blocks
+            .iter()
+            .map(Block::plain_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(ch1_text.contains("Visible prose."));
+        assert!(!ch1_text.contains("SECRET-HIDDEN"));
+        assert!(!ch1_text.contains("ATTR-HIDDEN"));
+        assert!(!ch1_text.contains("CLICK-ME"));
+        assert!(!ch1_text.contains("END OF THE PROJECT GUTENBERG"));
+        assert!(
+            ch1.blocks.iter().any(
+                |b| matches!(b, Block::Image { asset_id, .. } if asset_id.0 == "OEBPS/full.png")
+            ),
+            "inline linked thumbnail must upgrade to full-size plate OEBPS/full.png"
+        );
+        assert!(
+            ch1.blocks
+                .iter()
+                .any(|b| matches!(b, Block::Image { asset_id, .. } if asset_id.0.starts_with("embedded/data-image-"))),
+            "data: URI PNG must decode into embedded asset"
+        );
+
+        // #pg-footer isolated into its own BackMatter node.
+        assert!(
+            work.tree
+                .iter()
+                .any(|n| n.title == "Project Gutenberg Footer" && n.kind == NodeKind::BackMatter)
+        );
+
+        // Chapter 2: UTF-16 decoded cleanly without NUL bytes.
+        let ch2 = work
+            .tree
+            .iter()
+            .find(|n| n.title == "UTF16 Chapter")
+            .expect("UTF-16 chapter imported");
+        assert!(
+            ch2.blocks
+                .iter()
+                .any(|b| b.plain_text().contains("Decoded cleanly from UTF-16."))
+        );
+
+        // Chapter 3: Latin-1 decoded to real accents (Café naïve) with warning.
+        let ch3 = work
+            .tree
+            .iter()
+            .find(|n| n.title == "Latin1")
+            .expect("Latin-1 chapter imported");
+        assert!(
+            ch3.blocks
+                .iter()
+                .any(|b| b.plain_text().contains("Café naïve"))
+        );
+
+        // All expected import warnings surfaced (DRM, Latin-1 fallback, missing image, remote image).
+        assert!(
+            work.import_warnings
+                .iter()
+                .any(|w| w.contains("encryption.xml"))
+        );
+        assert!(
+            work.import_warnings
+                .iter()
+                .any(|w| w.contains("Windows-1252/Latin-1"))
+        );
+        assert!(
+            work.import_warnings
+                .iter()
+                .any(|w| w.contains("missing image"))
+        );
+        assert!(
+            work.import_warnings
+                .iter()
+                .any(|w| w.contains("remote image"))
         );
     }
 }

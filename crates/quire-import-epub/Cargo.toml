@@ -8,6 +8,9 @@ license.workspace = true
 quire-core.workspace = true
 zip.workspace = true
 quick-xml.workspace = true
+base64 = "0.22"
+unicode-normalization = "0.1"
+image.workspace = true
 
 [lints]
 workspace = true

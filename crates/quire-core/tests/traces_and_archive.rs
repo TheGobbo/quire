@@ -32,6 +32,7 @@ fn trace_bundle_records_error_causes_enforces_cap_and_leaks_zero_private_data() 
             children: Vec::new(),
         }],
         assets: AssetStore::default(),
+        ..Default::default()
     };
 
     let mut session = QuireSession::new();
@@ -140,6 +141,7 @@ fn archive_collision_free_keys_missing_asset_rejection_and_deterministic_pdf() {
             children: Vec::new(),
         }],
         assets,
+        ..Default::default()
     };
     let project = Project::from_work(work);
 

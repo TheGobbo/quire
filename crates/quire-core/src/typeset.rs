@@ -665,7 +665,7 @@ fn collect_content_warnings(
     fonts: &FontRegistry,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
 ) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out = work.import_warnings.clone();
     let has_body_family = fonts.has_family(&layout.font_family);
     if !has_body_family {
         out.push(format!(

@@ -28,6 +28,7 @@ fn make_flat_work(chapter_count: u32, words_per_chapter: usize) -> Work {
         },
         tree,
         assets: AssetStore::default(),
+        ..Default::default()
     }
 }
 
@@ -393,6 +394,7 @@ fn oom_compile_guard_rejects_oversized_extreme_layouts_and_bounds_giant_preview(
             children: Vec::new(),
         }],
         assets: AssetStore::default(),
+        ..Default::default()
     };
     assert!(work.tree[0].word_count() > MAX_COMPILE_WORDS);
     let Some(mut session) = common::make_session(work, true) else {
@@ -466,6 +468,7 @@ fn oom_compile_guard_rejects_oversized_extreme_layouts_and_bounds_giant_preview(
             children: Vec::new(),
         }],
         assets: AssetStore::default(),
+        ..Default::default()
     };
     let cjk_session = common::make_session(make_script_work(&cjk_para), false).unwrap();
     let latin_session = common::make_session(make_script_work(&latin_para), false).unwrap();

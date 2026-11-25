@@ -462,7 +462,10 @@ pub fn is_auto_excluded_boilerplate(node: &LiteraryNode) -> bool {
         return true;
     }
     // Source HTML table of contents (Quire generates a print TOC with exact page numbers)
-    if title_low == "table of contents" || title_low == "contents" {
+    if matches!(
+        title_low.as_str(),
+        "table of contents" | "contents" | "indice" | "índice" | "sumario" | "sumário"
+    ) {
         return true;
     }
     // Transcriber's note (flagged in detect_boilerplate too)
@@ -522,7 +525,10 @@ pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
                 || sample.contains("previous index next"))
         {
             Some("E-book scraper colophon / notes")
-        } else if title_low == "table of contents" || title_low == "contents" {
+        } else if matches!(
+            title_low.as_str(),
+            "table of contents" | "contents" | "indice" | "índice" | "sumario" | "sumário"
+        ) {
             Some(
                 "Source HTML Table of Contents (Quire can generate a print TOC with exact page numbers)",
             )

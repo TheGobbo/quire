@@ -65,6 +65,9 @@ pub struct StructureReport {
     pub redo_depth: usize,
     pub volumes: Vec<VolumeEstimate>,
     pub boilerplate_candidates: Vec<BoilerplateCandidate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub import_warnings: Vec<String>,
+    pub tree_truncated: bool,
     pub tree: Vec<NodeSummary>,
 }
 
@@ -497,10 +500,11 @@ impl QuireSession {
         let project = self.project()?;
         let work = &project.work;
         let total_top = work.tree.len();
+        let slice_end = tree_offset.saturating_add(tree_limit).min(total_top);
         let slice = if tree_offset >= total_top {
             &[][..]
         } else {
-            &work.tree[tree_offset..tree_offset.saturating_add(tree_limit).min(total_top)]
+            &work.tree[tree_offset..slice_end]
         };
 
         Ok(StructureReport {
@@ -518,6 +522,8 @@ impl QuireSession {
             redo_depth: self.redo_stack.len(),
             volumes: summarize_volumes(project),
             boilerplate_candidates: detect_boilerplate(work),
+            import_warnings: work.import_warnings.clone(),
+            tree_truncated: slice_end < total_top,
             tree: slice.iter().map(summarize_node).collect(),
         })
     }
