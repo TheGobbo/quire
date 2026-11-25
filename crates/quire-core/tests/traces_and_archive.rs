@@ -76,8 +76,14 @@ fn trace_bundle_records_error_causes_enforces_cap_and_leaks_zero_private_data() 
     }
     let _ = session.import_source(&FailingImporter, b"bad");
 
+    // Multi-word quoted user identifiers (e.g. missing asset error) must be 100% redacted too.
+    let _ = session.configure_image(
+        AssetId("ZQXJ-SECRET-7781 two words".into()),
+        Default::default(),
+    );
+
     let bundle = session.export_trace_report();
-    assert!(bundle.traces.len() >= 3);
+    assert!(bundle.traces.len() >= 4);
     let compile_ev = bundle
         .traces
         .iter()
@@ -95,7 +101,10 @@ fn trace_bundle_records_error_causes_enforces_cap_and_leaks_zero_private_data() 
     assert!(!serialized.contains(secret_toc));
     assert!(!serialized.contains("CHAPTER_SECRET_HEADING"));
     assert!(!serialized.contains("secret_book_chapter_99"));
+    assert!(!serialized.contains("ZQXJ-SECRET-7781"));
+    assert!(!serialized.contains("two words"));
     assert!(serialized.contains("<redacted-path>"));
+    assert!(serialized.contains("<redacted>"));
 
     // Ring buffer eviction keeps latest N events and tracks dropped count accurately.
     let mut ring = TraceBuffer::new(3);

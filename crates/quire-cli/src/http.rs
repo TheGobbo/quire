@@ -15,7 +15,10 @@ use crate::mcp::{HttpContext, McpServer};
 
 const MAX_CONCURRENT_CONNS: usize = 32;
 const MAX_ACTIVE_SESSIONS: usize = 32;
-const SESSION_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
+/// Short TTL for empty sessions that never loaded a book (defeats bare-initialize slot exhaustion).
+const EMPTY_SESSION_TTL: Duration = Duration::from_secs(2 * 60);
+/// Generous TTL for sessions holding a loaded book project so a binder pausing work doesn't lose edits.
+const PROJECT_SESSION_TTL: Duration = Duration::from_secs(8 * 60 * 60);
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADER_LINES: usize = 64;
 
@@ -73,13 +76,41 @@ impl HttpAppState {
             .lock()
             .map_err(|_| CreateSessionError::Internal("session table lock poisoned".to_string()))?;
 
-        // Evict only truly idle sessions (> 30 min) rather than destroying an active client's work.
-        table
-            .map
-            .retain(|_, entry| now.duration_since(entry.last_active) < SESSION_IDLE_TTL);
+        // 1. Reclaim expired sessions using two-tier TTL (short for empty sessions, long for loaded projects).
+        table.map.retain(|_, entry| {
+            let has_project = entry
+                .server
+                .lock()
+                .map(|g| g.session.has_project())
+                .unwrap_or(false);
+            let ttl = if has_project {
+                PROJECT_SESSION_TTL
+            } else {
+                EMPTY_SESSION_TTL
+            };
+            now.duration_since(entry.last_active) < ttl
+        });
 
+        // 2. If still at capacity, evict the oldest EMPTY (no-project) session first so bare
+        //    `initialize` floods can never lock out real users — while active projects stay protected.
         if table.map.len() >= MAX_ACTIVE_SESSIONS {
-            return Err(CreateSessionError::AtCapacity);
+            let oldest_empty = table
+                .map
+                .iter()
+                .filter(|(_, entry)| {
+                    entry
+                        .server
+                        .lock()
+                        .map(|g| !g.session.has_project())
+                        .unwrap_or(true)
+                })
+                .min_by_key(|(_, entry)| entry.last_active)
+                .map(|(k, _)| k.clone());
+            if let Some(evict_id) = oldest_empty {
+                table.map.remove(&evict_id);
+            } else {
+                return Err(CreateSessionError::AtCapacity);
+            }
         }
 
         let seq = self.session_counter.fetch_add(1, Ordering::Relaxed);
@@ -169,6 +200,9 @@ pub fn run_http_server(
             );
         }
     } else {
+        if auth_token.is_some() {
+            eprintln!("  Auth:       Bearer token required (Authorization: Bearer <token>)");
+        }
         eprintln!(
             "  (Loopback only; pass --lan to allow connections from other devices on your LAN.)"
         );
@@ -357,14 +391,14 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
         );
     }
 
-    // Optional Bearer token authentication (always allows GET /health).
+    // Optional Bearer token authentication (case-insensitive scheme per RFC 7235; always allows GET /health).
     if let Some(ref expected) = endpoints.auth_token
         && path != "/health"
     {
-        let provided = auth_header
-            .as_deref()
-            .and_then(|h| h.strip_prefix("Bearer "))
-            .map(str::trim);
+        let provided = auth_header.as_deref().and_then(|h| {
+            let (scheme, tok) = h.split_once(' ')?;
+            scheme.eq_ignore_ascii_case("bearer").then_some(tok.trim())
+        });
         if provided != Some(expected.as_str()) {
             return write_json(
                 &mut stream,
@@ -489,6 +523,15 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
                 ),
             }
         }
+        (_, "/api/upload") if method != "POST" => write_response(
+            &mut stream,
+            "405 Method Not Allowed",
+            Some("text/plain; charset=utf-8"),
+            b"Use POST /api/upload?filename=book.epub",
+            None,
+            None,
+            cors_origin,
+        ),
         ("GET", p) if p.starts_with("/api/files/") => {
             let token = &p["/api/files/".len()..];
             let Some(entry) = state.files.get(token) else {
@@ -550,35 +593,58 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
                     cors_origin,
                 );
             }
-            let is_init = parsed
+            let is_init_request = parsed
                 .as_ref()
-                .and_then(|v| {
-                    v.get("method")
-                        .and_then(|m| m.as_str())
-                        .map(|s| s == "initialize")
+                .map(|v| {
+                    v.get("method").and_then(|m| m.as_str()) == Some("initialize")
+                        && v.get("id").is_some()
                 })
                 .unwrap_or(false);
+            let is_init_notification = parsed
+                .as_ref()
+                .map(|v| {
+                    v.get("method").and_then(|m| m.as_str()) == Some("initialize")
+                        && v.get("id").is_none()
+                })
+                .unwrap_or(false);
+            if is_init_notification {
+                return write_response(
+                    &mut stream,
+                    "202 Accepted",
+                    None,
+                    &[],
+                    req_session_id.as_deref(),
+                    None,
+                    cors_origin,
+                );
+            }
 
-            let (active_sid, srv) = if is_init {
-                match state.create_session() {
-                    Ok((sid, srv)) => (sid, srv),
-                    Err(CreateSessionError::AtCapacity) => {
-                        return write_json(
-                            &mut stream,
-                            "503 Service Unavailable",
-                            &json!({ "error": format!("maximum active MCP sessions reached ({MAX_ACTIVE_SESSIONS}); close an unused session with DELETE /mcp or retry later") }),
-                            None,
-                            cors_origin,
-                        );
-                    }
-                    Err(CreateSessionError::Internal(msg)) => {
-                        return write_json(
-                            &mut stream,
-                            "500 Internal Server Error",
-                            &json!({ "error": msg }),
-                            None,
-                            cors_origin,
-                        );
+            let (active_sid, srv) = if is_init_request {
+                if let Some(existing_sid) = req_session_id.as_deref()
+                    && let Some(existing_srv) = state.get_session(existing_sid)
+                {
+                    (existing_sid.to_string(), existing_srv)
+                } else {
+                    match state.create_session() {
+                        Ok((sid, srv)) => (sid, srv),
+                        Err(CreateSessionError::AtCapacity) => {
+                            return write_json(
+                                &mut stream,
+                                "503 Service Unavailable",
+                                &json!({ "error": format!("maximum active MCP sessions with loaded projects reached ({MAX_ACTIVE_SESSIONS}); close an unused session with DELETE /mcp or retry later") }),
+                                None,
+                                cors_origin,
+                            );
+                        }
+                        Err(CreateSessionError::Internal(msg)) => {
+                            return write_json(
+                                &mut stream,
+                                "500 Internal Server Error",
+                                &json!({ "error": msg }),
+                                None,
+                                cors_origin,
+                            );
+                        }
                     }
                 }
             } else {
@@ -827,7 +893,23 @@ mod tests {
     }
 
     #[test]
-    fn active_sessions_are_never_evicted_before_idle_ttl() {
+    fn empty_sessions_evict_before_lockout_while_loaded_projects_stay_protected() {
+        use quire_core::archive::export_project_archive;
+        use quire_core::model::{AssetStore, LiteraryNode, NodeId, NodeKind, Project, Work};
+
+        let sample_archive = export_project_archive(&Project::from_work(Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch 1".into(),
+                blocks: Vec::new(),
+                children: Vec::new(),
+            }],
+            assets: AssetStore::default(),
+            ..Default::default()
+        }))
+        .unwrap();
+
         let state = HttpAppState::new(
             ServerEndpoints {
                 bind_addr: "127.0.0.1:0".into(),
@@ -841,27 +923,54 @@ mod tests {
         )
         .unwrap();
 
-        let mut ids = Vec::new();
+        // Fill all 32 slots with EMPTY sessions -> 33rd session evicts oldest empty session (no DoS lockout!).
+        let mut empty_ids = Vec::new();
         for _ in 0..MAX_ACTIVE_SESSIONS {
-            let (sid, _) = state
-                .create_session()
-                .ok()
-                .expect("session within cap must succeed");
-            ids.push(sid);
+            let (sid, _) = state.create_session().ok().expect("empty session");
+            empty_ids.push(sid);
+        }
+        assert!(
+            state.create_session().is_ok(),
+            "empty initialize flood must not lock out new clients"
+        );
+        assert!(state.get_session(&empty_ids[0]).is_none());
+
+        // Now fill all 32 slots with sessions that have LOADED projects -> 33rd returns AtCapacity!
+        for sid in empty_ids.iter().skip(1) {
+            state.delete_session(Some(sid));
+        }
+        let state2 = HttpAppState::new(
+            ServerEndpoints {
+                bind_addr: "127.0.0.1:0".into(),
+                port: 0,
+                lan_enabled: false,
+                auth_token: None,
+                local_mcp_url: "http://127.0.0.1:0/mcp".into(),
+                lan_mcp_url: None,
+            },
+            false,
+        )
+        .unwrap();
+        let mut loaded_ids = Vec::new();
+        for _ in 0..MAX_ACTIVE_SESSIONS {
+            let (sid, srv) = state2.create_session().ok().expect("loaded session");
+            srv.lock()
+                .unwrap()
+                .session
+                .load_project_archive(&sample_archive)
+                .unwrap();
+            loaded_ids.push(sid);
         }
 
-        // 33rd session must fail with AtCapacity rather than evicting session 1!
         assert!(matches!(
-            state.create_session(),
+            state2.create_session(),
             Err(CreateSessionError::AtCapacity)
         ));
         assert!(
-            state.get_session(&ids[0]).is_some(),
-            "oldest active session must remain intact"
+            state2.get_session(&loaded_ids[0]).is_some(),
+            "loaded project session must NEVER be silently evicted"
         );
-
-        // Deleting one session frees a slot immediately.
-        assert!(state.delete_session(Some(&ids[0])));
-        assert!(state.create_session().is_ok());
+        assert!(state2.delete_session(Some(&loaded_ids[0])));
+        assert!(state2.create_session().is_ok());
     }
 }

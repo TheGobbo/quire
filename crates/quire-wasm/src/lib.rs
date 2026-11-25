@@ -107,6 +107,11 @@ impl WasmQuireSession {
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    pub fn redo(&mut self) -> Result<String, JsValue> {
+        let report = self.inner.redo().map_err(session_err)?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     pub fn update_node(
         &mut self,
         node_id: u32,

@@ -164,9 +164,10 @@ pub fn delete_blocks(
                 "block index {idx} out of bounds (total blocks: {len})"
             ));
         }
-        if !unique.contains(&idx) {
-            unique.push(idx);
+        if unique.contains(&idx) {
+            return Err(format!("duplicate block index {idx} in block_indices"));
         }
+        unique.push(idx);
     }
     unique.sort_unstable_by(|a, b| b.cmp(a));
     for idx in &unique {

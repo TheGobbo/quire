@@ -30,7 +30,7 @@ pub enum FlipEdge {
 }
 
 /// Physical imposition specification (defaults to A4 duplex → A5 folio 16-page signatures).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImpositionSpec {
     pub sheet_width_mm: f64,
     pub sheet_height_mm: f64,

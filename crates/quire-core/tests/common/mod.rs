@@ -3,7 +3,7 @@
 use std::io::Cursor;
 use std::path::Path;
 
-use image::{ImageBuffer, ImageFormat, Rgb};
+use image::{ImageBuffer, ImageFormat, Luma, Rgb, Rgba};
 use quire_core::archive::export_project_archive;
 use quire_core::model::{Project, Work};
 use quire_core::session::QuireSession;
@@ -60,6 +60,26 @@ pub fn make_png(width: u32, height: u32) -> Vec<u8> {
     let mut cursor = Cursor::new(Vec::new());
     img.write_to(&mut cursor, ImageFormat::Png)
         .expect("encode png");
+    cursor.into_inner()
+}
+
+pub fn make_rgba_png(width: u32, height: u32) -> Vec<u8> {
+    let mut img: ImageBuffer<Rgba<u8>, Vec<u8>> =
+        ImageBuffer::from_pixel(width, height, Rgba([0, 0, 0, 0]));
+    if width > 2 && height > 2 {
+        img.put_pixel(width / 2, height / 2, Rgba([20, 20, 20, 255]));
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    img.write_to(&mut cursor, ImageFormat::Png)
+        .expect("encode rgba png");
+    cursor.into_inner()
+}
+
+pub fn make_gray_png(width: u32, height: u32) -> Vec<u8> {
+    let img: ImageBuffer<Luma<u8>, Vec<u8>> = ImageBuffer::from_pixel(width, height, Luma([120]));
+    let mut cursor = Cursor::new(Vec::new());
+    img.write_to(&mut cursor, ImageFormat::Png)
+        .expect("encode gray png");
     cursor.into_inner()
 }
 

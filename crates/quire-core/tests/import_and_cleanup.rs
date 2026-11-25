@@ -186,7 +186,11 @@ fn replace_text_dry_run_titles_unicode_boundaries_and_undo() {
         .expect("unicode case-insensitive replace");
     assert_eq!(uni.replacements, 1);
 
-    // Multi-block atomic delete_blocks removes indices [1, 2] in one undo step.
+    // Multi-block atomic delete_blocks rejects duplicates, and removes [2, 1] in one undo step.
+    assert!(
+        session.delete_blocks(NodeId(1), &[1, 1]).is_err(),
+        "duplicate block indices must be rejected"
+    );
     let deleted = session
         .delete_blocks(NodeId(1), &[2, 1])
         .expect("delete_blocks");
@@ -203,7 +207,7 @@ fn replace_text_dry_run_titles_unicode_boundaries_and_undo() {
         2
     );
 
-    // Undo restores deleted blocks, then Unicode replace, then title replace.
+    // Undo restores deleted blocks, and redo re-applies cleanly!
     session.undo().expect("undo delete_blocks");
     assert_eq!(
         session
@@ -216,6 +220,22 @@ fn replace_text_dry_run_titles_unicode_boundaries_and_undo() {
             .len(),
         4
     );
+    assert_eq!(session.redo_depth(), 1);
+    session.redo().expect("redo delete_blocks");
+    assert_eq!(
+        session
+            .project()
+            .unwrap()
+            .work
+            .find_node(NodeId(1))
+            .unwrap()
+            .blocks
+            .len(),
+        2
+    );
+    assert!(matches!(session.redo(), Err(SessionError::NothingToRedo)));
+
+    session.undo().expect("undo delete_blocks again");
     session.undo().expect("undo unicode replace");
     session.undo().expect("undo title replace");
     assert!(
@@ -297,6 +317,37 @@ fn boilerplate_detection_preserves_editorial_matter_and_plates() {
                 )])],
                 children: Vec::new(),
             },
+            LiteraryNode {
+                id: NodeId(7),
+                kind: NodeKind::FrontMatter,
+                title: "5854904957307894163_26672-cover".into(),
+                blocks: vec![Block::Image {
+                    asset_id: AssetId("cover".into()),
+                    alt: "Cover".into(),
+                    caption: None,
+                }],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(8),
+                kind: NodeKind::BackMatter,
+                title: "Image Wrapper: plate01".into(),
+                blocks: vec![Block::Image {
+                    asset_id: AssetId("plate01".into()),
+                    alt: String::new(),
+                    caption: None,
+                }],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(9),
+                kind: NodeKind::BackMatter,
+                title: "Transcriber's Note".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    "Minor typographical errors were corrected by the transcriber.".into(),
+                )])],
+                children: Vec::new(),
+            },
         ],
         assets: AssetStore::default(),
     };
@@ -312,7 +363,7 @@ fn boilerplate_detection_preserves_editorial_matter_and_plates() {
     );
     assert!(
         default_ids.contains(&NodeId(3)),
-        "Image-only plate must be preserved"
+        "Image-only Frontispiece plate must be preserved"
     );
     assert!(
         default_ids.contains(&NodeId(4)),
@@ -326,14 +377,29 @@ fn boilerplate_detection_preserves_editorial_matter_and_plates() {
         !default_ids.contains(&NodeId(6)),
         "Gutenberg license excluded by default"
     );
+    assert!(
+        !default_ids.contains(&NodeId(7)),
+        "cover wrapper (*-cover) must be excluded by default"
+    );
+    assert!(
+        !default_ids.contains(&NodeId(8)),
+        "auxiliary lightbox image wrapper must be excluded by default"
+    );
+    assert!(
+        !default_ids.contains(&NodeId(9)),
+        "Transcriber's Note must be excluded by default"
+    );
 
     let candidates = detect_boilerplate(&work);
     let flagged_ids: Vec<NodeId> = candidates.iter().map(|c| c.node_id).collect();
     assert!(flagged_ids.contains(&NodeId(1)));
     assert!(flagged_ids.contains(&NodeId(6)));
+    assert!(flagged_ids.contains(&NodeId(7)));
+    assert!(flagged_ids.contains(&NodeId(8)));
+    assert!(flagged_ids.contains(&NodeId(9)));
     assert!(
         !flagged_ids.contains(&NodeId(3)),
-        "image plate must not be flagged as boilerplate"
+        "real Frontispiece plate must not be flagged as boilerplate"
     );
     assert!(
         !flagged_ids.contains(&NodeId(4)),
@@ -343,4 +409,7 @@ fn boilerplate_detection_preserves_editorial_matter_and_plates() {
         !flagged_ids.contains(&NodeId(5)),
         "Glossary must not be flagged"
     );
+
+    // Smart typography handles closing quote after trailing space ("2. " -> “2. ”).
+    assert_eq!(quire_core::edit::smarten_text("\"2. \""), "“2. ”");
 }

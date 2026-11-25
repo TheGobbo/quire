@@ -100,7 +100,13 @@ impl Importer for EpubImporter {
                 })
                 .unwrap_or_default();
 
-            let use_fragment_splits = frag_splits.len() >= 2;
+            let has_unfragmented_toc = file_toc.is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|e| e.fragment.as_deref().is_none_or(|f| f.is_empty()))
+            });
+            let use_fragment_splits =
+                frag_splits.len() >= 2 || (!frag_splits.is_empty() && !has_unfragmented_toc);
             let default_title = file_toc
                 .and_then(|v| v.first())
                 .map(|e| e.label.clone())
@@ -672,6 +678,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
         default_title.to_string()
     };
     let mut cur_is_continuation = fragment_splits.is_some();
+    let mut matched_any_fragment = false;
     let mut cur_blocks: Vec<Block> = Vec::new();
     let mut html_title = String::new();
     let mut is_cover_page = source_path.to_ascii_lowercase().contains("cover");
@@ -888,6 +895,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     }
                     cur_title = new_title.to_string();
                     cur_is_continuation = false;
+                    matched_any_fragment = true;
                 }
 
                 match tag.as_str() {
@@ -1142,6 +1150,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     }
                     cur_title = new_title.to_string();
                     cur_is_continuation = false;
+                    matched_any_fragment = true;
                 }
 
                 match tag.as_str() {
@@ -1553,6 +1562,15 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
             cur_title = cleaned_html_title;
         }
     }
+    // If no TOC fragment anchor ever matched in this file, treat it as a normal standalone section
+    // rather than silently appending it as a continuation of the previous chapter.
+    if cur_is_continuation && !matched_any_fragment {
+        cur_is_continuation = false;
+        if cur_title.is_empty() && !default_title.is_empty() {
+            cur_title = default_title.to_string();
+        }
+    }
+
     if !cur_blocks.is_empty() || !cur_title.is_empty() {
         sections.push(ParsedSection {
             title: cur_title,
@@ -1982,6 +2000,9 @@ mod tests {
     fn scene_breaks_and_heading_dedup_recognized() {
         assert!(is_text_scene_break("* * *"));
         assert!(is_text_scene_break("~~~"));
+        assert!(is_text_scene_break("⁂"));
+        assert!(is_text_scene_break("*"));
+        assert!(is_text_scene_break("❦"));
         assert!(!is_text_scene_break("Hello * world"));
 
         let blocks = vec![
@@ -1993,7 +2014,7 @@ mod tests {
     }
 
     #[test]
-    fn epub_importer_parses_tables_scene_breaks_entities_and_image_plates() {
+    fn epub_importer_parses_tables_lists_footnotes_wrappers_and_continuations() {
         use std::io::Write;
         use zip::write::SimpleFileOptions;
 
@@ -2010,25 +2031,53 @@ mod tests {
 
             zw.start_file("OEBPS/content.opf", opts).unwrap();
             zw.write_all(
-                br#"<?xml version="1.0"?><package version="2.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Craft &amp; Lore</dc:title><dc:creator>Binder</dc:creator></metadata><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="p1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="pl" href="plate.xhtml" media-type="application/xhtml+xml"/><item id="img1" href="img.svg" media-type="image/svg+xml"/></manifest><spine toc="ncx"><itemref idref="p1"/><itemref idref="pl"/></spine></package>"#,
+                br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Craft &amp; Lore</dc:title><dc:creator>Binder</dc:creator></metadata><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="cov" href="wrap0000.xhtml" media-type="application/xhtml+xml"/><item id="front" href="front.xhtml" media-type="application/xhtml+xml"/><item id="p1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="p2" href="ch2.xhtml" media-type="application/xhtml+xml"/><item id="pl" href="plate.xhtml" media-type="application/xhtml+xml"/><item id="lb" href="plate1.wrap-0.html.xhtml" media-type="application/xhtml+xml"/><item id="img1" href="img.svg" media-type="image/svg+xml"/></manifest><spine toc="ncx"><itemref idref="cov"/><itemref idref="front"/><itemref idref="p1"/><itemref idref="p2"/><itemref idref="pl"/><itemref idref="lb"/></spine></package>"#,
             )
             .unwrap();
 
             zw.start_file("OEBPS/toc.ncx", opts).unwrap();
             zw.write_all(
-                br#"<?xml version="1.0"?><ncx><navMap><navPoint><navLabel><text>Chapter 1: Binder&#39;s Craft</text></navLabel><content src="ch1.xhtml"/></navPoint></navMap></ncx>"#,
+                br#"<?xml version="1.0"?><ncx><navMap><navPoint><navLabel><text>Chapter 1: Binder&#39;s Craft</text></navLabel><content src="ch1.xhtml"/></navPoint><navPoint><navLabel><text>Chapter 2: Continuation Split</text></navLabel><content src="ch2.xhtml#sec2"/></navPoint></navMap></ncx>"#,
+            )
+            .unwrap();
+
+            zw.start_file("OEBPS/wrap0000.xhtml", opts).unwrap();
+            zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>"Cover"</title></head><body class="x-ebookmaker-coverpage"><img src="img.svg" alt="Cover Art"/></body></html>"#,
+            )
+            .unwrap();
+
+            // Gutenberg header block must be split from the Half Title that follows it.
+            zw.start_file("OEBPS/front.xhtml", opts).unwrap();
+            zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Front</title></head><body><header class="pg-boilerplate pgheader" id="pg-header"><p>The Project Gutenberg eBook of Craft</p></header><p>THE ARTISTIC CRAFTS SERIES</p></body></html>"#,
             )
             .unwrap();
 
             zw.start_file("OEBPS/ch1.xhtml", opts).unwrap();
             zw.write_all(
-                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ignored</title></head><body><p>Chapter 1: Binder's Craft</p><p>Opening paragraph.</p><p>* * *</p><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Thread</td><td>2</td></tr></table></body></html>"#,
+                r##"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Ignored</title></head><body><p>Chapter 1: Binder's Craft</p><p>Opening <em><strong>bold-italic</strong></em> with H<sub>2</sub>O and note<a epub:type="noteref" href="#fn1">1</a>.</p><ol><li>First fold</li><li>Second stitch</li></ol><ul><li>Linen thread</li></ul><p>⁂</p><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Thread</td><td>2</td></tr></table><aside id="fn1" epub:type="footnote"><p>See <em>Workshop Manual</em>.</p></aside><aside id="fn2" epub:type="footnote"><p>Unreferenced addendum kept safely.</p></aside></body></html>"##
+                    .as_bytes(),
+            )
+            .unwrap();
+
+            // Continuation chunk before `#sec2` must append to Chapter 1 rather than create a duplicate chapter.
+            zw.start_file("OEBPS/ch2.xhtml", opts).unwrap();
+            zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter 2</title></head><body><p>Trailing paragraph of chapter one.</p><h2 id="sec2">Chapter 2: Continuation Split</h2><p>Fresh second chapter body.</p></body></html>"#,
             )
             .unwrap();
 
             zw.start_file("OEBPS/plate.xhtml", opts).unwrap();
             zw.write_all(
                 br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>THE FULL PROJECT GUTENBERG LICENSE</title></head><body><img src="img.svg" alt="Frontispiece Plate"/></body></html>"#,
+            )
+            .unwrap();
+
+            zw.start_file("OEBPS/plate1.wrap-0.html.xhtml", opts)
+                .unwrap();
+            zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>THE FULL PROJECT GUTENBERG LICENSE</title></head><body><img class="x-ebookmaker-wrapper" src="img.svg" alt=""/><p><a title="back" href="ch1.xhtml">back</a></p></body></html>"#,
             )
             .unwrap();
 
@@ -2043,20 +2092,113 @@ mod tests {
             .import(&buf.into_inner())
             .expect("synthetic epub import");
         assert_eq!(work.metadata.title, "Craft & Lore");
-        assert_eq!(work.tree.len(), 2);
 
-        let ch1 = &work.tree[0];
-        assert_eq!(ch1.title, "Chapter 1: Binder's Craft");
-        // Duplicate leading title paragraph stripped -> Paragraph, SceneBreak, Table!
-        assert_eq!(ch1.blocks.len(), 3);
-        assert!(matches!(ch1.blocks[1], Block::SceneBreak));
+        // Cover wrapper keeps "Cover" title and FrontMatter kind.
+        let cover = &work.tree[0];
+        assert_eq!(cover.title, "Cover");
+        assert_eq!(cover.kind, NodeKind::FrontMatter);
+
+        // PG boilerplate header split into its own node, leaving Half Title preserved separately.
         assert!(
-            matches!(ch1.blocks[2], Block::Table { ref headers, ref rows } if headers.len() == 2 && rows.len() == 1)
+            work.tree
+                .iter()
+                .any(|n| n.title.contains("Project Gutenberg")),
+            "expected isolated PG header node"
+        );
+        let half_title = work
+            .tree
+            .iter()
+            .find(|n| n.title == "Half Title")
+            .expect("Half Title following pg-header must be preserved");
+        assert!(
+            half_title
+                .blocks
+                .iter()
+                .any(|b| b.plain_text().contains("ARTISTIC CRAFTS"))
         );
 
-        // Image-only plate must NOT inherit the bogus Gutenberg <title>.
-        let plate = &work.tree[1];
-        assert_eq!(plate.title, "Frontispiece Plate");
+        let ch1 = work
+            .tree
+            .iter()
+            .find(|n| n.title == "Chapter 1: Binder's Craft")
+            .expect("Chapter 1 present");
+        // Verify bold-italic, subscript, EPUB3 inline footnote, ordered/unordered lists,
+        // asterism scene break, table, unreferenced footnote fallback, AND appended continuation paragraph!
+        let first_para = match &ch1.blocks[0] {
+            Block::Paragraph(inlines) => inlines,
+            other => panic!("expected first block to be Paragraph, got {other:?}"),
+        };
+        assert!(
+            first_para.iter().any(|i| matches!(
+                i,
+                Inline::Strong(inner) if matches!(inner.as_slice(), [Inline::Emphasis(_)])
+            )),
+            "expected nested Strong(Emphasis) bold-italic, got {first_para:?}"
+        );
+        assert!(
+            first_para
+                .iter()
+                .any(|i| matches!(i, Inline::Subscript(s) if s == "2")),
+            "expected Subscript('2'), got {first_para:?}"
+        );
+        assert!(
+            first_para.iter().any(|i| matches!(i, Inline::Footnote(_))),
+            "expected EPUB3 Inline::Footnote from noteref+aside, got {first_para:?}"
+        );
+        assert!(
+            ch1.blocks
+                .iter()
+                .any(|b| matches!(b, Block::List { ordered: true, items } if items.len() == 2))
+        );
+        assert!(
+            ch1.blocks
+                .iter()
+                .any(|b| matches!(b, Block::List { ordered: false, items } if items.len() == 1))
+        );
+        assert!(ch1.blocks.iter().any(|b| matches!(b, Block::SceneBreak)));
+        assert!(ch1.blocks.iter().any(
+            |b| matches!(b, Block::Table { headers, rows } if headers.len() == 2 && rows.len() == 1)
+        ));
+        assert!(
+            ch1.blocks
+                .iter()
+                .any(|b| b.plain_text().contains("Unreferenced addendum kept safely")),
+            "unreferenced footnote aside must not be dropped"
+        );
+        assert!(
+            ch1.blocks
+                .iter()
+                .any(|b| b.plain_text().contains("Trailing paragraph of chapter one")),
+            "continuation chunk before #sec2 must append onto Chapter 1"
+        );
+
+        let ch2_count = work
+            .tree
+            .iter()
+            .filter(|n| n.title == "Chapter 2: Continuation Split")
+            .count();
+        assert_eq!(ch2_count, 1, "Chapter 2 must appear exactly once");
+
+        // Image-only plate keeps alt title; click-to-zoom lightbox strips "back" & gets Image Wrapper title.
+        let plate = work
+            .tree
+            .iter()
+            .find(|n| n.title == "Frontispiece Plate")
+            .expect("illustrated plate preserved");
         assert!(!plate.title.contains("GUTENBERG"));
+
+        let lightbox = work
+            .tree
+            .iter()
+            .find(|n| n.title.starts_with("Image Wrapper:"))
+            .expect("lightbox wrapper titled cleanly");
+        assert_eq!(lightbox.kind, NodeKind::BackMatter);
+        assert!(
+            !lightbox
+                .blocks
+                .iter()
+                .any(|b| b.plain_text().trim().eq_ignore_ascii_case("back")),
+            "trivial 'back' link must be stripped from lightbox wrapper"
+        );
     }
 }

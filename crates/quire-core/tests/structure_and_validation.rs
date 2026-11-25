@@ -72,6 +72,19 @@ fn literary_grouping_nesting_ungroup_and_strict_rejection() {
     assert_eq!(tree[0].children[0].id, part_a);
     assert_eq!(tree[0].children[0].children.len(), 2);
 
+    // Populated container cannot be reclassified to a non-container kind (must ungroup first).
+    assert!(
+        session
+            .update_node(vol1, None, Some(NodeKind::Chapter))
+            .is_err(),
+        "reclassifying a container with children to chapter must fail"
+    );
+
+    // No-op update does not consume an undo slot.
+    let before_undo = session.undo_depth();
+    session.update_node(NodeId(5), None, None).unwrap();
+    assert_eq!(session.undo_depth(), before_undo);
+
     // Ungroup Part A restores Ch 1 and Ch 2 directly into Volume 1 in exact order.
     let restored = session.ungroup_literary(part_a).expect("ungroup part_a");
     assert_eq!(restored, 2);
@@ -168,6 +181,39 @@ fn physical_splits_expand_containers_preserve_settings_and_reject_overlaps() {
         ])
         .expect_err("overlapping splits must fail");
     assert!(err.to_string().contains("overlapping splits"));
+
+    // Out-of-reading-order (reversed) splits rejected cleanly.
+    let rev_err = session
+        .set_physical_splits(vec![PhysicalSplitSpec {
+            title: "Reversed".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(3), NodeId(2), NodeId(1)],
+            include_toc: None,
+            toc: None,
+        }])
+        .expect_err("reversed node_ids must be rejected");
+    assert!(rev_err.to_string().contains("reading order"));
+
+    // Gapped splits surface an explicit warning about skipped/omitted chapters.
+    let gapped = session
+        .set_physical_splits(vec![PhysicalSplitSpec {
+            title: "Gapped".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(1), NodeId(3)],
+            include_toc: None,
+            toc: None,
+        }])
+        .expect("gapped split allowed with warning");
+    assert!(
+        gapped[0]
+            .warnings
+            .iter()
+            .any(|w| w.contains("skips") && w.contains("2")),
+        "gapped split must warn about skipped node 2: {:?}",
+        gapped[0].warnings
+    );
 
     // Auto-split with respect_containers=true keeps Volume I and Volume II unsplit across boundaries
     // and interpolates {n}, {total}, and {volume}.
@@ -274,18 +320,64 @@ fn boundary_validation_and_tampered_archive_rejection() {
             .is_err()
     );
 
-    // Tampered archive containing invalid layout is rejected on load.
-    let mut bad_project = Project::from_work(make_flat_work(1, 20));
+    // Nullable double-option fields: explicit JSON `null` clears caption_override / scene_break_asset,
+    // while omitted keys keep existing values.
+    let clear_img: ImageSpecPatch = serde_json::from_str(r#"{"caption_override": null}"#).unwrap();
+    assert_eq!(clear_img.caption_override, Some(None));
+    let keep_img: ImageSpecPatch = serde_json::from_str(r#"{}"#).unwrap();
+    assert_eq!(keep_img.caption_override, None);
+    let clear_sb: TypographyPatch = serde_json::from_str(r#"{"scene_break_asset": null}"#).unwrap();
+    assert_eq!(clear_sb.scene_break_asset, Some(None));
+
+    // chapter_overrides rejects unknown node IDs; empty typography patch does not burn undo slots.
+    let undo_before = session.undo_depth();
+    session
+        .set_typography(1, TypographyPatch::default())
+        .unwrap();
+    assert_eq!(session.undo_depth(), undo_before);
+    assert!(
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    chapter_overrides: [(NodeId(9999), Some(Default::default()))]
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                },
+            )
+            .is_err()
+    );
+
+    // Tampered archive containing invalid layout, bad version, or overlapping splits is rejected on load.
+    let mut bad_project = Project::from_work(make_flat_work(2, 20));
     bad_project.volumes[0].layout.leading_pt = 1.0; // below font_size_pt (10.0)
     let bad_archive = export_project_archive(&bad_project).unwrap();
     let mut fresh = QuireSession::new();
     assert!(fresh.load_project_archive(&bad_archive).is_err());
+
+    let mut bad_ver = Project::from_work(make_flat_work(2, 20));
+    bad_ver.version = "2099.01.01".into();
+    assert!(
+        fresh
+            .load_project_archive(&export_project_archive(&bad_ver).unwrap())
+            .is_err()
+    );
+
+    let mut overlap = Project::from_work(make_flat_work(2, 20));
+    let mut vol2 = overlap.volumes[0].clone();
+    vol2.id = 2;
+    overlap.volumes.push(vol2);
+    assert!(
+        fresh
+            .load_project_archive(&export_project_archive(&overlap).unwrap())
+            .is_err()
+    );
 }
 
 #[test]
-fn oom_compile_guard_rejects_oversized_unsplit_volume() {
-    // 460k words exceeds MAX_COMPILE_WORDS (450k) and must fail BEFORE invoking Typst.
-    let huge_chapter = "word ".repeat(MAX_COMPILE_WORDS + 10_000);
+fn oom_compile_guard_rejects_oversized_extreme_layouts_and_bounds_giant_preview() {
+    // 1) 460k words exceeds MAX_COMPILE_WORDS (450k) and must fail BEFORE invoking Typst.
     let work = Work {
         metadata: WorkMetadata {
             title: "Massive Webnovel".into(),
@@ -295,11 +387,14 @@ fn oom_compile_guard_rejects_oversized_unsplit_volume() {
             id: NodeId(1),
             kind: NodeKind::Chapter,
             title: "Omnibus".into(),
-            blocks: vec![Block::Paragraph(vec![Inline::Text(huge_chapter)])],
+            blocks: (0..250)
+                .map(|_| Block::Paragraph(vec![Inline::Text("word ".repeat(1_850))]))
+                .collect(),
             children: Vec::new(),
         }],
         assets: AssetStore::default(),
     };
+    assert!(work.tree[0].word_count() > MAX_COMPILE_WORDS);
     let Some(mut session) = common::make_session(work, true) else {
         return;
     };
@@ -307,4 +402,77 @@ fn oom_compile_guard_rejects_oversized_unsplit_volume() {
         .compile_and_inspect(1)
         .expect_err("oversized unsplit volume must be refused before Typst compile");
     assert!(matches!(err, SessionError::VolumeTooLarge { .. }));
+
+    // Giant single-chapter preview_chapter MUST truncate safely instead of compiling 1000+ pages!
+    let preview = session
+        .preview_chapter(
+            1,
+            Some(NodeId(1)),
+            2,
+            quire_core::typeset::PreviewFormat::Svg,
+        )
+        .expect("giant chapter preview must stay bounded");
+    assert_eq!(preview.rendered_pages, 2);
+    assert!(
+        preview.warnings.iter().any(|w| w.contains("truncated")),
+        "expected truncation warning on giant chapter preview, got {:?}",
+        preview.warnings
+    );
+
+    // 2) Extreme legal layout (70x70mm, 0 margins, 72pt font/leading) on 30k words MUST NOT
+    // bypass the 1,500-page guard via bogus estimator floors!
+    let Some(mut extreme) = common::make_session(make_flat_work(20, 1_500), true) else {
+        return;
+    };
+    extreme
+        .set_typography(
+            1,
+            TypographyPatch {
+                trim_width_mm: Some(70.0),
+                trim_height_mm: Some(70.0),
+                margin_inner_mm: Some(0.0),
+                margin_outer_mm: Some(0.0),
+                margin_top_mm: Some(0.0),
+                margin_bottom_mm: Some(0.0),
+                font_size_pt: Some(72.0),
+                leading_pt: Some(72.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let est = extreme.inspect_structure(0, 5).unwrap().volumes[0].estimated_pages;
+    assert!(
+        est > 5_000,
+        "extreme 70x70mm 72pt layout must estimate >5,000 pages (not clamped low), got {est}"
+    );
+    assert!(matches!(
+        extreme.compile_and_inspect(1),
+        Err(SessionError::VolumeTooLarge { .. })
+    ));
+
+    // 3) Wide CJK text must not underestimate page counts by assuming 0.44em Latin width.
+    let cjk_para = "装订书籍需要精确的排版和折页计算。".repeat(3_000); // 51,000 CJK chars
+    let latin_para = "Bookbinding need.".repeat(3_000); // 51,000 Latin chars
+    let make_script_work = |para: &str| Work {
+        metadata: WorkMetadata {
+            title: "Script".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![Block::Paragraph(vec![Inline::Text(para.to_string())])],
+            children: Vec::new(),
+        }],
+        assets: AssetStore::default(),
+    };
+    let cjk_session = common::make_session(make_script_work(&cjk_para), false).unwrap();
+    let latin_session = common::make_session(make_script_work(&latin_para), false).unwrap();
+    let cjk_est = cjk_session.inspect_structure(0, 5).unwrap().volumes[0].estimated_pages;
+    let latin_est = latin_session.inspect_structure(0, 5).unwrap().volumes[0].estimated_pages;
+    assert!(
+        cjk_est >= 35 && cjk_est >= latin_est * 2,
+        "CJK wide chars must estimate >= 2x equal-char Latin ({cjk_est} vs {latin_est} est. pages)"
+    );
 }

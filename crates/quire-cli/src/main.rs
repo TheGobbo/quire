@@ -1,4 +1,5 @@
 mod assets;
+mod bookshelf;
 mod files;
 mod http;
 mod mcp;

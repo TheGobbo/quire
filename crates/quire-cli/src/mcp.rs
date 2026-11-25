@@ -16,7 +16,11 @@ use quire_import_epub::EpubImporter;
 
 use crate::assets::{
     install_local_craft_asset, install_local_craft_asset_bytes, install_local_font,
-    install_local_font_bytes, list_local_assets, load_default_fonts,
+    install_local_font_bytes, list_local_assets, load_default_fonts, load_local_craft_assets,
+    remove_local_asset,
+};
+use crate::bookshelf::{
+    delete_from_bookshelf, list_bookshelf, open_from_bookshelf, save_to_bookshelf,
 };
 use crate::files::FileStore;
 
@@ -27,15 +31,15 @@ Quire is a local-first craft bookbinding engine that turns books (EPUB in v1) in
 imposed, print-ready A4 duplex -> A5 folio signature PDFs.
 
 Recommended workflow:
-1. Import a book with `import_source` (stdio: local `path` or `base64_data`; HTTP: `upload_id` from `POST /api/upload` or `base64_data` + `filename`).
+1. Import a book with `import_source` (stdio: local `path` or `base64_data`; HTTP: `upload_id` from `POST /api/upload` or `base64_data` + `filename`), or resume a saved book from the local `bookshelf` (`list`/`open`).
 2. Inspect structure & boilerplate with `inspect_structure` and `get_volume_settings`.
-3. Optionally group/ungroup chapters into literary containers (`organize_literary`: `group`, `ungroup`, `update`) and split into bindable physical books (`set_physical_splits` — `explicit` expands container IDs; `auto` calibrates via Typst against your active layout and supports `respect_containers: true`).
-4. Clean text (`edit_text`: `edit_block`, `delete_block`, `delete_blocks`, `replace` with `dry_run`/`include_titles`, or `smart_typography` with `dry_run: true`) and check image print DPI (`inspect_images`, `configure_image` partial patches). Revert mistakes anytime with `undo`.
+3. Optionally group/ungroup chapters into literary containers (`organize_literary`: `group`, `ungroup`, `update`) and split into bindable physical books (`set_physical_splits` — `explicit` expands container IDs and enforces reading order; `auto` uses layout-aware page estimates and supports `respect_containers: true`).
+4. Clean text (`edit_text`: `edit_block`, `delete_block`, `delete_blocks`, `replace` with `dry_run`/`include_titles`, or `smart_typography` with `dry_run: true`) and check image print DPI (`inspect_images`, `configure_image` partial patches). Revert or reapply edits anytime with `undo` / `redo`.
 5. Customize craft typography (`set_typography`: `chapter_start` = recto|next_page|same_page, `toc`, `chapter_heading_style`, `folio_position`, margins, fonts, `drop_cap`, `clear_chapter_overrides`) and imposition (`set_imposition`: creep, flip_edge, marks, calibration offsets).
 6. For instant before/after typography checks, use `preview_chapter` (compiles only 1 chapter, 1..=20 pages as vector SVG or compact PDF) before compiling the full volume.
-7. Compile & diagnose (`compile_book`) for exact pages, spine thickness, blank versos, short 1-4 line trailing pages, layout warnings, and signature fit. Use `nudge_trailing_pages` (supports `dry_run: true`) to pull back short trailing pages cleanly.
-8. Export imposed sheets with `impose_pdf` (returns `scale_factor` & `warnings` if trim pages are scaled) and a 1-sheet registration test with `generate_calibration_sheet`. Over HTTP (`quire serve`), host filesystem paths are disabled and outputs include direct `download_url` links.
-9. Save/resume work as a portable `.quire` archive via `project_archive`, and inspect privacy-safe execution traces or bug-report diagnostics via `get_traces`.
+7. Compile & diagnose (`compile_book`) for exact pages, spine thickness, blank versos, short 1-4 line trailing pages, layout/glyph/gutter warnings, and signature fit. Use `nudge_trailing_pages` (supports `dry_run: true`) to pull back short trailing pages cleanly.
+8. Export imposed sheets with `impose_pdf` (returns `scale_factor` & `warnings`) and a 1-sheet registration test with `generate_calibration_sheet`. Over HTTP (`quire serve`), host filesystem paths are disabled and outputs include direct `download_url` links.
+9. Persist work across restarts on the local `bookshelf` (`save`/`open`/`list`/`delete` with rolling checkpoints), export a portable `.quire` archive via `project_archive`, and inspect privacy-safe execution traces via `get_traces`.
 
 All tool arguments and patch/config objects reject unknown keys and wrong types strictly; check `tools/list` schemas or `get_volume_settings` for exact field names.";
 
@@ -217,6 +221,10 @@ impl McpServer {
                 let epub = EpubImporter;
                 let importer: &dyn Importer = if epub.can_import(&filename, head) {
                     &epub
+                } else if filename.to_ascii_lowercase().ends_with(".epub") {
+                    return Err(format!(
+                        "file '{filename}' is named .epub but is not a valid ZIP/EPUB archive"
+                    ));
                 } else {
                     return Err(format!(
                         "unsupported source format for '{filename}' (v1 supports .epub)"
@@ -226,6 +234,7 @@ impl McpServer {
                     .session
                     .import_source(importer, &bytes)
                     .map_err(err_str)?;
+                let _ = load_local_craft_assets(&mut self.session);
                 serde_json::to_value(report).map_err(|e| e.to_string())
             }
             "inspect_structure" => {
@@ -416,6 +425,11 @@ impl McpServer {
             "undo" => {
                 reject_unknown_keys(args, &[])?;
                 let report = self.session.undo().map_err(err_str)?;
+                serde_json::to_value(report).map_err(|e| e.to_string())
+            }
+            "redo" => {
+                reject_unknown_keys(args, &[])?;
+                let report = self.session.redo().map_err(err_str)?;
                 serde_json::to_value(report).map_err(|e| e.to_string())
             }
             "inspect_images" => {
@@ -768,9 +782,43 @@ impl McpServer {
                         )?;
                         let (_, bytes) = resolve_input_bytes(args, http_ctx, "project.quire")?;
                         let report = self.session.load_project_archive(&bytes).map_err(err_str)?;
+                        let _ = load_local_craft_assets(&mut self.session);
                         serde_json::to_value(report).map_err(|e| e.to_string())
                     }
                     _ => Err("action must be 'save' or 'load'".into()),
+                }
+            }
+            "bookshelf" => {
+                let action = opt_str(args, "action")?.unwrap_or("list");
+                match action {
+                    "list" => {
+                        reject_unknown_keys(args, &["action"])?;
+                        let entries = list_bookshelf();
+                        Ok(json!({ "projects": entries }))
+                    }
+                    "save" => {
+                        reject_unknown_keys(args, &["action", "project_id", "label"])?;
+                        let project_id = opt_str(args, "project_id")?;
+                        let label = opt_str(args, "label")?;
+                        let entry = save_to_bookshelf(&mut self.session, project_id, label)?;
+                        serde_json::to_value(entry).map_err(|e| e.to_string())
+                    }
+                    "open" => {
+                        reject_unknown_keys(args, &["action", "project_id", "checkpoint"])?;
+                        let project_id = req_str(args, "project_id")?;
+                        let checkpoint = opt_str(args, "checkpoint")?;
+                        let report =
+                            open_from_bookshelf(&mut self.session, project_id, checkpoint)?;
+                        let _ = load_local_craft_assets(&mut self.session);
+                        serde_json::to_value(report).map_err(|e| e.to_string())
+                    }
+                    "delete" => {
+                        reject_unknown_keys(args, &["action", "project_id"])?;
+                        let project_id = req_str(args, "project_id")?;
+                        let deleted = delete_from_bookshelf(project_id)?;
+                        Ok(json!({ "project_id": project_id, "deleted": deleted }))
+                    }
+                    _ => Err("action must be 'list', 'save', 'open', or 'delete'".into()),
                 }
             }
             "local_assets" => {
@@ -796,17 +844,30 @@ impl McpServer {
                     "register_font" => {
                         reject_unknown_keys(
                             args,
-                            &["action", "path", "upload_id", "base64_data", "filename"],
+                            &[
+                                "action",
+                                "path",
+                                "upload_id",
+                                "base64_data",
+                                "filename",
+                                "overwrite",
+                            ],
                         )?;
+                        let overwrite = opt_bool(args, "overwrite", false)?;
                         let (saved, faces) = if http_ctx.is_some() {
                             let (filename, bytes) =
                                 resolve_input_bytes(args, http_ctx, "font.ttf")?;
-                            let (_, faces) =
-                                install_local_font_bytes(&mut self.session, &filename, bytes)?;
+                            let (_, faces) = install_local_font_bytes(
+                                &mut self.session,
+                                &filename,
+                                bytes,
+                                overwrite,
+                            )?;
                             (None, faces)
                         } else {
                             let path = Path::new(req_str(args, "path")?);
-                            let (saved, faces) = install_local_font(&mut self.session, path)?;
+                            let (saved, faces) =
+                                install_local_font(&mut self.session, path, overwrite)?;
                             (Some(saved), faces)
                         };
                         Ok(json!({
@@ -826,10 +887,12 @@ impl McpServer {
                                 "upload_id",
                                 "base64_data",
                                 "filename",
+                                "overwrite",
                             ],
                         )?;
                         let category = req_str(args, "category")?;
                         let asset_id = req_str(args, "asset_id")?;
+                        let overwrite = opt_bool(args, "overwrite", false)?;
                         let saved = if http_ctx.is_some() {
                             let (filename, bytes) =
                                 resolve_input_bytes(args, http_ctx, "asset.png")?;
@@ -839,6 +902,7 @@ impl McpServer {
                                 asset_id,
                                 &filename,
                                 bytes,
+                                overwrite,
                             )?;
                             None
                         } else {
@@ -848,11 +912,26 @@ impl McpServer {
                                 category,
                                 asset_id,
                                 path,
+                                overwrite,
                             )?)
                         };
                         Ok(json!({ "saved_path": saved, "asset_id": asset_id }))
                     }
-                    _ => Err("action must be 'list', 'register_font', or 'register_asset'".into()),
+                    "remove" => {
+                        reject_unknown_keys(args, &["action", "category", "asset_id"])?;
+                        let category = req_str(args, "category")?;
+                        let asset_id = req_str(args, "asset_id")?;
+                        let removed = remove_local_asset(category, asset_id)?;
+                        Ok(json!({
+                            "category": category,
+                            "asset_id": asset_id,
+                            "removed": removed
+                        }))
+                    }
+                    _ => Err(
+                        "action must be 'list', 'register_font', 'register_asset', or 'remove'"
+                            .into(),
+                    ),
                 }
             }
             "get_traces" => {
@@ -1044,7 +1123,7 @@ fn req_str<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
 
 fn opt_str<'a>(v: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
     match v.get(key) {
-        None | Some(Value::Null) => Ok(None),
+        None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.as_str())),
         Some(_) => Err(format!("invalid '{key}': expected string")),
     }
@@ -1066,7 +1145,7 @@ fn opt_u32(v: &Value, key: &str, default: u32) -> Result<u32, String> {
 
 fn opt_u32_opt(v: &Value, key: &str) -> Result<Option<u32>, String> {
     match v.get(key) {
-        None | Some(Value::Null) => Ok(None),
+        None => Ok(None),
         Some(val) => val
             .as_u64()
             .and_then(|n| u32::try_from(n).ok())
@@ -1077,7 +1156,7 @@ fn opt_u32_opt(v: &Value, key: &str) -> Result<Option<u32>, String> {
 
 fn opt_usize(v: &Value, key: &str, default: usize) -> Result<usize, String> {
     match v.get(key) {
-        None | Some(Value::Null) => Ok(default),
+        None => Ok(default),
         Some(val) => val
             .as_u64()
             .and_then(|n| usize::try_from(n).ok())
@@ -1087,7 +1166,7 @@ fn opt_usize(v: &Value, key: &str, default: usize) -> Result<usize, String> {
 
 fn opt_f64(v: &Value, key: &str, default: f64) -> Result<f64, String> {
     match v.get(key) {
-        None | Some(Value::Null) => Ok(default),
+        None => Ok(default),
         Some(val) => match val.as_f64() {
             Some(n) if n.is_finite() => Ok(n),
             _ => Err(format!("invalid '{key}': expected finite number")),
@@ -1097,7 +1176,7 @@ fn opt_f64(v: &Value, key: &str, default: f64) -> Result<f64, String> {
 
 fn opt_bool(v: &Value, key: &str, default: bool) -> Result<bool, String> {
     match v.get(key) {
-        None | Some(Value::Null) => Ok(default),
+        None => Ok(default),
         Some(Value::Bool(b)) => Ok(*b),
         Some(_) => Err(format!("invalid '{key}': expected boolean")),
     }
@@ -1112,7 +1191,7 @@ fn parse_field<T: serde::de::DeserializeOwned>(v: &Value, key: &str) -> Result<T
 
 fn opt_field<T: serde::de::DeserializeOwned>(v: &Value, key: &str) -> Result<Option<T>, String> {
     match v.get(key) {
-        None | Some(Value::Null) => Ok(None),
+        None => Ok(None),
         Some(val) => serde_json::from_value(val.clone())
             .map(Some)
             .map_err(|e| format!("invalid '{key}': {e}")),
@@ -1280,6 +1359,15 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "redo",
+            "description": "Reapply the most recently undone operation.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }
+        },
+        {
             "name": "inspect_images",
             "description": "List all imported images with pixel dimensions, effective print DPI at current trim/margins, and low-DPI warnings.",
             "inputSchema": {
@@ -1362,7 +1450,7 @@ fn tool_definitions() -> Value {
                                 "description": "Tagged by `mode`: {mode:'none'}, {mode:'typographic', lines?:3, font_family?:null}, or {mode:'woodcut_images', assets_by_letter:{'A':'asset-id'}, lines?:3, gap_mm?:2.0}",
                                 "properties": {
                                     "mode": { "type": "string", "enum": ["none", "typographic", "woodcut_images"] },
-                                    "lines": { "type": "integer", "minimum": 2, "maximum": 6 },
+                                    "lines": { "type": "integer", "minimum": 2, "maximum": 5 },
                                     "font_family": { "type": ["string", "null"] },
                                     "assets_by_letter": { "type": "object", "additionalProperties": { "type": "string" } },
                                     "gap_mm": { "type": "number" }
@@ -1472,7 +1560,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "generate_calibration_sheet",
-            "description": "Generate a 1-sheet (2-page Front+Back) A4 duplex alignment calibration PDF with graduated 0.5mm BACK crosshairs and asymmetric flip-edge check wedges. Returns `download_url` over HTTP.",
+            "description": "Generate a 1-sheet (2-page Front+Back) duplex alignment calibration PDF sized to the volume's configured sheet size (default A4) with graduated 0.5mm BACK crosshairs (±10mm) and asymmetric flip-edge check wedges. Returns `download_url` over HTTP.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1499,15 +1587,30 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "local_assets",
-            "description": "List or install persistent local fonts, woodcut initials, and ornaments in the local Quire asset library. Over HTTP use `upload_id` or `base64_data` (+ `filename`); host `path` is stdio-only.",
+            "name": "bookshelf",
+            "description": "Persist, list, resume, roll back checkpoints, or delete book projects in the local `.quire`-backed Bookshelf so work survives restarts without losing edits.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "register_font", "register_asset"], "default": "list" },
-                    "category": { "type": "string", "enum": ["initials", "ornaments"] },
+                    "action": { "type": "string", "enum": ["list", "save", "open", "delete"], "default": "list" },
+                    "project_id": { "type": "string", "description": "Stable project slug (1..=80 ASCII alphanumeric, '-', '_'; defaults to slug of book title on save)" },
+                    "label": { "type": "string", "description": "Optional short checkpoint tag when overwriting an existing saved project" },
+                    "checkpoint": { "type": "string", "description": "Optional checkpoint filename from `list` to restore an earlier revision on `open`" }
+                }
+            }
+        },
+        {
+            "name": "local_assets",
+            "description": "List, install, or remove persistent local fonts, woodcut initials, and ornaments in the local Quire asset library. Saved initials and ornaments load automatically into new projects by `asset_id`. Over HTTP use `upload_id` or `base64_data` (+ `filename`); host `path` is stdio-only.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "register_font", "register_asset", "remove"], "default": "list" },
+                    "category": { "type": "string", "enum": ["fonts", "initials", "ornaments"] },
                     "asset_id": { "type": "string" },
+                    "overwrite": { "type": "boolean", "default": false, "description": "Allow replacing an existing asset with the same id/filename" },
                     "path": { "type": "string", "description": "Local path (stdio mode only; disabled over HTTP)" },
                     "upload_id": { "type": "string" },
                     "base64_data": { "type": "string" },
@@ -1615,6 +1718,39 @@ mod tests {
                 .unwrap()
                 .contains("disabled over HTTP")
         );
+
+        // Explicit `null` on typed optional args (like `dry_run: null`) is strictly rejected.
+        let null_bool = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"nudge_trailing_pages","arguments":{"volume_id":1,"dry_run":null}}}"#,
+                None,
+            )
+            .unwrap();
+        assert_eq!(null_bool["result"]["isError"], true);
+        assert!(
+            null_bool["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("boolean")
+        );
+
+        // `redo` returns a clean tool error when nothing is on the redo stack.
+        let empty_redo = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"redo","arguments":{}}}"#,
+                None,
+            )
+            .unwrap();
+        assert_eq!(empty_redo["result"]["isError"], true);
+
+        // `bookshelf` tool is registered and validates unknown actions cleanly.
+        let bad_shelf = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"bookshelf","arguments":{"action":"purge"}}}"#,
+                None,
+            )
+            .unwrap();
+        assert_eq!(bad_shelf["result"]["isError"], true);
 
         // Slug helper produces clean lowercase ASCII download filenames.
         assert_eq!(

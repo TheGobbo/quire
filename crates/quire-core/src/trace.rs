@@ -365,11 +365,38 @@ impl TraceBuffer {
     }
 }
 
-/// Redacts filesystem/archive paths and quoted user identifiers from error strings so
-/// shareable trace bundles remain useful for debugging without leaking book/entry names.
+/// Redacts filesystem/archive paths and single- or multi-word quoted user identifiers
+/// from error strings so shareable trace bundles remain useful without leaking book/asset names.
 pub(crate) fn redact_trace_message(raw: &str) -> String {
+    // 1. Redact complete single- or double-quoted spans first (including multi-word IDs).
+    let mut unquoted = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\'' || ch == '"' {
+            let quote = ch;
+            let mut inner = String::new();
+            let mut closed = false;
+            for next_ch in chars.by_ref() {
+                if next_ch == quote {
+                    closed = true;
+                    break;
+                }
+                inner.push(next_ch);
+            }
+            if closed && !inner.is_empty() {
+                unquoted.push_str("<redacted>");
+            } else {
+                unquoted.push(quote);
+                unquoted.push_str(&inner);
+            }
+        } else {
+            unquoted.push(ch);
+        }
+    }
+
+    // 2. Redact any remaining path-like tokens.
     let mut tokens: Vec<String> = Vec::new();
-    for tok in raw.split_whitespace() {
+    for tok in unquoted.split_whitespace() {
         let stripped = tok.trim_matches(|c: char| matches!(c, '\'' | '"' | ',' | ':' | ';'));
         let looks_like_path = stripped.contains('/')
             || stripped.contains('\\')
@@ -383,10 +410,6 @@ pub(crate) fn redact_trace_message(raw: &str) -> String {
         if looks_like_path {
             let suffix = if tok.ends_with(':') { ":" } else { "" };
             tokens.push(format!("<redacted-path>{suffix}"));
-        } else if (tok.starts_with('\'') && tok.ends_with('\''))
-            || (tok.starts_with('"') && tok.ends_with('"'))
-        {
-            tokens.push("<redacted>".to_string());
         } else {
             tokens.push(tok.to_string());
         }

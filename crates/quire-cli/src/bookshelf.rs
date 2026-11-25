@@ -1,0 +1,372 @@
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use quire_core::error::format_error_chain;
+use quire_core::session::{QuireSession, StructureReport};
+
+const MAX_CHECKPOINTS: usize = 8;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BookshelfEntry {
+    pub project_id: String,
+    pub title: String,
+    pub authors: Vec<String>,
+    pub volume_count: usize,
+    pub total_words: usize,
+    pub saved_at_unix: u64,
+    pub archive_bytes: usize,
+    pub checkpoints: Vec<String>,
+}
+
+/// Persistent local bookshelf root (`$QUIRE_DATA_DIR/bookshelf`, `$XDG_DATA_HOME/quire/bookshelf`,
+/// or `~/.local/share/quire/bookshelf`).
+pub fn bookshelf_root() -> PathBuf {
+    if let Ok(dir) = env::var("QUIRE_DATA_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir).join("bookshelf");
+    }
+    if let Ok(xdg) = env::var("XDG_DATA_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("quire").join("bookshelf");
+    }
+    if let Ok(home) = env::var("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("quire")
+            .join("bookshelf");
+    }
+    PathBuf::from(".quire-bookshelf")
+}
+
+pub fn list_bookshelf() -> Vec<BookshelfEntry> {
+    list_bookshelf_in(&bookshelf_root())
+}
+
+pub fn save_to_bookshelf(
+    session: &mut QuireSession,
+    project_id: Option<&str>,
+    label: Option<&str>,
+) -> Result<BookshelfEntry, String> {
+    save_to_bookshelf_in(&bookshelf_root(), session, project_id, label)
+}
+
+pub fn open_from_bookshelf(
+    session: &mut QuireSession,
+    project_id: &str,
+    checkpoint: Option<&str>,
+) -> Result<StructureReport, String> {
+    open_from_bookshelf_in(&bookshelf_root(), session, project_id, checkpoint)
+}
+
+pub fn delete_from_bookshelf(project_id: &str) -> Result<bool, String> {
+    delete_from_bookshelf_in(&bookshelf_root(), project_id)
+}
+
+pub(crate) fn list_bookshelf_in(root: &Path) -> Vec<BookshelfEntry> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let meta_path = dir.join("meta.json");
+        if let Ok(raw) = fs::read_to_string(&meta_path)
+            && let Ok(mut meta) = serde_json::from_str::<BookshelfEntry>(&raw)
+        {
+            meta.checkpoints = list_checkpoints(&dir.join("checkpoints"));
+            out.push(meta);
+        }
+    }
+    out.sort_by(|a, b| {
+        b.saved_at_unix
+            .cmp(&a.saved_at_unix)
+            .then_with(|| a.project_id.cmp(&b.project_id))
+    });
+    out
+}
+
+pub(crate) fn save_to_bookshelf_in(
+    root: &Path,
+    session: &mut QuireSession,
+    project_id: Option<&str>,
+    label: Option<&str>,
+) -> Result<BookshelfEntry, String> {
+    let (title, authors, volume_count, total_words) = {
+        let p = session.project().map_err(|e| format_error_chain(&e))?;
+        (
+            p.work.metadata.title.clone(),
+            p.work.metadata.authors.clone(),
+            p.volumes.len(),
+            p.work.total_words(),
+        )
+    };
+
+    let pid = match project_id {
+        Some(raw) => {
+            validate_slug_id(raw, "project_id")?;
+            raw.to_string()
+        }
+        None => slugify_id(&title),
+    };
+
+    let archive_bytes = session
+        .export_project_archive()
+        .map_err(|e| format_error_chain(&e))?;
+
+    let proj_dir = root.join(&pid);
+    let cp_dir = proj_dir.join("checkpoints");
+    fs::create_dir_all(&cp_dir).map_err(|e| format!("create bookshelf dir: {e}"))?;
+
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    // Preserve the previous saved archive as a rolling checkpoint before overwriting `current.quire`.
+    let current_path = proj_dir.join("current.quire");
+    if current_path.exists() {
+        let cp_tag = label
+            .map(slugify_id)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "auto".to_string());
+        let cp_name = unique_checkpoint_name(&cp_dir, now_unix, &cp_tag);
+        let cp_path = cp_dir.join(&cp_name);
+        let _ = fs::copy(&current_path, &cp_path);
+        prune_old_checkpoints(&cp_dir, MAX_CHECKPOINTS);
+    }
+
+    atomic_write(&current_path, &archive_bytes)?;
+
+    let checkpoints = list_checkpoints(&cp_dir);
+    let entry = BookshelfEntry {
+        project_id: pid,
+        title,
+        authors,
+        volume_count,
+        total_words,
+        saved_at_unix: now_unix,
+        archive_bytes: archive_bytes.len(),
+        checkpoints,
+    };
+
+    let meta_bytes = serde_json::to_vec_pretty(&entry).map_err(|e| e.to_string())?;
+    atomic_write(&proj_dir.join("meta.json"), &meta_bytes)?;
+    Ok(entry)
+}
+
+pub(crate) fn open_from_bookshelf_in(
+    root: &Path,
+    session: &mut QuireSession,
+    project_id: &str,
+    checkpoint: Option<&str>,
+) -> Result<StructureReport, String> {
+    validate_slug_id(project_id, "project_id")?;
+    let proj_dir = root.join(project_id);
+    let archive_path = match checkpoint {
+        Some(cp) => {
+            validate_checkpoint_name(cp)?;
+            proj_dir.join("checkpoints").join(cp)
+        }
+        None => proj_dir.join("current.quire"),
+    };
+    let bytes = fs::read(&archive_path)
+        .map_err(|_| format!("bookshelf project '{project_id}' (or checkpoint) not found"))?;
+    session
+        .load_project_archive(&bytes)
+        .map_err(|e| format_error_chain(&e))
+}
+
+pub(crate) fn delete_from_bookshelf_in(root: &Path, project_id: &str) -> Result<bool, String> {
+    validate_slug_id(project_id, "project_id")?;
+    let proj_dir = root.join(project_id);
+    if !proj_dir.exists() {
+        return Ok(false);
+    }
+    fs::remove_dir_all(&proj_dir).map_err(|e| format!("delete bookshelf project: {e}"))?;
+    Ok(true)
+}
+
+fn atomic_write(dst: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = dst.with_extension("tmp");
+    fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, dst).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("commit {}: {e}", dst.display())
+    })
+}
+
+fn unique_checkpoint_name(cp_dir: &Path, unix_sec: u64, tag: &str) -> String {
+    let base = format!("cp-{unix_sec}-{tag}.quire");
+    if !cp_dir.join(&base).exists() {
+        return base;
+    }
+    for n in 2..=999u32 {
+        let cand = format!("cp-{unix_sec}-{tag}-{n}.quire");
+        if !cp_dir.join(&cand).exists() {
+            return cand;
+        }
+    }
+    format!("cp-{unix_sec}-{tag}-latest.quire")
+}
+
+fn list_checkpoints(cp_dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(cp_dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(String::from))
+        .filter(|n| n.ends_with(".quire"))
+        .collect();
+    names.sort();
+    names.reverse();
+    names
+}
+
+fn prune_old_checkpoints(cp_dir: &Path, keep: usize) {
+    let mut names = list_checkpoints(cp_dir);
+    if names.len() <= keep {
+        return;
+    }
+    for old in names.drain(keep..) {
+        let _ = fs::remove_file(cp_dir.join(old));
+    }
+}
+
+fn validate_slug_id(id: &str, field: &str) -> Result<(), String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty()
+        || trimmed != id
+        || trimmed.len() > 80
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(format!(
+            "{field} must be 1..=80 ASCII letters, digits, '-' or '_'"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_checkpoint_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name.contains("..")
+        || name.contains('/')
+        || name.contains('\\')
+        || !name.ends_with(".quire")
+    {
+        return Err("invalid checkpoint filename".into());
+    }
+    Ok(())
+}
+
+fn slugify_id(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    let clean = out.trim_matches('-');
+    if clean.is_empty() {
+        "untitled-book".to_string()
+    } else {
+        clean.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quire_core::archive::export_project_archive;
+    use quire_core::model::{
+        AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
+    };
+
+    fn sample_session() -> QuireSession {
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Lord of the Mysteries".into(),
+                authors: vec!["Cuttlefish".into()],
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    "Original text before edit.".into(),
+                )])],
+                children: Vec::new(),
+            }],
+            assets: AssetStore::default(),
+        };
+        let mut s = QuireSession::new();
+        let bytes = export_project_archive(&Project::from_work(work)).unwrap();
+        s.load_project_archive(&bytes).unwrap();
+        s
+    }
+
+    #[test]
+    fn bookshelf_saves_checkpoints_reopens_and_deletes_cleanly() {
+        let tmp = std::env::temp_dir().join(format!("quire-bookshelf-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let mut s1 = sample_session();
+        let first = save_to_bookshelf_in(&tmp, &mut s1, Some("lotm-bind"), None).unwrap();
+        assert_eq!(first.project_id, "lotm-bind");
+        assert!(first.checkpoints.is_empty());
+
+        // Edit text and save a second revision -> previous state becomes a checkpoint.
+        s1.edit_block(NodeId(1), 0, "Revised craft copy.".into())
+            .unwrap();
+        let second =
+            save_to_bookshelf_in(&tmp, &mut s1, Some("lotm-bind"), Some("after-edit")).unwrap();
+        assert_eq!(second.checkpoints.len(), 1);
+
+        let listed = list_bookshelf_in(&tmp);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].project_id, "lotm-bind");
+
+        // Fresh session restores the latest saved copy.
+        let mut s2 = QuireSession::new();
+        open_from_bookshelf_in(&tmp, &mut s2, "lotm-bind", None).unwrap();
+        assert_eq!(
+            s2.read_chapter(NodeId(1), 0, 5).unwrap().blocks[0].text,
+            "Revised craft copy."
+        );
+
+        // Fresh session can also roll back to the saved checkpoint.
+        let mut s3 = QuireSession::new();
+        open_from_bookshelf_in(&tmp, &mut s3, "lotm-bind", Some(&second.checkpoints[0])).unwrap();
+        assert_eq!(
+            s3.read_chapter(NodeId(1), 0, 5).unwrap().blocks[0].text,
+            "Original text before edit."
+        );
+
+        assert!(delete_from_bookshelf_in(&tmp, "lotm-bind").unwrap());
+        assert!(list_bookshelf_in(&tmp).is_empty());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

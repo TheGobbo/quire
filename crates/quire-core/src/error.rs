@@ -36,6 +36,8 @@ pub enum SessionError {
     },
     #[error("nothing to undo")]
     NothingToUndo,
+    #[error("nothing to redo")]
+    NothingToRedo,
     #[error("{0}")]
     InvalidInput(String),
     #[error("source import failed")]

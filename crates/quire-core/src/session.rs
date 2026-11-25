@@ -62,6 +62,7 @@ pub struct StructureReport {
     pub asset_bytes: usize,
     pub loaded_font_families: Vec<String>,
     pub undo_depth: usize,
+    pub redo_depth: usize,
     pub volumes: Vec<VolumeEstimate>,
     pub boilerplate_candidates: Vec<BoilerplateCandidate>,
     pub tree: Vec<NodeSummary>,
@@ -84,6 +85,14 @@ pub struct VolumeSettingsView {
 pub struct UndoReport {
     pub reverted_action: String,
     pub remaining_undo_depth: usize,
+    pub redo_depth: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RedoReport {
+    pub reapplied_action: String,
+    pub undo_depth: usize,
+    pub remaining_redo_depth: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -124,6 +133,7 @@ pub struct TypographyPatch {
     /// Full TOC customization (`enabled`, `title`, `style`, `depth`).
     pub toc: Option<TocPatch>,
     pub scene_break_glyph: Option<String>,
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
     pub scene_break_asset: Option<Option<AssetId>>,
     pub drop_cap: Option<DropCapStyle>,
     /// Clears all existing `chapter_overrides` before applying any new entries below.
@@ -190,6 +200,7 @@ pub struct QuireSession {
     library: LazyHash<Library>,
     compiled_cache: BTreeMap<u32, CompiledBook>,
     undo_stack: VecDeque<ProjectSnapshot>,
+    redo_stack: VecDeque<ProjectSnapshot>,
     traces: TraceBuffer,
 }
 
@@ -216,6 +227,7 @@ impl QuireSession {
             library: new_library(),
             compiled_cache: BTreeMap::new(),
             undo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
+            redo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             traces: TraceBuffer::default(),
         }
     }
@@ -230,6 +242,32 @@ impl QuireSession {
 
     pub fn undo_depth(&self) -> usize {
         self.undo_stack.len()
+    }
+
+    pub fn redo_depth(&self) -> usize {
+        self.redo_stack.len()
+    }
+
+    /// Returns `true` if a project is currently loaded in this session.
+    pub fn has_project(&self) -> bool {
+        self.project.is_some()
+    }
+
+    /// Inserts a reusable craft asset into the active project only if that `AssetId`
+    /// is not already present (used to make persistent local initials/ornaments available
+    /// across projects without clobbering archive-embedded custom assets).
+    pub fn ensure_custom_asset(
+        &mut self,
+        id: impl Into<String>,
+        mime: impl Into<String>,
+        bytes: Vec<u8>,
+    ) {
+        if let Some(project) = self.project.as_mut() {
+            let key = AssetId(id.into());
+            if project.custom_assets.get(&key).is_none() {
+                project.custom_assets.insert(key.0, mime, bytes);
+            }
+        }
     }
 
     /// Exports a privacy-safe diagnostic bundle (version, target, font count, project counts/settings,
@@ -283,6 +321,7 @@ impl QuireSession {
             self.undo_stack.pop_front();
         }
         self.undo_stack.push_back(snap);
+        self.redo_stack.clear();
     }
 
     /// Reverts the most recent mutating text, structure, split, typography, imposition, or image edit.
@@ -297,6 +336,12 @@ impl QuireSession {
                 .pop_back()
                 .ok_or(SessionError::NothingToUndo)?;
             let action = snap.action;
+            if let Some(redo_snap) = self.capture_snapshot(action.clone()) {
+                if self.redo_stack.len() == MAX_UNDO_DEPTH {
+                    self.redo_stack.pop_front();
+                }
+                self.redo_stack.push_back(redo_snap);
+            }
             let project = self.project.as_mut().ok_or(SessionError::NoProject)?;
             project.work.tree = snap.tree;
             project.volumes = snap.volumes;
@@ -305,12 +350,50 @@ impl QuireSession {
             Ok(UndoReport {
                 reverted_action: action,
                 remaining_undo_depth: self.undo_stack.len(),
+                redo_depth: self.redo_stack.len(),
             })
         })();
         self.record_result("undo", &sw, res, |r| {
             format!(
                 "reverted={} remaining={}",
                 r.reverted_action, r.remaining_undo_depth
+            )
+        })
+    }
+
+    /// Reapplies the most recently undone edit.
+    pub fn redo(&mut self) -> Result<RedoReport, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            if self.project.is_none() {
+                return Err(SessionError::NoProject);
+            }
+            let snap = self
+                .redo_stack
+                .pop_back()
+                .ok_or(SessionError::NothingToRedo)?;
+            let action = snap.action;
+            if let Some(undo_snap) = self.capture_snapshot(action.clone()) {
+                if self.undo_stack.len() == MAX_UNDO_DEPTH {
+                    self.undo_stack.pop_front();
+                }
+                self.undo_stack.push_back(undo_snap);
+            }
+            let project = self.project.as_mut().ok_or(SessionError::NoProject)?;
+            project.work.tree = snap.tree;
+            project.volumes = snap.volumes;
+            project.image_overrides = snap.image_overrides;
+            self.compiled_cache.clear();
+            Ok(RedoReport {
+                reapplied_action: action,
+                undo_depth: self.undo_stack.len(),
+                remaining_redo_depth: self.redo_stack.len(),
+            })
+        })();
+        self.record_result("redo", &sw, res, |r| {
+            format!(
+                "reapplied={} remaining={}",
+                r.reapplied_action, r.remaining_redo_depth
             )
         })
     }
@@ -362,6 +445,7 @@ impl QuireSession {
             self.project = Some(Project::from_work(work));
             self.compiled_cache.clear();
             self.undo_stack.clear();
+            self.redo_stack.clear();
             self.inspect_structure(0, 40)
         })();
         self.record_result("import_source", &sw, res, |r| {
@@ -381,6 +465,7 @@ impl QuireSession {
             self.project = Some(project);
             self.compiled_cache.clear();
             self.undo_stack.clear();
+            self.redo_stack.clear();
             self.inspect_structure(0, 40)
         })();
         self.record_result("load_project_archive", &sw, res, |r| {
@@ -430,6 +515,7 @@ impl QuireSession {
             asset_bytes: work.assets.total_bytes(),
             loaded_font_families: self.fonts.families(),
             undo_depth: self.undo_stack.len(),
+            redo_depth: self.redo_stack.len(),
             volumes: summarize_volumes(project),
             boilerplate_candidates: detect_boilerplate(work),
             tree: slice.iter().map(summarize_node).collect(),
@@ -508,14 +594,18 @@ impl QuireSession {
     ) -> Result<(), SessionError> {
         let sw = Stopwatch::start();
         let snap = self.capture_snapshot("update_node");
+        let mut changed = false;
         let res = (|| {
             let project = self.project_mut()?;
-            update_node_metadata(&mut project.work, node_id, title, kind)
+            changed = update_node_metadata(&mut project.work, node_id, title, kind)
                 .map_err(SessionError::InvalidInput)?;
-            self.compiled_cache.clear();
+            if changed {
+                self.compiled_cache.clear();
+            }
             Ok(())
         })();
         if res.is_ok()
+            && changed
             && let Some(s) = snap
         {
             self.push_snapshot(s);
@@ -781,6 +871,7 @@ impl QuireSession {
     ) -> Result<ImageSpec, SessionError> {
         let sw = Stopwatch::start();
         let snap = self.capture_snapshot("configure_image");
+        let mut changed = false;
         let res = (|| {
             let project = self.project_mut()?;
             if project.work.assets.get(&asset_id).is_none()
@@ -788,18 +879,23 @@ impl QuireSession {
             {
                 return Err(SessionError::AssetNotFound(asset_id.0));
             }
-            let mut merged = project
+            let current = project
                 .image_overrides
                 .get(&asset_id)
                 .cloned()
                 .unwrap_or_default();
+            let mut merged = current.clone();
             merged.apply_patch(patch);
             merged.validate().map_err(SessionError::InvalidInput)?;
-            project.image_overrides.insert(asset_id, merged.clone());
-            self.compiled_cache.clear();
+            if merged != current {
+                project.image_overrides.insert(asset_id, merged.clone());
+                self.compiled_cache.clear();
+                changed = true;
+            }
             Ok(merged)
         })();
         if res.is_ok()
+            && changed
             && let Some(s) = snap
         {
             self.push_snapshot(s);
@@ -816,6 +912,7 @@ impl QuireSession {
     ) -> Result<VolumeSettingsView, SessionError> {
         let sw = Stopwatch::start();
         let snap = self.capture_snapshot("set_typography");
+        let mut changed = false;
         let res = (|| {
             {
                 let project = self.project_mut()?;
@@ -916,6 +1013,9 @@ impl QuireSession {
                     next_layout.chapter_overrides.clear();
                 }
                 for (nid, maybe_ov) in patch.chapter_overrides {
+                    if project.work.find_node(nid).is_none() {
+                        return Err(SessionError::NodeNotFound(nid.0));
+                    }
                     match maybe_ov {
                         Some(ov) => {
                             next_layout.chapter_overrides.insert(nid, ov);
@@ -935,14 +1035,20 @@ impl QuireSession {
                 let vol_mut = project
                     .volume_mut(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                vol_mut.layout = next_layout;
-                vol_mut.toc = next_toc;
+                if vol_mut.layout != next_layout || vol_mut.toc != next_toc {
+                    vol_mut.layout = next_layout;
+                    vol_mut.toc = next_toc;
+                    changed = true;
+                }
             }
 
-            self.compiled_cache.remove(&volume_id);
+            if changed {
+                self.compiled_cache.remove(&volume_id);
+            }
             self.get_volume_settings(volume_id)
         })();
         if res.is_ok()
+            && changed
             && let Some(s) = snap
         {
             self.push_snapshot(s);
@@ -962,6 +1068,7 @@ impl QuireSession {
     ) -> Result<VolumeSettingsView, SessionError> {
         let sw = Stopwatch::start();
         let snap = self.capture_snapshot("set_imposition");
+        let mut changed = false;
         let res = (|| {
             {
                 let project = self.project_mut()?;
@@ -1018,14 +1125,22 @@ impl QuireSession {
                 let vol_mut = project
                     .volume_mut(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                vol_mut.imposition = next_imp;
-                vol_mut.paper_caliper_mm = next_caliper;
+                if vol_mut.imposition != next_imp
+                    || (vol_mut.paper_caliper_mm - next_caliper).abs() > 1e-9
+                {
+                    vol_mut.imposition = next_imp;
+                    vol_mut.paper_caliper_mm = next_caliper;
+                    changed = true;
+                }
             }
 
-            self.compiled_cache.remove(&volume_id);
+            if changed {
+                self.compiled_cache.remove(&volume_id);
+            }
             self.get_volume_settings(volume_id)
         })();
         if res.is_ok()
+            && changed
             && let Some(s) = snap
         {
             self.push_snapshot(s);

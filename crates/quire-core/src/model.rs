@@ -476,7 +476,7 @@ pub enum TocStyle {
     Compact,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TocConfig {
     #[serde(default)]
@@ -518,7 +518,7 @@ impl TocConfig {
 }
 
 /// User-supplied chapter-initial / drop-cap mechanism (no bundled ornament bloat).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DropCapStyle {
     #[default]
@@ -551,7 +551,7 @@ fn default_drop_cap_gap() -> f64 {
 }
 
 /// Reversible per-chapter typography nudges (e.g. pulling back a 2-line trailing page).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChapterOverride {
     #[serde(default)]
@@ -572,7 +572,7 @@ pub enum ImagePlacement {
     Hidden,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImageSpec {
     #[serde(default)]
@@ -618,6 +618,18 @@ fn default_chapter_break_space() -> f64 {
     12.0
 }
 
+/// Deserializes an explicit JSON `null` as `Some(None)` while omitted keys remain `None`,
+/// allowing partial patch structs to distinguish "leave unchanged" from "clear to null".
+pub(crate) fn deserialize_double_option<'de, T, D>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
 /// Partial patch for `configure_image` so updating one field (e.g. `brightness`)
 /// preserves unrelated fields (e.g. `grayscale`, `width_percent`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -629,6 +641,7 @@ pub struct ImageSpecPatch {
     pub brightness: Option<f32>,
     pub width_percent: Option<f64>,
     pub cap_to_natural_size: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub caption_override: Option<Option<String>>,
 }
 
@@ -698,7 +711,7 @@ impl Default for ImageSpec {
 }
 
 /// Craft-first physical typography specification (defaults to A5 trim for A4 folio binding).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LayoutSpec {
     pub trim_width_mm: f64,
     pub trim_height_mm: f64,

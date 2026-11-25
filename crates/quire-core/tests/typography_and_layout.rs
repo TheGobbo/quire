@@ -3,7 +3,8 @@ mod common;
 use std::collections::BTreeMap;
 
 use quire_core::images::{
-    DpiSeverity, effective_inline_width_mm, inspect_image, prepare_image_for_print,
+    DpiSeverity, effective_inline_box_mm, effective_inline_width_mm, inspect_image,
+    prepare_image_for_print,
 };
 use quire_core::impose::ImpositionSpec;
 use quire_core::model::{
@@ -117,12 +118,14 @@ fn exact_baseline_leading_and_chapter_top_space_measured_on_frames() {
 }
 
 #[test]
-fn literary_dividers_multilevel_toc_blank_versos_and_numbered_list_escaping() {
+fn literary_dividers_multilevel_toc_blank_versos_and_rich_blocks() {
     let Some(fonts) = common::load_test_font() else {
         return;
     };
     let library = new_library();
 
+    // Uneven hierarchy: Volume I contains Part A -> Chapter 1 AND a direct Chapter 2 (no Part),
+    // verifying per-chapter heading levels & label-disambiguated divider styling.
     let work = Work {
         metadata: WorkMetadata {
             title: "Chronicle".into(),
@@ -130,37 +133,55 @@ fn literary_dividers_multilevel_toc_blank_versos_and_numbered_list_escaping() {
             ..Default::default()
         },
         tree: vec![LiteraryNode {
-            id: NodeId(10),
-            kind: NodeKind::Part,
-            title: "Part I: The Lantern".into(),
+            id: NodeId(100),
+            kind: NodeKind::Volume,
+            title: "Volume I: The Bindery".into(),
             blocks: Vec::new(),
             children: vec![
                 LiteraryNode {
-                    id: NodeId(1),
-                    kind: NodeKind::Chapter,
-                    title: "Chapter 1: First Watch".into(),
-                    blocks: vec![
-                        Block::Paragraph(vec![Inline::Text(
-                            "1984. The city clock struck thirteen across the mist-shrouded quay."
-                                .into(),
-                        )]),
-                        Block::Table {
-                            headers: vec![
-                                vec![Inline::Text("Tool".into())],
-                                vec![Inline::Text("Purpose".into())],
-                            ],
-                            rows: vec![vec![
-                                vec![Inline::Text("Bone folder".into())],
-                                vec![Inline::Text("Crease folio fold".into())],
-                            ]],
-                        },
-                    ],
-                    children: Vec::new(),
+                    id: NodeId(10),
+                    kind: NodeKind::Part,
+                    title: "Part I: The Lantern".into(),
+                    blocks: Vec::new(),
+                    children: vec![LiteraryNode {
+                        id: NodeId(1),
+                        kind: NodeKind::Chapter,
+                        title: "Chapter 1: First Watch".into(),
+                        blocks: vec![
+                            Block::Paragraph(vec![
+                                Inline::Text("1984. The city clock struck thirteen with H".into()),
+                                Inline::Subscript("2".into()),
+                                Inline::Text("O mist".into()),
+                                Inline::Footnote(vec![Inline::Text(
+                                    "Archival note from the bindery ledger.".into(),
+                                )]),
+                                Inline::Text(" across the quay.".into()),
+                            ]),
+                            Block::List {
+                                ordered: true,
+                                items: vec![
+                                    vec![Inline::Text("Fold sheets cleanly".into())],
+                                    vec![Inline::Text("Sew linen signatures".into())],
+                                ],
+                            },
+                            Block::Table {
+                                headers: vec![
+                                    vec![Inline::Text("Tool".into())],
+                                    vec![Inline::Text("Purpose".into())],
+                                ],
+                                rows: vec![vec![
+                                    vec![Inline::Text("Bone folder".into())],
+                                    vec![Inline::Text("Crease folio fold".into())],
+                                ]],
+                            },
+                        ],
+                        children: Vec::new(),
+                    }],
                 },
                 LiteraryNode {
                     id: NodeId(2),
                     kind: NodeKind::Chapter,
-                    title: "Chapter 2: Second Watch".into(),
+                    title: "Chapter 2: Direct Under Volume".into(),
                     blocks: vec![Block::Paragraph(vec![Inline::Text(
                         "The waxed linen thread pulled tight along the kettle stitch. ".repeat(10),
                     )])],
@@ -181,7 +202,7 @@ fn literary_dividers_multilevel_toc_blank_versos_and_numbered_list_escaping() {
             enabled: true,
             title: "Contents".into(),
             style: TocStyle::Classic,
-            depth: 2,
+            depth: 3,
         },
         layout: LayoutSpec::default(),
         imposition: ImpositionSpec::default(),
@@ -207,7 +228,7 @@ fn literary_dividers_multilevel_toc_blank_versos_and_numbered_list_escaping() {
     );
     assert_eq!(diag.widows_and_orphans.len(), 0);
 
-    // TOC page (page 3, index 2) must list BOTH the Part divider and Chapter entries (depth=2).
+    // TOC page (page 3, index 2) must list Volume, Part, AND both uneven-depth Chapters.
     let toc_lines = common::extract_frame_lines(&doc.pages()[2].frame, 0.0, 700.0);
     let toc_text: String = toc_lines
         .iter()
@@ -215,16 +236,13 @@ fn literary_dividers_multilevel_toc_blank_versos_and_numbered_list_escaping() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        toc_text.contains("Part I: The Lantern"),
-        "expected Part divider in depth-2 TOC; got:\n{toc_text}"
-    );
-    assert!(
-        toc_text.contains("Chapter 1: First Watch"),
-        "expected Chapter 1 in TOC; got:\n{toc_text}"
+        toc_text.contains("Volume I: The Bindery")
+            && toc_text.contains("Part I: The Lantern")
+            && toc_text.contains("Chapter 1: First Watch")
+            && toc_text.contains("Chapter 2: Direct Under Volume"),
+        "expected uneven-depth TOC entries; got:\n{toc_text}"
     );
 
-    // Verify Part I half-title divider rendered on its own page, and "1984. The city..." kept "1984." inline
-    // (NOT split into a separate Typst numbered list marker).
     let all_pages_text: Vec<String> = doc
         .pages()
         .iter()
@@ -236,11 +254,44 @@ fn literary_dividers_multilevel_toc_blank_versos_and_numbered_list_escaping() {
                 .join("\n")
         })
         .collect();
+
+    // Divider pages (Volume I / Part I) must NOT display running headers or numeric page folios.
+    let vol_divider_idx = all_pages_text
+        .iter()
+        .enumerate()
+        .skip(3)
+        .find(|(_, t)| t.trim() == "Volume I: The Bindery")
+        .map(|(i, _)| i)
+        .expect("Volume I divider page must contain only its divider title (no header/folio)");
+    assert!(vol_divider_idx >= 4);
+
+    // Chapter 2 sits directly under Volume I (heading level 2), yet must render as a chapter
+    // WITH its body paragraph on the same page (NOT mis-styled as a Part divider page).
+    assert!(
+        all_pages_text
+            .iter()
+            .any(|t| t.contains("Chapter 2: Direct Under Volume") && t.contains("kettle stitch")),
+        "unevenly nested chapter must render as a chapter rather than a Part divider"
+    );
+
+    // Verify leading year escaping, Subscript, Footnote, List, and Table all rendered cleanly.
     assert!(
         all_pages_text
             .iter()
             .any(|t| t.contains("1984. The city clock")),
         "leading '1984. ' must stay a paragraph, not a Typst numbered list"
+    );
+    assert!(
+        all_pages_text
+            .iter()
+            .any(|t| t.contains("Archival note from the bindery ledger")),
+        "Inline::Footnote must render at page bottom"
+    );
+    assert!(
+        all_pages_text
+            .iter()
+            .any(|t| t.contains("Fold sheets cleanly") && t.contains("Sew linen signatures")),
+        "Block::List items must render"
     );
     assert!(
         all_pages_text.iter().any(|t| t.contains("Bone folder")),
@@ -414,7 +465,87 @@ fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
         image::ColorType::L8
     );
 
-    // FullPagePlate suppresses running header & folio; caption avoids duplicate "Figure 1:" prefix.
+    // Transparent RGBA PNG converted to grayscale MUST composite over white paper (255), NOT black (0).
+    let rgba_asset = Asset {
+        mime: "image/png".into(),
+        bytes: common::make_rgba_png(16, 16),
+    };
+    let (_, rgba_gray_bytes) = prepare_image_for_print(
+        &rgba_asset,
+        &ImageSpec {
+            grayscale: true,
+            ..Default::default()
+        },
+    );
+    let rgba_gray = image::load_from_memory(&rgba_gray_bytes)
+        .unwrap()
+        .to_luma8();
+    assert_eq!(
+        rgba_gray.get_pixel(0, 0).0[0],
+        255,
+        "transparent corner must composite onto white paper, not black toner"
+    );
+    assert!(rgba_gray.get_pixel(8, 8).0[0] < 40);
+
+    // 1-channel grayscale image adjusted with contrast-only keeps compact ColorType::L8.
+    let gray_asset = Asset {
+        mime: "image/png".into(),
+        bytes: common::make_gray_png(32, 32),
+    };
+    let (_, levels_bytes) = prepare_image_for_print(
+        &gray_asset,
+        &ImageSpec {
+            grayscale: false,
+            contrast: 1.25,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        image::load_from_memory(&levels_bytes).unwrap().color(),
+        image::ColorType::L8
+    );
+
+    // Exact 150.0 DPI image (natural-size capped) must classify as Low, never Critical ("150 DPI < 150").
+    let exact_150_asset = Asset {
+        mime: "image/png".into(),
+        bytes: common::make_png(450, 300),
+    };
+    let exact_diag = inspect_image(
+        &AssetId("exact150".into()),
+        &exact_150_asset,
+        &ImageSpec::default(),
+        &layout,
+    );
+    assert_eq!(exact_diag.effective_dpi, Some(150.0));
+    assert_eq!(exact_diag.severity, DpiSeverity::Low);
+
+    // Tall portrait inline image height must cap well within body height so it cannot overlap folios.
+    let body_h_mm = layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm;
+    let (_, tall_h_mm) = effective_inline_box_mm(
+        Some(800),
+        Some(3200),
+        body_w_mm,
+        body_h_mm,
+        &ImageSpec {
+            cap_to_natural_size: false,
+            width_percent: 100.0,
+            ..Default::default()
+        },
+        true,
+    );
+    assert!(
+        tall_h_mm.unwrap() <= body_h_mm * 0.75,
+        "tall portrait inline image must stay capped safely above bottom folio"
+    );
+
+    // FullPagePlate suppresses running header & folio; caption avoids duplicate "Figure 1:" prefix;
+    // requesting grayscale on a vector SVG emits an explicit warning.
+    assets.insert(
+        "diagram-svg",
+        "image/svg+xml",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="red"/></svg>"#
+            .to_vec(),
+    );
     let work = Work {
         metadata: WorkMetadata {
             title: "Illustrated Work".into(),
@@ -429,6 +560,11 @@ fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
                     asset_id: AssetId("logo".into()),
                     alt: "Publisher mark".into(),
                     caption: Some("Fig. 1. Publisher Emblem".into()),
+                },
+                Block::Image {
+                    asset_id: AssetId("diagram-svg".into()),
+                    alt: "SVG Diagram".into(),
+                    caption: None,
                 },
                 Block::Paragraph(vec![Inline::Text("Introductory note.".into())]),
                 Block::Image {
@@ -446,6 +582,13 @@ fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
         AssetId("plate".into()),
         ImageSpec {
             placement: ImagePlacement::FullPagePlate,
+            ..Default::default()
+        },
+    );
+    overrides.insert(
+        AssetId("diagram-svg".into()),
+        ImageSpec {
+            grayscale: true,
             ..Default::default()
         },
     );
@@ -467,7 +610,7 @@ fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
         imposition: ImpositionSpec::default(),
         paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
     };
-    let (doc, _, _) = compile_document_with_library(
+    let (doc, diag, _) = compile_document_with_library(
         &work,
         &book,
         &fonts,
@@ -477,6 +620,13 @@ fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
         &ImpositionSpec::default(),
     )
     .expect("compile illustrated book");
+    assert!(
+        diag.warnings
+            .iter()
+            .any(|w| w.contains("diagram-svg") && w.contains("ignores grayscale")),
+        "expected SVG grayscale warning, got {:?}",
+        diag.warnings
+    );
 
     let p1_text: String = common::extract_frame_lines(&doc.pages()[0].frame, 0.0, 700.0)
         .into_iter()
@@ -598,17 +748,61 @@ fn chapter_start_modes_preview_chapter_nudge_and_layout_warnings() {
             .is_empty()
     );
 
-    // Missing font family surfaces an explicit warning rather than silently falling back.
-    session
+    // Missing font family, missing glyphs (CJK/fleuron), thin inner margin, and static Index
+    // all surface actionable warnings rather than silently degrading print quality.
+    let warned_work = Work {
+        metadata: WorkMetadata {
+            title: "Warnings Check".into(),
+            authors: vec!["Binder".into()],
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(10),
+                kind: NodeKind::Volume,
+                title: "Volume I: Outer Container".into(),
+                blocks: Vec::new(),
+                children: vec![LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter 1: Missing Glyphs".into(),
+                    blocks: vec![Block::Paragraph(vec![Inline::Text(
+                        "Body text with untranslatable CJK 漢字 and fleuron ❦.".into(),
+                    )])],
+                    children: Vec::new(),
+                }],
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::BackMatter,
+                title: "Index".into(),
+                blocks: vec![Block::List {
+                    ordered: false,
+                    items: vec![
+                        vec![Inline::Text("Binding, 14, 22".into())],
+                        vec![Inline::Text("Headbands, 41-44".into())],
+                        vec![Inline::Text("Linen thread, 88.".into())],
+                    ],
+                }],
+                children: Vec::new(),
+            },
+        ],
+        assets: AssetStore::default(),
+    };
+    let Some(mut w_session) = common::make_session(warned_work, true) else {
+        return;
+    };
+    w_session
         .set_typography(
             1,
             TypographyPatch {
                 font_family: Some("Nonexistent Craft Serif 999".into()),
+                margin_inner_mm: Some(5.0),
                 ..Default::default()
             },
         )
         .unwrap();
-    let warned = session.compile_and_inspect(1).unwrap();
+    let warned = w_session.compile_and_inspect(1).unwrap();
     assert!(
         warned
             .warnings
@@ -617,4 +811,36 @@ fn chapter_start_modes_preview_chapter_nudge_and_layout_warnings() {
         "expected missing-font warning, got {:?}",
         warned.warnings
     );
+    assert!(
+        warned
+            .warnings
+            .iter()
+            .any(|w| w.contains("no glyph in loaded fonts")),
+        "expected missing-glyph warning for CJK/fleuron, got {:?}",
+        warned.warnings
+    );
+    assert!(
+        warned
+            .warnings
+            .iter()
+            .any(|w| w.contains("inner gutter margin") && w.contains("narrow")),
+        "expected narrow inner-margin warning, got {:?}",
+        warned.warnings
+    );
+    assert!(
+        warned
+            .warnings
+            .iter()
+            .any(|w| w.contains("Index") && w.contains("page numbers")),
+        "expected static source Index warning, got {:?}",
+        warned.warnings
+    );
+
+    // preview_chapter on a chapter nested inside a Volume must preview the chapter directly
+    // (NOT spend page 1 on the outer Volume divider!).
+    let nested_prev = w_session
+        .preview_chapter(1, Some(NodeId(1)), 1, PreviewFormat::Svg)
+        .expect("nested chapter preview");
+    assert_eq!(nested_prev.total_chapter_pages, 1);
+    assert_eq!(nested_prev.rendered_pages, 1);
 }

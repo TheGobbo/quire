@@ -17,8 +17,14 @@ pub struct LocalAssetListing {
     pub ornaments: Vec<String>,
 }
 
-/// Persistent local asset library root (`$XDG_DATA_HOME/quire/assets` or `~/.local/share/quire/assets`).
+/// Persistent local asset library root (`$QUIRE_DATA_DIR/assets`, `$XDG_DATA_HOME/quire/assets`,
+/// or `~/.local/share/quire/assets`).
 pub fn local_asset_root() -> PathBuf {
+    if let Ok(dir) = env::var("QUIRE_DATA_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir).join("assets");
+    }
     if let Ok(xdg) = env::var("XDG_DATA_HOME")
         && !xdg.is_empty()
     {
@@ -34,6 +40,41 @@ pub fn local_asset_root() -> PathBuf {
             .join("assets");
     }
     PathBuf::from(".quire-assets")
+}
+
+/// Loads saved local initials and ornaments from the persistent local asset library into
+/// the active project (by `asset_id` = file stem) without overwriting archive-embedded assets.
+pub fn load_local_craft_assets(session: &mut QuireSession) -> usize {
+    load_local_craft_assets_from(&local_asset_root(), session)
+}
+
+pub(crate) fn load_local_craft_assets_from(root: &Path, session: &mut QuireSession) -> usize {
+    let mut loaded = 0usize;
+    for category in ["initials", "ornaments"] {
+        let dir = root.join(category);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
+            if !path.is_file() {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if stem.is_empty() {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(&path) {
+                let mime = guess_mime(&path);
+                session.ensure_custom_asset(stem, mime, bytes);
+                loaded += 1;
+            }
+        }
+    }
+    loaded
 }
 
 /// Loads user fonts from the local asset library plus default system serif fonts
@@ -94,13 +135,14 @@ pub fn list_local_assets() -> LocalAssetListing {
 pub fn install_local_font(
     session: &mut QuireSession,
     source_path: &Path,
+    overwrite: bool,
 ) -> Result<(String, usize), String> {
     let bytes = fs::read(source_path).map_err(|e| format!("read font: {e}"))?;
     let file_name = source_path
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("invalid font filename")?;
-    install_local_font_bytes(session, file_name, bytes)
+    install_local_font_bytes_in(&local_asset_root(), session, file_name, bytes, overwrite)
 }
 
 /// Registers uploaded font bytes into the active session and persistent local font library.
@@ -108,15 +150,31 @@ pub fn install_local_font_bytes(
     session: &mut QuireSession,
     raw_filename: &str,
     bytes: Vec<u8>,
+    overwrite: bool,
 ) -> Result<(String, usize), String> {
+    install_local_font_bytes_in(&local_asset_root(), session, raw_filename, bytes, overwrite)
+}
+
+pub(crate) fn install_local_font_bytes_in(
+    root: &Path,
+    session: &mut QuireSession,
+    raw_filename: &str,
+    bytes: Vec<u8>,
+    overwrite: bool,
+) -> Result<(String, usize), String> {
+    let safe_name = sanitize_filename(raw_filename);
+    let dst_dir = root.join("fonts");
+    let dst = dst_dir.join(&safe_name);
+    if !overwrite && dst.exists() {
+        return Err(format!(
+            "font '{safe_name}' already exists in local library; pass overwrite: true or remove it first"
+        ));
+    }
     let faces = session.add_font_bytes(bytes.clone());
     if faces == 0 {
         return Err("no valid TTF/OTF/TTC font faces found in file".into());
     }
-    let safe_name = sanitize_filename(raw_filename);
-    let dst_dir = local_asset_root().join("fonts");
     fs::create_dir_all(&dst_dir).map_err(|e| format!("create fonts dir: {e}"))?;
-    let dst = dst_dir.join(&safe_name);
     fs::write(&dst, &bytes).map_err(|e| format!("save font: {e}"))?;
     Ok((dst.display().to_string(), faces))
 }
@@ -127,38 +185,133 @@ pub fn install_local_craft_asset(
     category: &str,
     asset_id: &str,
     source_path: &Path,
+    overwrite: bool,
 ) -> Result<String, String> {
     let bytes = fs::read(source_path).map_err(|e| format!("read asset: {e}"))?;
     let file_name = source_path
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("invalid asset filename")?;
-    install_local_craft_asset_bytes(session, category, asset_id, file_name, bytes)
+    install_local_craft_asset_bytes_in(
+        &local_asset_root(),
+        session,
+        category,
+        asset_id,
+        file_name,
+        bytes,
+        overwrite,
+    )
 }
 
-/// Registers uploaded craft image bytes into the active project and local asset library.
+/// Registers uploaded craft image bytes into the active project and local asset library,
+/// keyed strictly by `asset_id` (+ normalized extension) rather than raw upload filename
+/// so distinct asset IDs never collide or silently overwrite each other.
 pub fn install_local_craft_asset_bytes(
     session: &mut QuireSession,
     category: &str,
     asset_id: &str,
     raw_filename: &str,
     bytes: Vec<u8>,
+    overwrite: bool,
+) -> Result<String, String> {
+    install_local_craft_asset_bytes_in(
+        &local_asset_root(),
+        session,
+        category,
+        asset_id,
+        raw_filename,
+        bytes,
+        overwrite,
+    )
+}
+
+pub(crate) fn install_local_craft_asset_bytes_in(
+    root: &Path,
+    session: &mut QuireSession,
+    category: &str,
+    asset_id: &str,
+    raw_filename: &str,
+    bytes: Vec<u8>,
+    overwrite: bool,
 ) -> Result<String, String> {
     if !matches!(category, "initials" | "ornaments") {
         return Err("category must be 'initials' or 'ornaments'".into());
     }
     validate_asset_id(asset_id)?;
-    let safe_name = sanitize_filename(raw_filename);
-    let mime = guess_mime(Path::new(&safe_name));
-    session
-        .add_custom_asset(asset_id, mime, bytes.clone())
-        .map_err(|e| format_error_chain(&e))?;
+    let safe_upload = sanitize_filename(raw_filename);
+    let ext = Path::new(&safe_upload)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .filter(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "svg" | "gif" | "webp"))
+        .unwrap_or_else(|| "png".to_string());
+    let stored_name = format!("{asset_id}.{ext}");
+    let dst_dir = root.join(category);
+    let existing = find_asset_file_by_id(&dst_dir, asset_id);
+    if !overwrite && existing.is_some() {
+        return Err(format!(
+            "asset '{asset_id}' already exists in {category}; pass overwrite: true or remove it first"
+        ));
+    }
 
-    let dst_dir = local_asset_root().join(category);
+    let mime = guess_mime(Path::new(&stored_name));
+    // Register in active project if one is loaded (still allow installing to the persistent
+    // library even before a book is imported so assets are ready for future projects).
+    if session.has_project() {
+        session
+            .add_custom_asset(asset_id, mime, bytes.clone())
+            .map_err(|e| format_error_chain(&e))?;
+    }
+
     fs::create_dir_all(&dst_dir).map_err(|e| format!("create {category} dir: {e}"))?;
-    let dst = dst_dir.join(&safe_name);
+    if let Some(old_path) = existing
+        && old_path.file_name().and_then(|n| n.to_str()) != Some(stored_name.as_str())
+    {
+        let _ = fs::remove_file(old_path);
+    }
+    let dst = dst_dir.join(&stored_name);
     fs::write(&dst, &bytes).map_err(|e| format!("save asset: {e}"))?;
     Ok(dst.display().to_string())
+}
+
+/// Removes a saved font, initial, or ornament from the persistent local asset library.
+pub fn remove_local_asset(category: &str, name_or_id: &str) -> Result<bool, String> {
+    remove_local_asset_in(&local_asset_root(), category, name_or_id)
+}
+
+pub(crate) fn remove_local_asset_in(
+    root: &Path,
+    category: &str,
+    name_or_id: &str,
+) -> Result<bool, String> {
+    if !matches!(category, "fonts" | "initials" | "ornaments") {
+        return Err("category must be 'fonts', 'initials', or 'ornaments'".into());
+    }
+    validate_asset_id(name_or_id)?;
+    let dir = root.join(category);
+    let exact = dir.join(name_or_id);
+    if exact.is_file() {
+        fs::remove_file(&exact).map_err(|e| format!("remove asset: {e}"))?;
+        return Ok(true);
+    }
+    if category != "fonts"
+        && let Some(found) = find_asset_file_by_id(&dir, name_or_id)
+    {
+        fs::remove_file(&found).map_err(|e| format!("remove asset: {e}"))?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn find_asset_file_by_id(dir: &Path, asset_id: &str) -> Option<PathBuf> {
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() && p.file_stem().and_then(|s| s.to_str()) == Some(asset_id) {
+            return Some(p);
+        }
+    }
+    None
 }
 
 fn validate_asset_id(asset_id: &str) -> Result<(), String> {
@@ -210,5 +363,97 @@ fn guess_mime(path: &Path) -> &'static str {
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quire_core::archive::export_project_archive;
+    use quire_core::model::{AssetId, AssetStore, LiteraryNode, NodeId, NodeKind, Project, Work};
+
+    fn session_with_project() -> QuireSession {
+        let work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch 1".into(),
+                blocks: Vec::new(),
+                children: Vec::new(),
+            }],
+            assets: AssetStore::default(),
+            ..Default::default()
+        };
+        let mut s = QuireSession::new();
+        let bytes = export_project_archive(&Project::from_work(work)).unwrap();
+        s.load_project_archive(&bytes).unwrap();
+        s
+    }
+
+    #[test]
+    fn craft_assets_keyed_by_asset_id_reusable_across_sessions_and_removable() {
+        let tmp = std::env::temp_dir().join(format!("quire-assets-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let mut s1 = session_with_project();
+        // Two distinct asset_ids uploaded with the SAME raw filename must NOT collide!
+        install_local_craft_asset_bytes_in(
+            &tmp,
+            &mut s1,
+            "initials",
+            "init-a",
+            "same.png",
+            b"BYTES_A".to_vec(),
+            false,
+        )
+        .unwrap();
+        install_local_craft_asset_bytes_in(
+            &tmp,
+            &mut s1,
+            "initials",
+            "init-b",
+            "same.png",
+            b"BYTES_B".to_vec(),
+            false,
+        )
+        .unwrap();
+
+        // Duplicate asset_id without overwrite=true is rejected cleanly.
+        assert!(
+            install_local_craft_asset_bytes_in(
+                &tmp,
+                &mut s1,
+                "initials",
+                "init-a",
+                "same.png",
+                b"CLOBBER".to_vec(),
+                false,
+            )
+            .is_err()
+        );
+
+        // Fresh session loads both saved initials automatically by asset_id!
+        let mut s2 = session_with_project();
+        let loaded = load_local_craft_assets_from(&tmp, &mut s2);
+        assert_eq!(loaded, 2);
+        let p2 = s2.project().unwrap();
+        assert_eq!(
+            p2.custom_assets
+                .get(&AssetId("init-a".into()))
+                .unwrap()
+                .bytes,
+            b"BYTES_A"
+        );
+        assert_eq!(
+            p2.custom_assets
+                .get(&AssetId("init-b".into()))
+                .unwrap()
+                .bytes,
+            b"BYTES_B"
+        );
+
+        assert!(remove_local_asset_in(&tmp, "initials", "init-a").unwrap());
+        assert!(!remove_local_asset_in(&tmp, "initials", "init-a").unwrap());
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

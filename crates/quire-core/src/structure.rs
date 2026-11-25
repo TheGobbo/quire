@@ -165,12 +165,14 @@ pub fn ungroup_literary_node(work: &mut Work, container_id: NodeId) -> Result<us
 }
 
 /// Renames and/or reclassifies a literary node (e.g. marking scraper notes as `BackMatter`).
+/// Rejects turning a container that still has children into a non-container kind,
+/// and returns `Ok(true)` only when metadata actually changed.
 pub fn update_node_metadata(
     work: &mut Work,
     node_id: NodeId,
     title: Option<String>,
     kind: Option<NodeKind>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     if let Some(ref t) = title
         && t.trim().is_empty()
     {
@@ -179,18 +181,36 @@ pub fn update_node_metadata(
     let node = work
         .find_node_mut(node_id)
         .ok_or_else(|| format!("node {} not found", node_id.0))?;
-    if let Some(t) = title {
+    if let Some(k) = kind
+        && !node.children.is_empty()
+        && !matches!(k, NodeKind::Part | NodeKind::Volume | NodeKind::Book)
+    {
+        return Err(format!(
+            "cannot change node {} to non-container kind while it has {} child node(s); ungroup it first",
+            node_id.0,
+            node.children.len()
+        ));
+    }
+    let mut changed = false;
+    if let Some(t) = title
+        && node.title != t
+    {
         node.title = t;
+        changed = true;
     }
-    if let Some(k) = kind {
+    if let Some(k) = kind
+        && node.kind != k
+    {
         node.kind = k;
+        changed = true;
     }
-    Ok(())
+    Ok(changed)
 }
 
 /// Replaces the project's physical book partition while:
 /// - expanding any container (`Volume`/`Part`/`Book`) IDs into their constituent content nodes,
-/// - rejecting empty titles, duplicate node IDs, and overlapping splits across books,
+/// - rejecting empty titles, duplicate/overlapping node IDs, and out-of-reading-order splits,
+/// - warning when non-boilerplate chapters are omitted from all physical books,
 /// - preserving each existing volume's layout, imposition, TOC, and caliper settings by index.
 pub fn set_physical_splits(
     project: &mut Project,
@@ -199,6 +219,14 @@ pub fn set_physical_splits(
     if specs.is_empty() {
         return Err("at least one physical volume split is required".into());
     }
+
+    let reading_pos: std::collections::HashMap<NodeId, usize> = project
+        .work
+        .reading_order_nodes()
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| (n.id, i))
+        .collect();
 
     let prev_volumes = &project.volumes;
     let fallback_layout = prev_volumes
@@ -215,6 +243,7 @@ pub fn set_physical_splits(
         .unwrap_or(DEFAULT_PAPER_CALIPER_MM);
 
     let mut seen_across_books: HashSet<NodeId> = HashSet::new();
+    let mut prev_book_last_pos: Option<usize> = None;
     let mut volumes = Vec::with_capacity(specs.len());
 
     for (idx, spec) in specs.into_iter().enumerate() {
@@ -232,6 +261,7 @@ pub fn set_physical_splits(
             ));
         }
         let mut seen_in_book: HashSet<NodeId> = HashSet::with_capacity(expanded_ids.len());
+        let mut prev_pos: Option<(NodeId, usize)> = None;
         for &nid in &expanded_ids {
             if !seen_in_book.insert(nid) {
                 return Err(format!(
@@ -246,6 +276,32 @@ pub fn set_physical_splits(
                     nid.0
                 ));
             }
+            if let Some(&pos) = reading_pos.get(&nid) {
+                if let Some((prev_id, pp)) = prev_pos
+                    && pos < pp
+                {
+                    return Err(format!(
+                        "physical book {} node_ids must be in reading order (node {} precedes node {})",
+                        idx + 1,
+                        nid.0,
+                        prev_id.0
+                    ));
+                }
+                if prev_pos.is_none()
+                    && let Some(prev_max) = prev_book_last_pos
+                    && pos < prev_max
+                {
+                    return Err(format!(
+                        "physical book {} must follow physical book {} in reading order",
+                        idx + 1,
+                        idx
+                    ));
+                }
+                prev_pos = Some((nid, pos));
+            }
+        }
+        if let Some((_, last_p)) = prev_pos {
+            prev_book_last_pos = Some(last_p);
         }
 
         let prev = prev_volumes.get(idx);
@@ -280,7 +336,68 @@ pub fn set_physical_splits(
     }
 
     project.volumes = volumes;
-    Ok(summarize_volumes(project))
+    let mut estimates = summarize_volumes(project);
+
+    // Surface an explicit warning when non-boilerplate nodes were skipped inside a volume's span
+    // or left out of every physical book, so gaps like `[17, 19]` never drop chapters silently.
+    for (v_idx, vol) in project.volumes.iter().enumerate() {
+        let positions: Vec<usize> = vol
+            .node_ids
+            .iter()
+            .filter_map(|id| reading_pos.get(id).copied())
+            .collect();
+        if let (Some(&min_p), Some(&max_p)) = (positions.first(), positions.last()) {
+            let in_vol: HashSet<NodeId> = vol.node_ids.iter().copied().collect();
+            let skipped: Vec<u32> = project
+                .work
+                .reading_order_nodes()
+                .into_iter()
+                .enumerate()
+                .filter(|(p, n)| {
+                    *p > min_p
+                        && *p < max_p
+                        && !in_vol.contains(&n.id)
+                        && !crate::edit::is_auto_excluded_boilerplate(n)
+                })
+                .map(|(_, n)| n.id.0)
+                .collect();
+            if !skipped.is_empty()
+                && let Some(est) = estimates.get_mut(v_idx)
+            {
+                let sample: Vec<String> = skipped.iter().take(5).map(u32::to_string).collect();
+                est.warnings.push(format!(
+                    "volume {} skips {} non-boilerplate node(s) within its span (node_id: {})",
+                    vol.id,
+                    skipped.len(),
+                    sample.join(", ")
+                ));
+            }
+        }
+    }
+
+    let omitted_chapters: Vec<u32> = project
+        .work
+        .default_book_node_ids()
+        .into_iter()
+        .filter(|id| !seen_across_books.contains(id))
+        .map(|id| id.0)
+        .collect();
+    if !omitted_chapters.is_empty()
+        && let Some(first) = estimates.first_mut()
+    {
+        let sample: Vec<String> = omitted_chapters
+            .iter()
+            .take(5)
+            .map(u32::to_string)
+            .collect();
+        first.warnings.push(format!(
+            "{} non-boilerplate node(s) are not assigned to any physical volume (e.g. node_id: {})",
+            omitted_chapters.len(),
+            sample.join(", ")
+        ));
+    }
+
+    Ok(estimates)
 }
 
 /// Counts Latin-equivalent character units in `text`, weighting wide CJK / fullwidth

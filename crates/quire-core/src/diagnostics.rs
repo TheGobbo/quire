@@ -447,17 +447,27 @@ fn detect_widows_and_orphans(
 
 fn node_looks_like_static_index(node: &LiteraryNode) -> bool {
     let mut numeric_entries = 0usize;
+    let mut checked_lines = 0usize;
     for b in node.blocks.iter().take(40) {
         let plain = b.plain_text();
-        let trimmed = plain.trim().trim_end_matches(['.', ',', ';']);
-        let last_tok = trimmed.split_whitespace().last().unwrap_or("");
-        if last_tok.len() <= 4
-            && !last_tok.is_empty()
-            && last_tok.chars().all(|c| c.is_ascii_digit())
-        {
-            numeric_entries += 1;
-            if numeric_entries >= 3 {
-                return true;
+        for line in plain.lines() {
+            checked_lines += 1;
+            if checked_lines > 80 {
+                return false;
+            }
+            let trimmed = line.trim().trim_end_matches(['.', ',', ';', ')']);
+            let last_tok = trimmed.split_whitespace().last().unwrap_or("");
+            if !last_tok.is_empty()
+                && last_tok.len() <= 9
+                && last_tok.chars().any(|c| c.is_ascii_digit())
+                && last_tok
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, '-' | '–' | '—'))
+            {
+                numeric_entries += 1;
+                if numeric_entries >= 3 {
+                    return true;
+                }
             }
         }
     }
