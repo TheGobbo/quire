@@ -10,7 +10,9 @@ use zip::ZipArchive;
 
 use quire_core::importer::{ImportError, Importer};
 use quire_core::model::{
-    AssetId, Block, Inline, LiteraryNode, NodeId, NodeKind, Work, WorkMetadata,
+    AssetId, Block, Inline, LiteraryNode, NodeId, NodeKind, PageDirection, SourceWritingMode,
+    TextDirection, Work, WorkMetadata, is_cjk_traditionally_vertical_language, is_rtl_language,
+    primary_lang_subtag,
 };
 
 /// Per-entry decompressed byte limit inside an EPUB (64 MiB).
@@ -119,8 +121,23 @@ impl Importer for EpubImporter {
             metadata: opf.metadata,
             tree: Vec::new(),
             assets: Default::default(),
+            source_page_direction: opf.page_progression_direction,
+            source_writing_mode: None,
+            detected_language: None,
             import_warnings: Vec::new(),
         };
+
+        let mut any_vertical_css = scan_css_vertical_writing_mode(
+            &mut archive,
+            &zip_index,
+            &opf.manifest,
+            &mut budget,
+            &mut import_warnings,
+        );
+        let mut rtl_files = 0usize;
+        let mut ltr_files = 0usize;
+        let mut xhtml_lang_counts: HashMap<String, (String, usize)> = HashMap::new();
+        let mut total_lang_files = 0usize;
 
         let mut next_node_id = 1u32;
         let mut seen_assets: HashMap<String, AssetId> = HashMap::new();
@@ -184,7 +201,7 @@ impl Importer for EpubImporter {
                 .map(|e| e.label.clone())
                 .unwrap_or_default();
 
-            let sections = parse_xhtml_sections(
+            let (sections, doc_meta) = parse_xhtml_sections(
                 &xhtml,
                 &item.path,
                 &file_dir,
@@ -204,6 +221,24 @@ impl Importer for EpubImporter {
                 &mut linked_image_targets,
                 &mut import_warnings,
             )?;
+            if doc_meta.has_vertical_style {
+                any_vertical_css = true;
+            }
+            match doc_meta.dir {
+                Some(TextDirection::Rtl) => rtl_files += 1,
+                Some(TextDirection::Ltr) => ltr_files += 1,
+                None => {}
+            }
+            if let Some(ref lang_raw) = doc_meta.lang {
+                let primary = primary_lang_subtag(lang_raw);
+                if !primary.is_empty() {
+                    total_lang_files += 1;
+                    let entry = xhtml_lang_counts
+                        .entry(primary)
+                        .or_insert_with(|| (lang_raw.clone(), 0));
+                    entry.1 += 1;
+                }
+            }
 
             for (sec_idx, sec) in sections.into_iter().enumerate() {
                 if sec.blocks.is_empty() && sec.title.is_empty() {
@@ -262,6 +297,60 @@ impl Importer for EpubImporter {
         // to their higher-resolution counterpart inside the lightbox wrapper page.
         upgrade_lightbox_thumbnails(&mut work, &linked_image_targets, &lightbox_full_images);
 
+        // Reconcile OPF `dc:language` against chapter XHTML `xml:lang`/`lang` and `dir`.
+        // Never let boilerplate XHTML `en` override a specific non-English OPF language (e.g. `el`/`pl`),
+        // but DO override missing or generic `en` OPF metadata when chapters declare a real script language (e.g. `he` + `dir="rtl"`).
+        let opf_primary = work
+            .metadata
+            .language
+            .as_deref()
+            .map(primary_lang_subtag)
+            .unwrap_or_default();
+        if let Some((top_primary, (top_raw, top_count))) = xhtml_lang_counts
+            .iter()
+            .max_by_key(|(k, (_, count))| (*count, k.as_str()))
+            && (opf_primary.is_empty() || opf_primary == "en")
+            && top_primary != "en"
+            && *top_count * 2 >= total_lang_files
+        {
+            work.detected_language = Some(top_raw.clone());
+            if !opf_primary.is_empty() && opf_primary != *top_primary {
+                let rtl_note = if rtl_files > 0 { " (dir=\"rtl\")" } else { "" };
+                import_warnings.push(format!(
+                    "OPF metadata declares language '{}', but chapter XHTML declares '{top_raw}'{rtl_note}; using '{top_raw}' for typesetting",
+                    work.metadata.language.as_deref().unwrap_or("")
+                ));
+            }
+        }
+
+        let eff_lang = work.effective_language().unwrap_or("").to_string();
+        if any_vertical_css {
+            work.source_writing_mode = Some(SourceWritingMode::VerticalRl);
+            import_warnings.push(
+                "EPUB CSS declares vertical-rl (tategaki) writing mode; Typst 0.15 does not yet support native vertical text layout, so Quire will typeset horizontally (set page_direction: 'rtl' if you want right-bound pages)"
+                    .into(),
+            );
+        } else if (rtl_files > 0 && rtl_files >= ltr_files) || is_rtl_language(&eff_lang) {
+            work.source_writing_mode = Some(SourceWritingMode::HorizontalRtl);
+            if opf.page_progression_direction == Some(PageDirection::Ltr) {
+                import_warnings.push(
+                    "EPUB OPF spine declares page-progression-direction='ltr', conflicting with RTL content; Quire defaults to RTL text and right-bound pages"
+                        .into(),
+                );
+            }
+        } else if ltr_files > 0 || opf.page_progression_direction == Some(PageDirection::Ltr) {
+            work.source_writing_mode = Some(SourceWritingMode::HorizontalLtr);
+        }
+
+        if is_cjk_traditionally_vertical_language(&eff_lang)
+            && work.source_writing_mode != Some(SourceWritingMode::VerticalRl)
+            && opf.page_progression_direction.is_none()
+        {
+            import_warnings.push(format!(
+                "EPUB language '{eff_lang}' has no OPF page-progression-direction or vertical CSS; defaulting to horizontal left-bound (LTR) layout — set page_direction: 'rtl' if you prefer right-bound pages"
+            ));
+        }
+
         if work.tree.is_empty() {
             import_warnings.push("EPUB spine contains no readable XHTML chapters".into());
         }
@@ -293,8 +382,16 @@ struct OpfData {
     manifest: HashMap<String, ManifestItem>,
     manifest_by_path: HashMap<String, String>,
     spine: Vec<String>,
+    page_progression_direction: Option<PageDirection>,
     toc_id: Option<String>,
     nav_path: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct XhtmlDocMeta {
+    dir: Option<TextDirection>,
+    lang: Option<String>,
+    has_vertical_style: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -471,6 +568,7 @@ fn parse_opf(xml: &str, opf_dir: &str) -> Result<OpfData, ImportError> {
     let mut manifest = HashMap::new();
     let mut manifest_by_path = HashMap::new();
     let mut spine = Vec::new();
+    let mut page_progression_direction = None;
     let mut toc_id = None;
     let mut nav_path = None;
 
@@ -485,7 +583,17 @@ fn parse_opf(xml: &str, opf_dir: &str) -> Result<OpfData, ImportError> {
                 let tag = local_name(name.as_ref());
                 match tag {
                     "metadata" => in_metadata = true,
-                    "spine" => toc_id = attr_value(&e, "toc"),
+                    "spine" => {
+                        toc_id = attr_value(&e, "toc");
+                        if let Some(ppd) = attr_value(&e, "page-progression-direction") {
+                            page_progression_direction =
+                                match ppd.trim().to_ascii_lowercase().as_str() {
+                                    "rtl" => Some(PageDirection::Rtl),
+                                    "ltr" => Some(PageDirection::Ltr),
+                                    _ => None,
+                                };
+                        }
+                    }
                     "item" => register_manifest_item(
                         &e,
                         opf_dir,
@@ -560,6 +668,7 @@ fn parse_opf(xml: &str, opf_dir: &str) -> Result<OpfData, ImportError> {
         manifest,
         manifest_by_path,
         spine,
+        page_progression_direction,
         toc_id,
         nav_path,
     })
@@ -757,6 +866,7 @@ fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
     let mut sup_depth = 0usize;
     let mut sub_depth = 0usize;
     let mut skip_backlink_depth = 0usize;
+    let mut ruby = RubyState::default();
 
     loop {
         match reader.read_event() {
@@ -775,6 +885,7 @@ fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
                         sup_depth = 0;
                         sub_depth = 0;
                         skip_backlink_depth = 0;
+                        ruby.reset();
                     }
                 } else {
                     depth += 1;
@@ -787,6 +898,10 @@ fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
                         skip_backlink_depth += 1;
                     } else {
                         match tag.as_str() {
+                            "ruby" => ruby.start(),
+                            "rb" if ruby.active => ruby.start_rb(),
+                            "rt" if ruby.active => ruby.start_rt(),
+                            "rp" if ruby.active => ruby.in_rp = true,
                             "em" | "i" => em_depth += 1,
                             "strong" | "b" => strong_depth += 1,
                             "sup" => sup_depth += 1,
@@ -798,26 +913,34 @@ fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
                 }
             }
             Ok(Event::Text(e)) if active_id.is_some() && skip_backlink_depth == 0 => {
-                push_styled_text(
-                    &mut buf,
-                    e.as_ref(),
-                    em_depth,
-                    strong_depth,
-                    sup_depth,
-                    sub_depth,
-                );
+                if ruby.active {
+                    ruby.push_text(e.as_ref());
+                } else {
+                    push_styled_text(
+                        &mut buf,
+                        e.as_ref(),
+                        em_depth,
+                        strong_depth,
+                        sup_depth,
+                        sub_depth,
+                    );
+                }
             }
             Ok(Event::GeneralRef(e)) if active_id.is_some() && skip_backlink_depth == 0 => {
                 let mut decoded = String::new();
                 push_entity_ref(e.as_ref(), &mut decoded);
-                push_styled_text(
-                    &mut buf,
-                    &decoded,
-                    em_depth,
-                    strong_depth,
-                    sup_depth,
-                    sub_depth,
-                );
+                if ruby.active {
+                    ruby.push_text(&decoded);
+                } else {
+                    push_styled_text(
+                        &mut buf,
+                        &decoded,
+                        em_depth,
+                        strong_depth,
+                        sup_depth,
+                        sub_depth,
+                    );
+                }
             }
             Ok(Event::End(e)) if active_id.is_some() => {
                 let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
@@ -825,6 +948,17 @@ fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
                     skip_backlink_depth -= 1;
                 } else {
                     match tag.as_str() {
+                        "rp" if ruby.active => ruby.in_rp = false,
+                        "rt" if ruby.active => ruby.end_rt(),
+                        "ruby" if ruby.active => {
+                            ruby.finish_into(
+                                &mut buf,
+                                em_depth,
+                                strong_depth,
+                                sup_depth,
+                                sub_depth,
+                            );
+                        }
                         "em" | "i" => em_depth = em_depth.saturating_sub(1),
                         "strong" | "b" => strong_depth = strong_depth.saturating_sub(1),
                         "sup" => sup_depth = sup_depth.saturating_sub(1),
@@ -942,9 +1076,10 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
     data_uri_seq: &mut usize,
     linked_image_targets: &mut HashMap<AssetId, String>,
     import_warnings: &mut Vec<String>,
-) -> Result<Vec<ParsedSection>, ImportError> {
+) -> Result<(Vec<ParsedSection>, XhtmlDocMeta), ImportError> {
     let footnote_defs = collect_footnote_defs(xhtml);
     let mut referenced_footnotes: HashSet<String> = HashSet::new();
+    let mut doc_meta = XhtmlDocMeta::default();
 
     let mut reader = Reader::from_str(xhtml);
     reader.config_mut().check_end_names = false;
@@ -997,6 +1132,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
     let mut strong_depth: usize = 0;
     let mut sup_depth: usize = 0;
     let mut sub_depth: usize = 0;
+    let mut ruby = RubyState::default();
 
     let flush_text_block = |active_heading: &mut Option<u8>,
                             active_para: &mut bool,
@@ -1067,6 +1203,9 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                if tag == "html" {
+                    capture_doc_meta(&e, &mut doc_meta);
+                }
                 if tag == "head" {
                     in_head = true;
                     continue;
@@ -1096,6 +1235,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                 }
 
                 if tag == "body" {
+                    capture_doc_meta(&e, &mut doc_meta);
                     let cls = attr_value(&e, "class")
                         .unwrap_or_default()
                         .to_ascii_lowercase();
@@ -1377,6 +1517,20 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     "strong" | "b" => strong_depth += 1,
                     "sup" => sup_depth += 1,
                     "sub" => sub_depth += 1,
+                    "ruby" => {
+                        if !in_cell
+                            && !in_list_item
+                            && table_depth == 0
+                            && !active_para
+                            && active_heading.is_none()
+                        {
+                            active_para = true;
+                        }
+                        ruby.start();
+                    }
+                    "rb" if ruby.active => ruby.start_rb(),
+                    "rt" if ruby.active => ruby.start_rt(),
+                    "rp" if ruby.active => ruby.in_rp = true,
                     "hr" if table_depth == 0 => {
                         flush_text_block(
                             &mut active_heading,
@@ -1542,7 +1696,9 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     && footnote_aside_depth == 0
                     && noteref_depth == 0
                 {
-                    if in_cell {
+                    if ruby.active {
+                        ruby.push_text(txt);
+                    } else if in_cell {
                         push_styled_text(
                             &mut cell_inlines,
                             txt,
@@ -1587,7 +1743,9 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     && footnote_aside_depth == 0
                     && noteref_depth == 0
                 {
-                    if in_cell {
+                    if ruby.active {
+                        ruby.push_text(&decoded);
+                    } else if in_cell {
                         push_styled_text(
                             &mut cell_inlines,
                             &decoded,
@@ -1763,6 +1921,18 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             cur_blocks.push(Block::BlockQuote(std::mem::take(&mut quote_blocks)));
                         }
                     }
+                    "rp" if ruby.active => ruby.in_rp = false,
+                    "rt" if ruby.active => ruby.end_rt(),
+                    "ruby" if ruby.active => {
+                        let target = if in_cell {
+                            &mut cell_inlines
+                        } else if in_list_item {
+                            &mut list_item_inlines
+                        } else {
+                            &mut inlines
+                        };
+                        ruby.finish_into(target, em_depth, strong_depth, sup_depth, sub_depth);
+                    }
                     "em" | "i" => em_depth = em_depth.saturating_sub(1),
                     "strong" | "b" => strong_depth = strong_depth.saturating_sub(1),
                     "sup" => sup_depth = sup_depth.saturating_sub(1),
@@ -1925,7 +2095,183 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
         });
     }
 
-    Ok(sections)
+    Ok((sections, doc_meta))
+}
+
+#[derive(Default)]
+struct RubyState {
+    active: bool,
+    in_rt: bool,
+    in_rp: bool,
+    base: String,
+    rt: String,
+    pairs: Vec<(String, String)>,
+}
+
+impl RubyState {
+    fn reset(&mut self) {
+        self.active = false;
+        self.in_rt = false;
+        self.in_rp = false;
+        self.base.clear();
+        self.rt.clear();
+        self.pairs.clear();
+    }
+
+    fn start(&mut self) {
+        self.reset();
+        self.active = true;
+    }
+
+    fn start_rb(&mut self) {
+        if !self.rt.is_empty() {
+            self.pairs
+                .push((std::mem::take(&mut self.base), std::mem::take(&mut self.rt)));
+        }
+        self.in_rt = false;
+    }
+
+    fn start_rt(&mut self) {
+        self.in_rt = true;
+    }
+
+    fn end_rt(&mut self) {
+        self.in_rt = false;
+        if !self.base.is_empty() || !self.rt.is_empty() {
+            self.pairs
+                .push((std::mem::take(&mut self.base), std::mem::take(&mut self.rt)));
+        }
+    }
+
+    fn push_text(&mut self, txt: &str) {
+        if self.in_rp {
+            return;
+        }
+        if self.in_rt {
+            self.rt.push_str(txt);
+        } else {
+            self.base.push_str(txt);
+        }
+    }
+
+    fn finish_into(
+        &mut self,
+        target: &mut Vec<Inline>,
+        em_depth: usize,
+        strong_depth: usize,
+        sup_depth: usize,
+        sub_depth: usize,
+    ) {
+        if !self.base.is_empty() || !self.rt.is_empty() {
+            self.pairs
+                .push((std::mem::take(&mut self.base), std::mem::take(&mut self.rt)));
+        }
+        let pairs = std::mem::take(&mut self.pairs);
+        self.reset();
+        for (raw_base, raw_rt) in pairs {
+            let base = collapse_ws(&raw_base);
+            let annotation = collapse_ws(&raw_rt);
+            if !base.is_empty() && !annotation.is_empty() {
+                let mut node = Inline::Ruby { base, annotation };
+                if em_depth > 0 {
+                    node = Inline::Emphasis(vec![node]);
+                }
+                if strong_depth > 0 {
+                    node = Inline::Strong(vec![node]);
+                }
+                target.push(node);
+            } else if !base.is_empty() {
+                push_styled_text(target, &base, em_depth, strong_depth, sup_depth, sub_depth);
+            }
+        }
+    }
+}
+
+fn capture_doc_meta(e: &BytesStart<'_>, meta: &mut XhtmlDocMeta) {
+    if let Some(dir) = attr_value(e, "dir") {
+        match dir.trim().to_ascii_lowercase().as_str() {
+            "rtl" => meta.dir = Some(TextDirection::Rtl),
+            "ltr" => meta.dir = Some(TextDirection::Ltr),
+            _ => {}
+        }
+    }
+    if let Some(lang) = attr_value(e, "xml:lang").or_else(|| attr_value(e, "lang")) {
+        let trimmed = lang.trim();
+        if !trimmed.is_empty() {
+            meta.lang = Some(trimmed.to_string());
+        }
+    }
+    if let Some(style) = attr_value(e, "style")
+        && css_declares_vertical_rl(&style)
+    {
+        meta.has_vertical_style = true;
+    }
+}
+
+fn scan_css_vertical_writing_mode<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    zip_index: &ZipIndex,
+    manifest: &HashMap<String, ManifestItem>,
+    budget: &mut ZipBudget,
+    warnings: &mut Vec<String>,
+) -> bool {
+    let mut css_paths: Vec<&str> = manifest
+        .values()
+        .filter(|m| {
+            m.media_type.eq_ignore_ascii_case("text/css")
+                || m.path.to_ascii_lowercase().ends_with(".css")
+        })
+        .map(|m| m.path.as_str())
+        .collect();
+    css_paths.sort_unstable();
+    css_paths.dedup();
+    for path in css_paths {
+        if let Ok(css) = read_zip_string(archive, zip_index, path, budget, warnings)
+            && css_declares_vertical_rl(&css)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn css_declares_vertical_rl(css: &str) -> bool {
+    let stripped = strip_css_comments(css);
+    let low = stripped.to_ascii_lowercase();
+    for decl in low.split([';', '{', '}']) {
+        if let Some((prop, val)) = decl.split_once(':') {
+            let p = prop.trim();
+            if matches!(
+                p,
+                "writing-mode" | "-epub-writing-mode" | "-webkit-writing-mode"
+            ) {
+                let first_tok = val
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches("!important");
+                if matches!(first_tok, "vertical-rl" | "tb-rl") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn strip_css_comments(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        if let Some(end) = rest[start + 2..].find("*/") {
+            rest = &rest[start + 2 + end + 2..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 #[allow(clippy::too_many_arguments)]

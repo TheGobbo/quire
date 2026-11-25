@@ -1,12 +1,14 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde::Serialize;
 
 use quire_core::error::format_error_chain;
 use quire_core::images::validate_image_bytes;
 use quire_core::session::QuireSession;
+use quire_core::typeset::FontRegistry;
 
 use crate::files::sanitize_filename;
 
@@ -80,8 +82,10 @@ pub(crate) fn load_local_craft_assets_from(root: &Path, session: &mut QuireSessi
     loaded
 }
 
-/// Loads user fonts from the local asset library plus default system serif fonts
-/// so `quire` works out of the box without bundling bloated font packs.
+/// Loads user fonts from the local asset library plus auto-discovered system serif &
+/// multilingual book fonts (cached once per process via `Arc`-backed `FontRegistry` so
+/// concurrent HTTP sessions share font buffers with zero extra memory allocation, and
+/// never embedded into `.quire` archives).
 pub fn load_default_fonts(session: &mut QuireSession) -> usize {
     let mut loaded = 0usize;
 
@@ -102,30 +106,176 @@ pub fn load_default_fonts(session: &mut QuireSession) -> usize {
         }
     }
 
-    let fallbacks = [
+    loaded += session.add_shared_fonts(cached_system_fonts());
+    loaded
+}
+
+fn cached_system_fonts() -> &'static FontRegistry {
+    static SYSTEM_FONTS: OnceLock<FontRegistry> = OnceLock::new();
+    SYSTEM_FONTS.get_or_init(discover_system_fonts)
+}
+
+fn discover_system_fonts() -> FontRegistry {
+    let mut reg = FontRegistry::new();
+
+    // Primary Latin book serif + wide Unicode fallback (covers Latin, Polish, polytonic Greek, Cyrillic).
+    let base_serifs = [
         "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf",
+        "/usr/share/fonts/liberation-serif/LiberationSerif-Regular.ttf",
+        "/usr/share/fonts/liberation-serif/LiberationSerif-Italic.ttf",
+        "/usr/share/fonts/liberation-serif/LiberationSerif-Bold.ttf",
+        "/usr/share/fonts/liberation-serif/LiberationSerif-BoldItalic.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif-BoldItalic.ttf",
+        "/usr/share/fonts/dejavu-serif-fonts/DejaVuSerif.ttf",
+        "/usr/share/fonts/dejavu-serif-fonts/DejaVuSerif-Italic.ttf",
+        "/usr/share/fonts/dejavu-serif-fonts/DejaVuSerif-Bold.ttf",
+        "/usr/share/fonts/dejavu-serif-fonts/DejaVuSerif-BoldItalic.ttf",
         "/System/Library/Fonts/Supplemental/Georgia.ttf",
         "/System/Library/Fonts/Supplemental/Georgia Italic.ttf",
         "/System/Library/Fonts/Supplemental/Georgia Bold.ttf",
         "/System/Library/Fonts/Supplemental/Georgia Bold Italic.ttf",
     ];
-    for candidate in fallbacks {
-        let p = Path::new(candidate);
-        if p.exists()
-            && let Ok(bytes) = fs::read(p)
-        {
-            loaded += session.add_font_bytes(bytes);
+    for candidate in base_serifs {
+        load_font_if_exists(&mut reg, candidate);
+    }
+
+    // Per-script multilingual book fonts (stop within each script group once the preferred
+    // serif/book family is found so startup stays fast and RAM stays lean).
+    let script_groups: &[&[&[&str]]] = &[
+        // Arabic / Persian / Urdu
+        &[
+            &[
+                "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
+            ],
+            &[
+                "/usr/share/fonts/noto/NotoNaskhArabic-Regular.ttf",
+                "/usr/share/fonts/noto/NotoNaskhArabic-Bold.ttf",
+            ],
+            &[
+                "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
+            ],
+            &["/System/Library/Fonts/GeezaPro.ttc"],
+        ],
+        // Hebrew
+        &[
+            &[
+                "/usr/share/fonts/truetype/noto/NotoSerifHebrew-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSerifHebrew-Bold.ttf",
+            ],
+            &[
+                "/usr/share/fonts/noto/NotoSerifHebrew-Regular.ttf",
+                "/usr/share/fonts/noto/NotoSerifHebrew-Bold.ttf",
+            ],
+            &[
+                "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSansHebrew-Bold.ttf",
+            ],
+            &["/System/Library/Fonts/Supplemental/NewPeninimMT.ttc"],
+        ],
+        // Bengali
+        &[
+            &[
+                "/usr/share/fonts/truetype/noto/NotoSerifBengali-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSerifBengali-Bold.ttf",
+            ],
+            &[
+                "/usr/share/fonts/noto/NotoSerifBengali-Regular.ttf",
+                "/usr/share/fonts/noto/NotoSerifBengali-Bold.ttf",
+            ],
+            &[
+                "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSansBengali-Bold.ttf",
+            ],
+            &["/System/Library/Fonts/KohinoorBangla.ttc"],
+        ],
+        // Thai
+        &[
+            &[
+                "/usr/share/fonts/truetype/noto/NotoSerifThai-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSerifThai-Bold.ttf",
+            ],
+            &[
+                "/usr/share/fonts/noto/NotoSerifThai-Regular.ttf",
+                "/usr/share/fonts/noto/NotoSerifThai-Bold.ttf",
+            ],
+            &[
+                "/usr/share/fonts/truetype/noto/NotoLoopedThai-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoLoopedThai-Bold.ttf",
+            ],
+            &[
+                "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSansThai-Bold.ttf",
+            ],
+            &["/System/Library/Fonts/Thonburi.ttc"],
+        ],
+        // Devanagari
+        &[
+            &[
+                "/usr/share/fonts/truetype/noto/NotoSerifDevanagari-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSerifDevanagari-Bold.ttf",
+            ],
+            &[
+                "/usr/share/fonts/noto/NotoSerifDevanagari-Regular.ttf",
+                "/usr/share/fonts/noto/NotoSerifDevanagari-Bold.ttf",
+            ],
+        ],
+        // CJK (Japanese, Simplified/Traditional Chinese, Korean)
+        &[
+            &[
+                "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
+            ],
+            &[
+                "/usr/share/fonts/noto-cjk/NotoSerifCJK-Regular.ttc",
+                "/usr/share/fonts/noto-cjk/NotoSerifCJK-Bold.ttc",
+            ],
+            &[
+                "/usr/share/fonts/google-noto-serif-cjk-fonts/NotoSerifCJK-Regular.ttc",
+                "/usr/share/fonts/google-noto-serif-cjk-fonts/NotoSerifCJK-Bold.ttc",
+            ],
+            &[
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+            ],
+            &[
+                "/System/Library/Fonts/Hiragino Mincho ProN.ttc",
+                "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+            ],
+        ],
+    ];
+
+    for group in script_groups {
+        for family_files in *group {
+            let mut found = 0usize;
+            for path in *family_files {
+                found += load_font_if_exists(&mut reg, path);
+            }
+            if found > 0 {
+                break;
+            }
         }
     }
 
-    loaded
+    reg
+}
+
+fn load_font_if_exists(reg: &mut FontRegistry, path: &str) -> usize {
+    let p = Path::new(path);
+    if p.exists()
+        && let Ok(bytes) = fs::read(p)
+    {
+        reg.add_font_bytes(bytes)
+    } else {
+        0
+    }
 }
 
 pub fn list_local_assets() -> LocalAssetListing {

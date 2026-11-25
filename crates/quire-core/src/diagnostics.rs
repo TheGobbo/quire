@@ -9,7 +9,8 @@ use typst_layout::PagedDocument;
 use crate::images::{DpiSeverity, ImageDiagnostic, inspect_referenced_images};
 use crate::impose::{ImpositionSpec, SignaturePlan, plan_signatures};
 use crate::model::{
-    AssetId, AssetStore, Block, ImageSpec, LayoutSpec, LiteraryNode, NodeId, PhysicalBook,
+    AssetId, AssetStore, Block, ImageSpec, LayoutSpec, LiteraryNode, NodeId, PageDirection,
+    PhysicalBook, TextDirection,
 };
 use crate::structure::estimate_spine_thickness_mm;
 
@@ -304,7 +305,31 @@ pub fn analyze_document(
     }
 }
 
-/// Flags any text line extending noticeably past the outer/right page margin or trim edge.
+fn page_horizontal_margins_pt(page_num: usize, layout: &LayoutSpec) -> (f64, f64) {
+    let inner = layout.margin_inner_mm * MM_TO_PT;
+    let outer = layout.margin_outer_mm * MM_TO_PT;
+    let is_odd = page_num % 2 == 1;
+    match layout.page_direction {
+        // Left-bound: odd pages have spine on LEFT, even pages have spine on RIGHT.
+        PageDirection::Ltr => {
+            if is_odd {
+                (inner, outer)
+            } else {
+                (outer, inner)
+            }
+        }
+        // Right-bound: odd pages have spine on RIGHT, even pages have spine on LEFT.
+        PageDirection::Rtl => {
+            if is_odd {
+                (outer, inner)
+            } else {
+                (inner, outer)
+            }
+        }
+    }
+}
+
+/// Flags any text line extending noticeably past the left or right page margin / trim edge.
 pub(crate) fn detect_line_overflows(
     document: &PagedDocument,
     layout: &LayoutSpec,
@@ -317,11 +342,8 @@ pub(crate) fn detect_line_overflows(
 
     for (idx, page) in document.pages().iter().enumerate() {
         let page_num = idx + 1;
-        let right_margin_pt = if page_num % 2 == 1 {
-            layout.margin_outer_mm * MM_TO_PT
-        } else {
-            layout.margin_inner_mm * MM_TO_PT
-        };
+        let (left_margin_pt, right_margin_pt) = page_horizontal_margins_pt(page_num, layout);
+        let allowed_min_x = left_margin_pt - 6.0;
         let allowed_max_x = trim_w_pt - right_margin_pt + 6.0;
         for line in extract_body_lines(&page.frame, min_y, max_y) {
             if line.max_x > allowed_max_x {
@@ -333,6 +355,23 @@ pub(crate) fn detect_line_overflows(
                 };
                 warnings.push(format!(
                     "page {page_num}: line overflows right margin by {over_mm:.1} mm{clipped}: \"{}\"",
+                    truncate_snippet(&line.text, 48)
+                ));
+                reported += 1;
+                if reported >= 10 {
+                    return;
+                }
+                break;
+            }
+            if line.min_x < allowed_min_x {
+                let over_mm = (left_margin_pt - line.min_x) / MM_TO_PT;
+                let clipped = if line.min_x < 0.0 {
+                    " (clipped past trim edge)"
+                } else {
+                    ""
+                };
+                warnings.push(format!(
+                    "page {page_num}: line overflows left margin by {over_mm:.1} mm{clipped}: \"{}\"",
                     truncate_snippet(&line.text, 48)
                 ));
                 reported += 1;
@@ -399,11 +438,24 @@ fn detect_widows_and_orphans(
         .map(|p| extract_body_lines(&p.frame, min_y, max_y))
         .collect();
 
-    let body_left_for = |page_num: usize| -> f64 {
-        if page_num % 2 == 1 {
-            layout.margin_inner_mm * MM_TO_PT
+    let trim_w_pt = layout.trim_width_mm * MM_TO_PT;
+    let is_rtl_text = layout.text_direction == TextDirection::Rtl;
+    let line_is_unindented = |line: &LineBox, page_num: usize| -> bool {
+        let (left_m, right_m) = page_horizontal_margins_pt(page_num, layout);
+        if is_rtl_text {
+            let body_right = trim_w_pt - right_m;
+            (body_right - line.max_x).abs() < 3.5
         } else {
-            layout.margin_outer_mm * MM_TO_PT
+            (line.min_x - left_m).abs() < 3.5
+        }
+    };
+    let line_is_indented = |line: &LineBox, page_num: usize| -> bool {
+        let (left_m, right_m) = page_horizontal_margins_pt(page_num, layout);
+        if is_rtl_text {
+            let body_right = trim_w_pt - right_m;
+            line.max_x < body_right - indent_thresh
+        } else {
+            line.min_x > left_m + indent_thresh
         }
     };
 
@@ -413,7 +465,6 @@ fn detect_widows_and_orphans(
         if page_num <= 2 || lines.len() < 3 {
             continue;
         }
-        let body_left = body_left_for(page_num);
 
         // Widow check: requires continuing text from page_num - 1 and not a chapter open page.
         if !chapter_start_pages.contains(&page_num)
@@ -424,8 +475,8 @@ fn detect_widows_and_orphans(
             let first = &lines[0];
             let second = &lines[1];
             let first_w = (first.max_x - first.min_x).max(0.0);
-            let first_unindented = (first.min_x - body_left).abs() < 3.5;
-            let second_indented = second.min_x > body_left + indent_thresh;
+            let first_unindented = line_is_unindented(first, page_num);
+            let second_indented = line_is_indented(second, page_num);
             if prev_near_bottom
                 && first_unindented
                 && second_indented
@@ -448,9 +499,8 @@ fn detect_widows_and_orphans(
         {
             let last = &lines[lines.len() - 1];
             let near_bottom = last.y >= max_y - layout.leading_pt * 2.2;
-            let last_indented = last.min_x > body_left + indent_thresh;
-            let next_left = body_left_for(next_page_num);
-            let next_unindented = (next_first.min_x - next_left).abs() < 3.5;
+            let last_indented = line_is_indented(last, page_num);
+            let next_unindented = line_is_unindented(next_first, next_page_num);
             // Also require the line to actually span most of the line width (not a short 1-line exclamation).
             let last_full_line = (last.max_x - last.min_x) > (body_w - indent_pt) * 0.78;
             if near_bottom && last_indented && last_full_line && next_unindented {

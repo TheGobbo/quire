@@ -36,7 +36,7 @@ Recommended workflow:
 2. Inspect structure & boilerplate with `inspect_structure` and `get_volume_settings`.
 3. Optionally group/ungroup chapters into literary containers (`organize_literary`: `group`, `ungroup`, `update`) and split into bindable physical books (`set_physical_splits` — `explicit` expands container IDs and enforces reading order; `auto` uses layout-aware page estimates and supports `respect_containers: true`).
 4. Clean text (`edit_text`: `edit_block`, `delete_block`, `delete_blocks`, `replace` with `dry_run`/`include_titles`, or `smart_typography` with `dry_run: true`) and check image print DPI (`inspect_images`, `configure_image` partial patches). Revert or reapply edits anytime with `undo` / `redo`.
-5. Customize craft typography (`set_typography`: `chapter_start` = recto|next_page|same_page, `toc`, `chapter_heading_style`, `folio_position`, margins, fonts, `drop_cap`, `clear_chapter_overrides`) and imposition (`set_imposition`: creep, flip_edge, marks, calibration offsets).
+5. Customize craft typography (`set_typography`: `text_direction` = ltr|rtl, `page_direction` = ltr|rtl for left/right-bound books, `chapter_start` = recto|next_page|same_page, `toc`, `chapter_heading_style`, `folio_position`, margins, fonts, `drop_cap`, `clear_chapter_overrides`) and imposition (`set_imposition`: `page_direction`, creep, flip_edge, marks, calibration offsets).
 6. For instant before/after typography checks, use `preview_chapter` (compiles only 1 chapter, 1..=20 pages as vector SVG or compact PDF) before compiling the full volume.
 7. Compile & diagnose (`compile_book`) for exact pages, spine thickness, blank versos, short 1-4 line trailing pages, layout/glyph/gutter warnings, and signature fit. Use `nudge_trailing_pages` (supports `dry_run: true`) to pull back short trailing pages cleanly.
 8. Export imposed sheets with `impose_pdf` (returns `scale_factor` & `warnings`) and a 1-sheet registration test with `generate_calibration_sheet`. Over HTTP (`quire serve`), host filesystem paths are disabled and outputs include direct `download_url` links.
@@ -1477,6 +1477,8 @@ fn tool_definitions() -> Value {
                             "font_size_pt": { "type": "number" },
                             "leading_pt": { "type": "number", "description": "Exact baseline-to-baseline leading in pt (default: 13.5)" },
                             "indent_em": { "type": "number" },
+                            "text_direction": { "type": "string", "enum": ["ltr", "rtl"], "description": "Horizontal writing direction ('rtl' for Arabic/Hebrew/Persian/Urdu; auto-detected on EPUB import)" },
+                            "page_direction": { "type": "string", "enum": ["ltr", "rtl"], "description": "Physical binding/page progression ('ltr' = left-bound, 'rtl' = right-bound; kept in sync with imposition.page_direction)" },
                             "chapter_start": { "type": "string", "enum": ["recto", "next_page", "same_page"], "description": "Where new chapters begin (recto inserts fully blank verso; next_page uses next page; same_page flows after chapter_break_space_mm)" },
                             "chapter_break_space_mm": { "type": "number", "description": "Vertical padding in mm before chapters when chapter_start='same_page' (default: 12)" },
                             "chapter_top_space_mm": { "type": "number", "description": "Top sink above chapter heading on fresh pages in mm (default: 14)" },
@@ -1553,6 +1555,7 @@ fn tool_definitions() -> Value {
                             "fold_marks": { "type": "boolean" },
                             "trim_marks": { "type": "boolean" },
                             "collation_marks": { "type": "boolean" },
+                            "page_direction": { "type": "string", "enum": ["ltr", "rtl"], "description": "Physical folio folding direction ('ltr' = left-bound, 'rtl' = right-bound; kept in sync with layout.page_direction)" },
                             "paper_caliper_mm": { "type": "number", "minimum": 0.04, "maximum": 0.4, "description": "Single leaf thickness in mm (80gsm default: 0.105)" }
                         }
                     }

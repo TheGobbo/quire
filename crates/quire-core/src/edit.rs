@@ -659,7 +659,10 @@ fn replace_in_inlines(
     ) {
         for inline in inlines {
             match inline {
-                Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
+                Inline::Text(s)
+                | Inline::Superscript(s)
+                | Inline::Subscript(s)
+                | Inline::Ruby { base: s, .. } => {
                     let id = *leaf_count;
                     *leaf_count += 1;
                     for (b_idx, ch) in s.char_indices() {
@@ -748,7 +751,10 @@ fn replace_in_inlines(
         let mut i = 0;
         while i < inlines.len() {
             match &mut inlines[i] {
-                Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
+                Inline::Text(s)
+                | Inline::Superscript(s)
+                | Inline::Subscript(s)
+                | Inline::Ruby { base: s, .. } => {
                     let id = *cursor;
                     *cursor += 1;
                     if !text_edits[id].is_empty() {
@@ -1018,7 +1024,7 @@ fn smarten_inline(inline: &mut Inline) -> bool {
             }
             changed
         }
-        Inline::LineBreak => false,
+        Inline::Ruby { .. } | Inline::LineBreak => false,
     }
 }
 

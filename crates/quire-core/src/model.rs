@@ -84,6 +84,84 @@ pub enum NodeKind {
     BackMatter,
 }
 
+/// Reading / binding progression of physical pages across spreads and signatures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageDirection {
+    /// Left-bound book (spine on the left; odd pages on the right; pages turn right-to-left).
+    #[default]
+    Ltr,
+    /// Right-bound book (spine on the right; odd pages on the left; pages turn left-to-right).
+    Rtl,
+}
+
+/// Base horizontal writing direction for inline text shaping and paragraph layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextDirection {
+    #[default]
+    Ltr,
+    Rtl,
+}
+
+/// Writing mode declared or detected in the source document (OPF/XHTML/CSS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceWritingMode {
+    #[default]
+    HorizontalLtr,
+    HorizontalRtl,
+    /// Vertical right-to-left (`tategaki`, CSS `writing-mode: vertical-rl` / `tb-rl`).
+    /// Detected and surfaced with an explicit warning until upstream Typst supports vertical layout.
+    VerticalRl,
+}
+
+/// Returns `true` when a BCP-47 language tag's primary subtag is a right-to-left script language.
+pub fn is_rtl_language(lang: &str) -> bool {
+    let primary = primary_lang_subtag(lang);
+    matches!(
+        primary.as_str(),
+        "ar" | "ara"
+            | "he"
+            | "heb"
+            | "iw"
+            | "fa"
+            | "fas"
+            | "per"
+            | "ur"
+            | "urd"
+            | "yi"
+            | "yid"
+            | "ji"
+            | "ps"
+            | "pus"
+            | "sd"
+            | "snd"
+            | "ug"
+            | "uig"
+            | "ckb"
+            | "dv"
+            | "div"
+            | "syr"
+    )
+}
+
+/// Returns `true` for Japanese and Chinese, where books are traditionally vertical/right-bound
+/// or horizontal/left-bound depending on edition.
+pub fn is_cjk_traditionally_vertical_language(lang: &str) -> bool {
+    let primary = primary_lang_subtag(lang);
+    matches!(primary.as_str(), "ja" | "jpn" | "zh" | "zho" | "chi")
+}
+
+/// Extracts the lowercased primary language subtag from a BCP-47 tag (e.g. `"zh-TW"` -> `"zh"`).
+pub fn primary_lang_subtag(lang: &str) -> String {
+    lang.trim()
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Inline {
@@ -92,6 +170,7 @@ pub enum Inline {
     Strong(Vec<Inline>),
     Superscript(String),
     Subscript(String),
+    Ruby { base: String, annotation: String },
     Footnote(Vec<Inline>),
     LineBreak,
 }
@@ -100,6 +179,7 @@ impl Inline {
     pub fn plain_text(&self, out: &mut String) {
         match self {
             Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => out.push_str(s),
+            Inline::Ruby { base, .. } => out.push_str(base),
             Inline::Emphasis(children) | Inline::Strong(children) => {
                 for c in children {
                     c.plain_text(out);
@@ -290,6 +370,15 @@ pub struct Work {
     pub metadata: WorkMetadata,
     pub tree: Vec<LiteraryNode>,
     pub assets: AssetStore,
+    /// Page progression direction declared in source metadata (e.g. EPUB OPF `<spine page-progression-direction>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_page_direction: Option<PageDirection>,
+    /// Writing mode declared or detected in source chapters / stylesheets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_writing_mode: Option<SourceWritingMode>,
+    /// Content language detected from chapter markup when OPF `dc:language` is missing or misdeclared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_language: Option<String>,
     /// Non-fatal warnings recorded during source ingestion (encoding fallbacks, missing/remote
     /// images, DRM declarations, duplicate spine entries, etc.) so nothing is dropped silently.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -297,6 +386,13 @@ pub struct Work {
 }
 
 impl Work {
+    /// Returns the effective language tag, preferring content-detected language when it overrides
+    /// missing or misdeclared package metadata.
+    pub fn effective_language(&self) -> Option<&str> {
+        self.detected_language
+            .as_deref()
+            .or(self.metadata.language.as_deref())
+    }
     /// Flattens all content-bearing nodes in reading order.
     pub fn reading_order_nodes(&self) -> Vec<&LiteraryNode> {
         fn walk<'a>(nodes: &'a [LiteraryNode], out: &mut Vec<&'a LiteraryNode>) {
@@ -767,6 +863,10 @@ pub struct LayoutSpec {
     pub leading_pt: f64,
     pub indent_em: f64,
     #[serde(default)]
+    pub text_direction: TextDirection,
+    #[serde(default)]
+    pub page_direction: PageDirection,
+    #[serde(default)]
     pub chapter_start: ChapterStart,
     #[serde(default = "default_chapter_break_space")]
     pub chapter_break_space_mm: f64,
@@ -974,6 +1074,8 @@ impl Default for LayoutSpec {
             font_size_pt: 10.0,
             leading_pt: 13.5,
             indent_em: 1.2,
+            text_direction: TextDirection::Ltr,
+            page_direction: PageDirection::Ltr,
             chapter_start: ChapterStart::Recto,
             chapter_break_space_mm: default_chapter_break_space(),
             chapter_top_space_mm: default_chapter_top_space(),
@@ -1060,6 +1162,28 @@ impl Project {
     /// nodes (preserving real Preface, Author's Note, Glossary, Afterword, and Chapters).
     pub fn from_work(work: Work) -> Self {
         let node_ids = work.default_book_node_ids();
+        let eff_lang = work.effective_language().unwrap_or("");
+        let (text_direction, page_direction) = if work.source_writing_mode
+            == Some(SourceWritingMode::HorizontalRtl)
+            || is_rtl_language(eff_lang)
+        {
+            (TextDirection::Rtl, PageDirection::Rtl)
+        } else if work.source_writing_mode == Some(SourceWritingMode::VerticalRl) {
+            (TextDirection::Ltr, PageDirection::Ltr)
+        } else if work.source_page_direction == Some(PageDirection::Rtl) {
+            (TextDirection::Ltr, PageDirection::Rtl)
+        } else {
+            (TextDirection::Ltr, PageDirection::Ltr)
+        };
+        let layout = LayoutSpec {
+            text_direction,
+            page_direction,
+            ..LayoutSpec::default()
+        };
+        let imposition = ImpositionSpec {
+            page_direction,
+            ..ImpositionSpec::default()
+        };
         let default_book = PhysicalBook {
             id: 1,
             title: work.metadata.title.clone(),
@@ -1067,8 +1191,8 @@ impl Project {
             author_line: work.metadata.authors.first().cloned(),
             node_ids,
             toc: TocConfig::default(),
-            layout: LayoutSpec::default(),
-            imposition: ImpositionSpec::default(),
+            layout,
+            imposition,
             paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
         };
         Self {

@@ -20,7 +20,8 @@ use crate::impose::{
 use crate::model::{
     AssetId, AssetStore, ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle,
     FolioPosition, ImageSpec, ImageSpecPatch, LayoutSpec, LiteraryNode, NodeId, NodeKind,
-    PhysicalBook, Project, QUIRE_VERSION, TocConfig, TocStyle,
+    PageDirection, PhysicalBook, Project, QUIRE_VERSION, SourceWritingMode, TextDirection,
+    TocConfig, TocStyle,
 };
 use crate::structure::{
     PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, estimate_volume_metrics,
@@ -56,6 +57,12 @@ pub struct StructureReport {
     pub title: String,
     pub authors: Vec<String>,
     pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_page_direction: Option<PageDirection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_writing_mode: Option<SourceWritingMode>,
     pub total_nodes: usize,
     pub chapter_count: usize,
     pub total_words: usize,
@@ -123,6 +130,11 @@ pub struct TypographyPatch {
     pub font_size_pt: Option<f64>,
     pub leading_pt: Option<f64>,
     pub indent_em: Option<f64>,
+    /// Base horizontal text direction (`"ltr"` or `"rtl"`).
+    pub text_direction: Option<TextDirection>,
+    /// Physical page/binding progression (`"ltr"` = left-bound or `"rtl"` = right-bound).
+    /// Kept synchronized with `imposition.page_direction`.
+    pub page_direction: Option<PageDirection>,
     /// Controls how chapters start: `"recto"` (odd page), `"next_page"`, or `"same_page"`.
     pub chapter_start: Option<ChapterStart>,
     pub chapter_break_space_mm: Option<f64>,
@@ -164,6 +176,9 @@ pub struct ImpositionPatch {
     pub fold_marks: Option<bool>,
     pub trim_marks: Option<bool>,
     pub collation_marks: Option<bool>,
+    /// Physical page/binding progression (`"ltr"` = left-bound or `"rtl"` = right-bound).
+    /// Kept synchronized with `layout.page_direction`.
+    pub page_direction: Option<PageDirection>,
     pub paper_caliper_mm: Option<f64>,
 }
 
@@ -309,6 +324,21 @@ impl QuireSession {
                 "add_font_bytes",
                 None,
                 format!("registered {added} font face(s)"),
+            );
+        }
+        added
+    }
+
+    /// Registers a shared pre-parsed system/fallback `FontRegistry` using cheap `Arc` clones
+    /// (zero extra font buffer allocation across concurrent HTTP sessions; never embedded in `.quire`).
+    pub fn add_shared_fonts(&mut self, shared: &FontRegistry) -> usize {
+        self.compiled_cache.clear();
+        let added = self.fonts.extend_from(shared);
+        if added > 0 {
+            self.traces.record_ok(
+                "add_shared_fonts",
+                None,
+                format!("attached {added} shared system font face(s)"),
             );
         }
         added
@@ -609,6 +639,9 @@ impl QuireSession {
             title: work.metadata.title.clone(),
             authors: work.metadata.authors.clone(),
             language: work.metadata.language.clone(),
+            detected_language: work.detected_language.clone(),
+            source_page_direction: work.source_page_direction,
+            source_writing_mode: work.source_writing_mode,
             total_nodes: work.total_nodes(),
             chapter_count: work.chapter_nodes().len(),
             total_words: work.total_words(),
@@ -1082,6 +1115,12 @@ impl QuireSession {
                 if let Some(v) = patch.indent_em {
                     next_layout.indent_em = v;
                 }
+                if let Some(v) = patch.text_direction {
+                    next_layout.text_direction = v;
+                }
+                if let Some(v) = patch.page_direction {
+                    next_layout.page_direction = v;
+                }
                 if let Some(v) = patch.chapter_start {
                     next_layout.chapter_start = v;
                 }
@@ -1178,7 +1217,12 @@ impl QuireSession {
                 let vol_mut = project
                     .volume_mut(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                if vol_mut.layout != next_layout || vol_mut.toc != next_toc {
+                let imp_dir_sync = patch.page_direction.is_some()
+                    && vol_mut.imposition.page_direction != next_layout.page_direction;
+                if vol_mut.layout != next_layout || vol_mut.toc != next_toc || imp_dir_sync {
+                    if patch.page_direction.is_some() {
+                        vol_mut.imposition.page_direction = next_layout.page_direction;
+                    }
                     vol_mut.layout = next_layout;
                     vol_mut.toc = next_toc;
                     changed = true;
@@ -1254,6 +1298,9 @@ impl QuireSession {
                 if let Some(v) = patch.collation_marks {
                     next_imp.collation_marks = v;
                 }
+                if let Some(v) = patch.page_direction {
+                    next_imp.page_direction = v;
+                }
                 if let Some(v) = patch.paper_caliper_mm {
                     if !v.is_finite() || !(0.04..=0.4).contains(&v) {
                         return Err(SessionError::InvalidInput(format!(
@@ -1268,9 +1315,15 @@ impl QuireSession {
                 let vol_mut = project
                     .volume_mut(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                let layout_dir_sync = patch.page_direction.is_some()
+                    && vol_mut.layout.page_direction != next_imp.page_direction;
                 if vol_mut.imposition != next_imp
                     || (vol_mut.paper_caliper_mm - next_caliper).abs() > 1e-9
+                    || layout_dir_sync
                 {
+                    if patch.page_direction.is_some() {
+                        vol_mut.layout.page_direction = next_imp.page_direction;
+                    }
                     vol_mut.imposition = next_imp;
                     vol_mut.paper_caliper_mm = next_caliper;
                     changed = true;

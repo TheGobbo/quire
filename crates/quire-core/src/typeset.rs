@@ -20,8 +20,9 @@ use crate::images::{effective_inline_box_mm, prepare_image_for_print, validate_i
 use crate::impose::ImpositionSpec;
 use crate::model::{
     AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition,
-    ImagePlacement, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, PhysicalBook, TocStyle,
-    Work,
+    ImagePlacement, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, PageDirection,
+    PhysicalBook, TextDirection, TocStyle, Work, is_cjk_traditionally_vertical_language,
+    is_rtl_language, primary_lang_subtag,
 };
 
 /// Hard post-layout page cap protecting both native servers and the 4 GiB wasm32 heap
@@ -128,6 +129,21 @@ impl FontRegistry {
         }
         self.book = LazyHash::new(book);
         (added, families)
+    }
+
+    /// Appends all font faces from another registry via cheap `Arc`-backed `Font` clones
+    /// (allows cached system default fonts to share memory across sessions without duplicating buffers).
+    pub fn extend_from(&mut self, other: &FontRegistry) -> usize {
+        if other.fonts.is_empty() {
+            return 0;
+        }
+        let mut book = (*self.book).clone();
+        for font in &other.fonts {
+            book.push(font.info().clone());
+            self.fonts.push(font.clone());
+        }
+        self.book = LazyHash::new(book);
+        other.fonts.len()
     }
 
     pub fn face_count(&self) -> usize {
@@ -328,7 +344,15 @@ pub fn measure_sample_pages_with_library(
         .iter()
         .filter_map(|&id| work.find_node(id))
         .collect();
-    let markup = generate_typst_source(work, &book, &nodes, &HashMap::new(), &BTreeMap::new());
+    let markup = generate_typst_source_with_options(
+        work,
+        &book,
+        &nodes,
+        &HashMap::new(),
+        &BTreeMap::new(),
+        true,
+        Some(fonts),
+    );
     let world = QuireWorld::new(library, markup, fonts, HashMap::new());
     let document = typst::compile::<PagedDocument>(&world)
         .output
@@ -444,6 +468,7 @@ pub fn preview_chapter(
         &prepared_assets,
         image_overrides,
         false,
+        Some(fonts),
     );
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
@@ -634,7 +659,15 @@ pub fn compile_document_with_library(
     let (virtual_files, prepared_assets, bad_assets) =
         prepare_virtual_assets(&work.assets, extra_assets, image_overrides, None);
 
-    let markup = generate_typst_source(work, book, &nodes, &prepared_assets, image_overrides);
+    let markup = generate_typst_source_with_options(
+        work,
+        book,
+        &nodes,
+        &prepared_assets,
+        image_overrides,
+        true,
+        Some(fonts),
+    );
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
 
@@ -781,6 +814,10 @@ fn collect_content_warnings(
                     Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
                         self.scan_str(s);
                     }
+                    Inline::Ruby { base, annotation } => {
+                        self.scan_str(base);
+                        self.scan_str(annotation);
+                    }
                     Inline::Emphasis(ch) => {
                         self.uses_italic = true;
                         self.scan_inlines(ch);
@@ -884,6 +921,26 @@ fn collect_content_warnings(
     }
 
     let mut out = scan.warnings;
+    let eff_lang = work.effective_language().unwrap_or("");
+    if is_rtl_language(eff_lang) && layout.text_direction == TextDirection::Ltr {
+        out.push(format!(
+            "book language '{eff_lang}' is right-to-left, but text_direction is set to 'ltr'; set text_direction: 'rtl' and page_direction: 'rtl' for proper shaping and right-bound binding"
+        ));
+    }
+    if layout.text_direction == TextDirection::Rtl && layout.page_direction == PageDirection::Ltr {
+        out.push(
+            "text_direction is 'rtl' while page_direction is 'ltr' (left-bound); RTL books normally use right-bound pages (page_direction: 'rtl')"
+                .into(),
+        );
+    } else if layout.text_direction == TextDirection::Ltr
+        && layout.page_direction == PageDirection::Rtl
+        && !is_cjk_traditionally_vertical_language(eff_lang)
+    {
+        out.push(
+            "text_direction is 'ltr' while page_direction is 'rtl' (right-bound); verify this binding direction is intentional"
+                .into(),
+        );
+    }
     if has_body_family && scan.uses_bold && !fonts.family_has_bold(body_family) {
         out.push(format!(
             "font family '{body_family}' has no bold face loaded; bold text will render in regular weight"
@@ -1005,7 +1062,15 @@ pub fn generate_typst_source(
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
 ) -> String {
-    generate_typst_source_with_options(work, book, nodes, prepared_assets, image_overrides, true)
+    generate_typst_source_with_options(
+        work,
+        book,
+        nodes,
+        prepared_assets,
+        image_overrides,
+        true,
+        None,
+    )
 }
 
 fn generate_typst_source_with_options(
@@ -1015,6 +1080,7 @@ fn generate_typst_source_with_options(
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     emit_dividers: bool,
+    fonts: Option<&FontRegistry>,
 ) -> String {
     let l = &book.layout;
     let mut out = String::with_capacity(64 * 1024);
@@ -1051,6 +1117,16 @@ fn generate_typst_source_with_options(
     // EXACTLY 1.00em (`font_size_pt`), so `par.leading = leading_pt - font_size_pt` produces
     // true baseline-to-baseline pitch equal to `leading_pt` regardless of font metrics.
     let leading_gap = (l.leading_pt - l.font_size_pt).max(0.0);
+    let binding_str = match l.page_direction {
+        PageDirection::Ltr => "left",
+        PageDirection::Rtl => "right",
+    };
+    let text_dir_str = match l.text_direction {
+        TextDirection::Ltr => "ltr",
+        TextDirection::Rtl => "rtl",
+    };
+    let typst_lang = sanitize_typst_lang(work.effective_language());
+    let font_expr = build_font_list_expr(l.font_family.trim(), work.effective_language(), fonts);
 
     let _ = writeln!(
         out,
@@ -1097,7 +1173,7 @@ fn generate_typst_source_with_options(
 #set page(
   width: {w}mm,
   height: {h}mm,
-  binding: left,
+  binding: {binding},
   margin: (inside: {mi}mm, outside: {mo}mm, top: {mt}mm, bottom: {mb}mm),
   header-ascent: 28%,
   footer-descent: 32%,
@@ -1113,8 +1189,9 @@ fn generate_typst_source_with_options(
   }},
 )
 #set text(
-  font: "{font}",
+  font: {font_expr},
   size: {size}pt,
+  dir: {text_dir},
   top-edge: 0.72em,
   bottom-edge: -0.28em,
   lang: "{lang}",
@@ -1128,6 +1205,17 @@ fn generate_typst_source_with_options(
   first-line-indent: (amount: {indent}em, all: true),
 )
 {heading_rules}
+
+// Lightweight horizontal ruby (furigana) helper with zero context/layout passes.
+#let quire-ruby(base, rt) = box(baseline: 0.28em)[
+  #set text(hyphenate: false)
+  #stack(
+    dir: ttb,
+    spacing: 0.05em,
+    align(center)[#text(size: 0.46em, top-edge: "ascender", bottom-edge: "baseline")[#rt]],
+    align(center)[#base],
+  )
+]
 
 // Pure-Typst drop-cap wrapper preserving inline styling, exact line-height alignment, and next-paragraph indent.
 #let quire-dropcap(cap, lines: 3, gap: 2mm, tokens) = layout(avail => {{
@@ -1158,7 +1246,7 @@ fn generate_typst_source_with_options(
   block(above: 0pt, below: if has-rest {{ {leading_gap:.3}pt }} else {{ {leading_gap:.3}pt }})[
     #grid(
       columns: (cap-w, gap, 1fr),
-      align: (top + left, top, top + left),
+      align: (top + start, top, top + start),
       cap-box,
       [],
       {{
@@ -1181,6 +1269,7 @@ fn generate_typst_source_with_options(
         title = escape_typst_string(&book.title),
         w = l.trim_width_mm,
         h = l.trim_height_mm,
+        binding = binding_str,
         mi = l.margin_inner_mm,
         mo = l.margin_outer_mm,
         mt = l.margin_top_mm,
@@ -1188,16 +1277,10 @@ fn generate_typst_source_with_options(
         min_p = min_numbered_page,
         header_body = header_body,
         footer_body = footer_body,
-        font = escape_typst_string(l.font_family.trim()),
+        font_expr = font_expr,
         size = l.font_size_pt,
-        lang = work
-            .metadata
-            .language
-            .as_deref()
-            .unwrap_or("en")
-            .split('-')
-            .next()
-            .unwrap_or("en"),
+        text_dir = text_dir_str,
+        lang = typst_lang,
         hyphenate = l.hyphenate,
         cost_pct = cost_pct,
         justify = l.justify,
@@ -1328,46 +1411,229 @@ fn emit_toc(out: &mut String, toc: &crate::model::TocConfig) {
     }
 }
 
+fn sanitize_typst_lang(raw: Option<&str>) -> String {
+    let Some(raw) = raw else {
+        return "en".to_string();
+    };
+    let primary = primary_lang_subtag(raw);
+    let mapped = match primary.as_str() {
+        "eng" => "en",
+        "ara" => "ar",
+        "heb" | "iw" => "he",
+        "jpn" => "ja",
+        "zho" | "chi" => "zh",
+        "kor" => "ko",
+        "pol" => "pl",
+        "ell" | "gre" => "el",
+        "ben" => "bn",
+        "tha" => "th",
+        "fra" | "fre" => "fr",
+        "deu" | "ger" => "de",
+        "spa" => "es",
+        "por" => "pt",
+        "ita" => "it",
+        "rus" => "ru",
+        "fas" | "per" => "fa",
+        "urd" => "ur",
+        "yid" | "ji" => "yi",
+        "in" => "id",
+        other => other,
+    };
+    if !mapped.is_empty() && mapped.parse::<typst::text::Lang>().is_ok() {
+        mapped.to_string()
+    } else {
+        "en".to_string()
+    }
+}
+
+fn build_font_list_expr(
+    primary: &str,
+    effective_lang: Option<&str>,
+    fonts: Option<&FontRegistry>,
+) -> String {
+    let mut families: Vec<String> = Vec::new();
+    let trimmed = primary.trim();
+    if !trimmed.is_empty() {
+        families.push(trimmed.to_string());
+    }
+
+    if let Some(reg) = fonts {
+        let mut push_if_loaded = |cand: &str| {
+            if reg.has_family(cand) && !families.iter().any(|f| f.eq_ignore_ascii_case(cand)) {
+                families.push(cand.to_string());
+            }
+        };
+        let lang_raw = effective_lang.unwrap_or("").to_ascii_lowercase();
+        let primary_lang = primary_lang_subtag(&lang_raw);
+        match primary_lang.as_str() {
+            "ar" | "ara" | "fa" | "fas" | "per" | "ur" | "urd" => {
+                for c in [
+                    "Noto Naskh Arabic",
+                    "Noto Kufi Arabic",
+                    "Noto Sans Arabic",
+                    "Geeza Pro",
+                ] {
+                    push_if_loaded(c);
+                }
+            }
+            "he" | "heb" | "iw" | "yi" | "yid" => {
+                for c in ["Noto Serif Hebrew", "Noto Sans Hebrew", "New Peninim MT"] {
+                    push_if_loaded(c);
+                }
+            }
+            "bn" | "ben" => {
+                for c in ["Noto Serif Bengali", "Noto Sans Bengali", "Kohinoor Bangla"] {
+                    push_if_loaded(c);
+                }
+            }
+            "th" | "tha" => {
+                for c in [
+                    "Noto Serif Thai",
+                    "Noto Looped Thai",
+                    "Noto Sans Thai",
+                    "Thonburi",
+                ] {
+                    push_if_loaded(c);
+                }
+            }
+            "ja" | "jpn" => {
+                for c in [
+                    "Noto Serif CJK JP",
+                    "Noto Sans CJK JP",
+                    "Hiragino Mincho ProN",
+                ] {
+                    push_if_loaded(c);
+                }
+            }
+            "zh" | "zho" | "chi" => {
+                let traditional = lang_raw.contains("hant")
+                    || lang_raw.contains("-tw")
+                    || lang_raw.contains("_tw")
+                    || lang_raw.contains("-hk")
+                    || lang_raw.contains("_hk");
+                let prefs = if traditional {
+                    [
+                        "Noto Serif CJK TC",
+                        "Noto Serif CJK SC",
+                        "Noto Sans CJK TC",
+                        "Noto Sans CJK SC",
+                    ]
+                } else {
+                    [
+                        "Noto Serif CJK SC",
+                        "Noto Serif CJK TC",
+                        "Noto Sans CJK SC",
+                        "Noto Sans CJK TC",
+                    ]
+                };
+                for c in prefs {
+                    push_if_loaded(c);
+                }
+            }
+            "ko" | "kor" => {
+                for c in [
+                    "Noto Serif CJK KR",
+                    "Noto Sans CJK KR",
+                    "Apple SD Gothic Neo",
+                ] {
+                    push_if_loaded(c);
+                }
+            }
+            "hi" | "mr" | "sa" | "ne" => {
+                push_if_loaded("Noto Serif Devanagari");
+            }
+            _ => {}
+        }
+        push_if_loaded("DejaVu Serif");
+    }
+
+    if families.len() <= 1 {
+        let sole = families.first().map(String::as_str).unwrap_or(trimmed);
+        format!("\"{}\"", escape_typst_string(sole))
+    } else {
+        let joined: Vec<String> = families
+            .iter()
+            .map(|f| format!("\"{}\"", escape_typst_string(f)))
+            .collect();
+        format!("({})", joined.join(", "))
+    }
+}
+
 fn build_header_snippet(l: &LayoutSpec, header_left: &str, book_title: &str) -> String {
     let left_txt = escape_typst_markup(header_left);
     let right_txt = escape_typst_markup(book_title);
+    let rtl_pages = l.page_direction == PageDirection::Rtl;
+    let rtl_text = l.text_direction == TextDirection::Rtl;
+
+    // Physical outer alignment:
+    // - Left-bound (`ltr`): even pages have outer = left, odd pages have outer = right.
+    // - Right-bound (`rtl`): even pages have outer = right, odd pages have outer = left.
+    let (even_outer, odd_outer) = if rtl_pages {
+        ("right", "left")
+    } else {
+        ("left", "right")
+    };
+    let (even_inner, odd_inner) = if rtl_pages {
+        ("left", "right")
+    } else {
+        ("right", "left")
+    };
 
     match (l.running_headers, l.folio_position) {
-        (false, FolioPosition::TopOuter) => r#"set text(size: 8.5pt)
-    if calc.even(p) { align(left)[#p] } else { align(right)[#p] }"#
-            .to_string(),
+        (false, FolioPosition::TopOuter) => format!(
+            "set text(size: 8.5pt)\n    if calc.even(p) {{ align({even_outer})[#p] }} else {{ align({odd_outer})[#p] }}"
+        ),
         (false, _) => String::new(),
-        (true, FolioPosition::TopOuter) => format!(
-            r#"set text(size: 8pt)
+        (true, FolioPosition::TopOuter) => {
+            // In Typst, `grid` places column 0 on the start edge (left in LTR text, right in RTL text).
+            let even_folio_first = (even_outer == "left") != rtl_text;
+            let odd_folio_first = (odd_outer == "left") != rtl_text;
+            let even_row = if even_folio_first {
+                format!("grid(columns: (auto, 1fr), [#p], align({even_inner})[#emph[{left_txt}]])")
+            } else {
+                format!("grid(columns: (1fr, auto), align({even_inner})[#emph[{left_txt}]], [#p])")
+            };
+            let odd_row = if odd_folio_first {
+                format!("grid(columns: (auto, 1fr), [#p], align({odd_inner})[#emph[#title]])")
+            } else {
+                format!("grid(columns: (1fr, auto), align({odd_inner})[#emph[#title]], [#p])")
+            };
+            format!(
+                r#"set text(size: 8pt)
     if calc.even(p) {{
-      grid(columns: (auto, 1fr), [#p], align(right)[#emph[{left_txt}]])
+      {even_row}
     }} else {{
       let ch = query(selector(<quire-chapter-heading>).before(here()))
       let title = if ch.len() > 0 {{ ch.last().body }} else {{ [{right_txt}] }}
-      grid(columns: (1fr, auto), align(left)[#emph[#title]], [#p])
+      {odd_row}
     }}"#
-        ),
+            )
+        }
         (true, _) => format!(
             r#"set text(size: 8pt, style: "italic")
     if calc.even(p) {{
-      align(left)[{left_txt}]
+      align({even_outer})[{left_txt}]
     }} else {{
       let ch = query(selector(<quire-chapter-heading>).before(here()))
-      if ch.len() > 0 {{ align(right)[#ch.last().body] }} else {{ align(right)[{right_txt}] }}
+      if ch.len() > 0 {{ align({odd_outer})[#ch.last().body] }} else {{ align({odd_outer})[{right_txt}] }}
     }}"#
         ),
     }
 }
 
 fn build_footer_snippet(l: &LayoutSpec) -> String {
+    let (even_outer, odd_outer) = if l.page_direction == PageDirection::Rtl {
+        ("right", "left")
+    } else {
+        ("left", "right")
+    };
     match l.folio_position {
         FolioPosition::BottomCenter => {
             "set text(size: 8.5pt)\n    align(center)[#p]".to_string()
         }
-        FolioPosition::BottomOuter => {
-            "set text(size: 8.5pt)\n    if calc.even(p) { align(left)[#p] } else { align(right)[#p] }"
-                .to_string()
-        }
+        FolioPosition::BottomOuter => format!(
+            "set text(size: 8.5pt)\n    if calc.even(p) {{ align({even_outer})[#p] }} else {{ align({odd_outer})[#p] }}"
+        ),
         FolioPosition::TopOuter => {
             "if not quire-is-chapter-open-page() { return }\n    set text(size: 8.5pt)\n    align(center)[#p]"
                 .to_string()
@@ -1392,7 +1658,7 @@ fn build_heading_rules(l: &LayoutSpec) -> String {
             r#"block(above: 0pt, below: 7mm, width: 100%, sticky: true)[
       #set text(hyphenate: false)
       #set par(justify: false, first-line-indent: 0pt)
-      #align(left)[#text(size: 15pt, weight: "semibold", tracking: 0.02em)[#it.body]]
+      #align(start)[#text(size: 15pt, weight: "semibold", tracking: 0.02em)[#it.body]]
     ]"#
         }
         ChapterHeadingStyle::Ornamental => {
@@ -1849,6 +2115,14 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<(String, Str
                     cur_markup.push_str(&escape_typst_markup(s));
                     cur_markup.push(']');
                 }
+                Inline::Ruby { base, annotation } => {
+                    cur_plain.push_str(base);
+                    cur_markup.push_str("#quire-ruby[");
+                    cur_markup.push_str(&escape_typst_markup_no_wrap(base));
+                    cur_markup.push_str("][");
+                    cur_markup.push_str(&escape_typst_markup_no_wrap(annotation));
+                    cur_markup.push(']');
+                }
                 Inline::Footnote(children) => {
                     let mut fn_buf = String::new();
                     emit_inlines(&mut fn_buf, children);
@@ -2068,7 +2342,11 @@ fn emit_block(
             }
         }
         Block::BlockQuote(blocks) => {
-            out.push_str("#pad(left: 8mm, right: 4mm)[\n");
+            if layout.text_direction == TextDirection::Rtl {
+                out.push_str("#pad(right: 8mm, left: 4mm)[\n");
+            } else {
+                out.push_str("#pad(left: 8mm, right: 4mm)[\n");
+            }
             for b in blocks {
                 emit_block(
                     out,
@@ -2189,6 +2467,14 @@ fn emit_inlines_with_wrap(out: &mut String, inlines: &[Inline], run_len: &mut us
                 escape_typst_markup_wrapping(out, s, run_len);
                 out.push(']');
             }
+            Inline::Ruby { base, annotation } => {
+                out.push_str("#quire-ruby[");
+                out.push_str(&escape_typst_markup_no_wrap(base));
+                out.push_str("][");
+                out.push_str(&escape_typst_markup_no_wrap(annotation));
+                out.push(']');
+                *run_len = 0;
+            }
             Inline::Footnote(children) => {
                 out.push_str("#footnote[");
                 let mut fn_run = 0usize;
@@ -2201,6 +2487,39 @@ fn emit_inlines_with_wrap(out: &mut String, inlines: &[Inline], run_len: &mut us
             }
         }
     }
+}
+
+/// Returns `true` for scripts with native UAX#14 or dictionary line-breaking in Typst
+/// (CJK ideographs/kana, Thai, Lao, Khmer, Myanmar) where injecting `\u{200B}` would
+/// disrupt kinsoku rules or split words mid-syllable.
+fn is_script_self_breaking(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0E00..=0x0E7F // Thai
+            | 0x0E80..=0x0EFF // Lao
+            | 0x1000..=0x109F // Myanmar
+            | 0x1780..=0x17FF // Khmer
+            | 0x2E80..=0x9FFF // CJK Radicals, Symbols, Hiragana, Katakana, Ideographs
+            | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+            | 0xFE30..=0xFE4F // CJK Compatibility Forms
+            | 0xFF00..=0xFFEF // Fullwidth & Halfwidth Forms
+            | 0x20000..=0x2FA1F // CJK Extensions
+    )
+}
+
+fn escape_typst_markup_no_wrap(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    for ch in s.chars() {
+        match ch {
+            '\\' | '#' | '[' | ']' | '*' | '_' | '`' | '$' | '<' | '>' | '@' | '~' | '/' | '='
+            | '+' | '-' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn escape_typst_markup_wrapping(out: &mut String, s: &str, run_len: &mut usize) {
@@ -2217,6 +2536,10 @@ fn escape_typst_markup_wrapping(out: &mut String, s: &str, run_len: &mut usize) 
                 out.push(ch);
             }
             _ => out.push(ch),
+        }
+        if is_script_self_breaking(ch) {
+            *run_len = 0;
+            continue;
         }
         *run_len += 1;
         let is_break_punct = matches!(

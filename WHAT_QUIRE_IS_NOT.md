@@ -9,7 +9,7 @@
 
 ## 2. Not a General HTML/CSS-to-PDF Engine or Desktop DTP Suite (InDesign / Scribus)
 - **What we didn't build:** Full EPUB CSS fidelity, custom inline colors, CSS floats/multi-column grids, fixed-layout comics, MathML, nested tables-in-tables, or raw Typst code-injection escape hatches.
-- **Why:** Physical bookbinding needs consistent typographic rhythm (uniform leading, margins, running heads, baseline alignment)—not inherited e-reader CSS quirks. Quire deliberately normalizes input into a clean canonical book AST (`Paragraph`, `Heading`, `BlockQuote`, `List`, `Table`, `SceneBreak`, `Image`, `Emphasis`, `Strong`, `Superscript`, `Subscript`, `Footnote`).
+- **Why:** Physical bookbinding needs consistent typographic rhythm (uniform leading, margins, running heads, baseline alignment)—not inherited e-reader CSS quirks. Quire deliberately normalizes input into a clean canonical book AST (`Paragraph`, `Heading`, `BlockQuote`, `List`, `Table`, `SceneBreak`, `Image`, `Emphasis`, `Strong`, `Superscript`, `Subscript`, `Ruby`, `Footnote`).
 
 ## 3. Not a Forced B&W-Only Laser Pipeline (or Prepress CMYK RIP)
 - **What we didn't change:** `ImageSpec.grayscale` stays `false` by default; vector SVGs are not rasterized or color-hacked when `grayscale: true` is requested; no PDF/X-4 CMYK separation or Pantone/ICC spot-color management.
@@ -23,13 +23,14 @@
 ## 5. Not a Bundled Mega-Font or Clipart Pack
 - **What we didn't build:** Bundling multi-tens-of-MB CJK / Arabic / Hebrew / display font suites or curated ornament/woodcut packs inside the binary or WASM bundle.
 - **Why:** *Mechanism, not content* (`FOUNDATION.md`). Shipping minimal clean open-source Latin book fonts keeps startup instant and the Browser WASM bundle lean.
-- **What we built instead:** Exact `FontInfo.coverage` missing-glyph and missing Bold/Italic diagnostics up front, plus persistent user-supplied fonts, woodcut drop-caps, and ornaments via `local_assets` (reusable across projects in Native mode, portable inside `.quire` archives).
+- **What we built instead:** Exact `FontInfo.coverage` missing-glyph and missing Bold/Italic diagnostics up front, lightweight local auto-discovery of already-installed system book/multilingual fonts in Native mode (shared in memory across sessions, never bundled in the binary or `.quire` archives), plus persistent user-supplied fonts, woodcut drop-caps, and ornaments via `local_assets` (portable inside `.quire` archives).
 
 ## 6. Not a Typst-Coupled Calibration Tool or Printer Driver
 - **What we didn't change:** `generate_calibration_sheet` remains a standalone pure-vector `lopdf` sheet rather than a Typst-compiled document, and Quire does not talk to CUPS/IPP/printer drivers directly.
 - **Why:** A calibration sheet exists solely to measure physical paper-feed registration error (`X`/`Y` mm shift, scaling, and duplex flip edge) with minimal toner—routing it through Typst adds coupling and ink without changing printer mechanics.
 
 ## 7. Deferred Beyond v1 (Intentional Scope Boundaries)
+- **Vertical CJK (`vertical-rl` / `tategaki`) typesetting:** Upstream Typst `0.15.1` does not yet implement vertical text layout (`unimplemented!("vertical text layout")`). Rather than faking vertical Japanese/Chinese with brittle rotated-glyph hacks, Quire v1 supports horizontal CJK, native Japanese `<ruby>` furigana, and right-bound (`rtl`) folio imposition, while detecting CSS `writing-mode: vertical-rl` on EPUB import and warning explicitly that text falls back to horizontal layout until upstream Typst adds native vertical shaping.
 - **Additional input formats** (`TXT`, `Markdown`, `DOCX`, `PDF`): The `Importer` trait boundary is in place, but v1 focuses exclusively on getting `EPUB` right first.
 - **Quarto (4-up), Octavo (8-up), and specialty bindings** (Japanese stab, saddle-stitch cover wraps): v1 focuses on **Folio (2-up)** signatures (with balanced mixed signatures, creep/shingling, duplex flip, registration offsets, and fold/trim/collation marks).
 - **Cover / dust-jacket / case-wrap designer:** Interior textblock and imposed signatures come first.

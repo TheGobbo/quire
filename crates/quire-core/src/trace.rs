@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::collect_error_causes;
 use crate::impose::ImpositionSpec;
 use crate::model::{
-    ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition, LayoutSpec, Project,
-    QUIRE_VERSION, TocConfig, TocStyle,
+    ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition, LayoutSpec, PageDirection,
+    Project, QUIRE_VERSION, TextDirection, TocConfig, TocStyle,
 };
 
 /// Default ring-buffer capacity for structured session trace events.
@@ -68,6 +68,8 @@ pub struct LayoutDiagnosticSummary {
     pub font_size_pt: f64,
     pub leading_pt: f64,
     pub indent_em: f64,
+    pub text_direction: TextDirection,
+    pub page_direction: PageDirection,
     pub chapter_start: ChapterStart,
     pub chapter_break_space_mm: f64,
     pub chapter_top_space_mm: f64,
@@ -101,6 +103,8 @@ impl From<&LayoutSpec> for LayoutDiagnosticSummary {
             font_size_pt: l.font_size_pt,
             leading_pt: l.leading_pt,
             indent_em: l.indent_em,
+            text_direction: l.text_direction,
+            page_direction: l.page_direction,
             chapter_start: l.chapter_start,
             chapter_break_space_mm: l.chapter_break_space_mm,
             chapter_top_space_mm: l.chapter_top_space_mm,

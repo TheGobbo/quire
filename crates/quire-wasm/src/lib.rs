@@ -462,6 +462,7 @@ pub fn compile_and_impose_epub(
                     fold_marks: Some(imp.fold_marks),
                     trim_marks: Some(imp.trim_marks),
                     collation_marks: Some(imp.collation_marks),
+                    page_direction: Some(imp.page_direction),
                     paper_caliper_mm: None,
                 },
             )

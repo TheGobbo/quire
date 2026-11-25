@@ -5,6 +5,8 @@ use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::model::PageDirection;
+
 const MM_TO_PT: f64 = 72.0 / 25.4;
 
 #[derive(Debug, Error)]
@@ -45,6 +47,9 @@ pub struct ImpositionSpec {
     pub fold_marks: bool,
     pub trim_marks: bool,
     pub collation_marks: bool,
+    /// Physical page progression direction (`ltr` = left-bound, `rtl` = right-bound).
+    #[serde(default)]
+    pub page_direction: PageDirection,
 }
 
 impl ImpositionSpec {
@@ -103,6 +108,7 @@ impl Default for ImpositionSpec {
             fold_marks: true,
             trim_marks: true,
             collation_marks: true,
+            page_direction: PageDirection::Ltr,
         }
     }
 }
@@ -165,8 +171,17 @@ pub struct FolioSide {
 }
 
 /// Generates the ordered sequence of duplex sheet sides (Front, Back, Front, Back, ...)
-/// for folio 2-up signature imposition.
+/// for left-bound (`ltr`) folio 2-up signature imposition.
 pub fn build_folio_sides(plan: &SignaturePlan) -> Vec<FolioSide> {
+    build_folio_sides_with_direction(plan, PageDirection::Ltr)
+}
+
+/// Generates the ordered sequence of duplex sheet sides (Front, Back, Front, Back, ...)
+/// for folio 2-up signature imposition in either left-bound (`ltr`) or right-bound (`rtl`) order.
+pub fn build_folio_sides_with_direction(
+    plan: &SignaturePlan,
+    page_direction: PageDirection,
+) -> Vec<FolioSide> {
     let mut sides = Vec::with_capacity(plan.total_sheets * 2);
     let mut page_offset = 0usize;
 
@@ -178,23 +193,41 @@ pub fn build_folio_sides(plan: &SignaturePlan) -> Vec<FolioSide> {
         };
 
         for s in 0..k {
-            // Front (outside of fold): [4k - 1 - 2s | 2s]
+            let (front_left, front_right, back_left, back_right) = match page_direction {
+                // Left-bound (spine on left):
+                // Front (outside): [4k - 1 - 2s | 2s]
+                // Back  (inside):  [2s + 1      | 4k - 2 - 2s]
+                PageDirection::Ltr => (
+                    sig_pages - 1 - 2 * s,
+                    2 * s,
+                    2 * s + 1,
+                    sig_pages - 2 - 2 * s,
+                ),
+                // Right-bound (spine on right):
+                // Front (outside): [2s          | 4k - 1 - 2s]
+                // Back  (inside):  [4k - 2 - 2s | 2s + 1]
+                PageDirection::Rtl => (
+                    2 * s,
+                    sig_pages - 1 - 2 * s,
+                    sig_pages - 2 - 2 * s,
+                    2 * s + 1,
+                ),
+            };
             sides.push(FolioSide {
                 sig_index,
                 sheet_in_sig: s,
                 sheets_in_sig: k,
                 is_back: false,
-                left_page: map_page(sig_pages - 1 - 2 * s),
-                right_page: map_page(2 * s),
+                left_page: map_page(front_left),
+                right_page: map_page(front_right),
             });
-            // Back (inside of fold): [2s + 1 | 4k - 2 - 2s]
             sides.push(FolioSide {
                 sig_index,
                 sheet_in_sig: s,
                 sheets_in_sig: k,
                 is_back: true,
-                left_page: map_page(2 * s + 1),
-                right_page: map_page(sig_pages - 2 - 2 * s),
+                left_page: map_page(back_left),
+                right_page: map_page(back_right),
             });
         }
         page_offset += sig_pages;
@@ -241,7 +274,7 @@ pub fn impose_folio_pdf(
         spec.sheets_per_signature,
         spec.balance_signatures,
     );
-    let sides = build_folio_sides(&plan);
+    let sides = build_folio_sides_with_direction(&plan, spec.page_direction);
 
     // 1. Convert each source /Page into a Form XObject in-place (preserving shared font/image refs).
     let mut forms: Vec<FormPage> = Vec::with_capacity(logical_pages);
@@ -464,6 +497,11 @@ fn build_viewer_preferences(spec: &ImpositionSpec) -> Dictionary {
         FlipEdge::LongEdge => b"DuplexFlipLongEdge".to_vec(),
     };
     vp.set("Duplex", Object::Name(duplex_name));
+    let dir_name = match spec.page_direction {
+        PageDirection::Ltr => b"L2R".to_vec(),
+        PageDirection::Rtl => b"R2L".to_vec(),
+    };
+    vp.set("Direction", Object::Name(dir_name));
     vp
 }
 
