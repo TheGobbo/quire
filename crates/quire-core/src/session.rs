@@ -23,14 +23,14 @@ use crate::model::{
     QUIRE_VERSION, TocConfig, TocStyle,
 };
 use crate::structure::{
-    PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, estimate_node_pages,
+    PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, estimate_volume_metrics,
     group_literary_nodes, set_physical_splits, summarize_volumes, ungroup_literary_node,
     update_node_metadata,
 };
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::{
     ChapterPreview, CompiledBook, FontRegistry, PreviewFormat, compile_book_with_library,
-    measure_sample_pages_with_library, new_library, preview_chapter,
+    evict_typst_cache, new_library, preview_chapter,
 };
 
 /// Single-volume compile guardrails to prevent runaway OOM when a user accidentally
@@ -196,6 +196,15 @@ pub struct QuireSession {
 impl Default for QuireSession {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Drop for QuireSession {
+    fn drop(&mut self) {
+        if !self.compiled_cache.is_empty() || self.project.is_some() {
+            self.compiled_cache.clear();
+            evict_typst_cache();
+        }
     }
 }
 
@@ -538,8 +547,8 @@ impl QuireSession {
         })
     }
 
-    /// Auto-splits into balanced physical books targeting `target_pages` each,
-    /// using a fast 3-chapter Typst calibration compile when fonts are available.
+    /// Auto-splits into balanced physical books targeting `target_pages` each using
+    /// the layout-aware page estimator (zero sample-compile overhead or giant-chapter OOM risk).
     pub fn auto_split_volumes(
         &mut self,
         node_ids: Option<Vec<NodeId>>,
@@ -551,30 +560,19 @@ impl QuireSession {
         let sw = Stopwatch::start();
         let snap = self.capture_snapshot("auto_split_volumes");
         let res = (|| {
-            let (ids, layout) = {
-                let project = self.project()?;
-                let raw_ids = node_ids.unwrap_or_else(|| project.work.default_book_node_ids());
-                let ids = project
-                    .work
-                    .expand_node_ids(&raw_ids)
-                    .map_err(SessionError::InvalidInput)?;
-                let layout = project
-                    .volumes
-                    .first()
-                    .map(|v| v.layout.clone())
-                    .unwrap_or_default();
-                (ids, layout)
-            };
-
-            let calibration_scale = self.calibrate_page_scale(&ids, &layout);
             let project = self.project_mut()?;
+            let raw_ids = node_ids.unwrap_or_else(|| project.work.default_book_node_ids());
+            let ids = project
+                .work
+                .expand_node_ids(&raw_ids)
+                .map_err(SessionError::InvalidInput)?;
             let out = auto_split_physical_books(
                 project,
                 &ids,
                 target_pages,
                 title_prefix,
                 subtitle_pattern,
-                calibration_scale,
+                None,
                 respect_containers,
             )
             .map_err(SessionError::InvalidInput)?;
@@ -592,31 +590,6 @@ impl QuireSession {
                 vols.len()
             )
         })
-    }
-
-    fn calibrate_page_scale(&self, ids: &[NodeId], layout: &LayoutSpec) -> Option<f64> {
-        if self.fonts.face_count() == 0 || ids.len() < 3 {
-            return None;
-        }
-        let project = self.project.as_ref()?;
-        let sample_ids = [ids[0], ids[ids.len() / 2], ids[ids.len() - 1]];
-        let est: f64 = sample_ids
-            .iter()
-            .filter_map(|&id| project.work.find_node(id))
-            .map(|n| estimate_node_pages(n, layout))
-            .sum();
-        if est < 1.0 {
-            return None;
-        }
-        let actual = measure_sample_pages_with_library(
-            &project.work,
-            &sample_ids,
-            layout,
-            &self.fonts,
-            &self.library,
-        )
-        .ok()?;
-        Some((actual as f64 / est).clamp(0.55, 1.6))
     }
 
     pub fn read_chapter(
@@ -1313,21 +1286,10 @@ impl QuireSession {
                 .validate()
                 .map_err(SessionError::InvalidInput)?;
 
-            // Pre-compile memory/size guardrail so compiling an unsplit 2.7M-word webnovel
-            // returns an actionable error instead of OOM-killing the process.
-            let expanded = project
-                .work
-                .expand_node_ids(&vol.node_ids)
-                .map_err(SessionError::InvalidInput)?;
-            let mut total_words = 0usize;
-            let mut est_pages = 0.0f64;
-            for &nid in &expanded {
-                if let Some(n) = project.work.find_node(nid) {
-                    total_words = total_words.saturating_add(n.word_count());
-                    est_pages += estimate_node_pages(n, &vol.layout);
-                }
-            }
-            let est_pages_rounded = est_pages.round() as usize;
+            // Pre-compile memory/size guardrail using the exact same volume estimator as `inspect_structure`
+            // so compiling an unsplit 2.7M-word webnovel or pathological trim/font returns an actionable error.
+            let (total_words, est_pages_rounded, _, _) =
+                estimate_volume_metrics(&project.work, vol, 1.0);
             if total_words > MAX_COMPILE_WORDS || est_pages_rounded > MAX_COMPILE_EST_PAGES {
                 return Err(SessionError::VolumeTooLarge {
                     volume_id,

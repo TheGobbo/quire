@@ -38,6 +38,8 @@ pub struct VolumeEstimate {
     /// Layout-aware page estimate computed from actual trim, margins, font size, leading, and paragraph density.
     pub estimated_pages: usize,
     pub estimated_spine_mm: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Groups a contiguous set of sibling literary nodes (at top-level or inside an existing
@@ -281,22 +283,83 @@ pub fn set_physical_splits(
     Ok(summarize_volumes(project))
 }
 
+/// Counts Latin-equivalent character units in `text`, weighting wide CJK / fullwidth
+/// ideographs at ~2.2x average proportional serif width (~1.0em vs 0.44em) so CJK books
+/// do not systematically underestimate page counts.
+pub(crate) fn visual_char_units(text: &str) -> f64 {
+    let mut units = 0.0f64;
+    for ch in text.chars() {
+        units += if is_wide_cjk_char(ch) { 2.2 } else { 1.0 };
+    }
+    units
+}
+
+fn is_wide_cjk_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x2E80..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0x20000..=0x2FA1F
+    )
+}
+
+/// Estimates how many body lines a single block occupies under `layout`.
+pub(crate) fn estimate_block_lines(block: &Block, layout: &LayoutSpec) -> f64 {
+    let body_w_pt = ((layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm)
+        * MM_TO_PT)
+        .max(12.0);
+    let body_h_pt = ((layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm)
+        * MM_TO_PT)
+        .max(12.0);
+    let chars_per_line = (body_w_pt / (layout.font_size_pt * 0.44)).max(1.0);
+    let line_step_pt = layout.leading_pt.max(layout.font_size_pt).max(4.0);
+    let lines_per_page = (body_h_pt / line_step_pt).max(1.0);
+
+    match block {
+        Block::Paragraph(inlines) => {
+            let mut text = String::new();
+            for i in inlines {
+                i.plain_text(&mut text);
+            }
+            let chars = visual_char_units(&text) + 3.0;
+            (chars / chars_per_line).ceil().max(1.0)
+        }
+        Block::Heading { .. } => 3.0,
+        Block::SceneBreak => 2.0,
+        Block::BlockQuote(inner) => {
+            let q_cpl = (chars_per_line * 0.85).max(1.0);
+            inner
+                .iter()
+                .map(|b| (visual_char_units(&b.plain_text()) / q_cpl).ceil().max(1.0))
+                .sum()
+        }
+        Block::Table { headers, rows } => {
+            let row_count = rows.len() + usize::from(!headers.is_empty());
+            (row_count as f64 * 1.4).max(2.0)
+        }
+        Block::Image { .. } => lines_per_page * 0.45,
+    }
+}
+
 /// Estimates how many pages a single chapter node occupies given the real `LayoutSpec`
 /// (accounting for trim, margins, font size, true baseline-to-baseline leading,
-/// paragraph line-wrap waste, chapter opening sink, and recto blank-verso overhead).
+/// CJK wide characters, paragraph line-wrap waste, chapter opening sink, and recto overhead).
 pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
     let body_w_pt = ((layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm)
         * MM_TO_PT)
-        .max(72.0);
+        .max(12.0);
     let body_h_pt = ((layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm)
         * MM_TO_PT)
-        .max(72.0);
+        .max(12.0);
 
-    // Proportional serif average advance is ~0.44 * font_size_pt.
-    // Baseline-to-baseline line pitch is `layout.leading_pt`.
-    let chars_per_line = (body_w_pt / (layout.font_size_pt * 0.44)).max(20.0);
-    let line_step_pt = layout.leading_pt.max(layout.font_size_pt).max(6.0);
-    let lines_per_page = (body_h_pt / line_step_pt).max(10.0);
+    // Proportional serif average advance is ~0.44 * font_size_pt (no artificial floor that would
+    // hide extreme valid trim/font combinations such as 70×70 mm at 72 pt).
+    let chars_per_line = (body_w_pt / (layout.font_size_pt * 0.44)).max(1.0);
+    let line_step_pt = layout.leading_pt.max(layout.font_size_pt).max(4.0);
+    let lines_per_page = (body_h_pt / line_step_pt).max(1.0);
 
     let sink_lines = ((layout.chapter_top_space_mm + 16.0) * MM_TO_PT) / line_step_pt;
     let mut total_lines = sink_lines;
@@ -308,15 +371,16 @@ pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
                 for i in inlines {
                     i.plain_text(&mut text);
                 }
-                let chars = text.chars().count() as f64 + 3.0;
+                let chars = visual_char_units(&text) + 3.0;
                 total_lines += (chars / chars_per_line).ceil().max(1.0);
             }
             Block::Heading { .. } => total_lines += 3.0,
             Block::SceneBreak => total_lines += 2.0,
             Block::BlockQuote(inner) => {
+                let q_cpl = (chars_per_line * 0.85).max(1.0);
                 for b in inner {
-                    let chars = b.plain_text().chars().count() as f64;
-                    total_lines += (chars / (chars_per_line * 0.85)).ceil().max(1.0);
+                    let chars = visual_char_units(&b.plain_text());
+                    total_lines += (chars / q_cpl).ceil().max(1.0);
                 }
             }
             Block::Table { headers, rows } => {
@@ -340,6 +404,39 @@ pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
         ChapterStart::NextPage => raw_pages.ceil(),
         ChapterStart::SamePage => raw_pages,
     }
+}
+
+/// Computes unified `(word_count, estimated_pages, literary_containers, expanded_ids)` for a
+/// physical volume so `inspect_structure`, `set_physical_splits`, and compile guardrails agree exactly.
+pub fn estimate_volume_metrics(
+    work: &Work,
+    vol: &PhysicalBook,
+    scale: f64,
+) -> (usize, usize, Vec<String>, Vec<NodeId>) {
+    let mut words = 0usize;
+    let mut est_body_pages = 0.0f64;
+    let mut containers = Vec::new();
+    let expanded = work
+        .expand_node_ids(&vol.node_ids)
+        .unwrap_or_else(|_| vol.node_ids.clone());
+    for &id in &expanded {
+        if let Some(n) = work.find_node(id) {
+            words = words.saturating_add(n.word_count());
+            est_body_pages += estimate_node_pages(n, &vol.layout) * scale;
+            for anc in work.ancestor_titles(id) {
+                if !containers.contains(&anc) {
+                    containers.push(anc);
+                }
+            }
+        }
+    }
+    let front = if vol.layout.include_title_page {
+        2.0
+    } else {
+        0.0
+    } + if vol.toc.enabled { 2.0 } else { 0.0 };
+    let est_pages = (est_body_pages + front).round().max(4.0) as usize;
+    (words, est_pages, containers, expanded)
 }
 
 /// Automatically partitions `node_ids` into balanced physical books targeting `target_pages` each.
@@ -486,31 +583,16 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
         .volumes
         .iter()
         .map(|vol| {
-            let mut words = 0usize;
-            let mut est_body_pages = 0.0f64;
-            let mut containers = Vec::new();
-            let expanded = project
-                .work
-                .expand_node_ids(&vol.node_ids)
-                .unwrap_or_else(|_| vol.node_ids.clone());
-            for &id in &expanded {
-                if let Some(n) = project.work.find_node(id) {
-                    words += n.word_count();
-                    est_body_pages += estimate_node_pages(n, &vol.layout) * scale;
-                    for anc in project.work.ancestor_titles(id) {
-                        if !containers.contains(&anc) {
-                            containers.push(anc);
-                        }
-                    }
-                }
-            }
-            let front = if vol.layout.include_title_page {
-                2.0
-            } else {
-                0.0
-            } + if vol.toc.enabled { 2.0 } else { 0.0 };
-            let est_pages = (est_body_pages + front).round().max(4.0) as usize;
+            let (words, est_pages, containers, expanded) =
+                estimate_volume_metrics(&project.work, vol, scale);
             let padded = est_pages.div_ceil(4) * 4;
+            let spine_mm = estimate_spine_thickness_mm(padded, vol.paper_caliper_mm);
+            let mut warnings = Vec::new();
+            if spine_mm > 40.0 {
+                warnings.push(format!(
+                    "estimated spine thickness ({spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; consider splitting into smaller physical volumes"
+                ));
+            }
             VolumeEstimate {
                 volume_id: vol.id,
                 title: vol.title.clone(),
@@ -521,7 +603,8 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                 last_node: expanded.last().copied(),
                 literary_containers: containers,
                 estimated_pages: est_pages,
-                estimated_spine_mm: estimate_spine_thickness_mm(padded, vol.paper_caliper_mm),
+                estimated_spine_mm: spine_mm,
+                warnings,
             }
         })
         .collect()

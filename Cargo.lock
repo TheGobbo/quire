@@ -1840,6 +1840,7 @@ dependencies = [
 name = "quire-core"
 version = "2026.11.24"
 dependencies = [
+ "comemo",
  "image",
  "lopdf",
  "serde",

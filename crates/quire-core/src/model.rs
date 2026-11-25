@@ -913,6 +913,7 @@ fn default_caliper() -> f64 {
 
 /// Complete portable Quire project (source literary tree + physical volumes + craft overrides).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Project {
     pub version: String,
     pub work: Work,
@@ -920,6 +921,30 @@ pub struct Project {
     pub custom_assets: AssetStore,
     #[serde(default)]
     pub image_overrides: BTreeMap<AssetId, ImageSpec>,
+}
+
+fn is_supported_archive_version(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let hotfix_ok = match parts.next() {
+        None => true,
+        Some(h) => !h.is_empty() && h.chars().all(|c| c.is_ascii_digit()) && parts.next().is_none(),
+    };
+    if !hotfix_ok {
+        return false;
+    }
+    let Ok(year) = y.parse::<u32>() else {
+        return false;
+    };
+    let Ok(month) = m.parse::<u32>() else {
+        return false;
+    };
+    let Ok(day) = d.parse::<u32>() else {
+        return false;
+    };
+    (2024..=2040).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day)
 }
 
 impl Project {
@@ -948,6 +973,15 @@ impl Project {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if !is_supported_archive_version(&self.version) {
+            return Err(format!(
+                "unsupported or invalid project archive version '{}' (expected CalVer YYYY.MM.DD)",
+                self.version
+            ));
+        }
+        if self.volumes.is_empty() {
+            return Err("project must contain at least one physical volume".into());
+        }
         for (aid, spec) in &self.image_overrides {
             if self.work.assets.get(aid).is_none() && self.custom_assets.get(aid).is_none() {
                 return Err(format!(
@@ -957,7 +991,12 @@ impl Project {
             }
             spec.validate()?;
         }
+        let mut seen_vol_ids = std::collections::HashSet::with_capacity(self.volumes.len());
+        let mut seen_across_books = std::collections::HashSet::new();
         for vol in &self.volumes {
+            if !seen_vol_ids.insert(vol.id) {
+                return Err(format!("duplicate physical volume id {}", vol.id));
+            }
             if !vol.paper_caliper_mm.is_finite() || !(0.04..=0.4).contains(&vol.paper_caliper_mm) {
                 return Err(format!(
                     "volume {} paper_caliper_mm must be between 0.04 and 0.4 mm (got {})",
@@ -968,11 +1007,33 @@ impl Project {
             vol.layout
                 .validate(Some(&self.work.assets), Some(&self.custom_assets))?;
             vol.imposition.validate()?;
-            for &nid in &vol.node_ids {
+            for &nid in vol.layout.chapter_overrides.keys() {
                 if self.work.find_node(nid).is_none() {
                     return Err(format!(
-                        "volume {} references missing node_id {}",
+                        "volume {} chapter_overrides references unknown node_id {}",
                         vol.id, nid.0
+                    ));
+                }
+            }
+            if vol.node_ids.is_empty() {
+                return Err(format!("volume {} has empty node_ids", vol.id));
+            }
+            let expanded = self.work.expand_node_ids(&vol.node_ids)?;
+            if expanded.is_empty() {
+                return Err(format!("volume {} resolved to zero content nodes", vol.id));
+            }
+            let mut seen_in_vol = std::collections::HashSet::with_capacity(expanded.len());
+            for nid in expanded {
+                if !seen_in_vol.insert(nid) {
+                    return Err(format!(
+                        "volume {} contains duplicate node_id {}",
+                        vol.id, nid.0
+                    ));
+                }
+                if !seen_across_books.insert(nid) {
+                    return Err(format!(
+                        "node_id {} appears in more than one physical volume (overlapping splits)",
+                        nid.0
                     ));
                 }
             }

@@ -25,6 +25,12 @@ use crate::model::{
     Work,
 };
 
+/// Hard post-layout page cap protecting both native servers and the 4 GiB wasm32 heap
+/// against pathological layout combinations that bypass pre-compile heuristics.
+pub const MAX_ACTUAL_COMPILE_PAGES: usize = 2_200;
+const MAX_PREVIEW_WORDS: usize = 25_000;
+const MAX_PREVIEW_BLOCKS: usize = 500;
+
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum TypesetError {
@@ -34,6 +40,16 @@ pub enum TypesetError {
     Compile(String),
     #[error("typst pdf export failed: {0}")]
     PdfExport(String),
+    #[error(
+        "compiled volume exceeds hard page ceiling ({pages} pages > {max_pages} max); split into smaller physical volumes or increase trim / reduce font size"
+    )]
+    PageLimitExceeded { pages: usize, max_pages: usize },
+}
+
+/// Evicts Typst's process-global `comemo` memoization cache so compiled frames do not
+/// accumulate unboundedly across native HTTP sessions or exhaust wasm32's 4 GiB memory space.
+pub fn evict_typst_cache() {
+    comemo::evict(0);
 }
 
 /// Builds a reusable Typst standard library handle so sessions avoid
@@ -287,12 +303,16 @@ pub fn measure_sample_pages_with_library(
                     .join("\n"),
             )
         })?;
-    Ok(document.pages().len())
+    let pages = document.pages().len();
+    drop(document);
+    evict_typst_cache();
+    Ok(pages)
 }
 
 /// Fast single-chapter preview rendered with the exact volume typography settings
 /// (margins, font, leading, drop caps, heading style, running headers, image overrides).
-/// Compiles only the chosen chapter and exports at most `max_pages` (1..=20) as vector SVG or PDF.
+/// Compiles only the chosen chapter (truncating giant single-file chapters safely for fast
+/// bounded previews) and exports at most `max_pages` (1..=20) as vector SVG or PDF.
 #[allow(clippy::too_many_arguments)]
 pub fn preview_chapter(
     work: &Work,
@@ -324,36 +344,99 @@ pub fn preview_chapter(
         paper_caliper_mm: book.paper_caliper_mm,
     };
 
-    let needed = collect_needed_assets(node, &preview_book.layout);
+    // Guard against giant single-chapter EPUBs (e.g. a 2.7M-word monolithic XHTML) so
+    // `preview_chapter(max_pages: 1)` never typesets 6,000+ pages or OOMs the host.
+    let target_pages_clamped = max_pages.clamp(1, 20);
+    let est_full_pages = crate::structure::estimate_node_pages(node, &preview_book.layout);
+    let (sliced_node_owned, was_truncated) = if node.word_count() > MAX_PREVIEW_WORDS
+        || est_full_pages > (target_pages_clamped as f64 * 3.0 + 30.0)
+    {
+        let body_h_pt = ((preview_book.layout.trim_height_mm
+            - preview_book.layout.margin_top_mm
+            - preview_book.layout.margin_bottom_mm)
+            * (72.0 / 25.4))
+            .max(12.0);
+        let line_step = preview_book
+            .layout
+            .leading_pt
+            .max(preview_book.layout.font_size_pt)
+            .max(4.0);
+        let lines_per_page = (body_h_pt / line_step).max(1.0);
+        let line_budget = (target_pages_clamped as f64 + 4.0) * lines_per_page;
+
+        let mut kept_blocks = Vec::new();
+        let mut acc_lines = 0.0f64;
+        let mut acc_words = 0usize;
+        for blk in &node.blocks {
+            if !kept_blocks.is_empty()
+                && (kept_blocks.len() >= MAX_PREVIEW_BLOCKS
+                    || acc_words >= MAX_PREVIEW_WORDS
+                    || (kept_blocks.len() >= 12 && acc_lines >= line_budget))
+            {
+                break;
+            }
+            acc_lines += crate::structure::estimate_block_lines(blk, &preview_book.layout);
+            acc_words = acc_words.saturating_add(blk.word_count());
+            kept_blocks.push(blk.clone());
+        }
+        let truncated = kept_blocks.len() < node.blocks.len();
+        (
+            Some(LiteraryNode {
+                id: node.id,
+                kind: node.kind,
+                title: node.title.clone(),
+                blocks: kept_blocks,
+                children: Vec::new(),
+            }),
+            truncated,
+        )
+    } else {
+        (None, false)
+    };
+    let effective_node = sliced_node_owned.as_ref().unwrap_or(node);
+
+    let needed = collect_needed_assets(effective_node, &preview_book.layout);
     let (virtual_files, prepared_assets) =
         prepare_virtual_assets(&work.assets, extra_assets, image_overrides, Some(&needed));
 
-    let markup = generate_typst_source(
+    // Never spend preview pages on outer Volume/Part half-title dividers; preview the chapter itself.
+    let markup = generate_typst_source_with_options(
         work,
         &preview_book,
-        &[node],
+        &[effective_node],
         &prepared_assets,
         image_overrides,
+        false,
     );
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
     let mut warnings = collect_font_warnings(&preview_book.layout, fonts);
+    if was_truncated {
+        warnings.push(format!(
+            "chapter exceeded preview budget and was truncated to its opening {} blocks for fast preview",
+            effective_node.blocks.len()
+        ));
+    }
     for w in warned.warnings {
         warnings.push(w.message.to_string());
     }
-    let document = warned.output.map_err(|errs| {
-        let joined = errs
-            .into_iter()
-            .map(|e| e.message.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        TypesetError::Compile(joined)
-    })?;
+    let document = match warned.output {
+        Ok(doc) => doc,
+        Err(errs) => {
+            evict_typst_cache();
+            let joined = errs
+                .into_iter()
+                .map(|e| e.message.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Err(TypesetError::Compile(joined));
+        }
+    };
 
     let total_chapter_pages = document.pages().len();
-    let limit = max_pages.clamp(1, 20).min(total_chapter_pages.max(1));
+    let limit = target_pages_clamped.min(total_chapter_pages.max(1));
 
-    let (svgs, pdf_bytes, rendered_pages) = match format {
+    let res = match format {
         PreviewFormat::Svg => {
             let opts = SvgOptions::default();
             let pages: Vec<String> = document
@@ -363,7 +446,7 @@ pub fn preview_chapter(
                 .map(|page| typst_svg::svg(page, &opts))
                 .collect();
             let count = pages.len();
-            (pages, None, count)
+            Ok((pages, None, count))
         }
         PreviewFormat::Pdf => {
             let end = NonZeroUsize::new(limit);
@@ -374,17 +457,21 @@ pub fn preview_chapter(
                 tagged: false,
                 ..PdfOptions::default()
             };
-            let bytes = typst_pdf::pdf(&document, &pdf_options).map_err(|errs| {
-                let joined = errs
-                    .into_iter()
-                    .map(|e| e.message.to_string())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                TypesetError::PdfExport(joined)
-            })?;
-            (Vec::new(), Some(bytes), total_chapter_pages.min(limit))
+            typst_pdf::pdf(&document, &pdf_options)
+                .map(|bytes| (Vec::new(), Some(bytes), total_chapter_pages.min(limit)))
+                .map_err(|errs| {
+                    let joined = errs
+                        .into_iter()
+                        .map(|e| e.message.to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    TypesetError::PdfExport(joined)
+                })
         }
     };
+    drop(document);
+    evict_typst_cache();
+    let (svgs, pdf_bytes, rendered_pages) = res?;
 
     Ok(ChapterPreview {
         node_id: node.id,
@@ -445,16 +532,19 @@ pub fn compile_book_with_library(
         tagged: false,
         ..PdfOptions::default()
     };
-    let pdf_bytes = typst_pdf::pdf(&document, &pdf_options).map_err(|errs| {
+    let pdf_res = typst_pdf::pdf(&document, &pdf_options).map_err(|errs| {
         let joined = errs
             .into_iter()
             .map(|e| e.message.to_string())
             .collect::<Vec<_>>()
             .join("\n");
         TypesetError::PdfExport(joined)
-    })?;
+    });
 
     let typst_compile_pages = document.pages().len();
+    drop(document);
+    evict_typst_cache();
+    let pdf_bytes = pdf_res?;
     Ok(CompiledBook {
         pdf_bytes,
         diagnostics,
@@ -502,14 +592,28 @@ pub fn compile_document_with_library(
         warnings.push(w.message.to_string());
     }
 
-    let document = warned.output.map_err(|errs| {
-        let joined = errs
-            .into_iter()
-            .map(|e| e.message.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        TypesetError::Compile(joined)
-    })?;
+    let document = match warned.output {
+        Ok(doc) => doc,
+        Err(errs) => {
+            evict_typst_cache();
+            let joined = errs
+                .into_iter()
+                .map(|e| e.message.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Err(TypesetError::Compile(joined));
+        }
+    };
+
+    if document.pages().len() > MAX_ACTUAL_COMPILE_PAGES {
+        let pages = document.pages().len();
+        drop(document);
+        evict_typst_cache();
+        return Err(TypesetError::PageLimitExceeded {
+            pages,
+            max_pages: MAX_ACTUAL_COMPILE_PAGES,
+        });
+    }
 
     let diagnostics = analyze_document(
         &document,
@@ -635,6 +739,17 @@ pub fn generate_typst_source(
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
 ) -> String {
+    generate_typst_source_with_options(work, book, nodes, prepared_assets, image_overrides, true)
+}
+
+fn generate_typst_source_with_options(
+    work: &Work,
+    book: &PhysicalBook,
+    nodes: &[&LiteraryNode],
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    emit_dividers: bool,
+) -> String {
     let l = &book.layout;
     let mut out = String::with_capacity(64 * 1024);
 
@@ -650,13 +765,17 @@ pub fn generate_typst_source(
 
     // Determine whether this book spans literary containers (Volume / Part / Book).
     // When containers exist, they print as divider pages at heading level 1..depth,
-    // and chapters print below them so `toc.depth` (1, 2, 3) controls exact hierarchy.
-    let max_container_depth = nodes
-        .iter()
-        .map(|n| work.ancestor_titles(n.id).len())
-        .max()
-        .unwrap_or(0)
-        .min(2);
+    // and each chapter prints at its own `ancestor_depth + 1` so uneven nesting stays accurate.
+    let max_container_depth = if emit_dividers {
+        nodes
+            .iter()
+            .map(|n| work.ancestor_titles(n.id).len())
+            .max()
+            .unwrap_or(0)
+            .min(2)
+    } else {
+        0
+    };
     let chapter_level = max_container_depth + 1;
 
     let header_body = build_header_snippet(l, header_left, &book.title);
