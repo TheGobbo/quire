@@ -197,6 +197,129 @@ impl FontRegistry {
             .iter()
             .any(|f| f.info().family.eq_ignore_ascii_case(family) && f.info().coverage.contains(cp))
     }
+
+    /// Returns `true` if a loaded face belonging to `family` broadly covers CJK Extension B (Plane 2).
+    pub fn family_covers_cjk_ext_b(&self, family: &str) -> bool {
+        self.fonts.iter().any(|f| {
+            f.info().family.eq_ignore_ascii_case(family)
+                && CJK_EXT_B_SAMPLES
+                    .iter()
+                    .all(|&ch| f.info().coverage.contains(ch as u32))
+        })
+    }
+
+    /// Returns the first loaded font family (not already in `exclude`) covering all `samples`
+    /// (or any char in `samples` when `require_all` is `false`).
+    pub fn find_family_for_chars(
+        &self,
+        samples: &[char],
+        require_all: bool,
+        exclude: &[String],
+    ) -> Option<String> {
+        self.fonts.iter().find_map(|f| {
+            let fam = &f.info().family;
+            if exclude.iter().any(|e| e.eq_ignore_ascii_case(fam)) {
+                return None;
+            }
+            let matches = if require_all {
+                samples
+                    .iter()
+                    .all(|&ch| f.info().coverage.contains(ch as u32))
+            } else {
+                samples
+                    .iter()
+                    .any(|&ch| f.info().coverage.contains(ch as u32))
+            };
+            matches.then(|| fam.clone())
+        })
+    }
+}
+
+/// Representative code points across Unicode Plane 2 (CJK Unified Ideographs Extension B, U+20000..=U+2A6DF).
+/// Both must be present so standard BMP CJK fonts with a handful of Jōyō Ext-B glyphs (e.g. U+20B9F)
+/// are not mistaken for full Ext-B coverage fonts.
+const CJK_EXT_B_SAMPLES: [char; 2] = ['\u{20000}', '\u{2A000}'];
+
+fn collect_cjk_ext_b_from_str(s: &str, out: &mut Vec<char>) {
+    for c in s.chars() {
+        if matches!(c as u32, 0x20000..=0x2FA1F) && !out.contains(&c) {
+            out.push(c);
+            if out.len() >= 16 {
+                return;
+            }
+        }
+    }
+}
+
+fn collect_cjk_ext_b_from_inlines(inlines: &[Inline], out: &mut Vec<char>) {
+    for inline in inlines {
+        if out.len() >= 16 {
+            return;
+        }
+        match inline {
+            Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
+                collect_cjk_ext_b_from_str(s, out);
+            }
+            Inline::Emphasis(inner) | Inline::Strong(inner) | Inline::Footnote(inner) => {
+                collect_cjk_ext_b_from_inlines(inner, out);
+            }
+            Inline::Ruby { base, annotation } => {
+                collect_cjk_ext_b_from_str(base, out);
+                collect_cjk_ext_b_from_str(annotation, out);
+            }
+            Inline::LineBreak => {}
+        }
+    }
+}
+
+fn collect_cjk_ext_b_from_blocks(blocks: &[Block], out: &mut Vec<char>) {
+    for block in blocks {
+        if out.len() >= 16 {
+            return;
+        }
+        match block {
+            Block::Paragraph(inlines)
+            | Block::Heading {
+                content: inlines, ..
+            } => {
+                collect_cjk_ext_b_from_inlines(inlines, out);
+            }
+            Block::BlockQuote(inner) => collect_cjk_ext_b_from_blocks(inner, out),
+            Block::List { items, .. } => {
+                for it in items {
+                    collect_cjk_ext_b_from_inlines(it, out);
+                }
+            }
+            Block::Table { headers, rows } => {
+                for h in headers {
+                    collect_cjk_ext_b_from_inlines(h, out);
+                }
+                for r in rows {
+                    for c in r {
+                        collect_cjk_ext_b_from_inlines(c, out);
+                    }
+                }
+            }
+            Block::Image { caption, .. } => {
+                if let Some(c) = caption {
+                    collect_cjk_ext_b_from_str(c, out);
+                }
+            }
+            Block::SceneBreak => {}
+        }
+    }
+}
+
+fn collect_cjk_ext_b_chars(nodes: &[&LiteraryNode]) -> Vec<char> {
+    let mut out = Vec::new();
+    for n in nodes {
+        collect_cjk_ext_b_from_str(&n.title, &mut out);
+        collect_cjk_ext_b_from_blocks(&n.blocks, &mut out);
+        if out.len() >= 16 {
+            break;
+        }
+    }
+    out
 }
 
 struct QuireWorld<'a> {
@@ -1299,7 +1422,13 @@ fn generate_typst_source_with_options(
         TextDirection::Rtl => "rtl",
     };
     let typst_lang = sanitize_typst_lang(work.effective_language());
-    let font_expr = build_font_list_expr(l.font_family.trim(), work.effective_language(), fonts);
+    let ext_b_chars = collect_cjk_ext_b_chars(nodes);
+    let font_expr = build_font_list_expr(
+        l.font_family.trim(),
+        work.effective_language(),
+        fonts,
+        &ext_b_chars,
+    );
 
     let _ = writeln!(
         out,
@@ -1623,6 +1752,7 @@ fn build_font_list_expr(
     primary: &str,
     effective_lang: Option<&str>,
     fonts: Option<&FontRegistry>,
+    ext_b_chars: &[char],
 ) -> String {
     let mut families: Vec<String> = Vec::new();
     let trimmed = primary.trim();
@@ -1631,7 +1761,7 @@ fn build_font_list_expr(
     }
 
     if let Some(reg) = fonts {
-        let mut push_if_loaded = |cand: &str| -> bool {
+        let push_if_loaded = |families: &mut Vec<String>, cand: &str| -> bool {
             if reg.has_family(cand) && !families.iter().any(|f| f.eq_ignore_ascii_case(cand)) {
                 families.push(cand.to_string());
                 true
@@ -1677,12 +1807,24 @@ fn build_font_list_expr(
                 ],
             )),
             "zh" | "zho" | "chi" => {
-                let traditional = lang_raw.contains("hant")
+                let hong_kong = lang_raw.contains("-hk") || lang_raw.contains("_hk");
+                let traditional = hong_kong
+                    || lang_raw.contains("hant")
                     || lang_raw.contains("-tw")
-                    || lang_raw.contains("_tw")
-                    || lang_raw.contains("-hk")
-                    || lang_raw.contains("_hk");
-                if traditional {
+                    || lang_raw.contains("_tw");
+                if hong_kong {
+                    Some((
+                        '中',
+                        &[
+                            "Noto Serif CJK HK",
+                            "Noto Serif CJK TC",
+                            "Noto Serif CJK SC",
+                            "Noto Sans CJK HK",
+                            "Noto Sans CJK TC",
+                            "Noto Sans CJK SC",
+                        ],
+                    ))
+                } else if traditional {
                     Some((
                         '中',
                         &[
@@ -1722,12 +1864,70 @@ fn build_font_list_expr(
             && (trimmed.is_empty() || !reg.family_has_glyph(trimmed, sample_ch))
         {
             for &cand in candidates {
-                if push_if_loaded(cand) {
+                if push_if_loaded(&mut families, cand) {
                     break;
                 }
             }
         }
-        push_if_loaded("DejaVu Serif");
+
+        // CJK Extension B (SIP Plane 2, U+20000..=U+2FA1F) fallback:
+        // Standard Noto Serif/Sans CJK faces cover BMP + only a handful of Jōyō Ext-B glyphs.
+        // Append ONE loaded Ext-B family when either the document is CJK and the current stack
+        // lacks broad Ext-B coverage, or the document contains actual Plane-2 characters missing
+        // from the current stack (including non-CJK scholarly works quoting rare kanji/hanzi).
+        let is_cjk_lang = matches!(
+            primary_lang.as_str(),
+            "ja" | "jpn" | "zh" | "zho" | "chi" | "ko" | "kor"
+        );
+        let missing_ext_b: Vec<char> = ext_b_chars
+            .iter()
+            .copied()
+            .filter(|&ch| !families.iter().any(|f| reg.family_has_glyph(f, ch)))
+            .collect();
+        let need_broad_ext_b =
+            is_cjk_lang && !families.iter().any(|f| reg.family_covers_cjk_ext_b(f));
+        if !missing_ext_b.is_empty() || need_broad_ext_b {
+            const EXT_B_CANDIDATES: &[&str] = &[
+                "HanaMinB",
+                "Hanazono Mincho B",
+                "Plangothic P2",
+                "BabelStone Han",
+                "TW-Sung-Ext-B",
+                "SimSun-ExtB",
+                "MingLiU-ExtB",
+                "PMingLiU-ExtB",
+                "IPAmjMincho",
+                "Jigmo2",
+                "TH-Tshyn-P2",
+                "TW-Kai-Ext-B",
+            ];
+            let mut added_ext_b = false;
+            for &cand in EXT_B_CANDIDATES {
+                let covers_need = if !missing_ext_b.is_empty() {
+                    missing_ext_b
+                        .iter()
+                        .any(|&ch| reg.family_has_glyph(cand, ch))
+                } else {
+                    reg.family_covers_cjk_ext_b(cand)
+                };
+                if covers_need && push_if_loaded(&mut families, cand) {
+                    added_ext_b = true;
+                    break;
+                }
+            }
+            if !added_ext_b {
+                let dynamic = if !missing_ext_b.is_empty() {
+                    reg.find_family_for_chars(&missing_ext_b, false, &families)
+                } else {
+                    reg.find_family_for_chars(&CJK_EXT_B_SAMPLES, true, &families)
+                };
+                if let Some(fam) = dynamic {
+                    families.push(fam);
+                }
+            }
+        }
+
+        push_if_loaded(&mut families, "DejaVu Serif");
     }
 
     if families.len() <= 1 {
@@ -2829,7 +3029,8 @@ mod tests {
         }
 
         // Primary covers Thai -> competing Sans/Looped Thai fallback must NOT be appended.
-        let expr_primary_thai = build_font_list_expr("Noto Serif Thai", Some("th"), Some(&reg));
+        let expr_primary_thai =
+            build_font_list_expr("Noto Serif Thai", Some("th"), Some(&reg), &[]);
         assert!(expr_primary_thai.contains("Noto Serif Thai"));
         assert!(
             !expr_primary_thai.contains("Noto Sans Thai")
@@ -2838,11 +3039,126 @@ mod tests {
         );
 
         // Primary is Latin (lacks Thai) -> appends ONLY the first preferred Thai fallback, not multiple.
-        let expr_latin = build_font_list_expr("Liberation Serif", Some("th"), Some(&reg));
+        let expr_latin = build_font_list_expr("Liberation Serif", Some("th"), Some(&reg), &[]);
         assert!(expr_latin.contains("Noto Serif Thai"));
         assert!(
             !expr_latin.contains("Noto Sans Thai") && !expr_latin.contains("Noto Looped Thai"),
             "fallback list should stop after first loaded same-script family: {expr_latin}"
         );
+    }
+
+    /// Rewrites a TrueType font's `cmap` table with a valid Format 12 subtable covering ASCII
+    /// plus CJK Unified Ideographs Extension B (`U+20000..=U+2A6DF`) so `typst::text::Font`
+    /// recognizes real Plane-2 coverage in tests without requiring external system Ext-B fonts.
+    fn patch_ttf_with_ext_b_cmap(src: &[u8]) -> Option<Vec<u8>> {
+        if src.len() < 12 {
+            return None;
+        }
+        let num_tables = u16::from_be_bytes([src[4], src[5]]) as usize;
+        if src.len() < 12 + num_tables * 16 {
+            return None;
+        }
+        let mut cmap_rec_offset = None;
+        for i in 0..num_tables {
+            let rec = 12 + i * 16;
+            if &src[rec..rec + 4] == b"cmap" {
+                cmap_rec_offset = Some(rec);
+                break;
+            }
+        }
+        let rec = cmap_rec_offset?;
+
+        // Build minimal cmap table: 1 encoding record (Platform 3, Encoding 10 = Windows UCS-4)
+        // pointing to a Format 12 subtable with 2 groups: ASCII 0x20..=0x7E and Ext-B 0x20000..=0x2A6DF.
+        let mut cmap = Vec::new();
+        cmap.extend_from_slice(&0u16.to_be_bytes()); // version
+        cmap.extend_from_slice(&1u16.to_be_bytes()); // numTables
+        cmap.extend_from_slice(&3u16.to_be_bytes()); // platformID = Windows
+        cmap.extend_from_slice(&10u16.to_be_bytes()); // encodingID = Unicode full repertoire
+        cmap.extend_from_slice(&12u32.to_be_bytes()); // subtable offset = 12
+
+        // Format 12 header (16 bytes) + 2 SequentialMapGroups (24 bytes) = 40 bytes
+        cmap.extend_from_slice(&12u16.to_be_bytes()); // format = 12
+        cmap.extend_from_slice(&0u16.to_be_bytes()); // reserved
+        cmap.extend_from_slice(&40u32.to_be_bytes()); // length
+        cmap.extend_from_slice(&0u32.to_be_bytes()); // language
+        cmap.extend_from_slice(&2u32.to_be_bytes()); // numGroups
+        // Group 1: ASCII
+        cmap.extend_from_slice(&0x0020u32.to_be_bytes());
+        cmap.extend_from_slice(&0x007Eu32.to_be_bytes());
+        cmap.extend_from_slice(&1u32.to_be_bytes());
+        // Group 2: CJK Extension B (U+20000..=U+2A6DF)
+        cmap.extend_from_slice(&0x20000u32.to_be_bytes());
+        cmap.extend_from_slice(&0x2A6DFu32.to_be_bytes());
+        cmap.extend_from_slice(&1u32.to_be_bytes());
+
+        let mut out = src.to_vec();
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let new_offset = out.len() as u32;
+        let new_len = cmap.len() as u32;
+        out.extend_from_slice(&cmap);
+        out[rec + 8..rec + 12].copy_from_slice(&new_offset.to_be_bytes());
+        out[rec + 12..rec + 16].copy_from_slice(&new_len.to_be_bytes());
+        Some(out)
+    }
+
+    #[test]
+    fn cjk_ext_b_fallback_appends_plane2_font_when_primary_lacks_ext_b() {
+        let mut reg = FontRegistry::new();
+        let Ok(latin_bytes) =
+            std::fs::read("/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf")
+        else {
+            return;
+        };
+        let Ok(dejavu_bytes) = std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf")
+        else {
+            return;
+        };
+        assert!(reg.add_font_bytes(latin_bytes) > 0);
+        let ext_b_bytes = patch_ttf_with_ext_b_cmap(&dejavu_bytes).expect("patched cmap");
+        assert!(reg.add_font_bytes(ext_b_bytes) > 0);
+
+        let has_noto_cjk = std::fs::read("/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc")
+            .map(|b| reg.add_font_bytes(b) > 0)
+            .unwrap_or(false);
+
+        assert!(!reg.family_covers_cjk_ext_b("Liberation Serif"));
+        assert!(reg.family_covers_cjk_ext_b("DejaVu Serif"));
+
+        // Non-CJK book with actual Plane-2 Ext-B glyph ('𠀀') dynamically pulls in the Ext-B family.
+        let node = LiteraryNode {
+            id: NodeId(1),
+            kind: crate::model::NodeKind::Chapter,
+            title: "Philology".into(),
+            blocks: vec![Block::Paragraph(vec![Inline::Text(
+                "Rare glyph: \u{20000} and \u{20B9F}.".into(),
+            )])],
+            children: vec![],
+        };
+        let found_ext_b = collect_cjk_ext_b_chars(&[&node]);
+        assert_eq!(found_ext_b, vec!['\u{20000}', '\u{20B9F}']);
+
+        let en_with_ext_b =
+            build_font_list_expr("Liberation Serif", Some("en"), Some(&reg), &found_ext_b);
+        assert!(
+            en_with_ext_b.contains("DejaVu Serif"),
+            "expected Ext-B covering family in fallback tuple: {en_with_ext_b}"
+        );
+
+        if has_noto_cjk {
+            // Noto Serif CJK covers U+20B9F but NOT full Ext-B (U+20000..U+2A000).
+            assert!(
+                !reg.family_covers_cjk_ext_b("Noto Serif CJK SC"),
+                "BMP Noto Serif CJK must not be mistaken for full Ext-B coverage"
+            );
+            // zh-HK prefers Noto Serif CJK HK and still appends the Ext-B fallback family.
+            let hk_expr = build_font_list_expr("Liberation Serif", Some("zh-HK"), Some(&reg), &[]);
+            assert!(
+                hk_expr.contains("Noto Serif CJK HK") && hk_expr.contains("DejaVu Serif"),
+                "zh-HK stack should prioritize Noto Serif CJK HK + Ext-B fallback: {hk_expr}"
+            );
+        }
     }
 }

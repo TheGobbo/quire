@@ -322,6 +322,19 @@ fn discover_system_fonts() -> FontRegistry {
                 "/System/Library/Fonts/AppleSDGothicNeo.ttc",
             ],
         ],
+        // CJK Extension B (SIP Plane 2: rare historical / classical / Jōyō Ext-B ideographs)
+        &[
+            &["/usr/share/fonts/truetype/hanazono/HanaMinB.ttf"],
+            &["/usr/share/fonts/opentype/hanazono/HanaMinB.ttf"],
+            &["/usr/share/fonts/hanazono/HanaMinB.ttf"],
+            &["/usr/share/fonts/TTF/HanaMinB.ttf"],
+            &["/usr/share/fonts/truetype/plangothic/PlangothicP2-Regular.ttf"],
+            &["/usr/share/fonts/opentype/plangothic/PlangothicP2-Regular.otf"],
+            &["/usr/share/fonts/truetype/babelstone/BabelStoneHan.ttf"],
+            &["/usr/share/fonts/truetype/cjk-extb/TW-Sung-Ext-B.ttf"],
+            &["/usr/share/fonts/opentype/ipamj/ipamjm.ttf"],
+            &["/usr/share/fonts/truetype/jigmo/Jigmo2.ttf"],
+        ],
     ];
 
     for group in script_groups {

@@ -294,6 +294,11 @@ impl Importer for EpubImporter {
             }
         }
 
+        // Single-file EPUB fallback: when the entire book landed inside a single Chapter node
+        // (no TOC fragment splits) with multiple `<h2>` (or `<h1>`) chapter headings, split it
+        // cleanly into separate LiteraryNodes so chapters, TOC, Recto starts, and Auto-Split work.
+        split_single_file_heading_chapters(&mut work);
+
         // Upgrade inline thumbnails wrapped in `<a href="wrapper.xhtml"><img src="thumb"/></a>`
         // to their higher-resolution counterpart inside the lightbox wrapper page.
         upgrade_lightbox_thumbnails(&mut work, &linked_image_targets, &lightbox_full_images);
@@ -1188,6 +1193,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
     let mut noteref_depth: usize = 0;
     let mut pg_boilerplate_depth: usize = 0;
     let mut pg_boilerplate_is_header = false;
+    let mut after_pg_header = false;
     let mut saw_pg_footer = false;
     let mut active_link_href: Option<String> = None;
     let mut link_depth: usize = 0;
@@ -2098,10 +2104,9 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             });
                         }
                         if pg_boilerplate_is_header {
-                            cur_title = "Half Title".to_string();
-                        } else {
-                            cur_title.clear();
+                            after_pg_header = true;
                         }
+                        cur_title.clear();
                         cur_is_continuation = false;
                     }
                 }
@@ -2187,6 +2192,28 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
             })
             .unwrap_or_else(|| file_stem(source_path));
         cur_title = format!("Image Wrapper: {stem}");
+    } else if after_pg_header && cur_title.is_empty() && !cur_blocks.is_empty() {
+        // Content following `#pg-header` is only a "Half Title" when it is a short front-matter
+        // / title-page block; if a real chapter heading or substantial prose follows, use its heading.
+        let leading_heading = match cur_blocks.first() {
+            Some(Block::Heading { content, .. }) => {
+                let mut h = String::new();
+                for i in content {
+                    i.plain_text(&mut h);
+                }
+                let cleaned = collapse_ws(&h);
+                (!cleaned.is_empty()).then_some(cleaned)
+            }
+            _ => None,
+        };
+        let word_count: usize = cur_blocks.iter().map(Block::word_count).sum();
+        if let Some(h) = leading_heading
+            && (cur_blocks.len() >= 4 || word_count >= 60 || looks_like_section_heading(&h))
+        {
+            cur_title = h;
+        } else {
+            cur_title = "Half Title".to_string();
+        }
     } else if cur_title.is_empty() && !cur_is_continuation {
         let is_image_only_plate =
             !cur_blocks.is_empty() && cur_blocks.iter().all(|b| matches!(b, Block::Image { .. }));
@@ -2199,7 +2226,10 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     file_stem(&asset_id.0)
                 };
             }
-        } else if !cleaned_html_title.is_empty() && !(saw_pg_footer && cur_blocks.is_empty()) {
+        } else if !cleaned_html_title.is_empty()
+            && !(saw_pg_footer && cur_blocks.is_empty())
+            && !(after_pg_header && cur_blocks.is_empty())
+        {
             cur_title = cleaned_html_title;
             used_html_title_fallback = true;
         }
@@ -2213,7 +2243,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
         }
     }
 
-    if !cur_blocks.is_empty() || !cur_title.is_empty() {
+    if !cur_blocks.is_empty() || (!cur_title.is_empty() && !after_pg_header) {
         sections.push(ParsedSection {
             title: cur_title,
             blocks: cur_blocks,
@@ -2679,33 +2709,238 @@ fn strip_leading_list_bullet(inlines: &mut Vec<Inline>) {
     inlines.retain(|i| !matches!(i, Inline::Text(s) if s.is_empty()));
 }
 
+fn block_heading_plain_text(block: &Block, max_paragraph_chars: usize) -> Option<String> {
+    match block {
+        Block::Heading { content, .. } => {
+            let mut h = String::new();
+            for i in content {
+                i.plain_text(&mut h);
+            }
+            Some(h)
+        }
+        Block::Paragraph(content) => {
+            let mut h = String::new();
+            for i in content {
+                i.plain_text(&mut h);
+            }
+            (h.chars().count() <= max_paragraph_chars).then_some(h)
+        }
+        _ => None,
+    }
+}
+
+fn looks_like_section_heading(title: &str) -> bool {
+    let low = title.trim().to_ascii_lowercase();
+    let prefixes = [
+        "chapter ",
+        "chap.",
+        "book ",
+        "part ",
+        "volume ",
+        "prologue",
+        "preface",
+        "introduction",
+        "foreword",
+        "contents",
+        "epilogue",
+        "appendix",
+    ];
+    prefixes.iter().any(|p| low.starts_with(p))
+}
+
 fn strip_duplicate_leading_heading(mut blocks: Vec<Block>, title: &str) -> Vec<Block> {
     let norm_title = normalize_heading_compare(title);
     if norm_title.is_empty() {
         return blocks;
     }
-    let matches_first = match blocks.first() {
-        Some(Block::Heading { content, .. }) | Some(Block::Paragraph(content)) => {
-            let mut h = String::new();
-            for i in content {
-                i.plain_text(&mut h);
-            }
-            let norm_first = normalize_heading_compare(&h);
-            !norm_first.is_empty() && norm_first == norm_title
+
+    // 1. Handle split 2-line chapter headings (e.g. `<h1>Chapter I.</h1><h2>Down the Rabbit-Hole</h2>`
+    //    when the TOC title is `"Chapter I: Down the Rabbit-Hole"`).
+    if blocks.len() >= 2
+        && let Some(first) = block_heading_plain_text(&blocks[0], 120)
+        && let Some(second) = block_heading_plain_text(&blocks[1], 140)
+    {
+        let combined = normalize_heading_compare(&format!("{first} {second}"));
+        if !combined.is_empty() && combined == norm_title {
+            blocks.drain(0..2);
+            return blocks;
         }
-        _ => false,
-    };
-    if matches_first {
-        blocks.remove(0);
+    }
+
+    // 2. Strip a matching leading Heading or short Paragraph, plus a consecutive duplicate Heading
+    //    (e.g. `<h1>Chapter 1</h1><h2>Chapter 1</h2>`).
+    let mut removed_first = false;
+    if let Some(first) = blocks
+        .first()
+        .and_then(|b| block_heading_plain_text(b, 200))
+    {
+        let norm_first = normalize_heading_compare(&first);
+        if !norm_first.is_empty() && norm_first == norm_title {
+            blocks.remove(0);
+            removed_first = true;
+        }
+    }
+    if removed_first && let Some(Block::Heading { content, .. }) = blocks.first() {
+        let mut h = String::new();
+        for i in content {
+            i.plain_text(&mut h);
+        }
+        let norm_next = normalize_heading_compare(&h);
+        if !norm_next.is_empty() && norm_next == norm_title {
+            blocks.remove(0);
+        }
     }
     blocks
 }
 
 fn normalize_heading_compare(s: &str) -> String {
-    collapse_ws(s)
-        .replace(['’', '‘'], "'")
-        .replace(['“', '”'], "\"")
-        .to_ascii_lowercase()
+    let unified: String = s
+        .chars()
+        .map(|ch| match ch {
+            '’' | '‘' => '\'',
+            '“' | '”' => '"',
+            ':' | '.' | ';' | '-' | '–' | '—' | '·' | '|' | '/' | ',' | '!' | '?' => ' ',
+            _ => ch,
+        })
+        .collect();
+    collapse_ws(&unified).to_lowercase()
+}
+
+/// Splits a single-file EPUB whose entire prose landed in one `NodeKind::Chapter` node
+/// (because the TOC had no fragment anchors) on `<h2>` headings (or `<h1>` if <2 `<h2>`s).
+/// Multi-chapter EPUBs (`chapter_count != 1`) are left completely untouched so subheadings
+/// inside normal chapters are never falsely split.
+fn split_single_file_heading_chapters(work: &mut Work) {
+    let chapter_positions: Vec<usize> = work
+        .tree
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, n)| {
+            (n.kind == NodeKind::Chapter && n.children.is_empty()).then_some(idx)
+        })
+        .collect();
+    if chapter_positions.len() != 1 {
+        return;
+    }
+
+    let target_idx = chapter_positions[0];
+    let find_split_indices = |blocks: &[Block], target_level: u8| -> Vec<usize> {
+        blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| match b {
+                Block::Heading { level, content } if *level == target_level => {
+                    let mut h = String::new();
+                    for inl in content {
+                        inl.plain_text(&mut h);
+                    }
+                    (!collapse_ws(&h).is_empty()).then_some(i)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    let split_indices = {
+        let blocks = &work.tree[target_idx].blocks;
+        let h2 = find_split_indices(blocks, 2);
+        if h2.len() >= 2 {
+            h2
+        } else {
+            let h1 = find_split_indices(blocks, 1);
+            if h1.len() >= 2 { h1 } else { return }
+        }
+    };
+
+    // Require at least 2 heading slices to contain actual non-heading body blocks so a
+    // bare list of headings / TOC outline is never shattered into empty chapters.
+    let blocks_ref = &work.tree[target_idx].blocks;
+    let substantive_slices = split_indices
+        .iter()
+        .enumerate()
+        .filter(|(k, start)| {
+            let end = split_indices
+                .get(k + 1)
+                .copied()
+                .unwrap_or(blocks_ref.len());
+            blocks_ref[*start + 1..end]
+                .iter()
+                .any(|b| !matches!(b, Block::Heading { .. }))
+        })
+        .count();
+    if substantive_slices < 2 {
+        return;
+    }
+
+    let original = work.tree.remove(target_idx);
+    let mut blocks = original.blocks;
+    let mut replacement: Vec<LiteraryNode> = Vec::with_capacity(split_indices.len() + 1);
+
+    // Slice from back to front using `split_off` so zero blocks are cloned.
+    let mut tail_slices: Vec<(String, Vec<Block>)> = Vec::with_capacity(split_indices.len());
+    for &start in split_indices.iter().rev() {
+        let mut chunk = blocks.split_off(start);
+        let heading_block = chunk.remove(0);
+        let heading_title = collapse_ws(&heading_block.plain_text());
+        let cleaned_blocks = strip_duplicate_leading_heading(chunk, &heading_title);
+        tail_slices.push((heading_title, cleaned_blocks));
+    }
+    tail_slices.reverse();
+
+    // Handle preamble blocks appearing before the first split heading.
+    if !blocks.is_empty() {
+        let preamble_words: usize = blocks.iter().map(Block::word_count).sum();
+        let preamble_title = match blocks.first() {
+            Some(Block::Heading { .. }) => {
+                let t = collapse_ws(&blocks[0].plain_text());
+                if !t.is_empty() {
+                    t
+                } else {
+                    original.title.clone()
+                }
+            }
+            _ => original.title.clone(),
+        };
+        let preamble_kind = if blocks.len() <= 4 && preamble_words <= 120 {
+            NodeKind::FrontMatter
+        } else {
+            classify_node("", &preamble_title, true)
+        };
+        let cleaned_pre = strip_duplicate_leading_heading(blocks, &preamble_title);
+        if !cleaned_pre.is_empty() {
+            replacement.push(LiteraryNode {
+                id: NodeId(0),
+                kind: preamble_kind,
+                title: preamble_title,
+                blocks: cleaned_pre,
+                children: Vec::new(),
+            });
+        }
+    }
+
+    for (title, sec_blocks) in tail_slices {
+        let kind = classify_node("", &title, false);
+        replacement.push(LiteraryNode {
+            id: NodeId(0),
+            kind,
+            title,
+            blocks: sec_blocks,
+            children: Vec::new(),
+        });
+    }
+
+    work.tree.splice(target_idx..target_idx, replacement);
+
+    // Re-number node IDs sequentially in tree order.
+    fn assign_ids(nodes: &mut [LiteraryNode], next: &mut u32) {
+        for n in nodes {
+            n.id = NodeId(*next);
+            *next += 1;
+            assign_ids(&mut n.children, next);
+        }
+    }
+    let mut seq = 1u32;
+    assign_ids(&mut work.tree, &mut seq);
 }
 
 /// Recognizes standalone typographic scene-break paragraphs such as `* * *`, `***`,
@@ -2766,6 +3001,8 @@ fn classify_node(path: &str, title: &str, is_first: bool) -> NodeKind {
         || p.contains("table-of-contents")
         || t == "cover"
         || t == "\"cover\""
+        || t == "half title"
+        || t == "title page"
         || t == "information"
         || is_toc_title(&t)
         || (t.contains("gutenberg") && t.contains("header"))
@@ -3657,5 +3894,174 @@ mod tests {
             .import(&empty_buf.into_inner())
             .expect_err("spineless 0-chapter EPUB must fail import");
         assert!(err.to_string().contains("no readable XHTML chapters"));
+    }
+
+    #[test]
+    fn duplicate_heading_variants_half_title_cleanup_and_single_file_h2_splitting() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        // 1. Punctuation-normalized and 2-part split leading headings are cleanly deduplicated.
+        let blocks_punct = vec![
+            Block::Heading {
+                level: 1,
+                content: vec![Inline::Text("CHAPTER 1. THE BEGINNING".into())],
+            },
+            Block::Heading {
+                level: 2,
+                content: vec![Inline::Text("Chapter 1 — The Beginning".into())],
+            },
+            Block::Paragraph(vec![Inline::Text("Actual opening paragraph.".into())]),
+        ];
+        let deduped_punct =
+            strip_duplicate_leading_heading(blocks_punct, "Chapter 1: The Beginning");
+        assert_eq!(deduped_punct.len(), 1);
+        assert_eq!(deduped_punct[0].plain_text(), "Actual opening paragraph.");
+
+        let blocks_two_part = vec![
+            Block::Heading {
+                level: 1,
+                content: vec![Inline::Text("Chapter I.".into())],
+            },
+            Block::Heading {
+                level: 2,
+                content: vec![Inline::Text("Down the Rabbit-Hole".into())],
+            },
+            Block::Paragraph(vec![Inline::Text(
+                "Alice was beginning to get tired.".into(),
+            )]),
+        ];
+        let deduped_two_part =
+            strip_duplicate_leading_heading(blocks_two_part, "Chapter I: Down the Rabbit-Hole");
+        assert_eq!(deduped_two_part.len(), 1);
+        assert_eq!(
+            deduped_two_part[0].plain_text(),
+            "Alice was beginning to get tired."
+        );
+
+        // 2. Single-file EPUB without TOC fragments splits cleanly on `<h2>` headings,
+        //    and `#pg-header`-only files never create an empty phantom "Half Title" node.
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default();
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+            zw.start_file("OEBPS/content.opf", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Single-File Codex</dc:title></metadata><manifest><item id="pg" href="pg_only.xhtml" media-type="application/xhtml+xml"/><item id="book" href="book.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="pg"/><itemref idref="book"/></spine></package>"#,
+            )
+            .unwrap();
+            zw.start_file("OEBPS/pg_only.xhtml", opts).unwrap();
+            zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>PG</title></head><body><section id="pg-header"><p>The Project Gutenberg eBook</p></section></body></html>"#,
+            )
+            .unwrap();
+            zw.start_file("OEBPS/book.xhtml", opts).unwrap();
+            zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Single-File Codex</title></head><body><h1>Single-File Codex</h1><p>By Anon</p><h2>Chapter I: Arrival</h2><p>First chapter prose here.</p><h2>Chapter II: Departure</h2><p>Second chapter prose here.</p><h2>Appendix</h2><p>Back matter notes.</p></body></html>"#,
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        let work = EpubImporter.import(&buf.into_inner()).unwrap();
+        assert!(
+            !work.tree.iter().any(|n| n.title == "Half Title"),
+            "pg-header-only file must not emit an empty phantom Half Title node: {:?}",
+            work.tree.iter().map(|n| &n.title).collect::<Vec<_>>()
+        );
+        let chapters: Vec<&LiteraryNode> = work
+            .tree
+            .iter()
+            .filter(|n| n.kind == NodeKind::Chapter)
+            .collect();
+        assert_eq!(
+            chapters.len(),
+            3,
+            "expected 3 split chapters from single-file h2s"
+        );
+        assert_eq!(chapters[0].title, "Chapter I: Arrival");
+        assert_eq!(
+            chapters[0].blocks[0].plain_text(),
+            "First chapter prose here."
+        );
+        assert_eq!(chapters[1].title, "Chapter II: Departure");
+        assert_eq!(
+            chapters[1].blocks[0].plain_text(),
+            "Second chapter prose here."
+        );
+        assert_eq!(chapters[2].title, "Appendix");
+
+        // 3. Normal multi-chapter EPUB containing `<h2>` subheadings must NOT falsely split.
+        let mut multi_buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut multi_buf);
+            let opts = SimpleFileOptions::default();
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+            zw.start_file("OEBPS/content.opf", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Multi</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#,
+            )
+            .unwrap();
+            zw.start_file("OEBPS/c1.xhtml", opts).unwrap();
+            zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter 1</title></head><body><h1>Chapter 1</h1><h2>Part A</h2><p>Alpha.</p><h2>Part B</h2><p>Beta.</p></body></html>"#,
+            )
+            .unwrap();
+            zw.start_file("OEBPS/c2.xhtml", opts).unwrap();
+            zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter 2</title></head><body><h1>Chapter 2</h1><p>Gamma.</p></body></html>"#,
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        let multi_work = EpubImporter.import(&multi_buf.into_inner()).unwrap();
+        assert_eq!(
+            multi_work.tree.len(),
+            2,
+            "multi-chapter EPUB must keep internal h2 subheadings inside their chapter"
+        );
+
+        // 4. Real chapter heading immediately following `#pg-header` takes its real heading, not "Half Title".
+        let mut pg_ch_buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut pg_ch_buf);
+            let opts = SimpleFileOptions::default();
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+            zw.start_file("OEBPS/content.opf", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>PG Chap</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+            )
+            .unwrap();
+            zw.start_file("OEBPS/c1.xhtml", opts).unwrap();
+            zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Book</title></head><body><section id="pg-header"><p>The Project Gutenberg eBook</p></section><h1>Chapter I: The Storm</h1><p>Lightning split the sky.</p></body></html>"#,
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        let pg_ch_work = EpubImporter.import(&pg_ch_buf.into_inner()).unwrap();
+        assert!(
+            pg_ch_work
+                .tree
+                .iter()
+                .any(|n| n.title == "Chapter I: The Storm"),
+            "chapter following pg-header should use its heading rather than 'Half Title'"
+        );
+        assert!(
+            !pg_ch_work.tree.iter().any(|n| n.title == "Half Title"),
+            "should not mislabel a real chapter as Half Title"
+        );
     }
 }
