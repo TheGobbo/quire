@@ -12,12 +12,15 @@ import { X } from './icons';
 import React from 'react';
 import styles from './ui.module.css';
 
+export type QDialogSize = 'sm' | 'md' | 'lg' | 'xl';
+
 export interface QDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
   description?: string;
   wide?: boolean;
+  size?: QDialogSize;
   testId?: string;
   footer?: React.ReactNode;
   children: React.ReactNode;
@@ -29,17 +32,27 @@ export function QDialog({
   title,
   description,
   wide = false,
+  size,
   testId,
   footer,
   children,
 }: QDialogProps) {
+  const resolvedSize: QDialogSize = size ?? (wide ? 'lg' : 'md');
+  const sizeClass =
+    resolvedSize === 'xl'
+      ? styles.dialogXl
+      : resolvedSize === 'lg'
+        ? styles.dialogWide
+        : resolvedSize === 'sm'
+          ? styles.dialogSm
+          : '';
   return (
     <Dialog open={open} onOpenChange={(next) => onOpenChange(next)}>
       <DialogBackdrop className={styles.dialogBackdrop} />
       <DialogContent
         data-testid={testId}
         data-q-slot="dialog"
-        className={`${styles.dialogContent} ${wide ? styles.dialogWide : ''}`}
+        className={`${styles.dialogContent} ${sizeClass}`}
       >
         <div className={styles.dialogHeader}>
           <div>

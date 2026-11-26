@@ -1,7 +1,7 @@
 import { BookMarked, FolderOpen, GraduationCap, Upload } from '@/ui/icons';
 import { useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
-import { useStudio } from '@/state/studioStore';
+import { TUTORIAL_BOOK_COVER_URL, useStudio } from '@/state/studioStore';
 import { QButton } from '@/ui';
 import styles from '@/components/studio.module.css';
 
@@ -123,13 +123,14 @@ export function WelcomeDropzone() {
 
         <section className={styles.tutorialCard} data-testid="welcome-tutorial-card">
           <div className={styles.tutorialHeader}>
-            <div className={styles.tutorialCover} aria-hidden="true">
-              <span className={styles.tutorialCoverTitle}>{t('canvas.tutorialBookTitle')}</span>
-              <MouseMark />
-            </div>
+            <img
+              src={TUTORIAL_BOOK_COVER_URL}
+              alt={t('canvas.tutorialBookTitle')}
+              className={styles.tutorialCoverImg}
+            />
             <div>
               <h2 className={styles.tutorialTitle}>{t('canvas.tutorialTitle')}</h2>
-              <p className={styles.welcomeBody} style={{ marginBlockStart: 8 }}>
+              <p className={styles.welcomeBody} style={{ marginBlockStart: 6 }}>
                 {t('canvas.tutorialBody')}
               </p>
             </div>
@@ -143,6 +144,9 @@ export function WelcomeDropzone() {
                 'tour.step4.title',
                 'tour.step5.title',
                 'tour.step6.title',
+                'tour.step7.title',
+                'tour.step8.title',
+                'tour.step9.title',
               ] as const
             ).map((key) => (
               <li key={key}>{t(key)}</li>
@@ -188,20 +192,5 @@ export function WelcomeDropzone() {
         </div>
       )}
     </div>
-  );
-}
-
-/** Small decorative mouse for the tutorial book cover. */
-function MouseMark() {
-  return (
-    <svg className={styles.tutorialCoverMouse} viewBox="0 0 44 34" aria-hidden="true">
-      <path d="M6 26c-4 0-5 4-2 5" fill="none" stroke="#f6e7c8" strokeWidth="1.6" strokeLinecap="round" />
-      <ellipse cx="20" cy="24" rx="13" ry="8" fill="#f6e7c8" />
-      <circle cx="33" cy="18" r="7" fill="#f6e7c8" />
-      <circle cx="31" cy="11" r="4" fill="#f6e7c8" />
-      <circle cx="31" cy="11" r="2.2" fill="#e8a7a0" />
-      <circle cx="36" cy="17" r="1.1" fill="#6e2419" />
-      <circle cx="40" cy="20" r="1.2" fill="#e8a7a0" />
-    </svg>
   );
 }

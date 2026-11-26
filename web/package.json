@@ -5,7 +5,6 @@
   "type": "module",
   "scripts": {
     "build:wasm": "node scripts/build-wasm.mjs",
-    "build:samples": "node scripts/build-tutorial-epub.mjs",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",

@@ -110,12 +110,17 @@ export function useFitZoom() {
 
 export type FitZoomState = ReturnType<typeof useFitZoom>;
 
-/** Targets where arrow keys already mean something (text entry, tabs, menus, sliders…). */
+/** Targets where arrow keys actively edit text or adjust a numeric/range value. */
 const ARROW_OWNERS =
-  'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="tablist"], [role="tab"], [role="toolbar"], [role="tree"], [role="treeitem"], [role="listbox"], [role="option"], [role="menu"], [role="menuitem"], [role="radiogroup"], [role="radio"], [role="slider"], [role="spinbutton"], [role="combobox"], [role="dialog"]';
+  'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="slider"], [role="spinbutton"]';
+
+/** Open overlays whose own arrow navigation should win while visible. */
+const OPEN_OVERLAY_SELECTOR = '[role="dialog"], [role="listbox"], [role="menu"]';
 
 /**
  * Binds ArrowLeft / ArrowRight (plus PageUp / PageDown) to page turning while `enabled`.
+ * Listens in the capture phase so clicking a ribbon button, switch, or tab beforehand never
+ * hijacks arrow keys away from leafing through pages.
  * Physical direction: in a right-bound (RTL) book the next page lies to the left.
  */
 export function usePageTurnKeys(
@@ -128,9 +133,17 @@ export function usePageTurnKeys(
     if (!enabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (
+        e.key !== 'ArrowRight' &&
+        e.key !== 'ArrowLeft' &&
+        e.key !== 'PageDown' &&
+        e.key !== 'PageUp'
+      ) {
+        return;
+      }
       const target = e.target as Element | null;
       if (target?.closest?.(ARROW_OWNERS)) return;
-      if (document.querySelector('[role="dialog"]')) return;
+      if (document.querySelector(OPEN_OVERLAY_SELECTOR)) return;
       let action: (() => void) | null = null;
       if (e.key === 'PageDown') action = onNext;
       else if (e.key === 'PageUp') action = onPrev;
@@ -138,11 +151,12 @@ export function usePageTurnKeys(
       else if (e.key === 'ArrowLeft') action = dir === 'rtl' ? onNext : onPrev;
       if (action) {
         e.preventDefault();
+        e.stopPropagation();
         action();
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [enabled, dir, onPrev, onNext]);
 }
 

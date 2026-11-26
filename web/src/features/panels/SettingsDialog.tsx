@@ -267,20 +267,15 @@ export function SettingsDialog() {
 
         {/* Diagnostics: copyable report for failed imports / compiles */}
         <section
-          style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
           data-testid="settings-diagnostics"
         >
           <div className={styles.blockCardHeader}>
-            <div>
-              <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.diagnostics')}</strong>
-              <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>
-                {t('settings.diagnosticsHint')}
-              </div>
-            </div>
+            <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.diagnostics')}</strong>
             <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
               <QButton
                 variant="primary"
-                size="sm"
+                size="xs"
                 testId="settings-copy-report"
                 icon={copiedKey === 'report' ? <Check size={13} /> : <Copy size={13} />}
                 onClick={() => void handleCopyReport()}
@@ -289,7 +284,7 @@ export function SettingsDialog() {
               </QButton>
               <QButton
                 variant="secondary"
-                size="sm"
+                size="xs"
                 testId="settings-save-report"
                 icon={<Download size={13} />}
                 onClick={() => void handleSaveReport()}
@@ -297,6 +292,9 @@ export function SettingsDialog() {
                 {t('settings.saveReport')}
               </QButton>
             </div>
+          </div>
+          <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>
+            {t('settings.diagnosticsHint')}
           </div>
 
           <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>

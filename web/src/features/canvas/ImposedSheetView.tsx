@@ -1,31 +1,112 @@
-import { ChevronLeft, ChevronRight, Layers } from '@/ui/icons';
-import { useCallback } from 'react';
+import { ChevronLeft, ChevronRight, Layers, X } from '@/ui/icons';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { BlankPlacement, SignaturePlan } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
-import { QBadge, QButton, QSegmentedControl } from '@/ui';
+import { QBadge, QButton, QSegmentedControl, QSelect } from '@/ui';
 import styles from '@/components/studio.module.css';
 import { STAGE_PAD, fitScale, useElementSize, useFitZoom, usePageTurnKeys } from './canvasHooks';
 import { CanvasPill, PillDivider, ZoomControls } from './CanvasPill';
+import { useOversizeInfo } from './OversizeGuidance';
 import { PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
 
 const A4_LANDSCAPE_PT = { width: 841.89, height: 595.28 };
 
+type SlotKind = 'flyleaf' | 'blank' | 'text';
+
+interface SigRow {
+  sig: number;
+  sheets: number;
+  firstSheet: number;
+  leftSlots: SlotKind[];
+  rightSlots: SlotKind[];
+}
+
+function buildSigRows(plan: SignaturePlan): SigRow[] {
+  const frontFly = plan.front_flyleaf_pages ?? 0;
+  const leadBlank = plan.leading_blank_pages ?? 0;
+  const contentStart = frontFly + leadBlank;
+  const contentEnd = contentStart + plan.logical_pages;
+  const backFlyStart = plan.padded_pages - (plan.back_flyleaf_pages ?? 0);
+
+  const classify = (globalIdx: number): SlotKind => {
+    if (globalIdx < frontFly || globalIdx >= backFlyStart) return 'flyleaf';
+    if (globalIdx >= contentStart && globalIdx < contentEnd) return 'text';
+    return 'blank';
+  };
+
+  const rows: SigRow[] = [];
+  let sheetOffset = 0;
+  let pageOffset = 0;
+  for (let i = 0; i < plan.sheets_per_sig.length; i++) {
+    const sheets = plan.sheets_per_sig[i];
+    const sigPages = sheets * 4;
+    const half = sigPages / 2;
+    const leftSlots: SlotKind[] = [];
+    const rightSlots: SlotKind[] = [];
+    for (let p = 0; p < sigPages; p++) {
+      const kind = classify(pageOffset + p);
+      if (p < half) leftSlots.push(kind);
+      else rightSlots.push(kind);
+    }
+    rows.push({
+      sig: i + 1,
+      sheets,
+      firstSheet: sheetOffset,
+      leftSlots,
+      rightSlots,
+    });
+    sheetOffset += sheets;
+    pageOffset += sigPages;
+  }
+  return rows;
+}
+
 export function ImposedSheetView() {
   const { t } = useI18n();
   const {
+    structure,
+    volumeSettings,
     imposedOutput,
     diagnostics,
     compileState,
     activeSheetIndex,
     setActiveSheetIndex,
     imposeActiveVolume,
+    updateImposition,
+    setRibbonTab,
+    pulseSpotlight,
   } = useStudio();
+  const oversize = useOversizeInfo() !== null;
+  const autoRequested = useRef(false);
+  const [dismissedScaleKey, setDismissedScaleKey] = useState<string | null>(null);
+  const [mapCollapsed, setMapCollapsed] = useState(false);
   const zoomState = useFitZoom();
   const [stageRef, stage] = useElementSize();
   const { doc, numPages } = usePdfDocument(imposedOutput?.pdfBytes ?? null);
   const sheetSize = usePdfPageSize(doc) ?? A4_LANDSCAPE_PT;
   const scale = fitScale(stage, sheetSize, STAGE_PAD, zoomState.zoom, zoomState.mode);
   const clampedIdx = Math.max(0, Math.min(numPages - 1, activeSheetIndex));
+
+  // Entering Sheets view with a ready book imposes automatically so there is no extra prompt click.
+  useEffect(() => {
+    if (imposedOutput) {
+      autoRequested.current = false;
+      return;
+    }
+    if (
+      !autoRequested.current &&
+      structure &&
+      !oversize &&
+      compileState !== 'imposing' &&
+      compileState !== 'compiling' &&
+      compileState !== 'error'
+    ) {
+      autoRequested.current = true;
+      void imposeActiveVolume(false);
+    }
+  }, [imposedOutput, structure, oversize, compileState, imposeActiveVolume]);
+
   const goPrev = useCallback(
     () => setActiveSheetIndex(Math.max(0, clampedIdx - 1)),
     [clampedIdx, setActiveSheetIndex],
@@ -35,6 +116,9 @@ export function ImposedSheetView() {
     [clampedIdx, numPages, setActiveSheetIndex],
   );
   usePageTurnKeys(Boolean(doc) && numPages > 0, 'ltr', goPrev, goNext);
+
+  const plan = imposedOutput?.plan ?? diagnostics?.signature_plan ?? null;
+  const sigRows = useMemo(() => (plan ? buildSigRows(plan) : []), [plan]);
 
   if (!doc || numPages === 0) {
     return (
@@ -63,27 +147,155 @@ export function ImposedSheetView() {
   const sheetNum = Math.floor(clampedIdx / 2) + 1;
   const totalSheets = Math.ceil(numPages / 2);
   const side = clampedIdx % 2 === 0 ? 'front' : 'back';
-  // Which folded signature this sheet belongs to (sheets are numbered across the whole volume).
-  const sheetsPerSig = diagnostics?.signature_plan.sheets_per_sig ?? [];
-  let signature = 0;
-  for (let i = 0, seen = 0; i < sheetsPerSig.length; i++) {
-    seen += sheetsPerSig[i];
-    if (sheetNum <= seen) {
-      signature = i + 1;
-      break;
-    }
-  }
+  const activeSig =
+    sigRows.find((r) => sheetNum > r.firstSheet && sheetNum <= r.firstSheet + r.sheets)?.sig ?? 0;
+
+  // Non-scaling warnings (such as omitted trim marks on full-bleed A5/A4 sheets) live in Craft Inspector.
+  // Only an active page shrink-to-fit warning appears as a dismissible bar here with a direct fix link.
+  const isScaled = imposedOutput?.scaleFactor !== undefined && imposedOutput.scaleFactor < 0.999;
+  const scaleWarnings = isScaled
+    ? (imposedOutput?.warnings ?? []).filter((w) => /scale|exceed/i.test(w))
+    : [];
+  const scaleKey = scaleWarnings.join('|');
+  const showScaleBanner = scaleWarnings.length > 0 && dismissedScaleKey !== scaleKey;
+  const imp = volumeSettings?.imposition;
+  const oddLeadingBlank = ((plan?.leading_blank_pages ?? 0) % 2) === 1;
 
   return (
     <>
-      {imposedOutput?.warnings && imposedOutput.warnings.length > 0 && (
+      {showScaleBanner && (
         <div
           className={`${styles.banner} ${styles.bannerWarn} ${styles.inlineBanner}`}
           data-testid="imposed-warnings-banner"
         >
-          <span>{imposedOutput.warnings.join(' · ')}</span>
+          <span>{scaleWarnings.join(' · ')}</span>
+          <div className={styles.ribbonRow}>
+            <QButton
+              variant="secondary"
+              size="xs"
+              onClick={() => {
+                setRibbonTab('typeset');
+                window.setTimeout(
+                  () => pulseSpotlight('[data-testid="select-trim-preset"]', 'Adjust trim size'),
+                  60,
+                );
+              }}
+            >
+              {t('warn.fixTrim')}
+            </QButton>
+            <QButton
+              variant="ghost"
+              size="xs"
+              icon={<X size={13} />}
+              ariaLabel={t('oversize.dismiss')}
+              onClick={() => setDismissedScaleKey(scaleKey)}
+            />
+          </div>
         </div>
       )}
+
+      {plan && (
+        <div className={styles.sigMapPanel} data-testid="signature-plan-strip">
+          <div className={styles.sigMapHead}>
+            <div className={styles.sigLegend} aria-label={t('sig.mapLabel')}>
+              <span className={styles.sigLegendItem}>
+                <span className={`${styles.sigSq} ${styles.sigSqText}`} aria-hidden="true" />
+                {t('sig.legendText')} ({plan.logical_pages})
+              </span>
+              <span className={styles.sigLegendItem}>
+                <span className={`${styles.sigSq} ${styles.sigSqBlank}`} aria-hidden="true" />
+                {t('sig.legendBlank')} ({plan.blank_pages})
+              </span>
+              <span className={styles.sigLegendItem}>
+                <span className={`${styles.sigSq} ${styles.sigSqFlyleaf}`} aria-hidden="true" />
+                {t('sig.legendFlyleaf')} (
+                {(plan.front_flyleaf_pages ?? 0) + (plan.back_flyleaf_pages ?? 0)})
+              </span>
+              {oddLeadingBlank && (
+                <QBadge tone="warn">Front blank shifts p. 1 to verso</QBadge>
+              )}
+            </div>
+
+            <div className={styles.ribbonRow}>
+              {imp && (
+                <QSelect<BlankPlacement>
+                  compact
+                  ariaLabel={t('impose.blankPlacement')}
+                  title={t('tip.blankPlacement')}
+                  value={imp.blank_placement ?? 'all_at_back'}
+                  testId="sig-map-blank-placement"
+                  minWidth={132}
+                  options={[
+                    { value: 'all_at_back', label: t('impose.blanksBack') },
+                    { value: 'more_in_back', label: t('impose.blanksMoreBack') },
+                    { value: 'split', label: t('impose.blanksSplit') },
+                    { value: 'more_in_front', label: t('impose.blanksMoreFront') },
+                    { value: 'all_at_front', label: t('impose.blanksFront') },
+                  ]}
+                  onChange={(blank_placement) => void updateImposition({ blank_placement })}
+                />
+              )}
+              <QButton
+                variant="ghost"
+                size="xs"
+                onClick={() => setMapCollapsed((c) => !c)}
+              >
+                {mapCollapsed ? t('sig.showMap') : t('sig.hideMap')}
+              </QButton>
+            </div>
+          </div>
+
+          {!mapCollapsed && (
+            <div className={styles.sigMapRows} role="list" aria-label={t('sig.mapLabel')}>
+              {sigRows.map((row) => (
+                <button
+                  key={row.sig}
+                  type="button"
+                  className={`${styles.sigMapRow} ${row.sig === activeSig ? styles.sigMapRowActive : ''}`}
+                  data-testid={`sig-pill-${row.sig}`}
+                  data-q-tip={`Jump to Signature ${row.sig} (${row.sheets} sheets)`}
+                  onClick={() => setActiveSheetIndex(row.firstSheet * 2)}
+                >
+                  <span className={styles.sigMapNum}>{row.sig}</span>
+                  <span className={styles.sigMapHalf}>
+                    {row.leftSlots.map((kind, i) => (
+                      <span
+                        key={i}
+                        className={`${styles.sigSq} ${
+                          kind === 'flyleaf'
+                            ? styles.sigSqFlyleaf
+                            : kind === 'blank'
+                              ? styles.sigSqBlank
+                              : styles.sigSqText
+                        }`}
+                      />
+                    ))}
+                  </span>
+                  <span className={styles.sigMapFold} aria-hidden="true" />
+                  <span className={styles.sigMapHalf}>
+                    {row.rightSlots.map((kind, i) => (
+                      <span
+                        key={i}
+                        className={`${styles.sigSq} ${
+                          kind === 'flyleaf'
+                            ? styles.sigSqFlyleaf
+                            : kind === 'blank'
+                              ? styles.sigSqBlank
+                              : styles.sigSqText
+                        }`}
+                      />
+                    ))}
+                  </span>
+                  <span className={styles.sigMapSheets}>
+                    {row.sheets} {row.sheets === 1 ? 'sheet' : 'sheets'}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className={styles.stageMeasure} ref={stageRef}>
         <div className={styles.spreadStage} data-testid="imposed-sheet-stage">
           {scale > 0 && (
@@ -122,8 +334,8 @@ export function ImposedSheetView() {
             onClick={goPrev}
           />
           <span className={styles.pageIndicator}>
-            {signature > 0
-              ? t('canvas.sheetInSig', { sig: signature, sheet: sheetNum, total: totalSheets })
+            {activeSig > 0
+              ? t('canvas.sheetInSig', { sig: activeSig, sheet: sheetNum, total: totalSheets })
               : t('canvas.sheetOf', { sheet: sheetNum, total: totalSheets })}
           </span>
           <QButton
@@ -150,7 +362,7 @@ export function ImposedSheetView() {
               { value: 'back', label: t('canvas.sheetBack'), testId: 'sheet-side-back' },
             ]}
           />
-          {imposedOutput?.scaleFactor !== undefined && imposedOutput.scaleFactor < 0.999 && (
+          {isScaled && imposedOutput?.scaleFactor !== undefined && (
             <QBadge tone="warn">Scale {(imposedOutput.scaleFactor * 100).toFixed(1)}%</QBadge>
           )}
           <PillDivider />

@@ -66,7 +66,7 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     }
 
     await page.getByTestId('settings-check-updates').click();
-    await expect(page.getByTestId('settings-update-result')).toContainText('up to date');
+    await expect(page.getByTestId('settings-update-result')).toContainText(/up to date/i);
     expect(releaseFetches).toBe(1);
 
     mockVersion = '2027.01.15';

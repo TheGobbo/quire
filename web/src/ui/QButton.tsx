@@ -56,12 +56,15 @@ export function QButton({
     .filter(Boolean)
     .join(' ');
 
+  const isDisabled = disabled || busy;
+
   return (
     <Button
       type={type}
-      disabled={disabled || busy}
+      disabled={isDisabled}
       aria-busy={busy ? true : undefined}
-      title={title}
+      title={isDisabled ? title : undefined}
+      data-q-tip={!isDisabled && title ? title : undefined}
       aria-label={ariaLabel}
       aria-pressed={active ? true : undefined}
       data-testid={testId}

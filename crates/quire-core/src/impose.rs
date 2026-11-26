@@ -31,6 +31,24 @@ pub enum FlipEdge {
     LongEdge,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlankPlacement {
+    /// Place all printer padding blanks at the end of the book (default).
+    #[default]
+    AllAtBack,
+    /// Split printer padding blanks roughly evenly between front and back.
+    Split,
+    /// Place most printer padding blanks at the front (~2/3 front, ~1/3 back).
+    MoreInFront,
+    /// Place most printer padding blanks at the back (~1/3 front, ~2/3 back).
+    MoreInBack,
+    /// Place all printer padding blanks at the front of the book.
+    AllAtFront,
+}
+
+pub const MAX_FLYLEAVES: usize = 8;
+
 /// Physical imposition specification (defaults to A4 duplex → A5 folio 16-page signatures).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImpositionSpec {
@@ -50,6 +68,15 @@ pub struct ImpositionSpec {
     /// Physical page progression direction (`ltr` = left-bound, `rtl` = right-bound).
     #[serde(default)]
     pub page_direction: PageDirection,
+    /// Where printer padding blank pages are placed relative to the book's text.
+    #[serde(default)]
+    pub blank_placement: BlankPlacement,
+    /// Extra blank flyleaves (1 leaf = 2 pages) placed at the very front of the first signature.
+    #[serde(default)]
+    pub front_flyleaves: usize,
+    /// Extra blank flyleaves (1 leaf = 2 pages) placed at the very back of the last signature.
+    #[serde(default)]
+    pub back_flyleaves: usize,
 }
 
 impl ImpositionSpec {
@@ -90,6 +117,18 @@ impl ImpositionSpec {
                 self.back_offset_y_mm
             ));
         }
+        if self.front_flyleaves > MAX_FLYLEAVES {
+            return Err(format!(
+                "front_flyleaves must be between 0 and {MAX_FLYLEAVES} (got {})",
+                self.front_flyleaves
+            ));
+        }
+        if self.back_flyleaves > MAX_FLYLEAVES {
+            return Err(format!(
+                "back_flyleaves must be between 0 and {MAX_FLYLEAVES} (got {})",
+                self.back_flyleaves
+            ));
+        }
         Ok(())
     }
 }
@@ -109,6 +148,9 @@ impl Default for ImpositionSpec {
             trim_marks: true,
             collation_marks: true,
             page_direction: PageDirection::Ltr,
+            blank_placement: BlankPlacement::AllAtBack,
+            front_flyleaves: 0,
+            back_flyleaves: 0,
         }
     }
 }
@@ -118,6 +160,14 @@ pub struct SignaturePlan {
     pub logical_pages: usize,
     pub padded_pages: usize,
     pub blank_pages: usize,
+    #[serde(default)]
+    pub front_flyleaf_pages: usize,
+    #[serde(default)]
+    pub back_flyleaf_pages: usize,
+    #[serde(default)]
+    pub leading_blank_pages: usize,
+    #[serde(default)]
+    pub trailing_blank_pages: usize,
     pub total_sheets: usize,
     /// Number of folded sheets per signature (each sheet = 4 folio pages).
     pub sheets_per_sig: Vec<usize>,
@@ -127,12 +177,33 @@ pub const MAX_SHEETS_PER_SIGNATURE: usize = 64;
 
 /// Computes folio signature layout with optional even balancing to avoid 1-sheet stub signatures.
 pub fn plan_signatures(logical_pages: usize, target_sheets: usize, balance: bool) -> SignaturePlan {
-    let target = target_sheets.clamp(1, MAX_SHEETS_PER_SIGNATURE);
-    let total_sheets = logical_pages.div_ceil(4).max(1);
-    let padded_pages = total_sheets * 4;
-    let blank_pages = padded_pages.saturating_sub(logical_pages);
+    let spec = ImpositionSpec {
+        sheets_per_signature: target_sheets,
+        balance_signatures: balance,
+        ..Default::default()
+    };
+    plan_signatures_for_spec(logical_pages, &spec)
+}
 
-    let sheets_per_sig = if !balance {
+/// Computes folio signature layout using full imposition settings (blank placement and flyleaves).
+pub fn plan_signatures_for_spec(logical_pages: usize, spec: &ImpositionSpec) -> SignaturePlan {
+    let target = spec.sheets_per_signature.clamp(1, MAX_SHEETS_PER_SIGNATURE);
+    let front_flyleaf_pages = spec.front_flyleaves.min(MAX_FLYLEAVES) * 2;
+    let back_flyleaf_pages = spec.back_flyleaves.min(MAX_FLYLEAVES) * 2;
+    let placed_pages = front_flyleaf_pages + logical_pages + back_flyleaf_pages;
+    let total_sheets = placed_pages.div_ceil(4).max(1);
+    let padded_pages = total_sheets * 4;
+    let blank_pages = padded_pages.saturating_sub(placed_pages);
+    let leading_blank_pages = match spec.blank_placement {
+        BlankPlacement::AllAtBack => 0,
+        BlankPlacement::MoreInBack => blank_pages / 3,
+        BlankPlacement::Split => blank_pages / 2,
+        BlankPlacement::MoreInFront => (blank_pages * 2).div_ceil(3),
+        BlankPlacement::AllAtFront => blank_pages,
+    };
+    let trailing_blank_pages = blank_pages.saturating_sub(leading_blank_pages);
+
+    let sheets_per_sig = if !spec.balance_signatures {
         let mut v = Vec::new();
         let mut rem = total_sheets;
         while rem > 0 {
@@ -154,6 +225,10 @@ pub fn plan_signatures(logical_pages: usize, target_sheets: usize, balance: bool
         logical_pages,
         padded_pages,
         blank_pages,
+        front_flyleaf_pages,
+        back_flyleaf_pages,
+        leading_blank_pages,
+        trailing_blank_pages,
         total_sheets,
         sheets_per_sig,
     }
@@ -184,12 +259,14 @@ pub fn build_folio_sides_with_direction(
 ) -> Vec<FolioSide> {
     let mut sides = Vec::with_capacity(plan.total_sheets * 2);
     let mut page_offset = 0usize;
+    let content_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
+    let content_end = content_start + plan.logical_pages;
 
     for (sig_index, &k) in plan.sheets_per_sig.iter().enumerate() {
         let sig_pages = k * 4;
         let map_page = |local: usize| -> Option<usize> {
             let global = page_offset + local;
-            (global < plan.logical_pages).then_some(global)
+            (global >= content_start && global < content_end).then(|| global - content_start)
         };
 
         for s in 0..k {
@@ -269,11 +346,7 @@ pub fn impose_folio_pdf(
 
     let source_page_ids: Vec<ObjectId> = page_map.into_values().collect();
     let logical_pages = source_page_ids.len();
-    let plan = plan_signatures(
-        logical_pages,
-        spec.sheets_per_signature,
-        spec.balance_signatures,
-    );
+    let plan = plan_signatures_for_spec(logical_pages, spec);
     let sides = build_folio_sides_with_direction(&plan, spec.page_direction);
 
     // 1. Convert each source /Page into a Form XObject in-place (preserving shared font/image refs).

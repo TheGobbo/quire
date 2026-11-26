@@ -11,6 +11,7 @@ export interface QInputProps {
   disabled?: boolean;
   type?: 'text' | 'search' | 'url' | 'password';
   ariaLabel?: string;
+  title?: string;
   testId?: string;
   className?: string;
 }
@@ -23,12 +24,17 @@ export function QInput({
   disabled = false,
   type = 'text',
   ariaLabel,
+  title,
   testId,
   className,
 }: QInputProps) {
   const id = useId();
   return (
-    <div className={`${styles.field} ${className ?? ''}`} data-q-slot="input-field">
+    <div
+      className={`${styles.field} ${className ?? ''}`}
+      data-q-slot="input-field"
+      data-q-tip={title ?? undefined}
+    >
       {label && (
         <label htmlFor={id} className={styles.fieldLabel}>
           {label}

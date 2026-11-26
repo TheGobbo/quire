@@ -19,6 +19,7 @@ export interface QNumberInputProps {
   unit?: string;
   disabled?: boolean;
   ariaLabel?: string;
+  title?: string;
   testId?: string;
   width?: number;
 }
@@ -33,10 +34,12 @@ export function QNumberInput({
   unit,
   disabled = false,
   ariaLabel,
+  title,
   testId,
   width,
 }: QNumberInputProps) {
   const id = useId();
+  const tipText = title ?? ariaLabel ?? label;
   return (
     <NumberInput
       value={value}
@@ -64,13 +67,14 @@ export function QNumberInput({
       }}
       className={styles.numRoot}
       data-q-slot="number-input"
+      data-q-tip={tipText}
     >
       {label && (
         <label htmlFor={id} className={styles.fieldLabel}>
           {label}
         </label>
       )}
-      <NumberInputGroup className={styles.numGroup} title={ariaLabel ?? label}>
+      <NumberInputGroup className={styles.numGroup}>
         <NumberInputControl
           id={id}
           aria-label={ariaLabel ?? label}

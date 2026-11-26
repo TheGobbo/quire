@@ -712,7 +712,7 @@
   left: 50%;
   transform: translate(-50%, -50%);
   z-index: 90;
-  width: min(580px, calc(100vw - 32px));
+  width: min(620px, calc(100vw - 32px));
   max-height: calc(100vh - 48px);
   display: flex;
   flex-direction: column;
@@ -720,12 +720,21 @@
   color: var(--q-ink-primary);
   border: 1px solid var(--q-border-strong);
   border-radius: var(--q-radius-lg);
-  box-shadow: var(--q-shadow-md);
+  box-shadow: var(--q-shadow-lg);
   overflow: hidden;
 }
 
+.dialogSm {
+  width: min(460px, calc(100vw - 32px));
+}
+
 .dialogWide {
-  width: min(760px, calc(100vw - 32px));
+  width: min(880px, calc(100vw - 40px));
+}
+
+.dialogXl {
+  width: min(1160px, calc(100vw - 48px));
+  height: min(82vh, 760px);
 }
 
 .dialogHeader {
@@ -794,6 +803,36 @@
   border-radius: var(--q-radius-xs);
   box-shadow: var(--q-shadow-sm);
   pointer-events: none;
+}
+
+.hoverTip {
+  position: fixed;
+  z-index: 220;
+  inset: auto;
+  margin: 0;
+  border: 0;
+  max-width: 240px;
+  padding: 5px 9px;
+  border-radius: var(--q-radius-xs);
+  background: var(--q-ink-primary);
+  color: var(--q-bg-surface);
+  font-size: var(--q-text-xs);
+  line-height: 1.35;
+  text-align: center;
+  box-shadow: var(--q-shadow-md);
+  pointer-events: none;
+  overflow: visible;
+  animation: q-tip-in 110ms ease-out;
+}
+
+.hoverTip::backdrop {
+  display: none;
+}
+
+@keyframes q-tip-in {
+  from {
+    opacity: 0;
+  }
 }
 
 /* Tree */

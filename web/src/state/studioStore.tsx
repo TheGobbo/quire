@@ -39,14 +39,16 @@ import type {
   TypographyPatch,
   VolumeSettingsView,
 } from '@/client/types';
-import { nextSpreadStart, prevSpreadStart } from '@/features/canvas/spreadMath';
+import { nextSpreadStart, prevSpreadStart, sheetIndexForPage } from '@/features/canvas/spreadMath';
+import { collectLeafIds, findNodeSummary } from '@/state/structureTree';
 import { useI18n } from '@/i18n';
 import { useTheme } from '@/theme/ThemeProvider';
 import type { ToastNotice } from '@/ui';
 
-/** Bundled original tutorial book (see `web/scripts/build-tutorial-epub.mjs`). */
-export const TUTORIAL_BOOK_URL = '/samples/pip-the-bindery-mouse.epub';
-export const TUTORIAL_STEP_COUNT = 6;
+/** Bundled public-domain 1910 tutorial book (George Haven Putnam / Robert Gaston Herbert). */
+export const TUTORIAL_BOOK_URL = '/samples/little-gingerbread-man.epub';
+export const TUTORIAL_BOOK_COVER_URL = '/samples/little-gingerbread-man-cover.jpg';
+export const TUTORIAL_STEP_COUNT = 9;
 /** Pages rendered by the instant chapter preview (engine caps this at 20). */
 const PREVIEW_PAGES = 6;
 /** Problems kept in the in-memory Diagnostics log. */
@@ -96,7 +98,17 @@ export type RibbonTabId = 'file' | 'structure' | 'edit' | 'typeset' | 'impose';
 export type CanvasViewMode = 'spread' | 'edit' | 'imposed';
 export type InspectorTabId = 'trailing' | 'widows' | 'images' | 'warnings';
 export type LeftPaneTab = 'literary' | 'physical';
+export type RightToolPanel = 'smart' | 'find' | null;
 export type AppRoute = 'studio' | 'download';
+
+export interface SpotlightTarget {
+  selector: string;
+  label?: string;
+}
+
+export interface ExportPreflightState {
+  kind: 'reading' | 'imposed';
+}
 
 export type CompileState = 'idle' | 'compiling' | 'imposing' | 'ready' | 'error';
 
@@ -121,6 +133,15 @@ export interface StudioState {
   bookshelfOpen: boolean;
   assetsOpen: boolean;
   imagesModalOpen: boolean;
+  bookOptionsOpen: boolean;
+  rightToolPanel: RightToolPanel;
+  commandPaletteOpen: boolean;
+  spotlight: SpotlightTarget | null;
+  exportPreflight: ExportPreflightState | null;
+  selectedImageAssetId: string | null;
+  smartTypographyCount: number;
+  sawBookOptions: boolean;
+  renamedNodeCount: number;
 
   structure: StructureReport | null;
   treeLimit: number;
@@ -155,6 +176,10 @@ export interface StudioState {
   previewSpreadPage: number;
   /** Index of the active Guided Tour step, or null when the tour is not running. */
   tourStep: number | null;
+  /** Incremented every time a fresh tutorial starts so tour refs/checklists always reset. */
+  tourRunId: number;
+  /** Block scrolled into focus from Smart Typography / Find & Replace diff cards. */
+  focusedBlock: { nodeId: number; blockIndex: number; token: number } | null;
   tutorialConfirmOpen: boolean;
   /** Failed operations this session, newest first (in memory only; shown in Settings → Diagnostics). */
   problemLog: ProblemEntry[];
@@ -178,7 +203,16 @@ export interface StudioActions {
   setBookshelfOpen: (open: boolean) => void;
   setAssetsOpen: (open: boolean) => void;
   /** Opening the Illustrations gallery re-reads the image list first. */
-  setImagesModalOpen: (open: boolean) => void;
+  setImagesModalOpen: (open: boolean, focusAssetId?: string | null) => void;
+  setBookOptionsOpen: (open: boolean) => void;
+  setRightToolPanel: (panel: RightToolPanel) => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  pulseSpotlight: (selector: string, label?: string) => void;
+  clearSpotlight: () => void;
+  requestExportPdf: (kind: 'reading' | 'imposed') => void;
+  confirmExportPreflight: () => Promise<void>;
+  cancelExportPreflight: () => void;
+  setSelectedImageAssetId: (assetId: string | null) => void;
   setActiveSpreadPage: (page: number) => void;
   setActiveSheetIndex: (idx: number) => void;
   setPreviewSpreadPage: (page: number) => void;
@@ -212,6 +246,8 @@ export interface StudioActions {
    * to the chapter's first page, otherwise the chapter is previewed.
    */
   selectNode: (nodeId: number, switchToEdit?: boolean) => Promise<void>;
+  jumpToBlock: (nodeId: number, blockIndex: number) => Promise<void>;
+  excludeBoilerplate: () => Promise<void>;
   loadMoreBlocks: () => Promise<void>;
   jumpToPageChapter: (pageNumber: number) => Promise<void>;
 
@@ -321,6 +357,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const clientRef = useRef<QuireClient | null>(null);
   const toastSeq = useRef(1);
   const draftTimerRef = useRef<number | null>(null);
+  const imposeTimerRef = useRef<number | null>(null);
+  const imposeSeqRef = useRef(0);
+  const canvasViewRef = useRef<CanvasViewMode>('spread');
+  const imposedOutputRef = useRef<ImposedOutput | null>(null);
 
   const [ready, setReady] = useState(false);
   const [initError, setInitError] = useState<string | null>(null);
@@ -345,6 +385,40 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [bookshelfOpen, setBookshelfOpen] = useState(false);
   const [assetsOpen, setAssetsOpen] = useState(false);
   const [imagesModalOpen, setImagesModalOpenState] = useState(false);
+  const [bookOptionsOpen, setBookOptionsOpenState] = useState(false);
+  const [rightToolPanel, setRightToolPanel] = useState<RightToolPanel>(null);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [spotlight, setSpotlight] = useState<SpotlightTarget | null>(null);
+  const spotlightTimerRef = useRef<number | null>(null);
+  const [exportPreflight, setExportPreflight] = useState<ExportPreflightState | null>(null);
+  const [selectedImageAssetId, setSelectedImageAssetId] = useState<string | null>(null);
+  const [smartTypographyCount, setSmartTypographyCount] = useState(0);
+  const [sawBookOptions, setSawBookOptions] = useState(false);
+  const [renamedNodeCount, setRenamedNodeCount] = useState(0);
+
+  const setBookOptionsOpen = useCallback((open: boolean) => {
+    setBookOptionsOpenState(open);
+    if (open) setSawBookOptions(true);
+  }, []);
+
+  const clearSpotlight = useCallback(() => {
+    if (spotlightTimerRef.current !== null) {
+      window.clearTimeout(spotlightTimerRef.current);
+      spotlightTimerRef.current = null;
+    }
+    setSpotlight(null);
+  }, []);
+
+  const pulseSpotlight = useCallback((selector: string, label?: string) => {
+    if (spotlightTimerRef.current !== null) {
+      window.clearTimeout(spotlightTimerRef.current);
+    }
+    setSpotlight({ selector, label });
+    spotlightTimerRef.current = window.setTimeout(() => {
+      spotlightTimerRef.current = null;
+      setSpotlight(null);
+    }, 4500);
+  }, []);
 
   const [structure, setStructure] = useState<StructureReport | null>(null);
   const [treeLimit, setTreeLimit] = useState(200);
@@ -376,6 +450,12 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [explicitSplitsOpen, setExplicitSplitsOpen] = useState(false);
   const [previewSpreadPage, setPreviewSpreadPage] = useState(1);
   const [tourStep, setTourStep] = useState<number | null>(null);
+  const [tourRunId, setTourRunId] = useState(0);
+  const [focusedBlock, setFocusedBlock] = useState<{
+    nodeId: number;
+    blockIndex: number;
+    token: number;
+  } | null>(null);
   const [tutorialConfirmOpen, setTutorialConfirmOpen] = useState(false);
   const [dismissedOversize, setDismissedOversize] = useState<string | null>(null);
 
@@ -512,7 +592,17 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       setDiagnostics(null);
       setCompiledPdfBytes(null);
       setImposedOutput(null);
+      imposedOutputRef.current = null;
+      if (imposeTimerRef.current !== null) {
+        window.clearTimeout(imposeTimerRef.current);
+        imposeTimerRef.current = null;
+      }
       setChapterPreview(null);
+      setSmartTypographyCount(0);
+      setSawBookOptions(false);
+      setRenamedNodeCount(0);
+      setRightToolPanel(null);
+      setSelectedImageAssetId(null);
       setCompileState('idle');
       setLastError(null);
       setActiveSpreadPage(1);
@@ -624,9 +714,19 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
       window.removeEventListener('beforeunload', onBeforeUnload);
       if (draftTimerRef.current !== null) window.clearTimeout(draftTimerRef.current);
+      if (imposeTimerRef.current !== null) window.clearTimeout(imposeTimerRef.current);
+      if (spotlightTimerRef.current !== null) window.clearTimeout(spotlightTimerRef.current);
       void clientRef.current?.dispose();
     };
   }, [connectClient]);
+
+  useEffect(() => {
+    canvasViewRef.current = canvasView;
+  }, [canvasView]);
+
+  useEffect(() => {
+    imposedOutputRef.current = imposedOutput;
+  }, [imposedOutput]);
 
   const runAction = useCallback(
     async <T,>(fn: (client: QuireClient) => Promise<T>, busy?: string): Promise<T | null> => {
@@ -736,22 +836,60 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
 
   const selectVolume = useCallback(
     async (volumeId: number) => {
+      const targetVol = structure?.volumes.find((v) => v.volume_id === volumeId);
+      const firstNode = targetVol?.first_node ?? null;
+      // Clicking the already-active volume resets cleanly to its start without discarding compiled output.
+      if (volumeId === activeVolumeId && (compiledPdfBytes || imposedOutput)) {
+        setActiveSpreadPage(1);
+        setPreviewSpreadPage(1);
+        setActiveSheetIndex(0);
+        if (firstNode !== null) {
+          setSelectedNodeId(firstNode);
+          await runAction(async (client) => {
+            setActiveChapter(await client.readChapter(firstNode, 0, 80));
+          });
+        }
+        return;
+      }
+
       await runAction(async (client) => {
         setActiveVolumeId(volumeId);
         setDiagnostics(null);
         setCompiledPdfBytes(null);
         setImposedOutput(null);
+        imposedOutputRef.current = null;
+        if (imposeTimerRef.current !== null) {
+          window.clearTimeout(imposeTimerRef.current);
+          imposeTimerRef.current = null;
+        }
         setCompileState('idle');
         setActiveSpreadPage(1);
         setActiveSheetIndex(0);
+        if (firstNode !== null) setSelectedNodeId(firstNode);
         const [settings, imgs] = await Promise.all([
           client.getVolumeSettings(volumeId),
           client.inspectImages(volumeId),
         ]);
         setVolumeSettings(settings);
         setImages(imgs);
+        if (firstNode !== null) {
+          try {
+            setActiveChapter(await client.readChapter(firstNode, 0, 80));
+          } catch {
+            setActiveChapter(null);
+          }
+        }
+        if (canvasViewRef.current === 'imposed') {
+          const compiled = await client.compileBook(volumeId);
+          setDiagnostics(compiled.diagnostics);
+          setCompiledPdfBytes(compiled.pdfBytes);
+          const imposed = await client.imposePdf(volumeId);
+          setImposedOutput(imposed);
+          setCompileState('ready');
+          return;
+        }
         try {
-          const prev = await client.previewChapterSvg(volumeId, undefined, PREVIEW_PAGES);
+          const prev = await client.previewChapterSvg(volumeId, firstNode ?? undefined, PREVIEW_PAGES);
           setChapterPreview(prev);
           setPreviewSpreadPage(1);
         } catch {
@@ -759,35 +897,83 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         }
       }, t('busy.openVolume', { id: volumeId }));
     },
-    [runAction, t],
+    [activeVolumeId, compiledPdfBytes, imposedOutput, structure?.volumes, runAction, t],
   );
 
   const selectNode = useCallback(
     async (nodeId: number, switchToEdit = false) => {
       setSelectedNodeId(nodeId);
       if (switchToEdit) setCanvasView('edit');
-      const inSpread = !switchToEdit && canvasView === 'spread';
+      const targetView: CanvasViewMode = switchToEdit ? 'edit' : canvasView;
       const compiled = Boolean(compiledPdfBytes && diagnostics);
-      if (inSpread && compiled) {
-        const chapter = diagnostics?.chapters.find((c) => c.node_id === nodeId);
-        if (chapter) setActiveSpreadPage(chapter.start_page);
+
+      // Resolve leaf node for container items so jumping to a Part/Volume lands on its first chapter.
+      const summary = structure ? findNodeSummary(structure.tree, nodeId) : null;
+      const leafId =
+        summary && summary.children.length > 0
+          ? (collectLeafIds(summary.children)[0] ?? nodeId)
+          : nodeId;
+      const chapterMetric = diagnostics?.chapters.find((c) => c.node_id === leafId);
+
+      if (targetView === 'spread' && compiled && chapterMetric) {
+        setActiveSpreadPage(chapterMetric.start_page);
+      } else if (targetView === 'imposed') {
+        if (chapterMetric && imposedOutput?.plan) {
+          const sheetIdx = sheetIndexForPage(imposedOutput.plan, chapterMetric.start_page);
+          if (sheetIdx !== null) {
+            setActiveSheetIndex(sheetIdx);
+            const sheetNum = Math.floor(sheetIdx / 2) + 1;
+            const side = sheetIdx % 2 === 0 ? t('canvas.sheetFront') : t('canvas.sheetBack');
+            pushToast('neutral', `${chapterMetric.title} · p. ${chapterMetric.start_page} (Sheet ${sheetNum}, ${side})`);
+          }
+        } else {
+          // Not compiled/imposed yet: switch to Spread so the chapter is visibly shown.
+          setCanvasView('spread');
+        }
       }
-      const previewIt = inSpread && !compiled;
+
+      const previewIt =
+        (targetView === 'spread' || (targetView === 'imposed' && !chapterMetric)) && !compiled;
       await withBusy(previewIt ? t('busy.preview') : t('busy.openChapter'), async () => {
         await runAction(async (client) => {
-          setActiveChapter(await client.readChapter(nodeId, 0, 80));
+          setActiveChapter(await client.readChapter(leafId, 0, 80));
         });
         const client = clientRef.current;
         if (!previewIt || !client) return;
         try {
-          setChapterPreview(await client.previewChapterSvg(activeVolumeId, nodeId, PREVIEW_PAGES));
+          setChapterPreview(await client.previewChapterSvg(activeVolumeId, leafId, PREVIEW_PAGES));
           setPreviewSpreadPage(1);
         } catch {
           // A chapter outside the active volume has no preview; the spread keeps what it shows.
         }
       });
     },
-    [canvasView, compiledPdfBytes, diagnostics, activeVolumeId, runAction, withBusy, t],
+    [
+      canvasView,
+      compiledPdfBytes,
+      diagnostics,
+      imposedOutput,
+      structure,
+      activeVolumeId,
+      runAction,
+      withBusy,
+      pushToast,
+      t,
+    ],
+  );
+
+  const jumpToBlock = useCallback(
+    async (nodeId: number, blockIndex: number) => {
+      setSelectedNodeId(nodeId);
+      setCanvasView('edit');
+      const needed = Math.max(80, blockIndex + 20);
+      await runAction(async (client) => {
+        const ch = await client.readChapter(nodeId, 0, needed);
+        setActiveChapter(ch);
+      });
+      setFocusedBlock({ nodeId, blockIndex, token: Date.now() });
+    },
+    [runAction],
   );
 
   const loadMoreBlocks = useCallback(async () => {
@@ -830,7 +1016,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       try {
         const prev = await client.previewChapterSvg(volId, nodeId ?? undefined, PREVIEW_PAGES);
         setChapterPreview(prev);
-          setPreviewSpreadPage(1);
+        const pageCount = prev.svgs?.length ?? prev.rendered_pages ?? 1;
+        setPreviewSpreadPage((cur) => Math.max(1, Math.min(cur, pageCount || 1)));
       } catch {
         // Keep settings applied even if selected node isn't in active volume.
       }
@@ -857,16 +1044,71 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       await runAction(async (client) => {
         const updated = await client.setImposition(activeVolumeId, patch);
         setVolumeSettings(updated);
-        setImposedOutput(null);
-        // Clear stale compiled signature plan so status bar immediately reflects updated sheet/sig plan.
-        setDiagnostics(null);
-        setCompileState('idle');
         const report = await client.inspectStructure(0, treeLimit);
         setStructure(report);
         scheduleDraftSnapshot(report.title);
+
+        if (patch.page_direction !== undefined) {
+          await invalidateCompiled(true, activeVolumeId, selectedNodeId);
+          return;
+        }
+
+        const shouldAutoImpose =
+          canvasViewRef.current === 'imposed' || imposedOutputRef.current !== null;
+        if (!shouldAutoImpose) {
+          setImposedOutput(null);
+          return;
+        }
+
+        // Coalesce rapid clicks/steppers and re-impose in place without wiping the sheet stage.
+        if (imposeTimerRef.current !== null) {
+          window.clearTimeout(imposeTimerRef.current);
+        }
+        const seq = ++imposeSeqRef.current;
+        const volId = activeVolumeId;
+        imposeTimerRef.current = window.setTimeout(() => {
+          imposeTimerRef.current = null;
+          void (async () => {
+            const c = clientRef.current;
+            if (!c || seq !== imposeSeqRef.current) return;
+            setCompileState('imposing');
+            try {
+              const imposed = await c.imposePdf(volId);
+              if (seq !== imposeSeqRef.current) return;
+              setImposedOutput(imposed);
+              setActiveSheetIndex((idx) =>
+                imposed.outputPdfPages
+                  ? Math.max(0, Math.min(imposed.outputPdfPages - 1, idx))
+                  : idx,
+              );
+              setDiagnostics((prev) => {
+                if (!prev || !imposed.plan) return prev;
+                const est = report.volumes.find((v) => v.volume_id === volId);
+                return {
+                  ...prev,
+                  signature_plan: imposed.plan,
+                  estimated_spine_mm: est?.estimated_spine_mm ?? prev.estimated_spine_mm,
+                };
+              });
+              setCompileState('ready');
+            } catch (err) {
+              if (seq !== imposeSeqRef.current) return;
+              setCompileState('error');
+              reportProblem(err instanceof Error ? err.message : String(err), null);
+            }
+          })();
+        }, 160);
       });
     },
-    [activeVolumeId, treeLimit, runAction, scheduleDraftSnapshot],
+    [
+      activeVolumeId,
+      selectedNodeId,
+      treeLimit,
+      runAction,
+      scheduleDraftSnapshot,
+      invalidateCompiled,
+      reportProblem,
+    ],
   );
 
   const compileActiveVolume = useCallback(async () => {
@@ -1037,6 +1279,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
           );
         } else if (report.blocks_modified > 0 || report.titles_modified > 0) {
           setDryRunSummary(null);
+          setSmartTypographyCount((n) => n + 1);
           await refreshStructureAndSettings();
           if (selectedNodeId !== null) {
             setActiveChapter(await client.readChapter(selectedNodeId, 0, 80));
@@ -1148,6 +1391,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     async (nodeId: number, title?: string, kind?: NodeKind) => {
       await runAction(async (client) => {
         await client.updateNode(nodeId, title, kind);
+        setRenamedNodeCount((n) => n + 1);
         await refreshStructureAndSettings();
         if (selectedNodeId === nodeId) {
           setActiveChapter(await client.readChapter(nodeId, 0, 80));
@@ -1160,8 +1404,11 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   );
 
   const setImagesModalOpen = useCallback(
-    (open: boolean) => {
+    (open: boolean, focusAssetId?: string | null) => {
       setImagesModalOpenState(open);
+      if (focusAssetId !== undefined) {
+        setSelectedImageAssetId(focusAssetId);
+      }
       const client = clientRef.current;
       if (!open || !client) return;
       client.inspectImages(activeVolumeId).then(setImages, () => {
@@ -1349,14 +1596,18 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
 
   const startTutorial = useCallback(async () => {
     setTutorialConfirmOpen(false);
+    setInspectorOpen(false);
+    setBookOptionsOpenState(false);
+    setImagesModalOpenState(false);
+    setRightToolPanel(null);
     // One busy span covers download + import so the canvas card does not blink between them.
     await withBusy(t('busy.tutorial'), async () => {
       let file: File;
       try {
-        const resp = await fetch(TUTORIAL_BOOK_URL);
+        const resp = await fetch(TUTORIAL_BOOK_URL, { cache: 'no-store' });
         if (!resp.ok) throw new Error(`HTTP ${resp.status} for ${TUTORIAL_BOOK_URL}`);
         const blob = await resp.blob();
-        file = new File([blob], 'pip-the-bindery-mouse.epub', { type: 'application/epub+zip' });
+        file = new File([blob], 'little-gingerbread-man.epub', { type: 'application/epub+zip' });
       } catch (err) {
         reportProblem(
           err instanceof Error ? err.message : String(err),
@@ -1367,10 +1618,71 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       }
       if (await importEpub(file)) {
         setCanvasView('spread');
+        setTourRunId((n) => n + 1);
         setTourStep(0);
       }
     });
   }, [withBusy, importEpub, reportProblem, t]);
+
+  const requestExportPdf = useCallback(
+    (kind: 'reading' | 'imposed') => {
+      const hasWarnings =
+        (diagnostics?.short_trailing_pages.length ?? 0) +
+          (diagnostics?.widows_and_orphans.length ?? 0) +
+          (diagnostics?.image_warnings.length ?? 0) +
+          (diagnostics?.warnings.length ?? 0) +
+          (imposedOutput?.warnings.length ?? 0) +
+          images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden').length >
+        0;
+      if (hasWarnings) {
+        setExportPreflight({ kind });
+        return;
+      }
+      if (kind === 'reading') {
+        void downloadReadingPdf();
+      } else {
+        void imposeActiveVolume(true);
+      }
+    },
+    [diagnostics, imposedOutput?.warnings, images, downloadReadingPdf, imposeActiveVolume],
+  );
+
+  const confirmExportPreflight = useCallback(async () => {
+    const kind = exportPreflight?.kind;
+    setExportPreflight(null);
+    if (kind === 'reading') {
+      await downloadReadingPdf();
+    } else if (kind === 'imposed') {
+      await imposeActiveVolume(true);
+    }
+  }, [exportPreflight?.kind, downloadReadingPdf, imposeActiveVolume]);
+
+  const cancelExportPreflight = useCallback(() => {
+    setExportPreflight(null);
+  }, []);
+
+  const excludeBoilerplate = useCallback(async () => {
+    if (!structure || structure.boilerplate_candidates.length === 0) return;
+    const bp = new Set(structure.boilerplate_candidates.map((b) => b.node_id));
+    const allLeaves = collectLeafIds(structure.tree);
+    const keep = allLeaves.filter((id) => !bp.has(id));
+    if (keep.length === 0) {
+      pushToast('warn', 'Cannot exclude all chapters in the book');
+      return;
+    }
+    await runAction(async (client) => {
+      await client.setPhysicalSplits([
+        {
+          title: structure.title || 'Untitled',
+          author_line: structure.authors[0],
+          node_ids: keep,
+        },
+      ]);
+      await refreshStructureAndSettings(1);
+      await invalidateCompiled(true, 1, keep[0] ?? null);
+      pushToast('ok', `Excluded ${bp.size} boilerplate section${bp.size === 1 ? '' : 's'} from print`);
+    }, t('busy.splits'));
+  }, [structure, runAction, refreshStructureAndSettings, invalidateCompiled, pushToast, t]);
 
   const requestTutorial = useCallback(() => {
     if (structure) {
@@ -1400,6 +1712,15 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       bookshelfOpen,
       assetsOpen,
       imagesModalOpen,
+      bookOptionsOpen,
+      rightToolPanel,
+      commandPaletteOpen,
+      spotlight,
+      exportPreflight,
+      selectedImageAssetId,
+      smartTypographyCount,
+      sawBookOptions,
+      renamedNodeCount,
       structure,
       treeLimit,
       activeVolumeId,
@@ -1426,6 +1747,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       explicitSplitsOpen,
       previewSpreadPage,
       tourStep,
+      tourRunId,
+      focusedBlock,
       tutorialConfirmOpen,
       dismissedOversize,
       problemLog,
@@ -1443,6 +1766,15 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       setBookshelfOpen,
       setAssetsOpen,
       setImagesModalOpen,
+      setBookOptionsOpen,
+      setRightToolPanel,
+      setCommandPaletteOpen,
+      pulseSpotlight,
+      clearSpotlight,
+      requestExportPdf,
+      confirmExportPreflight,
+      cancelExportPreflight,
+      setSelectedImageAssetId,
       setActiveSpreadPage,
       setActiveSheetIndex,
       setPreviewSpreadPage,
@@ -1468,6 +1800,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       loadMoreTreeNodes,
       selectVolume,
       selectNode,
+      jumpToBlock,
+      excludeBoilerplate,
       loadMoreBlocks,
       jumpToPageChapter,
       updateTypography,
@@ -1521,6 +1855,15 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       bookshelfOpen,
       assetsOpen,
       imagesModalOpen,
+      bookOptionsOpen,
+      rightToolPanel,
+      commandPaletteOpen,
+      spotlight,
+      exportPreflight,
+      selectedImageAssetId,
+      smartTypographyCount,
+      sawBookOptions,
+      renamedNodeCount,
       structure,
       treeLimit,
       activeVolumeId,
@@ -1547,6 +1890,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       explicitSplitsOpen,
       previewSpreadPage,
       tourStep,
+      tourRunId,
+      focusedBlock,
       tutorialConfirmOpen,
       dismissedOversize,
       problemLog,
@@ -1562,6 +1907,12 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       setRibbonTab,
       setRibbonCollapsed,
       setImagesModalOpen,
+      setBookOptionsOpen,
+      pulseSpotlight,
+      clearSpotlight,
+      requestExportPdf,
+      confirmExportPreflight,
+      cancelExportPreflight,
       pushToast,
       dismissToast,
       importEpub,
@@ -1572,6 +1923,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       loadMoreTreeNodes,
       selectVolume,
       selectNode,
+      jumpToBlock,
+      excludeBoilerplate,
       loadMoreBlocks,
       jumpToPageChapter,
       updateTypography,

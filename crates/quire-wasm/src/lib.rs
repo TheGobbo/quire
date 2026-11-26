@@ -573,6 +573,9 @@ pub fn compile_and_impose_epub(
                     trim_marks: Some(imp.trim_marks),
                     collation_marks: Some(imp.collation_marks),
                     page_direction: Some(imp.page_direction),
+                    blank_placement: Some(imp.blank_placement),
+                    front_flyleaves: Some(imp.front_flyleaves),
+                    back_flyleaves: Some(imp.back_flyleaves),
                     paper_caliper_mm: None,
                 },
             )

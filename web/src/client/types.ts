@@ -14,6 +14,12 @@ export type ChapterHeadingStyle = 'centered' | 'left' | 'ornamental';
 export type FolioPosition = 'bottom_center' | 'bottom_outer' | 'top_outer';
 export type TocStyle = 'classic' | 'clean' | 'compact';
 export type FlipEdge = 'short_edge' | 'long_edge';
+export type BlankPlacement =
+  | 'all_at_back'
+  | 'split'
+  | 'more_in_front'
+  | 'more_in_back'
+  | 'all_at_front';
 export type ImagePlacement = 'inline' | 'full_page_plate' | 'hidden';
 export type DpiSeverity = 'ok' | 'low' | 'critical';
 
@@ -82,12 +88,19 @@ export interface ImpositionSpec {
   trim_marks: boolean;
   collation_marks: boolean;
   page_direction: PageDirection;
+  blank_placement: BlankPlacement;
+  front_flyleaves: number;
+  back_flyleaves: number;
 }
 
 export interface SignaturePlan {
   logical_pages: number;
   padded_pages: number;
   blank_pages: number;
+  front_flyleaf_pages?: number;
+  back_flyleaf_pages?: number;
+  leading_blank_pages?: number;
+  trailing_blank_pages?: number;
   total_sheets: number;
   sheets_per_sig: number[];
 }
@@ -297,6 +310,9 @@ export interface ImpositionPatch {
   trim_marks?: boolean;
   collation_marks?: boolean;
   page_direction?: PageDirection;
+  blank_placement?: BlankPlacement;
+  front_flyleaves?: number;
+  back_flyleaves?: number;
   paper_caliper_mm?: number;
 }
 

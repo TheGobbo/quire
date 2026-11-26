@@ -1,4 +1,4 @@
-import type { PageDirection } from '@/client/types';
+import type { PageDirection, SignaturePlan } from '@/client/types';
 
 /**
  * Facing-page geometry for a bound book.
@@ -58,4 +58,39 @@ export function spreadCount(numPages: number): number {
 export function spreadIndex(page: number, numPages: number): number {
   const start = spreadStart(page, numPages);
   return start === 1 ? 1 : start / 2 + 1;
+}
+
+/**
+ * Returns the 0-based imposed PDF side index (0 = Sheet 1 Front, 1 = Sheet 1 Back, …)
+ * containing 1-based logical `pageNumber` under folio signature folding, or null if out of range.
+ */
+export function sheetIndexForPage(plan: SignaturePlan, pageNumber: number): number | null {
+  if (pageNumber < 1 || pageNumber > plan.logical_pages) return null;
+  const contentOffset = (plan.front_flyleaf_pages ?? 0) + (plan.leading_blank_pages ?? 0);
+  const physicalPage = contentOffset + pageNumber;
+  if (physicalPage < 1 || physicalPage > plan.padded_pages) return null;
+  let pageBase = 1;
+  let sheetBase = 0;
+  for (const sheets of plan.sheets_per_sig) {
+    const sigPages = sheets * 4;
+    if (physicalPage < pageBase + sigPages) {
+      const rel = physicalPage - pageBase; // 0 .. sigPages - 1
+      for (let k = 0; k < sheets; k++) {
+        const frontLeft = sigPages - 1 - 2 * k;
+        const frontRight = 2 * k;
+        if (rel === frontLeft || rel === frontRight) {
+          return (sheetBase + k) * 2;
+        }
+        const backLeft = 2 * k + 1;
+        const backRight = sigPages - 2 - 2 * k;
+        if (rel === backLeft || rel === backRight) {
+          return (sheetBase + k) * 2 + 1;
+        }
+      }
+      return sheetBase * 2;
+    }
+    pageBase += sigPages;
+    sheetBase += sheets;
+  }
+  return null;
 }

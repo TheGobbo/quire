@@ -6,6 +6,7 @@ import {
   PanelLeft,
   Power,
   Redo2,
+  Search,
   Settings,
   Sun,
   Undo2,
@@ -57,19 +58,23 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
           size="xs"
           icon={<PanelLeft size={15} />}
           ariaLabel={t('pane.collapse')}
+          title={t('tip.leftPane')}
           testId="toggle-left-pane"
           active={leftPaneOpen && Boolean(structure)}
           disabled={!structure}
           onClick={() => setLeftPaneOpen(!leftPaneOpen)}
         />
       )}
-      <span className={styles.brandMark}>
-        <img src="/favicon.svg" alt="" className={styles.brandIcon} />
-        <span>{t('app.name')}</span>
-      </span>
-      <span className={styles.projectTitle} data-testid="project-title" title={structure?.title}>
-        {structure?.title ?? t('app.untitled')}
-      </span>
+      {bare && (
+        <span className={styles.brandMark}>
+          <span>{t('app.name')}</span>
+        </span>
+      )}
+      {!bare && (
+        <span className={styles.projectTitle} data-testid="project-title" title={structure?.title}>
+          {structure?.title ?? t('app.name')}
+        </span>
+      )}
       {!bare && (
         <>
           <QButton
@@ -112,6 +117,7 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
     canvasView,
     setCanvasView,
     setSettingsOpen,
+    setCommandPaletteOpen,
     shutdownLocalServer,
     busyLabel,
     setRibbonTab,
@@ -138,22 +144,38 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
                 value: 'spread',
                 label: t('topbar.viewSpread'),
                 icon: <BookOpen size={13} />,
+                title: t('tip.viewSpread'),
                 testId: 'view-mode-spread',
               },
               {
                 value: 'edit',
                 label: t('topbar.viewEdit'),
                 icon: <FileEdit size={13} />,
+                title: t('tip.viewEdit'),
                 testId: 'view-mode-edit',
               },
               {
                 value: 'imposed',
                 label: t('topbar.viewImposed'),
                 icon: <Layers size={13} />,
+                title: t('tip.viewImposed'),
                 testId: 'view-mode-imposed',
               },
             ]}
           />
+        )}
+        {!bare && (
+          <QButton
+            variant="ghost"
+            size="xs"
+            icon={<Search size={14} />}
+            ariaLabel={t('palette.trigger')}
+            title={t('palette.triggerHint')}
+            testId="btn-command-palette"
+            onClick={() => setCommandPaletteOpen(true)}
+          >
+            <span className={styles.kbdHint}>Ctrl+K</span>
+          </QButton>
         )}
         <QButton
           variant="ghost"
@@ -168,6 +190,7 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
           variant="ghost"
           size="xs"
           icon={<Settings size={14} />}
+          title={t('tip.settings')}
           testId="btn-settings"
           onClick={() => setSettingsOpen(true)}
         >

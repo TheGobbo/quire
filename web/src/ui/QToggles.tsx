@@ -17,12 +17,13 @@ export interface QSwitchProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
   disabled?: boolean;
+  title?: string;
   testId?: string;
 }
 
-export function QSwitch({ label, checked, onChange, disabled = false, testId }: QSwitchProps) {
+export function QSwitch({ label, checked, onChange, disabled = false, title, testId }: QSwitchProps) {
   return (
-    <label className={styles.switchRow} data-q-slot="switch">
+    <label className={styles.switchRow} data-q-slot="switch" data-q-tip={title ?? undefined}>
       <Switch
         checked={checked}
         disabled={disabled}
@@ -43,6 +44,7 @@ export interface QCheckboxProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
   disabled?: boolean;
+  title?: string;
   testId?: string;
   /** Keep the label for assistive tech and agents but do not draw it. */
   hideLabel?: boolean;
@@ -53,11 +55,12 @@ export function QCheckbox({
   checked,
   onChange,
   disabled = false,
+  title,
   testId,
   hideLabel = false,
 }: QCheckboxProps) {
   return (
-    <label className={styles.checkboxRow} data-q-slot="checkbox">
+    <label className={styles.checkboxRow} data-q-slot="checkbox" data-q-tip={title ?? undefined}>
       <Checkbox
         checked={checked}
         disabled={disabled}
@@ -84,6 +87,7 @@ export interface QSliderProps {
   step?: number;
   displayValue?: string;
   disabled?: boolean;
+  title?: string;
   testId?: string;
 }
 
@@ -96,6 +100,7 @@ export function QSlider({
   step = 1,
   displayValue,
   disabled = false,
+  title,
   testId,
 }: QSliderProps) {
   const pct = max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0;
@@ -114,6 +119,7 @@ export function QSlider({
       }}
       className={styles.sliderRoot}
       data-q-slot="slider"
+      data-q-tip={title ?? undefined}
     >
       <div className={styles.sliderHeader}>
         <span>{label}</span>
@@ -140,6 +146,7 @@ export interface QSegmentedOption<T extends string = string> {
   label: string;
   icon?: React.ReactNode;
   disabled?: boolean;
+  title?: string;
   testId?: string;
 }
 
@@ -181,7 +188,7 @@ export function QSegmentedControl<T extends string = string>({
           disabled={opt.disabled}
           data-testid={opt.testId}
           aria-label={collapseLabels ? opt.label : undefined}
-          title={collapseLabels ? opt.label : undefined}
+          data-q-tip={opt.title ?? (collapseLabels ? opt.label : undefined)}
           className={styles.segItem}
         >
           {opt.icon}

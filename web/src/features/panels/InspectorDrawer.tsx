@@ -3,7 +3,7 @@ import { useState } from 'react';
 import type { NudgeReport } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
-import { type InspectorTabId, useStudio } from '@/state/studioStore';
+import { type InspectorTabId, type RibbonTabId, useStudio } from '@/state/studioStore';
 import {
   QBadge,
   QButton,
@@ -13,6 +13,86 @@ import {
   QTabsPanel,
   QTabsTab,
 } from '@/ui';
+
+interface GuidedWarningAction {
+  label: string;
+  tab: RibbonTabId;
+  selector: string;
+  beaconLabel: string;
+}
+
+interface ParsedWarning {
+  text: string;
+  actions: GuidedWarningAction[];
+}
+
+function parseWarning(raw: string): ParsedWarning {
+  if (/trim_marks is enabled/i.test(raw)) {
+    return {
+      text: 'Corner trim marks omitted — your page size fills the half-sheet with no trim margin.',
+      actions: [
+        {
+          label: 'Trim marks',
+          tab: 'impose',
+          selector: '[data-testid="switch-trim-marks"]',
+          beaconLabel: 'Turn off Trim marks',
+        },
+        {
+          label: 'Trim size',
+          tab: 'typeset',
+          selector: '[data-testid="select-trim-preset"]',
+          beaconLabel: 'Choose a smaller trim',
+        },
+      ],
+    };
+  }
+  if (/exceed half of sheet|scaled down/i.test(raw)) {
+    return {
+      text: 'Pages are wider or taller than half the printer sheet and were scaled down.',
+      actions: [
+        {
+          label: 'Trim size',
+          tab: 'typeset',
+          selector: '[data-testid="select-trim-preset"]',
+          beaconLabel: 'Adjust trim size',
+        },
+        {
+          label: 'Sheet size',
+          tab: 'impose',
+          selector: '[data-testid="select-sheet-preset"]',
+          beaconLabel: 'Choose a larger sheet',
+        },
+      ],
+    };
+  }
+  if (/inner gutter margin/i.test(raw)) {
+    return {
+      text: raw,
+      actions: [
+        {
+          label: 'Inner margin',
+          tab: 'typeset',
+          selector: '[data-testid="input-margin-inner"]',
+          beaconLabel: 'Increase inner gutter margin',
+        },
+      ],
+    };
+  }
+  if (/creep_mm/i.test(raw)) {
+    return {
+      text: raw,
+      actions: [
+        {
+          label: 'Adjust Creep',
+          tab: 'impose',
+          selector: '[data-testid="input-creep-mm"]',
+          beaconLabel: 'Reduce creep compensation',
+        },
+      ],
+    };
+  }
+  return { text: raw, actions: [] };
+}
 
 export function InspectorDrawer() {
   const { t, tp, formatNumber } = useI18n();
@@ -29,6 +109,8 @@ export function InspectorDrawer() {
     setActiveSpreadPage,
     setCanvasView,
     setImagesModalOpen,
+    setRibbonTab,
+    pulseSpotlight,
     nudgeTrailingPages,
     updateTypography,
   } = useStudio();
@@ -37,7 +119,6 @@ export function InspectorDrawer() {
   const [maxTrackingEm, setMaxTrackingEm] = useState(0.01);
   const [nudgePreview, setNudgePreview] = useState<NudgeReport | null>(null);
   const [nudgeBusy, setNudgeBusy] = useState(false);
-
 
   if (!inspectorOpen) return null;
 
@@ -65,7 +146,6 @@ export function InspectorDrawer() {
       setNudgeBusy(false);
     }
   };
-
 
   return (
     <section
@@ -169,7 +249,13 @@ export function InspectorDrawer() {
                 {nudgePreview.after_short_trailing} · sheets {nudgePreview.before_sheets} →{' '}
                 {nudgePreview.after_sheets}
               </span>
-              <QBadge tone={nudgePreview.after_short_trailing < nudgePreview.before_short_trailing ? 'ok' : 'neutral'}>
+              <QBadge
+                tone={
+                  nudgePreview.after_short_trailing < nudgePreview.before_short_trailing
+                    ? 'ok'
+                    : 'neutral'
+                }
+              >
                 {nudgePreview.actions.filter((a) => a.resolved).length} resolved
               </QBadge>
             </div>
@@ -265,7 +351,11 @@ export function InspectorDrawer() {
                   </QBadge>{' '}
                   <strong>{img.asset_id}</strong> {img.note ? `— ${img.note}` : ''}
                 </span>
-                <QButton variant="ghost" size="xs" onClick={() => setImagesModalOpen(true)}>
+                <QButton
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setImagesModalOpen(true, img.asset_id)}
+                >
                   {t('common.open')}
                 </QButton>
               </div>
@@ -279,14 +369,36 @@ export function InspectorDrawer() {
               {t('inspector.noWarnings')}
             </div>
           ) : (
-            allWarnings.map((msg, idx) => (
-              <div key={idx} className={styles.diagRow}>
-                <span>{msg}</span>
-              </div>
-            ))
+            allWarnings.map((msg, idx) => {
+              const parsed = parseWarning(msg);
+              return (
+                <div key={idx} className={styles.diagRow}>
+                  <span>{parsed.text}</span>
+                  {parsed.actions.length > 0 && (
+                    <div className={styles.ribbonRow}>
+                      {parsed.actions.map((act) => (
+                        <QButton
+                          key={act.label}
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => {
+                            setRibbonTab(act.tab);
+                            window.setTimeout(
+                              () => pulseSpotlight(act.selector, act.beaconLabel),
+                              60,
+                            );
+                          }}
+                        >
+                          {act.label}
+                        </QButton>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })
           )}
         </QTabsPanel>
-
       </QTabs>
     </section>
   );

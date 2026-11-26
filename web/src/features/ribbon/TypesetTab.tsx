@@ -4,17 +4,22 @@ import type {
   ChapterHeadingStyle,
   ChapterStart,
   FolioPosition,
+  LayoutSpec,
   PageDirection,
+  TextDirection,
+  TocConfig,
   TocStyle,
 } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
 import { useStudio } from '@/state/studioStore';
 import {
+  QBadge,
   QButton,
   QDialog,
   QInput,
   QNumberInput,
+  QSegmentedControl,
   QSelect,
   QSwitch,
   QToolbar,
@@ -30,6 +35,434 @@ const TRIM_PRESETS = [
   { id: 'royal', label: 'Royal (156 × 234 mm)', w: 156, h: 234 },
 ] as const;
 
+type PreviewTab = 'spread' | 'toc';
+
+/**
+ * Large, high-contrast live Spread & Table-of-Contents preview inside Book Options.
+ * Uses explicit dark book ink on cream paper so every change (folio, headers, heading style,
+ * drop cap, chapter start, top/break space, LTR/RTL, TOC style/depth) is legible at a glance.
+ */
+function BookOptionsPreview({
+  layout,
+  toc,
+  mode,
+  onModeChange,
+}: {
+  layout: LayoutSpec;
+  toc: TocConfig;
+  mode: PreviewTab;
+  onModeChange: (next: PreviewTab) => void;
+}) {
+  const { t } = useI18n();
+  const isPageRtl = layout.page_direction === 'rtl';
+  const isTextRtl = layout.text_direction === 'rtl';
+  const showVersoBlank = layout.chapter_start === 'recto';
+  const showPrevTail = layout.chapter_start === 'same_page';
+  const chapterOnLeft = isPageRtl ? true : !showVersoBlank && !showPrevTail;
+
+  const headingAlign =
+    layout.chapter_heading_style === 'left'
+      ? isTextRtl
+        ? 'end'
+        : 'start'
+      : 'middle';
+  const headingX = (pageX: number) =>
+    layout.chapter_heading_style === 'left'
+      ? isTextRtl
+        ? pageX + 148
+        : pageX + 20
+      : pageX + 84;
+
+  // Map chapter_top_space_mm (0..60) visibly onto page Y (48..92).
+  const topOffset = Math.round(Math.max(0, Math.min(44, layout.chapter_top_space_mm * 0.9)));
+  const breakOffset = Math.round(Math.max(4, Math.min(26, layout.chapter_break_space_mm * 0.9)));
+
+  const PAPER = '#fbf8f1';
+  const PAPER_STROKE = '#c9bfb0';
+  const INK = '#1d1a16';
+  const INK_SUB = '#5b5349';
+  const INK_FAINT = '#9e9589';
+  const ACCENT = '#9c3626';
+  const RULE = '#d8cfc2';
+
+  const renderSpreadPage = (
+    side: 'left' | 'right',
+    pageNum: number,
+    hasChapter: boolean,
+    isBlank: boolean,
+  ) => {
+    const x = side === 'left' ? 14 : 196;
+    const isOuterLeft = side === 'left';
+    const folioX =
+      layout.folio_position === 'bottom_center'
+        ? x + 84
+        : isOuterLeft
+          ? x + 22
+          : x + 146;
+    const folioY = layout.folio_position === 'top_outer' ? 30 : 244;
+    const headerX = x + 84;
+    const titleY = showPrevTail ? 64 + breakOffset : 48 + topOffset;
+    const bodyY = titleY + (layout.chapter_heading_style === 'ornamental' ? 24 : 16);
+    const hasDropCap = layout.drop_cap.mode !== 'none';
+    const dcLines =
+      layout.drop_cap.mode === 'none' ? 0 : Math.max(2, Math.min(5, layout.drop_cap.lines));
+
+    return (
+      <g key={side}>
+        <rect
+          x={x}
+          y={10}
+          width={168}
+          height={244}
+          rx={3}
+          fill={PAPER}
+          stroke={PAPER_STROKE}
+          strokeWidth={1.2}
+        />
+        {isBlank ? (
+          <text
+            x={x + 84}
+            y={134}
+            textAnchor="middle"
+            fontSize={12}
+            fill={INK_FAINT}
+            fontStyle="italic"
+            fontFamily="Georgia, serif"
+          >
+            blank verso
+          </text>
+        ) : (
+          <>
+            {layout.running_headers && !hasChapter && (
+              <>
+                <text
+                  x={headerX}
+                  y={30}
+                  textAnchor="middle"
+                  fontSize={8.5}
+                  fill={INK_SUB}
+                  letterSpacing="0.1em"
+                  fontFamily="Georgia, serif"
+                >
+                  CHAPTER I
+                </text>
+                <line x1={x + 20} y1={36} x2={x + 148} y2={36} stroke={RULE} strokeWidth={0.8} />
+              </>
+            )}
+
+            <text
+              x={folioX}
+              y={folioY}
+              textAnchor="middle"
+              fontSize={10}
+              fontWeight={600}
+              fill={INK}
+              fontFamily="Georgia, serif"
+            >
+              {pageNum}
+            </text>
+
+            {hasChapter ? (
+              <>
+                {showPrevTail && (
+                  <g fill={INK_FAINT} opacity={0.6}>
+                    <rect x={x + 20} y={44} width={128} height={3.5} rx={1.5} />
+                    <rect x={x + 20} y={53} width={88} height={3.5} rx={1.5} />
+                  </g>
+                )}
+
+                <text
+                  x={headingX(x)}
+                  y={titleY}
+                  textAnchor={headingAlign}
+                  fontSize={14}
+                  fontWeight={700}
+                  fill={INK}
+                  fontFamily="Georgia, serif"
+                >
+                  Chapter I
+                </text>
+
+                {layout.chapter_heading_style === 'ornamental' && (
+                  <g>
+                    <line x1={x + 48} y1={titleY + 8} x2={x + 76} y2={titleY + 8} stroke={ACCENT} strokeWidth={1.1} />
+                    <circle cx={x + 84} cy={titleY + 8} r={2} fill={ACCENT} />
+                    <line x1={x + 92} y1={titleY + 8} x2={x + 120} y2={titleY + 8} stroke={ACCENT} strokeWidth={1.1} />
+                  </g>
+                )}
+
+                {hasDropCap ? (
+                  <>
+                    {layout.drop_cap.mode === 'woodcut_images' ? (
+                      <g>
+                        <rect
+                          x={x + 20}
+                          y={bodyY}
+                          width={dcLines * 10}
+                          height={dcLines * 10}
+                          rx={2}
+                          fill="#f0e5d4"
+                          stroke={ACCENT}
+                          strokeWidth={1.4}
+                        />
+                        <text
+                          x={x + 20 + dcLines * 5}
+                          y={bodyY + dcLines * 6.7}
+                          textAnchor="middle"
+                          fontSize={dcLines * 6}
+                          fontWeight={700}
+                          fill={ACCENT}
+                          fontFamily="Georgia, serif"
+                        >
+                          O
+                        </text>
+                      </g>
+                    ) : (
+                      <text
+                        x={x + 20}
+                        y={bodyY + dcLines * 9.5}
+                        fontSize={dcLines * 11.5}
+                        fontWeight={700}
+                        fill={ACCENT}
+                        fontFamily="Georgia, serif"
+                      >
+                        O
+                      </text>
+                    )}
+                    <g fill={INK_SUB} opacity={0.78}>
+                      {Array.from({ length: Math.min(5, dcLines + 2) }, (_, idx) => {
+                        const beside = idx < dcLines;
+                        const dx = beside ? dcLines * 10 + 7 : 0;
+                        const y = bodyY + 4 + idx * 10;
+                        if (y > 218) return null;
+                        return (
+                          <rect
+                            key={idx}
+                            x={x + 20 + dx}
+                            y={y}
+                            width={Math.max(40, 128 - dx - (idx === dcLines + 1 ? 26 : 0))}
+                            height={3.8}
+                            rx={1.5}
+                          />
+                        );
+                      })}
+                    </g>
+                  </>
+                ) : (
+                  <g fill={INK_SUB} opacity={0.78}>
+                    {[0, 1, 2, 3].map((idx) => {
+                      const y = bodyY + 4 + idx * 10;
+                      if (y > 218) return null;
+                      return (
+                        <rect
+                          key={idx}
+                          x={x + (idx === 0 ? 30 : 20)}
+                          y={y}
+                          width={idx === 0 ? 118 : idx === 3 ? 96 : 128}
+                          height={3.8}
+                          rx={1.5}
+                        />
+                      );
+                    })}
+                  </g>
+                )}
+
+                {bodyY + 60 < 214 && (
+                  <>
+                    <text
+                      x={x + 84}
+                      y={bodyY + 62}
+                      textAnchor="middle"
+                      fontSize={12}
+                      fill={ACCENT}
+                      fontFamily="Georgia, serif"
+                    >
+                      {layout.scene_break_asset
+                        ? '✦'
+                        : layout.scene_break_glyph.trim() || '* * *'}
+                    </text>
+                    <g fill={INK_SUB} opacity={0.74}>
+                      <rect x={x + 20} y={bodyY + 72} width={128} height={3.8} rx={1.5} />
+                      <rect x={x + 20} y={bodyY + 82} width={116} height={3.8} rx={1.5} />
+                    </g>
+                  </>
+                )}
+              </>
+            ) : (
+              <g fill={INK_SUB} opacity={0.76}>
+                {[0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11].map((row) => (
+                  <rect
+                    key={row}
+                    x={x + (row === 0 || row === 6 ? 30 : 20)}
+                    y={52 + row * 12}
+                    width={row === 0 || row === 6 ? 118 : row === 4 || row === 11 ? 84 : 128}
+                    height={3.8}
+                    rx={1.5}
+                  />
+                ))}
+              </g>
+            )}
+          </>
+        )}
+      </g>
+    );
+  };
+
+  const renderTocPreview = () => {
+    const entries: Array<{ label: string; page: string; level: number }> = [
+      { label: 'Part I · The Kitchen', page: '1', level: 1 },
+      { label: 'Chapter I: Out of the Oven', page: '3', level: 2 },
+      { label: 'The Baker’s Apron', page: '5', level: 3 },
+      { label: 'Chapter II: Garden Chase', page: '9', level: 2 },
+      { label: 'Part II · The Wood', page: '13', level: 1 },
+      { label: 'Chapter III: Up the Tree', page: '15', level: 2 },
+    ].filter((e) => e.level <= toc.depth);
+
+    const rowStep = toc.style === 'compact' ? 18 : 24;
+    const tocHeading = toc.title.trim() || 'Contents';
+
+    return (
+      <g>
+        <rect x={14} y={10} width={168} height={244} rx={3} fill={PAPER} stroke={PAPER_STROKE} strokeWidth={1.2} />
+        <text x={98} y={118} textAnchor="middle" fontSize={14} fontWeight={700} fill={INK} fontFamily="Georgia, serif">
+          The Little
+        </text>
+        <text x={98} y={136} textAnchor="middle" fontSize={14} fontWeight={700} fill={INK} fontFamily="Georgia, serif">
+          Gingerbread Man
+        </text>
+        <line x1={68} y1={148} x2={128} y2={148} stroke={RULE} strokeWidth={1} />
+        <text x={98} y={164} textAnchor="middle" fontSize={9} fill={INK_SUB} fontStyle="italic" fontFamily="Georgia, serif">
+          {layout.include_title_page ? 'Title Page' : 'Half-Title'}
+        </text>
+
+        <rect x={196} y={10} width={168} height={244} rx={3} fill={PAPER} stroke={PAPER_STROKE} strokeWidth={1.2} />
+        <text
+          x={280}
+          y={44}
+          textAnchor="middle"
+          fontSize={13.5}
+          fontWeight={700}
+          fill={INK}
+          fontFamily="Georgia, serif"
+        >
+          {tocHeading}
+        </text>
+        <line x1={222} y1={52} x2={338} y2={52} stroke={RULE} strokeWidth={0.9} />
+
+        {!toc.enabled ? (
+          <text x={280} y={136} textAnchor="middle" fontSize={11} fill={INK_FAINT} fontStyle="italic" fontFamily="Georgia, serif">
+            Table of Contents is off
+          </text>
+        ) : (
+          entries.map((entry, idx) => {
+            const y = 76 + idx * rowStep;
+            const indent = (entry.level - 1) * 10;
+            const isPart = entry.level === 1;
+            const fontSize = toc.style === 'compact' ? 8.2 : isPart ? 9.4 : 8.8;
+            return (
+              <g key={entry.label}>
+                <text
+                  x={210 + indent}
+                  y={y}
+                  fontSize={fontSize}
+                  fontWeight={isPart ? 700 : 400}
+                  fill={isPart ? INK : INK_SUB}
+                  fontFamily="Georgia, serif"
+                >
+                  {entry.label.slice(0, 24)}
+                </text>
+                {toc.style === 'classic' && (
+                  <line
+                    x1={210 + indent + Math.min(92, entry.label.length * 4.2)}
+                    y1={y - 2}
+                    x2={336}
+                    y2={y - 2}
+                    stroke={INK_FAINT}
+                    strokeWidth={0.9}
+                    strokeDasharray="1.5 3"
+                  />
+                )}
+                <text
+                  x={350}
+                  y={y}
+                  textAnchor="end"
+                  fontSize={fontSize}
+                  fontWeight={600}
+                  fill={ACCENT}
+                  fontFamily="Georgia, serif"
+                >
+                  {entry.page}
+                </text>
+              </g>
+            );
+          })
+        )}
+      </g>
+    );
+  };
+
+  const leftPageNum = isPageRtl ? 3 : 2;
+  const rightPageNum = isPageRtl ? 2 : 3;
+  const leftIsBlank = showVersoBlank && !isPageRtl;
+  const rightIsBlank = showVersoBlank && isPageRtl;
+
+  return (
+    <div className={styles.bookOptPreviewPane} data-testid="book-options-preview">
+      <div className={styles.bookOptPreviewHeader}>
+        <span className={styles.bookOptPreviewLabel}>Live Preview</span>
+        <QSegmentedControl<PreviewTab>
+          ariaLabel="Book preview mode"
+          value={mode}
+          testId="book-options-preview-mode"
+          onChange={onModeChange}
+          options={[
+            { value: 'spread', label: 'Chapter Spread', testId: 'book-preview-spread' },
+            { value: 'toc', label: 'Contents (TOC)', testId: 'book-preview-toc' },
+          ]}
+        />
+      </div>
+
+      <svg
+        viewBox="0 0 378 264"
+        className={styles.bookOptSvgLarge}
+        role="img"
+        aria-label={t('bookOpt.previewLabel')}
+      >
+        {mode === 'toc' ? (
+          renderTocPreview()
+        ) : (
+          <>
+            {renderSpreadPage('left', leftPageNum, chapterOnLeft && !leftIsBlank, leftIsBlank)}
+            {renderSpreadPage('right', rightPageNum, !chapterOnLeft && !rightIsBlank, rightIsBlank)}
+            <line x1={189} y1={10} x2={189} y2={254} stroke="#8f8578" strokeWidth={1.4} />
+          </>
+        )}
+      </svg>
+
+      <div className={styles.bookOptChips}>
+        <QBadge tone="neutral">
+          {isPageRtl ? 'Binding: RTL' : 'Binding: LTR'}
+          {layout.text_direction !== layout.page_direction
+            ? ` · Text: ${layout.text_direction.toUpperCase()}`
+            : ''}
+        </QBadge>
+        {layout.include_title_page && <QBadge tone="accent">{t('typeset.titlePage')}</QBadge>}
+        {toc.enabled && (
+          <QBadge tone="accent">
+            TOC · {toc.style} · depth {toc.depth}
+          </QBadge>
+        )}
+        {layout.drop_cap.mode !== 'none' && (
+          <QBadge tone="ok">
+            {layout.drop_cap.mode === 'woodcut_images' ? 'Woodcut' : 'Drop cap'} ·{' '}
+            {layout.drop_cap.lines}L
+          </QBadge>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function TypesetTab() {
   const { t } = useI18n();
   const {
@@ -39,12 +472,14 @@ export function TypesetTab() {
     compileState,
     diagnostics,
     tourStep,
+    bookOptionsOpen,
+    setBookOptionsOpen,
     updateTypography,
     compileActiveVolume,
   } = useStudio();
   const oversize = useOversizeInfo() !== null;
-  const [craftModalOpen, setCraftModalOpen] = useState(false);
   const [customTrimForced, setCustomTrimForced] = useState(false);
+  const [previewMode, setPreviewMode] = useState<PreviewTab>('spread');
 
   const layout = volumeSettings?.layout;
   const toc = volumeSettings?.toc;
@@ -75,6 +510,7 @@ export function TypesetTab() {
             <QSelect
               compact
               ariaLabel={t('typeset.trimPreset')}
+              title={t('tip.trimPreset')}
               value={currentTrimPreset}
               disabled={disabled}
               testId="select-trim-preset"
@@ -98,29 +534,31 @@ export function TypesetTab() {
             {currentTrimPreset === 'custom' && (
               <div className={styles.ribbonRow}>
                 <QNumberInput
-                ariaLabel={t('typeset.trimWidth')}
-                value={layout?.trim_width_mm ?? 148}
-                min={50}
-                max={500}
-                step={1}
-                unit="W"
-                width={40}
-                disabled={disabled}
-                testId="input-trim-width"
-                onChange={(v) => void updateTypography({ trim_width_mm: v })}
-              />
+                  ariaLabel={t('typeset.trimWidth')}
+                  title={t('tip.trimWidth')}
+                  value={layout?.trim_width_mm ?? 148}
+                  min={50}
+                  max={500}
+                  step={1}
+                  unit="W"
+                  width={40}
+                  disabled={disabled}
+                  testId="input-trim-width"
+                  onChange={(v) => void updateTypography({ trim_width_mm: v })}
+                />
                 <QNumberInput
-                ariaLabel={t('typeset.trimHeight')}
-                value={layout?.trim_height_mm ?? 210}
-                min={50}
-                max={600}
-                step={1}
-                unit="H"
-                width={40}
-                disabled={disabled}
-                testId="input-trim-height"
-                onChange={(v) => void updateTypography({ trim_height_mm: v })}
-              />
+                  ariaLabel={t('typeset.trimHeight')}
+                  title={t('tip.trimHeight')}
+                  value={layout?.trim_height_mm ?? 210}
+                  min={50}
+                  max={600}
+                  step={1}
+                  unit="H"
+                  width={40}
+                  disabled={disabled}
+                  testId="input-trim-height"
+                  onChange={(v) => void updateTypography({ trim_height_mm: v })}
+                />
               </div>
             )}
           </div>
@@ -129,6 +567,7 @@ export function TypesetTab() {
             <div className={styles.ribbonRow}>
               <QNumberInput
                 ariaLabel={t('typeset.marginInner')}
+                title={t('tip.marginInner')}
                 value={layout?.margin_inner_mm ?? 18}
                 min={4}
                 max={60}
@@ -141,6 +580,7 @@ export function TypesetTab() {
               />
               <QNumberInput
                 ariaLabel={t('typeset.marginOuter')}
+                title={t('tip.marginOuter')}
                 value={layout?.margin_outer_mm ?? 14}
                 min={4}
                 max={60}
@@ -155,6 +595,7 @@ export function TypesetTab() {
             <div className={styles.ribbonRow}>
               <QNumberInput
                 ariaLabel={t('typeset.marginTop')}
+                title={t('tip.marginTop')}
                 value={layout?.margin_top_mm ?? 16}
                 min={4}
                 max={60}
@@ -167,6 +608,7 @@ export function TypesetTab() {
               />
               <QNumberInput
                 ariaLabel={t('typeset.marginBottom')}
+                title={t('tip.marginBottom')}
                 value={layout?.margin_bottom_mm ?? 18}
                 min={4}
                 max={60}
@@ -188,6 +630,7 @@ export function TypesetTab() {
             <QSelect
               compact
               ariaLabel={t('typeset.fontFamily')}
+              title={t('tip.fontFamily')}
               value={layout?.font_family ?? 'Liberation Serif'}
               disabled={disabled}
               testId="select-font-family"
@@ -198,6 +641,7 @@ export function TypesetTab() {
             <div className={styles.ribbonRow}>
               <QNumberInput
                 ariaLabel={t('typeset.fontSize')}
+                title={t('tip.fontSize')}
                 value={layout?.font_size_pt ?? 10}
                 min={6}
                 max={24}
@@ -210,6 +654,7 @@ export function TypesetTab() {
               />
               <QNumberInput
                 ariaLabel={t('typeset.leading')}
+                title={t('tip.leading')}
                 value={layout?.leading_pt ?? 13.5}
                 min={8}
                 max={36}
@@ -222,6 +667,7 @@ export function TypesetTab() {
               />
               <QNumberInput
                 ariaLabel={t('typeset.indent')}
+                title={t('tip.indent')}
                 value={layout?.indent_em ?? 1.2}
                 min={0}
                 max={5}
@@ -242,6 +688,7 @@ export function TypesetTab() {
           <div className={styles.ribbonStack}>
             <QSwitch
               label={t('typeset.justify')}
+              title={t('tip.justify')}
               checked={layout?.justify ?? true}
               disabled={disabled}
               testId="switch-justify"
@@ -249,10 +696,19 @@ export function TypesetTab() {
             />
             <QSwitch
               label={t('typeset.hyphenate')}
+              title={t('tip.hyphenate')}
               checked={layout?.hyphenate ?? true}
               disabled={disabled}
               testId="switch-hyphenate"
               onChange={(hyphenate) => void updateTypography({ hyphenate })}
+            />
+            <QSwitch
+              label={t('typeset.widowControl')}
+              title={t('tip.widowControl')}
+              checked={layout?.widow_orphan_control ?? true}
+              disabled={disabled}
+              testId="switch-widow-control"
+              onChange={(widow_orphan_control) => void updateTypography({ widow_orphan_control })}
             />
           </div>
         </QToolbarGroup>
@@ -263,9 +719,10 @@ export function TypesetTab() {
           <QButton
             variant="ribbon"
             icon={<SlidersHorizontal size={17} />}
+            title={t('tip.bookOptions')}
             disabled={disabled}
             testId="btn-more-typeset-options"
-            onClick={() => setCraftModalOpen(true)}
+            onClick={() => setBookOptionsOpen(true)}
           >
             {t('typeset.bookOptions')}
           </QButton>
@@ -275,10 +732,9 @@ export function TypesetTab() {
 
         <QToolbarGroup label={t('typeset.group.compile')} disabled={disabled} pinned>
           <QButton
-            // Filled only while compiling is the obvious next step: not after a fresh compile,
-            // and not while the guided tour owns the primary action.
             variant={diagnostics || tourStep !== null || oversize ? 'ribbon' : 'ribbonPrimary'}
             icon={<Play size={15} />}
+            title={t('tip.compileBook')}
             disabled={disabled}
             busy={compileState === 'compiling'}
             testId="ribbon-compile-book"
@@ -289,151 +745,376 @@ export function TypesetTab() {
         </QToolbarGroup>
       </QToolbar>
 
-      {/* Book Options: chapter flow, direction, folios, headings, TOC and drop caps. */}
+      {/* Book Options: spacious 2-column studio with large live Spread + TOC preview. */}
       <QDialog
-        open={craftModalOpen}
-        onOpenChange={setCraftModalOpen}
+        open={bookOptionsOpen}
+        onOpenChange={setBookOptionsOpen}
         title={t('typeset.bookOptionsTitle')}
+        size="xl"
         testId="typeset-craft-dialog"
+        footer={
+          <QButton variant="primary" size="sm" onClick={() => setBookOptionsOpen(false)}>
+            {t('common.close')}
+          </QButton>
+        }
       >
         {layout && toc && (
-          <>
-            <div className={styles.formGrid}>
-              <QSelect<ChapterStart>
-                label={t('typeset.chapterStart')}
-                value={layout.chapter_start}
-                testId="select-chapter-start"
-                options={[
-                  { value: 'recto', label: t('typeset.chapterStartRecto') },
-                  { value: 'next_page', label: t('typeset.chapterStartNext') },
-                  { value: 'same_page', label: t('typeset.chapterStartSame') },
-                ]}
-                onChange={(chapter_start) => void updateTypography({ chapter_start })}
-              />
-              <QSelect<PageDirection>
-                label={t('typeset.direction')}
-                value={layout.page_direction}
-                testId="select-page-direction"
-                options={[
-                  { value: 'ltr', label: t('typeset.dirLtr') },
-                  { value: 'rtl', label: t('typeset.dirRtl') },
-                ]}
-                onChange={(dir) =>
-                  void updateTypography({ page_direction: dir, text_direction: dir })
-                }
-              />
-              <QSelect<FolioPosition>
-                label={t('typeset.folioPosition')}
-                value={layout.folio_position}
-                testId="select-folio-position"
-                options={[
-                  { value: 'bottom_center', label: t('typeset.folioBottomCenter') },
-                  { value: 'bottom_outer', label: t('typeset.folioBottomOuter') },
-                  { value: 'top_outer', label: t('typeset.folioTopOuter') },
-                ]}
-                onChange={(folio_position) => void updateTypography({ folio_position })}
-              />
-              <QSelect<ChapterHeadingStyle>
-                label={t('typeset.headingStyle')}
-                value={layout.chapter_heading_style}
-                onChange={(chapter_heading_style) =>
-                  void updateTypography({ chapter_heading_style })
-                }
-                options={[
-                  { value: 'centered', label: t('typeset.headingCentered') },
-                  { value: 'left', label: t('typeset.headingLeft') },
-                  { value: 'ornamental', label: t('typeset.headingOrnamental') },
-                ]}
-              />
-              <QInput
-                label={t('typeset.sceneBreak')}
-                value={layout.scene_break_glyph}
-                onChange={(scene_break_glyph) => void updateTypography({ scene_break_glyph }, false)}
-              />
-            </div>
-
-            <div className={styles.formRow}>
-              <QSwitch
-                label={t('typeset.runningHeaders')}
-                checked={layout.running_headers}
-                testId="switch-headers"
-                onChange={(running_headers) => void updateTypography({ running_headers })}
-              />
-              <QSwitch
-                label={t('typeset.titlePage')}
-                checked={layout.include_title_page}
-                onChange={(include_title_page) => void updateTypography({ include_title_page })}
-              />
-              <QSwitch
-                label={t('typeset.toc')}
-                checked={toc.enabled}
-                testId="switch-toc-enabled"
-                onChange={(enabled) => void updateTypography({ toc: { enabled } })}
-              />
-            </div>
-
-            {toc.enabled && (
+          <div className={styles.bookOptLayout}>
+            <div className={styles.bookOptControls}>
               <div className={styles.formGrid}>
-                <QInput
-                  label={t('typeset.tocTitle')}
-                  value={toc.title}
-                  onChange={(title) => void updateTypography({ toc: { title } }, false)}
-                />
-                <QSelect<TocStyle>
-                  label={t('typeset.tocStyle')}
-                  value={toc.style}
-                  onChange={(style) => void updateTypography({ toc: { style } })}
-                  options={[
-                    { value: 'classic', label: 'Classic (leaders)' },
-                    { value: 'clean', label: 'Clean' },
-                    { value: 'compact', label: 'Compact' },
-                  ]}
-                />
-                <QNumberInput
-                  label={t('typeset.tocDepth')}
-                  value={toc.depth}
-                  min={1}
-                  max={3}
-                  step={1}
-                  onChange={(depth) => void updateTypography({ toc: { depth } })}
-                />
-              </div>
-            )}
+                <div className={styles.optField}>
+                  <QSelect<ChapterStart>
+                    label={t('typeset.chapterStart')}
+                    title={t('bookOpt.chapterStartHint')}
+                    value={layout.chapter_start}
+                    testId="select-chapter-start"
+                    options={[
+                      { value: 'recto', label: t('typeset.chapterStartRecto') },
+                      { value: 'next_page', label: t('typeset.chapterStartNext') },
+                      { value: 'same_page', label: t('typeset.chapterStartSame') },
+                    ]}
+                    onChange={(chapter_start) => {
+                      setPreviewMode('spread');
+                      void updateTypography({ chapter_start });
+                    }}
+                  />
+                  <span className={styles.optHint}>{t('bookOpt.chapterStartHint')}</span>
+                </div>
 
-            <div className={styles.formGrid}>
-              <QSelect<'none' | 'typographic'>
-                label={t('typeset.dropCap')}
-                value={layout.drop_cap.mode === 'typographic' ? 'typographic' : 'none'}
-                onChange={(mode) =>
-                  void updateTypography({
-                    drop_cap:
-                      mode === 'typographic'
-                        ? { mode: 'typographic', lines: 3, gap_mm: 2.0 }
-                        : { mode: 'none' },
-                  })
-                }
-                options={[
-                  { value: 'none', label: t('typeset.dropCapNone') },
-                  { value: 'typographic', label: t('typeset.dropCapTypographic') },
-                ]}
-              />
-              {localAssets && localAssets.ornaments.length > 0 && (
-                <QSelect
-                  label="Scene-break ornament asset"
-                  value={layout.scene_break_asset ?? '__none__'}
-                  onChange={(val) =>
-                    void updateTypography({
-                      scene_break_asset: val === '__none__' ? null : val,
-                    })
-                  }
-                  options={[
-                    { value: '__none__', label: t('common.none') },
-                    ...localAssets.ornaments.map((id) => ({ value: id, label: id })),
-                  ]}
-                />
-              )}
+                <div className={styles.optField}>
+                  <QSelect<ChapterHeadingStyle>
+                    label={t('typeset.headingStyle')}
+                    title={t('bookOpt.headingHint')}
+                    value={layout.chapter_heading_style}
+                    testId="select-heading-style"
+                    onChange={(chapter_heading_style) => {
+                      setPreviewMode('spread');
+                      void updateTypography({ chapter_heading_style });
+                    }}
+                    options={[
+                      { value: 'centered', label: t('typeset.headingCentered') },
+                      { value: 'left', label: t('typeset.headingLeft') },
+                      { value: 'ornamental', label: t('typeset.headingOrnamental') },
+                    ]}
+                  />
+                  <span className={styles.optHint}>{t('bookOpt.headingHint')}</span>
+                </div>
+
+                <div className={styles.optField}>
+                  <QSelect<PageDirection>
+                    label={t('typeset.direction')}
+                    title={t('bookOpt.directionHint')}
+                    value={layout.page_direction}
+                    testId="select-page-direction"
+                    options={[
+                      { value: 'ltr', label: t('typeset.dirLtr') },
+                      { value: 'rtl', label: t('typeset.dirRtl') },
+                    ]}
+                    onChange={(dir) => {
+                      setPreviewMode('spread');
+                      void updateTypography({ page_direction: dir, text_direction: dir });
+                    }}
+                  />
+                  <span className={styles.optHint}>{t('bookOpt.directionHint')}</span>
+                </div>
+
+                <div className={styles.optField}>
+                  <QSelect<TextDirection>
+                    label={t('typeset.textDirection')}
+                    title={t('bookOpt.textDirHint')}
+                    value={layout.text_direction}
+                    testId="select-text-direction"
+                    options={[
+                      { value: 'ltr', label: t('typeset.textLtr') },
+                      { value: 'rtl', label: t('typeset.textRtl') },
+                    ]}
+                    onChange={(text_direction) => {
+                      setPreviewMode('spread');
+                      void updateTypography({ text_direction });
+                    }}
+                  />
+                  <span className={styles.optHint}>{t('bookOpt.textDirHint')}</span>
+                </div>
+
+                <div className={styles.optField}>
+                  <QSelect<FolioPosition>
+                    label={t('typeset.folioPosition')}
+                    title={t('bookOpt.folioHint')}
+                    value={layout.folio_position}
+                    testId="select-folio-position"
+                    options={[
+                      { value: 'bottom_center', label: t('typeset.folioBottomCenter') },
+                      { value: 'bottom_outer', label: t('typeset.folioBottomOuter') },
+                      { value: 'top_outer', label: t('typeset.folioTopOuter') },
+                    ]}
+                    onChange={(folio_position) => {
+                      setPreviewMode('spread');
+                      void updateTypography({ folio_position });
+                    }}
+                  />
+                  <span className={styles.optHint}>{t('bookOpt.folioHint')}</span>
+                </div>
+
+                <div className={styles.optField}>
+                  <QInput
+                    label={t('typeset.sceneBreak')}
+                    title={t('bookOpt.sceneBreakHint')}
+                    value={layout.scene_break_glyph}
+                    onChange={(scene_break_glyph) => {
+                      setPreviewMode('spread');
+                      void updateTypography({ scene_break_glyph }, false);
+                    }}
+                  />
+                  <span className={styles.optHint}>{t('bookOpt.sceneBreakHint')}</span>
+                </div>
+
+                <div className={styles.optField}>
+                  <QNumberInput
+                    label={t('typeset.chapterTopSpace')}
+                    title={t('bookOpt.chapterTopSpaceHint')}
+                    value={layout.chapter_top_space_mm}
+                    min={0}
+                    max={80}
+                    step={2}
+                    unit="mm"
+                    testId="input-chapter-top-space"
+                    onChange={(chapter_top_space_mm) => {
+                      setPreviewMode('spread');
+                      void updateTypography({ chapter_top_space_mm });
+                    }}
+                  />
+                  <span className={styles.optHint}>{t('bookOpt.chapterTopSpaceHint')}</span>
+                </div>
+
+                <div className={styles.optField}>
+                  <QNumberInput
+                    label={t('typeset.chapterBreakSpace')}
+                    title={t('bookOpt.chapterBreakSpaceHint')}
+                    value={layout.chapter_break_space_mm}
+                    min={0}
+                    max={60}
+                    step={2}
+                    unit="mm"
+                    testId="input-chapter-break-space"
+                    onChange={(chapter_break_space_mm) => {
+                      setPreviewMode('spread');
+                      void updateTypography({ chapter_break_space_mm });
+                    }}
+                  />
+                  <span className={styles.optHint}>{t('bookOpt.chapterBreakSpaceHint')}</span>
+                </div>
+              </div>
+
+              <div className={styles.bookOptSection}>
+                <div className={styles.formGrid}>
+                  <div className={styles.optField}>
+                    <QSelect<'none' | 'typographic' | 'woodcut'>
+                      label={t('typeset.dropCap')}
+                      title={t('bookOpt.dropCapHint')}
+                      testId="select-drop-cap"
+                      value={
+                        layout.drop_cap.mode === 'woodcut_images'
+                          ? 'woodcut'
+                          : layout.drop_cap.mode === 'typographic'
+                            ? 'typographic'
+                            : 'none'
+                      }
+                      onChange={(mode) => {
+                        setPreviewMode('spread');
+                        if (mode === 'woodcut') {
+                          const byLetter: Record<string, string> = {};
+                          for (const id of localAssets?.initials ?? []) {
+                            const match = /(?:^|[-_])([a-zA-Z])$/.exec(id) ?? /^([a-zA-Z])/.exec(id);
+                            if (match) byLetter[match[1].toUpperCase()] = id;
+                          }
+                          void updateTypography({
+                            drop_cap: {
+                              mode: 'woodcut_images',
+                              assets_by_letter: byLetter,
+                              lines: 3,
+                              gap_mm: 2.0,
+                            },
+                          });
+                          return;
+                        }
+                        void updateTypography({
+                          drop_cap:
+                            mode === 'typographic'
+                              ? { mode: 'typographic', lines: 3, gap_mm: 2.0 }
+                              : { mode: 'none' },
+                        });
+                      }}
+                      options={[
+                        { value: 'none', label: t('typeset.dropCapNone') },
+                        { value: 'typographic', label: t('typeset.dropCapTypographic') },
+                        ...((localAssets?.initials.length ?? 0) > 0
+                          ? [{ value: 'woodcut' as const, label: t('typeset.dropCapWoodcut') }]
+                          : []),
+                      ]}
+                    />
+                    <span className={styles.optHint}>{t('bookOpt.dropCapHint')}</span>
+                  </div>
+
+                  {layout.drop_cap.mode !== 'none' && (
+                    <div className={styles.formRow} style={{ alignItems: 'flex-end' }}>
+                      <QNumberInput
+                        label="Lines"
+                        value={layout.drop_cap.lines}
+                        min={2}
+                        max={6}
+                        step={1}
+                        width={46}
+                        testId="input-drop-cap-lines"
+                        onChange={(lines) => {
+                          setPreviewMode('spread');
+                          if (layout.drop_cap.mode === 'none') return;
+                          void updateTypography({
+                            drop_cap: { ...layout.drop_cap, lines },
+                          });
+                        }}
+                      />
+                      <QNumberInput
+                        label="Gap"
+                        value={layout.drop_cap.gap_mm}
+                        min={0}
+                        max={8}
+                        step={0.5}
+                        unit="mm"
+                        width={52}
+                        testId="input-drop-cap-gap"
+                        onChange={(gap_mm) => {
+                          setPreviewMode('spread');
+                          if (layout.drop_cap.mode === 'none') return;
+                          void updateTypography({
+                            drop_cap: { ...layout.drop_cap, gap_mm },
+                          });
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {layout.drop_cap.mode === 'typographic' && (
+                  <QSelect
+                    label="Drop cap font"
+                    value={layout.drop_cap.font_family ?? '__body__'}
+                    onChange={(val) => {
+                      if (layout.drop_cap.mode !== 'typographic') return;
+                      void updateTypography({
+                        drop_cap: {
+                          ...layout.drop_cap,
+                          font_family: val === '__body__' ? null : val,
+                        },
+                      });
+                    }}
+                    options={[
+                      { value: '__body__', label: 'Match body font' },
+                      ...fontFamilies.map((f) => ({ value: f, label: f })),
+                    ]}
+                  />
+                )}
+
+                {localAssets && localAssets.ornaments.length > 0 && (
+                  <QSelect
+                    label="Scene-break ornament asset"
+                    title={t('bookOpt.ornamentHint')}
+                    value={layout.scene_break_asset ?? '__none__'}
+                    onChange={(val) => {
+                      setPreviewMode('spread');
+                      void updateTypography({
+                        scene_break_asset: val === '__none__' ? null : val,
+                      });
+                    }}
+                    options={[
+                      { value: '__none__', label: t('common.none') },
+                      ...localAssets.ornaments.map((id) => ({ value: id, label: id })),
+                    ]}
+                  />
+                )}
+              </div>
+
+              <div className={styles.bookOptSection}>
+                <div className={styles.formRow}>
+                  <QSwitch
+                    label={t('typeset.runningHeaders')}
+                    title={t('bookOpt.headersHint')}
+                    checked={layout.running_headers}
+                    testId="switch-headers"
+                    onChange={(running_headers) => {
+                      setPreviewMode('spread');
+                      void updateTypography({ running_headers });
+                    }}
+                  />
+                  <QSwitch
+                    label={t('typeset.titlePage')}
+                    title={t('bookOpt.titlePageHint')}
+                    checked={layout.include_title_page}
+                    onChange={(include_title_page) => void updateTypography({ include_title_page })}
+                  />
+                  <QSwitch
+                    label={t('typeset.toc')}
+                    title={t('bookOpt.tocHint')}
+                    checked={toc.enabled}
+                    testId="switch-toc-enabled"
+                    onChange={(enabled) => {
+                      setPreviewMode(enabled ? 'toc' : 'spread');
+                      void updateTypography({ toc: { enabled } });
+                    }}
+                  />
+                </div>
+
+                {toc.enabled && (
+                  <div className={styles.formGrid}>
+                    <QInput
+                      label={t('typeset.tocTitle')}
+                      title="Heading printed above Table of Contents"
+                      value={toc.title}
+                      testId="input-toc-title"
+                      onChange={(title) => {
+                        setPreviewMode('toc');
+                        void updateTypography({ toc: { title } }, false);
+                      }}
+                    />
+                    <QSelect<TocStyle>
+                      label={t('typeset.tocStyle')}
+                      title="Visual style of Table of Contents entries"
+                      value={toc.style}
+                      testId="select-toc-style"
+                      onChange={(style) => {
+                        setPreviewMode('toc');
+                        void updateTypography({ toc: { style } });
+                      }}
+                      options={[
+                        { value: 'classic', label: 'Classic (leaders)' },
+                        { value: 'clean', label: 'Clean' },
+                        { value: 'compact', label: 'Compact' },
+                      ]}
+                    />
+                    <QNumberInput
+                      label={t('typeset.tocDepth')}
+                      title="Heading hierarchy levels included"
+                      value={toc.depth}
+                      min={1}
+                      max={3}
+                      step={1}
+                      testId="input-toc-depth"
+                      onChange={(depth) => {
+                        setPreviewMode('toc');
+                        void updateTypography({ toc: { depth } });
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
             </div>
-          </>
+
+            <BookOptionsPreview
+              layout={layout}
+              toc={toc}
+              mode={previewMode}
+              onModeChange={setPreviewMode}
+            />
+          </div>
         )}
       </QDialog>
     </>

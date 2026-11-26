@@ -169,6 +169,7 @@ export function StatusBar() {
           <QButton
             variant="ghost"
             size="xs"
+            title={t('tip.inspector')}
             testId="status-inspector-toggle"
             icon={inspectorOpen ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
             onClick={() => setInspectorOpen(!inspectorOpen)}

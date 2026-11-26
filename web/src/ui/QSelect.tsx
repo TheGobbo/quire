@@ -26,6 +26,7 @@ export interface QSelectProps<T extends string = string> {
   disabled?: boolean;
   compact?: boolean;
   ariaLabel?: string;
+  title?: string;
   testId?: string;
   minWidth?: number;
 }
@@ -39,6 +40,7 @@ export function QSelect<T extends string = string>({
   disabled = false,
   compact = false,
   ariaLabel,
+  title,
   testId,
   minWidth,
 }: QSelectProps<T>) {
@@ -49,7 +51,7 @@ export function QSelect<T extends string = string>({
   }));
 
   return (
-    <div className={styles.field} data-q-slot="select">
+    <div className={styles.field} data-q-slot="select" data-q-tip={title ?? undefined}>
       <Select<T>
         value={value}
         items={items}

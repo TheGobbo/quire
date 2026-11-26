@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import type { ImageDiagnostic, ImagePlacement } from '@/client/types';
+import { RotateCcw } from '@/ui/icons';
+import { useEffect, useRef, useState } from 'react';
+import type { ImageDiagnostic, ImagePlacement, ImageSpecPatch } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
@@ -9,38 +10,157 @@ import {
   QCheckbox,
   QDialog,
   QInput,
-  QSelect,
+  QSegmentedControl,
   QSlider,
   QSwitch,
 } from '@/ui';
 
-function ImageCard({ item }: { item: ImageDiagnostic }) {
-  const { t } = useI18n();
-  const { client, configureImage } = useStudio();
-  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
-  const [captionDraft, setCaptionDraft] = useState<string | null>(null);
-  const caption = captionDraft ?? item.caption_override ?? '';
+function shortAssetName(assetId: string): string {
+  const base = assetId.split('/').pop() ?? assetId;
+  return base.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ');
+}
+
+function useAssetObjectUrl(assetId: string | null): string | null {
+  const { client } = useStudio();
+  const [url, setUrl] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!client) return;
+    if (!client || !assetId) {
+      return;
+    }
     let active = true;
     let objectUrl: string | null = null;
     (async () => {
       try {
-        const bin = await client.getAssetBytes(item.asset_id);
+        const bin = await client.getAssetBytes(assetId);
         if (!active) return;
         const blob = new Blob([new Uint8Array(bin.bytes)], { type: bin.mime });
         objectUrl = URL.createObjectURL(blob);
-        setThumbUrl(objectUrl);
+        setUrl(objectUrl);
       } catch {
-        if (active) setThumbUrl(null);
+        if (active) setUrl(null);
       }
     })();
     return () => {
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [client, item.asset_id]);
+  }, [client, assetId]);
+
+  return assetId ? url : null;
+}
+
+function FilmstripItem({
+  item,
+  selected,
+  onSelect,
+}: {
+  item: ImageDiagnostic;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const thumbUrl = useAssetObjectUrl(item.asset_id);
+  const tone = item.severity === 'critical' ? 'danger' : item.severity === 'low' ? 'warn' : 'ok';
+
+  return (
+    <button
+      type="button"
+      className={`${styles.imageRailItem} ${selected ? styles.imageRailItemActive : ''}`}
+      data-testid={`image-card-${item.asset_id}`}
+      onClick={onSelect}
+    >
+      {thumbUrl ? (
+        <img
+          src={thumbUrl}
+          alt={item.caption_override ?? shortAssetName(item.asset_id)}
+          className={styles.imageRailThumb}
+          style={{
+            filter: item.grayscale
+              ? `grayscale(1) contrast(${item.contrast}) brightness(${1 + item.brightness})`
+              : `contrast(${item.contrast}) brightness(${1 + item.brightness})`,
+          }}
+        />
+      ) : (
+        <span className={styles.imageRailThumb} aria-hidden="true" />
+      )}
+      <span className={styles.imageRailMeta}>
+        <span className={styles.imageRailName} title={item.asset_id}>
+          {shortAssetName(item.asset_id)}
+        </span>
+        <span className={styles.imageRailSub}>
+          <QBadge tone={tone} testId={`image-dpi-${item.asset_id}`}>
+            {item.effective_dpi ? `${Math.round(item.effective_dpi)} DPI` : item.severity}
+          </QBadge>
+          {item.placement === 'hidden' && <span>Hidden</span>}
+          {item.placement === 'full_page_plate' && <span>Plate</span>}
+        </span>
+      </span>
+    </button>
+  );
+}
+
+function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
+  const { t } = useI18n();
+  const { configureImage, volumeSettings } = useStudio();
+  const previewUrl = useAssetObjectUrl(item.asset_id);
+
+  // Instant local drafts keep sliders buttery 60fps; commits coalesce onto the engine.
+  const [draftWidth, setDraftWidth] = useState<number | null>(null);
+  const [draftContrast, setDraftContrast] = useState<number | null>(null);
+  const [draftBrightness, setDraftBrightness] = useState<number | null>(null);
+  const [captionDraft, setCaptionDraft] = useState<string | null>(null);
+  const [showOriginal, setShowOriginal] = useState(false);
+
+  const commitTimerRef = useRef<number | null>(null);
+  const pendingPatchRef = useRef<ImageSpecPatch>({});
+
+  useEffect(() => {
+    return () => {
+      if (commitTimerRef.current !== null) window.clearTimeout(commitTimerRef.current);
+    };
+  }, []);
+
+  const schedulePatch = (patch: ImageSpecPatch) => {
+    pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
+    if (commitTimerRef.current !== null) window.clearTimeout(commitTimerRef.current);
+    commitTimerRef.current = window.setTimeout(() => {
+      commitTimerRef.current = null;
+      const toSend = pendingPatchRef.current;
+      pendingPatchRef.current = {};
+      void configureImage(item.asset_id, toSend).then(() => {
+        setDraftWidth(null);
+        setDraftContrast(null);
+        setDraftBrightness(null);
+      });
+    }, 180);
+  };
+
+  const widthPercent = draftWidth ?? item.width_percent;
+  const contrast = draftContrast ?? item.contrast;
+  const brightness = draftBrightness ?? item.brightness;
+  const caption = captionDraft ?? item.caption_override ?? '';
+
+  const layout = volumeSettings?.layout;
+  const aspectRatio = layout ? layout.trim_width_mm / layout.trim_height_mm : 148 / 210;
+
+  // Approximate visual cap when "Cap to natural DPI" limits upscaling on the page.
+  const textWidthMm = layout
+    ? Math.max(40, layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm)
+    : 116;
+  const maxNaturalPct =
+    item.cap_to_natural_size && item.width_px
+      ? Math.min(100, Math.round((((item.width_px / 150) * 25.4) / textWidthMm) * 100))
+      : 100;
+  const visualWidthPct =
+    item.placement === 'full_page_plate'
+      ? 100
+      : Math.max(12, Math.min(widthPercent, maxNaturalPct));
+
+  const filterCss = showOriginal
+    ? 'none'
+    : item.grayscale
+      ? `grayscale(1) contrast(${contrast}) brightness(${1 + brightness})`
+      : `contrast(${contrast}) brightness(${1 + brightness})`;
 
   const severityTone =
     item.severity === 'critical' ? 'danger' : item.severity === 'low' ? 'warn' : 'ok';
@@ -51,151 +171,275 @@ function ImageCard({ item }: { item: ImageDiagnostic }) {
         ? t('images.dpiLow')
         : t('images.dpiOk');
 
+  const isModified =
+    item.placement !== 'inline' ||
+    item.grayscale ||
+    Math.abs(contrast - 1) > 0.01 ||
+    Math.abs(brightness) > 0.01 ||
+    widthPercent !== 100 ||
+    !item.cap_to_natural_size ||
+    Boolean(item.caption_override);
+
+  const resetDefaults = async () => {
+    setDraftWidth(null);
+    setDraftContrast(null);
+    setDraftBrightness(null);
+    setCaptionDraft(null);
+    await configureImage(item.asset_id, {
+      placement: 'inline',
+      grayscale: false,
+      contrast: 1.0,
+      brightness: 0.0,
+      width_percent: 100,
+      cap_to_natural_size: true,
+      caption_override: null,
+    });
+  };
+
   return (
-    <section
-      className={styles.imageCard}
-      aria-label={item.asset_id}
-      data-testid={`image-card-${item.asset_id}`}
-    >
-      {thumbUrl ? (
-        <img
-          src={thumbUrl}
-          alt={item.caption_override ?? item.asset_id}
-          className={styles.imageThumb}
-          style={{
-            filter: item.grayscale
-              ? `grayscale(1) contrast(${item.contrast}) brightness(${1 + item.brightness})`
-              : `contrast(${item.contrast}) brightness(${1 + item.brightness})`,
-          }}
-        />
-      ) : (
-        <div
-          className={styles.imageThumb}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            fontSize: 'var(--q-text-xs)',
-            color: 'var(--q-ink-muted)',
-          }}
-        >
-          {item.mime}
+    <div className={styles.imageWorkspace} data-testid="image-preview-workspace">
+      <div className={styles.imageStagePane}>
+        <div className={styles.imageStageTop}>
+          <div className={styles.ribbonRow}>
+            <strong className={styles.imageTitle} title={item.asset_id}>
+              {shortAssetName(item.asset_id)}
+            </strong>
+            <QBadge tone={severityTone}>
+              {item.effective_dpi ? `${Math.round(item.effective_dpi)} DPI` : severityLabel}
+            </QBadge>
+          </div>
+          <div className={styles.ribbonRow}>
+            <span className={styles.imageDims}>
+              {item.width_px && item.height_px
+                ? `${item.width_px}×${item.height_px} px · ${Math.max(1, Math.round(item.size_bytes / 1024))} KB`
+                : `${Math.max(1, Math.round(item.size_bytes / 1024))} KB`}
+            </span>
+            <QButton
+              variant="ghost"
+              size="xs"
+              active={showOriginal}
+              testId="image-compare-original"
+              title="Toggle original unedited image"
+              onClick={() => setShowOriginal((v) => !v)}
+            >
+              {t('images.compareOriginal')}
+            </QButton>
+            {isModified && (
+              <QButton
+                variant="ghost"
+                size="xs"
+                icon={<RotateCcw size={12} />}
+                testId="image-reset-defaults"
+                title="Reset image adjustments"
+                onClick={() => void resetDefaults()}
+              >
+                {t('images.resetImage')}
+              </QButton>
+            )}
+          </div>
         </div>
-      )}
 
-      <div className={styles.blockCardHeader}>
-        <strong
-          style={{
-            fontSize: 'var(--q-text-xs)',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-          title={item.asset_id}
-        >
-          {item.asset_id}
-        </strong>
-        <QBadge tone={severityTone} testId={`image-dpi-${item.asset_id}`}>
-          {item.effective_dpi ? `${Math.round(item.effective_dpi)} DPI` : severityLabel}
-        </QBadge>
+        {/* Live miniature book page mockup showing real placement, scale, filter, and caption */}
+        <div className={styles.imagePageStage}>
+          <div
+            className={`${styles.imageMockPage} ${
+              item.placement === 'full_page_plate' ? styles.imageMockPlate : ''
+            }`}
+            style={{ aspectRatio: String(aspectRatio) }}
+            data-testid="image-page-preview"
+            data-placement={item.placement}
+          >
+            {item.placement === 'inline' && (
+              <div className={styles.mockLines} aria-hidden="true">
+                <span style={{ width: '94%' }} />
+                <span style={{ width: '100%' }} />
+                <span style={{ width: '76%' }} />
+              </div>
+            )}
+
+            <div
+              className={`${styles.mockFigure} ${
+                item.placement === 'hidden' ? styles.mockFigureHidden : ''
+              }`}
+              style={{ width: `${visualWidthPct}%` }}
+            >
+              {previewUrl ? (
+                <img
+                  src={previewUrl}
+                  alt={caption || shortAssetName(item.asset_id)}
+                  className={styles.imagePreviewImg}
+                  style={{ filter: filterCss }}
+                  data-testid="image-live-preview"
+                />
+              ) : (
+                <div className={styles.imagePreviewPlaceholder}>{item.mime}</div>
+              )}
+              {item.placement === 'hidden' ? (
+                <span className={styles.mockHiddenBadge}>{t('images.hiddenLabel')}</span>
+              ) : (
+                caption.trim() && <span className={styles.mockCaption}>{caption.trim()}</span>
+              )}
+            </div>
+
+            {item.placement === 'inline' && (
+              <div className={styles.mockLines} aria-hidden="true">
+                <span style={{ width: '92%' }} />
+                <span style={{ width: '100%' }} />
+                <span style={{ width: '88%' }} />
+              </div>
+            )}
+          </div>
+        </div>
+
+        {item.severity !== 'ok' && item.placement !== 'hidden' && (
+          <div className={styles.imageDpiHint}>
+            {item.severity === 'critical'
+              ? t('images.dpiHintCritical')
+              : item.cap_to_natural_size
+                ? t('images.dpiHintBorderline')
+                : t('images.dpiHintLow')}
+          </div>
+        )}
       </div>
 
-      <div style={{ fontSize: '0.7rem', color: 'var(--q-ink-muted)' }}>
-        {item.width_px && item.height_px
-          ? `${item.width_px}×${item.height_px} px · ${Math.round(item.size_bytes / 1024)} KB`
-          : `${Math.round(item.size_bytes / 1024)} KB`}
-      </div>
-
-      <QSelect
-        label={t('images.placement')}
-        value={item.placement}
-        options={[
-          { value: 'inline', label: t('images.placementInline') },
-          { value: 'full_page_plate', label: t('images.placementPlate') },
-          { value: 'hidden', label: t('images.placementHidden') },
-        ]}
-        onChange={(v) => void configureImage(item.asset_id, { placement: v as ImagePlacement })}
-      />
-
-      <QSwitch
-        label={t('images.grayscale')}
-        checked={item.grayscale}
-        onChange={(checked) => void configureImage(item.asset_id, { grayscale: checked })}
-      />
-
-      <QSlider
-        label={t('images.widthPercent')}
-        value={item.width_percent}
-        min={10}
-        max={100}
-        step={5}
-        displayValue={`${item.width_percent}%`}
-        onChange={(v) => void configureImage(item.asset_id, { width_percent: v })}
-      />
-
-      <QSlider
-        label={t('images.contrast')}
-        value={item.contrast}
-        min={0.5}
-        max={2.0}
-        step={0.05}
-        displayValue={`${item.contrast.toFixed(2)}×`}
-        onChange={(v) => void configureImage(item.asset_id, { contrast: v })}
-      />
-
-      <QSlider
-        label={t('images.brightness')}
-        value={item.brightness}
-        min={-0.5}
-        max={0.5}
-        step={0.05}
-        displayValue={item.brightness >= 0 ? `+${item.brightness.toFixed(2)}` : item.brightness.toFixed(2)}
-        onChange={(v) => void configureImage(item.asset_id, { brightness: v })}
-      />
-
-      <QCheckbox
-        label={t('images.capNatural')}
-        checked={item.cap_to_natural_size}
-        onChange={(checked) => void configureImage(item.asset_id, { cap_to_natural_size: checked })}
-      />
-
-      <div className={styles.ribbonRow}>
-        <div style={{ flex: 1 }}>
-          <QInput
-            label={t('images.captionOverride')}
-            value={caption}
-            onChange={setCaptionDraft}
-            placeholder="Optional print caption"
+      <div className={styles.imageControlsPane}>
+        <div className={styles.fieldGroup}>
+          <span className={styles.controlLabel}>{t('images.placement')}</span>
+          <QSegmentedControl<ImagePlacement>
+            ariaLabel={t('images.placement')}
+            value={item.placement}
+            testId="image-placement-control"
+            options={[
+              {
+                value: 'inline',
+                label: t('images.placementInline'),
+                title: 'Flow inside chapter text',
+              },
+              {
+                value: 'full_page_plate',
+                label: 'Plate',
+                title: 'Center alone on a full page',
+              },
+              {
+                value: 'hidden',
+                label: t('images.placementHidden'),
+                title: 'Omit from printed book',
+              },
+            ]}
+            onChange={(placement) => void configureImage(item.asset_id, { placement })}
           />
         </div>
-        <QButton
-          variant="secondary"
-          size="xs"
-          ariaLabel={`Save caption for ${item.asset_id}`}
-          onClick={async () => {
-            await configureImage(item.asset_id, {
-              caption_override: caption.trim() || null,
-            });
-            setCaptionDraft(null);
+
+        <QSwitch
+          label={t('images.grayscale')}
+          checked={item.grayscale}
+          title="Convert to black & white for monochrome printing"
+          onChange={(grayscale) => void configureImage(item.asset_id, { grayscale })}
+        />
+
+        <QSlider
+          label={t('images.widthPercent')}
+          value={widthPercent}
+          min={15}
+          max={100}
+          step={5}
+          disabled={item.placement !== 'inline'}
+          displayValue={`${widthPercent}%`}
+          title="Percentage of text column width"
+          testId="image-slider-width"
+          onChange={(v) => {
+            setDraftWidth(v);
+            schedulePatch({ width_percent: v });
           }}
-        >
-          {t('common.save')}
-        </QButton>
+        />
+
+        <QSlider
+          label={t('images.contrast')}
+          value={contrast}
+          min={0.5}
+          max={2.0}
+          step={0.05}
+          displayValue={`${contrast.toFixed(2)}×`}
+          title="Adjust print contrast"
+          testId="image-slider-contrast"
+          onChange={(v) => {
+            setDraftContrast(v);
+            schedulePatch({ contrast: v });
+          }}
+        />
+
+        <QSlider
+          label={t('images.brightness')}
+          value={brightness}
+          min={-0.5}
+          max={0.5}
+          step={0.05}
+          displayValue={brightness >= 0 ? `+${brightness.toFixed(2)}` : brightness.toFixed(2)}
+          title="Lighten or darken for ink absorption"
+          testId="image-slider-brightness"
+          onChange={(v) => {
+            setDraftBrightness(v);
+            schedulePatch({ brightness: v });
+          }}
+        />
+
+        <QCheckbox
+          label={t('images.capNatural')}
+          checked={item.cap_to_natural_size}
+          title="Prevent upscaling past native print resolution"
+          onChange={(cap_to_natural_size) =>
+            void configureImage(item.asset_id, { cap_to_natural_size })
+          }
+        />
+
+        <div className={styles.ribbonRow} style={{ alignItems: 'flex-end' }}>
+          <div style={{ flex: 1 }}>
+            <QInput
+              label={t('images.captionOverride')}
+              value={caption}
+              onChange={setCaptionDraft}
+              placeholder="Optional print caption"
+              title="Printed caption beneath illustration"
+            />
+          </div>
+          <QButton
+            variant="secondary"
+            size="xs"
+            ariaLabel={`Save caption for ${item.asset_id}`}
+            onClick={async () => {
+              await configureImage(item.asset_id, {
+                caption_override: caption.trim() || null,
+              });
+              setCaptionDraft(null);
+            }}
+          >
+            {t('common.save')}
+          </QButton>
+        </div>
       </div>
-    </section>
+    </div>
   );
 }
 
 export function ImagesDialog() {
   const { t, tp } = useI18n();
-  const { imagesModalOpen, setImagesModalOpen, images } = useStudio();
+  const {
+    imagesModalOpen,
+    setImagesModalOpen,
+    images,
+    selectedImageAssetId,
+    setSelectedImageAssetId,
+  } = useStudio();
+
+  const activeItem =
+    images.find((i) => i.asset_id === selectedImageAssetId) ?? images[0] ?? null;
 
   return (
     <QDialog
       open={imagesModalOpen}
-      onOpenChange={setImagesModalOpen}
+      onOpenChange={(open) => setImagesModalOpen(open)}
       title={`${t('images.openGallery')} (${tp('images.countSummary', images.length)})`}
-      wide
+      size="xl"
       testId="images-dialog"
       footer={
         <QButton variant="primary" size="sm" onClick={() => setImagesModalOpen(false)}>
@@ -208,10 +452,18 @@ export function ImagesDialog() {
           {t('images.empty')}
         </div>
       ) : (
-        <div className={styles.imageGrid}>
-          {images.map((item) => (
-            <ImageCard key={item.asset_id} item={item} />
-          ))}
+        <div className={styles.imagesStudio}>
+          <div className={styles.imageRail} role="list" aria-label={t('images.openGallery')}>
+            {images.map((item) => (
+              <FilmstripItem
+                key={item.asset_id}
+                item={item}
+                selected={activeItem?.asset_id === item.asset_id}
+                onSelect={() => setSelectedImageAssetId(item.asset_id)}
+              />
+            ))}
+          </div>
+          {activeItem && <ImageInspectorPane key={activeItem.asset_id} item={activeItem} />}
         </div>
       )}
     </QDialog>

@@ -10,33 +10,40 @@ import { TextEditView } from '@/features/canvas/TextEditView';
 import { WelcomeDropzone } from '@/features/canvas/WelcomeDropzone';
 import { AssetsDialog } from '@/features/panels/AssetsDialog';
 import { BookshelfDialog } from '@/features/panels/BookshelfDialog';
+import { CommandPalette } from '@/features/panels/CommandPalette';
 import { DownloadView } from '@/features/panels/DownloadView';
+import { EditToolPanel } from '@/features/panels/EditToolPanel';
+import { ExportPreflightDialog } from '@/features/panels/ExportPreflightDialog';
 import { ImagesDialog } from '@/features/panels/ImagesDialog';
 import { InspectorDrawer } from '@/features/panels/InspectorDrawer';
 import { SettingsDialog } from '@/features/panels/SettingsDialog';
 import { SplitDialogs } from '@/features/panels/SplitDialogs';
+import { SpotlightLayer } from '@/features/panels/SpotlightLayer';
 import { GuidedTour, TutorialConfirmDialog } from '@/features/panels/GuidedTour';
 import { StatusBar } from '@/features/panels/StatusBar';
 import { Ribbon } from '@/features/ribbon/Ribbon';
 import { I18nProvider, useI18n } from '@/i18n';
 import { StudioProvider, useStudio } from '@/state/studioStore';
 import { ThemeProvider } from '@/theme/ThemeProvider';
-import { QButton, QInput, QSplitHandle, QSplitPane, QSplitPanel, QToastStack } from '@/ui';
+import { HoverTipLayer, QButton, QInput, QSplitHandle, QSplitPane, QSplitPanel, QToastStack } from '@/ui';
 
-/** Center canvas column: oversize guidance, the active view, and the busy card. */
+/** Center canvas column: oversize guidance, the active view, side-by-side edit tools, and busy card. */
 function CanvasArea() {
   const { canvasView } = useStudio();
   return (
-    <div className={styles.canvasColumn} data-testid="canvas-area">
-      {canvasView !== 'edit' && <OversizeGuidance />}
-      {canvasView === 'edit' ? (
-        <TextEditView />
-      ) : canvasView === 'imposed' ? (
-        <ImposedSheetView />
-      ) : (
-        <SpreadView />
-      )}
-      <BusyOverlay />
+    <div className={styles.canvasRow}>
+      <div className={styles.canvasColumn} data-testid="canvas-area">
+        {canvasView !== 'edit' && <OversizeGuidance />}
+        {canvasView === 'edit' ? (
+          <TextEditView />
+        ) : canvasView === 'imposed' ? (
+          <ImposedSheetView />
+        ) : (
+          <SpreadView />
+        )}
+        <BusyOverlay />
+      </div>
+      <EditToolPanel />
     </div>
   );
 }
@@ -290,8 +297,12 @@ function StudioShell() {
       <AssetsDialog />
       <SettingsDialog />
       <SplitDialogs />
+      <CommandPalette />
+      <ExportPreflightDialog />
       <TutorialConfirmDialog />
       <GuidedTour />
+      <SpotlightLayer />
+      <HoverTipLayer />
       <QToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );

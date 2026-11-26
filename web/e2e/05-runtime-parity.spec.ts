@@ -54,9 +54,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await expect(page.getByTestId('assets-dialog')).toBeVisible();
 
     await page.getByTestId('assets-craft-id').fill('fleuron-parity');
-    const craftFileInput = page
-      .getByTestId('assets-dialog')
-      .locator('input[type="file"][accept*=".svg"]');
+    const craftFileInput = page.getByTestId('assets-ornament-file');
     await craftFileInput.setInputFiles({
       name: 'fleuron-parity.svg',
       mimeType: 'image/svg+xml',

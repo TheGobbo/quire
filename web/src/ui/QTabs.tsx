@@ -79,7 +79,7 @@ export function QTabsTab({
       data-testid={testId}
       data-q-slot="tabs-tab"
       className={styles.tabsTab}
-      title={title}
+      data-q-tip={title ?? undefined}
       onClick={onClick ? (event) => onClick(event.detail) : undefined}
       onDoubleClick={onDoubleClick ? () => onDoubleClick() : undefined}
     >

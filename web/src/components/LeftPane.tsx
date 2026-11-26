@@ -104,7 +104,10 @@ export function LeftPane() {
               ariaLabel={t('pane.literary')}
               value={selectedNodeId !== null ? String(selectedNodeId) : null}
               testId="literary-tree"
-              onChange={(val) => {
+              onChange={() => {
+                // Handled by onActivate so clicking the already-selected chapter also navigates.
+              }}
+              onActivate={(val) => {
                 if (val) void selectNode(Number(val));
               }}
             >

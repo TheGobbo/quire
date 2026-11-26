@@ -27,6 +27,7 @@ export function StructureTab() {
     organizeGroup,
     ungroupLiterary,
     updateNode,
+    excludeBoilerplate,
   } = useStudio();
 
   const [groupOpen, setGroupOpen] = useState(false);
@@ -85,6 +86,7 @@ export function StructureTab() {
           <QButton
             variant="ribbon"
             icon={<Split size={17} />}
+            title={t('tip.autoSplit')}
             disabled={!hasProject}
             testId="ribbon-auto-split"
             onClick={() => openAutoSplit()}
@@ -94,6 +96,7 @@ export function StructureTab() {
           <QButton
             variant="ribbon"
             icon={<Scissors size={17} />}
+            title={t('tip.editSplits')}
             disabled={!hasProject}
             testId="ribbon-explicit-splits"
             onClick={() => setExplicitSplitsOpen(true)}
@@ -103,6 +106,7 @@ export function StructureTab() {
           <QButton
             variant="secondary"
             size="xs"
+            title={t('tip.splitHere')}
             disabled={!hasProject || selectedNodeId === null}
             testId="ribbon-split-here"
             onClick={handleSplitAtSelected}
@@ -117,6 +121,7 @@ export function StructureTab() {
           <QButton
             variant="ribbon"
             icon={<FolderPlus size={17} />}
+            title={t('tip.groupNodes')}
             disabled={!hasProject}
             testId="ribbon-group-nodes"
             onClick={() => {
@@ -130,6 +135,7 @@ export function StructureTab() {
           <QButton
             variant="ribbon"
             icon={<FolderMinus size={17} />}
+            title={t('tip.ungroupNode')}
             disabled={!isSelectedContainer}
             testId="ribbon-ungroup-node"
             onClick={() => {
@@ -141,6 +147,7 @@ export function StructureTab() {
           <QButton
             variant="ribbon"
             icon={<Pencil size={17} />}
+            title={t('tip.renameNode')}
             disabled={!selectedNode}
             testId="ribbon-rename-node"
             onClick={openRenameModal}
@@ -148,9 +155,18 @@ export function StructureTab() {
             {t('structure.renameNode')}
           </QButton>
           {boilerplateCount > 0 && (
-            <QBadge tone="warn" testId="boilerplate-count-badge">
-              {tp('structure.boilerplateCount', boilerplateCount)}
-            </QBadge>
+            <QButton
+              variant="secondary"
+              size="xs"
+              title="Exclude detected boilerplate sections from printed volumes"
+              testId="ribbon-exclude-boilerplate"
+              onClick={() => void excludeBoilerplate()}
+            >
+              <QBadge tone="warn" testId="boilerplate-count-badge">
+                {tp('structure.boilerplateCount', boilerplateCount)}
+              </QBadge>
+              <span>Exclude</span>
+            </QButton>
           )}
         </QToolbarGroup>
       </QToolbar>

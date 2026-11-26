@@ -15,7 +15,8 @@ use crate::error::SessionError;
 use crate::images::{ImageDiagnostic, inspect_image_with_caption, validate_image_bytes};
 use crate::importer::Importer;
 use crate::impose::{
-    FlipEdge, ImposedResult, ImpositionSpec, generate_calibration_sheet_pdf, impose_folio_pdf,
+    BlankPlacement, FlipEdge, ImposedResult, ImpositionSpec, generate_calibration_sheet_pdf,
+    impose_folio_pdf, plan_signatures_for_spec,
 };
 use crate::model::{
     AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle,
@@ -24,9 +25,9 @@ use crate::model::{
     TextDirection, TocConfig, TocStyle, is_cjk_traditionally_vertical_language, is_rtl_language,
 };
 use crate::structure::{
-    PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, estimate_volume_metrics,
-    group_literary_nodes, set_physical_splits, summarize_volumes, unassigned_non_boilerplate_nodes,
-    ungroup_literary_node, update_node_metadata,
+    PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, estimate_spine_thickness_mm,
+    estimate_volume_metrics, group_literary_nodes, set_physical_splits, summarize_volumes,
+    unassigned_non_boilerplate_nodes, ungroup_literary_node, update_node_metadata,
 };
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::{
@@ -180,6 +181,9 @@ pub struct ImpositionPatch {
     /// Physical page/binding progression (`"ltr"` = left-bound or `"rtl"` = right-bound).
     /// Kept synchronized with `layout.page_direction`.
     pub page_direction: Option<PageDirection>,
+    pub blank_placement: Option<BlankPlacement>,
+    pub front_flyleaves: Option<usize>,
+    pub back_flyleaves: Option<usize>,
     pub paper_caliper_mm: Option<f64>,
 }
 
@@ -1498,7 +1502,9 @@ impl QuireSession {
         let sw = Stopwatch::start();
         let snap = self.capture_meta_snapshot("set_imposition");
         let mut changed = false;
+        let mut invalidate_pdf = false;
         let res = (|| {
+            let mut updated_imposition: Option<(ImpositionSpec, f64)> = None;
             {
                 let project = self.project_mut()?;
                 let vol = project
@@ -1543,6 +1549,15 @@ impl QuireSession {
                 if let Some(v) = patch.page_direction {
                     next_imp.page_direction = v;
                 }
+                if let Some(v) = patch.blank_placement {
+                    next_imp.blank_placement = v;
+                }
+                if let Some(v) = patch.front_flyleaves {
+                    next_imp.front_flyleaves = v;
+                }
+                if let Some(v) = patch.back_flyleaves {
+                    next_imp.back_flyleaves = v;
+                }
                 if let Some(v) = patch.paper_caliper_mm {
                     if !v.is_finite() || !(0.04..=0.4).contains(&v) {
                         return Err(SessionError::InvalidInput(format!(
@@ -1566,14 +1581,25 @@ impl QuireSession {
                     if patch.page_direction.is_some() {
                         vol_mut.layout.page_direction = next_imp.page_direction;
                     }
-                    vol_mut.imposition = next_imp;
+                    vol_mut.imposition = next_imp.clone();
                     vol_mut.paper_caliper_mm = next_caliper;
                     changed = true;
+                    invalidate_pdf = layout_dir_sync;
+                    updated_imposition = Some((next_imp, next_caliper));
                 }
             }
 
             if changed {
-                self.compiled_cache.remove(&volume_id);
+                if invalidate_pdf {
+                    self.compiled_cache.remove(&volume_id);
+                } else if let (Some(cached), Some((imp, caliper))) =
+                    (self.compiled_cache.get_mut(&volume_id), updated_imposition)
+                {
+                    let plan = plan_signatures_for_spec(cached.diagnostics.total_pages, &imp);
+                    cached.diagnostics.estimated_spine_mm =
+                        estimate_spine_thickness_mm(plan.padded_pages, caliper);
+                    cached.diagnostics.signature_plan = plan;
+                }
             }
             self.get_volume_settings(volume_id)
         })();

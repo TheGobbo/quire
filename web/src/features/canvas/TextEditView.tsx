@@ -1,5 +1,5 @@
 import { Check, Image as ImageIcon, Trash2 } from '@/ui/icons';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { QButton, QCheckbox, QTextarea } from '@/ui';
@@ -12,6 +12,7 @@ export function TextEditView() {
   const {
     activeChapter,
     volumeSettings,
+    focusedBlock,
     editBlock,
     deleteBlock,
     deleteBlocks,
@@ -20,6 +21,17 @@ export function TextEditView() {
 
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(new Set());
+
+  useEffect(() => {
+    if (!focusedBlock || !activeChapter || activeChapter.node_id !== focusedBlock.nodeId) return;
+    const id = window.requestAnimationFrame(() => {
+      const el = document.querySelector(
+        `[data-testid="block-card-${focusedBlock.nodeId}-${focusedBlock.blockIndex}"]`,
+      );
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [focusedBlock, activeChapter]);
 
   if (!activeChapter) {
     return (
@@ -74,14 +86,37 @@ export function TextEditView() {
             const isEditable = EDITABLE_KINDS.has(block.kind);
             const draftValue = drafts[draftKey] ?? block.text;
             const isDirty = draftValue !== block.text;
+            const hasRemoveMe = draftValue.includes('REMOVE ME');
+            const isFocused =
+              focusedBlock !== null &&
+              focusedBlock.nodeId === activeChapter.node_id &&
+              focusedBlock.blockIndex === block.index;
+
+            const commitDraft = async () => {
+              if (!isDirty) return;
+              await editBlock(activeChapter.node_id, block.index, draftValue);
+              setDrafts((prev) => {
+                const copy = { ...prev };
+                delete copy[draftKey];
+                return copy;
+              });
+            };
 
             return (
               <div
                 key={block.index}
                 className={`${styles.msBlock} ${isDirty ? styles.msBlockDirty : ''} ${
+                  hasRemoveMe ? styles.msBlockMarker : ''
+                } ${isFocused ? styles.msBlockFocused : ''} ${
                   selectedIndices.has(block.index) ? styles.msBlockSelected : ''
                 }`}
                 data-testid={`block-card-${activeChapter.node_id}-${block.index}`}
+                onKeyDown={(e) => {
+                  if (isDirty && (e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'Enter')) {
+                    e.preventDefault();
+                    void commitDraft();
+                  }
+                }}
               >
                 <div className={styles.msGutter}>
                   <QCheckbox
@@ -98,17 +133,12 @@ export function TextEditView() {
                       size="xs"
                       icon={<Check size={13} />}
                       ariaLabel={`Save block ${block.index}`}
-                      title={t('edit.saveBlock')}
+                      title={`${t('edit.saveBlock')} (Ctrl+S)`}
                       testId={`save-block-${activeChapter.node_id}-${block.index}`}
-                      onClick={async () => {
-                        await editBlock(activeChapter.node_id, block.index, draftValue);
-                        setDrafts((prev) => {
-                          const copy = { ...prev };
-                          delete copy[draftKey];
-                          return copy;
-                        });
-                      }}
-                    />
+                      onClick={commitDraft}
+                    >
+                      {t('common.save')}
+                    </QButton>
                   )}
                   <QButton
                     variant="ghost"
@@ -120,6 +150,11 @@ export function TextEditView() {
                     onClick={() => void deleteBlock(activeChapter.node_id, block.index)}
                   />
                 </div>
+                {hasRemoveMe && (
+                  <div className={styles.msMarkerTag}>
+                    Delete <strong>REMOVE ME</strong> then click Save
+                  </div>
+                )}
                 {block.kind === 'image' && (
                   <div className={styles.msFigureLabel}>
                     <ImageIcon size={15} aria-hidden="true" />

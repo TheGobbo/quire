@@ -6,6 +6,8 @@ import styles from './ui.module.css';
 export interface QTreeProps {
   value: string | null;
   onChange: (value: string | null) => void;
+  /** Fires on every click/Enter, even when clicking the already-selected item. */
+  onActivate?: (value: string) => void;
   expanded?: string[];
   onExpandedChange?: (expanded: string[]) => void;
   ariaLabel: string;
@@ -16,6 +18,7 @@ export interface QTreeProps {
 export function QTree({
   value,
   onChange,
+  onActivate,
   expanded,
   onExpandedChange,
   ariaLabel,
@@ -27,6 +30,7 @@ export function QTree({
       mode="single"
       value={value}
       onValueChange={(next) => onChange(typeof next === 'string' ? next : null)}
+      onAction={onActivate ? (key) => onActivate(key) : undefined}
       expanded={expanded}
       onExpandedChange={onExpandedChange ? (next) => onExpandedChange(next) : undefined}
       aria-label={ariaLabel}

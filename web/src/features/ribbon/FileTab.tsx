@@ -13,7 +13,7 @@ export function FileTab() {
     exportArchive,
     setBookshelfOpen,
     setAssetsOpen,
-    downloadReadingPdf,
+    requestExportPdf,
     requestTutorial,
     busyLabel,
   } = useStudio();
@@ -52,6 +52,7 @@ export function FileTab() {
         <QButton
           variant="ribbon"
           icon={<Upload size={17} />}
+          title={t('tip.importEpub')}
           testId="ribbon-import-epub"
           onClick={() => epubRef.current?.click()}
         >
@@ -60,6 +61,7 @@ export function FileTab() {
         <QButton
           variant="ribbon"
           icon={<FolderOpen size={17} />}
+          title={t('tip.openArchive')}
           testId="ribbon-open-archive"
           onClick={() => archiveRef.current?.click()}
         >
@@ -68,6 +70,7 @@ export function FileTab() {
         <QButton
           variant="ribbon"
           icon={<Save size={17} />}
+          title={t('tip.exportArchive')}
           disabled={!hasProject}
           testId="ribbon-export-archive"
           onClick={exportArchive}
@@ -77,6 +80,7 @@ export function FileTab() {
         <QButton
           variant="ribbon"
           icon={<BookMarked size={17} />}
+          title={t('tip.bookshelf')}
           testId="ribbon-open-bookshelf"
           onClick={() => setBookshelfOpen(true)}
         >
@@ -90,9 +94,10 @@ export function FileTab() {
         <QButton
           variant="ribbon"
           icon={<FileDown size={17} />}
+          title={t('tip.readingPdf')}
           disabled={!hasProject}
           testId="ribbon-export-reading-pdf"
-          onClick={downloadReadingPdf}
+          onClick={() => requestExportPdf('reading')}
         >
           {t('file.exportReadingPdf')}
         </QButton>
@@ -104,6 +109,7 @@ export function FileTab() {
         <QButton
           variant="ribbon"
           icon={<Palette size={17} />}
+          title={t('tip.assets')}
           testId="ribbon-manage-assets"
           onClick={() => setAssetsOpen(true)}
         >
@@ -117,6 +123,7 @@ export function FileTab() {
         <QButton
           variant="ribbon"
           icon={<GraduationCap size={17} />}
+          title={t('tip.tutorial')}
           disabled={Boolean(busyLabel)}
           testId="ribbon-tutorial-book"
           onClick={requestTutorial}

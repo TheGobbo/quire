@@ -7,7 +7,7 @@ use typst::layout::{Frame, FrameItem, Transform};
 use typst_layout::PagedDocument;
 
 use crate::images::{DpiSeverity, ImageDiagnostic, inspect_referenced_images};
-use crate::impose::{ImpositionSpec, SignaturePlan, plan_signatures};
+use crate::impose::{ImpositionSpec, SignaturePlan, plan_signatures_for_spec};
 use crate::model::{
     AssetId, AssetStore, Block, ChapterStart, ImageSpec, LayoutSpec, LiteraryNode, NodeId,
     PageDirection, PhysicalBook, TextDirection,
@@ -242,11 +242,7 @@ pub fn analyze_document(
             .filter(|d| d.severity != DpiSeverity::Ok)
             .collect();
 
-    let signature_plan = plan_signatures(
-        total_pages,
-        imposition.sheets_per_signature,
-        imposition.balance_signatures,
-    );
+    let signature_plan = plan_signatures_for_spec(total_pages, imposition);
     let full_sig_pages = imposition
         .sheets_per_signature
         .clamp(1, crate::impose::MAX_SHEETS_PER_SIGNATURE)

@@ -1,7 +1,7 @@
 use lopdf::{Dictionary, Document, Object, Stream};
 use quire_core::impose::{
-    FlipEdge, ImpositionSpec, build_folio_sides, build_folio_sides_with_direction,
-    generate_calibration_sheet_pdf, impose_folio_pdf, plan_signatures,
+    BlankPlacement, FlipEdge, ImpositionSpec, build_folio_sides, build_folio_sides_with_direction,
+    generate_calibration_sheet_pdf, impose_folio_pdf, plan_signatures, plan_signatures_for_spec,
 };
 use quire_core::model::PageDirection;
 
@@ -421,4 +421,71 @@ fn rtl_folio_sheet_order_physical_folding_invariant_and_viewer_direction() {
         .as_dict()
         .unwrap();
     assert_eq!(ltr_vp.get(b"Direction").unwrap().as_name().unwrap(), b"L2R");
+}
+
+#[test]
+fn blank_placement_and_flyleaves_preserve_physical_page_sequence() {
+    let placements = [
+        BlankPlacement::AllAtBack,
+        BlankPlacement::MoreInBack,
+        BlankPlacement::Split,
+        BlankPlacement::MoreInFront,
+        BlankPlacement::AllAtFront,
+    ];
+    for &logical_pages in &[5usize, 13, 14, 15, 29] {
+        for &front_flyleaves in &[0usize, 1, 2] {
+            for &back_flyleaves in &[0usize, 1] {
+                for &blank_placement in &placements {
+                    let spec = ImpositionSpec {
+                        sheets_per_signature: 4,
+                        balance_signatures: true,
+                        blank_placement,
+                        front_flyleaves,
+                        back_flyleaves,
+                        ..Default::default()
+                    };
+                    spec.validate().expect("valid spec");
+                    let plan = plan_signatures_for_spec(logical_pages, &spec);
+                    assert_eq!(
+                        plan.front_flyleaf_pages
+                            + plan.leading_blank_pages
+                            + plan.logical_pages
+                            + plan.trailing_blank_pages
+                            + plan.back_flyleaf_pages,
+                        plan.padded_pages
+                    );
+                    assert_eq!(
+                        plan.leading_blank_pages + plan.trailing_blank_pages,
+                        plan.blank_pages
+                    );
+
+                    let sides = build_folio_sides_with_direction(&plan, PageDirection::Ltr);
+                    let mut assembled: Vec<Option<usize>> = Vec::with_capacity(plan.padded_pages);
+                    let mut side_cursor = 0usize;
+                    for &k in &plan.sheets_per_sig {
+                        let sig_sides = &sides[side_cursor..side_cursor + k * 2];
+                        side_cursor += k * 2;
+                        for s in 0..k {
+                            assembled.push(sig_sides[s * 2].right_page);
+                            assembled.push(sig_sides[s * 2 + 1].left_page);
+                        }
+                        for s in (0..k).rev() {
+                            assembled.push(sig_sides[s * 2 + 1].right_page);
+                            assembled.push(sig_sides[s * 2].left_page);
+                        }
+                    }
+
+                    let start = plan.front_flyleaf_pages + plan.leading_blank_pages;
+                    let end = start + logical_pages;
+                    for (pos, slot) in assembled.iter().enumerate() {
+                        if pos >= start && pos < end {
+                            assert_eq!(*slot, Some(pos - start));
+                        } else {
+                            assert_eq!(*slot, None);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

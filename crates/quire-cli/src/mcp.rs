@@ -1616,6 +1616,9 @@ fn tool_definitions() -> Value {
                             "trim_marks": { "type": "boolean" },
                             "collation_marks": { "type": "boolean" },
                             "page_direction": { "type": "string", "enum": ["ltr", "rtl"], "description": "Physical folio folding direction ('ltr' = left-bound, 'rtl' = right-bound; kept in sync with layout.page_direction)" },
+                            "blank_placement": { "type": "string", "enum": ["all_at_back", "split", "more_in_front", "more_in_back", "all_at_front"], "description": "Where printer padding blank pages are placed relative to text (default: all_at_back)" },
+                            "front_flyleaves": { "type": "integer", "minimum": 0, "maximum": 8, "description": "Extra blank endleaves (1 leaf = 2 pages) before the first page" },
+                            "back_flyleaves": { "type": "integer", "minimum": 0, "maximum": 8, "description": "Extra blank endleaves (1 leaf = 2 pages) after the last page" },
                             "paper_caliper_mm": { "type": "number", "minimum": 0.04, "maximum": 0.4, "description": "Single leaf thickness in mm (80gsm default: 0.105)" }
                         }
                     }
