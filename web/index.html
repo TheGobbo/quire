@@ -3,45 +3,29 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Quire — Free Offline Bookbinding &amp; EPUB Typesetting Studio (Bookbinder-JS Alternative)</title>
-    <meta
-      name="description"
-      content="Turn EPUBs into hand-bound books 100% offline. Quire combines Typst book typesetting, craft inspection, and Folio, Quarto &amp; Octavo signature imposition with creep, sewing marks, and duplex calibration — a full local-first bookbinding studio in your browser or desktop app."
-    />
+    <title>Quire — From EPUB to Book: Free Offline Bookbinding Studio (Bookbinder-JS Alternative)</title>
+    <meta name="description" content="Quire turns an EPUB, or a PDF you typeset elsewhere, into Folio, Quarto and Octavo signatures to print, fold and sew. A free bookbinding studio that runs entirely on your own machine, in the browser or as a desktop app." />
     <link rel="canonical" href="https://quire.magician.party/" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Quire" />
-    <meta
-      property="og:title"
-      content="Quire — Free Offline Bookbinding &amp; EPUB Typesetting Studio"
-    />
-    <meta
-      property="og:description"
-      content="Typeset EPUBs into real book pages and impose Folio, Quarto &amp; Octavo duplex signature PDFs with creep, sewing marks, and alignment calibration — 100% locally."
-    />
+    <meta property="og:title" content="Quire — From EPUB to Book" />
+    <meta property="og:description" content="Typeset a book and impose it as signatures to print, fold and sew. Free, and it runs on your own machine." />
     <meta property="og:url" content="https://quire.magician.party/" />
     <meta property="og:image" content="https://quire.magician.party/og-image.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta
-      property="og:image:alt"
-      content="Quire Bookbinding Studio showing a typeset facing-page book spread ready for signature imposition"
-    />
+    <meta property="og:image:alt" content="Quire: from EPUB to book. A typeset facing-page spread ready for imposition." />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta
-      name="twitter:title"
-      content="Quire — Free Offline Bookbinding &amp; EPUB Typesetting Studio"
-    />
-    <meta
-      name="twitter:description"
-      content="Turn EPUBs into typeset, imposed Folio, Quarto &amp; Octavo signature PDFs for hand bookbinding — zero uploads, free in browser or native app."
-    />
+    <meta name="twitter:title" content="Quire — From EPUB to Book" />
+    <meta name="twitter:description" content="Typeset a book and impose it as signatures to print, fold and sew. Free, and it runs on your own machine." />
     <meta name="twitter:image" content="https://quire.magician.party/og-image.png" />
-    <meta name="theme-color" content="#f6f3ed" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#141311" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f3eee5" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#1a1613" media="(prefers-color-scheme: dark)" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="preload" href="/fonts/LiberationSerif-Regular.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="/fonts/LiberationSerif-Italic.ttf" as="font" type="font/ttf" crossorigin />
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
@@ -49,29 +33,28 @@
           {
             "@type": "SoftwareApplication",
             "name": "Quire",
-            "alternateName": ["Quire Bookbinding Studio", "Quire Imposer"],
+            "alternateName": [
+              "Quire Bookbinding Studio",
+              "Quire Imposer"
+            ],
             "applicationCategory": "DesignApplication",
             "operatingSystem": "Web, Linux, macOS, Windows",
             "url": "https://quire.magician.party/",
             "downloadUrl": "https://quire.magician.party/download",
-            "softwareVersion": "2026.11.25",
             "isAccessibleForFree": true,
             "offers": {
               "@type": "Offer",
               "price": "0",
               "priceCurrency": "USD"
             },
-            "description": "Local-first craft bookbinding studio that converts EPUB files into typeset book pages and print-ready Folio, Quarto, and Octavo duplex signature PDFs with creep compensation, sewing marks, collation marks, and duplex alignment calibration.",
+            "description": "Quire turns an EPUB, or a PDF you typeset elsewhere, into Folio, Quarto and Octavo signatures to print, fold and sew. A free bookbinding studio that runs entirely on your own machine, in the browser or as a desktop app.",
             "featureList": [
-              "100% local offline execution in WebAssembly or Native desktop app",
-              "EPUB import with boilerplate cleanup and multi-volume splitting",
-              "Typst book typesetting with running headers, drop caps, woodcut initials, RTL and CJK support",
-              "Craft Inspector for widows, orphans, short trailing pages, and print DPI",
-              "Folio (2-up), Quarto (4-up), and Octavo (8-up) signature imposition",
-              "Creep compensation, kettle-stitch and tape sewing marks, stepped collation marks, and duplex calibration sheet",
-              "Manual duplex, fronts/backs-only export, custom signature schedules, page ranges, and per-signature PDF download"
+              "Runs entirely on your own machine, in the browser or as a desktop app",
+              "Typesets an EPUB as book pages",
+              "Imposes pages as Folio, Quarto and Octavo signatures",
+              "Works offline"
             ],
-            "screenshot": "https://quire.magician.party/screenshots/studio-spread.png"
+            "screenshot": "https://quire.magician.party/screenshots/typeset-spread.webp"
           },
           {
             "@type": "FAQPage",
@@ -81,39 +64,31 @@
                 "name": "How is Quire different from Bookbinder-JS (bookbinding.js / bookbind.js)?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Browser imposers like Bookbinder-JS take an already-formatted PDF and arrange its pages into folded signatures. Quire handles the entire workflow from EPUB to finished signatures in one offline tool: EPUB structure cleanup, multi-volume splitting, text and illustration print prep, Typst book typesetting with widow/orphan and DPI inspection, and Folio, Quarto, and Octavo imposition with creep, sewing marks, stepped collation marks, manual duplex, and a duplex calibration sheet."
+                  "text": "Bookbinder-JS imposes a PDF you have already laid out. Quire does that too, and can also typeset the pages from an EPUB first."
                 }
               },
               {
                 "@type": "Question",
-                "name": "Does Quire upload my EPUBs, manuscripts, or fanfiction to a server?",
+                "name": "Does Quire upload my files?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "No. Both the Browser Studio (WebAssembly) and the Local Native desktop executable run 100% on your own machine with zero cloud uploads, zero accounts, and zero telemetry."
+                  "text": "No. It runs on your machine, in the browser tab or the desktop app. No account, no telemetry."
                 }
               },
               {
                 "@type": "Question",
-                "name": "Which bookbinding imposition formats and marks are supported?",
+                "name": "Does it work offline?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Quire supports Folio (2-up, 4 pages/sheet), Quarto (4-up, 8 pages/sheet), and Octavo (8-up, 16 pages/sheet) in both left-bound (LTR) and right-bound (RTL) binding directions. It includes automatic balanced or custom signature schedules, inward creep compensation, kettle-stitch and tape sewing guides, fold/trim/spine-bound/stepped collation marks, manual duplex, fronts/backs-only output, page ranges, flyleaves, and a printable duplex registration calibration sheet."
+                  "text": "Yes. The browser version installs as an offline app, and the desktop app needs no connection at all."
                 }
               },
               {
                 "@type": "Question",
-                "name": "Can I use Quire offline or on an older low-RAM computer?",
+                "name": "What kind of binding is it for?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Yes. Once loaded, the Browser Studio installs as an offline PWA. Settings includes a Low Memory mode that enforces smaller bindable volumes and reduces canvas memory, and the free Local Native desktop app runs 3 to 4 times faster with lower RAM usage on large illustrated books."
-                }
-              },
-              {
-                "@type": "Question",
-                "name": "Does Quire support Arabic, Hebrew, Japanese, Korean, and Chinese books?",
-                "acceptedAnswer": {
-                  "@type": "Answer",
-                  "text": "Yes. Quire supports right-to-left text and right-bound page imposition for Arabic and Hebrew, Japanese ruby furigana, and CJK scripts including Extension B ideographs. Local Native automatically discovers installed system fonts; Browser Mode lets you drop any .ttf, .otf, or .ttc font directly into Fonts & Ornaments."
+                  "text": "Sewn signatures: Folio, Quarto and Octavo sheets that you print, fold and sew by hand."
                 }
               }
             ]
@@ -122,688 +97,1172 @@
       }
     </script>
     <style>
-      :root {
-        --bg: #f6f3ed;
-        --bg-surface: #fbf9f5;
-        --bg-subtle: #eee9df;
-        --ink: #1f1d1a;
-        --ink-2: #544e46;
-        --ink-muted: #766f66;
-        --border: #ded7ca;
-        --border-strong: #c8bfb0;
-        --accent: #9e3f28;
-        --accent-hover: #83321e;
-        --accent-soft: #f5e6e0;
-        --shadow: 0 14px 36px rgba(31, 29, 26, 0.09);
-        --radius: 10px;
-        --font-serif: Georgia, 'Liberation Serif', 'Times New Roman', serif;
-        --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-        --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+      @font-face {
+        font-family: 'Liberation Serif';
+        src: url('/fonts/LiberationSerif-Regular.ttf') format('truetype');
+        font-weight: 400;
+        font-style: normal;
+        font-display: swap;
       }
+      @font-face {
+        font-family: 'Liberation Serif';
+        src: url('/fonts/LiberationSerif-Italic.ttf') format('truetype');
+        font-weight: 400;
+        font-style: italic;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: 'Liberation Serif';
+        src: url('/fonts/LiberationSerif-Bold.ttf') format('truetype');
+        font-weight: 700;
+        font-style: normal;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: 'Liberation Serif';
+        src: url('/fonts/LiberationSerif-BoldItalic.ttf') format('truetype');
+        font-weight: 700;
+        font-style: italic;
+        font-display: swap;
+      }
+
+      /* Palette follows the Studio's tokens (web/src/styles/tokens.css): rag paper, linen
+         workbench, oxblood accent. Each colour is written once as light-dark(light, dark) and
+         resolves by color-scheme. */
+      :root {
+        color-scheme: light dark;
+        --ground: light-dark(#f3eee5, #1a1613);
+        --bench: light-dark(#e8e1d3, #100d0b);
+        --paper: light-dark(#fffdf8, #ebe4d5);
+        --ink: light-dark(#221d18, #f1ebe1);
+        --ink-2: light-dark(#574e44, #c2b7a8);
+        --ink-3: light-dark(#6f6559, #9d9284);
+        --rule: light-dark(#d8cfbf, #362e27);
+        --rule-strong: light-dark(#b9ad99, #55493d);
+        --accent: light-dark(#8f2f22, #e9896a);
+        --accent-fill: light-dark(#8f2f22, #ad4129);
+        --accent-fill-hover: light-dark(#77251a, #bf4d33);
+        --on-accent: light-dark(#fffdf8, #fffaf3);
+        --shot-shadow:
+          0 1px 2px light-dark(rgba(40, 30, 18, 0.1), rgba(0, 0, 0, 0.45)),
+          0 18px 44px light-dark(rgba(40, 30, 18, 0.16), rgba(0, 0, 0, 0.55));
+        --serif: 'Liberation Serif', 'Times New Roman', Times, serif;
+        --mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+        /* What light-dark() cannot carry: the dimming of the pictures and the theme icon. */
+        --dim: brightness(0.9) sepia(0.08);
+        --shot-filter: none;
+        --moon: block;
+        --sun: none;
+      }
+      /* The theme button is a checkbox with no script behind it: checked means "the opposite of
+         the system setting". It lasts for the visit and is not shared with the Studio. */
       @media (prefers-color-scheme: dark) {
         :root {
-          --bg: #141311;
-          --bg-surface: #1d1b18;
-          --bg-subtle: #25221e;
-          --ink: #f1ece4;
-          --ink-2: #c4bbb0;
-          --ink-muted: #9a9186;
-          --border: #332f29;
-          --border-strong: #474139;
-          --accent: #de6f53;
-          --accent-hover: #ea8368;
-          --accent-soft: #311d18;
-          --shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+          --shot-filter: var(--dim);
+          --moon: none;
+          --sun: block;
+        }
+        :root:has(#theme:checked) {
+          color-scheme: light;
+          --shot-filter: none;
+          --moon: block;
+          --sun: none;
         }
       }
-      * {
+      @media (prefers-color-scheme: light) {
+        :root:has(#theme:checked) {
+          color-scheme: dark;
+          --shot-filter: var(--dim);
+          --moon: none;
+          --sun: block;
+        }
+      }
+
+      *,
+      *::before,
+      *::after {
         box-sizing: border-box;
       }
       html {
-        scroll-behavior: smooth;
+        -webkit-text-size-adjust: 100%;
       }
       body {
         margin: 0;
-        background: var(--bg);
+        border-top: 3px solid var(--accent-fill);
+        background: var(--ground);
         color: var(--ink);
-        font-family: var(--font-sans);
-        line-height: 1.6;
-        -webkit-font-smoothing: antialiased;
+        font-family: var(--serif);
+        font-size: 1.1875rem;
+        line-height: 1.5;
+        font-kerning: normal;
+        text-rendering: optimizeLegibility;
+        overflow-x: clip;
+      }
+      ::selection {
+        background: var(--accent-fill);
+        color: var(--on-accent);
       }
       a {
+        color: inherit;
+        text-decoration-line: underline;
+        text-decoration-thickness: 1px;
+        text-decoration-color: var(--accent);
+        text-underline-offset: 0.2em;
+      }
+      a:hover {
         color: var(--accent);
-        text-underline-offset: 3px;
+      }
+      a:focus-visible,
+      summary:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 3px;
+        border-radius: 2px;
       }
       code {
-        font-family: var(--font-mono);
-        font-size: 0.88em;
-        background: var(--bg-subtle);
-        padding: 0.1em 0.35em;
-        border-radius: 4px;
+        font-family: var(--mono);
+        font-size: 0.84em;
       }
-      .container {
-        width: min(1100px, calc(100% - 32px));
+      p {
+        margin: 0;
+      }
+      .wrap {
+        width: min(1120px, 100% - 48px);
         margin-inline: auto;
       }
-      /* Header */
-      .site-header {
-        position: sticky;
-        top: 0;
-        z-index: 20;
-        background: color-mix(in srgb, var(--bg) 92%, transparent);
-        backdrop-filter: blur(8px);
-        border-bottom: 1px solid var(--border);
+      .label {
+        font-size: 0.78rem;
+        line-height: 1.5;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--ink-3);
       }
-      .header-inner {
+      .btn {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 0.55em;
+        padding: 0.68em 1.25em 0.72em;
+        border-radius: 3px;
+        background: var(--accent-fill);
+        color: var(--on-accent);
+        font-size: 1.125rem;
+        line-height: 1.2;
+        text-decoration: none;
+        white-space: nowrap;
+        transition: background-color 140ms ease;
+      }
+      .btn:hover {
+        background: var(--accent-fill-hover);
+        color: var(--on-accent);
+      }
+      .btn-sm {
+        padding: 0.45em 0.95em 0.5em;
+        font-size: 1rem;
+      }
+
+      /* Masthead */
+      .masthead {
+        border-bottom: 1px solid var(--rule);
+      }
+      .masthead-in {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 16px;
-        min-height: 60px;
+        gap: 20px;
+        min-height: 64px;
       }
       .brand {
         display: inline-flex;
         align-items: center;
-        gap: 10px;
-        text-decoration: none;
-        color: var(--ink);
-        font-family: var(--font-serif);
-        font-size: 1.25rem;
-        font-weight: 700;
+        gap: 11px;
+        font-size: 1.6rem;
+        line-height: 1;
         letter-spacing: -0.01em;
+        text-decoration: none;
+      }
+      .brand:hover {
+        color: inherit;
       }
       .brand img {
-        width: 26px;
-        height: 26px;
-        border-radius: 5px;
+        display: block;
+        width: 28px;
+        height: 28px;
       }
-      .nav-links {
+      .masthead-cta {
         display: flex;
         align-items: center;
-        gap: 20px;
-        font-size: 0.92rem;
+        gap: 22px;
+        font-size: 1.0625rem;
       }
-      .nav-links a {
+      .theme {
+        position: relative;
+        display: grid;
+        place-items: center;
+        width: 36px;
+        height: 36px;
+        margin-right: -6px;
+        border-radius: 3px;
         color: var(--ink-2);
-        text-decoration: none;
-        font-weight: 500;
-      }
-      .nav-links a:hover {
-        color: var(--ink);
-      }
-      .header-actions {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-      }
-      .btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-        padding: 10px 18px;
-        border-radius: 7px;
-        font-size: 0.94rem;
-        font-weight: 600;
-        text-decoration: none;
-        border: 1px solid transparent;
-        transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
         cursor: pointer;
-        white-space: nowrap;
       }
-      .btn-sm {
-        padding: 7px 13px;
-        font-size: 0.86rem;
-      }
-      .btn-primary {
-        background: var(--accent);
-        color: #fff;
-      }
-      .btn-primary:hover {
-        background: var(--accent-hover);
-      }
-      .btn-secondary {
-        background: var(--bg-surface);
+      .theme:hover {
         color: var(--ink);
-        border-color: var(--border-strong);
       }
-      .btn-secondary:hover {
-        background: var(--bg-subtle);
+      .theme:has(:focus-visible) {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
       }
-      /* Hero */
-      .hero {
-        padding: 56px 0 44px;
+      .theme input {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
       }
-      .hero-copy {
-        max-width: 760px;
+      .theme .moon {
+        display: var(--moon);
       }
-      .eyebrow {
-        display: inline-block;
-        font-size: 0.78rem;
-        font-weight: 700;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        color: var(--accent);
-        margin-bottom: 12px;
+      .theme .sun {
+        display: var(--sun);
       }
-      h1 {
-        font-family: var(--font-serif);
-        font-size: clamp(2.15rem, 4.4vw, 3.35rem);
-        line-height: 1.09;
-        letter-spacing: -0.02em;
-        margin: 0 0 18px;
-      }
-      .lead {
-        font-size: clamp(1.02rem, 1.6vw, 1.18rem);
-        color: var(--ink-2);
-        margin: 0 0 26px;
-        max-width: 65ch;
-      }
-      .hero-ctas {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 12px;
-        margin-bottom: 18px;
-      }
-      .trust-strip {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px 18px;
-        font-size: 0.86rem;
-        color: var(--ink-muted);
-        margin-bottom: 34px;
-      }
-      .shot-frame {
-        margin: 0;
-        border-radius: var(--radius);
-        overflow: hidden;
-        border: 1px solid var(--border-strong);
-        background: var(--bg-surface);
-        box-shadow: var(--shadow);
+
+      /* Plates: the two Studio screenshots, mounted on the linen workbench colour */
+      .shot-mat {
+        padding: clamp(12px, 4vw, 52px);
+        background: var(--bench);
       }
       .shot-frame img {
         display: block;
         width: 100%;
         height: auto;
+        border: 1px solid var(--rule-strong);
+        border-radius: 4px;
+        box-shadow: var(--shot-shadow);
+        filter: var(--shot-filter);
       }
       .shot-frame figcaption {
-        padding: 10px 16px;
-        font-size: 0.84rem;
-        color: var(--ink-muted);
-        border-top: 1px solid var(--border);
-        background: var(--bg-surface);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 4px 20px;
+        padding-top: 14px;
       }
+      .plate-cap {
+        max-width: 40em;
+        font-size: 1.0625rem;
+        line-height: 1.45;
+        color: var(--ink-2);
+      }
+      .plate-cap b {
+        font-weight: 400;
+        font-style: italic;
+        color: var(--ink);
+      }
+
+
+
+      /* Title page */
+      .hero {
+        display: grid;
+        grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+        align-items: center;
+        column-gap: clamp(32px, 5vw, 72px);
+        padding: clamp(40px, 8vh, 84px) 0 clamp(44px, 8vh, 84px);
+      }
+      h1 {
+        margin: 0;
+        font-size: clamp(3.3rem, 8vw, 6.5rem);
+        font-weight: 400;
+        line-height: 0.96;
+        letter-spacing: -0.025em;
+        text-wrap: balance;
+      }
+      h1 em {
+        color: var(--accent);
+      }
+      .lead {
+        max-width: 21em;
+        margin-top: clamp(20px, 4vh, 32px);
+        font-size: 1.45rem;
+        line-height: 1.35;
+      }
+      .cta-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 14px 28px;
+        margin-top: 30px;
+        font-size: 1.125rem;
+      }
+      .facts {
+        margin-top: 30px;
+      }
+      .hero-fig {
+        margin: 0;
+        padding-top: 40px;
+        text-align: center;
+      }
+      .hero-fig .fold {
+        --pw: clamp(84px, 9.6vw, 124px);
+        --ph: calc(var(--pw) * 1.414);
+        --fold-paper: var(--paper);
+        --fold-rule: var(--rule-strong);
+        min-height: calc(var(--ph) * 2 + 24px);
+      }
+      .hero-fig figcaption {
+        margin-top: 4px;
+      }
+
       /* Sections */
-      section {
-        padding: 52px 0;
-        border-top: 1px solid var(--border);
+      .sec {
+        margin-top: clamp(56px, 10vh, 96px);
+        padding-top: clamp(22px, 4vh, 32px);
+        border-top: 1px solid var(--rule-strong);
       }
       h2 {
-        font-family: var(--font-serif);
-        font-size: clamp(1.55rem, 2.8vw, 2.15rem);
-        line-height: 1.2;
-        letter-spacing: -0.015em;
-        margin: 0 0 12px;
-      }
-      .section-intro {
-        color: var(--ink-2);
-        max-width: 68ch;
-        margin: 0 0 28px;
-      }
-      .grid-4 {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-        gap: 16px;
-        margin-bottom: 28px;
-      }
-      .card {
-        background: var(--bg-surface);
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        padding: 20px;
-      }
-      .step-num {
-        display: inline-block;
-        font-size: 0.75rem;
-        font-weight: 700;
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        color: var(--accent);
-        background: var(--accent-soft);
-        padding: 2px 8px;
-        border-radius: 999px;
-        margin-bottom: 10px;
-      }
-      .card h3 {
-        font-family: var(--font-serif);
-        font-size: 1.12rem;
-        margin: 0 0 8px;
-      }
-      .card p {
         margin: 0;
-        font-size: 0.92rem;
+        font-size: clamp(1.7rem, 3.4vw, 2.3rem);
+        font-weight: 400;
+        line-height: 1.1;
+        letter-spacing: -0.012em;
+      }
+      .sec > p,
+      .twin p {
+        max-width: 32em;
+        margin-top: 14px;
         color: var(--ink-2);
       }
-      /* Comparison tables */
-      .table-wrap {
-        overflow-x: auto;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--bg-surface);
+      .shot-frame {
+        margin-top: clamp(32px, 6vh, 56px);
+        margin-bottom: 0;
       }
-      table {
-        width: 100%;
-        border-collapse: collapse;
-        font-size: 0.92rem;
+      .sec .shot-frame {
+        margin-inline: 0;
       }
-      th,
-      td {
-        text-align: left;
-        padding: 12px 16px;
-        border-bottom: 1px solid var(--border);
-        vertical-align: top;
+      .hero + .shot-frame {
+        margin-top: 0;
       }
-      tr:last-child th,
-      tr:last-child td {
-        border-bottom: 0;
-      }
-      thead th {
-        background: var(--bg-subtle);
-        font-size: 0.84rem;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        color: var(--ink-2);
-      }
-      /* FAQ */
-      .faq-list {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        max-width: 820px;
-      }
-      details {
-        background: var(--bg-surface);
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        padding: 14px 18px;
-      }
-      summary {
-        font-weight: 600;
-        cursor: pointer;
+
+      /* Four steps */
+      .steps {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        margin: clamp(24px, 5vh, 40px) 0 0;
+        padding: 0;
         list-style: none;
+      }
+      .steps li {
+        padding: 2px 26px 4px;
+        border-left: 1px solid var(--rule);
+      }
+      .steps li:first-child {
+        padding-left: 0;
+        border-left: 0;
+      }
+      .steps .num {
+        font-size: 2rem;
+        font-style: italic;
+        line-height: 1;
+        color: var(--accent);
+      }
+      .steps h3 {
+        margin: 14px 0 6px;
+        font-size: 1.35rem;
+        font-weight: 400;
+        line-height: 1.2;
+      }
+      .steps li > p:last-child {
+        color: var(--ink-2);
+      }
+
+      /* Comparison and runtimes, side by side */
+      .twin {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        column-gap: clamp(40px, 7vw, 96px);
+      }
+      .routes {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        align-items: center;
+        gap: 18px 24px;
+        margin-top: clamp(24px, 5vh, 40px);
+      }
+      .routes .label.ours {
+        color: var(--accent);
+      }
+      .route {
         display: flex;
-        justify-content: space-between;
         align-items: center;
         gap: 12px;
+        max-width: none;
+        margin: 0;
+        font-size: 1.5rem;
+        line-height: 1.2;
+        color: var(--ink-2);
       }
-      summary::-webkit-details-marker {
+      .route.ours {
+        color: var(--ink);
+      }
+      .route i {
+        position: relative;
+        flex: 1;
+        min-width: 18px;
+        height: 1px;
+        background: currentColor;
+        opacity: 0.55;
+      }
+      .route i::after {
+        content: '';
+        position: absolute;
+        right: 0;
+        top: -3px;
+        width: 7px;
+        height: 7px;
+        border-top: 1px solid currentColor;
+        border-right: 1px solid currentColor;
+        transform: rotate(45deg);
+      }
+      .twin .cta-row {
+        margin-top: 22px;
+      }
+      /* The spread is a picture of a book: no border, only the shadow it casts on the bench. */
+      .shot-frame img.book {
+        border: 0;
+        border-radius: 2px;
+      }
+
+      /* Footer */
+      .foot {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 10px 32px;
+        margin-top: clamp(64px, 11vh, 112px);
+        padding: 22px 0 44px;
+        border-top: 1px solid var(--rule-strong);
+        font-size: 1rem;
+        color: var(--ink-2);
+      }
+      .foot nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 24px;
+      }
+      /* Questions */
+      .faq {
+        max-width: 760px;
+        margin: clamp(20px, 4vh, 32px) 0 0;
+        border-top: 1px solid var(--rule);
+      }
+      .faq details {
+        border-bottom: 1px solid var(--rule);
+      }
+      .faq summary {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 24px;
+        padding: 17px 0 18px;
+        font-size: 1.3rem;
+        line-height: 1.3;
+        cursor: pointer;
+        list-style: none;
+      }
+      .faq summary::-webkit-details-marker {
         display: none;
       }
-      summary::after {
+      .faq summary::after {
         content: '+';
-        font-size: 1.2rem;
+        flex: none;
+        width: 1em;
         color: var(--accent);
-        flex-shrink: 0;
+        text-align: center;
+        transition: transform 160ms ease;
       }
-      details[open] summary::after {
-        content: '−';
+      .faq details[open] summary::after {
+        transform: rotate(45deg);
       }
-      details p {
-        margin: 10px 0 0;
+      .faq summary:hover {
+        color: var(--accent);
+      }
+      .faq details p {
+        max-width: 36em;
+        padding: 0 0 24px;
         color: var(--ink-2);
-        font-size: 0.94rem;
       }
-      /* CTA band & Footer */
-      .cta-band {
-        background: var(--bg-surface);
-        border: 1px solid var(--border-strong);
-        border-radius: var(--radius);
-        padding: 28px;
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 20px;
+      .faq details p b {
+        font-weight: 400;
+        font-style: italic;
+        color: var(--ink);
       }
-      .site-footer {
-        padding: 32px 0 44px;
-        border-top: 1px solid var(--border);
-        font-size: 0.86rem;
-        color: var(--ink-muted);
+
+      /* One sheet, start to finish, on a 28 s loop. It lies with one printed side up, is turned
+         over once, folds twice into a signature (flaps, then the left half) and is sewn. Four
+         loose leaves then stand in for it and are leafed through, which leaves the signature back
+         cover up; unfolding it from that side brings back the side the loop began with. CSS
+         only. */
+      .fold {
+        --pw: 112px;
+        --ph: 158px;
+        --t: 28s;
+        --ease: cubic-bezier(0.6, 0, 0.3, 1);
+        display: grid;
+        place-items: center;
+        perspective: 1100px;
       }
-      .footer-inner {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: space-between;
-        gap: 12px 24px;
+      .fold-sheet {
+        position: relative;
+        width: calc(var(--pw) * 2);
+        height: calc(var(--ph) * 2);
+        transform: rotateX(34deg) rotateZ(-7deg);
+        transform-style: preserve-3d;
+        animation: fold-centre var(--t) var(--ease) infinite both;
       }
-      .footer-links {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 18px;
+      .fold-turn {
+        position: absolute;
+        inset: 0;
+        transform-style: preserve-3d;
+        animation:
+          fold-turn var(--t) cubic-bezier(0.45, 0, 0.25, 1) infinite both,
+          fold-hop var(--t) ease-in-out infinite both;
       }
-      @media (max-width: 760px) {
-        .nav-links {
+      .fold-half {
+        position: absolute;
+        top: 0;
+        width: var(--pw);
+        height: 100%;
+        transform-style: preserve-3d;
+        animation: fold-out var(--t) step-end infinite both;
+      }
+      .fold-l {
+        left: 0;
+        transform-origin: right center;
+        animation:
+          fold-half var(--t) var(--ease) infinite both,
+          fold-out var(--t) step-end infinite both;
+      }
+      .fold-r {
+        left: var(--pw);
+      }
+      .fold-pg {
+        position: absolute;
+        top: var(--ph);
+        left: 0;
+        width: var(--pw);
+        height: var(--ph);
+        transform-style: preserve-3d;
+      }
+      .fold-flap {
+        top: 0;
+        transform-origin: center bottom;
+        animation: fold-flap var(--t) var(--ease) infinite both;
+      }
+      .fold-book {
+        position: absolute;
+        left: var(--pw);
+        top: var(--ph);
+        width: var(--pw);
+        height: var(--ph);
+        transform-style: preserve-3d;
+        visibility: hidden;
+        animation: fold-in var(--t) step-end infinite both;
+      }
+      .fold-leaf {
+        position: absolute;
+        inset: 0;
+        transform: translateZ(var(--z));
+        transform-origin: left center;
+        transform-style: preserve-3d;
+        animation: var(--t) var(--ease) infinite both;
+      }
+      .fold-leaf:nth-child(1) {
+        --z: 9px;
+        animation-name: fold-leaf-1;
+      }
+      .fold-leaf:nth-child(2) {
+        --z: 6px;
+        animation-name: fold-leaf-2;
+      }
+      .fold-leaf:nth-child(3) {
+        --z: 3px;
+        animation-name: fold-leaf-3;
+      }
+      .fold-leaf:nth-child(4) {
+        --z: 0px;
+        animation-name: fold-leaf-4;
+      }
+      .fold-pg b,
+      .fold-leaf b {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        border: 1px solid var(--fold-rule, #cfc5b3);
+        background: var(--fold-paper, #fffdf8);
+        color: var(--fold-ink, #221d18);
+        font: 400 calc(var(--pw) * 0.36) / 1 var(--serif, 'Liberation Serif', serif);
+        backface-visibility: hidden;
+      }
+      .fold-pg b::after,
+      .fold-leaf b::after {
+        content: '';
+        position: absolute;
+        left: 38%;
+        right: 38%;
+        bottom: 27%;
+        border-bottom: 1px solid currentColor;
+        opacity: 0.5;
+      }
+      .fold b.inv {
+        transform: rotate(180deg);
+      }
+      .fold b.kx {
+        transform: rotateX(180deg);
+      }
+      .fold b.ky {
+        transform: rotateY(180deg);
+      }
+      .fold b.first {
+        color: var(--fold-accent, #8f2f22);
+      }
+      .fold-thread {
+        position: absolute;
+        left: calc(var(--pw) - 2px);
+        top: calc(var(--ph) + 14%);
+        width: 4px;
+        height: 22%;
+        background: repeating-linear-gradient(
+          to bottom,
+          var(--fold-accent, #8f2f22) 0 16%,
+          transparent 16% 42%
+        );
+        opacity: 0;
+        transform: translateZ(12px);
+        animation: fold-thread var(--t) linear infinite both;
+      }
+      .fold-shadow {
+        position: absolute;
+        inset: 6% 2% -8%;
+        background: radial-gradient(closest-side, rgba(40, 30, 18, 0.2), rgba(40, 30, 18, 0));
+        transform: translateZ(-30px);
+        animation:
+          fold-shadow var(--t) var(--ease) infinite both,
+          fold-shade var(--t) ease-in-out infinite both;
+      }
+      /* One turn, in a single eased sweep. It snaps back at 76.1%, on the same frame the leaves
+         hand over to the folded sheet, so the sheet returns already turned over. */
+      @keyframes fold-turn {
+        0%,
+        4.3%,
+        76.1%,
+        100% {
+          transform: rotateY(180deg);
+        }
+        12.1% {
+          transform: rotateY(360deg);
+          animation-timing-function: step-end;
+        }
+      }
+      /* The sheet leaves the bench while it turns, and while it unfolds from underneath. */
+      @keyframes fold-hop {
+        0%,
+        4.3%,
+        12.1%,
+        76.8%,
+        96.8%,
+        100% {
+          translate: 0 0 0;
+        }
+        4.3% {
+          animation-timing-function: ease-out;
+        }
+        8.2% {
+          translate: 0 0 64px;
+          animation-timing-function: ease-in;
+        }
+        80.5%,
+        93% {
+          translate: 0 0 48px;
+        }
+      }
+      @keyframes fold-shade {
+        0%,
+        4.3%,
+        12.1%,
+        76.8%,
+        96.8%,
+        100% {
+          opacity: 1;
+        }
+        8.2% {
+          opacity: 0.3;
+        }
+        80.5%,
+        93% {
+          opacity: 0.25;
+        }
+      }
+      @keyframes fold-flap {
+        0%,
+        15.7%,
+        96.8%,
+        100% {
+          transform: rotateX(0deg);
+        }
+        25%,
+        87.5% {
+          transform: rotateX(-178.5deg);
+        }
+      }
+      @keyframes fold-half {
+        0%,
+        26.8%,
+        86.1%,
+        100% {
+          transform: rotateY(0deg) translateZ(0);
+        }
+        36.1%,
+        76.8% {
+          transform: rotateY(178deg) translateZ(-9px);
+        }
+      }
+      @keyframes fold-centre {
+        0%,
+        15.7%,
+        96.8%,
+        100% {
+          translate: 0 0;
+        }
+        36.1%,
+        42.5% {
+          translate: -25% -25%;
+        }
+        48.2%,
+        66.8%,
+        86.1% {
+          translate: 0 -25%;
+        }
+        72.5%,
+        76.8% {
+          translate: 25% -25%;
+        }
+      }
+      @keyframes fold-shadow {
+        0%,
+        15.7%,
+        96.8%,
+        100% {
+          inset: 6% 2% -8%;
+        }
+        36.1%,
+        42.5% {
+          inset: 50% -4% -10% 44%;
+        }
+        48.2%,
+        66.8%,
+        86.1% {
+          inset: 50% -6% -10%;
+        }
+        72.5%,
+        76.8% {
+          inset: 50% 44% -10% -4%;
+        }
+      }
+      /* The folded sheet and the four loose leaves trade places while both show the same page.
+         Both run with step-end, so each swap lands on one exact frame. */
+      @keyframes fold-out {
+        0%,
+        76.1%,
+        100% {
+          visibility: visible;
+        }
+        41.8% {
+          visibility: hidden;
+        }
+      }
+      @keyframes fold-in {
+        0%,
+        76.1%,
+        100% {
+          visibility: hidden;
+        }
+        41.8% {
+          visibility: visible;
+        }
+      }
+      @keyframes fold-leaf-1 {
+        0%,
+        42.5%,
+        78%,
+        100% {
+          transform: rotateY(0deg) translateZ(var(--z));
+        }
+        48.2%,
+        77% {
+          transform: rotateY(-180deg) translateZ(var(--z));
+        }
+      }
+      @keyframes fold-leaf-2 {
+        0%,
+        50%,
+        78%,
+        100% {
+          transform: rotateY(0deg) translateZ(var(--z));
+        }
+        55.7%,
+        77% {
+          transform: rotateY(-180deg) translateZ(var(--z));
+        }
+      }
+      @keyframes fold-leaf-3 {
+        0%,
+        59.3%,
+        78%,
+        100% {
+          transform: rotateY(0deg) translateZ(var(--z));
+        }
+        65%,
+        77% {
+          transform: rotateY(-180deg) translateZ(var(--z));
+        }
+      }
+      @keyframes fold-leaf-4 {
+        0%,
+        66.8%,
+        78%,
+        100% {
+          transform: rotateY(0deg) translateZ(var(--z));
+        }
+        72.5%,
+        77% {
+          transform: rotateY(-180deg) translateZ(var(--z));
+        }
+      }
+      /* The thread shows on the spine whenever the signature is closed, and in the gutter of the
+         centre spread. */
+      @keyframes fold-thread {
+        0%,
+        36.1%,
+        44%,
+        55.7%,
+        59.3%,
+        72.5%,
+        76%,
+        100% {
+          opacity: 0;
+        }
+        38.2%,
+        42.5%,
+        56.5%,
+        58.5%,
+        73.5%,
+        75.5% {
+          opacity: 1;
+        }
+      }
+
+      /* A picture lifts like a sheet picked up by its edge. */
+      .lift {
+        transition:
+          transform 0.4s cubic-bezier(0.2, 0.7, 0.2, 1),
+          box-shadow 0.4s cubic-bezier(0.2, 0.7, 0.2, 1);
+      }
+      .lift:hover {
+        transform: translateY(-6px) rotate(-0.35deg);
+        box-shadow:
+          0 2px 3px rgba(40, 30, 18, 0.1),
+          0 30px 60px rgba(40, 30, 18, 0.24);
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .fold,
+        .fold * {
+          animation: none;
+        }
+        .lift {
+          transition: none;
+        }
+        .lift:hover {
+          transform: none;
+        }
+      }
+
+      @media (max-width: 900px) {
+        .hero,
+        .twin {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .hero-fig {
+          margin-top: 44px;
+        }
+        .hero-fig .fold {
+          --pw: clamp(84px, 22vw, 124px);
+        }
+        .twin > div + div {
+          margin-top: clamp(56px, 10vh, 96px);
+          padding-top: clamp(22px, 4vh, 32px);
+          border-top: 1px solid var(--rule-strong);
+        }
+        .steps {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          row-gap: 28px;
+        }
+        .steps li:nth-child(odd) {
+          padding-left: 0;
+          border-left: 0;
+        }
+      }
+      @media (max-width: 680px) {
+        body {
+          font-size: 1.125rem;
+        }
+        .wrap {
+          width: calc(100% - 36px);
+        }
+        .lead {
+          font-size: 1.3rem;
+        }
+        .shot-frame.wrap {
+          width: 100%;
+        }
+        .shot-frame figcaption {
+          padding-inline: 18px;
+        }
+        .steps {
+          grid-template-columns: minmax(0, 1fr);
+          row-gap: 0;
+        }
+        .steps li,
+        .steps li:nth-child(even) {
+          display: grid;
+          grid-template-columns: 2.6rem minmax(0, 1fr);
+          padding: 16px 0;
+          border-left: 0;
+          border-top: 1px solid var(--rule);
+        }
+        .steps .num {
+          grid-row: span 2;
+          font-size: 1.6rem;
+        }
+        .steps h3 {
+          margin: 0 0 2px;
+        }
+        .routes {
+          grid-template-columns: minmax(0, 1fr);
+          row-gap: 6px;
+        }
+        .routes .route + .label {
+          margin-top: 14px;
+        }
+        .routes > span:empty {
           display: none;
         }
-        .hero {
-          padding: 34px 0 28px;
+        .route {
+          font-size: 1.25rem;
+        }
+        .sec .shot-frame {
+          margin-inline: -18px;
+        }
+      }
+      @media (max-width: 440px) {
+        .masthead-cta .quiet {
+          display: none;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
         }
       }
     </style>
   </head>
   <body>
-    <header class="site-header">
-      <div class="container header-inner">
+    <header class="masthead">
+      <div class="wrap masthead-in">
         <a href="/" class="brand">
-          <img src="/favicon.svg" alt="" width="26" height="26" />
+          <img src="/favicon.svg" alt="" width="28" height="28" />
           <span>Quire</span>
         </a>
-        <nav class="nav-links" aria-label="Primary">
-          <a href="#workflow">Workflow</a>
-          <a href="#vs-bookbinder-js">vs. Bookbinder-JS</a>
-          <a href="#runtimes">Browser vs. Native</a>
-          <a href="#faq">FAQ</a>
-        </nav>
-        <div class="header-actions">
-          <a href="/download" class="btn btn-secondary btn-sm">Download App</a>
-          <a href="/studio" class="btn btn-primary btn-sm" data-testid="landing-open-studio-nav">Open Studio</a>
+        <div class="masthead-cta">
+          <label class="theme" title="Switch light / dark theme">
+            <input type="checkbox" id="theme" aria-label="Switch between light and dark theme" />
+            <svg class="moon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 14.4A8.2 8.2 0 0 1 9.6 4 8.2 8.2 0 1 0 20 14.4Z" />
+            </svg>
+            <svg class="sun" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.5 1.5M17.2 17.2l1.5 1.5M5.3 18.7l1.5-1.5M17.2 6.8l1.5-1.5" />
+            </svg>
+          </label>
+          <a href="/download" class="quiet">Download</a>
+          <a href="/studio" class="btn btn-sm" data-testid="landing-open-studio-nav">Open Studio</a>
         </div>
       </div>
     </header>
 
     <main>
-      <div class="container hero">
-        <div class="hero-copy">
-          <span class="eyebrow">Local-First Craft Bookbinding Studio</span>
-          <h1>Turn EPUBs into hand-bound books — typeset and imposed offline.</h1>
-          <p class="lead">
-            Quire takes an EPUB from messy ebook markup all the way to print-ready duplex signatures.
-            Clean text, tune real Typst book typography, inspect widows and print DPI, and impose
-            <strong>Folio, Quarto, and Octavo</strong> sheets with creep, sewing guides, and alignment
-            calibration — 100% locally in your browser or native desktop app.
-          </p>
-          <div class="hero-ctas">
-            <a href="/studio" class="btn btn-primary" data-testid="landing-open-studio">
-              Open Studio in Browser
+      <div class="wrap hero">
+        <div>
+          <h1>From EPUB to <em>book</em>.</h1>
+          <p class="lead">Typeset it, impose it, print it, sew it. All on your own machine.</p>
+          <div class="cta-row">
+            <a href="/studio" class="btn" data-testid="landing-open-studio">
+              Open Studio <span aria-hidden="true">→</span>
             </a>
-            <a href="/studio?tutorial=1" class="btn btn-secondary" data-testid="landing-try-tutorial">
-              Try 9-Step Tutorial
-            </a>
-            <a href="/download" class="btn btn-secondary" data-testid="landing-download-app">
-              Download Native App
-            </a>
+            <a href="/studio?tutorial=1" data-testid="landing-try-tutorial">Try the Tutorial</a>
+            <a href="/download" data-testid="landing-download-app">Download App</a>
           </div>
-          <div class="trust-strip" aria-label="Core guarantees">
-            <span>Zero file uploads</span>
-            <span>·</span>
-            <span>Works offline (PWA &amp; desktop)</span>
-            <span>·</span>
-            <span>Free &amp; no accounts</span>
-            <span>·</span>
-            <span>Byte-identical Rust + Typst engine</span>
-          </div>
+          <p class="label facts">Free · No account · No uploads · Works offline</p>
         </div>
-
-        <figure class="shot-frame">
-          <img
-            src="/screenshots/studio-spread.png"
-            alt="Quire Studio showing a typeset facing-page spread of The Little Gingerbread Man with trim, margin, and font controls"
-            width="1360"
-            height="820"
-            fetchpriority="high"
-          />
-          <figcaption>
-            Live facing-page book spreads powered by Typst, with instant typography, drop caps, woodcut initials, and Craft Inspector health checks.
-          </figcaption>
+        <figure class="hero-fig">
+          <div class="fold" aria-hidden="true">
+            <div class="fold-sheet">
+              <i class="fold-shadow"></i>
+              <div class="fold-turn">
+              <div class="fold-half fold-l">
+                <div class="fold-pg"><b>2</b><b class="ky first">1</b></div>
+                <div class="fold-pg fold-flap"><b class="inv">3</b><b class="kx">4</b></div>
+              </div>
+              <div class="fold-half fold-r">
+                <div class="fold-pg"><b>7</b><b class="ky">8</b></div>
+                <div class="fold-pg fold-flap"><b class="inv">6</b><b class="kx">5</b></div>
+              </div>
+              <div class="fold-book">
+                <div class="fold-leaf"><b class="first">1</b><b class="ky">2</b></div>
+                <div class="fold-leaf"><b>3</b><b class="ky">4</b></div>
+                <div class="fold-leaf"><b>5</b><b class="ky">6</b></div>
+                <div class="fold-leaf"><b>7</b><b class="ky">8</b></div>
+              </div>
+              <i class="fold-thread"></i>
+              </div>
+            </div>
+          </div>
+          <figcaption class="label">One sheet, both sides, two folds, eight pages</figcaption>
         </figure>
       </div>
 
-      <section id="workflow">
-        <div class="container">
-          <h2>One bindery workbench from EPUB to folded signatures</h2>
-          <p class="section-intro">
-            Built for hand bookbinders, fanbinders, and indie printmakers who want fine-press book
-            typography without juggling Word, InDesign, and separate PDF imposition scripts.
-          </p>
+      <figure class="shot-frame wrap">
+        <div class="shot-mat">
+          <img
+            class="book lift"
+            src="/screenshots/typeset-spread.webp"
+            alt="Two facing pages of The Little Gingerbread Man as typeset by Quire, with a colour illustration, running heads and page numbers"
+            width="1400"
+            height="989"
+            fetchpriority="high"
+          />
+        </div>
+        <figcaption>
+          <span class="label">Typeset pages</span>
+          <span class="plate-cap">A spread from the bundled tutorial book.</span>
+        </figcaption>
+      </figure>
 
-          <div class="grid-4">
-            <article class="card">
-              <span class="step-num">1 · Import &amp; Structure</span>
-              <h3>Clean EPUB &amp; split volumes</h3>
-              <p>
-                Parses EPUB chapters, strips boilerplate, deduplicates headings, groups Parts/Volumes,
-                and auto-splits thick webnovels into comfortable hand-bindable physical books.
-              </p>
-            </article>
-            <article class="card">
-              <span class="step-num">2 · Edit &amp; Illustrate</span>
-              <h3>Polish text &amp; print plates</h3>
-              <p>
-                Inline paragraph editing, Find &amp; Replace with side-by-side word diffs, Smart
-                Typography quotes/dashes, and print DPI, grayscale, and full-page plate prep for images.
-              </p>
-            </article>
-            <article class="card">
-              <span class="step-num">3 · Typeset</span>
-              <h3>Real book typography</h3>
-              <p>
-                Set exact trim &amp; gutter margins, running headers, folio placement, typographic or
-                A–Z woodcut drop caps, per-chapter nudges, RTL Arabic/Hebrew, and CJK Ruby &amp; Ext-B.
-              </p>
-            </article>
-            <article class="card">
-              <span class="step-num">4 · Impose &amp; Bind</span>
-              <h3>Press-ready signatures</h3>
-              <p>
-                Pure-Rust vector PDF imposition for Folio (2-up), Quarto (4-up), and Octavo (8-up)
-                with creep, kettle-stitch &amp; tape sewing marks, collation bars, and duplex calibration.
-              </p>
-            </article>
-          </div>
-
-          <figure class="shot-frame">
+      <section class="sec wrap" id="workflow" aria-labelledby="h-workflow">
+        <h2 id="h-workflow">Four steps</h2>
+        <ol class="steps">
+          <li>
+            <p class="num" aria-hidden="true">I</p>
+            <h3>Import</h3>
+            <p>Start from an EPUB, or a PDF typeset elsewhere.</p>
+          </li>
+          <li>
+            <p class="num" aria-hidden="true">II</p>
+            <h3>Edit</h3>
+            <p>Fix the text and the pictures.</p>
+          </li>
+          <li>
+            <p class="num" aria-hidden="true">III</p>
+            <h3>Typeset</h3>
+            <p>Set it as real book pages.</p>
+          </li>
+          <li>
+            <p class="num" aria-hidden="true">IV</p>
+            <h3>Impose</h3>
+            <p>Arrange the pages on sheets to fold and sew.</p>
+          </li>
+        </ol>
+        <figure class="shot-frame">
+          <div class="shot-mat">
             <img
-              src="/screenshots/studio-imposed.png"
-              alt="Quire Studio Imposed Sheets view showing duplex A4 signatures, interactive signature map, blank placement, and bindery marks"
-              width="1360"
-              height="820"
+              class="lift"
+              src="/screenshots/sheet-octavo.webp"
+              alt="An octavo sheet imposed by Quire: sixteen pages of The Little Gingerbread Man, the upper row head-down, with fold guides and sewing marks"
+              width="1480"
+              height="1045"
               loading="lazy"
             />
-            <figcaption>
-              Interactive Signature Map and duplex sheet preview — inspect fronts and backs, adjust blank placement and flyleaves, or export individual signatures.
-            </figcaption>
-          </figure>
-        </div>
+          </div>
+          <figcaption>
+            <span class="label">Printed sheet</span>
+            <span class="plate-cap">One side of an octavo sheet, ready to fold and sew.</span>
+          </figcaption>
+        </figure>
       </section>
 
-      <section id="vs-bookbinder-js">
-        <div class="container">
-          <h2>Comparing Quire with Bookbinder-JS &amp; browser bookbinding imposers</h2>
-          <p class="section-intro">
-            If you have used browser signature tools like <code>bookbinder-js</code> (often searched as
-            <em>bookbinding js</em> or <em>bookbind js</em>), you know how useful instant browser
-            imposition is — and how much time still goes into formatting margins, chapter breaks,
-            widows, and illustrations in another program beforehand. Quire brings full bookbinding
-            typesetting and signature imposition together in one offline workbench.
+      <section class="sec wrap twin">
+        <div id="vs-bookbinder-js">
+          <h2>Quire and Bookbinder-JS</h2>
+          <p>
+            <code>bookbinder-js</code> (also searched as <em>bookbinding js</em> or
+            <em>bookbind js</em>) imposes a PDF you have already laid out. Quire does that too, and
+            can make the pages first.
           </p>
-
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Capability</th>
-                  <th scope="col">PDF-Only Browser Imposers (e.g. Bookbinder-JS)</th>
-                  <th scope="col">Quire Bookbinding Studio</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <th scope="row">Input &amp; Typesetting</th>
-                  <td>Requires a pre-formatted PDF from Word, LibreOffice, or InDesign.</td>
-                  <td>Imports <code>.epub</code> directly, cleans text &amp; headings, and typesets print-grade pages with Typst.</td>
-                </tr>
-                <tr>
-                  <th scope="row">Folding Layouts</th>
-                  <td>Folio, Quarto, and Octavo signatures with custom sheet sizes.</td>
-                  <td>Folio (2-up), Quarto (4-up), and Octavo (8-up) in LTR &amp; RTL with exact 3D-verified folding geometry.</td>
-                </tr>
-                <tr>
-                  <th scope="row">Bindery Marks &amp; Registration</th>
-                  <td>Fold/crop marks and flyleaves; printer drift handled manually.</td>
-                  <td>Fold, trim, stepped collation, spine-bound, and kettle-stitch/tape sewing marks plus a printable duplex calibration sheet (X/Y offset).</td>
-                </tr>
-                <tr>
-                  <th scope="row">Craft Diagnostics</th>
-                  <td>None — layout flaws must be fixed in your external word processor.</td>
-                  <td>Built-in Craft Inspector flags widows, orphans, short trailing chapter pages (with 1-click Nudge), narrow gutters, and low-DPI plates.</td>
-                </tr>
-                <tr>
-                  <th scope="row">Long &amp; Illustrated Books</th>
-                  <td>Browser tab memory only.</td>
-                  <td>Auto-Split into multi-volume sets, Low Memory mode for older laptops, plus a 3–4× faster Native desktop binary.</td>
-                </tr>
-              </tbody>
-            </table>
+          <div class="routes">
+            <span class="label">Bookbinder-JS</span>
+            <p class="route"><span>PDF</span><i></i><span>Sheets</span></p>
+            <span class="label ours">Quire</span>
+            <p class="route ours"><span>PDF</span><i></i><span>Sheets</span></p>
+            <span></span>
+            <p class="route ours"><span>EPUB</span><i></i><span>Pages</span><i></i><span>Sheets</span></p>
           </div>
         </div>
-      </section>
-
-      <section id="runtimes">
-        <div class="container">
-          <h2>Use instantly in your browser, or run the single-file Native App</h2>
-          <p class="section-intro">
-            Both versions run the exact same Rust typesetting and imposition engine and produce
-            byte-identical PDFs. Portable <code>.quire</code> project archives move seamlessly between them.
+        <div id="runtimes">
+          <h2>Browser or desktop</h2>
+          <p>
+            Open it in a browser tab, or download the desktop app for bigger books. Same engine,
+            same PDFs.
           </p>
-
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Feature</th>
-                  <th scope="col">Browser Studio (WebAssembly)</th>
-                  <th scope="col">Local Native App (Linux · macOS · Windows)</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <th scope="row">Install &amp; Privacy</th>
-                  <td>Zero install, runs in-tab, installs as an offline PWA. Files never leave your device.</td>
-                  <td>Single standalone executable. Double-click to open Studio locally on loopback.</td>
-                </tr>
-                <tr>
-                  <th scope="row">Speed &amp; Big Books</th>
-                  <td>Great for novels, novellas, and quick binds; includes Low Memory mode.</td>
-                  <td>Native multi-core Rust — 2.5–4× faster compiles with lower RAM on heavy illustrated books.</td>
-                </tr>
-                <tr>
-                  <th scope="row">Project Storage</th>
-                  <td>Automatic browser draft recovery + exportable <code>.quire</code> archives.</td>
-                  <td>Permanent disk-backed Local Bookshelf with named checkpoints + <code>.quire</code> export.</td>
-                </tr>
-                <tr>
-                  <th scope="row">Fonts &amp; Scripts</th>
-                  <td>Ships Latin serif; drop any <code>.ttf</code>/<code>.otf</code>/<code>.ttc</code> for Arabic, Hebrew, or CJK.</td>
-                  <td>Auto-discovers installed system book fonts for Latin, Arabic, Hebrew, Thai, Devanagari &amp; CJK.</td>
-                </tr>
-                <tr>
-                  <th scope="row">Automation &amp; AI Assistants</th>
-                  <td>Full visual Studio UI.</td>
-                  <td>Includes CLI + built-in local MCP server (stdio &amp; HTTP) for Claude / Codex workflows.</td>
-                </tr>
-              </tbody>
-            </table>
+          <div class="cta-row">
+            <a href="/studio">Open Studio</a>
+            <a href="/download">Download App</a>
           </div>
         </div>
       </section>
 
-      <section id="faq">
-        <div class="container">
-          <h2>Frequently Asked Questions</h2>
-          <div class="faq-list">
-            <details open>
-              <summary>How is Quire different from Bookbinder-JS (bookbinding.js / bookbind.js)?</summary>
-              <p>
-                Bookbinder-JS and similar browser tools are PDF imposers — you still need another
-                program to lay out margins, fonts, running headers, chapter starts, and images before
-                imposing. Quire keeps the entire bindery workflow in one local-first tool: EPUB
-                import, text and illustration cleanup, Typst book typesetting, Craft Inspector checks,
-                and full Folio, Quarto, and Octavo signature imposition.
-              </p>
-            </details>
-            <details>
-              <summary>Are my EPUBs, personal manuscripts, or fanfics uploaded anywhere?</summary>
-              <p>
-                Never. Everything runs locally on your computer — in WebAssembly inside your browser
-                tab or in the Local Native executable. There are no accounts, no cloud storage, and no
-                background phone-home telemetry.
-              </p>
-            </details>
-            <details>
-              <summary>What folding layouts, duplex modes, and bindery marks are included?</summary>
-              <p>
-                Quire imposes Folio (2-up, 4 pp/sheet), Quarto (4-up, 8 pp/sheet), and Octavo (8-up,
-                16 pp/sheet) in left-bound (LTR) or right-bound (RTL) order. You get automatic
-                balanced or custom signature schedules, inward creep compensation, front/back
-                flyleaves, flexible blank placement, manual duplex (with reversed backs), fronts-only
-                or backs-only output, page ranges, per-signature PDF downloads, fold/trim/spine-bound/stepped
-                collation marks, kettle-stitch and tape sewing stations, and a printable duplex
-                calibration sheet.
-              </p>
-            </details>
-            <details>
-              <summary>Can I use Quire offline or on a low-RAM laptop?</summary>
-              <p>
-                Yes. The Browser Studio caches all code, fonts, WebAssembly, and PDF viewer assets
-                for offline PWA use on your first visit. Under <strong>Settings → Memory &amp;
-                Performance</strong>, switch to <strong>Low Memory</strong> for older laptops (500-page
-                volume guardrail, 1× canvas scale, reduced cache retention), or download the Native
-                App for the lowest memory footprint.
-              </p>
-            </details>
-            <details>
-              <summary>Does Quire support Arabic, Hebrew, Japanese, Chinese, and Korean books?</summary>
-              <p>
-                Yes. Quire supports RTL paragraphs, mirrored folios, right-bound signatures, Japanese
-                ruby annotations, and CJK Extension B ideographs. Local Native detects system fonts
-                automatically; in Browser Mode, upload any <code>.ttf</code>, <code>.otf</code>, or
-                <code>.ttc</code> under <strong>File → Fonts &amp; Ornaments</strong> to produce
-                byte-identical PDFs.
-              </p>
-            </details>
-          </div>
-        </div>
-      </section>
-
-      <section>
-        <div class="container">
-          <div class="cta-band">
-            <div>
-              <h2 style="margin-bottom:6px;">Ready to bind your next book?</h2>
-              <p style="margin:0;color:var(--ink-2);">
-                Drop an EPUB in your browser right now, or walk through the bundled 1910 illustrated tutorial book.
-              </p>
-            </div>
-            <div class="hero-ctas" style="margin:0;">
-              <a href="/studio" class="btn btn-primary">Open Studio</a>
-              <a href="/download" class="btn btn-secondary">Download Native App</a>
-            </div>
-          </div>
+      <section class="sec wrap" id="faq" aria-labelledby="h-faq">
+        <h2 id="h-faq">Questions</h2>
+        <div class="faq">
+          <details open>
+            <summary>How is Quire different from Bookbinder-JS (bookbinding.js / bookbind.js)?</summary>
+            <p>Bookbinder-JS imposes a PDF you have already laid out. Quire does that too, and can also typeset the pages from an EPUB first.</p>
+          </details>
+          <details>
+            <summary>Does Quire upload my files?</summary>
+            <p>No. It runs on your machine, in the browser tab or the desktop app. No account, no telemetry.</p>
+          </details>
+          <details>
+            <summary>Does it work offline?</summary>
+            <p>Yes. The browser version installs as an offline app, and the desktop app needs no connection at all.</p>
+          </details>
+          <details>
+            <summary>What kind of binding is it for?</summary>
+            <p>Sewn signatures: Folio, Quarto and Octavo sheets that you print, fold and sew by hand.</p>
+          </details>
         </div>
       </section>
     </main>
 
-    <footer class="site-footer">
-      <div class="container footer-inner">
-        <span>Quire — Local-first craft bookbinding engine.</span>
-        <div class="footer-links">
-          <a href="/studio">Studio</a>
-          <a href="/studio?tutorial=1">Guided Tutorial</a>
-          <a href="/download">Download Native App</a>
-          <a href="https://www.slopmanifesto.com/" target="_blank" rel="noopener noreferrer">Craft Manifesto</a>
-        </div>
-      </div>
+    <footer class="foot wrap">
+      <p>Quire. From EPUB to book, on your own machine.</p>
+      <nav aria-label="Footer">
+        <a href="/studio">Studio</a>
+        <a href="/studio?tutorial=1">Tutorial</a>
+        <a href="/download">Download</a>
+        <!-- github-link -->
+        <a href="%VITE_GITHUB_REPO_URL%" rel="noopener">GitHub</a>
+        <!-- /github-link -->
+        <a href="https://www.slopmanifesto.com/" target="_blank" rel="noopener noreferrer">No AI Slop Manifesto</a>
+      </nav>
     </footer>
   </body>
 </html>

@@ -74,9 +74,41 @@ function quireSpaRoutesPlugin(): Plugin {
   };
 }
 
+/**
+ * The zero-JS landing page links the same repository the Studio does (`VITE_GITHUB_REPO_URL`,
+ * normalised as in `src/client/version.ts`). While the variable is unset, everything between
+ * `<!-- github-link -->` and `<!-- /github-link -->` is dropped so no dead link ships.
+ */
+function quireLandingGithubLinkPlugin(): Plugin {
+  let repoUrl = '';
+  return {
+    name: 'quire-landing-github-link',
+    configResolved(config) {
+      repoUrl = String(config.env.VITE_GITHUB_REPO_URL ?? '')
+        .trim()
+        .replace(/\/+$/, '');
+    },
+    transformIndexHtml: {
+      order: 'pre',
+      handler(html) {
+        if (!repoUrl) {
+          return html.replace(/[ \t]*<!-- github-link -->[\s\S]*?<!-- \/github-link -->\n?/g, '');
+        }
+        const href = repoUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+        return html.replaceAll('%VITE_GITHUB_REPO_URL%', href);
+      },
+    },
+  };
+}
+
 export default defineConfig({
   appType: 'mpa',
-  plugins: [react(), quireSpaRoutesPlugin(), quireSwPrecachePlugin()],
+  plugins: [
+    react(),
+    quireSpaRoutesPlugin(),
+    quireLandingGithubLinkPlugin(),
+    quireSwPrecachePlugin(),
+  ],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, 'src'),
