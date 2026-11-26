@@ -64,6 +64,7 @@ function isRecoverableTool(name: string, args: Record<string, unknown>): boolean
 export class LocalHttpQuireClient implements QuireClient {
   private sessionId: string | null = null;
   private memoryProfile: MemoryProfile = 'balanced';
+  private compiledPdfUrls = new Map<number, string>();
   private rpcSeq = 1;
   private readonly baseUrl: string;
   private readonly authToken?: string;
@@ -162,6 +163,7 @@ export class LocalHttpQuireClient implements QuireClient {
     try {
       await fetch(`${this.baseUrl}/mcp`, {
         method: 'DELETE',
+        keepalive: true,
         headers: this.headers({ 'Mcp-Session-Id': sid }),
       });
     } catch {
@@ -408,6 +410,7 @@ export class LocalHttpQuireClient implements QuireClient {
     const resp = await fetch(
       `${this.baseUrl}/api/asset?id=${encodeURIComponent(assetId)}${catQuery}`,
       {
+        cache: 'no-store',
         headers: this.headers(),
       },
     );
@@ -462,8 +465,22 @@ export class LocalHttpQuireClient implements QuireClient {
     if (!diag.reading_pdf_download_url) {
       throw new Error('Server did not return reading_pdf_download_url');
     }
+    this.compiledPdfUrls.set(volumeId, diag.reading_pdf_download_url);
     const pdfBytes = await this.fetchBinary(diag.reading_pdf_download_url);
     return { diagnostics: diag, pdfBytes };
+  }
+
+  async getCompiledPdf(volumeId: number): Promise<Uint8Array> {
+    const cachedUrl = this.compiledPdfUrls.get(volumeId);
+    if (cachedUrl) {
+      try {
+        return await this.fetchBinary(cachedUrl);
+      } catch {
+        this.compiledPdfUrls.delete(volumeId);
+      }
+    }
+    const { pdfBytes } = await this.compileBook(volumeId);
+    return pdfBytes;
   }
 
   async imposePdf(volumeId: number, signatureIndex?: number): Promise<ImposedOutput> {

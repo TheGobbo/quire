@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import type { PDFDocumentProxy } from 'pdfjs-dist';
+import type { PDFDocumentProxy, PDFWorker } from 'pdfjs-dist';
 import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
 import { useStudio } from '@/state/studioStore';
 
 let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
+let sharedPdfWorker: PDFWorker | null = null;
 
 async function loadPdfJs() {
   if (!pdfjsPromise) {
@@ -14,12 +15,18 @@ async function loadPdfJs() {
       ]);
       pdfjs.GlobalWorkerOptions.workerSrc = workerUrlMod.default;
       return pdfjs;
-    })();
+    })().catch((err) => {
+      // Allow retry if an offline or transient load failed.
+      pdfjsPromise = null;
+      throw err;
+    });
   }
   return pdfjsPromise;
 }
 
 export function usePdfDocument(pdfBytes: Uint8Array | null) {
+  const { memoryProfile } = useStudio();
+  const maxImageSize = memoryProfile === 'low_memory' ? 4_000_000 : 16_000_000;
   const [loaded, setLoaded] = useState<{
     source: Uint8Array;
     doc: PDFDocumentProxy | null;
@@ -36,8 +43,15 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
     (async () => {
       try {
         const pdfjs = await loadPdfJs();
+        if (!sharedPdfWorker) {
+          sharedPdfWorker = new pdfjs.PDFWorker();
+        }
         // Pass a copy so PDF.js worker transferring the buffer does not detach caller's bytes.
-        const task = pdfjs.getDocument({ data: new Uint8Array(pdfBytes) });
+        const task = pdfjs.getDocument({
+          data: new Uint8Array(pdfBytes),
+          worker: sharedPdfWorker,
+          maxImageSize,
+        });
         activeTask = task;
         const loadedDoc = await task.promise;
         if (cancelled) {
@@ -62,8 +76,10 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
       if (activeTask) {
         void activeTask.destroy();
       }
+      // Drop stale source reference immediately so GC can reclaim large compiled PDFs.
+      setLoaded((prev) => (prev?.source === pdfBytes ? null : prev));
     };
-  }, [pdfBytes]);
+  }, [pdfBytes, maxImageSize]);
 
   if (!pdfBytes || loaded?.source !== pdfBytes) {
     return { doc: null, numPages: 0, error: null };
@@ -88,24 +104,33 @@ export function PdfPageCanvas({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const { memoryProfile } = useStudio();
   const maxDpr = MEMORY_PROFILE_LIMITS[memoryProfile].maxCanvasDpr;
+  const maxPixels = memoryProfile === 'low_memory' ? 4_000_000 : 16_000_000;
 
   useEffect(() => {
     let cancelled = false;
     let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
+    let activePage: { cleanup: () => void } | null = null;
 
     (async () => {
       try {
         const page = await doc.getPage(pageNumber);
-        if (cancelled) return;
+        activePage = page;
+        if (cancelled) {
+          page.cleanup();
+          return;
+        }
         const viewport = page.getViewport({ scale });
-        const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+        const baseDpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+        const rawPixels = viewport.width * baseDpr * viewport.height * baseDpr;
+        const pixelScale = rawPixels > maxPixels ? Math.sqrt(maxPixels / rawPixels) : 1;
+        const dpr = baseDpr * pixelScale;
         const canvas = canvasRef.current;
         if (!canvas) return;
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
-        canvas.width = Math.floor(viewport.width * dpr);
-        canvas.height = Math.floor(viewport.height * dpr);
+        canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
+        canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
         if (!fill) {
           canvas.style.width = `${Math.floor(viewport.width)}px`;
           canvas.style.height = `${Math.floor(viewport.height)}px`;
@@ -114,6 +139,9 @@ export function PdfPageCanvas({
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         renderTask = page.render({ canvasContext: ctx, viewport, canvas });
         await renderTask.promise;
+        if (!cancelled) {
+          page.cleanup();
+        }
       } catch {
         // Ignore expected render cancellation when flipping pages quickly.
       }
@@ -122,8 +150,20 @@ export function PdfPageCanvas({
     return () => {
       cancelled = true;
       renderTask?.cancel();
+      activePage?.cleanup();
+      void doc.cleanup();
     };
-  }, [doc, pageNumber, scale, fill, maxDpr]);
+  }, [doc, pageNumber, scale, fill, maxDpr, maxPixels]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    return () => {
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
+  }, []);
 
   return (
     <canvas

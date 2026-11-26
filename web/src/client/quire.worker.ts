@@ -23,7 +23,7 @@ const DEFAULT_BROWSER_FONTS = [
 
 let session: WasmQuireSession | null = null;
 let cachedDefaultFonts: Uint8Array[] = [];
-const registeredUserFonts = new Map<string, Uint8Array>();
+const registeredUserFontNames = new Set<string>();
 const registeredCustomAssets: {
   initials: Map<string, { mime: string; bytes: Uint8Array }>;
   ornaments: Map<string, { mime: string; bytes: Uint8Array }>;
@@ -52,13 +52,20 @@ function replayCustomAssetsIntoProject(s: WasmQuireSession): void {
   }
 }
 
-function rebuildWorkerFonts(s: WasmQuireSession): void {
+function rebuildWorkerFonts(
+  s: WasmQuireSession,
+  userFonts: Array<{ id: string; bytes: Uint8Array }>,
+): void {
   s.clear_fonts();
+  registeredUserFontNames.clear();
   for (const buf of cachedDefaultFonts) {
     s.add_font_bytes(buf);
   }
-  for (const [filename, buf] of registeredUserFonts.entries()) {
-    s.add_user_font_bytes(filename, buf);
+  for (const font of userFonts) {
+    const faces = s.add_user_font_bytes(font.id, font.bytes);
+    if (faces > 0) {
+      registeredUserFontNames.add(font.id);
+    }
   }
 }
 
@@ -101,7 +108,7 @@ async function handleCall(
           if (item.category === 'fonts') {
             const faces = s.add_user_font_bytes(item.id, item.bytes);
             if (faces > 0) {
-              registeredUserFonts.set(item.id, item.bytes);
+              registeredUserFontNames.add(item.id);
             }
           } else {
             s.validate_image_asset(item.mime, item.bytes);
@@ -309,6 +316,11 @@ async function handleCall(
       const pdfBytes = s.compiled_pdf(volumeId);
       return { value: { diagnostics, pdfBytes }, transfer: [pdfBytes.buffer] };
     }
+    case 'getCompiledPdf': {
+      const [volumeId] = args as [number];
+      const pdfBytes = s.compiled_pdf(volumeId);
+      return { value: pdfBytes, transfer: [pdfBytes.buffer] };
+    }
     case 'imposePdf': {
       const [volumeId, signatureIndex] = args as [number, number | undefined];
       const meta = JSON.parse(
@@ -353,7 +365,7 @@ async function handleCall(
     }
     case 'registerUserFont': {
       const [filename, bytes, overwrite = true] = args as [string, Uint8Array, boolean?];
-      if (!overwrite && registeredUserFonts.has(filename)) {
+      if (!overwrite && registeredUserFontNames.has(filename)) {
         throw new Error(
           `font '${filename}' already exists in local library; pass overwrite: true or remove it first`,
         );
@@ -362,8 +374,13 @@ async function handleCall(
       if (faces === 0) {
         throw new Error('No valid TTF/OTF/TTC font faces found in file');
       }
-      registeredUserFonts.set(filename, bytes);
+      registeredUserFontNames.add(filename);
       return { value: JSON.parse(s.font_families()) };
+    }
+    case 'rebuildUserFonts': {
+      const [remainingFonts] = args as [Array<{ id: string; bytes: Uint8Array }>];
+      rebuildWorkerFonts(s, remainingFonts);
+      return { value: true };
     }
     case 'registerCraftAsset': {
       const [category, assetId, mime, bytes, overwrite = true] = args as [
@@ -389,11 +406,7 @@ async function handleCall(
     case 'removeLocalAsset': {
       const [category, assetId] = args as ['fonts' | 'initials' | 'ornaments', string];
       if (category === 'fonts') {
-        const existed = registeredUserFonts.delete(assetId);
-        if (existed) {
-          rebuildWorkerFonts(s);
-        }
-        return { value: existed };
+        return { value: registeredUserFontNames.delete(assetId) };
       }
       const removedLocal = registeredCustomAssets[category].delete(assetId);
       const removedSession = s.has_project() ? s.remove_custom_asset(assetId) : false;
@@ -410,7 +423,7 @@ async function handleCall(
       }
       return {
         value: {
-          fonts: Array.from(registeredUserFonts.keys()).sort(),
+          fonts: Array.from(registeredUserFontNames).sort(),
           initials: Array.from(initials).sort(),
           ornaments: Array.from(ornaments).sort(),
           loaded_font_families: JSON.parse(s.font_families()),

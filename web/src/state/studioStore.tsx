@@ -10,8 +10,9 @@ import React, {
 import {
   clearBrowserDraft,
   loadBrowserDraft,
+  loadBrowserDraftMeta,
   saveBrowserDraft,
-  type StoredDraft,
+  type StoredDraftMeta,
 } from '@/client/draftStore';
 import { createQuireClient, NativeAuthRequiredError } from '@/client/factory';
 import { LocalHttpQuireClient } from '@/client/httpClient';
@@ -190,7 +191,7 @@ export interface StudioState {
   activeSpreadPage: number;
   activeSheetIndex: number;
 
-  recoveredDraft: StoredDraft | null;
+  recoveredDraft: StoredDraftMeta | null;
   toasts: ToastNotice[];
 
   /** Plain-language label of the slow operation in flight (drives progress bar + canvas card). */
@@ -215,8 +216,8 @@ export interface StudioState {
   dismissedOversize: string | null;
   /** User-configurable memory vs speed profile synced to the engine & PDF canvas. */
   memoryProfile: MemoryProfile;
-  /** Most recently created literary container id, so the Left Pane expands and reveals it. */
-  lastGroupedNodeId: number | null;
+  /** Most recently created literary container (with monotonic token so LeftPane expands it once). */
+  lastGroupedNode: { id: number; token: number } | null;
 }
 
 export interface StudioActions {
@@ -501,7 +502,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [activeSpreadPage, setActiveSpreadPage] = useState(1);
   const [activeSheetIndex, setActiveSheetIndex] = useState(0);
 
-  const [recoveredDraft, setRecoveredDraft] = useState<StoredDraft | null>(null);
+  const [recoveredDraft, setRecoveredDraft] = useState<StoredDraftMeta | null>(null);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
@@ -520,7 +521,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [dismissedOversize, setDismissedOversize] = useState<string | null>(null);
   const [memoryProfile, setMemoryProfileState] = useState<MemoryProfile>(readMemoryProfile);
   const memoryProfileRef = useRef<MemoryProfile>(readMemoryProfile());
-  const [lastGroupedNodeId, setLastGroupedNodeId] = useState<number | null>(null);
+  const [lastGroupedNode, setLastGroupedNode] = useState<{ id: number; token: number } | null>(null);
+  const draftInFlightRef = useRef(false);
+  const fatalUnsubRef = useRef<(() => void) | null>(null);
 
   const setMemoryProfile = useCallback((profile: MemoryProfile) => {
     memoryProfileRef.current = profile;
@@ -635,20 +638,31 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
-  const scheduleDraftSnapshot = useCallback((title: string) => {
+  const scheduleDraftSnapshot = useCallback((title: string, assetBytes?: number) => {
     const client = clientRef.current;
     if (!client || !client.info.capabilities.draftRecovery) return;
+    // On Local Native, skip large image-heavy browser IndexedDB snapshots (>= 4 MB) to avoid
+    // downloading multi-megabyte archives over HTTP on every edit (use Local Bookshelf instead).
+    if (client.info.mode === 'local_native' && (assetBytes ?? 0) >= 4 * 1024 * 1024) {
+      return;
+    }
     if (draftTimerRef.current !== null) {
       window.clearTimeout(draftTimerRef.current);
     }
+    const delayMs = memoryProfileRef.current === 'low_memory' ? 5000 : 1400;
     draftTimerRef.current = window.setTimeout(async () => {
+      draftTimerRef.current = null;
+      if (draftInFlightRef.current) return;
+      draftInFlightRef.current = true;
       try {
         const bytes = await client.exportProjectArchive();
         await saveBrowserDraft(title, bytes);
       } catch {
-        // Best-effort draft save.
+        // Best-effort draft save (fatal WASM OOMs still surface via onFatalReset).
+      } finally {
+        draftInFlightRef.current = false;
       }
-    }, 1200);
+    }, delayMs);
   }, []);
 
   const syncAfterProjectLoad = useCallback(
@@ -684,7 +698,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
 
       const firstNode = report.volumes[0]?.first_node ?? findFirstLeafNodeId(report.tree);
       setSelectedNodeId(firstNode);
-      setLastGroupedNodeId(null);
+      setLastGroupedNode(null);
 
       try {
         const [settings, imgs, assets] = await Promise.all([
@@ -713,9 +727,42 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         reportProblem(err instanceof Error ? err.message : String(err), null);
       }
-      scheduleDraftSnapshot(report.title);
+      scheduleDraftSnapshot(report.title, report.asset_bytes);
     },
     [reportProblem, scheduleDraftSnapshot],
+  );
+
+  const handleFatalWorkerReset = useCallback(
+    (rawError: string) => {
+      projectGenRef.current += 1;
+      imposeSeqRef.current += 1;
+      if (draftTimerRef.current !== null) {
+        window.clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+      if (imposeTimerRef.current !== null) {
+        window.clearTimeout(imposeTimerRef.current);
+        imposeTimerRef.current = null;
+      }
+      setStructure(null);
+      setVolumeSettings(null);
+      setSelectedNodeId(null);
+      setActiveChapter(null);
+      setImages([]);
+      setDiagnostics(null);
+      setCompiledPdfBytes(null);
+      setImposedOutput(null);
+      imposedOutputRef.current = null;
+      setChapterPreview(null);
+      setCompileState('error');
+      setCanvasView('spread');
+      setTourStep(null);
+      reportProblem(rawError, 'WASM engine');
+      void loadBrowserDraftMeta(true).then((draft) => {
+        if (draft) setRecoveredDraft(draft);
+      });
+    },
+    [reportProblem],
   );
 
   const connectClient = useCallback(
@@ -727,6 +774,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         setInitError(null);
+        fatalUnsubRef.current?.();
+        fatalUnsubRef.current = client.onFatalReset?.(handleFatalWorkerReset) ?? null;
         clientRef.current = client;
         setClientState(client);
         setRuntime(client.info);
@@ -753,7 +802,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
           }
         }
         if (client.info.capabilities.draftRecovery) {
-          const draft = await loadBrowserDraft();
+          const draft = await loadBrowserDraftMeta();
           if (!isCancelled?.() && draft) setRecoveredDraft(draft);
         }
         if (!isCancelled?.()) setReady(true);
@@ -768,7 +817,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         setInitError(err instanceof Error ? err.message : String(err));
       }
     },
-    [attachNativeThemeCss],
+    [attachNativeThemeCss, handleFatalWorkerReset],
   );
 
   const submitAuthToken = useCallback(
@@ -842,7 +891,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       ]);
       setVolumeSettings(settings);
       setImages(imgs);
-      scheduleDraftSnapshot(report.title);
+      scheduleDraftSnapshot(report.title, report.asset_bytes);
     },
     [activeVolumeId, treeLimit, scheduleDraftSnapshot],
   );
@@ -892,7 +941,12 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const restoreDraft = useCallback(async () => {
     if (!recoveredDraft) return;
     await runAction(async (client) => {
-      const report = await client.loadProjectArchive('draft.quire', recoveredDraft.bytes);
+      const fullDraft = await loadBrowserDraft();
+      if (!fullDraft) {
+        setRecoveredDraft(null);
+        return;
+      }
+      const report = await client.loadProjectArchive('draft.quire', fullDraft.bytes);
       setRecoveredDraft(null);
       await syncAfterProjectLoad(report, 1);
       pushToast('ok', `Restored browser draft "${report.title}"`);
@@ -1145,7 +1199,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         setVolumeSettings(updated);
         const report = await client.inspectStructure(0, treeLimit);
         setStructure(report);
-        scheduleDraftSnapshot(report.title);
+        scheduleDraftSnapshot(report.title, report.asset_bytes);
         await invalidateCompiled(autoPreview, activeVolumeId, selectedNodeId);
       });
     },
@@ -1159,7 +1213,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         setVolumeSettings(updated);
         const report = await client.inspectStructure(0, treeLimit);
         setStructure(report);
-        scheduleDraftSnapshot(report.title);
+        scheduleDraftSnapshot(report.title, report.asset_bytes);
 
         if (patch.page_direction !== undefined) {
           await invalidateCompiled(true, activeVolumeId, selectedNodeId);
@@ -1203,6 +1257,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
             try {
               const imposed = await c.imposePdf(volId);
               if (seq !== imposeSeqRef.current) return;
+              if (memoryProfileRef.current === 'low_memory') {
+                setCompiledPdfBytes(null);
+              }
               setImposedOutput(imposed);
               setActiveSheetIndex((idx) =>
                 imposed.outputPdfPages
@@ -1275,6 +1332,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         }
         const imposed = await client.imposePdf(activeVolumeId);
         if (projectGenRef.current !== gen) return null;
+        if (memoryProfileRef.current === 'low_memory') {
+          // Drop the reading PDF from React/pdf.js while viewing imposed sheets to halve JS RAM.
+          setCompiledPdfBytes(null);
+        }
         setImposedOutput(imposed);
         if (imposed.plan) {
           const caliper = volumeSettings?.paper_caliper_mm ?? 0.105;
@@ -1562,7 +1623,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         const createdId = await client.organizeLiteraryGroup(kind, title, memberIds);
         await refreshStructureAndSettings();
         setSelectedNodeId(createdId);
-        setLastGroupedNodeId(createdId);
+        setLastGroupedNode({ id: createdId, token: Date.now() });
         await invalidateCompiled(false);
         pushToast('ok', `Grouped ${memberIds.length} nodes into "${title}"`);
       });
@@ -1619,7 +1680,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         await client.configureImage(assetId, patch);
         setImages(await client.inspectImages(activeVolumeId));
         await invalidateCompiled(true, activeVolumeId, selectedNodeId);
-        if (structure) scheduleDraftSnapshot(structure.title);
+        if (structure) scheduleDraftSnapshot(structure.title, structure.asset_bytes);
       });
     },
     [activeVolumeId, selectedNodeId, structure, invalidateCompiled, runAction, scheduleDraftSnapshot],
@@ -1642,7 +1703,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
           setVolumeSettings(await client.getVolumeSettings(activeVolumeId));
           const struct = await client.inspectStructure(0, treeLimit);
           setStructure(struct);
-          scheduleDraftSnapshot(struct.title);
+          scheduleDraftSnapshot(struct.title, struct.asset_bytes);
           pushToast(
             'ok',
             `Nudge: short ends ${report.before_short_trailing} -> ${report.after_short_trailing}`,
@@ -1948,6 +2009,32 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     }
   }, [structure, startTutorial]);
 
+  // In Low Memory mode, reading PDF bytes are released while inspecting imposed sheets;
+  // lazily re-fetch them from the engine when switching back to Spread view.
+  useEffect(() => {
+    if (canvasView !== 'spread' || !diagnostics || compiledPdfBytes) return;
+    const client = clientRef.current;
+    if (!client?.getCompiledPdf) return;
+    const gen = projectGenRef.current;
+    let cancelled = false;
+    void client
+      .getCompiledPdf(activeVolumeId)
+      .then((bytes) => {
+        if (!cancelled && projectGenRef.current === gen) {
+          setCompiledPdfBytes(bytes);
+          if (memoryProfileRef.current === 'low_memory') {
+            setImposedOutput(null);
+          }
+        }
+      })
+      .catch(() => {
+        // Ignore if compiled cache was cleared; user can click Compile Book.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canvasView, diagnostics, compiledPdfBytes, activeVolumeId]);
+
   const value = useMemo<StudioState & StudioActions>(
     () => ({
       ready,
@@ -2009,7 +2096,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       tutorialConfirmOpen,
       dismissedOversize,
       memoryProfile,
-      lastGroupedNodeId,
+      lastGroupedNode,
       problemLog,
       settingsFocus,
 
@@ -2159,7 +2246,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       tutorialConfirmOpen,
       dismissedOversize,
       memoryProfile,
-      lastGroupedNodeId,
+      lastGroupedNode,
       problemLog,
       settingsFocus,
       setMemoryProfile,

@@ -127,7 +127,7 @@ export function humanizeError(raw: string, t: Translate): HumanError {
     return generic(t('errors.imposeFailed', { cause: cause ? sentence(cause) : '' }).trim());
   }
   if (
-    /out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed|WASM worker crashed|RuntimeError:\s*unreachable/i.test(
+    /out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed|WASM worker crashed|RuntimeError:\s*unreachable|recursive use of an object/i.test(
       raw,
     )
   ) {
@@ -137,4 +137,31 @@ export function humanizeError(raw: string, t: Translate): HumanError {
     return generic(t('errors.serverUnreachable'));
   }
   return generic(sentence(stripToolHints(raw)) || t('errors.unknown'));
+}
+
+/**
+ * Turns raw engine warnings (e.g. `page_range selects ...`, `custom_signatures sums to ...`,
+ * `trim_marks is enabled ...`) into consistent plain-language bindery notes.
+ */
+export function humanizeWarningText(raw: string): string {
+  if (/trim_marks is enabled/i.test(raw)) {
+    return 'Corner trim marks omitted — pages fill the sheet cell with no trim margin.';
+  }
+  const scaleMatch =
+    /(?:source pages|trim size) \(([^)]+)\) exceed ([^(]+?)\s*\(([^)]+)\)(?:.*?scaled down to ([\d.]+%))?/i.exec(
+      raw,
+    );
+  if (scaleMatch) {
+    const [, pageDim, cellName, cellDim, pct] = scaleMatch;
+    const cleanCell = cellName.replace(/^the configured\s+/i, '').trim();
+    return pct
+      ? `Pages (${pageDim}) exceed ${cleanCell} (${cellDim}) and were scaled down to ${pct}.`
+      : `Pages (${pageDim}) exceed ${cleanCell} (${cellDim}) and will be scaled down unless Scaling is set to Fit.`;
+  }
+  const cleaned = stripToolHints(raw)
+    .replace(/\bwidth_percent\b/g, 'Width %')
+    .replace(/\bcollation_marks\b/g, 'Collation marks')
+    .replace(/\bcreep_mm\b/g, 'Creep')
+    .trim();
+  return sentence(cleaned);
 }

@@ -179,6 +179,9 @@ fn run_serve(args: &[String]) -> Result<(), String> {
             "--open" => {
                 open_browser = true;
             }
+            "--no-open" => {
+                open_browser = false;
+            }
             "--verbose" | "-v" => {
                 verbose = true;
             }

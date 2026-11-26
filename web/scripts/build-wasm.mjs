@@ -74,7 +74,37 @@ if (fs.existsSync(innerIgnore)) {
   fs.rmSync(innerIgnore);
 }
 
-const stat = fs.statSync(path.join(outDir, 'quire_wasm_bg.wasm'));
+const bgWasmPath = path.join(outDir, 'quire_wasm_bg.wasm');
+const checkWasmOpt = spawnSync('wasm-opt', ['--version'], { encoding: 'utf8' });
+if (checkWasmOpt.status === 0) {
+  const beforeBytes = fs.statSync(bgWasmPath).size;
+  console.log(`[quire-wasm] Optimizing with ${checkWasmOpt.stdout.trim()} (-Oz)...`);
+  run('wasm-opt', [
+    '-Oz',
+    '--strip-debug',
+    '--strip-producers',
+    '--enable-bulk-memory',
+    '--enable-nontrapping-float-to-int',
+    '--enable-sign-ext',
+    '--enable-mutable-globals',
+    '-o',
+    bgWasmPath,
+    bgWasmPath,
+  ]);
+  const afterBytes = fs.statSync(bgWasmPath).size;
+  console.log(
+    `[quire-wasm] wasm-opt reduced raw wasm ${(beforeBytes / 1_048_576).toFixed(2)} MiB -> ${(afterBytes / 1_048_576).toFixed(2)} MiB`,
+  );
+}
+
+const stat = fs.statSync(bgWasmPath);
+const mib = stat.size / 1_048_576;
 console.log(
-  `[quire-wasm] Generated bindings in web/src/wasm-pkg (${(stat.size / 1_048_576).toFixed(2)} MiB raw wasm)`,
+  `[quire-wasm] Generated bindings in web/src/wasm-pkg (${mib.toFixed(2)} MiB raw wasm; Cloudflare Pages limit: 25.00 MiB)`,
 );
+if (stat.size >= 25 * 1024 * 1024) {
+  console.error(
+    `[quire-wasm] ERROR: raw wasm (${mib.toFixed(2)} MiB) exceeds Cloudflare Pages' 25 MiB per-file limit! Install binaryen (wasm-opt) or trim bundle size.`,
+  );
+  process.exit(1);
+}

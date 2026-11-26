@@ -533,7 +533,9 @@ export interface QuireClient {
   inspectImages(volumeId: number): Promise<ImageDiagnostic[]>;
   configureImage(assetId: string, patch: ImageSpecPatch): Promise<void>;
   getAssetBytes(assetId: string, category?: 'initials' | 'ornaments'): Promise<AssetBinary>;
+  getCompiledPdf?(volumeId: number): Promise<Uint8Array>;
   setMemoryProfile?(profile: MemoryProfile): Promise<void>;
+  onFatalReset?(listener: (rawError: string) => void): () => void;
 
   setTypography(volumeId: number, patch: TypographyPatch): Promise<VolumeSettingsView>;
   setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView>;

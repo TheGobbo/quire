@@ -1,4 +1,4 @@
-const CACHE_NAME = 'quire-pwa-v2026.11.25';
+const CACHE_NAME = /* __QUIRE_CACHE_NAME__ */ 'quire-pwa-v2026.11.25';
 const PRECACHE_URLS = [
   '/',
   '/index.html',
@@ -8,6 +8,7 @@ const PRECACHE_URLS = [
   '/fonts/LiberationSerif-Italic.ttf',
   '/fonts/LiberationSerif-Bold.ttf',
   '/fonts/LiberationSerif-BoldItalic.ttf',
+  /* __QUIRE_PRECACHE_ASSETS__ */
 ];
 
 self.addEventListener('install', (event) => {
@@ -41,14 +42,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Immutable Vite assets & bundled fonts: cache-first.
+  // Immutable Vite assets & bundled fonts: cache-first, never poisoning with HTML fallbacks.
   if (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/fonts/')) {
     event.respondWith(
       caches.match(request).then(
         (cached) =>
           cached ||
           fetch(request).then((resp) => {
-            if (resp.ok) {
+            const ct = (resp.headers.get('content-type') || '').toLowerCase();
+            if (resp.ok && !ct.includes('text/html')) {
               const copy = resp.clone();
               caches.open(CACHE_NAME).then((c) => c.put(request, copy));
             }

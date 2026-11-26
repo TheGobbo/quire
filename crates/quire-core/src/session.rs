@@ -2046,7 +2046,7 @@ impl QuireSession {
     pub fn compile_and_inspect(&mut self, volume_id: u32) -> Result<BookDiagnostics, SessionError> {
         let sw = Stopwatch::start();
         let res = (|| {
-            let project = self.project()?;
+            let project = self.project.as_ref().ok_or(SessionError::NoProject)?;
             let vol = project
                 .volume(volume_id)
                 .ok_or(SessionError::VolumeNotFound(volume_id))?;
@@ -2073,6 +2073,11 @@ impl QuireSession {
                     max_words,
                     max_pages,
                 });
+            }
+
+            if self.memory_profile == MemoryProfile::LowMemory {
+                // Keep at most the active volume's compiled PDF in memory under LowMemory mode.
+                self.compiled_cache.clear();
             }
 
             let mut compiled = compile_book_with_library_profile(

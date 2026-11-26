@@ -39,7 +39,7 @@ function useAssetObjectUrl(assetId: string | null): string | null {
       try {
         const bin = await client.getAssetBytes(assetId);
         if (!active) return;
-        const blob = new Blob([new Uint8Array(bin.bytes)], { type: bin.mime });
+        const blob = new Blob([bin.bytes as BlobPart], { type: bin.mime });
         objectUrl = URL.createObjectURL(blob);
         setUrl(objectUrl);
       } catch {
@@ -78,6 +78,8 @@ function FilmstripItem({
         <img
           src={thumbUrl}
           alt={item.caption_override ?? shortAssetName(item.asset_id)}
+          loading="lazy"
+          decoding="async"
           className={styles.imageRailThumb}
           style={{
             filter: item.grayscale

@@ -1,5 +1,5 @@
 import { ArrowLeft, Download, RefreshCw } from '@/ui/icons';
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import {
   compareCalVer,
   DEFAULT_RELEASE_MANIFEST_URL,
@@ -14,27 +14,43 @@ import { QBadge, QButton } from '@/ui';
 const PLATFORM_CARDS: ReadonlyArray<{
   key: 'linux_x86_64' | 'macos_arm64' | 'macos_x86_64' | 'windows_x86_64';
   labelKey: 'download.linux' | 'download.macosArm' | 'download.macosIntel' | 'download.windows';
-  note: string;
+  note: ReactNode;
 }> = [
   {
     key: 'linux_x86_64',
     labelKey: 'download.linux',
-    note: 'Single `quire` binary + `.desktop` launcher & icon',
+    note: (
+      <>
+        Single <code>quire</code> binary + <code>.desktop</code> launcher &amp; icon
+      </>
+    ),
   },
   {
     key: 'macos_arm64',
     labelKey: 'download.macosArm',
-    note: 'Lightweight `Quire.app` bundle wrapping the native `quire` binary',
+    note: (
+      <>
+        Lightweight <code>Quire.app</code> bundle wrapping the native <code>quire</code> binary
+      </>
+    ),
   },
   {
     key: 'macos_x86_64',
     labelKey: 'download.macosIntel',
-    note: 'Lightweight `Quire.app` bundle for Intel Macs',
+    note: (
+      <>
+        Lightweight <code>Quire.app</code> bundle for Intel Macs
+      </>
+    ),
   },
   {
     key: 'windows_x86_64',
     labelKey: 'download.windows',
-    note: 'Single `quire.exe` — double-click to launch your local Studio',
+    note: (
+      <>
+        Single <code>quire.exe</code> — double-click to launch your local Studio
+      </>
+    ),
   },
 ];
 
@@ -124,6 +140,19 @@ export function DownloadView() {
         <div className={styles.banner}>
           <span style={{ fontSize: 'var(--q-text-sm)' }}>{t('download.doubleClickNote')}</span>
         </div>
+
+        {manifest?.notes && (
+          <p
+            style={{
+              fontSize: 'var(--q-text-xs)',
+              color: 'var(--q-ink-secondary)',
+              margin: 0,
+            }}
+            data-testid="download-release-notes"
+          >
+            {manifest.notes}
+          </p>
+        )}
 
         {statusMessage && (
           <div className={`${styles.banner} ${styles.bannerWarn}`} data-testid="download-update-status">

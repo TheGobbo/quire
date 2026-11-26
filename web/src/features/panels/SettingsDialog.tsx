@@ -414,7 +414,7 @@ export function SettingsDialog() {
 
           {updateState.kind === 'up_to_date' && (
             <div className={styles.diagRow} data-testid="settings-update-result">
-              <span>{t('settings.upToDate', { version: updateState.latest })}</span>
+              <span>{t('settings.upToDateShort')}</span>
               <QBadge tone="ok">{updateState.latest}</QBadge>
             </div>
           )}

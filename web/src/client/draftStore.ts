@@ -15,6 +15,14 @@ export interface StoredDraft {
   bytes: Uint8Array;
 }
 
+export interface StoredDraftMeta {
+  id: string;
+  title: string;
+  savedAtUnix: number;
+  sizeBytes: number;
+  afterOom?: boolean;
+}
+
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
@@ -70,6 +78,19 @@ export async function loadBrowserDraft(): Promise<StoredDraft | null> {
   } catch {
     return null;
   }
+}
+
+/** Reads only lightweight metadata so React state never retains large `.quire` buffers while idle. */
+export async function loadBrowserDraftMeta(afterOom = false): Promise<StoredDraftMeta | null> {
+  const record = await loadBrowserDraft();
+  if (!record) return null;
+  return {
+    id: record.id,
+    title: record.title,
+    savedAtUnix: record.savedAtUnix,
+    sizeBytes: record.bytes.byteLength,
+    afterOom,
+  };
 }
 
 export async function clearBrowserDraft(): Promise<void> {

@@ -1,27 +1,9 @@
 import { TriangleAlert } from '@/ui/icons';
+import { humanizeWarningText } from '@/client/humanizeError';
 import { useI18n } from '@/i18n';
 import { type InspectorTabId, useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog } from '@/ui';
 import styles from '@/components/studio.module.css';
-
-function humanizeNote(raw: string): string {
-  if (/trim_marks is enabled/i.test(raw)) {
-    return 'Corner trim marks omitted — pages fill the sheet cell with no trim margin.';
-  }
-  const m =
-    /(?:source pages|trim size) \(([^)]+)\) exceed ([^(]+?)\s*\(([^)]+)\)(?:.*?scaled down to ([\d.]+%))?/i.exec(
-      raw,
-    );
-  if (m) {
-    const [, pageDim, cellName, cellDim, pct] = m;
-    const cleanCell = cellName.replace(/^the configured\s+/i, '').trim();
-    return pct
-      ? `Pages (${pageDim}) exceed ${cleanCell} (${cellDim}) and were scaled down to ${pct}.`
-      : `Pages (${pageDim}) exceed ${cleanCell} (${cellDim}) and will be scaled down unless Scaling is set to Fit.`;
-  }
-  const cleaned = raw.replace(/\bwidth_percent\b/g, 'Width %').trim();
-  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
-}
 
 /**
  * Preflight check shown before downloading Reading PDF or Imposed Sheets PDF
@@ -63,7 +45,7 @@ export function ExportPreflightDialog() {
   const warnCount = rawWarnings.length;
 
   const summaryItems: string[] = [];
-  for (const w of rawWarnings) summaryItems.push(humanizeNote(w));
+  for (const w of rawWarnings) summaryItems.push(humanizeWarningText(w));
   for (const img of imageItems) {
     const dpi = img.effective_dpi ? `${Math.floor(img.effective_dpi)} DPI` : img.severity;
     const name = img.asset_id.split('/').pop() ?? img.asset_id;

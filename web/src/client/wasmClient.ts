@@ -61,6 +61,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   private memoryProfile: MemoryProfile = 'balanced';
   private seq = 1;
   private pending = new Map<number, PendingCall>();
+  private fatalListeners = new Set<(rawError: string) => void>();
 
   public info: RuntimeInfo = {
     mode: 'browser_wasm',
@@ -75,6 +76,13 @@ export class WasmWorkerQuireClient implements QuireClient {
     },
   };
 
+  onFatalReset(listener: (rawError: string) => void): () => void {
+    this.fatalListeners.add(listener);
+    return () => {
+      this.fatalListeners.delete(listener);
+    };
+  }
+
   private resetBrokenWorker(reason: Error) {
     this.worker?.terminate();
     this.worker = null;
@@ -83,6 +91,13 @@ export class WasmWorkerQuireClient implements QuireClient {
       entry.reject(reason);
     }
     this.pending.clear();
+    for (const listener of this.fatalListeners) {
+      try {
+        listener(reason.message);
+      } catch {
+        // Never allow a UI listener failure to break worker cleanup.
+      }
+    }
   }
 
   private spawnWorker() {
@@ -131,16 +146,17 @@ export class WasmWorkerQuireClient implements QuireClient {
       }
       const saved = await loadBrowserAssets();
       if (saved.length > 0) {
-        const copies = saved.map((a) => ({
+        // Transfer IndexedDB buffers directly without making an extra JS copy.
+        const items = saved.map((a) => ({
           category: a.category,
           id: a.id,
           mime: a.mime,
-          bytes: new Uint8Array(a.bytes),
+          bytes: a.bytes,
         }));
         await this.rawCall(
           'hydrateBrowserAssets',
-          [copies],
-          copies.map((c) => c.bytes.buffer),
+          [items],
+          items.map((c) => c.bytes.buffer),
         );
       }
       return this.info;
@@ -327,6 +343,10 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('compileBook', [volumeId]);
   }
 
+  getCompiledPdf(volumeId: number): Promise<Uint8Array> {
+    return this.call('getCompiledPdf', [volumeId]);
+  }
+
   imposePdf(volumeId: number, signatureIndex?: number): Promise<ImposedOutput> {
     return this.call('imposePdf', [volumeId, signatureIndex]);
   }
@@ -388,6 +408,18 @@ export class WasmWorkerQuireClient implements QuireClient {
     category: 'fonts' | 'initials' | 'ornaments',
     assetId: string,
   ): Promise<boolean> {
+    if (category === 'fonts') {
+      await deleteBrowserAsset(category, assetId);
+      const remaining = (await loadBrowserAssets())
+        .filter((a) => a.category === 'fonts')
+        .map((a) => ({ id: a.id, bytes: a.bytes }));
+      await this.call(
+        'rebuildUserFonts',
+        [remaining],
+        remaining.map((f) => f.bytes.buffer),
+      );
+      return true;
+    }
     const removed = await this.call<boolean>('removeLocalAsset', [category, assetId]);
     await deleteBrowserAsset(category, assetId);
     return removed;

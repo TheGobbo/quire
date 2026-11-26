@@ -31,11 +31,13 @@ jobs:
           mkdir -p src/wasm-pkg
           cat <<'EOF' > src/wasm-pkg/quire_wasm.js
           export default async function init() {}
-          export class WasmSession {}
+          export function quire_version() { return '2026.11.25'; }
+          export class WasmQuireSession {}
           EOF
           cat <<'EOF' > src/wasm-pkg/quire_wasm.d.ts
           export default function init(input?: RequestInfo | URL | Response | BufferSource | WebAssembly.Module): Promise<unknown>;
-          export class WasmSession { [key: string]: any; }
+          export function quire_version(): string;
+          export class WasmQuireSession { [key: string]: any; }
           EOF
           pnpm build
       - uses: actions/upload-artifact@v4

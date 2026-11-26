@@ -184,8 +184,19 @@ function useSpreadScale(pageSizePt: { width: number; height: number }, zoomState
 }
 
 export function SpreadView() {
+  const { t } = useI18n();
   const { compiledPdfBytes } = useStudio();
-  const { doc, numPages } = usePdfDocument(compiledPdfBytes);
+  const { doc, numPages, error } = usePdfDocument(compiledPdfBytes);
+  if (error) {
+    return (
+      <div className={styles.canvasStage} data-testid="spread-pdf-error">
+        <div className={styles.emptyCard}>
+          <h2 className={styles.emptyCardTitle}>{t('canvas.pdfViewerFailed')}</h2>
+          <p className={styles.emptyCardBody}>{error}</p>
+        </div>
+      </div>
+    );
+  }
   if (doc && numPages > 0) {
     return <CompiledSpread doc={doc} numPages={numPages} />;
   }

@@ -1,4 +1,4 @@
-import { BookMarked, FileDown, FolderOpen, GraduationCap, Palette, Save, Upload } from '@/ui/icons';
+import { BookMarked, Download, FileDown, FolderOpen, GraduationCap, Palette, Save, Upload } from '@/ui/icons';
 import { useRef } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
@@ -7,12 +7,14 @@ import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 export function FileTab() {
   const { t } = useI18n();
   const {
+    runtime,
     structure,
     importEpub,
     loadArchive,
     exportArchive,
     setBookshelfOpen,
     setAssetsOpen,
+    setRoute,
     requestExportPdf,
     requestTutorial,
     busyLabel,
@@ -130,6 +132,17 @@ export function FileTab() {
         >
           {t('file.tutorialBook')}
         </QButton>
+        {runtime?.mode !== 'local_native' && (
+          <QButton
+            variant="ribbon"
+            icon={<Download size={17} />}
+            title={t('tip.downloadNative')}
+            testId="ribbon-download-native"
+            onClick={() => setRoute('download')}
+          >
+            {t('file.downloadNative')}
+          </QButton>
+        )}
       </QToolbarGroup>
     </QToolbar>
   );

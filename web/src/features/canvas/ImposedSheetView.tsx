@@ -95,7 +95,7 @@ export function ImposedSheetView() {
   const [mapExpanded, setMapExpanded] = useState(false);
   const zoomState = useFitZoom();
   const [stageRef, stage] = useElementSize();
-  const { doc, numPages } = usePdfDocument(imposedOutput?.pdfBytes ?? null);
+  const { doc, numPages, error: pdfError } = usePdfDocument(imposedOutput?.pdfBytes ?? null);
   const sheetSize = usePdfPageSize(doc) ?? A4_LANDSCAPE_PT;
   const scale = fitScale(stage, sheetSize, STAGE_PAD, zoomState.zoom, zoomState.mode);
   const clampedIdx = Math.max(0, Math.min(numPages - 1, activeSheetIndex));
@@ -131,6 +131,17 @@ export function ImposedSheetView() {
 
   const plan = imposedOutput?.plan ?? diagnostics?.signature_plan ?? null;
   const sigRows = useMemo(() => (plan ? buildSigRows(plan) : []), [plan]);
+
+  if (pdfError) {
+    return (
+      <div className={styles.canvasStage} data-testid="imposed-pdf-error">
+        <div className={styles.emptyCard}>
+          <h2 className={styles.emptyCardTitle}>{t('canvas.pdfViewerFailed')}</h2>
+          <p className={styles.emptyCardBody}>{pdfError}</p>
+        </div>
+      </div>
+    );
+  }
 
   if (!doc || numPages === 0) {
     return (

@@ -1,5 +1,6 @@
 import { Download, Layers, RefreshCw, Ruler, SlidersHorizontal } from '@/ui/icons';
 import { useRef, useState } from 'react';
+import { humanizeWarningText } from '@/client/humanizeError';
 import type {
   BlankPlacement,
   DuplexMode,
@@ -539,11 +540,13 @@ function ImposeOptionsBody({
   imp,
   totalSheetsEst,
   compiledTotalPages,
+  planWarnings,
   onPatch,
 }: {
   imp: ImpositionSpec;
   totalSheetsEst: number;
   compiledTotalPages: number | null;
+  planWarnings: string[];
   onPatch: (patch: Parameters<ReturnType<typeof useStudio>['updateImposition']>[0]) => void;
 }) {
   const { t } = useI18n();
@@ -646,6 +649,20 @@ function ImposeOptionsBody({
             onPatch={onPatch}
           />
         </div>
+
+        {planWarnings.length > 0 && (
+          <div
+            className={`${styles.banner} ${styles.bannerWarn}`}
+            style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}
+            data-testid="impose-options-warnings"
+          >
+            {planWarnings.map((w, idx) => (
+              <span key={idx} style={{ fontSize: 'var(--q-text-xs)' }}>
+                {humanizeWarningText(w)}
+              </span>
+            ))}
+          </div>
+        )}
 
         {/* Section 2: Printer Mode, Scaling & Margins */}
         <div className={styles.bookOptSection}>
@@ -1223,6 +1240,7 @@ export function ImpositionTab() {
             imp={imp}
             totalSheetsEst={totalSheetsEst}
             compiledTotalPages={diagnostics?.total_pages ?? null}
+            planWarnings={volumeSettings?.warnings ?? []}
             onPatch={(patch) => void updateImposition(patch)}
           />
         </QDialog>

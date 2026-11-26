@@ -67,6 +67,9 @@ impl WasmQuireSession {
             )))
         })?;
         self.inner.set_memory_profile(parsed);
+        if parsed == MemoryProfile::LowMemory {
+            self.last_imposed = None;
+        }
         Ok(())
     }
 
@@ -432,6 +435,7 @@ impl WasmQuireSession {
     }
 
     pub fn compile_book(&mut self, volume_id: u32) -> Result<String, JsValue> {
+        self.last_imposed = None;
         let diag = self
             .inner
             .compile_and_inspect(volume_id)
@@ -478,10 +482,14 @@ impl WasmQuireSession {
         serde_json::to_string(&meta).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    pub fn last_imposed_pdf(&self, volume_id: u32) -> Result<Vec<u8>, JsValue> {
-        match &self.last_imposed {
-            Some((vid, bytes)) if *vid == volume_id => Ok(bytes.clone()),
-            _ => Err(JsValue::from_str("volume has not been imposed yet")),
+    pub fn last_imposed_pdf(&mut self, volume_id: u32) -> Result<Vec<u8>, JsValue> {
+        match self.last_imposed.take() {
+            Some((vid, bytes)) if vid == volume_id => Ok(bytes),
+            Some(other) => {
+                self.last_imposed = Some(other);
+                Err(JsValue::from_str("volume has not been imposed yet"))
+            }
+            None => Err(JsValue::from_str("volume has not been imposed yet")),
         }
     }
 
@@ -496,6 +504,7 @@ impl WasmQuireSession {
     }
 
     pub fn load_project_archive(&mut self, archive_bytes: &[u8]) -> Result<String, JsValue> {
+        self.last_imposed = None;
         let report = self
             .inner
             .load_project_archive(archive_bytes)

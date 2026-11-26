@@ -14,7 +14,7 @@ export function LeftPane() {
     leftPaneTab,
     activeVolumeId,
     selectedNodeId,
-    lastGroupedNodeId,
+    lastGroupedNode,
     setLeftPaneTab,
     selectNode,
     selectVolume,
@@ -23,19 +23,24 @@ export function LeftPane() {
 
   const [expandedIds, setExpandedIds] = useState<string[]>([]);
   const [prevRevealKey, setPrevRevealKey] = useState('');
-  const revealKey = `${selectedNodeId ?? ''}:${lastGroupedNodeId ?? ''}:${structure?.total_nodes ?? 0}`;
-  if (revealKey !== prevRevealKey) {
-    setPrevRevealKey(revealKey);
+  const [prevGroupedToken, setPrevGroupedToken] = useState<number>(0);
+  const revealKey = `${selectedNodeId ?? ''}:${structure?.total_nodes ?? 0}`;
+  const groupedToken = lastGroupedNode?.token ?? 0;
+  if (revealKey !== prevRevealKey || groupedToken !== prevGroupedToken) {
+    const isFreshGroup = groupedToken !== prevGroupedToken && lastGroupedNode !== null;
+    if (revealKey !== prevRevealKey) setPrevRevealKey(revealKey);
+    if (groupedToken !== prevGroupedToken) setPrevGroupedToken(groupedToken);
     if (structure) {
       const toExpand = new Set(expandedIds);
       for (const anc of findAncestorIds(structure.tree, selectedNodeId)) {
         toExpand.add(String(anc));
       }
-      if (lastGroupedNodeId !== null) {
-        for (const anc of findAncestorIds(structure.tree, lastGroupedNodeId)) {
+      // Expand a newly grouped container ONCE when created so user collapse sticks afterward.
+      if (isFreshGroup) {
+        for (const anc of findAncestorIds(structure.tree, lastGroupedNode.id)) {
           toExpand.add(String(anc));
         }
-        toExpand.add(String(lastGroupedNodeId));
+        toExpand.add(String(lastGroupedNode.id));
       }
       if (toExpand.size !== expandedIds.length) {
         setExpandedIds(Array.from(toExpand));

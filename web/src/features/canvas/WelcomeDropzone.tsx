@@ -37,7 +37,7 @@ export function WelcomeDropzone() {
       {recoveredDraft && (
         <div className={`${styles.banner} ${styles.bannerWarn}`} data-testid="draft-recovery-banner">
           <span>
-            {t('canvas.draftFound', {
+            {t(recoveredDraft.afterOom ? 'canvas.draftFoundAfterOom' : 'canvas.draftFound', {
               title: recoveredDraft.title,
               date: formatDate(recoveredDraft.savedAtUnix),
             })}

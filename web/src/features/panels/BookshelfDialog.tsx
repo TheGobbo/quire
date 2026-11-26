@@ -1,5 +1,6 @@
 import { BookMarked, FolderOpen, History, RefreshCw, Save, Trash2 } from '@/ui/icons';
 import { useEffect, useState } from 'react';
+import type { BookshelfEntry } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
@@ -22,6 +23,7 @@ export function BookshelfDialog() {
   } = useStudio();
 
   const [label, setLabel] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<BookshelfEntry | null>(null);
   const canBookshelf = runtime?.capabilities.bookshelf ?? false;
 
   useEffect(() => {
@@ -31,8 +33,9 @@ export function BookshelfDialog() {
   }, [bookshelfOpen, canBookshelf, refreshBookshelf]);
 
   return (
-    <QDialog
-      open={bookshelfOpen}
+    <>
+      <QDialog
+        open={bookshelfOpen}
       onOpenChange={setBookshelfOpen}
       title={t('bookshelf.title')}
       wide
@@ -139,8 +142,9 @@ export function BookshelfDialog() {
                         variant="danger"
                         size="xs"
                         icon={<Trash2 size={13} />}
+                        testId={`bookshelf-delete-${entry.project_id}`}
                         agentConfirm={`Delete ${entry.title} from Local Bookshelf`}
-                        onClick={() => void deleteFromBookshelf(entry.project_id)}
+                        onClick={() => setPendingDelete(entry)}
                       >
                         {t('common.delete')}
                       </QButton>
@@ -186,5 +190,46 @@ export function BookshelfDialog() {
         </div>
       )}
     </QDialog>
+
+    <QDialog
+      open={Boolean(pendingDelete)}
+      onOpenChange={(open) => {
+        if (!open) setPendingDelete(null);
+      }}
+      title={t('bookshelf.deleteConfirmTitle')}
+      size="sm"
+      testId="bookshelf-delete-confirm"
+      footer={
+        pendingDelete && (
+          <>
+            <QButton variant="secondary" size="sm" onClick={() => setPendingDelete(null)}>
+              {t('common.cancel')}
+            </QButton>
+            <QButton
+              variant="danger"
+              size="sm"
+              testId="confirm-delete-bookshelf"
+              onClick={() => {
+                const target = pendingDelete;
+                setPendingDelete(null);
+                void deleteFromBookshelf(target.project_id);
+              }}
+            >
+              {t('common.delete')}
+            </QButton>
+          </>
+        )
+      }
+    >
+      {pendingDelete && (
+        <p className={styles.preflightLead}>
+          {t('bookshelf.deleteConfirmBody', {
+            title: pendingDelete.title,
+            checkpoints: pendingDelete.checkpoints.length,
+          })}
+        </p>
+      )}
+    </QDialog>
+    </>
   );
 }

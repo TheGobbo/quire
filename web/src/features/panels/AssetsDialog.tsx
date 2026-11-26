@@ -71,7 +71,7 @@ function AssetThumb({
       .getAssetBytes(assetId, category)
       .then((bin) => {
         if (cancelled) return;
-        const blob = new Blob([new Uint8Array(bin.bytes)], { type: bin.mime });
+        const blob = new Blob([bin.bytes as BlobPart], { type: bin.mime });
         objectUrl = URL.createObjectURL(blob);
         setUrl(objectUrl);
       })
@@ -92,7 +92,7 @@ function AssetThumb({
       }`}
       data-testid={`asset-thumb-${category}-${assetId}`}
     >
-      <img src={url} alt={assetId} className={styles.assetThumbImg} />
+      <img src={url} alt={assetId} loading="lazy" decoding="async" className={styles.assetThumbImg} />
     </span>
   );
 }

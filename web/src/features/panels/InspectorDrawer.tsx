@@ -1,5 +1,6 @@
 import { Eraser, Image as ImageIcon, Play, SlidersHorizontal, Sparkles, Trash2, X } from '@/ui/icons';
 import { useEffect, useMemo, useState } from 'react';
+import { humanizeWarningText } from '@/client/humanizeError';
 import type { ChapterOverride, ChapterView, NudgeReport } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
@@ -121,7 +122,7 @@ function parseWarning(raw: string): ParsedWarning {
   }
   if (/creep_mm/i.test(raw)) {
     return {
-      text: raw,
+      text: humanizeWarningText(raw),
       actions: [
         {
           label: 'Adjust Creep',
@@ -132,7 +133,25 @@ function parseWarning(raw: string): ParsedWarning {
       ],
     };
   }
-  return { text: raw, actions: [] };
+  if (/page_range|custom_signatures/i.test(raw)) {
+    return {
+      text: humanizeWarningText(raw),
+      actions: [
+        {
+          label: 'Impose Options',
+          tab: 'impose',
+          selector: /page_range/i.test(raw)
+            ? '[data-testid="input-page-range"]'
+            : '[data-testid="input-custom-sigs"]',
+          beaconLabel: /page_range/i.test(raw)
+            ? 'Review page range'
+            : 'Review custom signatures',
+          openImposeOptions: true,
+        },
+      ],
+    };
+  }
+  return { text: humanizeWarningText(raw), actions: [] };
 }
 
 function inferInitialLetter(id: string): string | null {

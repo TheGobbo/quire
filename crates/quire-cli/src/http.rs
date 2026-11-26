@@ -759,7 +759,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
                     &bytes,
                     Some(sid),
                     None,
-                    Some("private, max-age=300"),
+                    Some("no-store"),
                     cors_origin,
                 )
             }

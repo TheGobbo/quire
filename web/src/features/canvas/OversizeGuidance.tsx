@@ -52,8 +52,15 @@ export function OversizeGuidance() {
   if (!info || dismissedOversize === info.key) return null;
   const { words, pages, maxWords, maxPages } = info;
 
-  const ratio = Math.max(words / maxWords, pages / maxPages);
-  const count = Math.max(2, Math.ceil(pages / COMFORTABLE_VOLUME_PAGES));
+  const wordRatio = words / maxWords;
+  const pageRatio = pages / maxPages;
+  const wordsBound = wordRatio > pageRatio && words > maxWords;
+  const ratio = Math.max(wordRatio, pageRatio);
+  const count = Math.max(
+    2,
+    Math.ceil(pages / COMFORTABLE_VOLUME_PAGES),
+    wordsBound ? Math.ceil(words / Math.max(1, maxWords * 0.85)) : 2,
+  );
   const perVolume = Math.ceil(pages / count);
   const fillPct = Math.min(1, ratio / METER_SPAN) * 100;
   const limitPct = 100 / METER_SPAN;
@@ -83,12 +90,19 @@ export function OversizeGuidance() {
         />
       </div>
       <p className={styles.guidanceSummary}>
-        {t('oversize.summary', {
-          pages: formatNumber(pages, 0),
-          maxPages: formatNumber(maxPages, 0),
-          pct: Math.round(ratio * 100),
-          count,
-        })}
+        {wordsBound
+          ? t('oversize.summaryWords', {
+              words: formatNumber(words, 0),
+              maxWords: formatNumber(maxWords, 0),
+              pct: Math.round(ratio * 100),
+              count,
+            })
+          : t('oversize.summary', {
+              pages: formatNumber(pages, 0),
+              maxPages: formatNumber(maxPages, 0),
+              pct: Math.round(ratio * 100),
+              count,
+            })}
       </p>
       <span className={styles.meterTrack} aria-hidden="true">
         <span className={styles.meterFill} style={{ width: `${fillPct}%` }} />
