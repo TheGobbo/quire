@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use quire_core::error::format_error_chain;
+use quire_core::model::SourceKind;
 use quire_core::session::{QuireSession, StructureReport};
 
 const MAX_CHECKPOINTS: usize = 8;
@@ -15,6 +16,10 @@ static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookshelfEntry {
     pub project_id: String,
+    #[serde(default)]
+    pub source_kind: SourceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<usize>,
     pub title: String,
     pub authors: Vec<String>,
     pub volume_count: usize,
@@ -81,9 +86,11 @@ pub(crate) fn save_to_bookshelf_in(
     project_id: Option<&str>,
     label: Option<&str>,
 ) -> Result<BookshelfEntry, String> {
-    let (title, authors, volume_count, total_words) = {
+    let (source_kind, page_count, title, authors, volume_count, total_words) = {
         let p = session.project().map_err(|e| format_error_chain(&e))?;
         (
+            p.source_kind,
+            p.pdf_source.as_ref().map(|info| info.page_count),
             p.work.metadata.title.clone(),
             p.work.metadata.authors.clone(),
             p.volumes.len(),
@@ -144,6 +151,8 @@ pub(crate) fn save_to_bookshelf_in(
     let checkpoints = list_checkpoints(&cp_dir);
     let entry = BookshelfEntry {
         project_id: pid,
+        source_kind,
+        page_count,
         title,
         authors,
         volume_count,

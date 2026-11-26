@@ -6,7 +6,9 @@ use thiserror::Error;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::model::{AssetId, AssetStore, ImageSpec, PhysicalBook, Project, Work};
+use crate::model::{
+    AssetId, AssetStore, ImageSpec, PdfSourceInfo, PhysicalBook, Project, SourceKind, Work,
+};
 
 /// Per-entry decompressed byte limit for `.quire` archives (64 MiB).
 pub const MAX_ARCHIVE_ENTRY_BYTES: usize = 64 * 1024 * 1024;
@@ -26,15 +28,25 @@ pub enum ArchiveError {
     MissingManifest,
     #[error("missing asset entry in archive")]
     MissingAsset,
+    #[error("missing source.pdf in PDF project archive")]
+    MissingSourcePdf,
     #[error("unsafe or disallowed archive entry path '{0}'")]
     InvalidEntryPath(String),
     #[error("archive exceeds decompressed size limit ({0} bytes)")]
     SizeLimitExceeded(usize),
 }
 
+fn is_epub_source(kind: &SourceKind) -> bool {
+    *kind == SourceKind::Epub
+}
+
 #[derive(Serialize)]
 struct ExportManifest<'a> {
     version: &'a str,
+    #[serde(skip_serializing_if = "is_epub_source")]
+    source_kind: SourceKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pdf_source: Option<&'a PdfSourceInfo>,
     work: &'a Work,
     volumes: &'a [PhysicalBook],
     custom_assets: &'a AssetStore,
@@ -64,6 +76,8 @@ pub(crate) fn export_project_archive_with_stores(
 
     let manifest_view = ExportManifest {
         version: &project.version,
+        source_kind: project.source_kind,
+        pdf_source: project.pdf_source.as_ref(),
         work: &project.work,
         volumes: &project.volumes,
         custom_assets,
@@ -73,6 +87,11 @@ pub(crate) fn export_project_archive_with_stores(
     let manifest = serde_json::to_vec_pretty(&manifest_view)?;
     writer.start_file("project.json", json_opts)?;
     writer.write_all(&manifest)?;
+
+    if let Some(ref pdf_bytes) = project.source_pdf {
+        writer.start_file("source.pdf", bin_opts)?;
+        writer.write_all(pdf_bytes)?;
+    }
 
     for (id, asset) in &project.work.assets.items {
         let entry = format!("assets/{}", encode_asset_key(id));
@@ -124,6 +143,17 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
         font.bytes = read_archive_asset(&mut archive, "custom_fonts", id, &mut remaining_total)?;
     }
 
+    if project.source_kind == SourceKind::Pdf {
+        let pdf_bytes = match archive.by_name("source.pdf") {
+            Ok(f) => read_bounded(f, MAX_ARCHIVE_ENTRY_BYTES, &mut remaining_total)?,
+            Err(zip::result::ZipError::FileNotFound) => {
+                return Err(ArchiveError::MissingSourcePdf);
+            }
+            Err(err) => return Err(ArchiveError::Zip(err)),
+        };
+        project.source_pdf = Some(pdf_bytes);
+    }
+
     Ok(project)
 }
 
@@ -139,6 +169,7 @@ fn validate_archive_entry_paths<R: Read + std::io::Seek>(
             || name.contains('\0')
             || name.split('/').any(|seg| seg == "..");
         let allowed_prefix = name == "project.json"
+            || name == "source.pdf"
             || name.starts_with("assets/")
             || name.starts_with("custom_assets/")
             || name.starts_with("custom_fonts/");

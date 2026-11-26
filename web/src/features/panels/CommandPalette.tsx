@@ -13,6 +13,7 @@ interface CommandItem {
   hint: string;
   keywords: string;
   requiresBook?: boolean;
+  requiresEpub?: boolean;
   run: () => void;
 }
 
@@ -28,6 +29,7 @@ export function CommandPalette() {
     commandPaletteOpen,
     setCommandPaletteOpen,
     structure,
+    isPdfProject,
     setRibbonTab,
     setCanvasView,
     setBookOptionsOpen,
@@ -100,11 +102,17 @@ export function CommandPalette() {
       {
         id: 'direction',
         label: 'Page direction (LTR / RTL)',
-        group: 'Book Options',
+        group: isPdfProject ? 'Impose' : 'Book Options',
         hint: 'Switch between left-bound and right-bound (manga / Arabic / Hebrew)',
         keywords: 'rtl ltr right to left manga arabic hebrew binding direction imposition',
         requiresBook: true,
-        run: () => goBookOpt('[data-testid="select-page-direction"]', 'Page direction (LTR / RTL)'),
+        run: () =>
+          isPdfProject
+            ? goImposeOpt(
+                '[data-testid="select-impose-page-direction"]',
+                'Binding direction (LTR / RTL)',
+              )
+            : goBookOpt('[data-testid="select-page-direction"]', 'Page direction (LTR / RTL)'),
       },
       {
         id: 'folios',
@@ -113,6 +121,7 @@ export function CommandPalette() {
         hint: 'Bottom center, bottom outer, or top outer page numbers',
         keywords: 'page numbers folio footer pagination corner',
         requiresBook: true,
+        requiresEpub: true,
         run: () => goBookOpt('[data-testid="select-folio-position"]', 'Folio position'),
       },
       {
@@ -122,6 +131,7 @@ export function CommandPalette() {
         hint: 'Toggle top-of-page author and chapter headers',
         keywords: 'running headers upper header top title chapter header',
         requiresBook: true,
+        requiresEpub: true,
         run: () => goBookOpt('[data-testid="switch-headers"]', 'Running headers'),
       },
       {
@@ -131,6 +141,7 @@ export function CommandPalette() {
         hint: 'Control blank verso pages before new chapters',
         keywords: 'chapter start recto odd blank verso page break',
         requiresBook: true,
+        requiresEpub: true,
         run: () => goBookOpt('[data-testid="select-chapter-start"]', 'Chapter start'),
       },
       {
@@ -140,6 +151,7 @@ export function CommandPalette() {
         hint: 'Enable and style an auto-numbered Contents section',
         keywords: 'table of contents toc index front matter',
         requiresBook: true,
+        requiresEpub: true,
         run: () => goBookOpt('[data-testid="switch-toc-enabled"]', 'Table of Contents'),
       },
       {
@@ -149,6 +161,7 @@ export function CommandPalette() {
         hint: 'Set horizontal text flow independently from binding direction (e.g. English manga)',
         keywords: 'text direction rtl ltr horizontal manga arabic hebrew',
         requiresBook: true,
+        requiresEpub: true,
         run: () => goBookOpt('[data-testid="select-text-direction"]', 'Text direction'),
       },
       {
@@ -158,6 +171,7 @@ export function CommandPalette() {
         hint: 'Prevent single stranded lines at the top or bottom of a page',
         keywords: 'widow orphan control lines break paragraph',
         requiresBook: true,
+        requiresEpub: true,
         run: () => goTab('typeset', '[data-testid="switch-widow-control"]', 'Widow & orphan control'),
       },
       {
@@ -167,6 +181,7 @@ export function CommandPalette() {
         hint: 'Adjust vertical sink before chapter headings (mm)',
         keywords: 'chapter top space break space sink vertical spacing mm',
         requiresBook: true,
+        requiresEpub: true,
         run: () => goBookOpt('[data-testid="input-chapter-top-space"]', 'Chapter top spacing'),
       },
       {
@@ -176,6 +191,7 @@ export function CommandPalette() {
         hint: 'Typographic or woodcut opening initials, lines, gap, and scene dividers',
         keywords: 'drop cap woodcut initial scene break ornament fleuron lines gap',
         requiresBook: true,
+        requiresEpub: true,
         run: () => goBookOpt('[data-testid="select-drop-cap"]', 'Drop Caps & Scene Breaks'),
       },
       {
@@ -185,6 +201,7 @@ export function CommandPalette() {
         hint: 'A5, Trade 6×9", Pocket, Royal, or custom mm + gutter margins',
         keywords: 'trim size a5 trade pocket royal custom mm margins inner outer gutter',
         requiresBook: true,
+        requiresEpub: true,
         run: () => goTab('typeset', '[data-testid="select-trim-preset"]', 'Trim preset'),
       },
       {
@@ -194,6 +211,7 @@ export function CommandPalette() {
         hint: 'Change body typeface, point size, line spacing, and indent',
         keywords: 'font typeface size pt leading line spacing indent justify hyphenate',
         requiresBook: true,
+        requiresEpub: true,
         run: () => goTab('typeset', '[data-testid="select-font-family"]', 'Font family'),
       },
       {
@@ -203,6 +221,7 @@ export function CommandPalette() {
         hint: 'Render the full print-ready reading volume and craft diagnostics',
         keywords: 'compile build render pdf book',
         requiresBook: true,
+        requiresEpub: true,
         run: () => void compileActiveVolume(),
       },
 
@@ -335,6 +354,7 @@ export function CommandPalette() {
         hint: 'Preview and curl straight quotes, apostrophes, and em-dashes',
         keywords: 'smart typography curly quotes dashes apostrophes cleanup',
         requiresBook: true,
+        requiresEpub: true,
         run: () => {
           setRibbonTab('edit');
           setRightToolPanel('smart');
@@ -347,6 +367,7 @@ export function CommandPalette() {
         hint: 'Search and replace across one chapter or the whole book',
         keywords: 'find replace search text edit typo',
         requiresBook: true,
+        requiresEpub: true,
         run: () => {
           setRibbonTab('edit');
           setRightToolPanel('find');
@@ -359,6 +380,7 @@ export function CommandPalette() {
         hint: 'Preview images on the page, adjust grayscale, width, and contrast',
         keywords: 'illustrations images pictures dpi grayscale b&w plate contrast brightness',
         requiresBook: true,
+        requiresEpub: true,
         run: () => setImagesModalOpen(true),
       },
       {
@@ -368,6 +390,7 @@ export function CommandPalette() {
         hint: 'Edit or delete individual paragraphs in the manuscript',
         keywords: 'text edit manuscript paragraphs blocks',
         requiresBook: true,
+        requiresEpub: true,
         run: () => {
           setRibbonTab('edit');
           setCanvasView('edit');
@@ -382,6 +405,7 @@ export function CommandPalette() {
         hint: 'Divide thick books at chapter boundaries into bindable volumes',
         keywords: 'auto split volumes thick oversize multi book',
         requiresBook: true,
+        requiresEpub: true,
         run: () => openAutoSplit(),
       },
       {
@@ -391,6 +415,7 @@ export function CommandPalette() {
         hint: 'Manually assign chapters to physical volumes',
         keywords: 'explicit splits manual volumes chapters',
         requiresBook: true,
+        requiresEpub: true,
         run: () => setExplicitSplitsOpen(true),
       },
       {
@@ -400,6 +425,7 @@ export function CommandPalette() {
         hint: 'Edit selected chapter title or mark as front/back matter',
         keywords: 'rename chapter title kind front matter back matter boilerplate',
         requiresBook: true,
+        requiresEpub: true,
         run: () => goTab('structure', '[data-testid="ribbon-rename-node"]', 'Rename chapter'),
       },
       {
@@ -409,6 +435,7 @@ export function CommandPalette() {
         hint: 'Organize literary chapters under a container heading',
         keywords: 'group chapters part volume book container organize',
         requiresBook: true,
+        requiresEpub: true,
         run: () => goTab('structure', '[data-testid="ribbon-group-nodes"]', 'Group nodes'),
       },
 
@@ -420,6 +447,7 @@ export function CommandPalette() {
         hint: 'Export sequential single-page PDF for screen reading',
         keywords: 'reading pdf export download single page',
         requiresBook: true,
+        requiresEpub: true,
         run: () => requestExportPdf('reading'),
       },
       {
@@ -437,6 +465,7 @@ export function CommandPalette() {
         hint: 'Adjust leading, tracking, or woodcut initial on a single chapter',
         keywords: 'chapter override leading tracking drop cap initial nudge fine tune',
         requiresBook: true,
+        requiresEpub: true,
         run: () => {
           setInspectorTab('overrides');
           setInspectorOpen(true);
@@ -488,6 +517,7 @@ export function CommandPalette() {
       },
     ];
   }, [
+    isPdfProject,
     setRibbonTab,
     setBookOptionsOpen,
     setImposeOptionsOpen,
@@ -514,11 +544,12 @@ export function CommandPalette() {
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return commands.filter((cmd) => {
       if (cmd.requiresBook && !hasBook) return false;
+      if (cmd.requiresEpub && isPdfProject) return false;
       if (terms.length === 0) return true;
       const hay = `${cmd.label} ${cmd.group} ${cmd.hint} ${cmd.keywords}`.toLowerCase();
       return terms.every((term) => hay.includes(term));
     });
-  }, [commands, query, hasBook]);
+  }, [commands, query, hasBook, isPdfProject]);
 
   const clampedIdx = Math.min(activeIdx, Math.max(0, filtered.length - 1));
 

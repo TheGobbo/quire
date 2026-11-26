@@ -114,6 +114,7 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
   const {
     runtime,
     structure,
+    isPdfProject,
     canvasView,
     setCanvasView,
     setSettingsOpen,
@@ -123,6 +124,34 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
     setRibbonTab,
   } = useStudio();
   const [quitOpen, setQuitOpen] = useState(false);
+
+  const viewOptions = [
+    {
+      value: 'spread' as const,
+      label: t('topbar.viewSpread'),
+      icon: <BookOpen size={13} />,
+      title: t('tip.viewSpread'),
+      testId: 'view-mode-spread',
+    },
+    ...(isPdfProject
+      ? []
+      : [
+          {
+            value: 'edit' as const,
+            label: t('topbar.viewEdit'),
+            icon: <FileEdit size={13} />,
+            title: t('tip.viewEdit'),
+            testId: 'view-mode-edit',
+          },
+        ]),
+    {
+      value: 'imposed' as const,
+      label: t('topbar.viewImposed'),
+      icon: <Layers size={13} />,
+      title: t('tip.viewImposed'),
+      testId: 'view-mode-imposed',
+    },
+  ];
 
   return (
     <>
@@ -139,29 +168,7 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
               if (view === 'edit') setRibbonTab('edit');
               else if (view === 'imposed') setRibbonTab('impose');
             }}
-            options={[
-              {
-                value: 'spread',
-                label: t('topbar.viewSpread'),
-                icon: <BookOpen size={13} />,
-                title: t('tip.viewSpread'),
-                testId: 'view-mode-spread',
-              },
-              {
-                value: 'edit',
-                label: t('topbar.viewEdit'),
-                icon: <FileEdit size={13} />,
-                title: t('tip.viewEdit'),
-                testId: 'view-mode-edit',
-              },
-              {
-                value: 'imposed',
-                label: t('topbar.viewImposed'),
-                icon: <Layers size={13} />,
-                title: t('tip.viewImposed'),
-                testId: 'view-mode-imposed',
-              },
-            ]}
+            options={viewOptions}
           />
         )}
         {!bare && (

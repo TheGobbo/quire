@@ -1,5 +1,6 @@
 import { ChevronLeft, ChevronRight, Download, Layers, X } from '@/ui/icons';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { humanizeWarningText } from '@/client/humanizeError';
 import type { BlankPlacement, SignaturePlan } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
@@ -76,6 +77,7 @@ export function ImposedSheetView() {
   const { t } = useI18n();
   const {
     structure,
+    isPdfProject,
     volumeSettings,
     imposedOutput,
     diagnostics,
@@ -86,6 +88,7 @@ export function ImposedSheetView() {
     downloadSignaturePdf,
     updateImposition,
     setRibbonTab,
+    setImposeOptionsOpen,
     pulseSpotlight,
   } = useStudio();
   const oversize = useOversizeInfo() !== null;
@@ -202,20 +205,33 @@ export function ImposedSheetView() {
           className={`${styles.banner} ${styles.bannerWarn} ${styles.inlineBanner}`}
           data-testid="imposed-warnings-banner"
         >
-          <span>{scaleWarnings.join(' · ')}</span>
+          <span>{scaleWarnings.map(humanizeWarningText).join(' · ')}</span>
           <div className={styles.ribbonRow}>
             <QButton
               variant="secondary"
               size="xs"
               onClick={() => {
-                setRibbonTab('typeset');
-                window.setTimeout(
-                  () => pulseSpotlight('[data-testid="select-trim-preset"]', 'Adjust trim size'),
-                  60,
-                );
+                if (isPdfProject) {
+                  setRibbonTab('impose');
+                  setImposeOptionsOpen(true);
+                  window.setTimeout(
+                    () =>
+                      pulseSpotlight(
+                        '[data-testid="select-scaling-mode"]',
+                        'Adjust scaling or sheet size',
+                      ),
+                    120,
+                  );
+                } else {
+                  setRibbonTab('typeset');
+                  window.setTimeout(
+                    () => pulseSpotlight('[data-testid="select-trim-preset"]', 'Adjust trim size'),
+                    60,
+                  );
+                }
               }}
             >
-              {t('warn.fixTrim')}
+              {isPdfProject ? t('warn.fixImpose') : t('warn.fixTrim')}
             </QButton>
             <QButton
               variant="ghost"

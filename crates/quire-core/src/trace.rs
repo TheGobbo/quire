@@ -6,7 +6,7 @@ use crate::error::collect_error_causes;
 use crate::impose::ImpositionSpec;
 use crate::model::{
     ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition, LayoutSpec, PageDirection,
-    Project, QUIRE_VERSION, TextDirection, TocConfig, TocStyle,
+    Project, QUIRE_VERSION, SourceKind, TextDirection, TocConfig, TocStyle,
 };
 
 /// Default ring-buffer capacity for structured session trace events.
@@ -137,6 +137,10 @@ pub struct VolumeDiagnosticSummary {
 /// Contains counts and allowlisted numeric/enum settings — ZERO book text, titles, or file paths.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectDiagnosticSummary {
+    #[serde(default)]
+    pub source_kind: SourceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_page_count: Option<usize>,
     pub title_chars: usize,
     pub author_count: usize,
     pub language: Option<String>,
@@ -153,7 +157,10 @@ pub struct ProjectDiagnosticSummary {
 impl ProjectDiagnosticSummary {
     pub fn from_project(project: &Project) -> Self {
         let work = &project.work;
+        let pdf_bytes = project.source_pdf.as_ref().map_or(0, Vec::len);
         Self {
+            source_kind: project.source_kind,
+            pdf_page_count: project.pdf_source.as_ref().map(|p| p.page_count),
             title_chars: work.metadata.title.chars().count(),
             author_count: work.metadata.authors.len(),
             language: work.metadata.language.clone(),
@@ -161,7 +168,7 @@ impl ProjectDiagnosticSummary {
             chapter_count: work.chapter_nodes().len(),
             total_words: work.total_words(),
             asset_count: work.assets.len(),
-            asset_bytes: work.assets.total_bytes(),
+            asset_bytes: work.assets.total_bytes().saturating_add(pdf_bytes),
             custom_asset_count: project.custom_assets.len(),
             image_override_count: project.image_overrides.len(),
             volumes: project

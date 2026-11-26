@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use quire_core::error::{SessionError, format_error_chain};
 use quire_core::importer::Importer;
+use quire_core::impose::is_pdf_bytes;
 use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
 use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch};
 use quire_core::structure::PhysicalSplitSpec;
@@ -28,12 +29,12 @@ use crate::files::FileStore;
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 
 const MCP_INSTRUCTIONS: &str = "\
-Quire is a local-first craft bookbinding engine that turns books (EPUB in v1) into typeset, \
-imposed, print-ready A4 duplex -> A5 folio signature PDFs.
+Quire is a local-first craft bookbinding engine that turns books (EPUB or pre-typeset PDF) into \
+imposed, print-ready Folio, Quarto, or Octavo signature PDFs.
 
 Recommended workflow:
-1. Import a book with `import_source` (stdio: local `path` or `base64_data`; HTTP: `upload_id` from `POST /api/upload` or `base64_data` + `filename`), or resume a saved book from the local `bookshelf` (`list`/`open`).
-2. Inspect structure & boilerplate with `inspect_structure` and `get_volume_settings`.
+1. Import a book with `import_source` (.epub for full typesetting, or .pdf for direct signature imposition — stdio: local `path` or `base64_data`; HTTP: `upload_id` from `POST /api/upload` or `base64_data` + `filename`), or resume a saved book from the local `bookshelf` (`list`/`open`).
+2. Inspect structure & boilerplate with `inspect_structure` and `get_volume_settings`. Note: for imported PDFs (`source_kind: 'pdf'`), skip steps 3–6 and configure imposition directly with `set_imposition`, `compile_book`, and `impose_pdf`.
 3. Optionally group/ungroup chapters into literary containers (`organize_literary`: `group`, `ungroup`, `update`) and split into bindable physical books (`set_physical_splits` — `explicit` expands container IDs and enforces reading order; `auto` uses layout-aware page estimates and supports `respect_containers: true`).
 4. Clean text (`edit_text`: `edit_block`, `delete_block`, `delete_blocks`, `replace` with `dry_run`/`include_titles`, or `smart_typography` with `dry_run: true`) and check image print DPI (`inspect_images`, `configure_image` partial patches). Revert or reapply edits anytime with `undo` / `redo`.
 5. Customize craft typography (`set_typography`: `text_direction` = ltr|rtl, `page_direction` = ltr|rtl for left/right-bound books, `chapter_start` = recto|next_page|same_page, `toc`, `chapter_heading_style`, `folio_position`, margins, fonts, `drop_cap`, `clear_chapter_overrides`) and imposition (`set_imposition`: `page_direction`, creep, flip_edge, marks, calibration offsets).
@@ -247,28 +248,48 @@ impl McpServer {
             "import_source" => {
                 reject_unknown_keys(args, &["path", "upload_id", "base64_data", "filename"])?;
                 let (filename, bytes) = resolve_input_bytes(args, http_ctx, "book.epub")?;
-                let head = &bytes[..bytes.len().min(64)];
-                let epub = EpubImporter;
-                let importer: &dyn Importer = if epub.can_import(&filename, head) {
-                    &epub
+                let lower = filename.to_ascii_lowercase();
+                let is_pdf_name = lower.ends_with(".pdf");
+                let is_pdf_magic = is_pdf_bytes(&bytes);
+                let report = if is_pdf_name || is_pdf_magic {
+                    if !is_pdf_magic {
+                        let msg = format!(
+                            "file '{filename}' is named .pdf but is not a valid PDF document"
+                        );
+                        self.session.record_trace_error(
+                            "import_pdf",
+                            &quire_core::error::SessionError::InvalidInput(msg.clone()),
+                        );
+                        return Err(msg);
+                    }
+                    self.session
+                        .import_pdf(Some(&filename), bytes)
+                        .map_err(err_str)?
                 } else {
-                    let msg = if filename.to_ascii_lowercase().ends_with(".epub") {
-                        format!(
-                            "file '{filename}' is named .epub but is not a valid ZIP/EPUB archive"
-                        )
+                    let head = &bytes[..bytes.len().min(64)];
+                    let epub = EpubImporter;
+                    let importer: &dyn Importer = if epub.can_import(&filename, head) {
+                        &epub
                     } else {
-                        format!("unsupported source format for '{filename}' (v1 supports .epub)")
+                        let msg = if lower.ends_with(".epub") {
+                            format!(
+                                "file '{filename}' is named .epub but is not a valid ZIP/EPUB archive"
+                            )
+                        } else {
+                            format!(
+                                "unsupported source format for '{filename}' (supports .epub and .pdf)"
+                            )
+                        };
+                        self.session.record_trace_error(
+                            "import_source",
+                            &quire_core::error::SessionError::InvalidInput(msg.clone()),
+                        );
+                        return Err(msg);
                     };
-                    self.session.record_trace_error(
-                        "import_source",
-                        &quire_core::error::SessionError::InvalidInput(msg.clone()),
-                    );
-                    return Err(msg);
+                    self.session
+                        .import_source(importer, &bytes)
+                        .map_err(err_str)?
                 };
-                let report = self
-                    .session
-                    .import_source(importer, &bytes)
-                    .map_err(err_str)?;
                 self.active_bookshelf_id = None;
                 let _ = load_local_craft_assets(&mut self.session);
                 serde_json::to_value(report).map_err(|e| e.to_string())
@@ -706,7 +727,12 @@ impl McpServer {
                         fs::write(out_path, pdf).map_err(|e| format!("write '{out_path}': {e}"))?;
                     }
                     if let Some(ctx) = http_ctx {
-                        let fname = self.volume_download_slug(volume_id, "reading-a5.pdf");
+                        let suffix = if self.session.project().is_ok_and(|p| p.is_pdf()) {
+                            "source.pdf"
+                        } else {
+                            "reading-a5.pdf"
+                        };
+                        let fname = self.volume_download_slug(volume_id, suffix);
                         let (token, _) = ctx.files.put(&fname, "application/pdf", pdf)?;
                         if let Some(obj) = val.as_object_mut() {
                             obj.insert(
@@ -1368,7 +1394,7 @@ fn tool_definitions() -> Value {
     serde_json::from_str(r#"[
         {
             "name": "import_source",
-            "description": "Import a source book file (v1: .epub). Over stdio pass `path` or `base64_data` + `filename`; over HTTP (`quire serve`) pass `upload_id` (from POST /api/upload) or `base64_data` + `filename` (host `path` is disabled over HTTP). Returns literary structure, word count, assets, and suspected boilerplate nodes.",
+            "description": "Import a source book file (.epub for full typesetting, or .pdf for direct signature imposition). Over stdio pass `path` or `base64_data` + `filename`; over HTTP (`quire serve`) pass `upload_id` (from POST /api/upload) or `base64_data` + `filename` (host `path` is disabled over HTTP). Returns literary structure (for EPUB) or PDF page geometry (for PDF).",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -2118,6 +2144,131 @@ mod tests {
                 .get("a")
                 .is_none()
         );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
+        fn encode_base64(bytes: &[u8]) -> String {
+            const TABLE: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+            for chunk in bytes.chunks(3) {
+                let b0 = u32::from(chunk[0]);
+                let b1 = if chunk.len() > 1 {
+                    u32::from(chunk[1])
+                } else {
+                    0
+                };
+                let b2 = if chunk.len() > 2 {
+                    u32::from(chunk[2])
+                } else {
+                    0
+                };
+                let n = (b0 << 16) | (b1 << 8) | b2;
+                out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+                out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+                if chunk.len() > 1 {
+                    out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+                if chunk.len() > 2 {
+                    out.push(TABLE[(n & 0x3F) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+            out
+        }
+
+        let tmp = std::env::temp_dir().join(format!("quire-mcp-pdf-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        // Reuse the calibration PDF generator as a clean 2-page real PDF input.
+        let pdf_bytes = quire_core::impose::generate_calibration_sheet_pdf(
+            &quire_core::impose::ImpositionSpec::default(),
+        )
+        .unwrap();
+        let b64 = encode_base64(&pdf_bytes);
+
+        let mut srv = McpServer::new_with_verbose(false);
+        srv.bookshelf_root_override = Some(tmp.clone());
+
+        // Fake .pdf without %PDF- magic is rejected cleanly.
+        let bad = srv.dispatch_tool(
+            "import_source",
+            &json!({ "base64_data": encode_base64(b"not a pdf"), "filename": "bad.pdf" }),
+            None,
+        );
+        assert!(bad.is_err());
+
+        // Real PDF imports with source_kind = "pdf".
+        let report = srv
+            .dispatch_tool(
+                "import_source",
+                &json!({ "base64_data": b64, "filename": "pamphlet_draft.pdf" }),
+                None,
+            )
+            .expect("import pdf via mcp");
+        assert_eq!(report["source_kind"], "pdf");
+        assert_eq!(report["title"], "pamphlet draft");
+        assert_eq!(report["pdf_source"]["page_count"], 2);
+
+        // EPUB-only tools return an explicit UnsupportedForPdf error.
+        let typo_err = srv
+            .dispatch_tool(
+                "set_typography",
+                &json!({ "volume_id": 1, "patch": { "font_size_pt": 11.0 } }),
+                None,
+            )
+            .expect_err("set_typography must fail on PDF");
+        assert!(typo_err.contains("only available for EPUB"));
+
+        // Imposition + compile + bookshelf save/reopen succeed cleanly.
+        let imp = srv
+            .dispatch_tool(
+                "set_imposition",
+                &json!({ "volume_id": 1, "patch": { "page_direction": "rtl" } }),
+                None,
+            )
+            .expect("set_imposition rtl on pdf");
+        assert_eq!(imp["imposition"]["page_direction"], "rtl");
+
+        let diag = srv
+            .dispatch_tool("compile_book", &json!({ "volume_id": 1 }), None)
+            .expect("compile_book on pdf");
+        assert_eq!(diag["total_pages"], 2);
+
+        let imposed_path = tmp.join("imposed.pdf");
+        let imposed = srv
+            .dispatch_tool(
+                "impose_pdf",
+                &json!({ "volume_id": 1, "output_path": imposed_path.to_str().unwrap() }),
+                None,
+            )
+            .expect("impose_pdf on pdf");
+        assert_eq!(imposed["output_pdf_pages"], 2);
+        assert!(fs::read(&imposed_path).unwrap().starts_with(b"%PDF-"));
+
+        let saved = srv
+            .dispatch_tool("bookshelf", &json!({ "action": "save" }), None)
+            .expect("save pdf to bookshelf");
+        assert_eq!(saved["source_kind"], "pdf");
+        assert_eq!(saved["page_count"], 2);
+
+        let mut srv2 = McpServer::new_with_verbose(false);
+        srv2.bookshelf_root_override = Some(tmp.clone());
+        let reopened = srv2
+            .dispatch_tool(
+                "bookshelf",
+                &json!({ "action": "open", "project_id": saved["project_id"].as_str().unwrap() }),
+                None,
+            )
+            .expect("reopen pdf from bookshelf");
+        assert_eq!(reopened["source_kind"], "pdf");
+        assert_eq!(reopened["pdf_source"]["page_count"], 2);
 
         let _ = fs::remove_dir_all(&tmp);
     }

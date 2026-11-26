@@ -29,12 +29,12 @@ import { HoverTipLayer, QButton, QInput, QSplitHandle, QSplitPane, QSplitPanel, 
 
 /** Center canvas column: oversize guidance, the active view, side-by-side edit tools, and busy card. */
 function CanvasArea() {
-  const { canvasView } = useStudio();
+  const { canvasView, isPdfProject } = useStudio();
   return (
     <div className={styles.canvasRow}>
       <div className={styles.canvasColumn} data-testid="canvas-area">
         {canvasView !== 'edit' && <OversizeGuidance />}
-        {canvasView === 'edit' ? (
+        {canvasView === 'edit' && !isPdfProject ? (
           <TextEditView />
         ) : canvasView === 'imposed' ? (
           <ImposedSheetView />
@@ -43,7 +43,7 @@ function CanvasArea() {
         )}
         <BusyOverlay />
       </div>
-      <EditToolPanel />
+      {!isPdfProject && <EditToolPanel />}
     </div>
   );
 }
@@ -72,6 +72,7 @@ function StudioShell() {
     tourStep,
     dismissToast,
     importEpub,
+    importPdf,
     loadArchive,
     submitAuthToken,
   } = useStudio();
@@ -80,7 +81,7 @@ function StudioShell() {
   const [tokenInput, setTokenInput] = useState('');
   const [tokenBusy, setTokenBusy] = useState(false);
 
-  // Global drag-and-drop for .epub / .quire anywhere on the Studio window
+  // Global drag-and-drop for .epub / .pdf / .quire anywhere on the Studio window
   useEffect(() => {
     const onDragOver = (e: DragEvent) => {
       if (e.dataTransfer?.types?.includes('Files')) {
@@ -101,6 +102,8 @@ function StudioShell() {
       const lower = file.name.toLowerCase();
       if (lower.endsWith('.quire')) {
         void loadArchive(file);
+      } else if (lower.endsWith('.pdf')) {
+        void importPdf(file);
       } else if (lower.endsWith('.epub')) {
         void importEpub(file);
       }
@@ -113,7 +116,7 @@ function StudioShell() {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [importEpub, loadArchive]);
+  }, [importEpub, importPdf, loadArchive]);
 
   if (serverStopped) {
     return (
@@ -195,6 +198,7 @@ function StudioShell() {
   const telemetryAttrs = {
     'data-quire-studio': '',
     'data-quire-runtime': runtime?.mode ?? 'initializing',
+    'data-quire-source-kind': structure?.source_kind ?? '',
     'data-quire-compile-state': compileState,
     'data-quire-volume-id': String(activeVolumeId),
     'data-quire-pages': diagnostics ? String(diagnostics.total_pages) : '',

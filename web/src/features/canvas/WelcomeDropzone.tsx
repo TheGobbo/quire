@@ -1,4 +1,4 @@
-import { BookMarked, FolderOpen, GraduationCap, Upload } from '@/ui/icons';
+import { BookMarked, FileText, FolderOpen, GraduationCap, Upload } from '@/ui/icons';
 import { useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { TUTORIAL_BOOK_COVER_URL, useStudio } from '@/state/studioStore';
@@ -12,6 +12,7 @@ export function WelcomeDropzone() {
     recoveredDraft,
     bookshelf,
     importEpub,
+    importPdf,
     loadArchive,
     restoreDraft,
     discardDraft,
@@ -21,12 +22,16 @@ export function WelcomeDropzone() {
   } = useStudio();
   const [dragging, setDragging] = useState(false);
   const epubInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const archiveInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleFile = (file: File | undefined) => {
     if (!file) return;
-    if (file.name.toLowerCase().endsWith('.quire')) {
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith('.quire')) {
       void loadArchive(file);
+    } else if (lower.endsWith('.pdf')) {
+      void importPdf(file);
     } else {
       void importEpub(file);
     }
@@ -87,6 +92,16 @@ export function WelcomeDropzone() {
             <QButton
               variant="secondary"
               size="md"
+              icon={<FileText size={15} />}
+              testId="welcome-import-pdf"
+              ariaLabel="Choose PDF File"
+              onClick={() => pdfInputRef.current?.click()}
+            >
+              {t('file.importPdf')}
+            </QButton>
+            <QButton
+              variant="secondary"
+              size="md"
               icon={<FolderOpen size={15} />}
               testId="welcome-open-archive"
               ariaLabel="Open .quire File"
@@ -105,6 +120,18 @@ export function WelcomeDropzone() {
             data-testid="input-import-epub"
             onChange={(e) => {
               handleFile(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={pdfInputRef}
+            type="file"
+            accept=".pdf,application/pdf"
+            className="q-sr-only"
+            data-testid="input-import-pdf"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void importPdf(f);
               e.target.value = '';
             }}
           />

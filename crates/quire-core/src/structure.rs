@@ -787,6 +787,41 @@ pub fn summarize_volumes(project: &Project) -> Vec<VolumeEstimate> {
 }
 
 pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<VolumeEstimate> {
+    if let Some(ref pdf_info) = project.pdf_source {
+        return project
+            .volumes
+            .iter()
+            .map(|vol| {
+                let exact_pages = pdf_info.page_count;
+                let est_sig_plan = plan_signatures_for_document(exact_pages, &vol.imposition);
+                let spine_mm =
+                    estimate_spine_thickness_mm(est_sig_plan.padded_pages, vol.paper_caliper_mm);
+                let mut warnings = Vec::new();
+                if spine_mm > 40.0 {
+                    warnings.push(format!(
+                        "estimated spine thickness ({spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; use Page range in Impose Options to bind in smaller volumes"
+                    ));
+                }
+                VolumeEstimate {
+                    volume_id: vol.id,
+                    title: vol.title.clone(),
+                    subtitle: vol.subtitle.clone(),
+                    author_line: vol.author_line.clone(),
+                    chapter_count: 0,
+                    node_count: 0,
+                    word_count: 0,
+                    first_node: None,
+                    last_node: None,
+                    node_ids: Vec::new(),
+                    literary_containers: Vec::new(),
+                    estimated_pages: exact_pages,
+                    estimated_spine_mm: spine_mm,
+                    estimated_signature_plan: est_sig_plan,
+                    warnings,
+                }
+            })
+            .collect();
+    }
     project
         .volumes
         .iter()

@@ -7,6 +7,7 @@ import type {
   FlipEdge,
   ImpositionFormat,
   ImpositionSpec,
+  PageDirection,
   PagePositioning,
   ScalingMode,
   SewingMarksMode,
@@ -87,7 +88,7 @@ function validatePageRangeDraft(
         if (maxPages !== null && start > maxPages) {
           return {
             normalized: null,
-            error: `Page ${start} exceeds this book's ${maxPages} compiled pages`,
+            error: `Page ${start} exceeds this document's ${maxPages} pages`,
           };
         }
         continue;
@@ -105,7 +106,7 @@ function validatePageRangeDraft(
       if (maxPages !== null && end > maxPages) {
         return {
           normalized: null,
-          error: `Page ${end} exceeds this book's ${maxPages} compiled pages`,
+          error: `Page ${end} exceeds this document's ${maxPages} pages`,
         };
       }
     } else {
@@ -119,7 +120,7 @@ function validatePageRangeDraft(
       if (maxPages !== null && n > maxPages) {
         return {
           normalized: null,
-          error: `Page ${n} exceeds this book's ${maxPages} compiled pages`,
+          error: `Page ${n} exceeds this document's ${maxPages} pages`,
         };
       }
     }
@@ -648,6 +649,21 @@ function ImposeOptionsBody({
             compiledTotalPages={compiledTotalPages}
             onPatch={onPatch}
           />
+
+          <div className={styles.optField}>
+            <QSelect<PageDirection>
+              label={t('impose.bindingDirection')}
+              ariaLabel={t('impose.bindingDirection')}
+              value={imp.page_direction ?? 'ltr'}
+              testId="select-impose-page-direction"
+              options={[
+                { value: 'ltr', label: t('typeset.dirLtr') },
+                { value: 'rtl', label: t('typeset.dirRtl') },
+              ]}
+              onChange={(page_direction) => onPatch({ page_direction })}
+            />
+            <span className={styles.optHint}>{t('impose.bindingDirectionHint')}</span>
+          </div>
         </div>
 
         {planWarnings.length > 0 && (
@@ -1239,7 +1255,7 @@ export function ImpositionTab() {
             key={activeVolumeId}
             imp={imp}
             totalSheetsEst={totalSheetsEst}
-            compiledTotalPages={diagnostics?.total_pages ?? null}
+            compiledTotalPages={diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? null}
             planWarnings={volumeSettings?.warnings ?? []}
             onPatch={(patch) => void updateImposition(patch)}
           />

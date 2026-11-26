@@ -235,3 +235,78 @@ export function buildSampleEpub(opts?: {
   entries.push({ name: 'OEBPS/content.opf', data: Buffer.from(opf, 'utf8') });
   return buildZip(entries);
 }
+
+function escapePdfLiteral(text: string): string {
+  return text.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+}
+
+/** Generate a valid multi-page PDF 1.4 document for E2E PDF-import tests. */
+export function buildSamplePdf(opts?: {
+  pages?: number;
+  widthMm?: number;
+  heightMm?: number;
+  title?: string;
+  author?: string;
+  rtl?: boolean;
+}): Buffer {
+  const pageCount = Math.max(1, opts?.pages ?? 16);
+  const widthPt = ((opts?.widthMm ?? 148) * 72) / 25.4;
+  const heightPt = ((opts?.heightMm ?? 210) * 72) / 25.4;
+  const title = opts?.title ?? 'The Typeset Monograph';
+  const author = opts?.author ?? 'Aldus Press';
+  const rtl = opts?.rtl ?? false;
+
+  // Object numbering:
+  // 1: Catalog
+  // 2: Pages
+  // 3: Helvetica Font
+  // 4: Info
+  // 5 .. 4 + pageCount: Page objects
+  // 5 + pageCount .. 4 + 2*pageCount: Content stream objects
+  const objects: string[] = [];
+  const kidsRefs = Array.from({ length: pageCount }, (_, i) => `${5 + i} 0 R`).join(' ');
+  const viewerPrefs = rtl ? ' /ViewerPreferences << /Direction /R2L >>' : '';
+  objects.push(`<< /Type /Catalog /Pages 2 0 R${viewerPrefs} >>`);
+  objects.push(
+    `<< /Type /Pages /Kids [${kidsRefs}] /Count ${pageCount} /MediaBox [0 0 ${widthPt.toFixed(2)} ${heightPt.toFixed(2)}] >>`,
+  );
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+  objects.push(
+    `<< /Title (${escapePdfLiteral(title)}) /Author (${escapePdfLiteral(author)}) >>`,
+  );
+
+  for (let i = 0; i < pageCount; i++) {
+    const contentId = 5 + pageCount + i;
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentId} 0 R >>`,
+    );
+  }
+  for (let i = 0; i < pageCount; i++) {
+    const labelY = Math.max(48, heightPt - 96).toFixed(1);
+    const stream = `BT /F1 20 Tf 48 ${labelY} Td (${escapePdfLiteral(title)} - Page ${i + 1}) Tj ET\n`;
+    const byteLen = Buffer.byteLength(stream, 'latin1');
+    objects.push(`<< /Length ${byteLen} >>\nstream\n${stream}endstream`);
+  }
+
+  const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n', 'latin1')];
+  let offset = chunks[0].length;
+  const offsets: number[] = [0]; // obj 0 free entry
+
+  for (let i = 0; i < objects.length; i++) {
+    offsets.push(offset);
+    const entry = Buffer.from(`${i + 1} 0 obj\n${objects[i]}\nendobj\n`, 'latin1');
+    chunks.push(entry);
+    offset += entry.length;
+  }
+
+  const xrefOffset = offset;
+  const xrefLines = [`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`];
+  for (let i = 1; i <= objects.length; i++) {
+    xrefLines.push(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
+  }
+  const trailer =
+    `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Info 4 0 R >>\n` +
+    `startxref\n${xrefOffset}\n%%EOF\n`;
+  chunks.push(Buffer.from(xrefLines.join('') + trailer, 'latin1'));
+  return Buffer.concat(chunks);
+}

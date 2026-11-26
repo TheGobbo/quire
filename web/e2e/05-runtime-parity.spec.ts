@@ -98,6 +98,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
       buffer: SAMPLE_EPUB,
     });
     await expect(page.getByTestId('project-title')).toHaveText('Parity Verification Book');
+    await expect(page.getByTestId('preview-svg-page-1')).toBeVisible();
     await page.waitForTimeout(1700);
 
     await page.reload();

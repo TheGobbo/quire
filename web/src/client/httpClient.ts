@@ -255,6 +255,11 @@ export class LocalHttpQuireClient implements QuireClient {
     return this.callTool<StructureReport>('import_source', { upload_id: uploadId });
   }
 
+  async importPdf(filename: string, bytes: Uint8Array): Promise<StructureReport> {
+    const uploadId = await this.uploadFile(filename, bytes);
+    return this.callTool<StructureReport>('import_source', { upload_id: uploadId });
+  }
+
   async inspectStructure(offset = 0, limit = 200): Promise<StructureReport> {
     return this.callTool<StructureReport>('inspect_structure', {
       tree_offset: offset,

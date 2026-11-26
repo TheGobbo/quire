@@ -33,7 +33,7 @@ interface ParsedWarning {
 
 function formatScaleWarning(raw: string): string {
   const m =
-    /(?:source pages|trim size) \(([^)]+)\) exceed ([^(]+?)\s*\(([^)]+)\)(?:.*?scaled down to ([\d.]+%))?/i.exec(
+    /(?:source pages|trim size|PDF page size) \(([^)]+)\) exceeds? ([^(]+?)\s*\(([^)]+)\)(?:.*?scaled down to ([\d.]+%))?/i.exec(
       raw,
     );
   if (m) {
@@ -331,6 +331,7 @@ export function InspectorDrawer() {
     inspectorTab,
     setInspectorTab,
     structure,
+    isPdfProject,
     activeVolumeId,
     selectedNodeId,
     activeChapter,
@@ -492,13 +493,15 @@ export function InspectorDrawer() {
     }
   };
 
+  const effectiveInspectorTab: InspectorTabId = isPdfProject ? 'warnings' : inspectorTab;
+
   return (
     <section
       className={styles.inspectorDrawer}
       aria-label={t('status.inspectorToggle')}
       data-testid="craft-inspector"
     >
-      <QTabs<InspectorTabId> value={inspectorTab} onChange={setInspectorTab}>
+      <QTabs<InspectorTabId> value={effectiveInspectorTab} onChange={setInspectorTab}>
         <div
           style={{
             display: 'flex',
@@ -510,18 +513,22 @@ export function InspectorDrawer() {
           }}
         >
           <QTabsList compact ariaLabel={t('status.inspectorToggle')}>
-            <QTabsTab value="trailing" testId="inspector-tab-trailing">
-              {t('inspector.tab.trailing')} ({shortTrailing.length})
-            </QTabsTab>
-            <QTabsTab value="widows" testId="inspector-tab-widows">
-              {t('inspector.tab.widows')} ({widows.length})
-            </QTabsTab>
-            <QTabsTab value="images" testId="inspector-tab-images">
-              {t('inspector.tab.images')} ({imageWarnings.length})
-            </QTabsTab>
-            <QTabsTab value="overrides" testId="inspector-tab-overrides">
-              {t('inspector.tab.overrides')} ({overrideCount})
-            </QTabsTab>
+            {!isPdfProject && (
+              <>
+                <QTabsTab value="trailing" testId="inspector-tab-trailing">
+                  {t('inspector.tab.trailing')} ({shortTrailing.length})
+                </QTabsTab>
+                <QTabsTab value="widows" testId="inspector-tab-widows">
+                  {t('inspector.tab.widows')} ({widows.length})
+                </QTabsTab>
+                <QTabsTab value="images" testId="inspector-tab-images">
+                  {t('inspector.tab.images')} ({imageWarnings.length})
+                </QTabsTab>
+                <QTabsTab value="overrides" testId="inspector-tab-overrides">
+                  {t('inspector.tab.overrides')} ({overrideCount})
+                </QTabsTab>
+              </>
+            )}
             <QTabsTab value="warnings" testId="inspector-tab-warnings">
               {t('inspector.tab.warnings')} ({allWarnings.length})
             </QTabsTab>
@@ -875,12 +882,17 @@ export function InspectorDrawer() {
           ) : (
             allWarnings.map((msg, idx) => {
               const parsed = parseWarning(msg);
+              const visibleActions = isPdfProject
+                ? parsed.actions.filter(
+                    (act) => act.tab !== 'typeset' && act.tab !== 'edit' && act.tab !== 'structure',
+                  )
+                : parsed.actions;
               return (
                 <div key={idx} className={styles.diagRow}>
                   <span>{parsed.text}</span>
-                  {parsed.actions.length > 0 && (
+                  {visibleActions.length > 0 && (
                     <div className={styles.ribbonRow}>
-                      {parsed.actions.map((act) => (
+                      {visibleActions.map((act) => (
                         <QButton
                           key={act.label}
                           variant="secondary"

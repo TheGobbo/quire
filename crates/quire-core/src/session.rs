@@ -5,7 +5,7 @@ use typst::Library;
 use typst::utils::LazyHash;
 
 use crate::archive::{export_project_archive_with_stores, import_project_archive};
-use crate::diagnostics::BookDiagnostics;
+use crate::diagnostics::{BookDiagnostics, analyze_pdf_document};
 use crate::edit::{
     BoilerplateCandidate, ChapterView, EditBlockResult, ReplaceReport, TypographyCleanReport,
     apply_smart_typography, delete_block, delete_blocks, detect_boilerplate, edit_block_text,
@@ -17,14 +17,15 @@ use crate::importer::Importer;
 use crate::impose::{
     BlankPlacement, DuplexMode, FlipEdge, ImposedResult, ImpositionFormat, ImpositionSpec,
     PagePositioning, ScalingMode, SewingMarksMode, generate_calibration_sheet_pdf,
-    impose_pdf_with_options, imposition_plan_warnings, parse_page_range,
+    impose_pdf_with_options, imposition_plan_warnings, inspect_pdf, parse_page_range,
     plan_signatures_for_document,
 };
 use crate::model::{
     AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition,
     ImagePlacement, ImageSpec, ImageSpecPatch, LayoutSpec, LiteraryNode, NodeId, NodeKind,
-    PageDirection, PhysicalBook, Project, QUIRE_VERSION, SourceWritingMode, TextDirection,
-    TocConfig, TocStyle, is_cjk_traditionally_vertical_language, is_rtl_language,
+    PageDirection, PdfSourceInfo, PhysicalBook, Project, QUIRE_VERSION, SourceKind,
+    SourceWritingMode, TextDirection, TocConfig, TocStyle, is_cjk_traditionally_vertical_language,
+    is_rtl_language,
 };
 use crate::structure::{
     PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, estimate_spine_thickness_mm,
@@ -58,6 +59,10 @@ pub struct NodeSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StructureReport {
     pub quire_version: &'static str,
+    #[serde(default)]
+    pub source_kind: SourceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_source: Option<PdfSourceInfo>,
     pub title: String,
     pub authors: Vec<String>,
     pub language: Option<String>,
@@ -387,6 +392,9 @@ impl QuireSession {
         bytes: Vec<u8>,
     ) {
         if let Some(project) = self.project.as_mut() {
+            if project.is_pdf() {
+                return;
+            }
             let key = AssetId(id.into());
             if project.custom_assets.get(&key).is_none() {
                 project.custom_assets.insert(key.0, mime, bytes);
@@ -520,6 +528,13 @@ impl QuireSession {
 
     fn project_mut(&mut self) -> Result<&mut Project, SessionError> {
         self.project.as_mut().ok_or(SessionError::NoProject)
+    }
+
+    fn require_editable_work(&self, op: &'static str) -> Result<(), SessionError> {
+        if self.project()?.is_pdf() {
+            return Err(SessionError::UnsupportedForPdf(op));
+        }
+        Ok(())
     }
 
     fn capture_meta_snapshot(&self, action: impl Into<String>) -> Option<ProjectSnapshot> {
@@ -689,6 +704,7 @@ impl QuireSession {
         let byte_len = bytes.len();
         let mime = mime.into();
         let res = (|| {
+            self.require_editable_work("add_custom_asset")?;
             validate_image_bytes(&mime, &bytes).map_err(SessionError::InvalidInput)?;
             let project = self.project_mut()?;
             let aid = project.custom_assets.insert(id, mime, bytes);
@@ -721,6 +737,37 @@ impl QuireSession {
                 "format={format_id} input={input_bytes}B chapters={} words={} assets={}",
                 r.chapter_count, r.total_words, r.asset_count
             )
+        })
+    }
+
+    /// Imports a pre-typeset PDF directly for signature imposition without re-typesetting.
+    pub fn import_pdf(
+        &mut self,
+        filename: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> Result<StructureReport, SessionError> {
+        let sw = Stopwatch::start();
+        let input_bytes = bytes.len();
+        let res = (|| {
+            let inspected = inspect_pdf(&bytes, filename)?;
+            self.project = Some(Project::from_pdf(
+                inspected.title,
+                inspected.authors,
+                inspected.page_direction,
+                inspected.warnings,
+                inspected.info,
+                bytes,
+            ));
+            self.compiled_cache.clear();
+            self.undo_stack.clear();
+            self.redo_stack.clear();
+            self.inspect_structure(0, 40)
+        })();
+        self.record_result("import_pdf", &sw, res, |r| {
+            let (pages, w, h) = r.pdf_source.as_ref().map_or((0, 0.0, 0.0), |p| {
+                (p.page_count, p.page_width_mm, p.page_height_mm)
+            });
+            format!("input={input_bytes}B pages={pages} size={w:.1}x{h:.1}mm")
         })
     }
 
@@ -808,18 +855,24 @@ impl QuireSession {
         };
 
         let mut warnings = Vec::new();
-        let unassigned = unassigned_non_boilerplate_nodes(project);
-        if !unassigned.is_empty() {
-            let sample: Vec<String> = unassigned.iter().take(5).map(u32::to_string).collect();
-            warnings.push(format!(
-                "{} non-boilerplate chapter(s) are not assigned to any physical volume (e.g. node_id: {})",
-                unassigned.len(),
-                sample.join(", ")
-            ));
+        let any_vol_is_ltr_cjk = project.volumes.iter().any(|v| {
+            v.layout.page_direction == PageDirection::Ltr
+                && v.layout.text_direction == TextDirection::Ltr
+        });
+        if !project.is_pdf() {
+            let unassigned = unassigned_non_boilerplate_nodes(project);
+            if !unassigned.is_empty() {
+                let sample: Vec<String> = unassigned.iter().take(5).map(u32::to_string).collect();
+                warnings.push(format!(
+                    "{} non-boilerplate chapter(s) are not assigned to any physical volume (e.g. node_id: {})",
+                    unassigned.len(),
+                    sample.join(", ")
+                ));
+            }
         }
 
         let eff_lang = work.effective_language().unwrap_or("");
-        if is_rtl_language(eff_lang) {
+        if !project.is_pdf() && is_rtl_language(eff_lang) {
             for vol in &project.volumes {
                 if vol.layout.text_direction == TextDirection::Ltr
                     || vol.layout.page_direction == PageDirection::Ltr
@@ -833,11 +886,8 @@ impl QuireSession {
                 }
             }
         }
-        let any_vol_is_ltr_cjk = project.volumes.iter().any(|v| {
-            v.layout.page_direction == PageDirection::Ltr
-                && v.layout.text_direction == TextDirection::Ltr
-        });
-        if is_cjk_traditionally_vertical_language(eff_lang)
+        if !project.is_pdf()
+            && is_cjk_traditionally_vertical_language(eff_lang)
             && work.source_writing_mode != Some(SourceWritingMode::VerticalRl)
             && work.source_page_direction.is_none()
             && any_vol_is_ltr_cjk
@@ -856,8 +906,12 @@ impl QuireSession {
             .cloned()
             .collect();
 
+        let pdf_bytes = project.source_pdf.as_ref().map_or(0, Vec::len);
+
         Ok(StructureReport {
             quire_version: QUIRE_VERSION,
+            source_kind: project.source_kind,
+            pdf_source: project.pdf_source.clone(),
             title: work.metadata.title.clone(),
             authors: work.metadata.authors.clone(),
             language: work.metadata.language.clone(),
@@ -868,12 +922,16 @@ impl QuireSession {
             chapter_count: work.chapter_nodes().len(),
             total_words: work.total_words(),
             asset_count: work.assets.len(),
-            asset_bytes: work.assets.total_bytes(),
+            asset_bytes: work.assets.total_bytes().saturating_add(pdf_bytes),
             loaded_font_families: self.fonts.families(),
             undo_depth: self.undo_stack.len(),
             redo_depth: self.redo_stack.len(),
             volumes: summarize_volumes(project),
-            boilerplate_candidates: detect_boilerplate(work),
+            boilerplate_candidates: if project.is_pdf() {
+                Vec::new()
+            } else {
+                detect_boilerplate(work)
+            },
             import_warnings,
             warnings,
             tree_truncated: slice_end < total_top,
@@ -895,11 +953,14 @@ impl QuireSession {
             .filter_map(|&id| project.work.find_node(id))
             .filter(|n| n.kind == NodeKind::Chapter)
             .count();
-        let page_basis = self
-            .compiled_cache
-            .get(&volume_id)
-            .map(|c| c.diagnostics.total_pages)
-            .unwrap_or_else(|| estimate_volume_metrics(&project.work, vol, 1.0).1);
+        let page_basis = if let Some(ref pdf_info) = project.pdf_source {
+            pdf_info.page_count
+        } else {
+            self.compiled_cache
+                .get(&volume_id)
+                .map(|c| c.diagnostics.total_pages)
+                .unwrap_or_else(|| estimate_volume_metrics(&project.work, vol, 1.0).1)
+        };
         let warnings = imposition_plan_warnings(page_basis, &vol.imposition);
         Ok(VolumeSettingsView {
             volume_id: vol.id,
@@ -926,6 +987,7 @@ impl QuireSession {
         let count = member_ids.len();
         let snap = self.capture_full_snapshot("group_literary");
         let res = (|| {
+            self.require_editable_work("group_literary")?;
             let project = self.project_mut()?;
             let id = group_literary_nodes(&mut project.work, kind, title, member_ids)
                 .map_err(SessionError::InvalidInput)?;
@@ -946,6 +1008,7 @@ impl QuireSession {
         let sw = Stopwatch::start();
         let snap = self.capture_full_snapshot("ungroup_literary");
         let res = (|| {
+            self.require_editable_work("ungroup_literary")?;
             let project = self.project_mut()?;
             let restored = ungroup_literary_node(&mut project.work, container_id)
                 .map_err(SessionError::InvalidInput)?;
@@ -972,6 +1035,7 @@ impl QuireSession {
         let snap = self.capture_node_snapshot("update_node", node_id);
         let mut changed = false;
         let res = (|| {
+            self.require_editable_work("update_node")?;
             let project = self.project_mut()?;
             changed = update_node_metadata(&mut project.work, node_id, title, kind)
                 .map_err(SessionError::InvalidInput)?;
@@ -999,6 +1063,7 @@ impl QuireSession {
         let snap = self.capture_meta_snapshot("set_physical_splits");
         let mut changed = false;
         let res = (|| {
+            self.require_editable_work("set_physical_splits")?;
             let project = self.project_mut()?;
             let before_vols = project.volumes.clone();
             let out = set_physical_splits(project, specs).map_err(SessionError::InvalidInput)?;
@@ -1033,6 +1098,7 @@ impl QuireSession {
         let snap = self.capture_meta_snapshot("auto_split_volumes");
         let mut changed = false;
         let res = (|| {
+            self.require_editable_work("auto_split_volumes")?;
             let project = self.project_mut()?;
             let before_vols = project.volumes.clone();
             let raw_ids = node_ids.unwrap_or_else(|| project.work.default_book_node_ids());
@@ -1076,6 +1142,7 @@ impl QuireSession {
         offset: usize,
         limit: usize,
     ) -> Result<ChapterView, SessionError> {
+        self.require_editable_work("read_chapter")?;
         if limit > MAX_READ_CHAPTER_BLOCKS {
             return Err(SessionError::InvalidInput(format!(
                 "read_chapter limit must be <= {MAX_READ_CHAPTER_BLOCKS} blocks per call (got {limit}; paginate with offset)"
@@ -1095,6 +1162,7 @@ impl QuireSession {
         let sw = Stopwatch::start();
         let snap = self.capture_node_snapshot("edit_block", node_id);
         let res = (|| {
+            self.require_editable_work("edit_block")?;
             let project = self.project_mut()?;
             let edit_res = edit_block_text(&mut project.work, node_id, block_index, new_text)
                 .map_err(SessionError::InvalidInput)?;
@@ -1125,6 +1193,7 @@ impl QuireSession {
         let sw = Stopwatch::start();
         let snap = self.capture_node_snapshot("delete_block", node_id);
         let res = (|| {
+            self.require_editable_work("delete_block")?;
             let project = self.project_mut()?;
             delete_block(&mut project.work, node_id, block_index)
                 .map_err(SessionError::InvalidInput)?;
@@ -1149,6 +1218,7 @@ impl QuireSession {
         let sw = Stopwatch::start();
         let snap = self.capture_node_snapshot("delete_blocks", node_id);
         let res = (|| {
+            self.require_editable_work("delete_blocks")?;
             let project = self.project_mut()?;
             let n = delete_blocks(&mut project.work, node_id, block_indices)
                 .map_err(SessionError::InvalidInput)?;
@@ -1181,6 +1251,7 @@ impl QuireSession {
             self.capture_full_snapshot("replace_text")
         };
         let res = (|| {
+            self.require_editable_work("replace_text")?;
             let project = self.project_mut()?;
             if case_sensitive && find == replace {
                 return Ok(ReplaceReport {
@@ -1233,6 +1304,7 @@ impl QuireSession {
             self.capture_full_snapshot("apply_smart_typography")
         };
         let res = (|| {
+            self.require_editable_work("apply_smart_typography")?;
             let project = self.project_mut()?;
             let report = apply_smart_typography(&mut project.work, scope, dry_run)
                 .map_err(SessionError::InvalidInput)?;
@@ -1261,6 +1333,9 @@ impl QuireSession {
         let vol = project
             .volume(volume_id)
             .ok_or(SessionError::VolumeNotFound(volume_id))?;
+        if project.is_pdf() {
+            return Ok(Vec::new());
+        }
 
         // Track whether each image renders with an inline or paired figure caption so the
         // inline height budget matches `compile_book` identically.
@@ -1338,6 +1413,7 @@ impl QuireSession {
         let snap = self.capture_meta_snapshot("configure_image");
         let mut changed = false;
         let res = (|| {
+            self.require_editable_work("configure_image")?;
             let project = self.project_mut()?;
             if project.work.assets.get(&asset_id).is_none()
                 && project.custom_assets.get(&asset_id).is_none()
@@ -1379,6 +1455,7 @@ impl QuireSession {
         let snap = self.capture_meta_snapshot("set_typography");
         let mut changed = false;
         let res = (|| {
+            self.require_editable_work("set_typography")?;
             {
                 let project = self.project_mut()?;
                 let vol = project
@@ -1584,9 +1661,14 @@ impl QuireSession {
         let res = (|| {
             let mut updated_imposition: Option<(ImpositionSpec, f64)> = None;
             let compiled_total_pages = self
-                .compiled_cache
-                .get(&volume_id)
-                .map(|c| c.diagnostics.total_pages);
+                .project
+                .as_ref()
+                .and_then(|p| p.pdf_source.as_ref().map(|i| i.page_count))
+                .or_else(|| {
+                    self.compiled_cache
+                        .get(&volume_id)
+                        .map(|c| c.diagnostics.total_pages)
+                });
             {
                 let project = self.project_mut()?;
                 let vol = project
@@ -1700,6 +1782,7 @@ impl QuireSession {
                     parse_page_range(raw_range, total_pages).map_err(SessionError::InvalidInput)?;
                 }
 
+                let is_pdf = project.is_pdf();
                 let vol_mut = project
                     .volume_mut(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
@@ -1715,7 +1798,7 @@ impl QuireSession {
                     vol_mut.imposition = next_imp.clone();
                     vol_mut.paper_caliper_mm = next_caliper;
                     changed = true;
-                    invalidate_pdf = layout_dir_sync;
+                    invalidate_pdf = layout_dir_sync && !is_pdf;
                     updated_imposition = Some((next_imp, next_caliper));
                 }
             }
@@ -1776,6 +1859,7 @@ impl QuireSession {
         };
         let mut committed_any = false;
         let res = (|| {
+            self.require_editable_work("nudge_trailing_pages")?;
             if !max_leading_delta_pt.is_finite() || !(0.0..=3.0).contains(&max_leading_delta_pt) {
                 return Err(SessionError::InvalidInput(format!(
                     "max_leading_delta_pt must be between 0.0 and 3.0 (got {max_leading_delta_pt})"
@@ -1984,6 +2068,7 @@ impl QuireSession {
     ) -> Result<ChapterPreview, SessionError> {
         let sw = Stopwatch::start();
         let res = (|| {
+            self.require_editable_work("preview_chapter")?;
             if !(1..=20).contains(&max_pages) {
                 return Err(SessionError::InvalidInput(format!(
                     "max_pages must be between 1 and 20 (got {max_pages})"
@@ -2051,13 +2136,26 @@ impl QuireSession {
                 .volume(volume_id)
                 .ok_or(SessionError::VolumeNotFound(volume_id))?;
 
+            vol.imposition
+                .validate()
+                .map_err(SessionError::InvalidInput)?;
+
+            if project.is_pdf() {
+                let pdf_info = project.pdf_source.as_ref().ok_or_else(|| {
+                    SessionError::InvalidInput("missing pdf_source metadata".into())
+                })?;
+                return Ok(analyze_pdf_document(
+                    pdf_info,
+                    vol,
+                    &vol.imposition,
+                    &project.work.import_warnings,
+                ));
+            }
+
             vol.layout
                 .validate(Some(&project.work.assets), Some(&project.custom_assets))
                 .map_err(SessionError::InvalidInput)?;
             vol.toc.validate().map_err(SessionError::InvalidInput)?;
-            vol.imposition
-                .validate()
-                .map_err(SessionError::InvalidInput)?;
 
             // Pre-compile memory/size guardrail using the exact same volume estimator as `inspect_structure`
             // so compiling an unsplit 2.7M-word webnovel or pathological trim/font returns an actionable error.
@@ -2118,6 +2216,11 @@ impl QuireSession {
     }
 
     pub fn compiled_pdf(&self, volume_id: u32) -> Option<&[u8]> {
+        if let Some(project) = self.project.as_ref()
+            && project.is_pdf()
+        {
+            return project.volume(volume_id).and(project.source_pdf.as_deref());
+        }
         self.compiled_cache
             .get(&volume_id)
             .map(|c| c.pdf_bytes.as_slice())
@@ -2134,6 +2237,25 @@ impl QuireSession {
     ) -> Result<ImposedResult, SessionError> {
         let sw = Stopwatch::start();
         let res = (|| {
+            let is_pdf = self.project()?.is_pdf();
+            if is_pdf {
+                let project = self.project()?;
+                let vol = project
+                    .volume(volume_id)
+                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                let imp_spec = vol.imposition.clone();
+                imp_spec.validate().map_err(SessionError::InvalidInput)?;
+                let raw_pdf = project
+                    .source_pdf
+                    .as_deref()
+                    .ok_or_else(|| SessionError::InvalidInput("missing source PDF bytes".into()))?;
+                return Ok(impose_pdf_with_options(
+                    raw_pdf,
+                    &imp_spec,
+                    signature_index,
+                )?);
+            }
+
             if !self.compiled_cache.contains_key(&volume_id) {
                 self.compile_and_inspect(volume_id)?;
             }

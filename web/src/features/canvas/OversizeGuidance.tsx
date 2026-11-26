@@ -21,6 +21,7 @@ export interface OversizeInfo {
 /** Size check for the active physical volume against the single-compile limits. */
 export function useOversizeInfo(): OversizeInfo | null {
   const { structure, activeVolumeId, lastError, memoryProfile } = useStudio();
+  if (structure?.source_kind === 'pdf') return null;
   const vol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
   const fromError = lastError ? parseOversizeError(lastError) : null;
   const errorForVol = fromError && fromError.volumeId === activeVolumeId ? fromError : null;

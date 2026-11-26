@@ -26,6 +26,10 @@ fn default_folio_pages_per_sheet() -> usize {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ImposeError {
+    #[error("file is not a valid PDF document")]
+    NotAPdf,
+    #[error("source PDF is encrypted or password-protected")]
+    EncryptedDocument,
     #[error("failed to parse source PDF")]
     Pdf(#[from] lopdf::Error),
     #[error("invalid PDF structure: {0}")]
@@ -36,6 +40,233 @@ pub enum ImposeError {
     InvalidOption(String),
     #[error("failed to serialize imposed PDF")]
     Io(#[from] std::io::Error),
+}
+
+/// Summary extracted by inspecting an arbitrary user-supplied PDF before import.
+#[derive(Debug, Clone)]
+pub struct InspectedPdf {
+    pub title: String,
+    pub authors: Vec<String>,
+    pub page_direction: Option<PageDirection>,
+    pub info: crate::model::PdfSourceInfo,
+    pub warnings: Vec<String>,
+}
+
+/// Returns `true` if `bytes` starts with a `%PDF-` signature within the first 1,024 bytes
+/// (matching the PDF specification allowance for leading junk bytes).
+pub fn is_pdf_bytes(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(1024)];
+    head.windows(5).any(|w| w == b"%PDF-")
+}
+
+/// Loads a PDF from memory, rejecting non-PDF files and password-protected documents while
+/// automatically unlocking owner-only restriction PDFs that use an empty user password.
+fn load_and_decrypt_pdf(bytes: &[u8]) -> Result<Document, ImposeError> {
+    if !is_pdf_bytes(bytes) {
+        return Err(ImposeError::NotAPdf);
+    }
+    let mut doc = Document::load_mem(bytes)?;
+    if doc.is_encrypted() && (doc.decrypt("").is_err() || doc.is_encrypted()) {
+        return Err(ImposeError::EncryptedDocument);
+    }
+    Ok(doc)
+}
+
+/// Inspects an arbitrary PDF for direct imposition import: validates PDF structure and
+/// encryption, resolves every page's visible `/CropBox` (intersected with `/MediaBox`) and
+/// inherited `/Rotate`, reads `/Info` metadata and `/ViewerPreferences /Direction`, and
+/// surfaces non-fatal notices (such as mixed page sizes).
+pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf, ImposeError> {
+    let doc = load_and_decrypt_pdf(bytes)?;
+    let page_map: BTreeMap<u32, ObjectId> = doc.get_pages();
+    if page_map.is_empty() {
+        return Err(ImposeError::EmptyDocument);
+    }
+    let page_count = page_map.len();
+    if page_count > MAX_PAGE_RANGE_PAGES {
+        return Err(ImposeError::InvalidStructure(format!(
+            "source PDF has {page_count} pages, exceeding the {MAX_PAGE_RANGE_PAGES}-page limit"
+        )));
+    }
+
+    let mut first_dims_mm: Option<(f64, f64)> = None;
+    let mut mixed_page_sizes = false;
+    let mut min_w = f64::INFINITY;
+    let mut max_w = 0.0f64;
+    let mut min_h = f64::INFINITY;
+    let mut max_h = 0.0f64;
+
+    for page_id in page_map.into_values() {
+        let vis_box = resolve_visible_box(&doc, page_id)?;
+        let rot = resolve_page_rotate(&doc, page_id);
+        let raw_w_pt = (vis_box[2] - vis_box[0]).abs().max(1.0);
+        let raw_h_pt = (vis_box[3] - vis_box[1]).abs().max(1.0);
+        let (eff_w_pt, eff_h_pt) = if rot == 90 || rot == 270 {
+            (raw_h_pt, raw_w_pt)
+        } else {
+            (raw_w_pt, raw_h_pt)
+        };
+        let w_mm = eff_w_pt / MM_TO_PT;
+        let h_mm = eff_h_pt / MM_TO_PT;
+        min_w = min_w.min(w_mm);
+        max_w = max_w.max(w_mm);
+        min_h = min_h.min(h_mm);
+        max_h = max_h.max(h_mm);
+        if let Some((fw, fh)) = first_dims_mm {
+            if (w_mm - fw).abs() > 1.0 || (h_mm - fh).abs() > 1.0 {
+                mixed_page_sizes = true;
+            }
+        } else {
+            first_dims_mm = Some((w_mm, h_mm));
+        }
+    }
+
+    let (page_width_mm, page_height_mm) = first_dims_mm.unwrap_or((148.0, 210.0));
+    let round_tenth = |v: f64| (v * 10.0).round() / 10.0;
+    let page_width_mm = round_tenth(page_width_mm);
+    let page_height_mm = round_tenth(page_height_mm);
+
+    let mut warnings = Vec::new();
+    if mixed_page_sizes {
+        warnings.push(format!(
+            "source PDF contains mixed page sizes ({min_w:.1}–{max_w:.1} × {min_h:.1}–{max_h:.1} mm); each page will be scaled/placed individually inside its sheet cell"
+        ));
+    }
+
+    let (meta_title, meta_author) = read_pdf_info_metadata(&doc);
+    let title = meta_title
+        .filter(|s| !s.is_empty())
+        .or_else(|| filename.and_then(title_from_pdf_filename))
+        .unwrap_or_else(|| "Untitled PDF".to_string());
+    let authors = meta_author.into_iter().collect();
+    let page_direction = read_pdf_viewer_direction(&doc);
+
+    Ok(InspectedPdf {
+        title,
+        authors,
+        page_direction,
+        info: crate::model::PdfSourceInfo {
+            page_count,
+            page_width_mm,
+            page_height_mm,
+            mixed_page_sizes,
+        },
+        warnings,
+    })
+}
+
+fn title_from_pdf_filename(filename: &str) -> Option<String> {
+    let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+    let stem = base
+        .strip_suffix(".pdf")
+        .or_else(|| base.strip_suffix(".PDF"))
+        .unwrap_or_else(|| {
+            if base.len() >= 4 && base[base.len() - 4..].eq_ignore_ascii_case(".pdf") {
+                &base[..base.len() - 4]
+            } else {
+                base
+            }
+        });
+    let cleaned = sanitize_pdf_text(stem.replace('_', " ").as_str(), 500);
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+fn read_pdf_info_metadata(doc: &Document) -> (Option<String>, Option<String>) {
+    let Ok(info_obj) = doc.trailer.get(b"Info") else {
+        return (None, None);
+    };
+    let info_dict = match info_obj {
+        Object::Dictionary(d) => d,
+        Object::Reference(r) => match doc.get_dictionary(*r) {
+            Ok(d) => d,
+            Err(_) => return (None, None),
+        },
+        _ => return (None, None),
+    };
+    let title = info_dict
+        .get(b"Title")
+        .ok()
+        .and_then(|o| decode_pdf_string_obj(doc, o))
+        .map(|s| sanitize_pdf_text(&s, 500))
+        .filter(|s| !s.is_empty());
+    let author = info_dict
+        .get(b"Author")
+        .ok()
+        .and_then(|o| decode_pdf_string_obj(doc, o))
+        .map(|s| sanitize_pdf_text(&s, 300))
+        .filter(|s| !s.is_empty());
+    (title, author)
+}
+
+fn decode_pdf_string_obj(doc: &Document, obj: &Object) -> Option<String> {
+    let resolved = match obj {
+        Object::Reference(r) => doc.get_object(*r).ok()?,
+        other => other,
+    };
+    let Object::String(bytes, _) = resolved else {
+        return None;
+    };
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_be_bytes(c))
+            .collect();
+        let decoded: String = char::decode_utf16(units)
+            .map(|r| r.unwrap_or('\u{FFFD}'))
+            .collect();
+        return Some(decoded);
+    }
+    let slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if let Ok(utf8) = std::str::from_utf8(slice) {
+        return Some(utf8.to_string());
+    }
+    Some(slice.iter().map(|&b| b as char).collect())
+}
+
+fn sanitize_pdf_text(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut prev_ws = true;
+    for ch in raw.chars() {
+        if ch == '\0' || (ch.is_control() && !ch.is_whitespace()) {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+        if out.chars().count() >= max_chars {
+            break;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn read_pdf_viewer_direction(doc: &Document) -> Option<PageDirection> {
+    let catalog_id = doc
+        .trailer
+        .get(b"Root")
+        .and_then(Object::as_reference)
+        .ok()?;
+    let catalog = doc.get_dictionary(catalog_id).ok()?;
+    let vp_obj = catalog.get(b"ViewerPreferences").ok()?;
+    let vp_dict = match vp_obj {
+        Object::Dictionary(d) => d,
+        Object::Reference(r) => doc.get_dictionary(*r).ok()?,
+        _ => return None,
+    };
+    let dir_name = vp_dict.get(b"Direction").ok()?.as_name().ok()?;
+    match dir_name {
+        b"R2L" => Some(PageDirection::Rtl),
+        b"L2R" => Some(PageDirection::Ltr),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1143,7 +1374,7 @@ pub fn impose_pdf_with_options(
 ) -> Result<ImposedResult, ImposeError> {
     spec.validate().map_err(ImposeError::InvalidOption)?;
 
-    let mut doc = Document::load_mem(source_pdf)?;
+    let mut doc = load_and_decrypt_pdf(source_pdf)?;
     let page_map: BTreeMap<u32, ObjectId> = doc.get_pages();
     if page_map.is_empty() {
         return Err(ImposeError::EmptyDocument);
@@ -2338,12 +2569,31 @@ fn draw_sewing_marks(
 }
 
 fn page_to_form_xobject(doc: &mut Document, page_id: ObjectId) -> Result<FormPage, ImposeError> {
-    let media_box = resolve_media_box(doc, page_id)?;
+    let vis_box = resolve_visible_box(doc, page_id)?;
+    let rotate = resolve_page_rotate(doc, page_id);
     let resources = resolve_inherited_obj(doc, page_id, b"Resources")
         .unwrap_or_else(|| Object::Dictionary(Dictionary::new()));
+    let page_group = doc
+        .get_dictionary(page_id)
+        .ok()
+        .and_then(|d| d.get(b"Group").ok())
+        .cloned();
 
-    let width_pt = (media_box[2] - media_box[0]).abs().max(1.0);
-    let height_pt = (media_box[3] - media_box[1]).abs().max(1.0);
+    let x0 = vis_box[0];
+    let y0 = vis_box[1];
+    let x1 = vis_box[2];
+    let y1 = vis_box[3];
+    let bw = (x1 - x0).abs().max(1.0);
+    let bh = (y1 - y0).abs().max(1.0);
+
+    // Bake non-zero CropBox/MediaBox origin translation AND inherited /Rotate (0/90/180/270° CW)
+    // directly into the Form XObject's /Matrix so the placed Form XObject spans [0, 0, width_pt, height_pt].
+    let (width_pt, height_pt, matrix): (f64, f64, [f64; 6]) = match rotate {
+        90 => (bh, bw, [0.0, -1.0, 1.0, 0.0, -y0, x1]),
+        180 => (bw, bh, [-1.0, 0.0, 0.0, -1.0, x1, y1]),
+        270 => (bh, bw, [0.0, 1.0, -1.0, 0.0, y1, -x0]),
+        _ => (bw, bh, [1.0, 0.0, 0.0, 1.0, -x0, -y0]),
+    };
 
     let contents_obj = doc
         .get_dictionary(page_id)
@@ -2351,28 +2601,37 @@ fn page_to_form_xobject(doc: &mut Document, page_id: ObjectId) -> Result<FormPag
         .and_then(|d| d.get(b"Contents").ok())
         .cloned();
 
-    // Fast path: single content stream reference -> reuse its compressed bytes verbatim!
-    let mut form_stream = match contents_obj {
-        Some(Object::Reference(stream_id)) => {
-            if let Ok(Object::Stream(st)) = doc.get_object(stream_id) {
-                let mut dict = Dictionary::new();
-                if let Ok(f) = st.dict.get(b"Filter") {
-                    dict.set("Filter", f.clone());
-                }
-                if let Ok(dp) = st.dict.get(b"DecodeParms") {
-                    dict.set("DecodeParms", dp.clone());
-                }
-                Stream::new(dict, st.content.clone())
-            } else {
-                Stream::new(Dictionary::new(), Vec::new())
+    // Resolve indirect /Contents references cleanly (handles single stream, indirect array of streams,
+    // and inline array of streams from arbitrary PDF generators like Word, InDesign, LibreOffice, or Quartz).
+    let resolved_contents = match contents_obj {
+        Some(Object::Reference(id)) => doc.get_object(id).ok().cloned(),
+        other => other,
+    };
+
+    let mut form_stream = match resolved_contents {
+        Some(Object::Stream(st)) => {
+            // Fast path: single content stream -> reuse its compressed bytes verbatim.
+            let mut dict = Dictionary::new();
+            if let Ok(f) = st.dict.get(b"Filter") {
+                dict.set("Filter", f.clone());
             }
+            if let Ok(dp) = st.dict.get(b"DecodeParms") {
+                dict.set("DecodeParms", dp.clone());
+            }
+            Stream::new(dict, st.content)
         }
-        Some(Object::Array(refs)) => {
+        Some(Object::Array(items)) => {
             let mut merged = Vec::new();
-            for item in refs {
-                if let Ok(r) = item.as_reference()
-                    && let Ok(Object::Stream(st)) = doc.get_object(r)
-                {
+            for item in items {
+                let st_opt = match item {
+                    Object::Reference(r) => match doc.get_object(r) {
+                        Ok(Object::Stream(st)) => Some(st),
+                        _ => None,
+                    },
+                    Object::Stream(ref st) => Some(st),
+                    _ => None,
+                };
+                if let Some(st) = st_opt {
                     let bytes = st
                         .decompressed_content()
                         .unwrap_or_else(|_| st.content.clone());
@@ -2384,7 +2643,6 @@ fn page_to_form_xobject(doc: &mut Document, page_id: ObjectId) -> Result<FormPag
             let _ = s.compress();
             s
         }
-        Some(Object::Stream(st)) => st,
         _ => Stream::new(Dictionary::new(), Vec::new()),
     };
 
@@ -2398,12 +2656,27 @@ fn page_to_form_xobject(doc: &mut Document, page_id: ObjectId) -> Result<FormPag
     form_stream.dict.set(
         "BBox",
         Object::Array(vec![
-            Object::Real(media_box[0] as f32),
-            Object::Real(media_box[1] as f32),
-            Object::Real(media_box[2] as f32),
-            Object::Real(media_box[3] as f32),
+            Object::Real(x0 as f32),
+            Object::Real(y0 as f32),
+            Object::Real(x1 as f32),
+            Object::Real(y1 as f32),
         ]),
     );
+    let is_identity = (matrix[0] - 1.0).abs() < 1e-6
+        && matrix[1].abs() < 1e-6
+        && matrix[2].abs() < 1e-6
+        && (matrix[3] - 1.0).abs() < 1e-6
+        && matrix[4].abs() < 1e-6
+        && matrix[5].abs() < 1e-6;
+    if !is_identity {
+        form_stream.dict.set(
+            "Matrix",
+            Object::Array(matrix.into_iter().map(|v| Object::Real(v as f32)).collect()),
+        );
+    }
+    if let Some(group) = page_group {
+        form_stream.dict.set("Group", group);
+    }
     form_stream.dict.set("Resources", resources);
     form_stream
         .dict
@@ -2428,36 +2701,91 @@ fn resolve_inherited_obj(doc: &Document, mut id: ObjectId, key: &[u8]) -> Option
     None
 }
 
-fn resolve_media_box(doc: &Document, page_id: ObjectId) -> Result<[f64; 4], ImposeError> {
-    let obj = resolve_inherited_obj(doc, page_id, b"MediaBox")
-        .ok_or_else(|| ImposeError::InvalidStructure("page missing MediaBox".into()))?;
+fn parse_pdf_rect(doc: &Document, obj: Object, name: &str) -> Result<[f64; 4], ImposeError> {
     let arr = match obj {
         Object::Array(a) => a,
         Object::Reference(r) => doc.get_object(r).and_then(Object::as_array)?.clone(),
         _ => {
-            return Err(ImposeError::InvalidStructure(
-                "invalid MediaBox object".into(),
-            ));
+            return Err(ImposeError::InvalidStructure(format!(
+                "invalid {name} object"
+            )));
         }
     };
     if arr.len() != 4 {
-        return Err(ImposeError::InvalidStructure(
-            "MediaBox must have 4 elements".into(),
-        ));
+        return Err(ImposeError::InvalidStructure(format!(
+            "{name} must have 4 elements"
+        )));
     }
     let mut out = [0.0; 4];
     for (i, item) in arr.iter().enumerate() {
-        out[i] = match item {
+        let resolved = match item {
+            Object::Reference(r) => doc.get_object(*r)?,
+            other => other,
+        };
+        out[i] = match resolved {
             Object::Real(v) => f64::from(*v),
             Object::Integer(v) => *v as f64,
             _ => {
-                return Err(ImposeError::InvalidStructure(
-                    "non-numeric MediaBox value".into(),
-                ));
+                return Err(ImposeError::InvalidStructure(format!(
+                    "non-numeric {name} value"
+                )));
             }
         };
     }
-    Ok(out)
+    let x0 = out[0].min(out[2]);
+    let y0 = out[1].min(out[3]);
+    let x1 = out[0].max(out[2]);
+    let y1 = out[1].max(out[3]);
+    if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+        return Err(ImposeError::InvalidStructure(format!(
+            "non-finite {name} coordinates"
+        )));
+    }
+    Ok([x0, y0, x1, y1])
+}
+
+/// Resolves the page's visible rectangle: inherited `/CropBox` intersected with `/MediaBox`
+/// (falling back to `/MediaBox` when `/CropBox` is absent or degenerate).
+fn resolve_visible_box(doc: &Document, page_id: ObjectId) -> Result<[f64; 4], ImposeError> {
+    let media_obj = resolve_inherited_obj(doc, page_id, b"MediaBox")
+        .ok_or_else(|| ImposeError::InvalidStructure("page missing MediaBox".into()))?;
+    let media = parse_pdf_rect(doc, media_obj, "MediaBox")?;
+    if let Some(crop_obj) = resolve_inherited_obj(doc, page_id, b"CropBox")
+        && let Ok(crop) = parse_pdf_rect(doc, crop_obj, "CropBox")
+    {
+        let ix0 = media[0].max(crop[0]);
+        let iy0 = media[1].max(crop[1]);
+        let ix1 = media[2].min(crop[2]);
+        let iy1 = media[3].min(crop[3]);
+        if ix1 - ix0 > 0.5 && iy1 - iy0 > 0.5 {
+            return Ok([ix0, iy0, ix1, iy1]);
+        }
+    }
+    Ok(media)
+}
+
+/// Resolves inherited `/Rotate` normalized to `0`, `90`, `180`, or `270` degrees clockwise.
+fn resolve_page_rotate(doc: &Document, page_id: ObjectId) -> i64 {
+    let Some(obj) = resolve_inherited_obj(doc, page_id, b"Rotate") else {
+        return 0;
+    };
+    let resolved = match obj {
+        Object::Reference(r) => match doc.get_object(r) {
+            Ok(o) => o,
+            Err(_) => return 0,
+        },
+        ref other => other,
+    };
+    let deg = match resolved {
+        Object::Integer(v) => *v,
+        Object::Real(v) => v.round() as i64,
+        _ => return 0,
+    };
+    let norm = deg.rem_euclid(360);
+    match norm {
+        90 | 180 | 270 => norm,
+        _ => 0,
+    }
 }
 
 #[cfg(test)]

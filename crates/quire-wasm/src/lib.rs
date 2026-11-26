@@ -3,7 +3,7 @@ use wasm_bindgen::prelude::*;
 use quire_core::error::{SessionError, format_error_chain};
 use quire_core::images::validate_image_bytes;
 use quire_core::importer::Importer;
-use quire_core::impose::ImpositionSpec;
+use quire_core::impose::{ImpositionSpec, is_pdf_bytes};
 use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
 use quire_core::session::{ImpositionPatch, QuireSession, SewingMarksPatch, TypographyPatch};
 use quire_core::structure::PhysicalSplitSpec;
@@ -144,7 +144,7 @@ impl WasmQuireSession {
             let msg = if filename.to_ascii_lowercase().ends_with(".epub") {
                 format!("file '{filename}' is named .epub but is not a valid ZIP/EPUB archive")
             } else {
-                format!("unsupported source format for '{filename}' (v1 supports .epub)")
+                format!("unsupported source format for '{filename}' (supports .epub and .pdf)")
             };
             let err = SessionError::InvalidInput(msg);
             self.inner.record_trace_error("import_source", &err);
@@ -154,6 +154,31 @@ impl WasmQuireSession {
         let report = self
             .inner
             .import_source(&epub, epub_bytes)
+            .map_err(session_err)?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn import_pdf(&mut self, pdf_bytes: &[u8]) -> Result<String, JsValue> {
+        self.import_pdf_named("book.pdf", pdf_bytes)
+    }
+
+    /// Imports a pre-typeset PDF directly for signature imposition, rejecting non-PDF files
+    /// and recording pre-parse rejections into the privacy-safe engine trace buffer.
+    pub fn import_pdf_named(
+        &mut self,
+        filename: &str,
+        pdf_bytes: &[u8],
+    ) -> Result<String, JsValue> {
+        if !is_pdf_bytes(pdf_bytes) {
+            let msg = format!("file '{filename}' is not a valid PDF document");
+            let err = SessionError::InvalidInput(msg);
+            self.inner.record_trace_error("import_pdf", &err);
+            return Err(session_err(err));
+        }
+        self.last_imposed = None;
+        let report = self
+            .inner
+            .import_pdf(Some(filename), pdf_bytes.to_vec())
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }

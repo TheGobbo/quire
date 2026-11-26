@@ -25,7 +25,8 @@ const TABS: { id: RibbonTabId; label: MessageKey }[] = [
  */
 export function Ribbon() {
   const { t } = useI18n();
-  const { ribbonTab, ribbonCollapsed, setRibbonTab, setRibbonCollapsed } = useStudio();
+  const { ribbonTab, ribbonCollapsed, isPdfProject, setRibbonTab, setRibbonCollapsed } =
+    useStudio();
   // True when the first click of the current gesture expanded the ribbon, so the double-click
   // that completes the same gesture must not fold it again.
   const gestureExpanded = useRef(false);
@@ -44,28 +45,35 @@ export function Ribbon() {
       >
         <TopBarStart />
         <QTabsList ariaLabel="Ribbon tabs">
-          {TABS.map((tab) => (
-            <QTabsTab
-              key={tab.id}
-              value={tab.id}
-              testId={`ribbon-tab-${tab.id}`}
-              title={t('ribbon.toggleHint')}
-              onClick={(clickCount) => {
-                if (clickCount > 1) return;
-                gestureExpanded.current = ribbonCollapsed;
-                if (ribbonCollapsed) setRibbonCollapsed(false);
-              }}
-              onDoubleClick={() => {
-                if (gestureExpanded.current) {
-                  gestureExpanded.current = false;
-                  return;
-                }
-                setRibbonCollapsed(!ribbonCollapsed);
-              }}
-            >
-              {t(tab.label)}
-            </QTabsTab>
-          ))}
+          {TABS.map((tab) => {
+            const pdfDisabled =
+              isPdfProject &&
+              (tab.id === 'structure' || tab.id === 'edit' || tab.id === 'typeset');
+            return (
+              <QTabsTab
+                key={tab.id}
+                value={tab.id}
+                disabled={pdfDisabled}
+                testId={`ribbon-tab-${tab.id}`}
+                title={pdfDisabled ? t('ribbon.pdfOnlyEpub') : t('ribbon.toggleHint')}
+                onClick={(clickCount) => {
+                  if (pdfDisabled || clickCount > 1) return;
+                  gestureExpanded.current = ribbonCollapsed;
+                  if (ribbonCollapsed) setRibbonCollapsed(false);
+                }}
+                onDoubleClick={() => {
+                  if (pdfDisabled) return;
+                  if (gestureExpanded.current) {
+                    gestureExpanded.current = false;
+                    return;
+                  }
+                  setRibbonCollapsed(!ribbonCollapsed);
+                }}
+              >
+                {t(tab.label)}
+              </QTabsTab>
+            );
+          })}
         </QTabsList>
         <span className={styles.topSpacer} />
         <TopBarEnd />

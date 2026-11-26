@@ -1,6 +1,7 @@
-import { Book, FileText, FolderTree } from '@/ui/icons';
+import { Book, FileText, FolderTree, Layers } from '@/ui/icons';
 import { useMemo, useState } from 'react';
 import type { NodeSummary } from '@/client/types';
+import { encodeOutputSide } from '@/features/canvas/spreadMath';
 import { useI18n } from '@/i18n';
 import { findAncestorIds } from '@/state/structureTree';
 import { type LeftPaneTab, useStudio } from '@/state/studioStore';
@@ -11,11 +12,18 @@ export function LeftPane() {
   const { t, tp, formatNumber } = useI18n();
   const {
     structure,
+    isPdfProject,
+    diagnostics,
+    imposedOutput,
+    volumeSettings,
+    canvasView,
     leftPaneTab,
     activeVolumeId,
     selectedNodeId,
     lastGroupedNode,
     setLeftPaneTab,
+    setActiveSpreadPage,
+    setActiveSheetIndex,
     selectNode,
     selectVolume,
     loadMoreTreeNodes,
@@ -106,6 +114,157 @@ export function LeftPane() {
         </QTreeItem>
       );
     });
+
+  const pdfSigPlan =
+    imposedOutput?.plan ??
+    diagnostics?.signature_plan ??
+    structure?.volumes[0]?.estimated_signature_plan ??
+    null;
+
+  if (isPdfProject && structure?.pdf_source) {
+    const info = structure.pdf_source;
+    const imp = volumeSettings?.imposition;
+    const duplexMode = imp?.duplex_mode ?? 'duplex';
+    const reverseBacks = imp?.reverse_manual_backs ?? true;
+    const pps = pdfSigPlan?.pages_per_sheet ?? 4;
+    const contentOffset =
+      (pdfSigPlan?.front_flyleaf_pages ?? 0) + (pdfSigPlan?.leading_blank_pages ?? 0);
+    const totalLogical = pdfSigPlan?.logical_pages ?? info.page_count;
+    const sigItems: Array<{
+      sig: number;
+      sheets: number;
+      firstSheet: number;
+      startPage: number;
+      endPage: number;
+    }> = [];
+    if (pdfSigPlan) {
+      let sheetCursor = 0;
+      let pageCursor = 0;
+      for (let i = 0; i < pdfSigPlan.sheets_per_sig.length; i++) {
+        const sheets = pdfSigPlan.sheets_per_sig[i];
+        const sigPages = sheets * pps;
+        const firstLogical = Math.max(1, pageCursor - contentOffset + 1);
+        const lastLogical = Math.min(totalLogical, pageCursor + sigPages - contentOffset);
+        sigItems.push({
+          sig: i + 1,
+          sheets,
+          firstSheet: sheetCursor,
+          startPage: Math.min(firstLogical, totalLogical),
+          endPage: Math.max(Math.min(firstLogical, totalLogical), lastLogical),
+        });
+        sheetCursor += sheets;
+        pageCursor += sigPages;
+      }
+    }
+
+    return (
+      <aside className={styles.leftPane} aria-label={t('pane.pdfSource')} data-testid="left-pane">
+        <div className={styles.leftPaneHeader}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <FileText size={14} aria-hidden="true" />
+            <strong style={{ fontSize: 'var(--q-text-xs)' }}>{t('pane.pdfSource')}</strong>
+            <QBadge tone="accent">PDF</QBadge>
+          </div>
+        </div>
+
+        <div className={styles.leftPaneScroll}>
+          <div className={styles.volumeList} data-testid="pdf-sidebar-info">
+            <div className={styles.volumeCard} style={{ cursor: 'default' }}>
+              <span className={styles.volumeCardTitle}>{structure.title}</span>
+              {structure.authors.length > 0 && (
+                <span className={styles.volumeCardSub}>{structure.authors.join(', ')}</span>
+              )}
+              <div className={styles.volumeCardMetrics}>
+                <span>{t('pane.pdfPages', { pages: formatNumber(info.page_count, 0) })}</span>
+                <span>
+                  {t('pane.pdfSize', {
+                    w: formatNumber(info.page_width_mm, 0),
+                    h: formatNumber(info.page_height_mm, 0),
+                  })}
+                </span>
+              </div>
+              {info.mixed_page_sizes && (
+                <div>
+                  <QBadge tone="warn">{t('pane.pdfMixedSizes')}</QBadge>
+                </div>
+              )}
+            </div>
+
+            {sigItems.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div
+                  style={{
+                    fontSize: 'var(--q-text-xs)',
+                    fontWeight: 600,
+                    color: 'var(--q-ink-muted)',
+                    paddingInline: 4,
+                    paddingBlockStart: 4,
+                  }}
+                >
+                  {t('pane.pdfSignatures')} ({sigItems.length})
+                </div>
+                {sigItems.map((item) => (
+                  <button
+                    key={item.sig}
+                    type="button"
+                    className={styles.volumeCard}
+                    data-testid={`pdf-sig-jump-${item.sig}`}
+                    onClick={() => {
+                      if (canvasView === 'spread') {
+                        setActiveSpreadPage(item.startPage);
+                      } else if (pdfSigPlan) {
+                        const targetSide = encodeOutputSide(
+                          item.firstSheet + 1,
+                          duplexMode === 'backs_only' ? 'back' : 'front',
+                          pdfSigPlan.total_sheets,
+                          duplexMode,
+                          reverseBacks,
+                        );
+                        setActiveSheetIndex(targetSide);
+                      }
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 6,
+                      }}
+                    >
+                      <span
+                        className={styles.volumeCardTitle}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                      >
+                        <Layers size={12} aria-hidden="true" />
+                        {t('pane.pdfSigItem', { sig: item.sig })}
+                      </span>
+                      <span className={styles.nodeMeta}>
+                        {t('pane.pdfSigPages', { start: item.startPage, end: item.endPage })} ·{' '}
+                        {item.sheets} sh
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <p
+              style={{
+                margin: 0,
+                padding: '6px 4px',
+                fontSize: 'var(--q-text-xs)',
+                lineHeight: 1.5,
+                color: 'var(--q-ink-muted)',
+              }}
+            >
+              {t('pane.pdfNote')}
+            </p>
+          </div>
+        </div>
+      </aside>
+    );
+  }
 
   return (
     <aside className={styles.leftPane} aria-label="Book navigation" data-testid="left-pane">

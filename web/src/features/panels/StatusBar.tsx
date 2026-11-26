@@ -9,6 +9,7 @@ export function StatusBar() {
   const { t, tp, formatNumber } = useI18n();
   const {
     structure,
+    isPdfProject,
     activeVolumeId,
     volumeSettings,
     diagnostics,
@@ -25,14 +26,23 @@ export function StatusBar() {
   const oversize = useOversizeInfo();
 
   const activeEstimate = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
-  const pages = diagnostics?.total_pages ?? activeEstimate?.estimated_pages ?? null;
-  const sigs = diagnostics?.signature_plan ?? activeEstimate?.estimated_signature_plan ?? null;
+  const pages =
+    diagnostics?.total_pages ??
+    structure?.pdf_source?.page_count ??
+    activeEstimate?.estimated_pages ??
+    null;
+  const sigs =
+    imposedOutput?.plan ??
+    diagnostics?.signature_plan ??
+    activeEstimate?.estimated_signature_plan ??
+    null;
   const spineMm = diagnostics?.estimated_spine_mm ?? activeEstimate?.estimated_spine_mm ?? null;
-  const shortEnds = diagnostics?.short_trailing_pages.length ?? 0;
-  const widows = diagnostics?.widows_and_orphans.length ?? 0;
-  const imageWarnCount =
-    diagnostics?.image_warnings.length ??
-    images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden').length;
+  const shortEnds = isPdfProject ? 0 : (diagnostics?.short_trailing_pages.length ?? 0);
+  const widows = isPdfProject ? 0 : (diagnostics?.widows_and_orphans.length ?? 0);
+  const imageWarnCount = isPdfProject
+    ? 0
+    : (diagnostics?.image_warnings.length ??
+      images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden').length);
   const uniqueEngineWarnings = Array.from(
     new Set([
       ...(structure?.import_warnings ?? []),
@@ -55,7 +65,9 @@ export function StatusBar() {
           : !structure
             ? t('status.noProject')
             : diagnostics
-              ? t('status.compiled')
+              ? isPdfProject
+                ? t('status.pdfReady')
+                : t('status.compiled')
               : t('status.preview');
 
   const stateTone =
@@ -83,9 +95,18 @@ export function StatusBar() {
 
         {structure && (
           <>
-            <span>
-              {t('status.volumeOf', { id: activeVolumeId, total: structure.volumes.length })}
-            </span>
+            {isPdfProject && structure.pdf_source ? (
+              <span>
+                {t('pane.pdfSize', {
+                  w: formatNumber(structure.pdf_source.page_width_mm, 0),
+                  h: formatNumber(structure.pdf_source.page_height_mm, 0),
+                })}
+              </span>
+            ) : (
+              <span>
+                {t('status.volumeOf', { id: activeVolumeId, total: structure.volumes.length })}
+              </span>
+            )}
             {pages !== null && (
               <>
                 <span className={styles.statusSep}>·</span>
@@ -108,7 +129,7 @@ export function StatusBar() {
                 <span>{t('status.spine', { mm: formatNumber(spineMm, 1) })}</span>
               </>
             )}
-            {diagnostics && (
+            {diagnostics && !isPdfProject && (
               <>
                 <span className={styles.statusSep}>·</span>
                 {shortEnds === 0 && widows === 0 ? (

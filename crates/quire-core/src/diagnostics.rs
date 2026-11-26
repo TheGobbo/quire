@@ -13,7 +13,7 @@ use crate::impose::{
 };
 use crate::model::{
     AssetId, AssetStore, Block, ChapterStart, ImageSpec, LayoutSpec, LiteraryNode, NodeId,
-    PageDirection, PhysicalBook, TextDirection,
+    PageDirection, PdfSourceInfo, PhysicalBook, TextDirection,
 };
 use crate::structure::estimate_spine_thickness_mm;
 
@@ -327,6 +327,76 @@ pub fn analyze_document(
         short_trailing_pages,
         widows_and_orphans,
         image_warnings,
+        signature_plan,
+        signature_overflow_pages,
+        warnings,
+    }
+}
+
+/// Computes exact imposition and spine diagnostics for an imported pre-typeset PDF without
+/// running Typst typesetting.
+pub fn analyze_pdf_document(
+    pdf_info: &PdfSourceInfo,
+    book: &PhysicalBook,
+    imposition: &ImpositionSpec,
+    import_warnings: &[String],
+) -> BookDiagnostics {
+    let total_pages = pdf_info.page_count;
+    let signature_plan = plan_signatures_for_document(total_pages, imposition);
+    let full_sig_pages = imposition
+        .sheets_per_signature
+        .clamp(1, crate::impose::MAX_SHEETS_PER_SIGNATURE)
+        * imposition.format.pages_per_sheet();
+    let rem = signature_plan.logical_pages % full_sig_pages;
+    let signature_overflow_pages = if signature_plan.logical_pages > full_sig_pages && rem > 0 {
+        Some(rem)
+    } else {
+        None
+    };
+    let estimated_spine_mm =
+        estimate_spine_thickness_mm(signature_plan.padded_pages, book.paper_caliper_mm);
+
+    let mut warnings = import_warnings.to_vec();
+    if let Some(ref raw_range) = imposition.page_range
+        && !raw_range.trim().is_empty()
+        && let Err(err) = parse_page_range(raw_range, total_pages)
+    {
+        warnings.push(err);
+    }
+    warnings.extend(imposition_plan_warnings(total_pages, imposition));
+    if estimated_spine_mm > 40.0 {
+        warnings.push(format!(
+            "estimated spine thickness ({estimated_spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; use Page range in Impose Options to bind in smaller volumes"
+        ));
+    }
+    let (cell_avail_w, cell_avail_h) = imposition.cell_available_mm();
+    if imposition.scaling_mode == crate::impose::ScalingMode::Original
+        && (pdf_info.page_width_mm > cell_avail_w + 0.2
+            || pdf_info.page_height_mm > cell_avail_h + 0.2)
+    {
+        let cell_desc = match imposition.format {
+            crate::impose::ImpositionFormat::Folio => "half of the configured imposition sheet",
+            crate::impose::ImpositionFormat::Quarto => {
+                "a quarter of the configured Quarto sheet (2×2)"
+            }
+            crate::impose::ImpositionFormat::Octavo => {
+                "an eighth of the configured Octavo sheet (4×2)"
+            }
+        };
+        warnings.push(format!(
+            "PDF page size ({:.1}×{:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); impose_pdf will scale pages down instead of printing 1:1",
+            pdf_info.page_width_mm, pdf_info.page_height_mm,
+        ));
+    }
+
+    BookDiagnostics {
+        total_pages,
+        blank_verso_pages: Vec::new(),
+        estimated_spine_mm,
+        chapters: Vec::new(),
+        short_trailing_pages: Vec::new(),
+        widows_and_orphans: Vec::new(),
+        image_warnings: Vec::new(),
         signature_plan,
         signature_overflow_pages,
         warnings,

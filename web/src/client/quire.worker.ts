@@ -130,6 +130,11 @@ async function handleCall(
       replayCustomAssetsIntoProject(s);
       return { value: report };
     }
+    case 'importPdf': {
+      const [filename, bytes] = args as [string, Uint8Array];
+      const report = JSON.parse(s.import_pdf_named(filename, bytes));
+      return { value: report };
+    }
     case 'inspectStructure': {
       const [offset = 0, limit = 200] = args as [number?, number?];
       return { value: JSON.parse(s.inspect_structure(offset, limit)) };

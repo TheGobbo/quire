@@ -1152,11 +1152,40 @@ fn default_caliper() -> f64 {
     DEFAULT_PAPER_CALIPER_MM
 }
 
-/// Complete portable Quire project (source literary tree + physical volumes + craft overrides).
+/// Origin format of the loaded project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    /// Reflowable literary source (e.g. EPUB) supporting full structure, text editing,
+    /// typesetting, and signature imposition.
+    #[default]
+    Epub,
+    /// Pre-typeset PDF imported directly for signature imposition and print preparation.
+    Pdf,
+}
+
+/// Inspected page geometry of an imported pre-typeset PDF.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfSourceInfo {
+    pub page_count: usize,
+    pub page_width_mm: f64,
+    pub page_height_mm: f64,
+    #[serde(default)]
+    pub mixed_page_sizes: bool,
+}
+
+/// Complete portable Quire project (source literary tree or pre-typeset PDF + physical volumes + craft overrides).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
     pub version: String,
+    #[serde(default)]
+    pub source_kind: SourceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_source: Option<PdfSourceInfo>,
+    /// Raw bytes of an imported pre-typeset PDF (stored as `source.pdf` in `.quire` archives).
+    #[serde(skip)]
+    pub source_pdf: Option<Vec<u8>>,
     pub work: Work,
     pub volumes: Vec<PhysicalBook>,
     pub custom_assets: AssetStore,
@@ -1231,12 +1260,75 @@ impl Project {
         };
         Self {
             version: QUIRE_VERSION.to_string(),
+            source_kind: SourceKind::Epub,
+            pdf_source: None,
+            source_pdf: None,
             work,
             volumes: vec![default_book],
             custom_assets: AssetStore::default(),
             custom_fonts: AssetStore::default(),
             image_overrides: BTreeMap::new(),
         }
+    }
+
+    /// Initializes a single-volume imposition project from an imported pre-typeset PDF.
+    pub fn from_pdf(
+        title: String,
+        authors: Vec<String>,
+        page_direction: Option<PageDirection>,
+        import_warnings: Vec<String>,
+        pdf_info: PdfSourceInfo,
+        pdf_bytes: Vec<u8>,
+    ) -> Self {
+        let eff_dir = page_direction.unwrap_or(PageDirection::Ltr);
+        let work = Work {
+            metadata: WorkMetadata {
+                title: title.clone(),
+                authors: authors.clone(),
+                language: None,
+                identifier: None,
+            },
+            tree: Vec::new(),
+            assets: AssetStore::default(),
+            source_page_direction: page_direction,
+            source_writing_mode: None,
+            detected_language: None,
+            import_warnings,
+        };
+        let layout = LayoutSpec {
+            page_direction: eff_dir,
+            ..LayoutSpec::default()
+        };
+        let imposition = ImpositionSpec {
+            page_direction: eff_dir,
+            ..ImpositionSpec::default()
+        };
+        let default_book = PhysicalBook {
+            id: 1,
+            title,
+            subtitle: None,
+            author_line: authors.into_iter().next(),
+            node_ids: Vec::new(),
+            toc: TocConfig::default(),
+            layout,
+            imposition,
+            paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
+        };
+        Self {
+            version: QUIRE_VERSION.to_string(),
+            source_kind: SourceKind::Pdf,
+            pdf_source: Some(pdf_info),
+            source_pdf: Some(pdf_bytes),
+            work,
+            volumes: vec![default_book],
+            custom_assets: AssetStore::default(),
+            custom_fonts: AssetStore::default(),
+            image_overrides: BTreeMap::new(),
+        }
+    }
+
+    pub fn is_pdf(&self) -> bool {
+        self.source_kind == SourceKind::Pdf
     }
 
     /// Returns the set of `AssetId`s actually referenced by this project's volumes, blocks,
@@ -1321,6 +1413,34 @@ impl Project {
         if self.volumes.is_empty() {
             return Err("project must contain at least one physical volume".into());
         }
+        if self.source_kind == SourceKind::Pdf {
+            if self.volumes.len() != 1 {
+                return Err(format!(
+                    "PDF project must contain exactly one physical volume (got {})",
+                    self.volumes.len()
+                ));
+            }
+            let Some(ref info) = self.pdf_source else {
+                return Err("PDF project is missing pdf_source metadata".into());
+            };
+            if info.page_count == 0 || info.page_count > crate::impose::MAX_PAGE_RANGE_PAGES {
+                return Err(format!(
+                    "PDF project page_count must be between 1 and {} (got {})",
+                    crate::impose::MAX_PAGE_RANGE_PAGES,
+                    info.page_count
+                ));
+            }
+            if !info.page_width_mm.is_finite()
+                || info.page_width_mm <= 0.0
+                || !info.page_height_mm.is_finite()
+                || info.page_height_mm <= 0.0
+            {
+                return Err("PDF project page dimensions must be finite and positive".into());
+            }
+            if self.source_pdf.as_ref().is_none_or(Vec::is_empty) {
+                return Err("PDF project is missing source PDF bytes".into());
+            }
+        }
         fn check_unique_node_ids(
             nodes: &[LiteraryNode],
             seen: &mut HashSet<NodeId>,
@@ -1367,6 +1487,15 @@ impl Project {
                         vol.id, nid.0
                     ));
                 }
+            }
+            if self.source_kind == SourceKind::Pdf {
+                if !vol.node_ids.is_empty() {
+                    return Err(format!(
+                        "PDF volume {} must not reference literary node_ids",
+                        vol.id
+                    ));
+                }
+                continue;
             }
             if vol.node_ids.is_empty() {
                 return Err(format!("volume {} has empty node_ids", vol.id));

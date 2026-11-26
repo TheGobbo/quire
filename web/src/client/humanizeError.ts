@@ -107,6 +107,12 @@ export function humanizeError(raw: string, t: Translate): HumanError {
   if (m) return generic(t('errors.emptyVolume', { id: m[1] }));
   if (/nothing to undo/i.test(raw)) return generic(t('errors.nothingToUndo'));
   if (/nothing to redo/i.test(raw)) return generic(t('errors.nothingToRedo'));
+  if (/only available for EPUB projects/i.test(raw)) return generic(t('errors.epubOnly'));
+  if (/encrypted or password-protected/i.test(raw)) return generic(t('errors.pdfEncrypted'));
+  if (/not a valid PDF document|failed to parse source PDF/i.test(raw)) {
+    return generic(t('errors.pdfInvalid'));
+  }
+  if (/source PDF contains no pages/i.test(raw)) return generic(t('errors.pdfEmpty'));
   if (/source import failed/i.test(raw)) {
     const cause = causeOf(raw, 'source import failed');
     return generic(t('errors.importFailed', { cause: cause ? sentence(cause) : '' }).trim());
@@ -148,7 +154,7 @@ export function humanizeWarningText(raw: string): string {
     return 'Corner trim marks omitted — pages fill the sheet cell with no trim margin.';
   }
   const scaleMatch =
-    /(?:source pages|trim size) \(([^)]+)\) exceed ([^(]+?)\s*\(([^)]+)\)(?:.*?scaled down to ([\d.]+%))?/i.exec(
+    /(?:source pages|trim size|PDF page size) \(([^)]+)\) exceeds? ([^(]+?)\s*\(([^)]+)\)(?:.*?scaled down to ([\d.]+%))?/i.exec(
       raw,
     );
   if (scaleMatch) {

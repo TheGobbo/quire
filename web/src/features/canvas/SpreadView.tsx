@@ -206,6 +206,7 @@ export function SpreadView() {
 function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: number }) {
   const { t } = useI18n();
   const {
+    isPdfProject,
     volumeSettings,
     diagnostics,
     activeSpreadPage,
@@ -245,7 +246,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
         dir={dir}
         pageSizePt={pageSize}
         scale={scale}
-        onPageDoubleClick={(p) => void jumpToPageChapter(p)}
+        onPageDoubleClick={isPdfProject ? undefined : (p) => void jumpToPageChapter(p)}
         renderPage={(p, s) => <PdfPageCanvas doc={doc} pageNumber={p} scale={s} fill />}
       />
       <CanvasPill

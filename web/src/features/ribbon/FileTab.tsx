@@ -1,4 +1,4 @@
-import { BookMarked, Download, FileDown, FolderOpen, GraduationCap, Palette, Save, Upload } from '@/ui/icons';
+import { BookMarked, Download, FileDown, FileText, FolderOpen, GraduationCap, Palette, Save, Upload } from '@/ui/icons';
 import { useRef } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
@@ -9,7 +9,9 @@ export function FileTab() {
   const {
     runtime,
     structure,
+    isPdfProject,
     importEpub,
+    importPdf,
     loadArchive,
     exportArchive,
     setBookshelfOpen,
@@ -20,6 +22,7 @@ export function FileTab() {
     busyLabel,
   } = useStudio();
   const epubRef = useRef<HTMLInputElement | null>(null);
+  const pdfRef = useRef<HTMLInputElement | null>(null);
   const archiveRef = useRef<HTMLInputElement | null>(null);
   const hasProject = Boolean(structure);
 
@@ -34,6 +37,18 @@ export function FileTab() {
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (f) void importEpub(f);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={pdfRef}
+        type="file"
+        accept=".pdf,application/pdf"
+        className="q-sr-only"
+        data-testid="ribbon-input-pdf"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void importPdf(f);
           e.target.value = '';
         }}
       />
@@ -59,6 +74,15 @@ export function FileTab() {
           onClick={() => epubRef.current?.click()}
         >
           {t('file.importEpub')}
+        </QButton>
+        <QButton
+          variant="ribbon"
+          icon={<FileText size={17} />}
+          title={t('tip.importPdf')}
+          testId="ribbon-import-pdf"
+          onClick={() => pdfRef.current?.click()}
+        >
+          {t('file.importPdf')}
         </QButton>
         <QButton
           variant="ribbon"
@@ -96,8 +120,8 @@ export function FileTab() {
         <QButton
           variant="ribbon"
           icon={<FileDown size={17} />}
-          title={t('tip.readingPdf')}
-          disabled={!hasProject}
+          title={isPdfProject ? t('tip.readingPdfDisabledPdf') : t('tip.readingPdf')}
+          disabled={!hasProject || isPdfProject}
           testId="ribbon-export-reading-pdf"
           onClick={() => requestExportPdf('reading')}
         >

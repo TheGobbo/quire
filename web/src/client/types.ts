@@ -1,3 +1,12 @@
+export type SourceKind = 'epub' | 'pdf';
+
+export interface PdfSourceInfo {
+  page_count: number;
+  page_width_mm: number;
+  page_height_mm: number;
+  mixed_page_sizes?: boolean;
+}
+
 export type NodeKind =
   | 'front_matter'
   | 'part'
@@ -172,6 +181,8 @@ export interface BoilerplateCandidate {
 
 export interface StructureReport {
   quire_version: string;
+  source_kind?: SourceKind;
+  pdf_source?: PdfSourceInfo | null;
   title: string;
   authors: string[];
   language?: string | null;
@@ -441,6 +452,8 @@ export interface ImposedOutput {
 
 export interface BookshelfEntry {
   project_id: string;
+  source_kind?: SourceKind;
+  page_count?: number | null;
   title: string;
   authors: string[];
   volume_count: number;
@@ -490,6 +503,7 @@ export interface QuireClient {
   dispose(): Promise<void>;
 
   importEpub(filename: string, bytes: Uint8Array): Promise<StructureReport>;
+  importPdf(filename: string, bytes: Uint8Array): Promise<StructureReport>;
   inspectStructure(offset?: number, limit?: number): Promise<StructureReport>;
   getVolumeSettings(volumeId: number): Promise<VolumeSettingsView>;
 
