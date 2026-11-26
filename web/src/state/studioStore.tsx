@@ -102,7 +102,7 @@ function writeRibbonCollapsed(collapsed: boolean) {
 
 export type RibbonTabId = 'file' | 'structure' | 'edit' | 'typeset' | 'impose';
 export type CanvasViewMode = 'spread' | 'edit' | 'imposed';
-export type InspectorTabId = 'trailing' | 'widows' | 'images' | 'warnings';
+export type InspectorTabId = 'trailing' | 'widows' | 'images' | 'overrides' | 'warnings';
 export type LeftPaneTab = 'literary' | 'physical';
 export type RightToolPanel = 'smart' | 'find' | null;
 export type AppRoute = 'studio' | 'download';
@@ -309,12 +309,18 @@ export interface StudioActions {
   }) => Promise<NudgeReport | null>;
 
   refreshAssets: () => Promise<void>;
-  registerUserFont: (file: File) => Promise<void>;
+  registerUserFont: (file: File, overwrite?: boolean) => Promise<void>;
   registerCraftAsset: (
     category: 'initials' | 'ornaments',
     assetId: string,
     file: File,
+    overwrite?: boolean,
   ) => Promise<void>;
+  registerCraftAssetsBatch: (
+    category: 'initials' | 'ornaments',
+    items: Array<{ assetId: string; file: File }>,
+    overwrite?: boolean,
+  ) => Promise<string[]>;
   removeLocalAsset: (category: 'fonts' | 'initials' | 'ornaments', assetId: string) => Promise<void>;
 
   refreshBookshelf: () => Promise<void>;
@@ -1585,10 +1591,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   }, [runAction]);
 
   const registerUserFont = useCallback(
-    async (file: File) => {
+    async (file: File, overwrite = true) => {
       await runAction(async (client) => {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        await client.registerUserFont(file.name, bytes, true);
+        await client.registerUserFont(file.name, bytes, overwrite);
         setLocalAssets(await client.listLocalAssets());
         if (structure) {
           setStructure(await client.inspectStructure(0, treeLimit));
@@ -1600,13 +1606,52 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   );
 
   const registerCraftAsset = useCallback(
-    async (category: 'initials' | 'ornaments', assetId: string, file: File) => {
+    async (category: 'initials' | 'ornaments', assetId: string, file: File, overwrite = true) => {
       await runAction(async (client) => {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        await client.registerCraftAsset(category, assetId, file.name, bytes, true);
+        await client.registerCraftAsset(category, assetId, file.name, bytes, overwrite);
         setLocalAssets(await client.listLocalAssets());
         pushToast('ok', `Registered ${category} asset "${assetId}"`);
       });
+    },
+    [runAction, pushToast],
+  );
+
+  const registerCraftAssetsBatch = useCallback(
+    async (
+      category: 'initials' | 'ornaments',
+      items: Array<{ assetId: string; file: File }>,
+      overwrite = true,
+    ): Promise<string[]> => {
+      const uploaded: string[] = [];
+      const failed: string[] = [];
+      await runAction(async (client) => {
+        for (const item of items) {
+          try {
+            const bytes = new Uint8Array(await item.file.arrayBuffer());
+            await client.registerCraftAsset(
+              category,
+              item.assetId,
+              item.file.name,
+              bytes,
+              overwrite,
+            );
+            uploaded.push(item.assetId);
+          } catch {
+            failed.push(item.file.name);
+          }
+        }
+        setLocalAssets(await client.listLocalAssets());
+        if (uploaded.length > 0) {
+          pushToast(
+            'ok',
+            `Registered ${uploaded.length} ${category} asset(s)${failed.length > 0 ? ` (${failed.length} failed)` : ''}`,
+          );
+        } else if (failed.length > 0) {
+          pushToast('danger', `Failed to register ${failed.length} file(s): ${failed.slice(0, 3).join(', ')}`);
+        }
+      });
+      return uploaded;
     },
     [runAction, pushToast],
   );
@@ -1952,6 +1997,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       refreshAssets,
       registerUserFont,
       registerCraftAsset,
+      registerCraftAssetsBatch,
       removeLocalAsset,
       refreshBookshelf,
       saveToBookshelf,
@@ -2077,6 +2123,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       refreshAssets,
       registerUserFont,
       registerCraftAsset,
+      registerCraftAssetsBatch,
       removeLocalAsset,
       refreshBookshelf,
       saveToBookshelf,

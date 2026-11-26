@@ -2709,3 +2709,97 @@
   color: var(--q-ink-muted);
   font-style: italic;
 }
+
+/* Visual Node Picker (Explicit Splits & Group Nodes) */
+.nodePicker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nodePickerHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nodePickerList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 204px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface-subtle);
+}
+
+.nodePickerRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: var(--q-radius-xs);
+  font-size: var(--q-text-sm);
+  transition: background-color 100ms ease;
+}
+
+.nodePickerRow:hover {
+  background: var(--q-bg-hover);
+}
+
+.nodePickerRowActive {
+  background: var(--q-accent-subtle);
+}
+
+.nodePickerMain {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.nodePickerCrumb {
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 140px;
+}
+
+.nodePickerMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.nodePickerAlert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-warn);
+  background: var(--q-warn-subtle);
+  color: var(--q-warn);
+  font-size: var(--q-text-xs);
+}
+
+.overrideFormRow {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}

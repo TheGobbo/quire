@@ -427,8 +427,20 @@ export function CommandPalette() {
         label: 'Fonts, Woodcut Initials & Ornaments',
         group: 'File',
         hint: 'Add custom .ttf/.otf fonts, drop-cap initials, and scene ornaments',
-        keywords: 'fonts ornaments woodcut initials assets ttf otf fleuron',
+        keywords: 'fonts ornaments woodcut initials assets ttf otf fleuron bulk upload',
         run: () => setAssetsOpen(true),
+      },
+      {
+        id: 'chapter-overrides',
+        label: 'Per-chapter typography overrides',
+        group: 'Craft Inspector',
+        hint: 'Adjust leading, tracking, or woodcut initial on a single chapter',
+        keywords: 'chapter override leading tracking drop cap initial nudge fine tune',
+        requiresBook: true,
+        run: () => {
+          setInspectorTab('overrides');
+          setInspectorOpen(true);
+        },
       },
       {
         id: 'bookshelf',

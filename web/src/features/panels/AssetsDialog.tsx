@@ -12,6 +12,39 @@ function inferLetter(id: string): string | null {
   return match ? match[1].toUpperCase() : null;
 }
 
+/**
+ * Strict filename-to-letter inference for bulk A–Z initial uploads:
+ * matches "A.png", "init-a.svg", "dropcap_B.webp", "C_ornate.png", etc.,
+ * without accidentally mapping arbitrary filenames like "fleuron.png" to "F".
+ */
+function inferBulkInitialLetter(filename: string): string | null {
+  const stem = filename.replace(/\.[^.]+$/, '').trim();
+  if (!stem) return null;
+  const exact = /^([a-zA-Z])$/.exec(stem);
+  if (exact) return exact[1].toUpperCase();
+  const trailing = /(?:^|[-_\s])([a-zA-Z])$/.exec(stem);
+  if (trailing) return trailing[1].toUpperCase();
+  const leading = /^([a-zA-Z])[-_\s]/.exec(stem);
+  if (leading) return leading[1].toUpperCase();
+  return null;
+}
+
+interface InitialUploadItem {
+  assetId: string;
+  letter: string;
+  file: File;
+}
+
+type PendingOverwrite =
+  | { kind: 'font'; file: File; existingName: string }
+  | { kind: 'ornament'; assetId: string; file: File }
+  | {
+      kind: 'initials';
+      items: InitialUploadItem[];
+      conflicts: InitialUploadItem[];
+      fresh: InitialUploadItem[];
+    };
+
 export function AssetsDialog() {
   const { t } = useI18n();
   const {
@@ -25,6 +58,7 @@ export function AssetsDialog() {
     refreshAssets,
     registerUserFont,
     registerCraftAsset,
+    registerCraftAssetsBatch,
     removeLocalAsset,
     updateTypography,
     pushToast,
@@ -33,8 +67,10 @@ export function AssetsDialog() {
   const fontInputRef = useRef<HTMLInputElement | null>(null);
   const ornamentInputRef = useRef<HTMLInputElement | null>(null);
   const initialInputRef = useRef<HTMLInputElement | null>(null);
+  const bulkInitialsInputRef = useRef<HTMLInputElement | null>(null);
   const [ornamentId, setOrnamentId] = useState('');
   const [initialLetter, setInitialLetter] = useState('A');
+  const [pendingOverwrite, setPendingOverwrite] = useState<PendingOverwrite | null>(null);
 
   useEffect(() => {
     if (assetsOpen) {
@@ -47,8 +83,28 @@ export function AssetsDialog() {
   const activeOrnament = volumeSettings?.layout.scene_break_asset ?? null;
   const woodcutActive = volumeSettings?.layout.drop_cap.mode === 'woodcut_images';
 
+  const fonts = localAssets?.fonts ?? [];
   const initials = localAssets?.initials ?? [];
   const ornaments = localAssets?.ornaments ?? [];
+
+  const syncActiveWoodcutLetters = async (allInitialIds: string[]) => {
+    if (!structure || !woodcutActive || volumeSettings?.layout.drop_cap.mode !== 'woodcut_images') {
+      return;
+    }
+    const byLetter: Record<string, string> = { ...volumeSettings.layout.drop_cap.assets_by_letter };
+    for (const id of allInitialIds) {
+      const ch = inferLetter(id);
+      if (ch) byLetter[ch] = id;
+    }
+    await updateTypography({
+      drop_cap: {
+        mode: 'woodcut_images',
+        assets_by_letter: byLetter,
+        lines: volumeSettings.layout.drop_cap.lines,
+        gap_mm: volumeSettings.layout.drop_cap.gap_mm,
+      },
+    });
+  };
 
   const applyWoodcutDropCaps = async () => {
     const byLetter: Record<string, string> = {};
@@ -65,255 +121,449 @@ export function AssetsDialog() {
     pushToast('ok', woodcutActive ? 'Disabled woodcut drop caps' : 'Enabled woodcut drop caps');
   };
 
-  return (
-    <QDialog
-      open={assetsOpen}
-      onOpenChange={setAssetsOpen}
-      title={t('assets.title')}
-      size="lg"
-      testId="assets-dialog"
-      footer={
-        <QButton variant="primary" size="sm" onClick={() => setAssetsOpen(false)}>
-          {t('common.close')}
-        </QButton>
+  const commitInitialsUpload = async (items: InitialUploadItem[], overwrite: boolean) => {
+    if (items.length === 0) return;
+    if (items.length === 1) {
+      await registerCraftAsset('initials', items[0].assetId, items[0].file, overwrite);
+      await syncActiveWoodcutLetters([...initials, items[0].assetId]);
+    } else {
+      const registered = await registerCraftAssetsBatch(
+        'initials',
+        items.map((x) => ({ assetId: x.assetId, file: x.file })),
+        overwrite,
+      );
+      if (registered.length > 0) {
+        await syncActiveWoodcutLetters([...initials, ...registered]);
       }
-    >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-        <div className={styles.assetNote}>
-          {isNative ? t('assets.nativeNote') : t('assets.browserNote')}
-        </div>
+    }
+  };
 
-        {/* 1. Book Fonts */}
-        <section className={styles.assetSection}>
-          <div className={styles.blockCardHeader}>
-            <div>
-              <strong className={styles.ribbonRow}>
-                <Type size={15} /> {t('assets.fontsSection')}
-              </strong>
-              <span className={styles.optHint}>{t('assets.fontsHint')}</span>
+  const handleFontFile = (file: File) => {
+    const existing = fonts.find((f) => f.toLowerCase() === file.name.toLowerCase());
+    if (existing) {
+      setPendingOverwrite({ kind: 'font', file, existingName: existing });
+      return;
+    }
+    void registerUserFont(file, false);
+  };
+
+  const handleOrnamentFile = (file: File) => {
+    const cleanId =
+      ornamentId.trim() ||
+      file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '-');
+    if (!cleanId) {
+      pushToast('warn', 'Enter a short name first');
+      return;
+    }
+    if (ornaments.includes(cleanId)) {
+      setPendingOverwrite({ kind: 'ornament', assetId: cleanId, file });
+      return;
+    }
+    void registerCraftAsset('ornaments', cleanId, file, false);
+    setOrnamentId('');
+  };
+
+  const handleSingleInitialFile = (file: File) => {
+    const assetId = `init-${initialLetter.toLowerCase()}`;
+    const item: InitialUploadItem = { assetId, letter: initialLetter, file };
+    if (initials.includes(assetId)) {
+      setPendingOverwrite({ kind: 'initials', items: [item], conflicts: [item], fresh: [] });
+      return;
+    }
+    void commitInitialsUpload([item], false);
+  };
+
+  const handleBulkInitialFiles = (fileList: FileList) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    const seenLetters = new Set<string>();
+    const items: InitialUploadItem[] = [];
+    const unrecognized: string[] = [];
+    const duplicateInBatch: string[] = [];
+
+    for (const file of files) {
+      const letter = inferBulkInitialLetter(file.name);
+      if (!letter) {
+        unrecognized.push(file.name);
+        continue;
+      }
+      if (seenLetters.has(letter)) {
+        duplicateInBatch.push(`${file.name} (${letter})`);
+        continue;
+      }
+      seenLetters.add(letter);
+      items.push({ assetId: `init-${letter.toLowerCase()}`, letter, file });
+    }
+
+    if (unrecognized.length > 0) {
+      pushToast(
+        'warn',
+        `Skipped ${unrecognized.length} file(s) without an A–Z letter in filename (e.g. A.png or init-a.svg): ${unrecognized.slice(0, 3).join(', ')}`,
+      );
+    }
+    if (duplicateInBatch.length > 0) {
+      pushToast(
+        'warn',
+        `Ignored duplicate letter file(s) in selection: ${duplicateInBatch.slice(0, 3).join(', ')}`,
+      );
+    }
+    if (items.length === 0) return;
+
+    const existingSet = new Set(initials);
+    const conflicts = items.filter((item) => existingSet.has(item.assetId));
+    const fresh = items.filter((item) => !existingSet.has(item.assetId));
+
+    if (conflicts.length > 0) {
+      setPendingOverwrite({ kind: 'initials', items, conflicts, fresh });
+      return;
+    }
+    void commitInitialsUpload(items, false);
+  };
+
+  return (
+    <>
+      <QDialog
+        open={assetsOpen}
+        onOpenChange={setAssetsOpen}
+        title={t('assets.title')}
+        size="lg"
+        testId="assets-dialog"
+        footer={
+          <QButton variant="primary" size="sm" onClick={() => setAssetsOpen(false)}>
+            {t('common.close')}
+          </QButton>
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div className={styles.assetNote}>
+            {isNative ? t('assets.nativeNote') : t('assets.browserNote')}
+          </div>
+
+          {/* 1. Book Fonts */}
+          <section className={styles.assetSection}>
+            <div className={styles.blockCardHeader}>
+              <div>
+                <strong className={styles.ribbonRow}>
+                  <Type size={15} /> {t('assets.fontsSection')}
+                </strong>
+                <span className={styles.optHint}>{t('assets.fontsHint')}</span>
+              </div>
+              <div>
+                <input
+                  ref={fontInputRef}
+                  type="file"
+                  accept=".ttf,.otf,.ttc"
+                  data-testid="assets-font-file"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) handleFontFile(file);
+                    e.target.value = '';
+                  }}
+                />
+                <QButton
+                  variant="secondary"
+                  size="xs"
+                  icon={<Upload size={13} />}
+                  testId="assets-upload-font"
+                  onClick={() => fontInputRef.current?.click()}
+                >
+                  {t('assets.uploadFont')}
+                </QButton>
+              </div>
             </div>
-            <div>
+
+            <div className={styles.formRow}>
+              {(localAssets?.loaded_font_families ?? []).map((fam) => (
+                <QBadge key={fam} tone="accent">
+                  {fam}
+                </QBadge>
+              ))}
+            </div>
+
+            {canRemove && fonts.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {fonts.map((f) => (
+                  <div key={f} className={styles.diagRow}>
+                    <span>{f}</span>
+                    <QButton
+                      variant="ghost"
+                      size="xs"
+                      icon={<Trash2 size={12} />}
+                      ariaLabel={`Remove font ${f}`}
+                      onClick={() => void removeLocalAsset('fonts', f)}
+                    >
+                      {t('common.remove')}
+                    </QButton>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <QSeparator />
+
+          {/* 2. Scene-Break Ornaments */}
+          <section className={styles.assetSection}>
+            <div className={styles.blockCardHeader}>
+              <div>
+                <strong className={styles.ribbonRow}>
+                  <Sparkles size={15} /> {t('assets.ornamentsSection')}
+                </strong>
+                <span className={styles.optHint}>{t('assets.ornamentsHint')}</span>
+              </div>
+            </div>
+
+            <div className={styles.formRow} style={{ alignItems: 'flex-end' }}>
+              <QInput
+                label={t('assets.ornamentNameLabel')}
+                value={ornamentId}
+                onChange={setOrnamentId}
+                placeholder="e.g. fleuron (optional)"
+                testId="assets-craft-id"
+              />
               <input
-                ref={fontInputRef}
+                ref={ornamentInputRef}
                 type="file"
-                accept=".ttf,.otf,.ttc"
+                accept=".png,.svg,.jpg,.jpeg,.webp"
+                data-testid="assets-ornament-file"
                 style={{ display: 'none' }}
                 onChange={(e) => {
                   const file = e.target.files?.[0];
-                  if (file) void registerUserFont(file);
+                  if (file) handleOrnamentFile(file);
                   e.target.value = '';
                 }}
               />
               <QButton
                 variant="secondary"
-                size="xs"
+                size="sm"
                 icon={<Upload size={13} />}
-                testId="assets-upload-font"
-                onClick={() => fontInputRef.current?.click()}
+                testId="assets-upload-craft"
+                onClick={() => ornamentInputRef.current?.click()}
               >
-                {t('assets.uploadFont')}
+                {t('assets.uploadAsset')}
               </QButton>
             </div>
-          </div>
 
-          <div className={styles.formRow}>
-            {(localAssets?.loaded_font_families ?? []).map((fam) => (
-              <QBadge key={fam} tone="accent">
-                {fam}
-              </QBadge>
-            ))}
-          </div>
-
-          {canRemove && (localAssets?.fonts ?? []).length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              {(localAssets?.fonts ?? []).map((f) => (
-                <div key={f} className={styles.diagRow}>
-                  <span>{f}</span>
-                  <QButton
-                    variant="ghost"
-                    size="xs"
-                    icon={<Trash2 size={12} />}
-                    ariaLabel={`Remove font ${f}`}
-                    onClick={() => void removeLocalAsset('fonts', f)}
-                  >
-                    {t('common.remove')}
-                  </QButton>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <QSeparator />
-
-        {/* 2. Scene-Break Ornaments */}
-        <section className={styles.assetSection}>
-          <div className={styles.blockCardHeader}>
-            <div>
-              <strong className={styles.ribbonRow}>
-                <Sparkles size={15} /> {t('assets.ornamentsSection')}
-              </strong>
-              <span className={styles.optHint}>{t('assets.ornamentsHint')}</span>
-            </div>
-          </div>
-
-          <div className={styles.formRow} style={{ alignItems: 'flex-end' }}>
-            <QInput
-              label={t('assets.ornamentNameLabel')}
-              value={ornamentId}
-              onChange={setOrnamentId}
-              placeholder="e.g. fleuron (optional)"
-              testId="assets-craft-id"
-            />
-            <input
-              ref={ornamentInputRef}
-              type="file"
-              accept=".png,.svg,.jpg,.jpeg,.webp"
-              data-testid="assets-ornament-file"
-              style={{ display: 'none' }}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                const cleanId =
-                  ornamentId.trim() ||
-                  file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '-');
-                if (!cleanId) {
-                  pushToast('warn', 'Enter a short name first');
-                } else {
-                  void registerCraftAsset('ornaments', cleanId, file);
-                  setOrnamentId('');
-                }
-                e.target.value = '';
-              }}
-            />
-            <QButton
-              variant="secondary"
-              size="sm"
-              icon={<Upload size={13} />}
-              testId="assets-upload-craft"
-              onClick={() => ornamentInputRef.current?.click()}
-            >
-              {t('assets.uploadAsset')}
-            </QButton>
-          </div>
-
-          {ornaments.length === 0 ? (
-            <span className={styles.optHint}>{t('assets.empty')}</span>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {ornaments.map((id) => {
-                const isUsed = activeOrnament === id;
-                return (
-                  <div key={id} className={styles.diagRow}>
-                    <code>{id}</code>
-                    <div className={styles.ribbonRow}>
-                      {structure && (
-                        <QButton
-                          variant={isUsed ? 'primary' : 'secondary'}
-                          size="xs"
-                          icon={isUsed ? <Check size={12} /> : undefined}
-                          onClick={() =>
-                            void updateTypography({ scene_break_asset: isUsed ? null : id })
-                          }
-                        >
-                          {isUsed ? t('assets.activeInBook') : t('assets.useInBook')}
-                        </QButton>
-                      )}
-                      {canRemove && (
-                        <QButton
-                          variant="ghost"
-                          size="xs"
-                          ariaLabel={`Remove ornament ${id}`}
-                          icon={<Trash2 size={12} />}
-                          onClick={() => void removeLocalAsset('ornaments', id)}
-                        />
-                      )}
+            {ornaments.length === 0 ? (
+              <span className={styles.optHint}>{t('assets.empty')}</span>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {ornaments.map((id) => {
+                  const isUsed = activeOrnament === id;
+                  return (
+                    <div key={id} className={styles.diagRow}>
+                      <code>{id}</code>
+                      <div className={styles.ribbonRow}>
+                        {structure && (
+                          <QButton
+                            variant={isUsed ? 'primary' : 'secondary'}
+                            size="xs"
+                            icon={isUsed ? <Check size={12} /> : undefined}
+                            onClick={() =>
+                              void updateTypography({ scene_break_asset: isUsed ? null : id })
+                            }
+                          >
+                            {isUsed ? t('assets.activeInBook') : t('assets.useInBook')}
+                          </QButton>
+                        )}
+                        {canRemove && (
+                          <QButton
+                            variant="ghost"
+                            size="xs"
+                            ariaLabel={`Remove ornament ${id}`}
+                            icon={<Trash2 size={12} />}
+                            onClick={() => void removeLocalAsset('ornaments', id)}
+                          />
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        <QSeparator />
-
-        {/* 3. Woodcut Initials (A–Z) */}
-        <section className={styles.assetSection}>
-          <div className={styles.blockCardHeader}>
-            <div>
-              <strong className={styles.ribbonRow}>
-                <Sparkles size={15} /> {t('assets.initialsSection')}
-              </strong>
-              <span className={styles.optHint}>{t('assets.initialsHint')}</span>
-            </div>
-            {structure && initials.length > 0 && (
-              <QButton
-                variant={woodcutActive ? 'primary' : 'secondary'}
-                size="xs"
-                icon={woodcutActive ? <Check size={12} /> : undefined}
-                onClick={() => void applyWoodcutDropCaps()}
-              >
-                {woodcutActive ? t('assets.woodcutActive') : t('assets.enableWoodcut')}
-              </QButton>
+                  );
+                })}
+              </div>
             )}
-          </div>
+          </section>
 
-          <div className={styles.formRow} style={{ alignItems: 'flex-end' }}>
-            <QSelect
-              label={t('assets.initialLetter')}
-              value={initialLetter}
-              minWidth={76}
-              options={INITIAL_LETTERS.map((ch) => ({ value: ch, label: ch }))}
-              onChange={setInitialLetter}
-            />
-            <input
-              ref={initialInputRef}
-              type="file"
-              accept=".png,.svg,.jpg,.jpeg,.webp"
-              data-testid="assets-initial-file"
-              style={{ display: 'none' }}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                void registerCraftAsset('initials', `init-${initialLetter.toLowerCase()}`, file);
-                e.target.value = '';
-              }}
-            />
-            <QButton
-              variant="secondary"
-              size="sm"
-              icon={<Upload size={13} />}
-              testId="assets-upload-initial"
-              onClick={() => initialInputRef.current?.click()}
-            >
-              {t('assets.uploadInitial', { letter: initialLetter })}
-            </QButton>
-          </div>
+          <QSeparator />
 
-          {initials.length === 0 ? (
-            <span className={styles.optHint}>{t('assets.empty')}</span>
-          ) : (
-            <div className={styles.formRow}>
-              {initials.map((id) => (
-                <div key={id} className={styles.diagRow} style={{ gap: 8 }}>
-                  <QBadge tone="accent">{inferLetter(id) ?? '?'}</QBadge>
-                  <code>{id}</code>
-                  {canRemove && (
-                    <QButton
-                      variant="ghost"
-                      size="xs"
-                      ariaLabel={`Remove initial ${id}`}
-                      icon={<Trash2 size={12} />}
-                      onClick={() => void removeLocalAsset('initials', id)}
-                    />
-                  )}
-                </div>
-              ))}
+          {/* 3. Woodcut Initials (A–Z) */}
+          <section className={styles.assetSection}>
+            <div className={styles.blockCardHeader}>
+              <div>
+                <strong className={styles.ribbonRow}>
+                  <Sparkles size={15} /> {t('assets.initialsSection')}
+                </strong>
+                <span className={styles.optHint}>{t('assets.initialsHint')}</span>
+              </div>
+              {structure && initials.length > 0 && (
+                <QButton
+                  variant={woodcutActive ? 'primary' : 'secondary'}
+                  size="xs"
+                  icon={woodcutActive ? <Check size={12} /> : undefined}
+                  onClick={() => void applyWoodcutDropCaps()}
+                >
+                  {woodcutActive ? t('assets.woodcutActive') : t('assets.enableWoodcut')}
+                </QButton>
+              )}
             </div>
-          )}
-        </section>
-      </div>
-    </QDialog>
+
+            <div className={styles.formRow} style={{ alignItems: 'flex-end' }}>
+              <QSelect
+                label={t('assets.initialLetter')}
+                value={initialLetter}
+                minWidth={76}
+                options={INITIAL_LETTERS.map((ch) => ({ value: ch, label: ch }))}
+                onChange={setInitialLetter}
+              />
+              <input
+                ref={initialInputRef}
+                type="file"
+                accept=".png,.svg,.jpg,.jpeg,.webp"
+                data-testid="assets-initial-file"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) handleSingleInitialFile(file);
+                  e.target.value = '';
+                }}
+              />
+              <QButton
+                variant="secondary"
+                size="sm"
+                icon={<Upload size={13} />}
+                testId="assets-upload-initial"
+                onClick={() => initialInputRef.current?.click()}
+              >
+                {t('assets.uploadInitial', { letter: initialLetter })}
+              </QButton>
+
+              <input
+                ref={bulkInitialsInputRef}
+                type="file"
+                multiple
+                accept=".png,.svg,.jpg,.jpeg,.webp"
+                data-testid="assets-initials-bulk-file"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    handleBulkInitialFiles(e.target.files);
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <QButton
+                variant="secondary"
+                size="sm"
+                icon={<Upload size={13} />}
+                testId="assets-bulk-upload-initials"
+                onClick={() => bulkInitialsInputRef.current?.click()}
+              >
+                {t('assets.bulkUploadInitials')}
+              </QButton>
+            </div>
+
+            {initials.length === 0 ? (
+              <span className={styles.optHint}>{t('assets.empty')}</span>
+            ) : (
+              <div className={styles.formRow}>
+                {initials.map((id) => (
+                  <div key={id} className={styles.diagRow} style={{ gap: 8 }}>
+                    <QBadge tone="accent">{inferLetter(id) ?? '?'}</QBadge>
+                    <code>{id}</code>
+                    {canRemove && (
+                      <QButton
+                        variant="ghost"
+                        size="xs"
+                        ariaLabel={`Remove initial ${id}`}
+                        icon={<Trash2 size={12} />}
+                        onClick={() => void removeLocalAsset('initials', id)}
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      </QDialog>
+
+      {/* Overwrite Confirmation Dialog */}
+      <QDialog
+        open={Boolean(pendingOverwrite)}
+        onOpenChange={(open) => {
+          if (!open) setPendingOverwrite(null);
+        }}
+        title={t('assets.overwriteTitle')}
+        size="sm"
+        testId="assets-overwrite-confirm"
+        footer={
+          pendingOverwrite && (
+            <>
+              <QButton variant="secondary" size="sm" onClick={() => setPendingOverwrite(null)}>
+                {t('common.cancel')}
+              </QButton>
+              {pendingOverwrite.kind === 'initials' && pendingOverwrite.fresh.length > 0 && (
+                <QButton
+                  variant="secondary"
+                  size="sm"
+                  testId="skip-assets-overwrite"
+                  onClick={() => {
+                    const fresh = pendingOverwrite.fresh;
+                    setPendingOverwrite(null);
+                    void commitInitialsUpload(fresh, false);
+                  }}
+                >
+                  {t('assets.skipExisting', { count: pendingOverwrite.fresh.length })}
+                </QButton>
+              )}
+              <QButton
+                variant="primary"
+                size="sm"
+                testId="confirm-assets-overwrite"
+                onClick={() => {
+                  const target = pendingOverwrite;
+                  setPendingOverwrite(null);
+                  if (target.kind === 'font') {
+                    void registerUserFont(target.file, true);
+                  } else if (target.kind === 'ornament') {
+                    void registerCraftAsset('ornaments', target.assetId, target.file, true);
+                    setOrnamentId('');
+                  } else {
+                    void commitInitialsUpload(target.items, true);
+                  }
+                }}
+              >
+                {t('assets.replaceAll')}
+              </QButton>
+            </>
+          )
+        }
+      >
+        {pendingOverwrite && (
+          <p className={styles.preflightLead}>
+            {pendingOverwrite.kind === 'font'
+              ? t('assets.overwriteSingle', {
+                  id: pendingOverwrite.existingName,
+                  file: pendingOverwrite.file.name,
+                })
+              : pendingOverwrite.kind === 'ornament'
+                ? t('assets.overwriteSingle', {
+                    id: pendingOverwrite.assetId,
+                    file: pendingOverwrite.file.name,
+                  })
+                : pendingOverwrite.items.length === 1
+                  ? t('assets.overwriteSingle', {
+                      id: pendingOverwrite.items[0].assetId,
+                      file: pendingOverwrite.items[0].file.name,
+                    })
+                  : t('assets.overwriteBulk', {
+                      count: pendingOverwrite.conflicts.length,
+                      ids: pendingOverwrite.conflicts.map((c) => c.letter).join(', '),
+                    })}
+          </p>
+        )}
+      </QDialog>
+    </>
   );
 }

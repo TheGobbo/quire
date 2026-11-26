@@ -286,9 +286,17 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('listFontFamilies');
   }
 
-  async registerUserFont(filename: string, bytes: Uint8Array): Promise<string[]> {
+  async registerUserFont(
+    filename: string,
+    bytes: Uint8Array,
+    overwrite = true,
+  ): Promise<string[]> {
     const copy = new Uint8Array(bytes);
-    const families = await this.call<string[]>('registerUserFont', [filename, copy], [copy.buffer]);
+    const families = await this.call<string[]>(
+      'registerUserFont',
+      [filename, copy, overwrite],
+      [copy.buffer],
+    );
     await saveBrowserAsset('fonts', filename, 'font/ttf', bytes);
     return families;
   }
@@ -298,10 +306,15 @@ export class WasmWorkerQuireClient implements QuireClient {
     assetId: string,
     filename: string,
     bytes: Uint8Array,
+    overwrite = true,
   ): Promise<void> {
     const mime = guessImageMime(filename);
     const copy = new Uint8Array(bytes);
-    await this.call('registerCraftAsset', [category, assetId, mime, copy], [copy.buffer]);
+    await this.call(
+      'registerCraftAsset',
+      [category, assetId, mime, copy, overwrite],
+      [copy.buffer],
+    );
     await saveBrowserAsset(category, assetId, mime, bytes);
   }
 

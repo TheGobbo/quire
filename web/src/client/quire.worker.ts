@@ -329,7 +329,12 @@ async function handleCall(
       return { value: JSON.parse(s.font_families()) };
     }
     case 'registerUserFont': {
-      const [filename, bytes] = args as [string, Uint8Array];
+      const [filename, bytes, overwrite = true] = args as [string, Uint8Array, boolean?];
+      if (!overwrite && registeredUserFonts.has(filename)) {
+        throw new Error(
+          `font '${filename}' already exists in local library; pass overwrite: true or remove it first`,
+        );
+      }
       const faces = s.add_user_font_bytes(filename, bytes);
       if (faces === 0) {
         throw new Error('No valid TTF/OTF/TTC font faces found in file');
@@ -338,12 +343,18 @@ async function handleCall(
       return { value: JSON.parse(s.font_families()) };
     }
     case 'registerCraftAsset': {
-      const [category, assetId, mime, bytes] = args as [
+      const [category, assetId, mime, bytes, overwrite = true] = args as [
         'initials' | 'ornaments',
         string,
         string,
         Uint8Array,
+        boolean?,
       ];
+      if (!overwrite && registeredCustomAssets[category].has(assetId)) {
+        throw new Error(
+          `asset '${assetId}' already exists in ${category}; pass overwrite: true or remove it first`,
+        );
+      }
       // Validate image upfront even before a book is open (matches Native local_assets).
       s.validate_image_asset(mime, bytes);
       registeredCustomAssets[category].set(assetId, { mime, bytes });

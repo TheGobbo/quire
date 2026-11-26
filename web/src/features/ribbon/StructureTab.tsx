@@ -1,12 +1,18 @@
 import { FolderPlus, FolderMinus, Pencil, Scissors, Split } from '@/ui/icons';
 import { useMemo, useState } from 'react';
 import type { NodeKind } from '@/client/types';
-import { collectLeafIds, findNodeSummary } from '@/state/structureTree';
+import {
+  collectLeafIds,
+  collectSiblingGroups,
+  findNodeSummary,
+  findParentId,
+} from '@/state/structureTree';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import {
   QBadge,
   QButton,
+  QCheckbox,
   QDialog,
   QInput,
   QSelect,
@@ -17,7 +23,7 @@ import {
 import styles from '@/components/studio.module.css';
 
 export function StructureTab() {
-  const { t, tp } = useI18n();
+  const { t, tp, formatNumber } = useI18n();
   const {
     structure,
     selectedNodeId,
@@ -33,7 +39,8 @@ export function StructureTab() {
   const [groupOpen, setGroupOpen] = useState(false);
   const [groupKind, setGroupKind] = useState<'part' | 'volume' | 'book'>('volume');
   const [groupTitle, setGroupTitle] = useState('');
-  const [groupMemberText, setGroupMemberText] = useState('');
+  const [groupParentId, setGroupParentId] = useState<number | null>(null);
+  const [groupSelectedIds, setGroupSelectedIds] = useState<number[]>([]);
 
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameTitle, setRenameTitle] = useState('');
@@ -44,6 +51,32 @@ export function StructureTab() {
     () => (structure ? findNodeSummary(structure.tree, selectedNodeId) : null),
     [structure, selectedNodeId],
   );
+  const siblingGroups = useMemo(
+    () => (structure ? collectSiblingGroups(structure.tree) : []),
+    [structure],
+  );
+  const activeSiblingGroup = useMemo(
+    () => siblingGroups.find((g) => g.parentId === groupParentId) ?? siblingGroups[0] ?? null,
+    [siblingGroups, groupParentId],
+  );
+  const groupSelectionInfo = useMemo(() => {
+    const children = activeSiblingGroup?.children ?? [];
+    const selSet = new Set(groupSelectedIds);
+    const positions: number[] = [];
+    children.forEach((child, idx) => {
+      if (selSet.has(child.id)) positions.push(idx);
+    });
+    const minPos = positions.length > 0 ? positions[0] : -1;
+    const maxPos = positions.length > 0 ? positions[positions.length - 1] : -1;
+    const isContiguous = positions.length > 0 && maxPos - minPos + 1 === positions.length;
+    const orderedIds = positions.map((p) => children[p].id);
+    const rangeIds =
+      minPos >= 0 && maxPos >= minPos
+        ? children.slice(minPos, maxPos + 1).map((c) => c.id)
+        : [];
+    return { positions, minPos, maxPos, isContiguous, orderedIds, rangeIds };
+  }, [activeSiblingGroup, groupSelectedIds]);
+
   const isSelectedContainer = Boolean(selectedNode && selectedNode.children.length > 0);
   const boilerplateCount = structure?.boilerplate_candidates.length ?? 0;
 
@@ -126,7 +159,9 @@ export function StructureTab() {
             testId="ribbon-group-nodes"
             onClick={() => {
               setGroupTitle('Volume 1');
-              setGroupMemberText(selectedNodeId !== null ? String(selectedNodeId) : '');
+              const parentId = structure ? findParentId(structure.tree, selectedNodeId) : null;
+              setGroupParentId(parentId);
+              setGroupSelectedIds(selectedNodeId !== null ? [selectedNodeId] : []);
               setGroupOpen(true);
             }}
           >
@@ -184,14 +219,11 @@ export function StructureTab() {
             </QButton>
             <QButton
               variant="primary"
+              disabled={!groupTitle.trim() || !groupSelectionInfo.isContiguous}
               testId="confirm-group-nodes"
               onClick={async () => {
-                const ids = groupMemberText
-                  .split(/[,\s]+/)
-                  .map((x) => Number(x.trim()))
-                  .filter((n) => Number.isInteger(n) && n > 0);
-                if (ids.length > 0 && groupTitle.trim()) {
-                  await organizeGroup(groupKind, groupTitle.trim(), ids);
+                if (groupSelectionInfo.isContiguous && groupTitle.trim()) {
+                  await organizeGroup(groupKind, groupTitle.trim(), groupSelectionInfo.orderedIds);
                   setGroupOpen(false);
                 }
               }}
@@ -205,6 +237,7 @@ export function StructureTab() {
           <QSelect<'part' | 'volume' | 'book'>
             label={t('structure.nodeKind')}
             value={groupKind}
+            testId="group-kind-select"
             onChange={setGroupKind}
             options={[
               { value: 'volume', label: 'Volume' },
@@ -212,14 +245,89 @@ export function StructureTab() {
               { value: 'book', label: 'Book' },
             ]}
           />
-          <QInput label={t('structure.nodeTitle')} value={groupTitle} onChange={setGroupTitle} />
+          <QInput
+            label={t('structure.nodeTitle')}
+            value={groupTitle}
+            testId="group-title-input"
+            onChange={setGroupTitle}
+          />
         </div>
-        <QInput
-          label={t('structure.volumeNodes')}
-          value={groupMemberText}
-          placeholder="e.g. 2, 3, 4"
-          onChange={setGroupMemberText}
-        />
+
+        {siblingGroups.length > 1 && (
+          <QSelect
+            label={t('structure.groupParent')}
+            value={groupParentId === null ? 'root' : String(groupParentId)}
+            testId="select-group-parent"
+            options={siblingGroups.map((g) => ({
+              value: g.parentId === null ? 'root' : String(g.parentId),
+              label: `${g.label} (${g.children.length})`,
+            }))}
+            onChange={(val) => {
+              setGroupParentId(val === 'root' ? null : Number(val));
+              setGroupSelectedIds([]);
+            }}
+          />
+        )}
+
+        <div className={styles.nodePicker}>
+          <div className={styles.nodePickerHead}>
+            <span className={styles.optLabel}>{t('structure.groupMembers')}</span>
+            <QBadge tone={groupSelectionInfo.isContiguous ? 'accent' : 'neutral'}>
+              {groupSelectionInfo.orderedIds.length} selected
+            </QBadge>
+          </div>
+
+          {groupSelectionInfo.positions.length > 1 && !groupSelectionInfo.isContiguous && (
+            <div className={styles.nodePickerAlert} role="alert" data-testid="group-gap-warning">
+              <span>Grouped nodes must be contiguous in reading order.</span>
+              <QButton
+                variant="secondary"
+                size="xs"
+                testId="btn-fill-group-range"
+                onClick={() => setGroupSelectedIds(groupSelectionInfo.rangeIds)}
+              >
+                Fill range ({groupSelectionInfo.rangeIds.length} nodes)
+              </QButton>
+            </div>
+          )}
+
+          <div className={styles.nodePickerList} data-testid="group-node-picker">
+            {(activeSiblingGroup?.children ?? []).map((child) => {
+              const checked = groupSelectedIds.includes(child.id);
+              return (
+                <div
+                  key={child.id}
+                  className={`${styles.nodePickerRow} ${checked ? styles.nodePickerRowActive : ''}`}
+                >
+                  <div className={styles.nodePickerMain}>
+                    <QCheckbox
+                      label={child.title}
+                      checked={checked}
+                      testId={`group-member-${child.id}`}
+                      onChange={(nextChecked) => {
+                        setGroupSelectedIds((prev) =>
+                          nextChecked
+                            ? prev.includes(child.id)
+                              ? prev
+                              : [...prev, child.id]
+                            : prev.filter((id) => id !== child.id),
+                        );
+                      }}
+                    />
+                  </div>
+                  <div className={styles.nodePickerMeta}>
+                    <QBadge tone="neutral">{child.kind.replace('_', ' ')}</QBadge>
+                    <span>
+                      {child.children.length > 0
+                        ? `${child.children.length} items`
+                        : `${formatNumber(child.word_count)} w`}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       </QDialog>
 
       {/* Rename / Reclassify Node Dialog */}

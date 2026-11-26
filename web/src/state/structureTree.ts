@@ -1,5 +1,17 @@
 import type { NodeSummary } from '@/client/types';
 
+export interface LeafNodeEntry {
+  node: NodeSummary;
+  /** Titles of enclosing literary containers (e.g. ["Part I", "Book 1"]). */
+  ancestors: string[];
+}
+
+export interface SiblingGroup {
+  parentId: number | null;
+  label: string;
+  children: NodeSummary[];
+}
+
 /** Depth-first lookup of a literary node by id. */
 export function findNodeSummary(nodes: NodeSummary[], id: number | null): NodeSummary | null {
   if (id === null) return null;
@@ -18,4 +30,56 @@ export function collectLeafIds(nodes: NodeSummary[], out: number[] = []): number
     collectLeafIds(n.children, out);
   }
   return out;
+}
+
+/** Content-bearing (leaf) nodes with container breadcrumbs in reading order. */
+export function collectLeafNodes(
+  nodes: NodeSummary[],
+  ancestors: string[] = [],
+  out: LeafNodeEntry[] = [],
+): LeafNodeEntry[] {
+  for (const n of nodes) {
+    if (n.block_count > 0 || n.children.length === 0) {
+      out.push({ node: n, ancestors });
+    }
+    if (n.children.length > 0) {
+      collectLeafNodes(n.children, [...ancestors, n.title], out);
+    }
+  }
+  return out;
+}
+
+/** Sibling lists at the top level and inside every container node. */
+export function collectSiblingGroups(nodes: NodeSummary[]): SiblingGroup[] {
+  const groups: SiblingGroup[] = [{ parentId: null, label: 'Top level', children: nodes }];
+  const walk = (list: NodeSummary[], prefix: string[]) => {
+    for (const n of list) {
+      if (n.children.length > 0) {
+        const path = [...prefix, n.title];
+        groups.push({ parentId: n.id, label: path.join(' › '), children: n.children });
+        walk(n.children, path);
+      }
+    }
+  };
+  walk(nodes, []);
+  return groups;
+}
+
+/** Parent container id for `targetId` (`null` if at top level or not found). */
+export function findParentId(
+  nodes: NodeSummary[],
+  targetId: number | null,
+  parentId: number | null = null,
+): number | null {
+  if (targetId === null) return null;
+  for (const n of nodes) {
+    if (n.id === targetId) return parentId;
+    if (n.children.length > 0) {
+      const found = findParentId(n.children, targetId, n.id);
+      if (found !== null || n.children.some((c) => c.id === targetId)) {
+        return found;
+      }
+    }
+  }
+  return null;
 }

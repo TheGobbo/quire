@@ -1,13 +1,15 @@
-import { Eraser, Image as ImageIcon, Play, Sparkles, X } from '@/ui/icons';
-import { useState } from 'react';
-import type { NudgeReport } from '@/client/types';
+import { Eraser, Image as ImageIcon, Play, SlidersHorizontal, Sparkles, Trash2, X } from '@/ui/icons';
+import { useEffect, useMemo, useState } from 'react';
+import type { ChapterOverride, NudgeReport } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
+import { collectLeafNodes } from '@/state/structureTree';
 import { type InspectorTabId, type RibbonTabId, useStudio } from '@/state/studioStore';
 import {
   QBadge,
   QButton,
   QNumberInput,
+  QSelect,
   QTabs,
   QTabsList,
   QTabsPanel,
@@ -118,6 +120,110 @@ function parseWarning(raw: string): ParsedWarning {
   return { text: raw, actions: [] };
 }
 
+function ChapterOverrideEditor({
+  nodeId,
+  saved,
+  initials,
+  onSave,
+  onClear,
+}: {
+  nodeId: number;
+  saved: ChapterOverride | undefined;
+  initials: string[];
+  onSave: (override: ChapterOverride | null) => Promise<void>;
+  onClear: () => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [leadingDelta, setLeadingDelta] = useState(saved?.leading_delta_pt ?? 0);
+  const [trackingEm, setTrackingEm] = useState(saved?.tracking_em ?? 0);
+  const [dropCapAsset, setDropCapAsset] = useState(saved?.drop_cap_asset ?? '');
+  const [busy, setBusy] = useState(false);
+
+  const dropCapOptions = [
+    { value: '', label: t('inspector.overrideDefault') },
+    ...initials.map((id) => ({ value: id, label: id })),
+  ];
+  if (dropCapAsset && !initials.includes(dropCapAsset)) {
+    dropCapOptions.push({ value: dropCapAsset, label: dropCapAsset });
+  }
+
+  const isDefault =
+    Math.abs(leadingDelta) < 1e-6 && Math.abs(trackingEm) < 1e-6 && !dropCapAsset.trim();
+
+  const handleApply = async () => {
+    setBusy(true);
+    try {
+      await onSave(
+        isDefault
+          ? null
+          : {
+              leading_delta_pt: leadingDelta,
+              tracking_em: trackingEm,
+              drop_cap_asset: dropCapAsset.trim() || null,
+            },
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className={styles.overrideFormRow} data-testid={`override-editor-${nodeId}`}>
+      <QNumberInput
+        label={t('inspector.overrideLeading')}
+        value={leadingDelta}
+        min={-4}
+        max={4}
+        step={0.05}
+        unit="pt"
+        width={54}
+        testId="override-leading-delta"
+        onChange={setLeadingDelta}
+      />
+      <QNumberInput
+        label={t('inspector.overrideTracking')}
+        value={trackingEm}
+        min={-0.1}
+        max={0.2}
+        step={0.005}
+        unit="em"
+        width={58}
+        testId="override-tracking-em"
+        onChange={setTrackingEm}
+      />
+      <QSelect
+        label={t('inspector.overrideDropCap')}
+        value={dropCapAsset}
+        minWidth={144}
+        testId="override-drop-cap"
+        options={dropCapOptions}
+        onChange={setDropCapAsset}
+      />
+      <QButton
+        variant="primary"
+        size="xs"
+        disabled={busy}
+        testId="override-apply-btn"
+        onClick={() => void handleApply()}
+      >
+        {t('common.apply')}
+      </QButton>
+      {saved && (
+        <QButton
+          variant="ghost"
+          size="xs"
+          disabled={busy}
+          icon={<Eraser size={12} />}
+          testId="override-reset-btn"
+          onClick={() => void onClear()}
+        >
+          {t('common.reset')}
+        </QButton>
+      )}
+    </div>
+  );
+}
+
 export function InspectorDrawer() {
   const { t, tp, formatNumber } = useI18n();
   const {
@@ -127,9 +233,12 @@ export function InspectorDrawer() {
     setInspectorTab,
     structure,
     activeVolumeId,
+    selectedNodeId,
     diagnostics,
     imposedOutput,
     images,
+    localAssets,
+    refreshAssets,
     volumeSettings,
     compileActiveVolume,
     selectNode,
@@ -147,6 +256,22 @@ export function InspectorDrawer() {
   const [maxTrackingEm, setMaxTrackingEm] = useState(0.01);
   const [nudgeEntry, setNudgeEntry] = useState<{ key: string; report: NudgeReport } | null>(null);
   const [nudgeBusy, setNudgeBusy] = useState(false);
+  const [pickedOverrideNodeId, setPickedOverrideNodeId] = useState<number | null>(null);
+
+  const chapterEntries = useMemo(
+    () => (structure ? collectLeafNodes(structure.tree) : []),
+    [structure],
+  );
+  const chapterTitleById = useMemo(
+    () => new Map(chapterEntries.map((e) => [e.node.id, e.node.title])),
+    [chapterEntries],
+  );
+
+  useEffect(() => {
+    if (inspectorOpen && inspectorTab === 'overrides' && !localAssets) {
+      void refreshAssets();
+    }
+  }, [inspectorOpen, inspectorTab, localAssets, refreshAssets]);
 
   const projectKey = `${structure?.title ?? ''}:${activeVolumeId}:${structure?.total_nodes ?? 0}`;
   const nudgePreview = nudgeEntry?.key === projectKey ? nudgeEntry.report : null;
@@ -165,7 +290,19 @@ export function InspectorDrawer() {
     ...(diagnostics?.warnings ?? []),
     ...(imposedOutput?.warnings ?? []),
   ];
-  const overrideCount = Object.keys(volumeSettings?.layout.chapter_overrides ?? {}).length;
+  const chapterOverrides = volumeSettings?.layout.chapter_overrides ?? {};
+  const overrideEntries = Object.entries(chapterOverrides);
+  const overrideCount = overrideEntries.length;
+
+  const activeOverrideNodeId =
+    (pickedOverrideNodeId !== null && chapterTitleById.has(pickedOverrideNodeId)
+      ? pickedOverrideNodeId
+      : null) ??
+    (selectedNodeId !== null && chapterTitleById.has(selectedNodeId) ? selectedNodeId : null) ??
+    chapterEntries[0]?.node.id ??
+    null;
+  const activeSavedOverride =
+    activeOverrideNodeId !== null ? chapterOverrides[String(activeOverrideNodeId)] : undefined;
 
   const handleNudge = async (dryRun: boolean) => {
     setNudgeBusy(true);
@@ -207,6 +344,9 @@ export function InspectorDrawer() {
             </QTabsTab>
             <QTabsTab value="images" testId="inspector-tab-images">
               {t('inspector.tab.images')} ({imageWarnings.length})
+            </QTabsTab>
+            <QTabsTab value="overrides" testId="inspector-tab-overrides">
+              {t('inspector.tab.overrides')} ({overrideCount})
             </QTabsTab>
             <QTabsTab value="warnings" testId="inspector-tab-warnings">
               {t('inspector.tab.warnings')} ({allWarnings.length})
@@ -326,6 +466,18 @@ export function InspectorDrawer() {
                   <QButton
                     variant="ghost"
                     size="xs"
+                    icon={<SlidersHorizontal size={12} />}
+                    testId={`trailing-tune-${item.node_id}`}
+                    onClick={() => {
+                      setPickedOverrideNodeId(item.node_id);
+                      setInspectorTab('overrides');
+                    }}
+                  >
+                    {t('inspector.overrideTune')}
+                  </QButton>
+                  <QButton
+                    variant="ghost"
+                    size="xs"
                     onClick={() => {
                       setActiveSpreadPage(item.page);
                       setCanvasView('spread');
@@ -419,6 +571,120 @@ export function InspectorDrawer() {
                 </QButton>
               </div>
             ))
+          )}
+        </QTabsPanel>
+
+        <QTabsPanel value="overrides" className={styles.inspectorBody}>
+          {chapterEntries.length === 0 ? (
+            <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
+              {t('inspector.overridesEmpty')}
+            </div>
+          ) : (
+            <>
+              <div className={styles.overrideFormRow}>
+                <QSelect
+                  label={t('inspector.overrideChapter')}
+                  value={activeOverrideNodeId !== null ? String(activeOverrideNodeId) : ''}
+                  minWidth={210}
+                  testId="override-chapter-select"
+                  options={chapterEntries.map(({ node }) => {
+                    const hasOv = Boolean(chapterOverrides[String(node.id)]);
+                    return {
+                      value: String(node.id),
+                      label: hasOv ? `${node.title} ★` : node.title,
+                    };
+                  })}
+                  onChange={(val) => setPickedOverrideNodeId(Number(val))}
+                />
+
+                {activeOverrideNodeId !== null && (
+                  <ChapterOverrideEditor
+                    key={`${activeVolumeId}-${activeOverrideNodeId}-${activeSavedOverride?.leading_delta_pt ?? 0}-${activeSavedOverride?.tracking_em ?? 0}-${activeSavedOverride?.drop_cap_asset ?? ''}`}
+                    nodeId={activeOverrideNodeId}
+                    saved={activeSavedOverride}
+                    initials={localAssets?.initials ?? []}
+                    onSave={async (override) => {
+                      await updateTypography({
+                        chapter_overrides: { [String(activeOverrideNodeId)]: override },
+                      });
+                    }}
+                    onClear={async () => {
+                      await updateTypography({
+                        chapter_overrides: { [String(activeOverrideNodeId)]: null },
+                      });
+                    }}
+                  />
+                )}
+
+                {overrideCount > 0 && (
+                  <QButton
+                    variant="ghost"
+                    size="xs"
+                    icon={<Eraser size={12} />}
+                    testId="override-clear-all-btn"
+                    onClick={() => void updateTypography({ clear_chapter_overrides: true })}
+                  >
+                    {t('inspector.clearOverrides')} ({overrideCount})
+                  </QButton>
+                )}
+              </div>
+
+              {overrideEntries.length === 0 ? (
+                <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
+                  {t('inspector.overridesEmpty')}
+                </div>
+              ) : (
+                overrideEntries.map(([nidKey, ov]) => {
+                  const nid = Number(nidKey);
+                  const title = chapterTitleById.get(nid) ?? `Node #${nidKey}`;
+                  const parts: string[] = [];
+                  if (Math.abs(ov.leading_delta_pt) > 1e-6) {
+                    const sign = ov.leading_delta_pt > 0 ? '+' : '';
+                    parts.push(`leading ${sign}${ov.leading_delta_pt.toFixed(2)} pt`);
+                  }
+                  if (Math.abs(ov.tracking_em) > 1e-6) {
+                    const sign = ov.tracking_em > 0 ? '+' : '';
+                    parts.push(`tracking ${sign}${ov.tracking_em.toFixed(3)} em`);
+                  }
+                  if (ov.drop_cap_asset) {
+                    parts.push(`initial ${ov.drop_cap_asset}`);
+                  }
+                  return (
+                    <div
+                      key={nidKey}
+                      className={styles.diagRow}
+                      data-testid={`override-row-${nidKey}`}
+                    >
+                      <span>
+                        <strong>{title}</strong>{' '}
+                        <span style={{ color: 'var(--q-ink-secondary)' }}>
+                          — {parts.length > 0 ? parts.join(' · ') : 'default'}
+                        </span>
+                      </span>
+                      <div className={styles.ribbonRow}>
+                        <QButton
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => setPickedOverrideNodeId(nid)}
+                        >
+                          {t('common.open')}
+                        </QButton>
+                        <QButton
+                          variant="ghost"
+                          size="xs"
+                          icon={<Trash2 size={12} />}
+                          ariaLabel={`Remove override for ${title}`}
+                          testId={`override-delete-${nidKey}`}
+                          onClick={() =>
+                            void updateTypography({ chapter_overrides: { [nidKey]: null } })
+                          }
+                        />
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </>
           )}
         </QTabsPanel>
 
