@@ -1083,11 +1083,12 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
               );
               setDiagnostics((prev) => {
                 if (!prev || !imposed.plan) return prev;
-                const est = report.volumes.find((v) => v.volume_id === volId);
+                const exactSpineMm =
+                  Math.round(((imposed.plan.padded_pages / 2) * updated.paper_caliper_mm) * 10) / 10;
                 return {
                   ...prev,
                   signature_plan: imposed.plan,
-                  estimated_spine_mm: est?.estimated_spine_mm ?? prev.estimated_spine_mm,
+                  estimated_spine_mm: exactSpineMm,
                 };
               });
               setCompileState('ready');
@@ -1279,7 +1280,19 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
           );
         } else if (report.blocks_modified > 0 || report.titles_modified > 0) {
           setDryRunSummary(null);
-          setSmartTypographyCount((n) => n + 1);
+          if (!opts.scopeNodeIds) {
+            setSmartTypographyCount((n) => n + 1);
+          } else {
+            // Only mark whole-book Smart Typography complete if no straight quotes remain elsewhere.
+            try {
+              const rem = await client.applySmartTypography({ dryRun: true });
+              if (rem.blocks_modified + rem.titles_modified === 0) {
+                setSmartTypographyCount((n) => n + 1);
+              }
+            } catch {
+              // Ignore follow-up check error.
+            }
+          }
           await refreshStructureAndSettings();
           if (selectedNodeId !== null) {
             setActiveChapter(await client.readChapter(selectedNodeId, 0, 80));
@@ -1626,13 +1639,16 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
 
   const requestExportPdf = useCallback(
     (kind: 'reading' | 'imposed') => {
+      const imposedWarns = kind === 'imposed' ? (imposedOutput?.warnings.length ?? 0) : 0;
+      const imgWarnCount =
+        diagnostics?.image_warnings.length ??
+        images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden').length;
       const hasWarnings =
         (diagnostics?.short_trailing_pages.length ?? 0) +
           (diagnostics?.widows_and_orphans.length ?? 0) +
-          (diagnostics?.image_warnings.length ?? 0) +
+          imgWarnCount +
           (diagnostics?.warnings.length ?? 0) +
-          (imposedOutput?.warnings.length ?? 0) +
-          images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden').length >
+          imposedWarns >
         0;
       if (hasWarnings) {
         setExportPreflight({ kind });

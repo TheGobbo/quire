@@ -196,13 +196,13 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   private async uploadFile(filename: string, bytes: Uint8Array): Promise<string> {
-    const q = encodeURIComponent(filename);
+    const safeName = filename.replace(/[\r\n]+/g, ' ').trim() || 'upload.bin';
+    const q = encodeURIComponent(safeName);
     const body = new Uint8Array(bytes);
     const resp = await fetch(`${this.baseUrl}/api/upload?filename=${q}`, {
       method: 'POST',
       headers: this.headers({
         'Content-Type': 'application/octet-stream',
-        'X-Filename': filename,
       }),
       body,
     });

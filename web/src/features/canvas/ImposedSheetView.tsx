@@ -14,12 +14,17 @@ const A4_LANDSCAPE_PT = { width: 841.89, height: 595.28 };
 
 type SlotKind = 'flyleaf' | 'blank' | 'text';
 
+interface SigSlot {
+  kind: SlotKind;
+  tip: string;
+}
+
 interface SigRow {
   sig: number;
   sheets: number;
   firstSheet: number;
-  leftSlots: SlotKind[];
-  rightSlots: SlotKind[];
+  leftSlots: SigSlot[];
+  rightSlots: SigSlot[];
 }
 
 function buildSigRows(plan: SignaturePlan): SigRow[] {
@@ -29,10 +34,13 @@ function buildSigRows(plan: SignaturePlan): SigRow[] {
   const contentEnd = contentStart + plan.logical_pages;
   const backFlyStart = plan.padded_pages - (plan.back_flyleaf_pages ?? 0);
 
-  const classify = (globalIdx: number): SlotKind => {
-    if (globalIdx < frontFly || globalIdx >= backFlyStart) return 'flyleaf';
-    if (globalIdx >= contentStart && globalIdx < contentEnd) return 'text';
-    return 'blank';
+  const classify = (globalIdx: number): SigSlot => {
+    if (globalIdx < frontFly) return { kind: 'flyleaf', tip: 'Front flyleaf (blank)' };
+    if (globalIdx >= backFlyStart) return { kind: 'flyleaf', tip: 'Back flyleaf (blank)' };
+    if (globalIdx >= contentStart && globalIdx < contentEnd) {
+      return { kind: 'text', tip: `Page ${globalIdx - contentStart + 1}` };
+    }
+    return { kind: 'blank', tip: 'Blank page (printer padding)' };
   };
 
   const rows: SigRow[] = [];
@@ -42,12 +50,12 @@ function buildSigRows(plan: SignaturePlan): SigRow[] {
     const sheets = plan.sheets_per_sig[i];
     const sigPages = sheets * 4;
     const half = sigPages / 2;
-    const leftSlots: SlotKind[] = [];
-    const rightSlots: SlotKind[] = [];
+    const leftSlots: SigSlot[] = [];
+    const rightSlots: SigSlot[] = [];
     for (let p = 0; p < sigPages; p++) {
-      const kind = classify(pageOffset + p);
-      if (p < half) leftSlots.push(kind);
-      else rightSlots.push(kind);
+      const slot = classify(pageOffset + p);
+      if (p < half) leftSlots.push(slot);
+      else rightSlots.push(slot);
     }
     rows.push({
       sig: i + 1,
@@ -81,6 +89,7 @@ export function ImposedSheetView() {
   const autoRequested = useRef(false);
   const [dismissedScaleKey, setDismissedScaleKey] = useState<string | null>(null);
   const [mapCollapsed, setMapCollapsed] = useState(false);
+  const [mapExpanded, setMapExpanded] = useState(false);
   const zoomState = useFitZoom();
   const [stageRef, stage] = useElementSize();
   const { doc, numPages } = usePdfDocument(imposedOutput?.pdfBytes ?? null);
@@ -220,7 +229,7 @@ export function ImposedSheetView() {
               {imp && (
                 <QSelect<BlankPlacement>
                   compact
-                  ariaLabel={t('impose.blankPlacement')}
+                  ariaLabel="Signature map blank pages"
                   title={t('tip.blankPlacement')}
                   value={imp.blank_placement ?? 'all_at_back'}
                   testId="sig-map-blank-placement"
@@ -235,6 +244,16 @@ export function ImposedSheetView() {
                   onChange={(blank_placement) => void updateImposition({ blank_placement })}
                 />
               )}
+              {sigRows.length > 2 && !mapCollapsed && (
+                <QButton
+                  variant="ghost"
+                  size="xs"
+                  testId="sig-map-expand-toggle"
+                  onClick={() => setMapExpanded((v) => !v)}
+                >
+                  {mapExpanded ? 'Current sig' : `All ${sigRows.length} sigs`}
+                </QButton>
+              )}
               <QButton
                 variant="ghost"
                 size="xs"
@@ -247,7 +266,10 @@ export function ImposedSheetView() {
 
           {!mapCollapsed && (
             <div className={styles.sigMapRows} role="list" aria-label={t('sig.mapLabel')}>
-              {sigRows.map((row) => (
+              {(sigRows.length > 2 && !mapExpanded
+                ? sigRows.filter((r) => r.sig === (activeSig || 1))
+                : sigRows
+              ).map((row) => (
                 <button
                   key={row.sig}
                   type="button"
@@ -258,13 +280,14 @@ export function ImposedSheetView() {
                 >
                   <span className={styles.sigMapNum}>{row.sig}</span>
                   <span className={styles.sigMapHalf}>
-                    {row.leftSlots.map((kind, i) => (
+                    {row.leftSlots.map((slot, i) => (
                       <span
                         key={i}
+                        title={slot.tip}
                         className={`${styles.sigSq} ${
-                          kind === 'flyleaf'
+                          slot.kind === 'flyleaf'
                             ? styles.sigSqFlyleaf
-                            : kind === 'blank'
+                            : slot.kind === 'blank'
                               ? styles.sigSqBlank
                               : styles.sigSqText
                         }`}
@@ -273,13 +296,14 @@ export function ImposedSheetView() {
                   </span>
                   <span className={styles.sigMapFold} aria-hidden="true" />
                   <span className={styles.sigMapHalf}>
-                    {row.rightSlots.map((kind, i) => (
+                    {row.rightSlots.map((slot, i) => (
                       <span
                         key={i}
+                        title={slot.tip}
                         className={`${styles.sigSq} ${
-                          kind === 'flyleaf'
+                          slot.kind === 'flyleaf'
                             ? styles.sigSqFlyleaf
-                            : kind === 'blank'
+                            : slot.kind === 'blank'
                               ? styles.sigSqBlank
                               : styles.sigSqText
                         }`}

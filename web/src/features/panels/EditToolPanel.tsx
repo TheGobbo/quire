@@ -14,31 +14,90 @@ interface DiffSeg {
 }
 
 /**
- * Character-level diff using a compact LCS on short snippets (<= 220 chars) so multiple
- * straight quotes or dashes in the same paragraph each get their own distinct badge instead
- * of highlighting the whole sentence between the first and last quote.
+ * Splits a snippet into whole-word / whitespace / punctuation tokens so:
+ * - Multi-word replacements ("gingerbread man" -> "cookie boy") diff cleanly as whole words.
+ * - Arabic / Hebrew / Indic scripts never break mid-word or break letter joining.
+ * - Multi-character punctuation (`--`, `---`, `...`) stays atomic alongside quotes (`"`, `'`).
  */
-function computeGlyphDiff(before: string, after: string): DiffSeg[] {
-  const a = Array.from(before);
-  const b = Array.from(after);
-  if (a.length * b.length > 50_000) {
-    // Safety fallback for unusually huge snippets.
-    let s = 0;
-    while (s < a.length && s < b.length && a[s] === b[s]) s++;
-    let ea = a.length;
-    let eb = b.length;
-    while (ea > s && eb > s && a[ea - 1] === b[eb - 1]) {
-      ea--;
-      eb--;
+const TOKEN_RE = /[\p{L}\p{M}\p{N}]+|\s+|---|--|\.\.\.|./gu;
+
+function tokenize(text: string): string[] {
+  return text.match(TOKEN_RE) ?? [];
+}
+
+/**
+ * Backend diff snippets are fixed-width windows around the first change (`...text...`).
+ * When a replacement changes length (e.g. `--` -> `—` or `gingerbread` -> `cookie`), the
+ * snippet's outer ellipsis edges can include 1–2 extra/fewer characters. Aligning the outer
+ * boundary prevents phantom `∅ -> d` chips at snippet edges.
+ */
+function alignWindowEdges(before: string, after: string): [string, string] {
+  let b = before;
+  let a = after;
+  // Strip outer `...` markers before tokenizing; re-checking partial edge fragments if truncated.
+  const bLead = b.startsWith('...') || b.startsWith('…');
+  const aLead = a.startsWith('...') || a.startsWith('…');
+  const bTrail = b.endsWith('...') || b.endsWith('…');
+  const aTrail = a.endsWith('...') || a.endsWith('…');
+
+  const stripLead = (s: string) => s.replace(/^(?:\.\.\.|…)/, '');
+  const stripTrail = (s: string) => s.replace(/(?:\.\.\.|…)$/, '');
+
+  if (bLead && aLead) {
+    b = stripLead(b);
+    a = stripLead(a);
+    // Align to first shared space if the leading cut shifted by a couple characters.
+    if (b.slice(0, 6) !== a.slice(0, 6)) {
+      const bSpace = b.indexOf(' ');
+      const aSpace = a.indexOf(' ');
+      if (bSpace > 0 && bSpace < 16 && aSpace > 0 && aSpace < 16) {
+        const bRest = b.slice(bSpace + 1);
+        const aRest = a.slice(aSpace + 1);
+        if (bRest.slice(0, 8) === aRest.slice(0, 8)) {
+          b = `…${bRest}`;
+          a = `…${aRest}`;
+        }
+      }
     }
-    const out: DiffSeg[] = [];
-    if (s > 0) out.push({ kind: 'same', before: a.slice(0, s).join(''), after: b.slice(0, s).join('') });
-    if (ea > s || eb > s) {
-      out.push({ kind: 'change', before: a.slice(s, ea).join(''), after: b.slice(s, eb).join('') });
-    }
-    if (ea < a.length) out.push({ kind: 'same', before: a.slice(ea).join(''), after: b.slice(eb).join('') });
-    return out;
   }
+  if (bTrail && aTrail) {
+    b = stripTrail(b);
+    a = stripTrail(a);
+    if (b.slice(-6) !== a.slice(-6)) {
+      const bSpace = b.lastIndexOf(' ');
+      const aSpace = a.lastIndexOf(' ');
+      if (bSpace > b.length - 16 && aSpace > a.length - 16 && bSpace > 0 && aSpace > 0) {
+        const bRest = b.slice(0, bSpace);
+        const aRest = a.slice(0, aSpace);
+        if (bRest.slice(-8) === aRest.slice(-8)) {
+          b = `${bRest}…`;
+          a = `${aRest}…`;
+        }
+      }
+    }
+  }
+  return [b, a];
+}
+
+function isBoundaryFragment(before: string, after: string): boolean {
+  const b = before.trim();
+  const a = after.trim();
+  if (!b || !a) return true;
+  if (a.startsWith(b) || b.startsWith(a) || a.endsWith(b) || b.endsWith(a)) return true;
+  return false;
+}
+
+function computeTokenDiff(rawBefore: string, rawAfter: string): DiffSeg[] {
+  const leadEllipsis =
+    (rawBefore.startsWith('...') || rawBefore.startsWith('…')) &&
+    (rawAfter.startsWith('...') || rawAfter.startsWith('…'));
+  const trailEllipsis =
+    (rawBefore.endsWith('...') || rawBefore.endsWith('…')) &&
+    (rawAfter.endsWith('...') || rawAfter.endsWith('…'));
+
+  const [before, after] = alignWindowEdges(rawBefore, rawAfter);
+  const a = tokenize(before);
+  const b = tokenize(after);
 
   const m = a.length;
   const n = b.length;
@@ -53,16 +112,16 @@ function computeGlyphDiff(before: string, after: string): DiffSeg[] {
     }
   }
 
-  const segs: DiffSeg[] = [];
+  const rawSegs: DiffSeg[] = [];
   let i = 0;
   let j = 0;
-  const push = (kind: 'same' | 'change', chB: string, chA: string) => {
-    const prev = segs[segs.length - 1];
+  const push = (kind: 'same' | 'change', tB: string, tA: string) => {
+    const prev = rawSegs[rawSegs.length - 1];
     if (prev && prev.kind === kind) {
-      prev.before += chB;
-      prev.after += chA;
+      prev.before += tB;
+      prev.after += tA;
     } else {
-      segs.push({ kind, before: chB, after: chA });
+      rawSegs.push({ kind, before: tB, after: tA });
     }
   };
 
@@ -79,20 +138,64 @@ function computeGlyphDiff(before: string, after: string): DiffSeg[] {
       j++;
     }
   }
-  while (i < m) {
-    push('change', a[i++], '');
+  while (i < m) push('change', a[i++], '');
+  while (j < n) push('change', '', b[j++]);
+
+  // Merge adjacent changes separated ONLY by whitespace so "gingerbread man" -> "cookie boy"
+  // renders as one cohesive change instead of two fragmented chips.
+  const merged: DiffSeg[] = [];
+  for (let k = 0; k < rawSegs.length; k++) {
+    const seg = rawSegs[k];
+    const prev = merged[merged.length - 1];
+    const next = rawSegs[k + 1];
+    if (
+      seg.kind === 'same' &&
+      /^\s+$/.test(seg.before) &&
+      prev?.kind === 'change' &&
+      next?.kind === 'change'
+    ) {
+      prev.before += seg.before + next.before;
+      prev.after += seg.after + next.after;
+      k++;
+    } else {
+      merged.push({ ...seg });
+    }
   }
-  while (j < n) {
-    push('change', '', b[j++]);
+
+  // Strip asymmetric excerpt-edge cut-offs (e.g. `afra -> afraid he`, `يوم -> يو`, `∅ -> face`)
+  // caused when a length-changing replacement shifts where the fixed-width `...` snippet cuts off.
+  const countChanges = () => merged.filter((s) => s.kind === 'change').length;
+  if (
+    trailEllipsis &&
+    countChanges() > 1 &&
+    merged.length > 0 &&
+    merged[merged.length - 1].kind === 'change' &&
+    isBoundaryFragment(merged[merged.length - 1].before, merged[merged.length - 1].after)
+  ) {
+    merged.pop();
+    merged.push({ kind: 'same', before: '…', after: '…' });
   }
-  return segs;
+  if (
+    leadEllipsis &&
+    countChanges() > 1 &&
+    merged.length > 0 &&
+    merged[0].kind === 'change' &&
+    isBoundaryFragment(merged[0].before, merged[0].after)
+  ) {
+    merged.shift();
+    merged.unshift({ kind: 'same', before: '…', after: '…' });
+  }
+  return merged;
 }
 
 function summarizeChanges(segs: DiffSeg[]): Array<{ pair: string; count: number }> {
   const counts = new Map<string, number>();
   for (const s of segs) {
     if (s.kind !== 'change') continue;
-    const label = `${s.before || '∅'} → ${s.after || '∅'}`;
+    const b = s.before.trim();
+    const a = s.after.trim();
+    if (!b && !a) continue;
+    const label = `${b || '∅'} → ${a || '∅'}`;
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   return Array.from(counts.entries())
@@ -104,14 +207,19 @@ function DiffCard({
   sample,
   chapterTitle,
   pageRange,
+  dir,
   onJump,
 }: {
   sample: TypographyDiffSample;
   chapterTitle: string;
   pageRange: string | null;
+  dir: 'ltr' | 'rtl';
   onJump: () => void;
 }) {
-  const segs = useMemo(() => computeGlyphDiff(sample.before, sample.after), [sample.before, sample.after]);
+  const segs = useMemo(
+    () => computeTokenDiff(sample.before, sample.after),
+    [sample.before, sample.after],
+  );
   const badges = useMemo(() => summarizeChanges(segs), [segs]);
 
   return (
@@ -146,7 +254,7 @@ function DiffCard({
       <div className={styles.diffRows}>
         <div className={styles.diffRowBefore}>
           <span className={styles.diffRowTag}>Now</span>
-          <span className={styles.diffRowText}>
+          <span className={styles.diffRowText} dir={dir}>
             {segs.map((seg, i) =>
               seg.kind === 'same' ? (
                 <span key={i}>{seg.before}</span>
@@ -160,7 +268,7 @@ function DiffCard({
         </div>
         <div className={styles.diffRowAfter}>
           <span className={styles.diffRowTag}>New</span>
-          <span className={styles.diffRowText}>
+          <span className={styles.diffRowText} dir={dir}>
             {segs.map((seg, i) =>
               seg.kind === 'same' ? (
                 <span key={i}>{seg.after}</span>
@@ -179,16 +287,23 @@ function DiffCard({
 
 /**
  * Side-by-side docked right panel for Smart Typography and Find & Replace.
- * Keeps the manuscript/spread visible and unblurred, auto-computes live diffs,
- * shows exact character replacements + chapter/paragraph/page location, and jumps on click.
+ * Keyed by active book identity so Find/Replace inputs and diff previews reset cleanly across books.
  */
 export function EditToolPanel() {
+  const { rightToolPanel, structure } = useStudio();
+  if (!rightToolPanel || !structure) return null;
+  const bookKey = `${structure.title}:${structure.total_nodes}`;
+  return <EditToolPanelInner key={bookKey} />;
+}
+
+function EditToolPanelInner() {
   const { t, tp } = useI18n();
   const {
     rightToolPanel,
     setRightToolPanel,
     structure,
     diagnostics,
+    volumeSettings,
     selectedNodeId,
     jumpToBlock,
     replaceText,
@@ -270,6 +385,8 @@ export function EditToolPanel() {
 
   if (!rightToolPanel || !structure) return null;
 
+  const bookDir = volumeSettings?.layout.text_direction ?? 'ltr';
+
   const describeNode = (nodeId: number) => {
     const node = findNodeSummary(structure.tree, nodeId);
     const title = node?.title ?? `Chapter #${nodeId}`;
@@ -301,7 +418,7 @@ export function EditToolPanel() {
             variant="ghost"
             size="xs"
             icon={<X size={14} />}
-            ariaLabel={t('common.close')}
+            ariaLabel="Close Smart Typography"
             onClick={() => setRightToolPanel(null)}
           />
         </div>
@@ -361,6 +478,7 @@ export function EditToolPanel() {
                     sample={s}
                     chapterTitle={title}
                     pageRange={pageRange}
+                    dir={bookDir}
                     onJump={() => void jumpToBlock(s.node_id, s.block_index ?? 0)}
                   />
                 );
@@ -370,7 +488,12 @@ export function EditToolPanel() {
         </div>
 
         <div className={styles.rightPanelFooter}>
-          <QButton variant="secondary" size="sm" onClick={() => setRightToolPanel(null)}>
+          <QButton
+            variant="secondary"
+            size="sm"
+            ariaLabel="Close Smart Typography"
+            onClick={() => setRightToolPanel(null)}
+          >
             {t('common.close')}
           </QButton>
           <QButton
@@ -411,7 +534,7 @@ export function EditToolPanel() {
           variant="ghost"
           size="xs"
           icon={<X size={14} />}
-          ariaLabel={t('common.close')}
+          ariaLabel="Close Find & Replace"
           onClick={() => setRightToolPanel(null)}
         />
       </div>
@@ -500,6 +623,7 @@ export function EditToolPanel() {
                   sample={s}
                   chapterTitle={title}
                   pageRange={pageRange}
+                  dir={bookDir}
                   onJump={() => void jumpToBlock(s.node_id, s.block_index ?? 0)}
                 />
               );
@@ -509,7 +633,12 @@ export function EditToolPanel() {
       </div>
 
       <div className={styles.rightPanelFooter}>
-        <QButton variant="secondary" size="sm" onClick={() => setRightToolPanel(null)}>
+        <QButton
+          variant="secondary"
+          size="sm"
+          ariaLabel="Close Find & Replace"
+          onClick={() => setRightToolPanel(null)}
+        >
           {t('common.close')}
         </QButton>
         <QButton

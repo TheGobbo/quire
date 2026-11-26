@@ -16,8 +16,13 @@ import {
 } from '@/ui';
 
 function shortAssetName(assetId: string): string {
-  const base = assetId.split('/').pop() ?? assetId;
-  return base.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ');
+  const parts = assetId.split('/').filter(Boolean);
+  const base = parts[parts.length - 1] ?? assetId;
+  const stem = base.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim();
+  if (/^\d+$/.test(stem) && parts.length >= 2) {
+    return `${parts[parts.length - 2]} / ${stem}`;
+  }
+  return stem || base;
 }
 
 function useAssetObjectUrl(assetId: string | null): string | null {
@@ -89,7 +94,7 @@ function FilmstripItem({
         </span>
         <span className={styles.imageRailSub}>
           <QBadge tone={tone} testId={`image-dpi-${item.asset_id}`}>
-            {item.effective_dpi ? `${Math.round(item.effective_dpi)} DPI` : item.severity}
+            {item.effective_dpi ? `${Math.floor(item.effective_dpi)} DPI` : item.severity}
           </QBadge>
           {item.placement === 'hidden' && <span>Hidden</span>}
           {item.placement === 'full_page_plate' && <span>Plate</span>}
@@ -205,7 +210,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
               {shortAssetName(item.asset_id)}
             </strong>
             <QBadge tone={severityTone}>
-              {item.effective_dpi ? `${Math.round(item.effective_dpi)} DPI` : severityLabel}
+              {item.effective_dpi ? `${Math.floor(item.effective_dpi)} DPI` : severityLabel}
             </QBadge>
           </div>
           <div className={styles.ribbonRow}>
@@ -340,7 +345,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
         <QSlider
           label={t('images.widthPercent')}
           value={widthPercent}
-          min={15}
+          min={5}
           max={100}
           step={5}
           disabled={item.placement !== 'inline'}
@@ -356,8 +361,8 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
         <QSlider
           label={t('images.contrast')}
           value={contrast}
-          min={0.5}
-          max={2.0}
+          min={0.1}
+          max={5.0}
           step={0.05}
           displayValue={`${contrast.toFixed(2)}×`}
           title="Adjust print contrast"
@@ -371,8 +376,8 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
         <QSlider
           label={t('images.brightness')}
           value={brightness}
-          min={-0.5}
-          max={0.5}
+          min={-1.0}
+          max={1.0}
           step={0.05}
           displayValue={brightness >= 0 ? `+${brightness.toFixed(2)}` : brightness.toFixed(2)}
           title="Lighten or darken for ink absorption"
@@ -442,7 +447,12 @@ export function ImagesDialog() {
       size="xl"
       testId="images-dialog"
       footer={
-        <QButton variant="primary" size="sm" onClick={() => setImagesModalOpen(false)}>
+        <QButton
+          variant="primary"
+          size="sm"
+          ariaLabel="Close Illustrations"
+          onClick={() => setImagesModalOpen(false)}
+        >
           {t('common.close')}
         </QButton>
       }

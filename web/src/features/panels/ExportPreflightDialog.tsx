@@ -4,9 +4,16 @@ import { type InspectorTabId, useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog } from '@/ui';
 import styles from '@/components/studio.module.css';
 
+function humanizeNote(raw: string): string {
+  if (/trim_marks is enabled/i.test(raw)) {
+    return 'Corner trim marks omitted (pages fill the half-sheet with no trim margin).';
+  }
+  return raw.replace(/\bwidth_percent\b/g, 'Width %');
+}
+
 /**
  * Preflight check shown before downloading Reading PDF or Imposed Sheets PDF
- * whenever Craft Inspector has open layout, image DPI, or binding warnings.
+ * whenever Craft Inspector has open layout, image DPI, or (for Imposed PDF) binding warnings.
  */
 export function ExportPreflightDialog() {
   const { t, tp } = useI18n();
@@ -23,13 +30,38 @@ export function ExportPreflightDialog() {
 
   if (!exportPreflight) return null;
 
-  const shortCount = diagnostics?.short_trailing_pages.length ?? 0;
-  const widowCount = diagnostics?.widows_and_orphans.length ?? 0;
-  const imageCount =
-    diagnostics?.image_warnings.length ??
-    images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden').length;
-  const warnCount =
-    (diagnostics?.warnings.length ?? 0) + (imposedOutput?.warnings.length ?? 0);
+  const isImposed = exportPreflight.kind === 'imposed';
+  const shortItems = diagnostics?.short_trailing_pages ?? [];
+  const widowItems = diagnostics?.widows_and_orphans ?? [];
+  const imageItems =
+    diagnostics?.image_warnings ??
+    images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden');
+  const rawWarnings = [
+    ...(diagnostics?.warnings ?? []),
+    ...(isImposed ? (imposedOutput?.warnings ?? []) : []),
+  ];
+
+  const shortCount = shortItems.length;
+  const widowCount = widowItems.length;
+  const imageCount = imageItems.length;
+  const warnCount = rawWarnings.length;
+
+  const summaryItems: string[] = [];
+  for (const w of rawWarnings) summaryItems.push(humanizeNote(w));
+  for (const img of imageItems) {
+    const dpi = img.effective_dpi ? `${Math.floor(img.effective_dpi)} DPI` : img.severity;
+    const name = img.asset_id.split('/').pop() ?? img.asset_id;
+    summaryItems.push(`${name}: ${dpi}`);
+  }
+  for (const s of shortItems) {
+    summaryItems.push(`${s.title} ends with ${s.trailing_lines} line(s) on p. ${s.page}`);
+  }
+  for (const w of widowItems) {
+    summaryItems.push(`${w.kind} on p. ${w.page}`);
+  }
+
+  const shownItems = summaryItems.slice(0, 5);
+  const overflowCount = summaryItems.length - shownItems.length;
 
   const firstTab: InspectorTabId =
     warnCount > 0
@@ -47,7 +79,7 @@ export function ExportPreflightDialog() {
         if (!open) cancelExportPreflight();
       }}
       title={t('preflight.title')}
-      size="sm"
+      size="md"
       testId="export-preflight-dialog"
       footer={
         <>
@@ -78,7 +110,7 @@ export function ExportPreflightDialog() {
         <span className={styles.guidanceIcon} aria-hidden="true">
           <TriangleAlert />
         </span>
-        <div>
+        <div style={{ flex: 1, minWidth: 0 }}>
           <p className={styles.preflightLead}>{t('preflight.body')}</p>
           <div className={styles.bookOptChips} style={{ marginBlockStart: 8 }}>
             {warnCount > 0 && <QBadge tone="warn">{tp('status.warnings', warnCount)}</QBadge>}
@@ -90,6 +122,16 @@ export function ExportPreflightDialog() {
             {shortCount > 0 && <QBadge tone="warn">{tp('status.shortEnds', shortCount)}</QBadge>}
             {widowCount > 0 && <QBadge tone="warn">{tp('status.widows', widowCount)}</QBadge>}
           </div>
+          {shownItems.length > 0 && (
+            <ul className={styles.preflightList}>
+              {shownItems.map((line, i) => (
+                <li key={i}>{line}</li>
+              ))}
+              {overflowCount > 0 && (
+                <li className={styles.preflightMore}>+{overflowCount} more in Craft Inspector</li>
+              )}
+            </ul>
+          )}
         </div>
       </div>
     </QDialog>

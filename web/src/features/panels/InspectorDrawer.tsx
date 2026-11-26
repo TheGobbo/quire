@@ -1,4 +1,4 @@
-import { Eraser, Image as ImageIcon, Sparkles, X } from '@/ui/icons';
+import { Eraser, Image as ImageIcon, Play, Sparkles, X } from '@/ui/icons';
 import { useState } from 'react';
 import type { NudgeReport } from '@/client/types';
 import styles from '@/components/studio.module.css';
@@ -102,9 +102,12 @@ export function InspectorDrawer() {
     inspectorTab,
     setInspectorTab,
     structure,
+    activeVolumeId,
     diagnostics,
     imposedOutput,
+    images,
     volumeSettings,
+    compileActiveVolume,
     selectNode,
     setActiveSpreadPage,
     setCanvasView,
@@ -117,14 +120,20 @@ export function InspectorDrawer() {
 
   const [maxLeadingDelta, setMaxLeadingDelta] = useState(0.35);
   const [maxTrackingEm, setMaxTrackingEm] = useState(0.01);
-  const [nudgePreview, setNudgePreview] = useState<NudgeReport | null>(null);
+  const [nudgeEntry, setNudgeEntry] = useState<{ key: string; report: NudgeReport } | null>(null);
   const [nudgeBusy, setNudgeBusy] = useState(false);
+
+  const projectKey = `${structure?.title ?? ''}:${activeVolumeId}:${structure?.total_nodes ?? 0}`;
+  const nudgePreview = nudgeEntry?.key === projectKey ? nudgeEntry.report : null;
 
   if (!inspectorOpen) return null;
 
+  const isCompiled = Boolean(diagnostics);
   const shortTrailing = diagnostics?.short_trailing_pages ?? [];
   const widows = diagnostics?.widows_and_orphans ?? [];
-  const imageWarnings = diagnostics?.image_warnings ?? [];
+  const imageWarnings =
+    diagnostics?.image_warnings ??
+    images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden');
   const allWarnings = [
     ...(structure?.import_warnings ?? []),
     ...(structure?.warnings ?? []),
@@ -141,7 +150,7 @@ export function InspectorDrawer() {
         maxTrackingEm,
         dryRun,
       });
-      setNudgePreview(report);
+      setNudgeEntry(report ? { key: projectKey, report } : null);
     } finally {
       setNudgeBusy(false);
     }
@@ -182,7 +191,7 @@ export function InspectorDrawer() {
           <QButton
             variant="ghost"
             size="xs"
-            ariaLabel="Close Inspector"
+            ariaLabel="Close Craft Inspector"
             icon={<X size={14} />}
             onClick={() => setInspectorOpen(false)}
           />
@@ -194,7 +203,7 @@ export function InspectorDrawer() {
               label="Max leading Δ (pt)"
               value={maxLeadingDelta}
               min={0.05}
-              max={1.5}
+              max={3.0}
               step={0.05}
               onChange={setMaxLeadingDelta}
             />
@@ -232,7 +241,7 @@ export function InspectorDrawer() {
                 icon={<Eraser size={13} />}
                 testId="inspector-clear-overrides"
                 onClick={() => {
-                  setNudgePreview(null);
+                  setNudgeEntry(null);
                   void updateTypography({ clear_chapter_overrides: true });
                 }}
               >
@@ -261,7 +270,19 @@ export function InspectorDrawer() {
             </div>
           )}
 
-          {shortTrailing.length === 0 ? (
+          {!isCompiled ? (
+            <div className={styles.diagRow}>
+              <span style={{ color: 'var(--q-ink-muted)' }}>{t('inspector.notCompiled')}</span>
+              <QButton
+                variant="secondary"
+                size="xs"
+                icon={<Play size={12} />}
+                onClick={() => void compileActiveVolume()}
+              >
+                {t('typeset.compileBook')}
+              </QButton>
+            </div>
+          ) : shortTrailing.length === 0 ? (
             <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
               {t('inspector.noTrailing')}
             </div>
@@ -301,7 +322,19 @@ export function InspectorDrawer() {
         </QTabsPanel>
 
         <QTabsPanel value="widows" className={styles.inspectorBody}>
-          {widows.length === 0 ? (
+          {!isCompiled ? (
+            <div className={styles.diagRow}>
+              <span style={{ color: 'var(--q-ink-muted)' }}>{t('inspector.notCompiled')}</span>
+              <QButton
+                variant="secondary"
+                size="xs"
+                icon={<Play size={12} />}
+                onClick={() => void compileActiveVolume()}
+              >
+                {t('typeset.compileBook')}
+              </QButton>
+            </div>
+          ) : widows.length === 0 ? (
             <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
               {t('inspector.noWidows')}
             </div>
@@ -347,9 +380,10 @@ export function InspectorDrawer() {
               <div key={img.asset_id} className={styles.diagRow}>
                 <span>
                   <QBadge tone={img.severity === 'critical' ? 'danger' : 'warn'}>
-                    {img.effective_dpi ? `${Math.round(img.effective_dpi)} DPI` : img.severity}
+                    {img.effective_dpi ? `${Math.floor(img.effective_dpi)} DPI` : img.severity}
                   </QBadge>{' '}
-                  <strong>{img.asset_id}</strong> {img.note ? `— ${img.note}` : ''}
+                  <strong>{img.asset_id}</strong>{' '}
+                  {img.note ? `— ${img.note.replace(/\bwidth_percent\b/g, 'Width %')}` : ''}
                 </span>
                 <QButton
                   variant="ghost"

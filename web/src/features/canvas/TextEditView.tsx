@@ -5,7 +5,16 @@ import { useStudio } from '@/state/studioStore';
 import { QButton, QCheckbox, QTextarea } from '@/ui';
 import styles from '@/components/studio.module.css';
 
-const EDITABLE_KINDS = new Set(['paragraph', 'heading', 'image']);
+const EDITABLE_KINDS = new Set(['paragraph', 'heading']);
+
+function parseImageBlockText(text: string): { assetId: string | null; caption: string | null } {
+  const m = /^\[Image:\s*([^\]]+)\](?:\s*(?:—|-)\s*(.*)|\s*\(alt:\s*(.*)\))?$/s.exec(text.trim());
+  if (!m) return { assetId: null, caption: text };
+  return {
+    assetId: m[1].trim() || null,
+    caption: (m[2] ?? m[3] ?? '').trim() || null,
+  };
+}
 
 export function TextEditView() {
   const { t, formatNumber } = useI18n();
@@ -13,6 +22,7 @@ export function TextEditView() {
     activeChapter,
     volumeSettings,
     focusedBlock,
+    setImagesModalOpen,
     editBlock,
     deleteBlock,
     deleteBlocks,
@@ -155,14 +165,32 @@ export function TextEditView() {
                     Delete <strong>REMOVE ME</strong> then click Save
                   </div>
                 )}
-                {block.kind === 'image' && (
-                  <div className={styles.msFigureLabel}>
-                    <ImageIcon size={15} aria-hidden="true" />
-                    {t('edit.figureBlock')}
-                  </div>
-                )}
-
-                {isEditable ? (
+                {block.kind === 'image' ? (() => {
+                  const parsed = parseImageBlockText(block.text);
+                  return (
+                    <div className={styles.msImageCard} data-testid={`image-block-card-${activeChapter.node_id}-${block.index}`}>
+                      <div className={styles.msImageCardHead}>
+                        <div className={styles.msFigureLabel}>
+                          <ImageIcon size={15} aria-hidden="true" />
+                          <span>{parsed.assetId ?? t('edit.figureBlock')}</span>
+                        </div>
+                        <QButton
+                          variant="secondary"
+                          size="xs"
+                          testId={`open-image-block-${activeChapter.node_id}-${block.index}`}
+                          onClick={() => setImagesModalOpen(true, parsed.assetId)}
+                        >
+                          {t('images.openGallery')}…
+                        </QButton>
+                      </div>
+                      {parsed.caption && (
+                        <div className={styles.msImageCaption} dir={bookDir}>
+                          {parsed.caption}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })() : isEditable ? (
                   <QTextarea
                     value={draftValue}
                     rows={Math.min(7, Math.max(2, Math.ceil(draftValue.length / 95)))}

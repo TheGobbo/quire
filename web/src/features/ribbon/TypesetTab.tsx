@@ -1,11 +1,14 @@
 import { Play, SlidersHorizontal } from '@/ui/icons';
 import { useState } from 'react';
 import type {
+  BookDiagnostics,
   ChapterHeadingStyle,
   ChapterStart,
   FolioPosition,
   LayoutSpec,
+  NodeSummary,
   PageDirection,
+  StructureReport,
   TextDirection,
   TocConfig,
   TocStyle,
@@ -37,19 +40,75 @@ const TRIM_PRESETS = [
 
 type PreviewTab = 'spread' | 'toc';
 
+function collectRealTocEntries(
+  nodes: NodeSummary[],
+  maxDepth: number,
+  diagnostics: BookDiagnostics | null,
+  level = 1,
+  out: Array<{ label: string; page: string; level: number }> = [],
+  estPage = { n: 1 },
+): Array<{ label: string; page: string; level: number }> {
+  for (const node of nodes) {
+    if (out.length >= 8) break;
+    if (level <= maxDepth) {
+      const compiled = diagnostics?.chapters.find((c) => c.node_id === node.id);
+      const pageNum = compiled ? compiled.start_page : estPage.n;
+      out.push({
+        label: node.title || `Section ${node.id}`,
+        page: String(pageNum),
+        level,
+      });
+      if (!compiled) {
+        estPage.n += Math.max(2, Math.ceil((node.word_count || 250) / 260));
+      }
+    }
+    if (node.children.length > 0 && level < maxDepth) {
+      collectRealTocEntries(node.children, maxDepth, diagnostics, level + 1, out, estPage);
+    }
+  }
+  return out;
+}
+
+function truncateEllipsis(text: string, maxChars: number): string {
+  return text.length > maxChars ? `${text.slice(0, maxChars - 1).trimEnd()}…` : text;
+}
+
+function wrapSvgTitle(title: string, maxCharsPerLine = 16): string[] {
+  const words = title.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return ['Untitled Book'];
+  const lines: string[] = [];
+  let cur = '';
+  for (const w of words) {
+    const next = cur ? `${cur} ${w}` : w;
+    if (next.length <= maxCharsPerLine || !cur) {
+      cur = next;
+    } else {
+      lines.push(cur);
+      cur = w;
+      if (lines.length === 2) break;
+    }
+  }
+  if (cur && lines.length < 3) lines.push(cur);
+  return lines.map((l) => truncateEllipsis(l, maxCharsPerLine + 2));
+}
+
 /**
  * Large, high-contrast live Spread & Table-of-Contents preview inside Book Options.
- * Uses explicit dark book ink on cream paper so every change (folio, headers, heading style,
- * drop cap, chapter start, top/break space, LTR/RTL, TOC style/depth) is legible at a glance.
+ * Renders real chapters/folios from the open book, mirrors for RTL, and uses crisp dark book
+ * ink on cream paper so every change is legible at a glance.
  */
 function BookOptionsPreview({
   layout,
   toc,
+  structure,
+  diagnostics,
   mode,
   onModeChange,
 }: {
   layout: LayoutSpec;
   toc: TocConfig;
+  structure: StructureReport | null;
+  diagnostics: BookDiagnostics | null;
   mode: PreviewTab;
   onModeChange: (next: PreviewTab) => void;
 }) {
@@ -309,73 +368,106 @@ function BookOptionsPreview({
   };
 
   const renderTocPreview = () => {
-    const entries: Array<{ label: string; page: string; level: number }> = [
-      { label: 'Part I · The Kitchen', page: '1', level: 1 },
-      { label: 'Chapter I: Out of the Oven', page: '3', level: 2 },
-      { label: 'The Baker’s Apron', page: '5', level: 3 },
-      { label: 'Chapter II: Garden Chase', page: '9', level: 2 },
-      { label: 'Part II · The Wood', page: '13', level: 1 },
-      { label: 'Chapter III: Up the Tree', page: '15', level: 2 },
-    ].filter((e) => e.level <= toc.depth);
+    const realEntries = structure
+      ? collectRealTocEntries(structure.tree, toc.depth, diagnostics)
+      : [];
+    const entries =
+      realEntries.length > 0
+        ? realEntries
+        : [{ label: 'Chapter I', page: '1', level: 1 }];
 
-    const rowStep = toc.style === 'compact' ? 18 : 24;
+    const rowStep = toc.style === 'compact' ? 17 : 22;
     const tocHeading = toc.title.trim() || 'Contents';
+    const titleLines = wrapSvgTitle(structure?.title || 'Untitled Book', 15);
+    const titleStartY = 122 - (titleLines.length - 1) * 8;
+    const titlePageX = isPageRtl ? 196 : 14;
+    const tocPageX = isPageRtl ? 14 : 196;
 
     return (
       <g>
-        <rect x={14} y={10} width={168} height={244} rx={3} fill={PAPER} stroke={PAPER_STROKE} strokeWidth={1.2} />
-        <text x={98} y={118} textAnchor="middle" fontSize={14} fontWeight={700} fill={INK} fontFamily="Georgia, serif">
-          The Little
-        </text>
-        <text x={98} y={136} textAnchor="middle" fontSize={14} fontWeight={700} fill={INK} fontFamily="Georgia, serif">
-          Gingerbread Man
-        </text>
-        <line x1={68} y1={148} x2={128} y2={148} stroke={RULE} strokeWidth={1} />
-        <text x={98} y={164} textAnchor="middle" fontSize={9} fill={INK_SUB} fontStyle="italic" fontFamily="Georgia, serif">
+        <rect x={titlePageX} y={10} width={168} height={244} rx={3} fill={PAPER} stroke={PAPER_STROKE} strokeWidth={1.2} />
+        {titleLines.map((line, i) => (
+          <text
+            key={i}
+            x={titlePageX + 84}
+            y={titleStartY + i * 16}
+            textAnchor="middle"
+            fontSize={11.5}
+            fontWeight={700}
+            fill={INK}
+            fontFamily="Georgia, serif"
+          >
+            {line}
+          </text>
+        ))}
+        <line
+          x1={titlePageX + 54}
+          y1={titleStartY + titleLines.length * 16 + 2}
+          x2={titlePageX + 114}
+          y2={titleStartY + titleLines.length * 16 + 2}
+          stroke={RULE}
+          strokeWidth={1}
+        />
+        <text
+          x={titlePageX + 84}
+          y={titleStartY + titleLines.length * 16 + 18}
+          textAnchor="middle"
+          fontSize={9}
+          fill={INK_SUB}
+          fontStyle="italic"
+          fontFamily="Georgia, serif"
+        >
           {layout.include_title_page ? 'Title Page' : 'Half-Title'}
         </text>
 
-        <rect x={196} y={10} width={168} height={244} rx={3} fill={PAPER} stroke={PAPER_STROKE} strokeWidth={1.2} />
+        <rect x={tocPageX} y={10} width={168} height={244} rx={3} fill={PAPER} stroke={PAPER_STROKE} strokeWidth={1.2} />
         <text
-          x={280}
-          y={44}
+          x={tocPageX + 84}
+          y={42}
           textAnchor="middle"
-          fontSize={13.5}
+          fontSize={13}
           fontWeight={700}
           fill={INK}
           fontFamily="Georgia, serif"
         >
-          {tocHeading}
+          {truncateEllipsis(tocHeading, 22)}
         </text>
-        <line x1={222} y1={52} x2={338} y2={52} stroke={RULE} strokeWidth={0.9} />
+        <line x1={tocPageX + 26} y1={50} x2={tocPageX + 142} y2={50} stroke={RULE} strokeWidth={0.9} />
 
         {!toc.enabled ? (
-          <text x={280} y={136} textAnchor="middle" fontSize={11} fill={INK_FAINT} fontStyle="italic" fontFamily="Georgia, serif">
+          <text x={tocPageX + 84} y={136} textAnchor="middle" fontSize={11} fill={INK_FAINT} fontStyle="italic" fontFamily="Georgia, serif">
             Table of Contents is off
           </text>
         ) : (
           entries.map((entry, idx) => {
-            const y = 76 + idx * rowStep;
+            const y = 72 + idx * rowStep;
+            if (y > 236) return null;
             const indent = (entry.level - 1) * 10;
-            const isPart = entry.level === 1;
-            const fontSize = toc.style === 'compact' ? 8.2 : isPart ? 9.4 : 8.8;
+            const isPart = entry.level === 1 && entries.some((e) => e.level > 1);
+            const fontSize = toc.style === 'compact' ? 8.1 : isPart ? 9.1 : 8.6;
+            const label = truncateEllipsis(entry.label, 21 - Math.floor(indent / 4));
+            const labelX = isTextRtl ? tocPageX + 154 - indent : tocPageX + 14 + indent;
+            const pageX = isTextRtl ? tocPageX + 14 : tocPageX + 154;
+            const leaderStart = isTextRtl ? tocPageX + 28 : labelX + Math.min(96, label.length * 4.5 + 4);
+            const leaderEnd = isTextRtl ? labelX - Math.min(96, label.length * 4.5 + 4) : tocPageX + 138;
             return (
-              <g key={entry.label}>
+              <g key={`${entry.label}-${idx}`}>
                 <text
-                  x={210 + indent}
+                  x={labelX}
                   y={y}
+                  textAnchor={isTextRtl ? 'end' : 'start'}
                   fontSize={fontSize}
                   fontWeight={isPart ? 700 : 400}
                   fill={isPart ? INK : INK_SUB}
                   fontFamily="Georgia, serif"
                 >
-                  {entry.label.slice(0, 24)}
+                  {label}
                 </text>
-                {toc.style === 'classic' && (
+                {toc.style === 'classic' && leaderEnd - leaderStart > 8 && (
                   <line
-                    x1={210 + indent + Math.min(92, entry.label.length * 4.2)}
+                    x1={leaderStart}
                     y1={y - 2}
-                    x2={336}
+                    x2={leaderEnd}
                     y2={y - 2}
                     stroke={INK_FAINT}
                     strokeWidth={0.9}
@@ -383,9 +475,9 @@ function BookOptionsPreview({
                   />
                 )}
                 <text
-                  x={350}
+                  x={pageX}
                   y={y}
-                  textAnchor="end"
+                  textAnchor={isTextRtl ? 'start' : 'end'}
                   fontSize={fontSize}
                   fontWeight={600}
                   fill={ACCENT}
@@ -397,6 +489,7 @@ function BookOptionsPreview({
             );
           })
         )}
+        <line x1={189} y1={10} x2={189} y2={254} stroke="#8f8578" strokeWidth={1.4} />
       </g>
     );
   };
@@ -753,7 +846,12 @@ export function TypesetTab() {
         size="xl"
         testId="typeset-craft-dialog"
         footer={
-          <QButton variant="primary" size="sm" onClick={() => setBookOptionsOpen(false)}>
+          <QButton
+            variant="primary"
+            size="sm"
+            ariaLabel="Close Book Options"
+            onClick={() => setBookOptionsOpen(false)}
+          >
             {t('common.close')}
           </QButton>
         }
@@ -810,9 +908,8 @@ export function TypesetTab() {
                       { value: 'ltr', label: t('typeset.dirLtr') },
                       { value: 'rtl', label: t('typeset.dirRtl') },
                     ]}
-                    onChange={(dir) => {
-                      setPreviewMode('spread');
-                      void updateTypography({ page_direction: dir, text_direction: dir });
+                    onChange={(page_direction) => {
+                      void updateTypography({ page_direction });
                     }}
                   />
                   <span className={styles.optHint}>{t('bookOpt.directionHint')}</span>
@@ -829,7 +926,6 @@ export function TypesetTab() {
                       { value: 'rtl', label: t('typeset.textRtl') },
                     ]}
                     onChange={(text_direction) => {
-                      setPreviewMode('spread');
                       void updateTypography({ text_direction });
                     }}
                   />
@@ -952,7 +1048,11 @@ export function TypesetTab() {
                           : []),
                       ]}
                     />
-                    <span className={styles.optHint}>{t('bookOpt.dropCapHint')}</span>
+                    <span className={styles.optHint}>
+                      {layout.drop_cap.mode === 'none'
+                        ? t('bookOpt.dropCapHint')
+                        : `Enlarged ${layout.drop_cap.lines}-line initial letter on chapter openings`}
+                    </span>
                   </div>
 
                   {layout.drop_cap.mode !== 'none' && (
@@ -961,7 +1061,7 @@ export function TypesetTab() {
                         label="Lines"
                         value={layout.drop_cap.lines}
                         min={2}
-                        max={6}
+                        max={5}
                         step={1}
                         width={46}
                         testId="input-drop-cap-lines"
@@ -1111,6 +1211,8 @@ export function TypesetTab() {
             <BookOptionsPreview
               layout={layout}
               toc={toc}
+              structure={structure}
+              diagnostics={diagnostics}
               mode={previewMode}
               onModeChange={setPreviewMode}
             />

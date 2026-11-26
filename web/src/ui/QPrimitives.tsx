@@ -1,5 +1,6 @@
 import { X } from './icons';
-import React from 'react';
+import React, { useRef } from 'react';
+import { useTopLayer } from './topLayer';
 import styles from './ui.module.css';
 
 export type QBadgeTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'danger';
@@ -45,9 +46,17 @@ export function QToastStack({
   toasts: ToastNotice[];
   onDismiss: (id: number) => void;
 }) {
+  const stackRef = useRef<HTMLDivElement | null>(null);
+  useTopLayer(stackRef, toasts.length > 0, 4);
   if (toasts.length === 0) return null;
   return (
-    <div className={styles.toastStack} role="region" aria-live="polite" data-testid="toast-stack">
+    <div
+      ref={stackRef}
+      className={styles.toastStack}
+      role="region"
+      aria-live="polite"
+      data-testid="toast-stack"
+    >
       {toasts.map((toast) => (
         <div
           key={toast.id}

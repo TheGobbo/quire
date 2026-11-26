@@ -11,6 +11,8 @@ export function StatusBar() {
     structure,
     activeVolumeId,
     diagnostics,
+    imposedOutput,
+    images,
     compileState,
     inspectorOpen,
     setInspectorOpen,
@@ -27,11 +29,15 @@ export function StatusBar() {
   const spineMm = diagnostics?.estimated_spine_mm ?? activeEstimate?.estimated_spine_mm ?? null;
   const shortEnds = diagnostics?.short_trailing_pages.length ?? 0;
   const widows = diagnostics?.widows_and_orphans.length ?? 0;
-  const warningCount =
+  const imageWarnCount =
+    diagnostics?.image_warnings.length ??
+    images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden').length;
+  const engineWarnCount =
     (diagnostics?.warnings.length ?? 0) +
-    (diagnostics?.image_warnings.length ?? 0) +
+    (imposedOutput?.warnings.length ?? 0) +
     (structure?.warnings?.length ?? 0) +
     (structure?.import_warnings?.length ?? 0);
+  const warningCount = engineWarnCount + imageWarnCount;
 
   const stateLabel =
     compileState === 'compiling'
@@ -84,8 +90,7 @@ export function StatusBar() {
               <>
                 <span className={styles.statusSep}>·</span>
                 <span>
-                  {t('status.sigs', {
-                    sigs: sigs.sheets_per_sig.length,
+                  {tp('status.sigs', sigs.sheets_per_sig.length, {
                     blanks: sigs.blank_pages,
                   })}
                 </span>
@@ -157,7 +162,7 @@ export function StatusBar() {
             className={styles.statusWarnings}
             data-testid="status-warnings"
             onClick={() => {
-              setInspectorTab('warnings');
+              setInspectorTab(engineWarnCount > 0 ? 'warnings' : 'images');
               setInspectorOpen(true);
             }}
           >

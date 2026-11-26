@@ -270,6 +270,8 @@
 }
 
 .numControl {
+  flex: 1 1 44px;
+  min-width: 34px;
   width: 44px;
   border: 0;
   background: transparent;
@@ -291,6 +293,7 @@
   color: var(--q-ink-secondary);
   user-select: none;
   min-width: 24px;
+  white-space: nowrap;
   justify-content: flex-start;
 }
 
@@ -665,10 +668,11 @@
 
 .toolbarGroupPinned {
   position: sticky;
-  inset-inline-end: -6px;
+  inset-inline-end: -4px;
   z-index: 2;
   background: var(--q-bg-ribbon);
-  padding-inline-end: 6px;
+  padding-inline: 8px 6px;
+  box-shadow: -8px 0 12px -6px rgba(0, 0, 0, 0.25);
 }
 
 .toolbarGroupBody {
@@ -1015,15 +1019,25 @@
 
 .toastStack {
   position: fixed;
+  inset: auto;
   inset-block-end: calc(var(--q-statusbar-h) + 12px);
   /* Bottom-start keeps notices off the facing pages (they land over the navigation pane). */
   inset-inline-start: 14px;
-  z-index: 100;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  z-index: 240;
   display: flex;
   flex-direction: column;
   gap: 8px;
   /* Stay within the navigation pane so notices never cover the facing pages. */
   max-width: min(calc(var(--q-leftpane-w) - 28px), calc(100vw - 28px));
+}
+
+.toastStack::backdrop {
+  display: none;
 }
 
 .toastItem {

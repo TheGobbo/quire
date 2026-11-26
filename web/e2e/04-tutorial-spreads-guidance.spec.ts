@@ -41,9 +41,13 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
       timeout: 5_000,
     });
 
-    // Step 2: Text view -> delete REMOVE ME & save -> open side-by-side Smart Typography (auto-shows glyph diff + jump!) -> apply -> auto-advances to Step 3.
+    // Step 2: Text view -> image blocks are non-editable cards (P0 guard!), delete REMOVE ME & save -> side-by-side Smart Typography (last card unblocked!) -> apply -> Step 3.
     await page.getByTestId('view-mode-edit').click();
     await expect(page.getByTestId('text-edit-view')).toBeVisible();
+    const imgCard = page.locator('[data-testid^="image-block-card-"]').first();
+    await expect(imgCard).toBeVisible();
+    await expect(imgCard.locator('textarea')).toHaveCount(0);
+
     const firstBlock = page.locator('[data-testid^="block-editor-"]').first();
     await expect(firstBlock).toHaveValue(/REMOVE ME/);
     const original = await firstBlock.inputValue();
@@ -54,10 +58,10 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await page.getByTestId('ribbon-smart-typography').click();
     const smartPanel = page.getByTestId('smart-typography-dialog');
     await expect(smartPanel).toBeVisible();
-    // Auto-diff appears immediately with Now/New rows and clickable location cards.
+    // Auto-diff appears immediately with Now/New rows; clicking the LAST diff card is unblocked by the tour!
     await expect(smartPanel).toContainText(/\d+ changes/);
     await expect(smartPanel).toContainText(/Chapter/i);
-    await smartPanel.locator('[data-testid^="diff-card-"]').first().click();
+    await smartPanel.locator('[data-testid^="diff-card-"]').last().click();
     // Switching scope between all chapters and current chapter refreshes live diff.
     await page.getByTestId('smart-scope-current').click();
     await expect(smartPanel).toContainText(/\d+ changes/);
@@ -92,11 +96,14 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
       timeout: 5_000,
     });
 
-    // Step 4: Typeset -> Book Options (verify live TOC preview + Top Layer tooltips) -> Compile Book -> Step 5.
+    // Step 4: Typeset -> Book Options (tour docks cleanly above xl dialog; Headers clickable; real TOC chapters; independent Binding vs Text flow) -> Compile Book -> Step 5.
     await page.getByTestId('tour-action-book-options').click();
     await expect(page.getByTestId('typeset-craft-dialog')).toBeVisible();
-    await page.getByTestId('book-preview-toc').click();
-    await expect(page.getByTestId('book-options-preview')).toContainText(/Contents/i);
+    await page.getByTestId('switch-headers').click();
+    await page.getByTestId('switch-headers').click();
+    await page.getByTestId('switch-toc-enabled').click();
+    await expect(page.getByTestId('book-options-preview')).toContainText(/Chapter I/i);
+    await page.getByTestId('switch-toc-enabled').click();
     await page.getByTestId('typeset-craft-dialog').getByRole('button', { name: 'Close' }).click();
     await page.getByTestId('ribbon-compile-book').click();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 40_000 });

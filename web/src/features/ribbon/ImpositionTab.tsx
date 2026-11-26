@@ -17,6 +17,9 @@ import styles from '@/components/studio.module.css';
 const SHEET_PRESETS = [
   { id: 'a4', label: 'A4 Landscape (297 × 210 mm)', w: 297, h: 210 },
   { id: 'letter', label: 'US Letter (279.4 × 215.9 mm)', w: 279.4, h: 215.9 },
+  { id: 'legal', label: 'US Legal (355.6 × 215.9 mm)', w: 355.6, h: 215.9 },
+  { id: 'a3', label: 'A3 Landscape (420 × 297 mm)', w: 420, h: 297 },
+  { id: 'tabloid', label: 'Tabloid (431.8 × 279.4 mm)', w: 431.8, h: 279.4 },
 ] as const;
 
 export function ImpositionTab() {
@@ -57,7 +60,7 @@ export function ImpositionTab() {
               value={currentSheet}
               disabled={disabled}
               testId="select-sheet-preset"
-              minWidth={175}
+              minWidth={150}
               options={[
                 ...SHEET_PRESETS.map((p) => ({ value: p.id, label: p.label })),
                 { value: 'custom', label: 'Custom mm' },
@@ -81,7 +84,7 @@ export function ImpositionTab() {
                   title="Printer sheet width in mm"
                   value={imp?.sheet_width_mm ?? 297}
                   min={100}
-                  max={700}
+                  max={1000}
                   step={1}
                   unit="W"
                   width={42}
@@ -94,7 +97,7 @@ export function ImpositionTab() {
                   title="Printer sheet height in mm"
                   value={imp?.sheet_height_mm ?? 210}
                   min={100}
-                  max={700}
+                  max={1000}
                   step={1}
                   unit="H"
                   width={42}
@@ -111,7 +114,7 @@ export function ImpositionTab() {
               title={t('tip.sheetsPerSig')}
               value={imp?.sheets_per_signature ?? 4}
               min={1}
-              max={16}
+              max={64}
               step={1}
               unit="sheets"
               width={40}
@@ -137,12 +140,12 @@ export function ImpositionTab() {
         <div className={styles.ribbonCol}>
           <QSelect<BlankPlacement>
             compact
-            ariaLabel={t('impose.blankPlacement')}
+            ariaLabel="Impose blank pages"
             title={t('tip.blankPlacement')}
             value={imp?.blank_placement ?? 'all_at_back'}
             disabled={disabled}
             testId="select-blank-placement"
-            minWidth={136}
+            minWidth={122}
             options={[
               { value: 'all_at_back', label: t('impose.blanksBack') },
               { value: 'more_in_back', label: t('impose.blanksMoreBack') },
@@ -293,7 +296,7 @@ export function ImpositionTab() {
 
       <QToolbarSeparator />
 
-      <QToolbarGroup label={t('impose.group.output')}>
+      <QToolbarGroup label={t('impose.group.output')} pinned>
         <QButton
           variant="ribbon"
           icon={<Ruler size={17} />}

@@ -91,9 +91,9 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     });
     await expect(page.getByTestId('toast-danger')).toContainText(/not a valid ZIP\/EPUB archive/i);
 
-    // 2. Import a valid EPUB, wait for draft save debounce, and reload WITHOUT saving to Bookshelf.
+    // 2. Import a valid EPUB with a non-Latin-1 UTF-8 filename (P1 regression guard!), wait for draft save debounce, and reload WITHOUT saving to Bookshelf.
     await page.getByTestId('input-import-epub').setInputFiles({
-      name: 'parity-draft.epub',
+      name: '日本語の本 — العربية.epub',
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,
     });

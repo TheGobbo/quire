@@ -75,7 +75,7 @@ function focusStepContext(stepIndex: number, studio: Studio, markerRemoved: bool
 function resolveStep(
   stepIndex: number,
   studio: Studio,
-  flags: { markerRemoved: boolean; sawImages: boolean },
+  flags: { markerRemoved: boolean; sawImages: boolean; renameDialogOpen: boolean },
 ): ResolvedStep {
   switch (stepIndex) {
     // 1. Leaf spreads
@@ -185,6 +185,9 @@ function resolveStep(
         selectors = onStructure
           ? ['[data-testid="ribbon-rename-node"]']
           : ['[data-testid="ribbon-tab-structure"]'];
+      } else if (flags.renameDialogOpen) {
+        body = 'tour.step3.bodyDialogOpen';
+        selectors = [];
       } else if (onStructure && !draftSelected && draftId !== null) {
         body = 'tour.step3.bodySelect';
         selectors = [`[data-testid="tree-node-${draftId}"]`];
@@ -345,7 +348,7 @@ function resolveStep(
             ? 'tour.step7.body'
             : 'tour.step7.bodyTab',
         selectors: imposed
-          ? ['[data-testid="signature-plan-strip"]', '[data-testid="ribbon-impose-view"]']
+          ? ['[data-testid="sig-map-blank-placement"]', '[data-testid="signature-plan-strip"]']
           : onImpose
             ? ['[data-testid="ribbon-impose-view"]', '[data-testid="btn-impose-from-canvas"]']
             : ['[data-testid="ribbon-tab-impose"]'],
@@ -424,6 +427,7 @@ interface Layout {
   card: { top: number; left: number };
   placement: Placement;
   arrow: number;
+  compactDialog: boolean;
 }
 
 const GAP = 14;
@@ -435,40 +439,52 @@ function sameLayout(a: Layout | null, b: Layout): boolean {
     a !== null &&
     a.placement === b.placement &&
     a.arrow === b.arrow &&
+    a.compactDialog === b.compactDialog &&
     a.card.top === b.card.top &&
     a.card.left === b.card.left &&
     JSON.stringify(a.ring) === JSON.stringify(b.ring)
   );
 }
 
-/** Places the callout beside the exact highlighted button, or cleanly out of the way of any open dialog. */
+/** Places the callout beside the highlighted control while staying strictly off dialogs, side rails, and the central sheet canvas. */
 function computeLayout(
   target: DOMRect | null,
   cardW: number,
   cardH: number,
   dialogRect: DOMRect | null,
+  rightPanelRect: DOMRect | null,
+  preferSideDock: boolean,
 ): Layout {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
-  const clampX = (x: number) => Math.round(Math.min(Math.max(MARGIN, x), vw - cardW - MARGIN));
+  const maxRight = rightPanelRect ? Math.max(cardW + MARGIN * 2, rightPanelRect.left - GAP) : vw - MARGIN;
+  const clampX = (x: number) =>
+    Math.round(Math.min(Math.max(MARGIN, x), Math.max(MARGIN, maxRight - cardW)));
   const clampY = (y: number) => Math.round(Math.min(Math.max(MARGIN, y), vh - cardH - MARGIN));
 
   if (dialogRect) {
-    // Prefer sitting completely outside the dialog if space allows; otherwise park in the
-    // bottom-left so we NEVER cover the dialog's bottom-right footer buttons or top-right ×.
+    // Small/medium dialogs: sit completely outside to the right if full clearance exists.
     if (dialogRect.right + GAP + cardW + MARGIN <= vw) {
       return {
         ring: null,
-        card: { top: clampY(vh - cardH - 38), left: clampX(vw - cardW - MARGIN) },
+        card: { top: clampY(vh - cardH - 38), left: Math.round(vw - cardW - MARGIN) },
         placement: 'corner',
         arrow: 0,
+        compactDialog: false,
       };
     }
+    // Large (xl) dialogs: collapse into a sleek top bar centered above the dialog header
+    // so ZERO dialog fields, switches, sliders, or footer buttons are ever covered.
+    const barW = Math.min(620, vw - 28);
     return {
       ring: null,
-      card: { top: clampY(vh - cardH - 12), left: MARGIN },
+      card: {
+        top: 6,
+        left: Math.round(Math.max(14, (vw - barW) / 2)),
+      },
       placement: 'corner',
       arrow: 0,
+      compactDialog: true,
     };
   }
 
@@ -477,10 +493,11 @@ function computeLayout(
       ring: null,
       card: {
         top: clampY(vh - cardH - 38),
-        left: clampX(vw - cardW - MARGIN),
+        left: clampX(maxRight - cardW),
       },
       placement: 'corner',
       arrow: 0,
+      compactDialog: false,
     };
   }
 
@@ -493,6 +510,35 @@ function computeLayout(
     height: Math.round(Math.min(vh - 2, target.bottom + RING_PAD) - ringTop),
   };
 
+  // For wide manuscript blocks or sheets-view map controls, dock neatly on the bottom-left
+  // (over the sidebar) so the central manuscript / imposed sheet canvas and right diff rail stay clear.
+  if (preferSideDock || target.width > 420) {
+    return {
+      ring,
+      card: {
+        top: clampY(vh - cardH - 42),
+        left: MARGIN,
+      },
+      placement: 'corner',
+      arrow: 0,
+      compactDialog: false,
+    };
+  }
+
+  // If a right-side tool panel (Smart Typography / Find) is open and the target is inside it,
+  // place the tour card cleanly to the LEFT of that panel so diff cards stay 100% clickable.
+  if (rightPanelRect && target.left >= rightPanelRect.left - 12) {
+    const left = Math.round(Math.max(MARGIN, rightPanelRect.left - GAP - cardW));
+    const top = clampY(target.top + target.height / 2 - cardH / 2);
+    return {
+      ring,
+      card: { top, left },
+      placement: 'left',
+      arrow: Math.round(Math.min(Math.max(20, target.top + target.height / 2 - top), cardH - 20)),
+      compactDialog: false,
+    };
+  }
+
   const cx = target.left + target.width / 2;
   const cy = target.top + target.height / 2;
   const arrowX = (left: number) => Math.round(Math.min(Math.max(20, cx - left), cardW - 20));
@@ -501,39 +547,46 @@ function computeLayout(
   const preferAbove = cy > vh * 0.55;
   if (preferAbove && target.top - GAP - cardH - MARGIN >= 0) {
     const left = clampX(cx - cardW / 2);
-    return { ring, card: { top: Math.round(target.top - GAP - cardH), left }, placement: 'above', arrow: arrowX(left) };
+    return { ring, card: { top: Math.round(target.top - GAP - cardH), left }, placement: 'above', arrow: arrowX(left), compactDialog: false };
   }
   if (target.bottom + GAP + cardH + MARGIN <= vh) {
     const left = clampX(cx - cardW / 2);
-    return { ring, card: { top: Math.round(target.bottom + GAP), left }, placement: 'below', arrow: arrowX(left) };
+    return { ring, card: { top: Math.round(target.bottom + GAP), left }, placement: 'below', arrow: arrowX(left), compactDialog: false };
   }
   if (target.top - GAP - cardH - MARGIN >= 0) {
     const left = clampX(cx - cardW / 2);
-    return { ring, card: { top: Math.round(target.top - GAP - cardH), left }, placement: 'above', arrow: arrowX(left) };
+    return { ring, card: { top: Math.round(target.top - GAP - cardH), left }, placement: 'above', arrow: arrowX(left), compactDialog: false };
   }
-  if (target.right + GAP + cardW + MARGIN <= vw) {
+  if (target.right + GAP + cardW <= maxRight) {
     const top = clampY(cy - cardH / 2);
-    return { ring, card: { top, left: Math.round(target.right + GAP) }, placement: 'right', arrow: arrowY(top) };
+    return { ring, card: { top, left: Math.round(target.right + GAP) }, placement: 'right', arrow: arrowY(top), compactDialog: false };
   }
   if (target.left - GAP - cardW - MARGIN >= 0) {
     const top = clampY(cy - cardH / 2);
-    return { ring, card: { top, left: Math.round(target.left - GAP - cardW) }, placement: 'left', arrow: arrowY(top) };
+    return { ring, card: { top, left: Math.round(target.left - GAP - cardW) }, placement: 'left', arrow: arrowY(top), compactDialog: false };
   }
   return {
     ring,
-    card: { top: clampY(vh - cardH - 38), left: clampX(vw - cardW - MARGIN) },
+    card: { top: clampY(vh - cardH - 38), left: MARGIN },
     placement: 'corner',
     arrow: 0,
+    compactDialog: false,
   };
 }
 
-function useTourLayout(selectorsKey: string, cardRef: RefObject<HTMLElement | null>) {
+function useTourLayout(
+  selectorsKey: string,
+  cardRef: RefObject<HTMLElement | null>,
+  preferSideDock: boolean,
+) {
   const [layout, setLayout] = useState<Layout | null>(null);
+  const [renameDialogOpen, setRenameDialogOpen] = useState(false);
   useEffect(() => {
     if (!selectorsKey) return;
     const selectors = selectorsKey.split('\n').filter(Boolean);
     let frame = 0;
     let last: Layout | null = null;
+    let lastRename = false;
     const tick = () => {
       let rect: DOMRect | null = null;
       for (const sel of selectors) {
@@ -547,11 +600,22 @@ function useTourLayout(selectorsKey: string, cardRef: RefObject<HTMLElement | nu
       const card = cardRef.current;
       const dialogEl = document.querySelector('[role="dialog"]');
       const dialogRect = dialogEl?.getBoundingClientRect() ?? null;
+      const rightPanelEl = document.querySelector(
+        '[data-testid="smart-typography-dialog"], [data-testid="find-replace-dialog"]',
+      );
+      const rightPanelRect = rightPanelEl?.getBoundingClientRect() ?? null;
+      const renameOpen = Boolean(document.querySelector('[data-testid="rename-node-dialog"]'));
+      if (renameOpen !== lastRename) {
+        lastRename = renameOpen;
+        setRenameDialogOpen(renameOpen);
+      }
       const next = computeLayout(
         rect,
         card?.offsetWidth ?? 344,
         card?.offsetHeight ?? 160,
         dialogRect && dialogRect.width > 0 ? dialogRect : null,
+        rightPanelRect && rightPanelRect.width > 0 ? rightPanelRect : null,
+        preferSideDock,
       );
       if (!sameLayout(last, next)) {
         last = next;
@@ -561,8 +625,8 @@ function useTourLayout(selectorsKey: string, cardRef: RefObject<HTMLElement | nu
     };
     frame = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(frame);
-  }, [selectorsKey, cardRef]);
-  return layout;
+  }, [selectorsKey, cardRef, preferSideDock]);
+  return { layout, renameDialogOpen };
 }
 
 /**
@@ -644,7 +708,18 @@ export function GuidedTour() {
     }
   }, [active, stepIndex, inspectorOpen, diagnostics?.image_warnings.length, setInspectorTab]);
 
-  const resolved = resolveStep(stepIndex, studio, { markerRemoved, sawImages });
+  const preferSideDock = stepIndex === 6 && studio.imposedOutput !== null;
+  // Pass temporary selectors key via state-free layout hook; compute resolved with live renameDialogOpen.
+  const preResolved = resolveStep(stepIndex, studio, {
+    markerRemoved,
+    sawImages,
+    renameDialogOpen: false,
+  });
+  const selectorsKey = active ? preResolved.selectors.join('\n') || '__corner__' : '';
+  const { layout, renameDialogOpen } = useTourLayout(selectorsKey, cardRef, preferSideDock);
+  const resolved = renameDialogOpen
+    ? resolveStep(stepIndex, studio, { markerRemoved, sawImages, renameDialogOpen })
+    : preResolved;
 
   // Only arm auto-advance when arriving at a step that is NOT already complete!
   // This prevents cascading auto-skips if a user already opened Inspector or renamed earlier.
@@ -669,9 +744,6 @@ export function GuidedTour() {
     }, 750);
     return () => window.clearTimeout(id);
   }, [active, tourRunId, tourStep, resolved.done, resolved.autoAdvance, setTourStep]);
-
-  const selectorsKey = active ? resolved.selectors.join('\n') || '__corner__' : '';
-  const layout = useTourLayout(selectorsKey, cardRef);
 
   useEffect(() => {
     if (!active) return;
@@ -700,6 +772,7 @@ export function GuidedTour() {
         ref={cardRef}
         className={styles.tourCard}
         data-placement={layout?.placement ?? 'corner'}
+        data-compact-dialog={layout?.compactDialog ? 'true' : undefined}
         style={{
           top: layout?.card.top ?? -9999,
           left: layout?.card.left ?? -9999,
