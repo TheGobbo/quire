@@ -524,6 +524,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [lastGroupedNode, setLastGroupedNode] = useState<{ id: number; token: number } | null>(null);
   const draftInFlightRef = useRef(false);
   const fatalUnsubRef = useRef<(() => void) | null>(null);
+  const tutorialQueryHandledRef = useRef(false);
 
   const setMemoryProfile = useCallback((profile: MemoryProfile) => {
     memoryProfileRef.current = profile;
@@ -623,12 +624,21 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const setRoute = useCallback((next: AppRoute) => {
     setRouteState(next);
     if (typeof window !== 'undefined' && window.history?.pushState) {
-      const targetPath = next === 'download' ? '/download' : '/';
+      const studioPath = clientRef.current?.info.mode === 'local_native' ? '/' : '/studio';
+      const targetPath = next === 'download' ? '/download' : studioPath;
       if (window.location.pathname !== targetPath) {
         window.history.pushState({}, '', targetPath);
       }
     }
   }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.title =
+      route === 'download'
+        ? 'Download Quire — Local Native Bookbinding App'
+        : 'Quire Studio — Craft Bookbinding & Imposition';
+  }, [route]);
 
   useEffect(() => {
     const onPop = () => {
@@ -1937,6 +1947,21 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       }
     });
   }, [withBusy, importEpub, reportProblem, t]);
+
+  useEffect(() => {
+    if (!ready || route !== 'studio' || structure || tutorialQueryHandledRef.current) return;
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('tutorial') !== '1') return;
+    tutorialQueryHandledRef.current = true;
+    params.delete('tutorial');
+    const nextSearch = params.toString();
+    const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', nextUrl);
+    void Promise.resolve().then(() => {
+      void startTutorial();
+    });
+  }, [ready, route, structure, startTutorial]);
 
   const requestExportPdf = useCallback(
     (kind: 'reading' | 'imposed') => {

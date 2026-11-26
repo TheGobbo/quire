@@ -8,7 +8,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
   test('import, edit + undo/redo, smart typography, compile, image prep + invalidation, split, impose, archive, and persistence', async ({
     page,
   }, testInfo) => {
-    await page.goto('/');
+    await page.goto('/studio');
     const studio = page.locator('[data-quire-studio]');
     const expectedMode = testInfo.project.name === 'local-native' ? 'local_native' : 'browser_wasm';
     await expect(studio).toHaveAttribute('data-quire-runtime', expectedMode);

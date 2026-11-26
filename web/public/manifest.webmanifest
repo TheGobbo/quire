@@ -1,8 +1,8 @@
 {
   "name": "Quire — Craft Bookbinding Studio",
   "short_name": "Quire",
-  "description": "Local-first craft bookbinding engine for turning EPUBs into typeset, imposed, print-ready folio signature PDFs.",
-  "start_url": "/",
+  "description": "Local-first craft bookbinding studio for turning EPUBs into typeset, imposed, print-ready Folio, Quarto, and Octavo signature PDFs.",
+  "start_url": "/studio",
   "display": "standalone",
   "background_color": "#f6f3ed",
   "theme_color": "#1f1d1a",
@@ -12,6 +12,18 @@
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
     }
   ]
 }

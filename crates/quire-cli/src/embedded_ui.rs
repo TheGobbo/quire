@@ -10,9 +10,9 @@ pub fn lookup(path: &str) -> Option<&'static EmbeddedAsset> {
     ASSETS.iter().find(|a| a.path == path)
 }
 
-/// Returns the embedded SPA entry document (`/index.html`), if built.
+/// Returns the embedded Studio SPA entry document (`/studio.html`, falling back to `/index.html`), if built.
 pub fn spa_index() -> Option<&'static EmbeddedAsset> {
-    lookup("/index.html")
+    lookup("/studio.html").or_else(|| lookup("/index.html"))
 }
 
 /// Hashed Vite assets under `/assets/` are safe to cache immutably.

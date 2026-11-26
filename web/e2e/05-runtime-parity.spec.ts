@@ -16,7 +16,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
   test('surfaces imposition scale warnings in both runtimes when trim exceeds half-sheet width', async ({
     page,
   }) => {
-    await page.goto('/');
+    await page.goto('/studio');
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
     await page.getByTestId('input-import-epub').setInputFiles({
@@ -46,7 +46,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
   test('uploads an ornament before opening any book, persists across reload, and removes cleanly', async ({
     page,
   }) => {
-    await page.goto('/');
+    await page.goto('/studio');
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
     await page.getByTestId('ribbon-tab-file').click();
@@ -80,7 +80,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
   test('records invalid-EPUB rejection identically, preserves problem log & unsaved draft across reload', async ({
     page,
   }) => {
-    await page.goto('/');
+    await page.goto('/studio');
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
     // 1. Reject a corrupt .epub -> identical error message & trace recorded in both runtimes.
@@ -136,7 +136,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
       });
     });
 
-    await page.goto('/');
+    await page.goto('/studio');
     await expect(page.getByTestId('auth-token-gate')).toBeVisible();
 
     // Wrong token stays on the unlock screen with an error notice.

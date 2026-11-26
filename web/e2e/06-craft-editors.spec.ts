@@ -8,7 +8,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
   test('bulk A–Z initials with overwrite confirmation, per-chapter overrides, and visual node pickers', async ({
     page,
   }) => {
-    await page.goto('/');
+    await page.goto('/studio');
 
     // 1. Bulk A–Z Woodcut Initials Upload + Overwrite Confirmation (Skip Existing & Replace)
     await page.getByTestId('ribbon-tab-file').click();

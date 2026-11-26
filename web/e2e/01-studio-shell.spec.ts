@@ -41,7 +41,7 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
       });
     });
 
-    await page.goto('/');
+    await page.goto('/studio');
     const studio = page.locator('[data-quire-studio]');
     const expectedMode = testInfo.project.name === 'local-native' ? 'local_native' : 'browser_wasm';
     await expect(studio).toHaveAttribute('data-quire-runtime', expectedMode);

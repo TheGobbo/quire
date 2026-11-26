@@ -1,2 +1,5 @@
 /assets/* /assets/404 404
-/* /index.html 200
+/studio /studio.html 200
+/studio/* /studio.html 200
+/download /studio.html 200
+/download/* /studio.html 200

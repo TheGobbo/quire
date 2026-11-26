@@ -2,6 +2,8 @@ const CACHE_NAME = /* __QUIRE_CACHE_NAME__ */ 'quire-pwa-v2026.11.25';
 const PRECACHE_URLS = [
   '/',
   '/index.html',
+  '/studio',
+  '/studio.html',
   '/favicon.svg',
   '/manifest.webmanifest',
   '/fonts/LiberationSerif-Regular.ttf',
@@ -71,6 +73,12 @@ self.addEventListener('fetch', (event) => {
         }
         return resp;
       })
-      .catch(() => caches.match(request).then((m) => m || caches.match('/index.html'))),
+      .catch(() => {
+        const fallback =
+          url.pathname.startsWith('/studio') || url.pathname.startsWith('/download')
+            ? '/studio.html'
+            : '/index.html';
+        return caches.match(request).then((m) => m || caches.match(fallback));
+      }),
   );
 });

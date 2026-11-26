@@ -15,7 +15,7 @@ async function expectInside(inner: Locator, outer: Locator) {
 }
 
 async function bootStudio(page: Page) {
-  await page.goto('/');
+  await page.goto('/studio');
   await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 }
 

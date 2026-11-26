@@ -104,15 +104,29 @@ export function DownloadView() {
     <main className={styles.downloadPage} data-testid="download-view">
       <div className={styles.downloadInner}>
         <div className={styles.blockCardHeader}>
-          <QButton
-            variant="secondary"
-            size="sm"
-            icon={<ArrowLeft size={14} />}
-            testId="download-back-studio"
-            onClick={() => setRoute('studio')}
-          >
-            {t('download.backToStudio')}
-          </QButton>
+          <div className={styles.ribbonRow}>
+            <QButton
+              variant="secondary"
+              size="sm"
+              icon={<ArrowLeft size={14} />}
+              testId="download-back-studio"
+              onClick={() => setRoute('studio')}
+            >
+              {t('download.backToStudio')}
+            </QButton>
+            {runtime?.mode !== 'local_native' && (
+              <QButton
+                variant="ghost"
+                size="sm"
+                testId="download-home-link"
+                onClick={() => {
+                  window.location.assign('/');
+                }}
+              >
+                Overview
+              </QButton>
+            )}
+          </div>
           <div className={styles.ribbonRow}>
             <QBadge tone="accent" testId="download-version-badge">
               {t('download.versionBadge', { version })}

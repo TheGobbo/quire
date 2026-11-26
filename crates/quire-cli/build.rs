@@ -79,7 +79,13 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
 fn should_skip_native_embed(rel_slash: &str) -> bool {
     rel_slash.ends_with(".wasm")
         || rel_slash.starts_with("fonts/")
+        || rel_slash.starts_with("screenshots/")
         || rel_slash.contains("quire.worker")
+        || rel_slash == "index.html"
+        || rel_slash == "og-image.png"
+        || rel_slash == "icon-512.png"
+        || rel_slash == "robots.txt"
+        || rel_slash == "sitemap.xml"
         || rel_slash == "_headers"
         || rel_slash == "_redirects"
 }

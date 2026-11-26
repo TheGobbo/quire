@@ -48,8 +48,35 @@ function quireSwPrecachePlugin(): Plugin {
   };
 }
 
+function quireSpaRoutesPlugin(): Plugin {
+  const rewrite = (req: { url?: string }, _res: unknown, next: () => void) => {
+    if (req.url) {
+      const [pathname, search = ''] = req.url.split('?');
+      if (
+        pathname === '/studio' ||
+        pathname.startsWith('/studio/') ||
+        pathname === '/download' ||
+        pathname.startsWith('/download/')
+      ) {
+        req.url = `/studio.html${search ? `?${search}` : ''}`;
+      }
+    }
+    next();
+  };
+  return {
+    name: 'quire-spa-routes',
+    configureServer(server) {
+      server.middlewares.use(rewrite);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(rewrite);
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), quireSwPrecachePlugin()],
+  appType: 'mpa',
+  plugins: [react(), quireSpaRoutesPlugin(), quireSwPrecachePlugin()],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, 'src'),
@@ -72,5 +99,11 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     target: 'es2022',
+    rollupOptions: {
+      input: {
+        landing: path.resolve(__dirname, 'index.html'),
+        studio: path.resolve(__dirname, 'studio.html'),
+      },
+    },
   },
 });

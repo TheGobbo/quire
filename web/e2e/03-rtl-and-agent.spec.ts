@@ -48,7 +48,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
   test('RTL book keeps LTR UI chrome isolated while laying out right-bound spreads', async ({
     page,
   }) => {
-    await page.goto('/');
+    await page.goto('/studio');
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
     await page.getByTestId('input-import-epub').setInputFiles({
@@ -82,7 +82,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
   test('@ui-sdk/react/agent drives closed selects, batched Typeset act, Compile Book, unique dialog Close, and confirm gate', async ({
     page,
   }, testInfo) => {
-    await page.goto('/');
+    await page.goto('/studio');
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
     await page.getByTestId('input-import-epub').setInputFiles({
