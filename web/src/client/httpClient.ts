@@ -434,14 +434,18 @@ export class LocalHttpQuireClient implements QuireClient {
     return { diagnostics: diag, pdfBytes };
   }
 
-  async imposePdf(volumeId: number): Promise<ImposedOutput> {
+  async imposePdf(volumeId: number, signatureIndex?: number): Promise<ImposedOutput> {
+    const args: Record<string, unknown> = { volume_id: volumeId };
+    if (signatureIndex !== undefined) {
+      args.signature_index = signatureIndex;
+    }
     const res = await this.callTool<{
       download_url?: string;
       output_pdf_pages: number;
       scale_factor: number;
       warnings: string[];
       plan: ImposedOutput['plan'];
-    }>('impose_pdf', { volume_id: volumeId });
+    }>('impose_pdf', args);
     if (!res.download_url) {
       throw new Error('Server did not return imposed PDF download_url');
     }

@@ -94,13 +94,58 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await page.getByTestId('confirm-auto-split').click();
     await expect(page.getByTestId('auto-split-dialog')).toBeHidden();
 
-    // 7. Impose Sheets (front + back) & download Calibration Sheet PDF
+    // 7. Impose Sheets (front + back), Bookbinder-JS parity (Quarto, Sewing, Manual Duplex, Per-Sig PDF), & Calibration Sheet
     await page.getByTestId('ribbon-tab-impose').click();
+    // Regression check: Impose Options button must not be covered by pinned Print Output at 1280px
+    const optBtnBox = await page.getByTestId('ribbon-impose-options').boundingBox();
+    const calBtnBox = await page.getByTestId('ribbon-calibration-btn').boundingBox();
+    expect(optBtnBox && calBtnBox && optBtnBox.x + optBtnBox.width <= calBtnBox.x + 1).toBe(true);
+
     await page.getByTestId('ribbon-impose-view').click();
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
     await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'front');
     await page.getByTestId('btn-next-sheet').click();
     await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'back');
+
+    // Regression check: Arrow navigation on Sheets stays active after opening & closing a ribbon Select
+    await page.getByTestId('select-blank-placement').click();
+    await page.keyboard.press('Escape');
+    await page.getByTestId('imposed-sheet-stage').focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'front');
+
+    // Open Impose Options dialog: switch to Quarto 4-up, enable Sewing Marks & Manual Duplex, verify live schematic & page_range validation
+    await page.getByTestId('ribbon-impose-options').click();
+    await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
+    await page.getByTestId('input-page-range').fill('8-4');
+    await expect(page.getByTestId('page-range-error')).toBeVisible();
+    await expect(page.getByTestId('btn-apply-page-range')).toBeDisabled();
+    await page.getByTestId('input-page-range').fill('1-999');
+    await expect(page.getByTestId('page-range-error')).toContainText('exceeds');
+    await expect(page.getByTestId('btn-apply-page-range')).toBeDisabled();
+    await page.getByTestId('input-page-range').fill('');
+    await expect(page.getByTestId('btn-apply-page-range')).toBeEnabled();
+
+    await page.getByTestId('impose-opt-format').click();
+    await page.getByRole('option', { name: /Quarto/ }).click();
+    await expect(page.getByTestId('impose-options-preview')).toContainText('Quarto 4-up · 8 pp/sh');
+    await page.getByTestId('select-sewing-mode').click();
+    await page.getByRole('option', { name: /Signature centerfold/ }).click();
+    await expect(page.getByTestId('input-sewing-stations')).toBeVisible();
+    await page.getByTestId('select-duplex-mode').click();
+    await page.getByRole('option', { name: /Manual duplex/ }).click();
+    await expect(page.getByTestId('switch-reverse-manual-backs')).toBeVisible();
+    await page.getByTestId('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
+    await expect(page.getByTestId('impose-options-dialog')).toBeHidden();
+    await expect(page.getByTestId('signature-plan-strip')).toContainText('Quarto · 8 pp/sh');
+
+    // Per-signature PDF download directly from the Visual Signature Map
+    const sigDownloadPromise = page.waitForEvent('download');
+    await page.getByTestId('sig-download-1').click();
+    const sigDownload = await sigDownloadPromise;
+    expect(sigDownload.suggestedFilename()).toMatch(/-sig1\.pdf$/);
+    const sigBytes = await readFile((await sigDownload.path())!);
+    expect(sigBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
 
     const calDownloadPromise = page.waitForEvent('download');
     await page.getByTestId('ribbon-calibration-btn').click();

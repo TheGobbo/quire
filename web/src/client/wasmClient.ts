@@ -265,8 +265,8 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('compileBook', [volumeId]);
   }
 
-  imposePdf(volumeId: number): Promise<ImposedOutput> {
-    return this.call('imposePdf', [volumeId]);
+  imposePdf(volumeId: number, signatureIndex?: number): Promise<ImposedOutput> {
+    return this.call('imposePdf', [volumeId, signatureIndex]);
   }
 
   calibrationSheetPdf(volumeId?: number): Promise<Uint8Array> {

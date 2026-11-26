@@ -328,6 +328,17 @@
   cursor: not-allowed;
 }
 
+.numRoot[data-disabled],
+.numRoot:has(input:disabled) {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.numRoot[data-disabled] .numControl,
+.numControl:disabled {
+  cursor: not-allowed;
+}
+
 /* Select */
 .selectTrigger {
   display: inline-flex;
@@ -417,6 +428,17 @@
   line-height: 18px;
   color: var(--q-ink-primary);
   user-select: none;
+}
+
+.switchRow[data-disabled],
+.checkboxRow[data-disabled] {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.switchRow[data-disabled] .switchRoot,
+.switchRoot[data-disabled] {
+  cursor: not-allowed;
 }
 
 .switchRoot {
@@ -673,6 +695,15 @@
   background: var(--q-bg-ribbon);
   padding-inline: 8px 6px;
   box-shadow: -8px 0 12px -6px rgba(0, 0, 0, 0.25);
+}
+
+/* On narrow viewports where a ribbon overflows slightly, avoid covering adjacent controls. */
+@media (max-width: 1120px) {
+  .toolbarGroupPinned {
+    position: static;
+    box-shadow: none;
+    padding-inline: 4px;
+  }
 }
 
 .toolbarGroupBody {
@@ -1032,8 +1063,8 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  /* Stay within the navigation pane so notices never cover the facing pages. */
-  max-width: min(calc(var(--q-leftpane-w) - 28px), calc(100vw - 28px));
+  /* Wide enough for readable validation messages while staying anchored at the start edge. */
+  max-width: min(400px, calc(100vw - 28px));
 }
 
 .toastStack::backdrop {

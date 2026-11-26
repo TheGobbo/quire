@@ -287,8 +287,12 @@ async function handleCall(
       return { value: { diagnostics, pdfBytes }, transfer: [pdfBytes.buffer] };
     }
     case 'imposePdf': {
-      const [volumeId] = args as [number];
-      const meta = JSON.parse(s.impose_volume(volumeId)) as {
+      const [volumeId, signatureIndex] = args as [number, number | undefined];
+      const meta = JSON.parse(
+        signatureIndex !== undefined
+          ? s.impose_volume_signature(volumeId, signatureIndex)
+          : s.impose_volume(volumeId),
+      ) as {
         output_pdf_pages: number;
         scale_factor: number;
         warnings: string[];

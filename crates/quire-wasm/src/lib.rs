@@ -5,7 +5,7 @@ use quire_core::images::validate_image_bytes;
 use quire_core::importer::Importer;
 use quire_core::impose::ImpositionSpec;
 use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
-use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch};
+use quire_core::session::{ImpositionPatch, QuireSession, SewingMarksPatch, TypographyPatch};
 use quire_core::structure::PhysicalSplitSpec;
 use quire_core::typeset::PreviewFormat;
 use quire_import_epub::EpubImporter;
@@ -442,11 +442,22 @@ impl WasmQuireSession {
         Ok(imposed.pdf_bytes)
     }
 
-    /// Imposes a volume and returns full metadata JSON (`output_pdf_pages`, `scale_factor`,
-    /// `warnings`, `plan`) matching the native MCP `impose_pdf` response; retrieve the PDF
-    /// bytes via `last_imposed_pdf(volume_id)`.
+    /// Imposes a volume (or a single 1-based `signature_index`) and returns full metadata JSON
+    /// (`output_pdf_pages`, `scale_factor`, `warnings`, `plan`) matching the native MCP `impose_pdf`
+    /// response; retrieve the PDF bytes via `last_imposed_pdf(volume_id)`.
     pub fn impose_volume(&mut self, volume_id: u32) -> Result<String, JsValue> {
-        let imposed = self.inner.impose_volume(volume_id).map_err(session_err)?;
+        self.impose_volume_signature(volume_id, None)
+    }
+
+    pub fn impose_volume_signature(
+        &mut self,
+        volume_id: u32,
+        signature_index: Option<usize>,
+    ) -> Result<String, JsValue> {
+        let imposed = self
+            .inner
+            .impose_volume_signature(volume_id, signature_index)
+            .map_err(session_err)?;
         let meta = serde_json::json!({
             "output_pdf_pages": imposed.output_pdf_pages,
             "scale_factor": imposed.scale_factor,
@@ -563,19 +574,34 @@ pub fn compile_and_impose_epub(
                 ImpositionPatch {
                     sheet_width_mm: Some(imp.sheet_width_mm),
                     sheet_height_mm: Some(imp.sheet_height_mm),
+                    format: Some(imp.format),
                     sheets_per_signature: Some(imp.sheets_per_signature),
                     balance_signatures: Some(imp.balance_signatures),
+                    custom_signatures: Some(imp.custom_signatures),
                     flip_edge: Some(imp.flip_edge),
+                    duplex_mode: Some(imp.duplex_mode),
+                    reverse_manual_backs: Some(imp.reverse_manual_backs),
                     creep_mm: Some(imp.creep_mm),
                     back_offset_x_mm: Some(imp.back_offset_x_mm),
                     back_offset_y_mm: Some(imp.back_offset_y_mm),
+                    sheet_margin_mm: Some(imp.sheet_margin_mm),
+                    scaling_mode: Some(imp.scaling_mode),
+                    page_positioning: Some(imp.page_positioning),
                     fold_marks: Some(imp.fold_marks),
                     trim_marks: Some(imp.trim_marks),
                     collation_marks: Some(imp.collation_marks),
+                    spine_bounds_marks: Some(imp.spine_bounds_marks),
+                    sewing_marks: Some(SewingMarksPatch {
+                        mode: Some(imp.sewing_marks.mode),
+                        stations: Some(imp.sewing_marks.stations),
+                        margin_mm: Some(imp.sewing_marks.margin_mm),
+                        tape_width_mm: Some(imp.sewing_marks.tape_width_mm),
+                    }),
                     page_direction: Some(imp.page_direction),
                     blank_placement: Some(imp.blank_placement),
                     front_flyleaves: Some(imp.front_flyleaves),
                     back_flyleaves: Some(imp.back_flyleaves),
+                    page_range: Some(imp.page_range),
                     paper_caliper_mm: None,
                 },
             )

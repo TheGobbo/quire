@@ -1,4 +1,4 @@
-import type { PageDirection, SignaturePlan } from '@/client/types';
+import type { DuplexMode, PageDirection, SignaturePlan } from '@/client/types';
 
 /**
  * Facing-page geometry for a bound book.
@@ -61,36 +61,115 @@ export function spreadIndex(page: number, numPages: number): number {
 }
 
 /**
- * Returns the 0-based imposed PDF side index (0 = Sheet 1 Front, 1 = Sheet 1 Back, …)
- * containing 1-based logical `pageNumber` under folio signature folding, or null if out of range.
+ * Returns the 1-based physical sheet number and side (`'front' | 'back'`) containing 1-based
+ * logical `pageNumber` under Folio (4 pp/sheet), Quarto (8 pp/sheet), or Octavo (16 pp/sheet),
+ * independent of duplex output filtering, or null if out of range.
  */
-export function sheetIndexForPage(plan: SignaturePlan, pageNumber: number): number | null {
+export function sheetLocationForPage(
+  plan: SignaturePlan,
+  pageNumber: number,
+): { sheetNum: number; side: 'front' | 'back' } | null {
   if (pageNumber < 1 || pageNumber > plan.logical_pages) return null;
+  const pps = plan.pages_per_sheet ?? 4;
+  const halfSheet = pps / 2;
   const contentOffset = (plan.front_flyleaf_pages ?? 0) + (plan.leading_blank_pages ?? 0);
   const physicalPage = contentOffset + pageNumber;
   if (physicalPage < 1 || physicalPage > plan.padded_pages) return null;
+
   let pageBase = 1;
   let sheetBase = 0;
   for (const sheets of plan.sheets_per_sig) {
-    const sigPages = sheets * 4;
+    const sigPages = sheets * pps;
     if (physicalPage < pageBase + sigPages) {
-      const rel = physicalPage - pageBase; // 0 .. sigPages - 1
-      for (let k = 0; k < sheets; k++) {
-        const frontLeft = sigPages - 1 - 2 * k;
-        const frontRight = 2 * k;
-        if (rel === frontLeft || rel === frontRight) {
-          return (sheetBase + k) * 2;
+      const rel = physicalPage - pageBase;
+      for (let s = 0; s < sheets; s++) {
+        const a = halfSheet * s;
+        const b = sigPages - halfSheet - halfSheet * s;
+        let offsetInSheet = -1;
+        if (rel >= a && rel < a + halfSheet) {
+          offsetInSheet = rel - a;
+        } else if (rel >= b && rel < b + halfSheet) {
+          offsetInSheet = halfSheet + (rel - b);
         }
-        const backLeft = 2 * k + 1;
-        const backRight = sigPages - 2 - 2 * k;
-        if (rel === backLeft || rel === backRight) {
-          return (sheetBase + k) * 2 + 1;
+        if (offsetInSheet >= 0) {
+          const mod4 = offsetInSheet % 4;
+          const isBack = mod4 === 1 || mod4 === 2;
+          return { sheetNum: sheetBase + s + 1, side: isBack ? 'back' : 'front' };
         }
       }
-      return sheetBase * 2;
+      return { sheetNum: sheetBase + 1, side: 'front' };
     }
     pageBase += sigPages;
     sheetBase += sheets;
   }
   return null;
+}
+
+/**
+ * Returns the 0-based imposed PDF side index containing 1-based logical `pageNumber`
+ * under Folio (4 pp/sheet), Quarto (8 pp/sheet), or Octavo (16 pp/sheet) signature folding
+ * and the active `duplexMode`, or null if out of range / not emitted on the chosen side filter.
+ */
+export function sheetIndexForPage(
+  plan: SignaturePlan,
+  pageNumber: number,
+  duplexMode: DuplexMode = 'duplex',
+  reverseManualBacks = true,
+): number | null {
+  const loc = sheetLocationForPage(plan, pageNumber);
+  if (!loc) return null;
+  if (duplexMode === 'fronts_only' && loc.side === 'back') return null;
+  if (duplexMode === 'backs_only' && loc.side === 'front') return null;
+  return encodeOutputSide(loc.sheetNum, loc.side, plan.total_sheets, duplexMode, reverseManualBacks);
+}
+
+/**
+ * Decodes a 0-based output PDF page index into its physical 1-based sheet number and side ('front' | 'back')
+ * under the active `duplexMode` and `reverseManualBacks`.
+ */
+export function decodeOutputSide(
+  pdfSideIdx: number,
+  totalSheets: number,
+  duplexMode: DuplexMode = 'duplex',
+  reverseManualBacks = true,
+): { sheetNum: number; side: 'front' | 'back' } {
+  if (duplexMode === 'fronts_only') {
+    return { sheetNum: pdfSideIdx + 1, side: 'front' };
+  }
+  if (duplexMode === 'backs_only') {
+    const s = reverseManualBacks ? Math.max(0, totalSheets - 1 - pdfSideIdx) : pdfSideIdx;
+    return { sheetNum: s + 1, side: 'back' };
+  }
+  if (duplexMode === 'manual_duplex') {
+    if (pdfSideIdx < totalSheets) {
+      return { sheetNum: pdfSideIdx + 1, side: 'front' };
+    }
+    const backIdx = pdfSideIdx - totalSheets;
+    const s = reverseManualBacks ? Math.max(0, totalSheets - 1 - backIdx) : backIdx;
+    return { sheetNum: s + 1, side: 'back' };
+  }
+  return {
+    sheetNum: Math.floor(pdfSideIdx / 2) + 1,
+    side: pdfSideIdx % 2 === 0 ? 'front' : 'back',
+  };
+}
+
+/** Returns the 0-based output PDF index for `(sheetNum 1-based, side)` under `duplexMode`. */
+export function encodeOutputSide(
+  sheetNum: number,
+  side: 'front' | 'back',
+  totalSheets: number,
+  duplexMode: DuplexMode = 'duplex',
+  reverseManualBacks = true,
+): number {
+  const s = Math.max(0, Math.min(totalSheets - 1, sheetNum - 1));
+  if (duplexMode === 'fronts_only') return s;
+  if (duplexMode === 'backs_only') {
+    return reverseManualBacks ? Math.max(0, totalSheets - 1 - s) : s;
+  }
+  if (duplexMode === 'manual_duplex') {
+    if (side === 'front') return s;
+    return totalSheets + (reverseManualBacks ? Math.max(0, totalSheets - 1 - s) : s);
+  }
+  return s * 2 + (side === 'back' ? 1 : 0);
 }

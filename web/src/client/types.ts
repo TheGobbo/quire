@@ -14,12 +14,31 @@ export type ChapterHeadingStyle = 'centered' | 'left' | 'ornamental';
 export type FolioPosition = 'bottom_center' | 'bottom_outer' | 'top_outer';
 export type TocStyle = 'classic' | 'clean' | 'compact';
 export type FlipEdge = 'short_edge' | 'long_edge';
+export type ImpositionFormat = 'folio' | 'quarto' | 'octavo';
+export type DuplexMode = 'duplex' | 'manual_duplex' | 'fronts_only' | 'backs_only';
+export type ScalingMode = 'original' | 'fit';
+export type PagePositioning = 'spine_aligned' | 'centered';
+export type SewingMarksMode = 'none' | 'spine_outside' | 'signature_center' | 'all_folios';
 export type BlankPlacement =
   | 'all_at_back'
   | 'split'
   | 'more_in_front'
   | 'more_in_back'
   | 'all_at_front';
+
+export interface SewingMarksSpec {
+  mode: SewingMarksMode;
+  stations: number;
+  margin_mm: number;
+  tape_width_mm: number;
+}
+
+export interface SewingMarksPatch {
+  mode?: SewingMarksMode;
+  stations?: number;
+  margin_mm?: number;
+  tape_width_mm?: number;
+}
 export type ImagePlacement = 'inline' | 'full_page_plate' | 'hidden';
 export type DpiSeverity = 'ok' | 'low' | 'critical';
 
@@ -78,25 +97,36 @@ export interface LayoutSpec {
 export interface ImpositionSpec {
   sheet_width_mm: number;
   sheet_height_mm: number;
+  format?: ImpositionFormat;
   sheets_per_signature: number;
   balance_signatures: boolean;
+  custom_signatures?: number[] | null;
   flip_edge: FlipEdge;
+  duplex_mode?: DuplexMode;
+  reverse_manual_backs?: boolean;
   creep_mm: number;
   back_offset_x_mm: number;
   back_offset_y_mm: number;
+  sheet_margin_mm?: number;
+  scaling_mode?: ScalingMode;
+  page_positioning?: PagePositioning;
   fold_marks: boolean;
   trim_marks: boolean;
   collation_marks: boolean;
+  spine_bounds_marks?: boolean;
+  sewing_marks?: SewingMarksSpec;
   page_direction: PageDirection;
   blank_placement: BlankPlacement;
   front_flyleaves: number;
   back_flyleaves: number;
+  page_range?: string | null;
 }
 
 export interface SignaturePlan {
   logical_pages: number;
   padded_pages: number;
   blank_pages: number;
+  pages_per_sheet?: number;
   front_flyleaf_pages?: number;
   back_flyleaf_pages?: number;
   leading_blank_pages?: number;
@@ -300,19 +330,29 @@ export interface TypographyPatch {
 export interface ImpositionPatch {
   sheet_width_mm?: number;
   sheet_height_mm?: number;
+  format?: ImpositionFormat;
   sheets_per_signature?: number;
   balance_signatures?: boolean;
+  custom_signatures?: number[] | null;
   flip_edge?: FlipEdge;
+  duplex_mode?: DuplexMode;
+  reverse_manual_backs?: boolean;
   creep_mm?: number;
   back_offset_x_mm?: number;
   back_offset_y_mm?: number;
+  sheet_margin_mm?: number;
+  scaling_mode?: ScalingMode;
+  page_positioning?: PagePositioning;
   fold_marks?: boolean;
   trim_marks?: boolean;
   collation_marks?: boolean;
+  spine_bounds_marks?: boolean;
+  sewing_marks?: SewingMarksPatch;
   page_direction?: PageDirection;
   blank_placement?: BlankPlacement;
   front_flyleaves?: number;
   back_flyleaves?: number;
+  page_range?: string | null;
   paper_caliper_mm?: number;
 }
 
@@ -505,7 +545,7 @@ export interface QuireClient {
     maxPages?: number,
   ): Promise<ChapterPreview>;
   compileBook(volumeId: number): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array }>;
-  imposePdf(volumeId: number): Promise<ImposedOutput>;
+  imposePdf(volumeId: number, signatureIndex?: number): Promise<ImposedOutput>;
   calibrationSheetPdf(volumeId?: number): Promise<Uint8Array>;
 
   exportProjectArchive(): Promise<Uint8Array>;

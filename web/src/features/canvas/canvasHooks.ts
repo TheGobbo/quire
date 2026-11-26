@@ -118,6 +118,25 @@ const ARROW_OWNERS =
 const OPEN_OVERLAY_SELECTOR = '[role="dialog"], [role="listbox"], [role="menu"]';
 
 /**
+ * Returns true only when an overlay matching `OPEN_OVERLAY_SELECTOR` is actually visible on screen.
+ * Select components keep a closed `[role="listbox"]` mounted in the DOM; checking layout visibility
+ * ensures arrow / PageUp / PageDown sheet navigation stays active after closing any dropdown.
+ */
+function hasVisibleOverlay(): boolean {
+  const nodes = document.querySelectorAll(OPEN_OVERLAY_SELECTOR);
+  for (const el of nodes) {
+    if (el.getAttribute('aria-hidden') === 'true' || el.hasAttribute('hidden')) continue;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+      continue;
+    }
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) return true;
+  }
+  return false;
+}
+
+/**
  * Binds ArrowLeft / ArrowRight (plus PageUp / PageDown) to page turning while `enabled`.
  * Listens in the capture phase so clicking a ribbon button, switch, or tab beforehand never
  * hijacks arrow keys away from leafing through pages.
@@ -143,7 +162,7 @@ export function usePageTurnKeys(
       }
       const target = e.target as Element | null;
       if (target?.closest?.(ARROW_OWNERS)) return;
-      if (document.querySelector(OPEN_OVERLAY_SELECTOR)) return;
+      if (hasVisibleOverlay()) return;
       let action: (() => void) | null = null;
       if (e.key === 'PageDown') action = onNext;
       else if (e.key === 'PageUp') action = onPrev;

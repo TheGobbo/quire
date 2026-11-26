@@ -23,7 +23,12 @@ export interface QSwitchProps {
 
 export function QSwitch({ label, checked, onChange, disabled = false, title, testId }: QSwitchProps) {
   return (
-    <label className={styles.switchRow} data-q-slot="switch" data-q-tip={title ?? undefined}>
+    <label
+      className={styles.switchRow}
+      data-q-slot="switch"
+      data-disabled={disabled ? '' : undefined}
+      data-q-tip={title ?? undefined}
+    >
       <Switch
         checked={checked}
         disabled={disabled}
@@ -60,7 +65,12 @@ export function QCheckbox({
   hideLabel = false,
 }: QCheckboxProps) {
   return (
-    <label className={styles.checkboxRow} data-q-slot="checkbox" data-q-tip={title ?? undefined}>
+    <label
+      className={styles.checkboxRow}
+      data-q-slot="checkbox"
+      data-disabled={disabled ? '' : undefined}
+      data-q-tip={title ?? undefined}
+    >
       <Checkbox
         checked={checked}
         disabled={disabled}

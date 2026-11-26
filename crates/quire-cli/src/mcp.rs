@@ -719,26 +719,50 @@ impl McpServer {
                 Ok(val)
             }
             "impose_pdf" => {
-                reject_unknown_keys(args, &["volume_id", "output_path"])?;
+                reject_unknown_keys(args, &["volume_id", "output_path", "signature_index"])?;
                 let volume_id = opt_volume_id(args, "volume_id", 1)?;
                 let output_path = opt_str(args, "output_path")?;
+                let signature_index = match args.get("signature_index") {
+                    None => None,
+                    Some(v) => {
+                        let n = v.as_u64().ok_or_else(|| {
+                            "signature_index must be a positive integer".to_string()
+                        })?;
+                        if n == 0 {
+                            return Err("signature_index must be >= 1".into());
+                        }
+                        Some(n as usize)
+                    }
+                };
                 if output_path.is_some() && http_ctx.is_some() {
                     return Err(
-                        "server filesystem 'output_path' is disabled over HTTP; download via returned download_url / page_download_urls"
+                        "server filesystem 'output_path' is disabled over HTTP; download via returned download_url"
                             .into(),
                     );
                 }
                 if output_path.is_none() && http_ctx.is_none() {
                     return Err("output_path is required in stdio mode".into());
                 }
-                let imposed = self.session.impose_volume(volume_id).map_err(err_str)?;
+                let imposed = self
+                    .session
+                    .impose_volume_signature(volume_id, signature_index)
+                    .map_err(err_str)?;
                 if let Some(path) = output_path {
                     ensure_parent_dir(path)?;
                     fs::write(path, &imposed.pdf_bytes)
                         .map_err(|e| format!("write '{path}': {e}"))?;
                 }
                 let download_url = if let Some(ctx) = http_ctx {
-                    let fname = self.volume_download_slug(volume_id, "imposed-a4.pdf");
+                    let sheet_tag = self
+                        .session
+                        .get_volume_settings(volume_id)
+                        .map(|v| quire_core::impose::sheet_size_slug(&v.imposition))
+                        .unwrap_or_else(|_| "a4".into());
+                    let suffix = match signature_index {
+                        Some(sig) => format!("imposed-sig-{sig}-{sheet_tag}.pdf"),
+                        None => format!("imposed-{sheet_tag}.pdf"),
+                    };
+                    let fname = self.volume_download_slug(volume_id, &suffix);
                     let (token, _) =
                         ctx.files
                             .put(&fname, "application/pdf", &imposed.pdf_bytes)?;
@@ -762,7 +786,7 @@ impl McpServer {
                 let output_path = opt_str(args, "output_path")?;
                 if output_path.is_some() && http_ctx.is_some() {
                     return Err(
-                        "server filesystem 'output_path' is disabled over HTTP; download via returned download_url / page_download_urls"
+                        "server filesystem 'output_path' is disabled over HTTP; download via returned download_url"
                             .into(),
                     );
                 }
@@ -778,9 +802,13 @@ impl McpServer {
                     fs::write(path, &pdf).map_err(|e| format!("write '{path}': {e}"))?;
                 }
                 let download_url = if let Some(ctx) = http_ctx {
-                    let (token, _) =
-                        ctx.files
-                            .put("quire-calibration-a4.pdf", "application/pdf", &pdf)?;
+                    let sheet_tag = volume_id
+                        .and_then(|vid| self.session.get_volume_settings(vid).ok())
+                        .or_else(|| self.session.get_volume_settings(1).ok())
+                        .map(|v| quire_core::impose::sheet_size_slug(&v.imposition))
+                        .unwrap_or_else(|| "a4".into());
+                    let cal_name = format!("quire-calibration-{sheet_tag}.pdf");
+                    let (token, _) = ctx.files.put(&cal_name, "application/pdf", &pdf)?;
                     Some(format!("{}/api/files/{token}", ctx.base_url))
                 } else {
                     None
@@ -1606,19 +1634,39 @@ fn tool_definitions() -> Value {
                         "properties": {
                             "sheet_width_mm": { "type": "number", "minimum": 100, "maximum": 1000, "description": "Print sheet width in mm (A4 landscape default: 297)" },
                             "sheet_height_mm": { "type": "number", "minimum": 100, "maximum": 1000, "description": "Print sheet height in mm (A4 landscape default: 210)" },
-                            "sheets_per_signature": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Folded sheets per signature (default: 4 = 16 pages)" },
+                            "format": { "type": "string", "enum": ["folio", "quarto", "octavo"], "description": "Folding layout: folio (2-up, 4 pp/sheet), quarto (4-up, 8 pp/sheet), or octavo (8-up, 16 pp/sheet)" },
+                            "sheets_per_signature": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Folded sheets per signature (default: 4)" },
                             "balance_signatures": { "type": "boolean", "default": true },
+                            "custom_signatures": { "type": ["array", "null"], "minItems": 1, "items": { "type": "integer", "minimum": 1, "maximum": 64 }, "description": "Explicit non-empty sheets-per-signature list (e.g. [4, 4, 3]); pass null to return to automatic signatures. If the sum is smaller than needed, the last signature size repeats with a warning; if larger, extra blank sheets are added with a warning." },
                             "flip_edge": { "type": "string", "enum": ["short_edge", "long_edge"] },
+                            "duplex_mode": { "type": "string", "enum": ["duplex", "manual_duplex", "fronts_only", "backs_only"], "description": "Duplex interleaving or single-sided manual duplex output order" },
+                            "reverse_manual_backs": { "type": "boolean", "default": true, "description": "Reverse back-side order for manual_duplex / backs_only paper re-feeding" },
                             "creep_mm": { "type": "number", "minimum": 0, "maximum": 15, "description": "Total inward creep compensation (mm) from outer to inner sheet" },
                             "back_offset_x_mm": { "type": "number", "minimum": -25, "maximum": 25, "description": "Duplex back-side horizontal registration offset (mm) measured upright on BACK" },
                             "back_offset_y_mm": { "type": "number", "minimum": -25, "maximum": 25, "description": "Duplex back-side vertical registration offset (mm) measured upright on BACK" },
+                            "sheet_margin_mm": { "type": "number", "minimum": 0, "maximum": 40, "description": "Outer non-printing perimeter margin inset (mm) on the printer sheet" },
+                            "scaling_mode": { "type": "string", "enum": ["original", "fit"], "description": "'original' prints 1:1 (shrinking only if oversized); 'fit' scales proportionally to fill each cell" },
+                            "page_positioning": { "type": "string", "enum": ["spine_aligned", "centered"], "description": "Hug spine/head folds or center each page in its cell" },
                             "fold_marks": { "type": "boolean" },
                             "trim_marks": { "type": "boolean" },
                             "collation_marks": { "type": "boolean" },
-                            "page_direction": { "type": "string", "enum": ["ltr", "rtl"], "description": "Physical folio folding direction ('ltr' = left-bound, 'rtl' = right-bound; kept in sync with layout.page_direction)" },
+                            "spine_bounds_marks": { "type": "boolean", "description": "Print subtle head/tail boundary ticks on the outer spine fold" },
+                            "sewing_marks": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "description": "Kettle-stitch and needle-station piercing guides along the signature fold",
+                                "properties": {
+                                    "mode": { "type": "string", "enum": ["none", "spine_outside", "signature_center", "all_folios"], "description": "Where sewing marks appear: off ('none'), outer spine ('spine_outside'), inner signature centerfold ('signature_center'), or every sheet ('all_folios')" },
+                                    "stations": { "type": "integer", "minimum": 2, "maximum": 12, "description": "Total sewing stations along the spine (outer 2 are kettle stitches)" },
+                                    "margin_mm": { "type": "number", "minimum": 2, "maximum": 60, "description": "Head and tail inset (mm) from the trimmed page edges to the outer kettle-stitch marks" },
+                                    "tape_width_mm": { "type": "number", "minimum": 0, "maximum": 25, "description": "Linen sewing tape width (mm); 0 prints single piercing holes, >0 splits inner stations into paired holes straddling each tape" }
+                                }
+                            },
+                            "page_direction": { "type": "string", "enum": ["ltr", "rtl"], "description": "Physical folding direction ('ltr' = left-bound, 'rtl' = right-bound; kept in sync with layout.page_direction)" },
                             "blank_placement": { "type": "string", "enum": ["all_at_back", "split", "more_in_front", "more_in_back", "all_at_front"], "description": "Where printer padding blank pages are placed relative to text (default: all_at_back)" },
                             "front_flyleaves": { "type": "integer", "minimum": 0, "maximum": 8, "description": "Extra blank endleaves (1 leaf = 2 pages) before the first page" },
                             "back_flyleaves": { "type": "integer", "minimum": 0, "maximum": 8, "description": "Extra blank endleaves (1 leaf = 2 pages) after the last page" },
+                            "page_range": { "type": ["string", "null"], "description": "Optional 1-based source page range filter (e.g. '1-16' or '1-8, 25-32'); pass null for all pages" },
                             "paper_caliper_mm": { "type": "number", "minimum": 0.04, "maximum": 0.4, "description": "Single leaf thickness in mm (80gsm default: 0.105)" }
                         }
                     }
@@ -1669,12 +1717,13 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "impose_pdf",
-            "description": "Impose a compiled physical volume into a print-ready vector duplex folio signature PDF (with scale_factor and warnings if trim pages are scaled). Over HTTP (`quire serve`), omit `output_path` and use the returned `download_url`.",
+            "description": "Impose a compiled physical volume into a print-ready vector Folio/Quarto/Octavo signature PDF (with scale_factor and warnings if trim pages are scaled). Pass optional 1-based `signature_index` to export a single signature. Over HTTP (`quire serve`), omit `output_path` and use the returned `download_url`.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                     "volume_id": { "type": "integer", "minimum": 1, "default": 1 },
+                    "signature_index": { "type": "integer", "minimum": 1, "description": "Optional 1-based signature number to export just that signature while keeping global page numbers and collation step" },
                     "output_path": { "type": "string", "description": "Local output path (required in stdio mode; disabled over HTTP)" }
                 }
             }

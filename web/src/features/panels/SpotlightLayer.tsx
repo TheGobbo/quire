@@ -27,8 +27,16 @@ export function SpotlightLayer() {
   useEffect(() => {
     if (!spotlight) return;
     let frame = 0;
+    let focusedTarget = false;
     const tick = () => {
       const el = document.querySelector(spotlight.selector);
+      if (el && !focusedTarget) {
+        focusedTarget = true;
+        el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        if (el instanceof HTMLElement) {
+          el.focus({ preventScroll: true });
+        }
+      }
       const r = el?.getBoundingClientRect();
       if (r && r.width > 0 && r.height > 0) {
         const next: RingBox = {

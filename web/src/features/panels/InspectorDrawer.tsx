@@ -19,6 +19,7 @@ interface GuidedWarningAction {
   tab: RibbonTabId;
   selector: string;
   beaconLabel: string;
+  openImposeOptions?: boolean;
 }
 
 interface ParsedWarning {
@@ -26,10 +27,26 @@ interface ParsedWarning {
   actions: GuidedWarningAction[];
 }
 
+function formatScaleWarning(raw: string): string {
+  const m =
+    /(?:source pages|trim size) \(([^)]+)\) exceed ([^(]+?)\s*\(([^)]+)\)(?:.*?scaled down to ([\d.]+%))?/i.exec(
+      raw,
+    );
+  if (m) {
+    const [, pageDim, cellName, cellDim, pct] = m;
+    const cleanCell = cellName.replace(/^the configured\s+/i, '').trim();
+    return pct
+      ? `Pages (${pageDim}) exceed ${cleanCell} (${cellDim}) and were scaled down to ${pct}.`
+      : `Pages (${pageDim}) exceed ${cleanCell} (${cellDim}) and will be scaled down unless you switch Scaling to Fit.`;
+  }
+  const trimmed = raw.trim();
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+}
+
 function parseWarning(raw: string): ParsedWarning {
   if (/trim_marks is enabled/i.test(raw)) {
     return {
-      text: 'Corner trim marks omitted — your page size fills the half-sheet with no trim margin.',
+      text: 'Corner trim marks omitted — pages fill the sheet cell with no trim margin.',
       actions: [
         {
           label: 'Trim marks',
@@ -46,9 +63,9 @@ function parseWarning(raw: string): ParsedWarning {
       ],
     };
   }
-  if (/exceed half of sheet|scaled down/i.test(raw)) {
+  if (/exceed (?:half|a? ?quarter|an? ?eighth) of|scaled down/i.test(raw)) {
     return {
-      text: 'Pages are wider or taller than half the printer sheet and were scaled down.',
+      text: formatScaleWarning(raw),
       actions: [
         {
           label: 'Trim size',
@@ -61,6 +78,13 @@ function parseWarning(raw: string): ParsedWarning {
           tab: 'impose',
           selector: '[data-testid="select-sheet-preset"]',
           beaconLabel: 'Choose a larger sheet',
+        },
+        {
+          label: 'Impose Options',
+          tab: 'impose',
+          selector: '[data-testid="select-scaling-mode"]',
+          beaconLabel: 'Switch Scaling to Fit or change format',
+          openImposeOptions: true,
         },
       ],
     };
@@ -112,6 +136,7 @@ export function InspectorDrawer() {
     setActiveSpreadPage,
     setCanvasView,
     setImagesModalOpen,
+    setImposeOptionsOpen,
     setRibbonTab,
     pulseSpotlight,
     nudgeTrailingPages,
@@ -417,10 +442,18 @@ export function InspectorDrawer() {
                           size="xs"
                           onClick={() => {
                             setRibbonTab(act.tab);
-                            window.setTimeout(
-                              () => pulseSpotlight(act.selector, act.beaconLabel),
-                              60,
-                            );
+                            if (act.openImposeOptions) {
+                              setImposeOptionsOpen(true);
+                              window.setTimeout(
+                                () => pulseSpotlight(act.selector, act.beaconLabel),
+                                120,
+                              );
+                            } else {
+                              window.setTimeout(
+                                () => pulseSpotlight(act.selector, act.beaconLabel),
+                                60,
+                              );
+                            }
                           }}
                         >
                           {act.label}

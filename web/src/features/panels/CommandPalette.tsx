@@ -31,6 +31,7 @@ export function CommandPalette() {
     setRibbonTab,
     setCanvasView,
     setBookOptionsOpen,
+    setImposeOptionsOpen,
     setRightToolPanel,
     setImagesModalOpen,
     setAssetsOpen,
@@ -57,6 +58,10 @@ export function CommandPalette() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        if (!commandPaletteOpen) {
+          setQuery('');
+          setActiveIdx(0);
+        }
         setCommandPaletteOpen(!commandPaletteOpen);
       }
     };
@@ -66,12 +71,10 @@ export function CommandPalette() {
 
   useEffect(() => {
     if (!commandPaletteOpen) return;
-    const id = window.setTimeout(() => {
-      setQuery('');
-      setActiveIdx(0);
+    const frame = window.requestAnimationFrame(() => {
       inputRef.current?.focus();
-    }, 10);
-    return () => window.clearTimeout(id);
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, [commandPaletteOpen]);
 
   const hasBook = Boolean(structure);
@@ -84,6 +87,11 @@ export function CommandPalette() {
     const goBookOpt = (selector: string, label: string) => {
       setRibbonTab('typeset');
       setBookOptionsOpen(true);
+      window.setTimeout(() => pulseSpotlight(selector, label), 120);
+    };
+    const goImposeOpt = (selector: string, label: string) => {
+      setRibbonTab('impose');
+      setImposeOptionsOpen(true);
       window.setTimeout(() => pulseSpotlight(selector, label), 120);
     };
 
@@ -246,6 +254,60 @@ export function CommandPalette() {
         keywords: 'fold marks trim marks collation marks bindery cut guides',
         requiresBook: true,
         run: () => goTab('impose', '[data-testid="switch-trim-marks"]', 'Bindery marks'),
+      },
+      {
+        id: 'impose-format',
+        label: 'Folding format (Folio / Quarto / Octavo)',
+        group: 'Impose',
+        hint: 'Switch between 2-up Folio (4 pp/sh), 4-up Quarto (8 pp/sh), and 8-up Octavo (16 pp/sh)',
+        keywords: 'folio quarto octavo 2-up 4-up 8-up fold format bookbinder',
+        requiresBook: true,
+        run: () => goTab('impose', '[data-testid="select-impose-format"]', 'Folding format'),
+      },
+      {
+        id: 'sewing-marks',
+        label: 'Sewing marks & kettle stitches (tapes)',
+        group: 'Impose',
+        hint: 'Add needle-station guides and paired linen-tape holes along signature folds',
+        keywords: 'sewing marks kettle stitch needle stations holes linen tapes punch cradle',
+        requiresBook: true,
+        run: () => goImposeOpt('[data-testid="select-sewing-mode"]', 'Sewing marks'),
+      },
+      {
+        id: 'manual-duplex',
+        label: 'Manual duplex / single-sided printer mode',
+        group: 'Impose',
+        hint: 'Print all fronts then all backs (with optional reversed back stack), or fronts/backs only',
+        keywords: 'manual duplex single sided fronts only backs only reverse stack simplex',
+        requiresBook: true,
+        run: () => goImposeOpt('[data-testid="select-duplex-mode"]', 'Duplex print mode'),
+      },
+      {
+        id: 'custom-signatures',
+        label: 'Custom signature schedule & presets',
+        group: 'Impose',
+        hint: 'Single booklet, perfect bound, or explicit sheet counts like 4, 4, 3',
+        keywords: 'custom signatures booklet perfect bound schedule sheets per sig',
+        requiresBook: true,
+        run: () => goImposeOpt('[data-testid="input-custom-signatures"]', 'Custom signatures'),
+      },
+      {
+        id: 'scaling-margin',
+        label: 'Page scaling (1:1 / Fit) & sheet margin',
+        group: 'Impose',
+        hint: 'Proportional Fit scaling, spine-aligned vs centered placement, outer sheet margin',
+        keywords: 'scaling fit proportional margin sheet border positioning centered spine',
+        requiresBook: true,
+        run: () => goImposeOpt('[data-testid="select-scaling-mode"]', 'Page scaling'),
+      },
+      {
+        id: 'page-range',
+        label: 'Source page range (test print / reprint)',
+        group: 'Impose',
+        hint: 'Impose only selected pages (e.g. 1-16) for quick physical test signatures',
+        keywords: 'page range subset test print reprint partial signature',
+        requiresBook: true,
+        run: () => goImposeOpt('[data-testid="input-page-range"]', 'Page range'),
       },
       {
         id: 'calibration',
@@ -416,6 +478,7 @@ export function CommandPalette() {
   }, [
     setRibbonTab,
     setBookOptionsOpen,
+    setImposeOptionsOpen,
     setRightToolPanel,
     setImagesModalOpen,
     setCanvasView,
@@ -456,7 +519,13 @@ export function CommandPalette() {
   return (
     <QDialog
       open={commandPaletteOpen}
-      onOpenChange={setCommandPaletteOpen}
+      onOpenChange={(open) => {
+        if (open) {
+          setQuery('');
+          setActiveIdx(0);
+        }
+        setCommandPaletteOpen(open);
+      }}
       title={t('palette.title')}
       size="md"
       testId="command-palette"

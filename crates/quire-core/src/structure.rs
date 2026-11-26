@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::impose::{SignaturePlan, plan_signatures_for_spec};
+use crate::impose::{SignaturePlan, plan_signatures_for_document};
 use crate::model::{
     Block, ChapterStart, DEFAULT_PAPER_CALIPER_MM, LayoutSpec, LiteraryNode, NodeId, NodeKind,
     PhysicalBook, Project, TocConfig, Work, validate_text_field,
@@ -788,7 +788,7 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
         .map(|vol| {
             let (words, est_pages, containers, expanded) =
                 estimate_volume_metrics(&project.work, vol, scale);
-            let est_sig_plan = plan_signatures_for_spec(est_pages, &vol.imposition);
+            let est_sig_plan = plan_signatures_for_document(est_pages, &vol.imposition);
             let spine_mm =
                 estimate_spine_thickness_mm(est_sig_plan.padded_pages, vol.paper_caliper_mm);
             let mut warnings = Vec::new();

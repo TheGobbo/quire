@@ -46,11 +46,18 @@ function causeOf(raw: string, head: string): string {
   return rest.replace(/^:\s*/, '').trim();
 }
 
-/** Drops engine hints such as `; run set_physical_splits (...) first` that name MCP tools. */
+/** Drops engine hints such as `; run set_physical_splits (...) first` and humanizes snake_case field names. */
 function stripToolHints(raw: string): string {
   return raw
     .replace(/;\s*(?:run|call)\s+[a-z]+_[a-z_]+[^;]*$/i, '')
     .replace(/\b[a-z]+(?:_[a-z]+)+\b(?=\s*\()/g, '')
+    .replace(/\bpage_range\b/g, 'Page range')
+    .replace(/\bcustom_signatures\b/g, 'Custom signatures')
+    .replace(/\bsheet_margin_mm\b/g, 'Sheet margin')
+    .replace(/\bsewing_marks\.stations\b/g, 'Sewing stations')
+    .replace(/\bsewing_marks\.margin_mm\b/g, 'Sewing kettle inset')
+    .replace(/\bsewing_marks\.tape_width_mm\b/g, 'Sewing tape width')
+    .replace(/\bsignature_index\b/g, 'Signature number')
     .trim();
 }
 

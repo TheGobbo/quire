@@ -15,8 +15,9 @@ use crate::error::SessionError;
 use crate::images::{ImageDiagnostic, inspect_image_with_caption, validate_image_bytes};
 use crate::importer::Importer;
 use crate::impose::{
-    BlankPlacement, FlipEdge, ImposedResult, ImpositionSpec, generate_calibration_sheet_pdf,
-    impose_folio_pdf, plan_signatures_for_spec,
+    BlankPlacement, DuplexMode, FlipEdge, ImposedResult, ImpositionFormat, ImpositionSpec,
+    PagePositioning, ScalingMode, SewingMarksMode, generate_calibration_sheet_pdf,
+    impose_pdf_with_options, parse_page_range, plan_signatures_for_document,
 };
 use crate::model::{
     AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle,
@@ -166,24 +167,45 @@ pub struct TypographyPatch {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct SewingMarksPatch {
+    pub mode: Option<SewingMarksMode>,
+    pub stations: Option<usize>,
+    pub margin_mm: Option<f64>,
+    pub tape_width_mm: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImpositionPatch {
     pub sheet_width_mm: Option<f64>,
     pub sheet_height_mm: Option<f64>,
+    pub format: Option<ImpositionFormat>,
     pub sheets_per_signature: Option<usize>,
     pub balance_signatures: Option<bool>,
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    pub custom_signatures: Option<Option<Vec<usize>>>,
     pub flip_edge: Option<FlipEdge>,
+    pub duplex_mode: Option<DuplexMode>,
+    pub reverse_manual_backs: Option<bool>,
     pub creep_mm: Option<f64>,
     pub back_offset_x_mm: Option<f64>,
     pub back_offset_y_mm: Option<f64>,
+    pub sheet_margin_mm: Option<f64>,
+    pub scaling_mode: Option<ScalingMode>,
+    pub page_positioning: Option<PagePositioning>,
     pub fold_marks: Option<bool>,
     pub trim_marks: Option<bool>,
     pub collation_marks: Option<bool>,
+    pub spine_bounds_marks: Option<bool>,
+    pub sewing_marks: Option<SewingMarksPatch>,
     /// Physical page/binding progression (`"ltr"` = left-bound or `"rtl"` = right-bound).
     /// Kept synchronized with `layout.page_direction`.
     pub page_direction: Option<PageDirection>,
     pub blank_placement: Option<BlankPlacement>,
     pub front_flyleaves: Option<usize>,
     pub back_flyleaves: Option<usize>,
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    pub page_range: Option<Option<String>>,
     pub paper_caliper_mm: Option<f64>,
 }
 
@@ -1505,6 +1527,10 @@ impl QuireSession {
         let mut invalidate_pdf = false;
         let res = (|| {
             let mut updated_imposition: Option<(ImpositionSpec, f64)> = None;
+            let compiled_total_pages = self
+                .compiled_cache
+                .get(&volume_id)
+                .map(|c| c.diagnostics.total_pages);
             {
                 let project = self.project_mut()?;
                 let vol = project
@@ -1519,14 +1545,26 @@ impl QuireSession {
                 if let Some(v) = patch.sheet_height_mm {
                     next_imp.sheet_height_mm = v;
                 }
+                if let Some(v) = patch.format {
+                    next_imp.format = v;
+                }
                 if let Some(v) = patch.sheets_per_signature {
                     next_imp.sheets_per_signature = v;
                 }
                 if let Some(v) = patch.balance_signatures {
                     next_imp.balance_signatures = v;
                 }
+                if let Some(v) = patch.custom_signatures {
+                    next_imp.custom_signatures = v;
+                }
                 if let Some(v) = patch.flip_edge {
                     next_imp.flip_edge = v;
+                }
+                if let Some(v) = patch.duplex_mode {
+                    next_imp.duplex_mode = v;
+                }
+                if let Some(v) = patch.reverse_manual_backs {
+                    next_imp.reverse_manual_backs = v;
                 }
                 if let Some(v) = patch.creep_mm {
                     next_imp.creep_mm = v;
@@ -1537,6 +1575,15 @@ impl QuireSession {
                 if let Some(v) = patch.back_offset_y_mm {
                     next_imp.back_offset_y_mm = v;
                 }
+                if let Some(v) = patch.sheet_margin_mm {
+                    next_imp.sheet_margin_mm = v;
+                }
+                if let Some(v) = patch.scaling_mode {
+                    next_imp.scaling_mode = v;
+                }
+                if let Some(v) = patch.page_positioning {
+                    next_imp.page_positioning = v;
+                }
                 if let Some(v) = patch.fold_marks {
                     next_imp.fold_marks = v;
                 }
@@ -1545,6 +1592,23 @@ impl QuireSession {
                 }
                 if let Some(v) = patch.collation_marks {
                     next_imp.collation_marks = v;
+                }
+                if let Some(v) = patch.spine_bounds_marks {
+                    next_imp.spine_bounds_marks = v;
+                }
+                if let Some(sm) = patch.sewing_marks {
+                    if let Some(m) = sm.mode {
+                        next_imp.sewing_marks.mode = m;
+                    }
+                    if let Some(s) = sm.stations {
+                        next_imp.sewing_marks.stations = s;
+                    }
+                    if let Some(mm) = sm.margin_mm {
+                        next_imp.sewing_marks.margin_mm = mm;
+                    }
+                    if let Some(tw) = sm.tape_width_mm {
+                        next_imp.sewing_marks.tape_width_mm = tw;
+                    }
                 }
                 if let Some(v) = patch.page_direction {
                     next_imp.page_direction = v;
@@ -1558,6 +1622,12 @@ impl QuireSession {
                 if let Some(v) = patch.back_flyleaves {
                     next_imp.back_flyleaves = v;
                 }
+                if let Some(v) = patch.page_range {
+                    next_imp.page_range = v.and_then(|s| {
+                        let t = s.trim().to_string();
+                        (!t.is_empty()).then_some(t)
+                    });
+                }
                 if let Some(v) = patch.paper_caliper_mm {
                     if !v.is_finite() || !(0.04..=0.4).contains(&v) {
                         return Err(SessionError::InvalidInput(format!(
@@ -1568,6 +1638,11 @@ impl QuireSession {
                 }
 
                 next_imp.validate().map_err(SessionError::InvalidInput)?;
+                if let (Some(raw_range), Some(total_pages)) =
+                    (next_imp.page_range.as_deref(), compiled_total_pages)
+                {
+                    parse_page_range(raw_range, total_pages).map_err(SessionError::InvalidInput)?;
+                }
 
                 let vol_mut = project
                     .volume_mut(volume_id)
@@ -1595,7 +1670,7 @@ impl QuireSession {
                 } else if let (Some(cached), Some((imp, caliper))) =
                     (self.compiled_cache.get_mut(&volume_id), updated_imposition)
                 {
-                    let plan = plan_signatures_for_spec(cached.diagnostics.total_pages, &imp);
+                    let plan = plan_signatures_for_document(cached.diagnostics.total_pages, &imp);
                     cached.diagnostics.estimated_spine_mm =
                         estimate_spine_thickness_mm(plan.padded_pages, caliper);
                     cached.diagnostics.signature_plan = plan;
@@ -1974,6 +2049,14 @@ impl QuireSession {
     }
 
     pub fn impose_volume(&mut self, volume_id: u32) -> Result<ImposedResult, SessionError> {
+        self.impose_volume_signature(volume_id, None)
+    }
+
+    pub fn impose_volume_signature(
+        &mut self,
+        volume_id: u32,
+        signature_index: Option<usize>,
+    ) -> Result<ImposedResult, SessionError> {
         let sw = Stopwatch::start();
         let res = (|| {
             if !self.compiled_cache.contains_key(&volume_id) {
@@ -1993,7 +2076,7 @@ impl QuireSession {
                 .ok_or_else(|| SessionError::InvalidInput("missing compiled book in cache".into()))?
                 .pdf_bytes;
 
-            let mut imposed = impose_folio_pdf(raw_pdf, &imp_spec)?;
+            let mut imposed = impose_pdf_with_options(raw_pdf, &imp_spec, signature_index)?;
             if imp_spec.creep_mm > 0.0 && imp_spec.creep_mm >= margin_inner_mm - 2.0 {
                 imposed.warnings.push(format!(
                     "creep_mm ({:.1} mm) approaches or exceeds margin_inner_mm ({:.1} mm); innermost sheets are clipped at the spine fold and text near the gutter may clip",
@@ -2004,7 +2087,8 @@ impl QuireSession {
         })();
         self.record_result("impose_pdf", &sw, res, |r| {
             format!(
-                "vol={volume_id} sides={} sheets={} bytes={}",
+                "vol={volume_id} sig={:?} sides={} sheets={} bytes={}",
+                signature_index,
                 r.output_pdf_pages,
                 r.plan.total_sheets,
                 r.pdf_bytes.len()

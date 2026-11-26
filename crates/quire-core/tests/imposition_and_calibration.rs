@@ -1,7 +1,10 @@
 use lopdf::{Dictionary, Document, Object, Stream};
 use quire_core::impose::{
-    BlankPlacement, FlipEdge, ImpositionSpec, build_folio_sides, build_folio_sides_with_direction,
-    generate_calibration_sheet_pdf, impose_folio_pdf, plan_signatures, plan_signatures_for_spec,
+    BlankPlacement, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, PagePositioning,
+    ScalingMode, SewingMarksMode, SewingMarksSpec, SheetSide, build_folio_sides,
+    build_folio_sides_with_direction, build_sheet_sides, generate_calibration_sheet_pdf,
+    impose_folio_pdf, impose_pdf_with_options, parse_page_range, plan_signatures,
+    plan_signatures_for_document, plan_signatures_for_spec, sheet_size_slug,
 };
 use quire_core::model::PageDirection;
 
@@ -488,4 +491,565 @@ fn blank_placement_and_flyleaves_preserve_physical_page_sequence() {
             }
         }
     }
+}
+
+/// 3D rigid-body frame of a single printed face on a sheet cell:
+/// `u` = page right vector, `v` = page up vector, `n` = outward normal (`+1` faces front/+z, `-1` faces back/-z).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FaceFrame {
+    page: Option<usize>,
+    u: [i8; 3],
+    v: [i8; 3],
+    n: [i8; 3],
+}
+
+impl FaceFrame {
+    fn rot_x_180(self) -> Self {
+        Self {
+            page: self.page,
+            u: [self.u[0], -self.u[1], -self.u[2]],
+            v: [self.v[0], -self.v[1], -self.v[2]],
+            n: [self.n[0], -self.n[1], -self.n[2]],
+        }
+    }
+    fn rot_y_180(self) -> Self {
+        Self {
+            page: self.page,
+            u: [-self.u[0], self.u[1], -self.u[2]],
+            v: [-self.v[0], self.v[1], -self.v[2]],
+            n: [-self.n[0], self.n[1], -self.n[2]],
+        }
+    }
+}
+
+/// Extracts `(front_face, back_face)` in physical 3D sheet coordinates at physical grid position `(phys_col, row)`
+/// (where `phys_col` on BACK is horizontally mirrored `cols - 1 - phys_col`).
+fn physical_cell_faces(
+    front: &SheetSide,
+    back: &SheetSide,
+    phys_col: usize,
+    row: usize,
+) -> (FaceFrame, FaceFrame) {
+    let f_cell = front
+        .cells
+        .iter()
+        .find(|c| c.col == phys_col && c.row == row)
+        .expect("front cell");
+    let b_col = front.cols - 1 - phys_col;
+    let b_cell = back
+        .cells
+        .iter()
+        .find(|c| c.col == b_col && c.row == row)
+        .expect("back cell");
+
+    let f_frame = if f_cell.rotate_180 {
+        FaceFrame {
+            page: f_cell.page,
+            u: [-1, 0, 0],
+            v: [0, -1, 0],
+            n: [0, 0, 1],
+        }
+    } else {
+        FaceFrame {
+            page: f_cell.page,
+            u: [1, 0, 0],
+            v: [0, 1, 0],
+            n: [0, 0, 1],
+        }
+    };
+    let b_frame = if b_cell.rotate_180 {
+        FaceFrame {
+            page: b_cell.page,
+            u: [1, 0, 0],
+            v: [0, -1, 0],
+            n: [0, 0, -1],
+        }
+    } else {
+        FaceFrame {
+            page: b_cell.page,
+            u: [-1, 0, 0],
+            v: [0, 1, 0],
+            n: [0, 0, -1],
+        }
+    };
+    (f_frame, b_frame)
+}
+
+/// Verifies a folded leaf `(f_a, f_b)` has one upright front-facing (`+z`) recto and one upright back-facing (`-z`) verso,
+/// returning `(recto_page, verso_page)`.
+fn read_upright_leaf(pair: (FaceFrame, FaceFrame)) -> (Option<usize>, Option<usize>) {
+    let (a, b) = pair;
+    let (recto, verso) = if a.n == [0, 0, 1] { (a, b) } else { (b, a) };
+    assert_eq!(recto.u, [1, 0, 0], "recto u not upright right: {recto:?}");
+    assert_eq!(recto.v, [0, 1, 0], "recto v not upright up: {recto:?}");
+    assert_eq!(recto.n, [0, 0, 1], "recto n not +z: {recto:?}");
+    assert_eq!(
+        verso.u,
+        [-1, 0, 0],
+        "verso u not upright right when turned: {verso:?}"
+    );
+    assert_eq!(verso.v, [0, 1, 0], "verso v not upright up: {verso:?}");
+    assert_eq!(verso.n, [0, 0, -1], "verso n not -z: {verso:?}");
+    (recto.page, verso.page)
+}
+
+/// Literally folds one Quarto 2×2 sheet in 3D:
+/// 1) Mountain-fold Top row behind Bottom row along y = H/2 (R_x 180°).
+/// 2) Mountain-fold Left behind Right (LTR) or Right behind Left (RTL) along x = W/2 (R_y 180°).
+///
+/// Returns the 4 leaves (8 pages) in physical front-to-back order, asserting every page is upright!
+fn simulate_quarto_sheet_fold(
+    front: &SheetSide,
+    back: &SheetSide,
+    dir: PageDirection,
+) -> Vec<Option<usize>> {
+    let fold_leaf =
+        |(a, b): (FaceFrame, FaceFrame), rx: bool, ry: bool| -> (FaceFrame, FaceFrame) {
+            let mut a = a;
+            let mut b = b;
+            if rx {
+                a = a.rot_x_180();
+                b = b.rot_x_180();
+            }
+            if ry {
+                a = a.rot_y_180();
+                b = b.rot_y_180();
+            }
+            (a, b)
+        };
+
+    // Unmoved front half is col 1 in LTR, col 0 in RTL; back half rotates R_y(180°) behind it.
+    let (front_col, back_col) = match dir {
+        PageDirection::Ltr => (1, 0),
+        PageDirection::Rtl => (0, 1),
+    };
+    let leaves = [
+        fold_leaf(physical_cell_faces(front, back, front_col, 0), false, false),
+        fold_leaf(physical_cell_faces(front, back, front_col, 1), true, false),
+        fold_leaf(physical_cell_faces(front, back, back_col, 1), true, true),
+        fold_leaf(physical_cell_faces(front, back, back_col, 0), false, true),
+    ];
+    let mut pages = Vec::with_capacity(8);
+    for leaf in leaves {
+        let (r, v) = read_upright_leaf(leaf);
+        pages.push(r);
+        pages.push(v);
+    }
+    pages
+}
+
+/// Literally folds one Octavo 4×2 sheet in 3D:
+/// 1) Mountain-fold outer vertical half behind inner vertical half along x = W/2 (R_y 180°).
+/// 2) Mountain-fold Top row behind Bottom row along y = H/2 (R_x 180°).
+/// 3) Mountain-fold spine half behind cover half along vertical spine fold (R_y 180°).
+///
+/// Returns the 8 leaves (16 pages) in physical front-to-back order, asserting every page is upright!
+fn simulate_octavo_sheet_fold(
+    front: &SheetSide,
+    back: &SheetSide,
+    dir: PageDirection,
+) -> Vec<Option<usize>> {
+    let apply = |(mut a, mut b): (FaceFrame, FaceFrame), f1: bool, f2: bool, f3: bool| {
+        if f1 {
+            a = a.rot_y_180();
+            b = b.rot_y_180();
+        }
+        if f2 {
+            a = a.rot_x_180();
+            b = b.rot_x_180();
+        }
+        if f3 {
+            a = a.rot_y_180();
+            b = b.rot_y_180();
+        }
+        (a, b)
+    };
+
+    // LTR: Fold 1 folds cols [0,1] behind [2,3]; Fold 2 folds row 1 behind row 0; Fold 3 folds spine-left behind spine-right.
+    // RTL: Mirror columns c -> 3 - c.
+    let col = |ltr_c: usize| match dir {
+        PageDirection::Ltr => ltr_c,
+        PageDirection::Rtl => 3 - ltr_c,
+    };
+    let leaves = [
+        apply(
+            physical_cell_faces(front, back, col(3), 0),
+            false,
+            false,
+            false,
+        ),
+        apply(
+            physical_cell_faces(front, back, col(0), 0),
+            true,
+            false,
+            false,
+        ),
+        apply(
+            physical_cell_faces(front, back, col(0), 1),
+            true,
+            true,
+            false,
+        ),
+        apply(
+            physical_cell_faces(front, back, col(3), 1),
+            false,
+            true,
+            false,
+        ),
+        apply(
+            physical_cell_faces(front, back, col(2), 1),
+            false,
+            true,
+            true,
+        ),
+        apply(
+            physical_cell_faces(front, back, col(1), 1),
+            true,
+            true,
+            true,
+        ),
+        apply(
+            physical_cell_faces(front, back, col(1), 0),
+            true,
+            false,
+            true,
+        ),
+        apply(
+            physical_cell_faces(front, back, col(2), 0),
+            false,
+            false,
+            true,
+        ),
+    ];
+    let mut pages = Vec::with_capacity(16);
+    for leaf in leaves {
+        let (r, v) = read_upright_leaf(leaf);
+        pages.push(r);
+        pages.push(v);
+    }
+    pages
+}
+
+#[test]
+fn quarto_and_octavo_3d_physical_folding_invariants_ltr_and_rtl() {
+    for &format in &[ImpositionFormat::Quarto, ImpositionFormat::Octavo] {
+        let pps = format.pages_per_sheet();
+        let half = pps / 2;
+        for &dir in &[PageDirection::Ltr, PageDirection::Rtl] {
+            for &logical_pages in &[1usize, 7, 8, 15, 16, 17, 29, 32, 41] {
+                for &target_sheets in &[1usize, 2, 3] {
+                    let spec = ImpositionSpec {
+                        format,
+                        sheets_per_signature: target_sheets,
+                        balance_signatures: true,
+                        page_direction: dir,
+                        front_flyleaves: 1,
+                        back_flyleaves: 1,
+                        blank_placement: BlankPlacement::Split,
+                        ..Default::default()
+                    };
+                    let plan = plan_signatures_for_spec(logical_pages, &spec);
+                    assert_eq!(plan.pages_per_sheet, pps);
+                    let sides = build_sheet_sides(&plan, format, dir);
+                    assert_eq!(sides.len(), plan.total_sheets * 2);
+
+                    let mut assembled: Vec<Option<usize>> = Vec::with_capacity(plan.padded_pages);
+                    let mut cursor = 0usize;
+                    for &k in &plan.sheets_per_sig {
+                        let sig_sides = &sides[cursor..cursor + k * 2];
+                        cursor += k * 2;
+                        let mut folded_sheets: Vec<Vec<Option<usize>>> = Vec::with_capacity(k);
+                        for s in 0..k {
+                            let front = &sig_sides[s * 2];
+                            let back = &sig_sides[s * 2 + 1];
+                            assert!(!front.is_back && back.is_back);
+                            let seq = match format {
+                                ImpositionFormat::Quarto => {
+                                    simulate_quarto_sheet_fold(front, back, dir)
+                                }
+                                ImpositionFormat::Octavo => {
+                                    simulate_octavo_sheet_fold(front, back, dir)
+                                }
+                                ImpositionFormat::Folio => unreachable!(),
+                            };
+                            assert_eq!(seq.len(), pps);
+                            folded_sheets.push(seq);
+                        }
+                        // Nest sheets 0..k-1: first half outer->inner, second half inner->outer.
+                        for seq in &folded_sheets {
+                            assembled.extend_from_slice(&seq[..half]);
+                        }
+                        for seq in folded_sheets.iter().rev() {
+                            assembled.extend_from_slice(&seq[half..]);
+                        }
+                    }
+
+                    assert_eq!(assembled.len(), plan.padded_pages);
+                    let start = plan.front_flyleaf_pages + plan.leading_blank_pages;
+                    let end = start + logical_pages;
+                    for (pos, slot) in assembled.iter().enumerate() {
+                        if pos >= start && pos < end {
+                            assert_eq!(
+                                *slot,
+                                Some(pos - start),
+                                "3D fold mismatch format={format:?} dir={dir:?} logical={logical_pages} k={target_sheets} pos={pos}"
+                            );
+                        } else {
+                            assert_eq!(
+                                *slot, None,
+                                "expected blank/flyleaf at pos={pos} format={format:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_export() {
+    // 1. Quarto A6 (105x148 mm) on Portrait A4 (210x297 mm) with LongEdge duplex (portrait book-turn -> upright back!),
+    //    sewing marks with linen tapes, spine bounds marks, and fold marks.
+    let a6_pdf = synthetic_pdf(24, 105.0, 148.0);
+    let quarto_spec = ImpositionSpec {
+        sheet_width_mm: 210.0,
+        sheet_height_mm: 297.0,
+        format: ImpositionFormat::Quarto,
+        sheets_per_signature: 2,
+        balance_signatures: false,
+        flip_edge: FlipEdge::LongEdge,
+        fold_marks: true,
+        trim_marks: false,
+        collation_marks: true,
+        spine_bounds_marks: true,
+        sewing_marks: SewingMarksSpec {
+            mode: SewingMarksMode::SignatureCenter,
+            stations: 5,
+            margin_mm: 12.0,
+            tape_width_mm: 10.0,
+        },
+        ..Default::default()
+    };
+    let q_imp = impose_folio_pdf(&a6_pdf, &quarto_spec).expect("impose Quarto");
+    assert_eq!(q_imp.plan.pages_per_sheet, 8);
+    assert_eq!(q_imp.plan.sheets_per_sig, vec![2, 1]);
+    assert_eq!(q_imp.output_pdf_pages, 6);
+    assert!((q_imp.scale_factor - 1.0).abs() < 0.01);
+    assert!(
+        q_imp.warnings.is_empty(),
+        "got warnings: {:?}",
+        q_imp.warnings
+    );
+    assert!(
+        !quarto_spec.back_needs_180_rotation(),
+        "Portrait + LongEdge must NOT pre-rotate back 180°"
+    );
+
+    let q_doc = Document::load_mem(&q_imp.pdf_bytes).expect("parse Quarto PDF");
+    let q_front1 = decode_page_ops(&q_doc, 1);
+    let q_front2 = decode_page_ops(&q_doc, 3); // sheet 1 (innermost of 2-sheet sig 1): has SignatureCenter sewing marks!
+    let q_back1 = decode_page_ops(&q_doc, 2);
+    // Top row cells have negative scale (`-1.000000 0 0 -1.000000`) for 180° head-to-head rotation.
+    assert!(
+        q_front1.contains("-1.000000 0 0 -1.000000"),
+        "top row must rotate 180°: {q_front1}"
+    );
+    // Back side on Portrait + LongEdge must NOT have outer `-1 0 0 -1` page flip.
+    assert!(
+        !q_back1.starts_with("q\n-1 0 0 -1"),
+        "Portrait LongEdge back should be upright: {q_back1}"
+    );
+    // Innermost sheet of Sig 1 (q_front2) draws 2 kettle holes + 3*2 tape holes = 8 sewing ticks (`0.35 w`).
+    assert!(
+        q_front2.contains("0.35 w"),
+        "expected sewing marks on innermost Quarto sheet"
+    );
+    assert_eq!(
+        q_front2.lines().filter(|l| l.contains(" re f")).count(),
+        8,
+        "5 stations with tape_width>0 must emit 2 kettle + 6 paired tape dots"
+    );
+
+    // Portrait + ShortEdge MUST pre-rotate back 180°.
+    let portrait_short = ImpositionSpec {
+        flip_edge: FlipEdge::ShortEdge,
+        ..quarto_spec.clone()
+    };
+    assert!(portrait_short.back_needs_180_rotation());
+    let ps_imp = impose_folio_pdf(&a6_pdf, &portrait_short).expect("portrait short-edge");
+    let ps_doc = Document::load_mem(&ps_imp.pdf_bytes).unwrap();
+    assert!(decode_page_ops(&ps_doc, 2).starts_with("q\n-1 0 0 -1"));
+
+    // 2. Per-signature export: export ONLY Signature 2 (1 sheet = 2 sides) while keeping full plan metadata.
+    let sig2 = impose_pdf_with_options(&a6_pdf, &quarto_spec, Some(2)).expect("export sig 2");
+    assert_eq!(sig2.output_pdf_pages, 2);
+    assert_eq!(sig2.plan.sheets_per_sig, vec![2, 1]);
+    assert!(impose_pdf_with_options(&a6_pdf, &quarto_spec, Some(0)).is_err());
+    assert!(impose_pdf_with_options(&a6_pdf, &quarto_spec, Some(3)).is_err());
+
+    // 3. Manual Duplex (reversed backs), FrontsOnly, BacksOnly + /ViewerPreferences /Duplex /Simplex.
+    let manual_spec = ImpositionSpec {
+        duplex_mode: DuplexMode::ManualDuplex,
+        reverse_manual_backs: true,
+        trim_marks: false,
+        ..Default::default()
+    };
+    let a5_16 = synthetic_pdf(16, 148.0, 210.0);
+    let m_imp = impose_folio_pdf(&a5_16, &manual_spec).expect("manual duplex");
+    assert_eq!(m_imp.output_pdf_pages, 8);
+    let m_doc = Document::load_mem(&m_imp.pdf_bytes).unwrap();
+    let vp = m_doc
+        .catalog()
+        .unwrap()
+        .get(b"ViewerPreferences")
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    assert_eq!(vp.get(b"Duplex").unwrap().as_name().unwrap(), b"Simplex");
+
+    let fronts_only = impose_folio_pdf(
+        &a5_16,
+        &ImpositionSpec {
+            duplex_mode: DuplexMode::FrontsOnly,
+            ..manual_spec.clone()
+        },
+    )
+    .expect("fronts only");
+    assert_eq!(fronts_only.output_pdf_pages, 4);
+
+    let backs_only = impose_folio_pdf(
+        &a5_16,
+        &ImpositionSpec {
+            duplex_mode: DuplexMode::BacksOnly,
+            ..manual_spec
+        },
+    )
+    .expect("backs only");
+    assert_eq!(backs_only.output_pdf_pages, 4);
+
+    // 4. Custom signatures (exact schedule + short schedule auto-extension warning) & page_range.
+    let custom_spec = ImpositionSpec {
+        custom_signatures: Some(vec![2, 1]),
+        trim_marks: false,
+        ..Default::default()
+    };
+    let c_imp = impose_folio_pdf(&a5_16, &custom_spec).expect("custom short sigs");
+    // 16 pages = 4 folio sheets; [2, 1] sums to 3 -> auto-extended with [1] to [2, 1, 1] + warning!
+    assert_eq!(c_imp.plan.sheets_per_sig, vec![2, 1, 1]);
+    assert!(
+        c_imp
+            .warnings
+            .iter()
+            .any(|w| w.contains("custom_signatures sums to 3")),
+        "expected custom_signatures extension warning, got {:?}",
+        c_imp.warnings
+    );
+
+    assert_eq!(
+        parse_page_range("1-4, 9-10", 16).unwrap(),
+        vec![0, 1, 2, 3, 8, 9]
+    );
+    assert_eq!(parse_page_range("14-", 16).unwrap(), vec![13, 14, 15]);
+    assert!(parse_page_range("0-4", 16).is_err());
+    assert!(parse_page_range("8-4", 16).is_err());
+    assert!(parse_page_range("1-17", 16).is_err());
+
+    let range_spec = ImpositionSpec {
+        page_range: Some("1-8".into()),
+        sheets_per_signature: 2,
+        trim_marks: false,
+        ..Default::default()
+    };
+    let r_imp = impose_folio_pdf(&a5_16, &range_spec).expect("page range 1-8");
+    assert_eq!(r_imp.plan.logical_pages, 8);
+    assert_eq!(r_imp.plan.total_sheets, 2);
+    assert_eq!(r_imp.output_pdf_pages, 4);
+
+    // Document-level signature planning honors `page_range` identically to `impose_pdf`.
+    let doc_plan = plan_signatures_for_document(16, &range_spec);
+    assert_eq!(doc_plan, r_imp.plan);
+
+    // Overlapping `page_range` emits an explicit duplicate-page warning.
+    let overlap_imp = impose_folio_pdf(
+        &a5_16,
+        &ImpositionSpec {
+            page_range: Some("1-4, 3-6".into()),
+            trim_marks: false,
+            ..Default::default()
+        },
+    )
+    .expect("overlap page range");
+    assert!(
+        overlap_imp
+            .warnings
+            .iter()
+            .any(|w| w.contains("duplicate page")),
+        "expected duplicate page warning, got {:?}",
+        overlap_imp.warnings
+    );
+
+    // Oversize `custom_signatures` emits an extra-blank-sheets warning; empty `[]` is strictly rejected.
+    let oversize_custom = impose_folio_pdf(
+        &a5_16,
+        &ImpositionSpec {
+            custom_signatures: Some(vec![4, 4]),
+            trim_marks: false,
+            ..Default::default()
+        },
+    )
+    .expect("oversize custom sigs");
+    assert!(
+        oversize_custom
+            .warnings
+            .iter()
+            .any(|w| w.contains("extra blank sheet")),
+        "expected extra blank sheet warning, got {:?}",
+        oversize_custom.warnings
+    );
+    assert!(
+        ImpositionSpec {
+            custom_signatures: Some(vec![]),
+            ..Default::default()
+        }
+        .validate()
+        .is_err()
+    );
+    assert_eq!(sheet_size_slug(&quarto_spec), "a4-portrait");
+    assert_eq!(sheet_size_slug(&ImpositionSpec::default()), "a4");
+
+    // 5. Octavo + Fit scaling + sheet_margin_mm + Centered positioning (enlarges A7/small pages proportionally without warning).
+    let tiny_pdf = synthetic_pdf(16, 60.0, 90.0);
+    let oct_fit = ImpositionSpec {
+        sheet_width_mm: 420.0,
+        sheet_height_mm: 297.0,
+        format: ImpositionFormat::Octavo,
+        sheets_per_signature: 1,
+        sheet_margin_mm: 5.0,
+        scaling_mode: ScalingMode::Fit,
+        page_positioning: PagePositioning::Centered,
+        trim_marks: false,
+        sewing_marks: SewingMarksSpec {
+            mode: SewingMarksMode::AllFolios,
+            stations: 4,
+            margin_mm: 10.0,
+            tape_width_mm: 0.0,
+        },
+        ..Default::default()
+    };
+    let o_imp = impose_folio_pdf(&tiny_pdf, &oct_fit).expect("impose Octavo Fit");
+    assert_eq!(o_imp.plan.pages_per_sheet, 16);
+    assert_eq!(o_imp.plan.total_sheets, 1);
+    assert_eq!(o_imp.output_pdf_pages, 2);
+    // Available cell: (420/4 - 5) = 100 mm × (297/2 - 5) = 143.5 mm -> scale = min(100/60, 143.5/90) = 1.5944
+    assert!(
+        o_imp.scale_factor > 1.5 && o_imp.scale_factor < 1.65,
+        "Fit scaling must enlarge proportionally, got {}",
+        o_imp.scale_factor
+    );
+    assert!(
+        o_imp.warnings.is_empty(),
+        "Fit mode must not emit Original-mode scale warnings: {:?}",
+        o_imp.warnings
+    );
 }

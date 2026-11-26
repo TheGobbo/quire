@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Layers, X } from '@/ui/icons';
+import { ChevronLeft, ChevronRight, Download, Layers, X } from '@/ui/icons';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BlankPlacement, SignaturePlan } from '@/client/types';
 import { useI18n } from '@/i18n';
@@ -9,6 +9,7 @@ import { STAGE_PAD, fitScale, useElementSize, useFitZoom, usePageTurnKeys } from
 import { CanvasPill, PillDivider, ZoomControls } from './CanvasPill';
 import { useOversizeInfo } from './OversizeGuidance';
 import { PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
+import { decodeOutputSide, encodeOutputSide } from './spreadMath';
 
 const A4_LANDSCAPE_PT = { width: 841.89, height: 595.28 };
 
@@ -28,6 +29,7 @@ interface SigRow {
 }
 
 function buildSigRows(plan: SignaturePlan): SigRow[] {
+  const pps = plan.pages_per_sheet ?? 4;
   const frontFly = plan.front_flyleaf_pages ?? 0;
   const leadBlank = plan.leading_blank_pages ?? 0;
   const contentStart = frontFly + leadBlank;
@@ -48,7 +50,7 @@ function buildSigRows(plan: SignaturePlan): SigRow[] {
   let pageOffset = 0;
   for (let i = 0; i < plan.sheets_per_sig.length; i++) {
     const sheets = plan.sheets_per_sig[i];
-    const sigPages = sheets * 4;
+    const sigPages = sheets * pps;
     const half = sigPages / 2;
     const leftSlots: SigSlot[] = [];
     const rightSlots: SigSlot[] = [];
@@ -81,6 +83,7 @@ export function ImposedSheetView() {
     activeSheetIndex,
     setActiveSheetIndex,
     imposeActiveVolume,
+    downloadSignaturePdf,
     updateImposition,
     setRibbonTab,
     pulseSpotlight,
@@ -153,22 +156,33 @@ export function ImposedSheetView() {
     );
   }
 
-  const sheetNum = Math.floor(clampedIdx / 2) + 1;
-  const totalSheets = Math.ceil(numPages / 2);
-  const side = clampedIdx % 2 === 0 ? 'front' : 'back';
+  const imp = volumeSettings?.imposition;
+  const format = imp?.format ?? 'folio';
+  const duplexMode = imp?.duplex_mode ?? 'duplex';
+  const reverseManualBacks = imp?.reverse_manual_backs ?? true;
+  const totalSheets = plan?.total_sheets ?? Math.max(1, Math.ceil(numPages / 2));
+  const { sheetNum, side } = decodeOutputSide(
+    clampedIdx,
+    totalSheets,
+    duplexMode,
+    reverseManualBacks,
+  );
   const activeSig =
     sigRows.find((r) => sheetNum > r.firstSheet && sheetNum <= r.firstSheet + r.sheets)?.sig ?? 0;
 
-  // Non-scaling warnings (such as omitted trim marks on full-bleed A5/A4 sheets) live in Craft Inspector.
+  // Non-scaling warnings (such as omitted trim marks on full-bleed sheets) live in Craft Inspector.
   // Only an active page shrink-to-fit warning appears as a dismissible bar here with a direct fix link.
-  const isScaled = imposedOutput?.scaleFactor !== undefined && imposedOutput.scaleFactor < 0.999;
+  const isScaled =
+    (imp?.scaling_mode ?? 'original') === 'original' &&
+    imposedOutput?.scaleFactor !== undefined &&
+    imposedOutput.scaleFactor < 0.999;
   const scaleWarnings = isScaled
     ? (imposedOutput?.warnings ?? []).filter((w) => /scale|exceed/i.test(w))
     : [];
   const scaleKey = scaleWarnings.join('|');
   const showScaleBanner = scaleWarnings.length > 0 && dismissedScaleKey !== scaleKey;
-  const imp = volumeSettings?.imposition;
   const oddLeadingBlank = ((plan?.leading_blank_pages ?? 0) % 2) === 1;
+  const canSwitchSide = duplexMode === 'duplex' || duplexMode === 'manual_duplex';
 
   return (
     <>
@@ -220,6 +234,11 @@ export function ImposedSheetView() {
                 {t('sig.legendFlyleaf')} (
                 {(plan.front_flyleaf_pages ?? 0) + (plan.back_flyleaf_pages ?? 0)})
               </span>
+              {format !== 'folio' && (
+                <QBadge tone="accent">
+                  {format === 'quarto' ? 'Quarto · 8 pp/sh' : 'Octavo · 16 pp/sh'}
+                </QBadge>
+              )}
               {oddLeadingBlank && (
                 <QBadge tone="warn">Front blank shifts p. 1 to verso</QBadge>
               )}
@@ -270,50 +289,75 @@ export function ImposedSheetView() {
                 ? sigRows.filter((r) => r.sig === (activeSig || 1))
                 : sigRows
               ).map((row) => (
-                <button
-                  key={row.sig}
-                  type="button"
-                  className={`${styles.sigMapRow} ${row.sig === activeSig ? styles.sigMapRowActive : ''}`}
-                  data-testid={`sig-pill-${row.sig}`}
-                  data-q-tip={`Jump to Signature ${row.sig} (${row.sheets} sheets)`}
-                  onClick={() => setActiveSheetIndex(row.firstSheet * 2)}
-                >
-                  <span className={styles.sigMapNum}>{row.sig}</span>
-                  <span className={styles.sigMapHalf}>
-                    {row.leftSlots.map((slot, i) => (
-                      <span
-                        key={i}
-                        title={slot.tip}
-                        className={`${styles.sigSq} ${
-                          slot.kind === 'flyleaf'
-                            ? styles.sigSqFlyleaf
-                            : slot.kind === 'blank'
-                              ? styles.sigSqBlank
-                              : styles.sigSqText
-                        }`}
-                      />
-                    ))}
-                  </span>
-                  <span className={styles.sigMapFold} aria-hidden="true" />
-                  <span className={styles.sigMapHalf}>
-                    {row.rightSlots.map((slot, i) => (
-                      <span
-                        key={i}
-                        title={slot.tip}
-                        className={`${styles.sigSq} ${
-                          slot.kind === 'flyleaf'
-                            ? styles.sigSqFlyleaf
-                            : slot.kind === 'blank'
-                              ? styles.sigSqBlank
-                              : styles.sigSqText
-                        }`}
-                      />
-                    ))}
-                  </span>
-                  <span className={styles.sigMapSheets}>
-                    {row.sheets} {row.sheets === 1 ? 'sheet' : 'sheets'}
-                  </span>
-                </button>
+                <div key={row.sig} className={styles.sigMapRowWrap} role="listitem">
+                  <button
+                    type="button"
+                    className={`${styles.sigMapRow} ${row.sig === activeSig ? styles.sigMapRowActive : ''}`}
+                    data-testid={`sig-pill-${row.sig}`}
+                    data-q-tip={`Jump to Signature ${row.sig} (${row.sheets} ${row.sheets === 1 ? 'sheet' : 'sheets'})`}
+                    onClick={() =>
+                      setActiveSheetIndex(
+                        Math.min(
+                          numPages - 1,
+                          encodeOutputSide(
+                            row.firstSheet + 1,
+                            duplexMode === 'backs_only' ? 'back' : 'front',
+                            totalSheets,
+                            duplexMode,
+                            reverseManualBacks,
+                          ),
+                        ),
+                      )
+                    }
+                  >
+                    <span className={styles.sigMapNum}>{row.sig}</span>
+                    <span className={styles.sigMapHalf}>
+                      {row.leftSlots.map((slot, i) => (
+                        <span
+                          key={i}
+                          title={slot.tip}
+                          className={`${styles.sigSq} ${
+                            slot.kind === 'flyleaf'
+                              ? styles.sigSqFlyleaf
+                              : slot.kind === 'blank'
+                                ? styles.sigSqBlank
+                                : styles.sigSqText
+                          }`}
+                        />
+                      ))}
+                    </span>
+                    <span className={styles.sigMapFold} aria-hidden="true" />
+                    <span className={styles.sigMapHalf}>
+                      {row.rightSlots.map((slot, i) => (
+                        <span
+                          key={i}
+                          title={slot.tip}
+                          className={`${styles.sigSq} ${
+                            slot.kind === 'flyleaf'
+                              ? styles.sigSqFlyleaf
+                              : slot.kind === 'blank'
+                                ? styles.sigSqBlank
+                                : styles.sigSqText
+                          }`}
+                        />
+                      ))}
+                    </span>
+                    <span className={styles.sigMapSheets}>
+                      {row.sheets} {row.sheets === 1 ? 'sheet' : 'sheets'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.sigDownloadBtn}
+                    aria-label={t('sig.downloadSingle', { sig: row.sig })}
+                    data-q-tip={t('sig.downloadSingle', { sig: row.sig })}
+                    data-testid={`sig-download-${row.sig}`}
+                    disabled={compileState === 'imposing' || compileState === 'compiling'}
+                    onClick={() => void downloadSignaturePdf(row.sig)}
+                  >
+                    <Download size={12} aria-hidden="true" />
+                  </button>
+                </div>
               ))}
             </div>
           )}
@@ -338,6 +382,15 @@ export function ImposedSheetView() {
                 <span className={styles.foldGuide} aria-hidden="true">
                   <span>{t('canvas.foldHere')}</span>
                 </span>
+                {format !== 'folio' && (
+                  <span className={styles.foldGuideHoriz} aria-hidden="true" />
+                )}
+                {format === 'octavo' && (
+                  <>
+                    <span className={styles.foldGuideQuarterL} aria-hidden="true" />
+                    <span className={styles.foldGuideQuarterR} aria-hidden="true" />
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -372,20 +425,34 @@ export function ImposedSheetView() {
             testId="btn-next-sheet"
             onClick={goNext}
           />
-          <QSegmentedControl<'front' | 'back'>
-            ariaLabel={t('canvas.sheetSide')}
-            value={side}
-            testId="sheet-side-switch"
-            onChange={(next) =>
-              setActiveSheetIndex(
-                Math.min(numPages - 1, (sheetNum - 1) * 2 + (next === 'back' ? 1 : 0)),
-              )
-            }
-            options={[
-              { value: 'front', label: t('canvas.sheetFront'), testId: 'sheet-side-front' },
-              { value: 'back', label: t('canvas.sheetBack'), testId: 'sheet-side-back' },
-            ]}
-          />
+          {canSwitchSide ? (
+            <QSegmentedControl<'front' | 'back'>
+              ariaLabel={t('canvas.sheetSide')}
+              value={side}
+              testId="sheet-side-switch"
+              onChange={(next) =>
+                setActiveSheetIndex(
+                  Math.min(
+                    numPages - 1,
+                    encodeOutputSide(sheetNum, next, totalSheets, duplexMode, reverseManualBacks),
+                  ),
+                )
+              }
+              options={[
+                { value: 'front', label: t('canvas.sheetFront'), testId: 'sheet-side-front' },
+                { value: 'back', label: t('canvas.sheetBack'), testId: 'sheet-side-back' },
+              ]}
+            />
+          ) : (
+            <QBadge tone="neutral">
+              {duplexMode === 'fronts_only' ? t('impose.duplexFronts') : t('impose.duplexBacks')}
+            </QBadge>
+          )}
+          {duplexMode === 'manual_duplex' && (
+            <QBadge tone="neutral">
+              {side === 'front' ? 'Pass 1 · Fronts' : 'Pass 2 · Backs'}
+            </QBadge>
+          )}
           {isScaled && imposedOutput?.scaleFactor !== undefined && (
             <QBadge tone="warn">Scale {(imposedOutput.scaleFactor * 100).toFixed(1)}%</QBadge>
           )}

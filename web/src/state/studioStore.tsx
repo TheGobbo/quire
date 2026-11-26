@@ -39,7 +39,13 @@ import type {
   TypographyPatch,
   VolumeSettingsView,
 } from '@/client/types';
-import { nextSpreadStart, prevSpreadStart, sheetIndexForPage } from '@/features/canvas/spreadMath';
+import {
+  encodeOutputSide,
+  nextSpreadStart,
+  prevSpreadStart,
+  sheetIndexForPage,
+  sheetLocationForPage,
+} from '@/features/canvas/spreadMath';
 import { collectLeafIds, findNodeSummary } from '@/state/structureTree';
 import { useI18n } from '@/i18n';
 import { useTheme } from '@/theme/ThemeProvider';
@@ -134,6 +140,7 @@ export interface StudioState {
   assetsOpen: boolean;
   imagesModalOpen: boolean;
   bookOptionsOpen: boolean;
+  imposeOptionsOpen: boolean;
   rightToolPanel: RightToolPanel;
   commandPaletteOpen: boolean;
   spotlight: SpotlightTarget | null;
@@ -205,6 +212,7 @@ export interface StudioActions {
   /** Opening the Illustrations gallery re-reads the image list first. */
   setImagesModalOpen: (open: boolean, focusAssetId?: string | null) => void;
   setBookOptionsOpen: (open: boolean) => void;
+  setImposeOptionsOpen: (open: boolean) => void;
   setRightToolPanel: (panel: RightToolPanel) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   pulseSpotlight: (selector: string, label?: string) => void;
@@ -255,6 +263,7 @@ export interface StudioActions {
   updateImposition: (patch: ImpositionPatch) => Promise<void>;
   compileActiveVolume: () => Promise<BookDiagnostics | null>;
   imposeActiveVolume: (download?: boolean) => Promise<ImposedOutput | null>;
+  downloadSignaturePdf: (signatureIndex: number) => Promise<void>;
   downloadReadingPdf: () => Promise<void>;
   downloadCalibrationSheet: () => Promise<void>;
 
@@ -342,6 +351,24 @@ function slugFile(title: string, suffix: string): string {
   return `${slug || 'quire'}-${suffix}`;
 }
 
+function sheetSizeSlug(imp?: { sheet_width_mm: number; sheet_height_mm: number }): string {
+  if (!imp) return 'a4';
+  const w = imp.sheet_width_mm;
+  const h = imp.sheet_height_mm;
+  const near = (a: number, b: number) => Math.abs(a - b) < 0.6;
+  if (near(w, 297) && near(h, 210)) return 'a4';
+  if (near(w, 210) && near(h, 297)) return 'a4-portrait';
+  if (near(w, 279.4) && near(h, 215.9)) return 'letter';
+  if (near(w, 215.9) && near(h, 279.4)) return 'letter-portrait';
+  if (near(w, 355.6) && near(h, 215.9)) return 'legal';
+  if (near(w, 215.9) && near(h, 355.6)) return 'legal-portrait';
+  if (near(w, 420) && near(h, 297)) return 'a3';
+  if (near(w, 297) && near(h, 420)) return 'a3-portrait';
+  if (near(w, 431.8) && near(h, 279.4)) return 'tabloid';
+  if (near(w, 279.4) && near(h, 431.8)) return 'tabloid-portrait';
+  return `${Math.round(w)}x${Math.round(h)}mm`;
+}
+
 function findFirstLeafNodeId(nodes: StructureReport['tree']): number | null {
   for (const n of nodes) {
     if (n.block_count > 0 || n.children.length === 0) return n.id;
@@ -386,6 +413,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [assetsOpen, setAssetsOpen] = useState(false);
   const [imagesModalOpen, setImagesModalOpenState] = useState(false);
   const [bookOptionsOpen, setBookOptionsOpenState] = useState(false);
+  const [imposeOptionsOpen, setImposeOptionsOpen] = useState(false);
   const [rightToolPanel, setRightToolPanel] = useState<RightToolPanel>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [spotlight, setSpotlight] = useState<SpotlightTarget | null>(null);
@@ -919,12 +947,42 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         setActiveSpreadPage(chapterMetric.start_page);
       } else if (targetView === 'imposed') {
         if (chapterMetric && imposedOutput?.plan) {
-          const sheetIdx = sheetIndexForPage(imposedOutput.plan, chapterMetric.start_page);
-          if (sheetIdx !== null) {
+          const duplexMode = volumeSettings?.imposition.duplex_mode ?? 'duplex';
+          const reverseBacks = volumeSettings?.imposition.reverse_manual_backs ?? true;
+          const loc = sheetLocationForPage(imposedOutput.plan, chapterMetric.start_page);
+          const sheetIdx = sheetIndexForPage(
+            imposedOutput.plan,
+            chapterMetric.start_page,
+            duplexMode,
+            reverseBacks,
+          );
+          if (sheetIdx !== null && loc) {
             setActiveSheetIndex(sheetIdx);
-            const sheetNum = Math.floor(sheetIdx / 2) + 1;
-            const side = sheetIdx % 2 === 0 ? t('canvas.sheetFront') : t('canvas.sheetBack');
-            pushToast('neutral', `${chapterMetric.title} · p. ${chapterMetric.start_page} (Sheet ${sheetNum}, ${side})`);
+            const side = loc.side === 'back' ? t('canvas.sheetBack') : t('canvas.sheetFront');
+            pushToast('neutral', `${chapterMetric.title} · p. ${chapterMetric.start_page} (Sheet ${loc.sheetNum}, ${side})`);
+          } else if (loc && (duplexMode === 'fronts_only' || duplexMode === 'backs_only')) {
+            const printedSide = duplexMode === 'fronts_only' ? 'front' : 'back';
+            const fallbackIdx = encodeOutputSide(
+              loc.sheetNum,
+              printedSide,
+              imposedOutput.plan.total_sheets,
+              duplexMode,
+              reverseBacks,
+            );
+            setActiveSheetIndex(fallbackIdx);
+            const omittedLabel = loc.side === 'back' ? t('canvas.sheetBack') : t('canvas.sheetFront');
+            const shownLabel = printedSide === 'back' ? t('canvas.sheetBack') : t('canvas.sheetFront');
+            const modeLabel =
+              duplexMode === 'fronts_only' ? t('impose.duplexFronts') : t('impose.duplexBacks');
+            pushToast(
+              'neutral',
+              `${chapterMetric.title} · p. ${chapterMetric.start_page} is on ${omittedLabel} (omitted in ${modeLabel}) — showing Sheet ${loc.sheetNum} ${shownLabel}`,
+            );
+          } else if (volumeSettings?.imposition.page_range) {
+            pushToast(
+              'neutral',
+              `${chapterMetric.title} · p. ${chapterMetric.start_page} is outside the active page range (${volumeSettings.imposition.page_range})`,
+            );
           }
         } else {
           // Not compiled/imposed yet: switch to Spread so the chapter is visibly shown.
@@ -953,6 +1011,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       compiledPdfBytes,
       diagnostics,
       imposedOutput,
+      volumeSettings,
       structure,
       activeVolumeId,
       runAction,
@@ -1057,6 +1116,21 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
           canvasViewRef.current === 'imposed' || imposedOutputRef.current !== null;
         if (!shouldAutoImpose) {
           setImposedOutput(null);
+          // Sync StatusBar signature plan & spine estimate immediately when already compiled.
+          const estVol = report.volumes.find((v) => v.volume_id === activeVolumeId);
+          if (estVol) {
+            setDiagnostics((prev) => {
+              if (!prev) return prev;
+              const estPlan = estVol.estimated_signature_plan;
+              const nextSpine =
+                Math.round(((estPlan.padded_pages / 2) * updated.paper_caliper_mm) * 10) / 10;
+              return {
+                ...prev,
+                signature_plan: estPlan,
+                estimated_spine_mm: nextSpine,
+              };
+            });
+          }
           return;
         }
 
@@ -1147,9 +1221,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         setActiveSheetIndex(0);
         setCanvasView('imposed');
         if (download) {
+          const sheetTag = sheetSizeSlug(volumeSettings?.imposition);
           const fname = slugFile(
             volumeSettings?.title ?? structure?.title ?? 'book',
-            `vol${activeVolumeId}-imposed.pdf`,
+            `vol${activeVolumeId}-imposed-${sheetTag}.pdf`,
           );
           triggerDownload(imposed.pdfBytes, fname, 'application/pdf');
           pushToast('ok', `Downloaded ${fname}`);
@@ -1158,6 +1233,35 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       }, t('busy.impose', { id: activeVolumeId }));
       if (!res) setCompileState('error');
       return res;
+    },
+    [
+      activeVolumeId,
+      diagnostics,
+      volumeSettings?.imposition,
+      volumeSettings?.title,
+      structure?.title,
+      runAction,
+      pushToast,
+      t,
+    ],
+  );
+
+  const downloadSignaturePdf = useCallback(
+    async (signatureIndex: number) => {
+      await runAction(async (client) => {
+        if (!diagnostics) {
+          const compiled = await client.compileBook(activeVolumeId);
+          setDiagnostics(compiled.diagnostics);
+          setCompiledPdfBytes(compiled.pdfBytes);
+        }
+        const imposed = await client.imposePdf(activeVolumeId, signatureIndex);
+        const fname = slugFile(
+          volumeSettings?.title ?? structure?.title ?? 'book',
+          `vol${activeVolumeId}-sig${signatureIndex}.pdf`,
+        );
+        triggerDownload(imposed.pdfBytes, fname, 'application/pdf');
+        pushToast('ok', `Downloaded Signature ${signatureIndex} (${fname})`);
+      }, t('busy.imposeSig', { sig: signatureIndex }));
     },
     [activeVolumeId, diagnostics, volumeSettings?.title, structure?.title, runAction, pushToast, t],
   );
@@ -1191,10 +1295,12 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const downloadCalibrationSheet = useCallback(async () => {
     await runAction(async (client) => {
       const bytes = await client.calibrationSheetPdf(structure ? activeVolumeId : undefined);
-      triggerDownload(bytes, 'quire-calibration-a4.pdf', 'application/pdf');
-      pushToast('ok', 'Downloaded quire-calibration-a4.pdf');
+      const sheetTag = sheetSizeSlug(volumeSettings?.imposition);
+      const fname = `quire-calibration-${sheetTag}.pdf`;
+      triggerDownload(bytes, fname, 'application/pdf');
+      pushToast('ok', `Downloaded ${fname}`);
     });
-  }, [activeVolumeId, structure, runAction, pushToast]);
+  }, [activeVolumeId, structure, volumeSettings?.imposition, runAction, pushToast]);
 
   const editBlock = useCallback(
     async (nodeId: number, blockIndex: number, text: string) => {
@@ -1729,6 +1835,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       assetsOpen,
       imagesModalOpen,
       bookOptionsOpen,
+      imposeOptionsOpen,
       rightToolPanel,
       commandPaletteOpen,
       spotlight,
@@ -1783,6 +1890,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       setAssetsOpen,
       setImagesModalOpen,
       setBookOptionsOpen,
+      setImposeOptionsOpen,
       setRightToolPanel,
       setCommandPaletteOpen,
       pulseSpotlight,
@@ -1824,6 +1932,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       updateImposition,
       compileActiveVolume,
       imposeActiveVolume,
+      downloadSignaturePdf,
       downloadReadingPdf,
       downloadCalibrationSheet,
       editBlock,
@@ -1872,6 +1981,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       assetsOpen,
       imagesModalOpen,
       bookOptionsOpen,
+      imposeOptionsOpen,
       rightToolPanel,
       commandPaletteOpen,
       spotlight,
@@ -1947,6 +2057,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       updateImposition,
       compileActiveVolume,
       imposeActiveVolume,
+      downloadSignaturePdf,
       downloadReadingPdf,
       downloadCalibrationSheet,
       editBlock,

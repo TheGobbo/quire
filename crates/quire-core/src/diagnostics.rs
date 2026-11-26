@@ -7,7 +7,9 @@ use typst::layout::{Frame, FrameItem, Transform};
 use typst_layout::PagedDocument;
 
 use crate::images::{DpiSeverity, ImageDiagnostic, inspect_referenced_images};
-use crate::impose::{ImpositionSpec, SignaturePlan, plan_signatures_for_spec};
+use crate::impose::{
+    ImpositionSpec, SignaturePlan, parse_page_range, plan_signatures_for_document,
+};
 use crate::model::{
     AssetId, AssetStore, Block, ChapterStart, ImageSpec, LayoutSpec, LiteraryNode, NodeId,
     PageDirection, PhysicalBook, TextDirection,
@@ -242,13 +244,13 @@ pub fn analyze_document(
             .filter(|d| d.severity != DpiSeverity::Ok)
             .collect();
 
-    let signature_plan = plan_signatures_for_spec(total_pages, imposition);
+    let signature_plan = plan_signatures_for_document(total_pages, imposition);
     let full_sig_pages = imposition
         .sheets_per_signature
         .clamp(1, crate::impose::MAX_SHEETS_PER_SIGNATURE)
-        * 4;
-    let rem = total_pages % full_sig_pages;
-    let signature_overflow_pages = if total_pages > full_sig_pages && rem > 0 {
+        * imposition.format.pages_per_sheet();
+    let rem = signature_plan.logical_pages % full_sig_pages;
+    let signature_overflow_pages = if signature_plan.logical_pages > full_sig_pages && rem > 0 {
         Some(rem)
     } else {
         None
@@ -257,6 +259,12 @@ pub fn analyze_document(
         estimate_spine_thickness_mm(signature_plan.padded_pages, book.paper_caliper_mm);
 
     let mut warnings = initial_warnings;
+    if let Some(ref raw_range) = imposition.page_range
+        && !raw_range.trim().is_empty()
+        && let Err(err) = parse_page_range(raw_range, total_pages)
+    {
+        warnings.push(err);
+    }
     if estimated_spine_mm > 40.0 {
         warnings.push(format!(
             "estimated spine thickness ({estimated_spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; consider splitting into smaller physical volumes"
@@ -278,16 +286,24 @@ pub fn analyze_document(
             book.layout.margin_outer_mm, book.layout.margin_top_mm, book.layout.margin_bottom_mm
         ));
     }
-    let half_sheet_w = imposition.sheet_width_mm * 0.5;
-    if book.layout.trim_width_mm > half_sheet_w + 0.2
-        || book.layout.trim_height_mm > imposition.sheet_height_mm + 0.2
+    let (cell_avail_w, cell_avail_h) = imposition.cell_available_mm();
+    if imposition.scaling_mode == crate::impose::ScalingMode::Original
+        && (book.layout.trim_width_mm > cell_avail_w + 0.2
+            || book.layout.trim_height_mm > cell_avail_h + 0.2)
     {
+        let cell_desc = match imposition.format {
+            crate::impose::ImpositionFormat::Folio => "half of the configured imposition sheet",
+            crate::impose::ImpositionFormat::Quarto => {
+                "a quarter of the configured Quarto sheet (2×2)"
+            }
+            crate::impose::ImpositionFormat::Octavo => {
+                "an eighth of the configured Octavo sheet (4×2)"
+            }
+        };
         warnings.push(format!(
-            "trim size ({:.1}×{:.1} mm) exceeds half of the configured imposition sheet ({:.1}×{:.1} mm); impose_pdf will scale pages down instead of printing 1:1",
+            "trim size ({:.1}×{:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); impose_pdf will scale pages down instead of printing 1:1",
             book.layout.trim_width_mm,
             book.layout.trim_height_mm,
-            half_sheet_w,
-            imposition.sheet_height_mm
         ));
     }
     for node in nodes {

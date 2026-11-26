@@ -6,9 +6,21 @@ import styles from '@/components/studio.module.css';
 
 function humanizeNote(raw: string): string {
   if (/trim_marks is enabled/i.test(raw)) {
-    return 'Corner trim marks omitted (pages fill the half-sheet with no trim margin).';
+    return 'Corner trim marks omitted — pages fill the sheet cell with no trim margin.';
   }
-  return raw.replace(/\bwidth_percent\b/g, 'Width %');
+  const m =
+    /(?:source pages|trim size) \(([^)]+)\) exceed ([^(]+?)\s*\(([^)]+)\)(?:.*?scaled down to ([\d.]+%))?/i.exec(
+      raw,
+    );
+  if (m) {
+    const [, pageDim, cellName, cellDim, pct] = m;
+    const cleanCell = cellName.replace(/^the configured\s+/i, '').trim();
+    return pct
+      ? `Pages (${pageDim}) exceed ${cleanCell} (${cellDim}) and were scaled down to ${pct}.`
+      : `Pages (${pageDim}) exceed ${cleanCell} (${cellDim}) and will be scaled down unless Scaling is set to Fit.`;
+  }
+  const cleaned = raw.replace(/\bwidth_percent\b/g, 'Width %').trim();
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
 }
 
 /**
