@@ -2,7 +2,8 @@ import { Button } from '@ui-sdk/react/button';
 import React from 'react';
 import styles from './ui.module.css';
 
-export type QButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'ribbon';
+/** `ribbon` is a large stacked ribbon command; `ribbonPrimary` is the same shape in accent fill. */
+export type QButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'ribbon' | 'ribbonPrimary';
 export type QButtonSize = 'xs' | 'sm' | 'md';
 
 export interface QButtonProps {
@@ -12,6 +13,10 @@ export interface QButtonProps {
   size?: QButtonSize;
   active?: boolean;
   disabled?: boolean;
+  /** Long-running command in flight: shows a spinner and stays legible while disabled. */
+  busy?: boolean;
+  /** Hide the text label below 1366px wide; pass `ariaLabel` so the name survives. */
+  collapseLabel?: boolean;
   type?: 'button' | 'submit' | 'reset';
   title?: string;
   ariaLabel?: string;
@@ -28,6 +33,8 @@ export function QButton({
   size = 'sm',
   active = false,
   disabled = false,
+  busy = false,
+  collapseLabel = false,
   type = 'button',
   title,
   ariaLabel,
@@ -37,10 +44,11 @@ export function QButton({
   onClick,
 }: QButtonProps) {
   const isIconOnly = !children && Boolean(icon);
+  const isRibbon = variant === 'ribbon' || variant === 'ribbonPrimary';
   const cls = [
     styles.btn,
-    variant === 'ribbon' ? styles['btn-ribbon'] : styles[`btn-${size}`],
-    styles[`btn-${variant}`],
+    isRibbon ? styles['btn-ribbon'] : styles[`btn-${size}`],
+    styles[`btn-${variant === 'ribbonPrimary' ? 'primary' : variant}`],
     active ? styles['btn-active'] : '',
     isIconOnly ? styles['btn-iconOnly'] : '',
     className ?? '',
@@ -51,7 +59,8 @@ export function QButton({
   return (
     <Button
       type={type}
-      disabled={disabled}
+      disabled={disabled || busy}
+      aria-busy={busy ? true : undefined}
       title={title}
       aria-label={ariaLabel}
       aria-pressed={active ? true : undefined}
@@ -61,8 +70,14 @@ export function QButton({
       className={cls}
       onClick={onClick ? () => onClick() : undefined}
     >
-      {icon}
-      {children}
+      {busy ? <span className={styles.btnSpinner} aria-hidden="true" /> : icon}
+      {isRibbon && children !== undefined ? (
+        <span className={styles.ribbonLabel}>{children}</span>
+      ) : collapseLabel && children !== undefined ? (
+        <span className={styles.collapsibleLabel}>{children}</span>
+      ) : (
+        children
+      )}
     </Button>
   );
 }

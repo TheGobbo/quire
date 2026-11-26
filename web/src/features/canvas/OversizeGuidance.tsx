@@ -1,0 +1,117 @@
+import { Split, TriangleAlert, X } from '@/ui/icons';
+import { parseOversizeError, SINGLE_VOLUME_LIMITS } from '@/client/humanizeError';
+import { useI18n } from '@/i18n';
+import { useStudio } from '@/state/studioStore';
+import { QButton } from '@/ui';
+import styles from '@/components/studio.module.css';
+
+/** Comfortable hand-binding target used to suggest how many volumes to split into. */
+const COMFORTABLE_VOLUME_PAGES = 480;
+/** The size meter spans 0–150% of the single-volume limit. */
+const METER_SPAN = 1.5;
+
+export interface OversizeInfo {
+  key: string;
+  words: number;
+  pages: number;
+  maxWords: number;
+  maxPages: number;
+}
+
+/** Size check for the active physical volume against the single-compile limits. */
+export function useOversizeInfo(): OversizeInfo | null {
+  const { structure, activeVolumeId, lastError } = useStudio();
+  const vol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
+  const fromError = lastError ? parseOversizeError(lastError) : null;
+  const errorForVol = fromError && fromError.volumeId === activeVolumeId ? fromError : null;
+  const maxWords = errorForVol?.maxWords ?? SINGLE_VOLUME_LIMITS.maxWords;
+  const maxPages = errorForVol?.maxPages ?? SINGLE_VOLUME_LIMITS.maxPages;
+  const words = vol?.word_count ?? errorForVol?.words ?? 0;
+  const pages = vol?.estimated_pages ?? errorForVol?.estimatedPages ?? 0;
+  const oversize = Boolean(errorForVol) || words > maxWords || pages > maxPages;
+  if (!structure || !oversize) return null;
+  return { key: `${activeVolumeId}:${words}`, words, pages, maxWords, maxPages };
+}
+
+/**
+ * Floating card in the canvas corner shown whenever the active physical volume is too large for
+ * one compile: it explains the limit in bindery terms and offers the split actions directly.
+ * Dismissing it leaves a status-bar chip that brings it back.
+ */
+export function OversizeGuidance() {
+  const { t, formatNumber } = useI18n();
+  const {
+    activeVolumeId,
+    openAutoSplit,
+    setExplicitSplitsOpen,
+    dismissedOversize,
+    setDismissedOversize,
+  } = useStudio();
+  const info = useOversizeInfo();
+  if (!info || dismissedOversize === info.key) return null;
+  const { words, pages, maxWords, maxPages } = info;
+
+  const ratio = Math.max(words / maxWords, pages / maxPages);
+  const count = Math.max(2, Math.ceil(pages / COMFORTABLE_VOLUME_PAGES));
+  const perVolume = Math.ceil(pages / count);
+  const fillPct = Math.min(1, ratio / METER_SPAN) * 100;
+  const limitPct = 100 / METER_SPAN;
+
+  return (
+    <section
+      className={styles.guidance}
+      role="alert"
+      aria-labelledby="oversize-guidance-title"
+      data-testid="oversize-guidance"
+    >
+      <div className={styles.guidanceHead}>
+        <span className={styles.guidanceIcon} aria-hidden="true">
+          <TriangleAlert />
+        </span>
+        <h2 className={styles.guidanceTitle} id="oversize-guidance-title">
+          {t('oversize.title', { id: activeVolumeId })}
+        </h2>
+        <QButton
+          variant="ghost"
+          size="xs"
+          icon={<X />}
+          ariaLabel={t('oversize.dismiss')}
+          title={t('oversize.dismiss')}
+          testId="oversize-dismiss"
+          onClick={() => setDismissedOversize(info.key)}
+        />
+      </div>
+      <p className={styles.guidanceSummary}>
+        {t('oversize.summary', {
+          pages: formatNumber(pages, 0),
+          maxPages: formatNumber(maxPages, 0),
+          pct: Math.round(ratio * 100),
+          count,
+        })}
+      </p>
+      <span className={styles.meterTrack} aria-hidden="true">
+        <span className={styles.meterFill} style={{ width: `${fillPct}%` }} />
+        <span className={styles.meterLimit} style={{ insetInlineStart: `${limitPct}%` }} />
+      </span>
+      <div className={styles.guidanceActions}>
+        <QButton
+          variant="primary"
+          size="sm"
+          icon={<Split />}
+          testId="oversize-auto-split"
+          onClick={() => openAutoSplit(perVolume)}
+        >
+          {t('oversize.autoSplit')}
+        </QButton>
+        <button
+          type="button"
+          className={styles.textLink}
+          data-testid="oversize-edit-splits"
+          onClick={() => setExplicitSplitsOpen(true)}
+        >
+          {t('oversize.editSplits')}
+        </button>
+      </div>
+    </section>
+  );
+}

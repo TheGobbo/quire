@@ -1,6 +1,5 @@
 import {
   BookOpen,
-  Download,
   FileEdit,
   Layers,
   Moon,
@@ -15,31 +14,20 @@ import { useEffect, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { type CanvasViewMode, useStudio } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
-import { QBadge, QButton, QDialog, QSegmentedControl, QSelect } from '@/ui';
+import { QButton, QDialog, QSegmentedControl } from '@/ui';
 import styles from './studio.module.css';
 
-export function TopBar() {
+/**
+ * Leading half of the single header row: pane toggle, brand, book title, undo / redo.
+ * `bare` drops the workspace controls (download page, loading and error screens).
+ */
+export function TopBarStart({ bare = false }: { bare?: boolean }) {
   const { t } = useI18n();
-  const { resolved, toggle } = useTheme();
-  const {
-    runtime,
-    structure,
-    activeVolumeId,
-    canvasView,
-    leftPaneOpen,
-    setCanvasView,
-    setLeftPaneOpen,
-    setSettingsOpen,
-    setRoute,
-    selectVolume,
-    undo,
-    redo,
-    shutdownLocalServer,
-  } = useStudio();
-  const [quitOpen, setQuitOpen] = useState(false);
+  const { structure, leftPaneOpen, setLeftPaneOpen, undo, redo } = useStudio();
 
   // Keyboard shortcuts: Ctrl/Cmd+Z for Undo, Ctrl/Cmd+Shift+Z or Ctrl+Y for Redo.
   useEffect(() => {
+    if (bare) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return;
       const target = e.target as HTMLElement | null;
@@ -59,41 +47,31 @@ export function TopBar() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [structure?.undo_depth, structure?.redo_depth, undo, redo]);
-
-  const volumeOptions = (structure?.volumes ?? []).map((v) => ({
-    value: String(v.volume_id),
-    label: v.subtitle ? `Vol ${v.volume_id}: ${v.subtitle}` : `Vol ${v.volume_id}: ${v.title}`,
-  }));
+  }, [bare, structure?.undo_depth, structure?.redo_depth, undo, redo]);
 
   return (
-    <>
-      <header className={styles.topBar} data-testid="top-bar">
-        <div className={styles.topGroup}>
-          <QButton
-            variant="ghost"
-            size="xs"
-            icon={<PanelLeft size={15} />}
-            ariaLabel={t('pane.collapse')}
-            testId="toggle-left-pane"
-            active={leftPaneOpen}
-            onClick={() => setLeftPaneOpen(!leftPaneOpen)}
-          />
-          <span className={styles.brandMark}>
-            <img src="/favicon.svg" alt="" className={styles.brandIcon} />
-            <span>{t('app.name')}</span>
-          </span>
-          <span className={styles.projectTitle} data-testid="project-title" title={structure?.title}>
-            {structure?.title ?? t('app.untitled')}
-          </span>
-          {runtime && (
-            <QBadge
-              tone={runtime.mode === 'local_native' ? 'ok' : 'neutral'}
-              testId="runtime-badge"
-            >
-              {runtime.mode === 'local_native' ? 'Native' : 'Browser WASM'}
-            </QBadge>
-          )}
+    <div className={`${styles.topGroup} ${styles.topGroupStart}`}>
+      {!bare && (
+        <QButton
+          variant="ghost"
+          size="xs"
+          icon={<PanelLeft size={15} />}
+          ariaLabel={t('pane.collapse')}
+          testId="toggle-left-pane"
+          active={leftPaneOpen && Boolean(structure)}
+          disabled={!structure}
+          onClick={() => setLeftPaneOpen(!leftPaneOpen)}
+        />
+      )}
+      <span className={styles.brandMark}>
+        <img src="/favicon.svg" alt="" className={styles.brandIcon} />
+        <span>{t('app.name')}</span>
+      </span>
+      <span className={styles.projectTitle} data-testid="project-title" title={structure?.title}>
+        {structure?.title ?? t('app.untitled')}
+      </span>
+      {!bare && (
+        <>
           <QButton
             variant="ghost"
             size="xs"
@@ -103,9 +81,7 @@ export function TopBar() {
             disabled={!structure || structure.undo_depth === 0}
             testId="btn-undo"
             onClick={undo}
-          >
-            {(structure?.undo_depth ?? 0) > 0 ? String(structure?.undo_depth) : undefined}
-          </QButton>
+          />
           <QButton
             variant="ghost"
             size="xs"
@@ -115,28 +91,48 @@ export function TopBar() {
             disabled={!structure || structure.redo_depth === 0}
             testId="btn-redo"
             onClick={redo}
-          >
-            {(structure?.redo_depth ?? 0) > 0 ? String(structure?.redo_depth) : undefined}
-          </QButton>
-        </div>
+          />
+          <span className={styles.topDivider} aria-hidden="true" />
+        </>
+      )}
+    </div>
+  );
+}
 
-        <div className={styles.topGroup}>
-          {volumeOptions.length > 0 && (
-            <QSelect
-              compact
-              ariaLabel={t('topbar.volumeLabel')}
-              value={String(activeVolumeId)}
-              options={volumeOptions}
-              testId="volume-selector"
-              minWidth={150}
-              onChange={(v) => void selectVolume(Number(v))}
-            />
-          )}
+/**
+ * Trailing half of the header row: view switch, theme, Settings and (Native) Quit, plus the
+ * busy progress thread along the header's bottom edge.
+ */
+export function TopBarEnd({ bare = false }: { bare?: boolean }) {
+  const { t } = useI18n();
+  const { resolved, toggle } = useTheme();
+  const {
+    runtime,
+    structure,
+    canvasView,
+    setCanvasView,
+    setSettingsOpen,
+    shutdownLocalServer,
+    busyLabel,
+    setRibbonTab,
+  } = useStudio();
+  const [quitOpen, setQuitOpen] = useState(false);
+
+  return (
+    <>
+      <div className={`${styles.topGroup} ${styles.topGroupEnd}`}>
+        {!bare && structure && (
           <QSegmentedControl<CanvasViewMode>
             ariaLabel="Canvas view"
             value={canvasView}
             testId="canvas-view-switch"
-            onChange={setCanvasView}
+            collapseLabels
+            onChange={(view) => {
+              setCanvasView(view);
+              // Word-style contextual ribbon: bring the matching command tab forward.
+              if (view === 'edit') setRibbonTab('edit');
+              else if (view === 'imposed') setRibbonTab('impose');
+            }}
             options={[
               {
                 value: 'spread',
@@ -158,49 +154,48 @@ export function TopBar() {
               },
             ]}
           />
-        </div>
-
-        <div className={styles.topGroup}>
+        )}
+        <QButton
+          variant="ghost"
+          size="xs"
+          icon={resolved === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+          ariaLabel={t('topbar.toggleTheme')}
+          title={t('topbar.toggleTheme')}
+          testId="btn-theme-toggle"
+          onClick={toggle}
+        />
+        <QButton
+          variant="ghost"
+          size="xs"
+          icon={<Settings size={14} />}
+          testId="btn-settings"
+          onClick={() => setSettingsOpen(true)}
+        >
+          {t('topbar.settings')}
+        </QButton>
+        {runtime?.capabilities.canShutdown && (
           <QButton
-            variant="ghost"
+            variant="danger"
             size="xs"
-            icon={resolved === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-            ariaLabel={t('topbar.toggleTheme')}
-            testId="btn-theme-toggle"
-            onClick={toggle}
+            icon={<Power size={14} />}
+            ariaLabel={t('topbar.quitNative')}
+            title={t('topbar.quitNative')}
+            testId="btn-quit-native"
+            agentConfirm="Stop the local Quire server process?"
+            onClick={() => setQuitOpen(true)}
           />
-          <QButton
-            variant="ghost"
-            size="xs"
-            icon={<Download size={14} />}
-            testId="btn-download-page"
-            onClick={() => setRoute('download')}
-          >
-            {t('topbar.downloadApp')}
-          </QButton>
-          <QButton
-            variant="secondary"
-            size="xs"
-            icon={<Settings size={14} />}
-            testId="btn-settings"
-            onClick={() => setSettingsOpen(true)}
-          >
-            {t('topbar.settings')}
-          </QButton>
-          {runtime?.capabilities.canShutdown && (
-            <QButton
-              variant="danger"
-              size="xs"
-              icon={<Power size={14} />}
-              ariaLabel={t('topbar.quitNative')}
-              title={t('topbar.quitNative')}
-              testId="btn-quit-native"
-              agentConfirm="Stop the local Quire server process?"
-              onClick={() => setQuitOpen(true)}
-            />
-          )}
+        )}
+      </div>
+      {busyLabel && (
+        <div
+          className={styles.progressTrack}
+          role="progressbar"
+          aria-label={busyLabel}
+          data-testid="busy-progress"
+        >
+          <div className={styles.progressThread} />
         </div>
-      </header>
+      )}
 
       <QDialog
         open={quitOpen}
@@ -232,5 +227,16 @@ export function TopBar() {
         </p>
       </QDialog>
     </>
+  );
+}
+
+/** Header row without ribbon tabs, for screens outside the Studio workspace. */
+export function BareTopBar() {
+  return (
+    <header className={styles.topBar} data-testid="top-bar">
+      <TopBarStart bare />
+      <span className={styles.topSpacer} />
+      <TopBarEnd bare />
+    </header>
   );
 }

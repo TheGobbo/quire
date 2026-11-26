@@ -81,12 +81,6 @@ export const Eraser = makeIcon(
     <path d="m5 11 9 9" />
   </>,
 );
-export const Eye = makeIcon(
-  <>
-    <path d="M2.06 12.35a1 1 0 0 1 0-.7C3.42 7.5 7.36 4.5 12 4.5s8.58 3 9.94 7.15a1 1 0 0 1 0 .7C20.58 16.5 16.64 19.5 12 19.5s-8.58-3-9.94-7.15" />
-    <circle cx="12" cy="12" r="3" />
-  </>,
-);
 export const FileDown = makeIcon(
   <>
     <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
@@ -135,6 +129,13 @@ export const FolderTree = makeIcon(
     <path d="M3 3v13a2 2 0 0 0 2 2h3" />
   </>,
 );
+export const GraduationCap = makeIcon(
+  <>
+    <path d="M21.42 10.92a1 1 0 0 0-.02-1.84L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.83l8.57 3.91a2 2 0 0 0 1.66 0z" />
+    <path d="M22 10v6" />
+    <path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5" />
+  </>,
+);
 export const History = makeIcon(
   <>
     <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
@@ -156,7 +157,22 @@ export const Layers = makeIcon(
     <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" />
   </>,
 );
+export const Maximize = makeIcon(
+  <>
+    <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+    <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+    <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+    <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+  </>,
+);
 export const Moon = makeIcon(<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />);
+export const MoveHorizontal = makeIcon(
+  <>
+    <path d="m18 8 4 4-4 4" />
+    <path d="M2 12h20" />
+    <path d="m6 8-4 4 4 4" />
+  </>,
+);
 export const Palette = makeIcon(
   <>
     <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />

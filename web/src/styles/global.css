@@ -16,7 +16,7 @@ body,
   color: var(--q-ink-primary);
   font-family: var(--q-font-ui);
   font-size: 14px;
-  line-height: 1.4;
+  line-height: 1.45;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -52,8 +52,8 @@ textarea {
 
 /* Subtle custom scrollbars */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 
 ::-webkit-scrollbar-track {
@@ -67,4 +67,19 @@ textarea {
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--q-ink-muted);
+}
+
+@keyframes q-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 2.4s !important;
+    transition-duration: 0ms !important;
+  }
 }

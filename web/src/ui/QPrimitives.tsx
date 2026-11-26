@@ -34,6 +34,8 @@ export interface ToastNotice {
   id: number;
   tone: 'ok' | 'warn' | 'danger' | 'neutral';
   message: string;
+  /** Optional follow-up, e.g. "Details" on an error that opens Diagnostics. */
+  action?: { label: string; onClick: () => void };
 }
 
 export function QToastStack({
@@ -54,6 +56,19 @@ export function QToastStack({
           className={`${styles.toastItem} ${toast.tone !== 'neutral' ? styles[`toast-${toast.tone}`] : ''}`}
         >
           <span>{toast.message}</span>
+          {toast.action && (
+            <button
+              type="button"
+              data-testid={`toast-action-${toast.tone}`}
+              onClick={() => {
+                toast.action?.onClick();
+                onDismiss(toast.id);
+              }}
+              className={`${styles.btn} ${styles['btn-ghost']} ${styles['btn-xs']}`}
+            >
+              {toast.action.label}
+            </button>
+          )}
           <button
             type="button"
             aria-label="Dismiss"

@@ -23,8 +23,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible();
 
     // 2. Edit a chapter block, verify Undo/Redo
-    await page.getByTestId('ribbon-tab-edit').click();
-    await page.getByTestId('ribbon-open-text-edit').click();
+    await page.getByTestId('view-mode-edit').click();
     await expect(page.getByTestId('text-edit-view')).toBeVisible();
     const firstTextarea = page.locator('[data-testid^="block-editor-"]').first();
     const originalText = await firstTextarea.inputValue();
@@ -63,12 +62,20 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
 
     await page.getByTestId('status-inspector-toggle').click();
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
-    await page.getByTestId('inspector-tab-traces').click();
-    await expect(page.getByTestId('craft-inspector').locator('pre')).toContainText('[');
     await page.getByTestId('status-inspector-toggle').click();
 
+    // Settings → Diagnostics saves a plain-text report that includes the engine traces.
+    await page.getByTestId('btn-settings').click();
+    const reportDownload = page.waitForEvent('download');
+    await page.getByTestId('settings-save-report').click();
+    const report = await readFile((await (await reportDownload).path())!, 'utf8');
+    expect(report).toContain('Quire diagnostic report');
+    expect(report).toContain('Book: "The Bindery Chronicles"');
+    expect(report).toContain('Engine traces:');
+    await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
+
     // 5. Images Gallery renders real thumbnail and mutating image invalidates stale compileState
-    await page.getByTestId('ribbon-tab-images').click();
+    await page.getByTestId('ribbon-tab-edit').click();
     await page.getByTestId('ribbon-open-images').click();
     await expect(page.getByTestId('images-dialog')).toBeVisible();
     const imgEl = page.getByTestId('images-dialog').locator('img').first();

@@ -22,10 +22,14 @@ const DEFAULT_BROWSER_FONTS = [
 ];
 
 let session: WasmQuireSession | null = null;
-const registeredUserFonts = new Set<string>();
-const registeredCustomAssets: { initials: Set<string>; ornaments: Set<string> } = {
-  initials: new Set(),
-  ornaments: new Set(),
+let cachedDefaultFonts: Uint8Array[] = [];
+const registeredUserFonts = new Map<string, Uint8Array>();
+const registeredCustomAssets: {
+  initials: Map<string, { mime: string; bytes: Uint8Array }>;
+  ornaments: Map<string, { mime: string; bytes: Uint8Array }>;
+} = {
+  initials: new Map(),
+  ornaments: new Map(),
 };
 
 function requireSession(): WasmQuireSession {
@@ -35,16 +39,44 @@ function requireSession(): WasmQuireSession {
   return session;
 }
 
-async function handleCall(method: string, args: unknown[]): Promise<{ value: unknown; transfer?: Transferable[] }> {
+function replayCustomAssetsIntoProject(s: WasmQuireSession): void {
+  if (!s.has_project()) return;
+  for (const map of [registeredCustomAssets.initials, registeredCustomAssets.ornaments]) {
+    for (const [assetId, entry] of map.entries()) {
+      try {
+        s.ensure_custom_asset(assetId, entry.mime, entry.bytes);
+      } catch {
+        // Ignore invalid persisted entries rather than failing project load.
+      }
+    }
+  }
+}
+
+function rebuildWorkerFonts(s: WasmQuireSession): void {
+  s.clear_fonts();
+  for (const buf of cachedDefaultFonts) {
+    s.add_font_bytes(buf);
+  }
+  for (const [filename, buf] of registeredUserFonts.entries()) {
+    s.add_user_font_bytes(filename, buf);
+  }
+}
+
+async function handleCall(
+  method: string,
+  args: unknown[],
+): Promise<{ value: unknown; transfer?: Transferable[] }> {
   if (method === 'init') {
     await initWasm();
     session = new WasmQuireSession();
+    cachedDefaultFonts = [];
     const origin = typeof self.location?.origin === 'string' ? self.location.origin : '';
     for (const fontPath of DEFAULT_BROWSER_FONTS) {
       try {
         const resp = await fetch(`${origin}${fontPath}`);
         if (resp.ok) {
           const buf = new Uint8Array(await resp.arrayBuffer());
+          cachedDefaultFonts.push(buf);
           session.add_font_bytes(buf);
         }
       } catch {
@@ -57,9 +89,39 @@ async function handleCall(method: string, args: unknown[]): Promise<{ value: unk
   const s = requireSession();
 
   switch (method) {
+    case 'hydrateBrowserAssets': {
+      const items = args[0] as Array<{
+        category: 'fonts' | 'initials' | 'ornaments';
+        id: string;
+        mime: string;
+        bytes: Uint8Array;
+      }>;
+      for (const item of items) {
+        try {
+          if (item.category === 'fonts') {
+            const faces = s.add_user_font_bytes(item.id, item.bytes);
+            if (faces > 0) {
+              registeredUserFonts.set(item.id, item.bytes);
+            }
+          } else {
+            s.validate_image_asset(item.mime, item.bytes);
+            registeredCustomAssets[item.category].set(item.id, {
+              mime: item.mime,
+              bytes: item.bytes,
+            });
+          }
+        } catch {
+          // Ignore corrupt persisted entries.
+        }
+      }
+      replayCustomAssetsIntoProject(s);
+      return { value: undefined };
+    }
     case 'importEpub': {
-      const bytes = args[0] as Uint8Array;
-      return { value: JSON.parse(s.import_epub(bytes)) };
+      const [filename, bytes] = args as [string, Uint8Array];
+      const report = JSON.parse(s.import_epub_named(filename, bytes));
+      replayCustomAssetsIntoProject(s);
+      return { value: report };
     }
     case 'inspectStructure': {
       const [offset = 0, limit = 200] = args as [number?, number?];
@@ -81,7 +143,11 @@ async function handleCall(method: string, args: unknown[]): Promise<{ value: unk
     }
     case 'updateNode': {
       const [nodeId, title, kind] = args as [number, string | undefined, string | undefined];
-      s.update_node(nodeId, title ?? undefined, kind !== undefined ? JSON.stringify(kind) : undefined);
+      s.update_node(
+        nodeId,
+        title ?? undefined,
+        kind !== undefined ? JSON.stringify(kind) : undefined,
+      );
       return { value: undefined };
     }
     case 'setPhysicalSplits': {
@@ -222,8 +288,23 @@ async function handleCall(method: string, args: unknown[]): Promise<{ value: unk
     }
     case 'imposePdf': {
       const [volumeId] = args as [number];
-      const pdfBytes = s.impose_pdf(volumeId);
-      return { value: { pdfBytes, warnings: [] }, transfer: [pdfBytes.buffer] };
+      const meta = JSON.parse(s.impose_volume(volumeId)) as {
+        output_pdf_pages: number;
+        scale_factor: number;
+        warnings: string[];
+        plan: unknown;
+      };
+      const pdfBytes = s.last_imposed_pdf(volumeId);
+      return {
+        value: {
+          pdfBytes,
+          outputPdfPages: meta.output_pdf_pages,
+          scaleFactor: meta.scale_factor,
+          warnings: meta.warnings ?? [],
+          plan: meta.plan,
+        },
+        transfer: [pdfBytes.buffer],
+      };
     }
     case 'calibrationSheetPdf': {
       const [volumeId] = args as [number | undefined];
@@ -236,7 +317,9 @@ async function handleCall(method: string, args: unknown[]): Promise<{ value: unk
     }
     case 'loadProjectArchive': {
       const [bytes] = args as [Uint8Array];
-      return { value: JSON.parse(s.load_project_archive(bytes)) };
+      const report = JSON.parse(s.load_project_archive(bytes));
+      replayCustomAssetsIntoProject(s);
+      return { value: report };
     }
     case 'listFontFamilies': {
       return { value: JSON.parse(s.font_families()) };
@@ -247,7 +330,7 @@ async function handleCall(method: string, args: unknown[]): Promise<{ value: unk
       if (faces === 0) {
         throw new Error('No valid TTF/OTF/TTC font faces found in file');
       }
-      registeredUserFonts.add(filename);
+      registeredUserFonts.set(filename, bytes);
       return { value: JSON.parse(s.font_families()) };
     }
     case 'registerCraftAsset': {
@@ -257,14 +340,31 @@ async function handleCall(method: string, args: unknown[]): Promise<{ value: unk
         string,
         Uint8Array,
       ];
-      s.add_custom_asset(assetId, mime, bytes);
-      registeredCustomAssets[category].add(assetId);
+      // Validate image upfront even before a book is open (matches Native local_assets).
+      s.validate_image_asset(mime, bytes);
+      registeredCustomAssets[category].set(assetId, { mime, bytes });
+      if (s.has_project()) {
+        s.add_custom_asset(assetId, mime, bytes);
+      }
       return { value: undefined };
+    }
+    case 'removeLocalAsset': {
+      const [category, assetId] = args as ['fonts' | 'initials' | 'ornaments', string];
+      if (category === 'fonts') {
+        const existed = registeredUserFonts.delete(assetId);
+        if (existed) {
+          rebuildWorkerFonts(s);
+        }
+        return { value: existed };
+      }
+      const removedLocal = registeredCustomAssets[category].delete(assetId);
+      const removedSession = s.has_project() ? s.remove_custom_asset(assetId) : false;
+      return { value: removedLocal || removedSession };
     }
     case 'listLocalAssets': {
       const sessionCustomIds: string[] = s.has_project() ? JSON.parse(s.custom_asset_ids()) : [];
-      const initials = new Set(registeredCustomAssets.initials);
-      const ornaments = new Set(registeredCustomAssets.ornaments);
+      const initials = new Set(registeredCustomAssets.initials.keys());
+      const ornaments = new Set(registeredCustomAssets.ornaments.keys());
       for (const cid of sessionCustomIds) {
         if (!initials.has(cid) && !ornaments.has(cid)) {
           ornaments.add(cid);
@@ -272,7 +372,7 @@ async function handleCall(method: string, args: unknown[]): Promise<{ value: unk
       }
       return {
         value: {
-          fonts: Array.from(registeredUserFonts).sort(),
+          fonts: Array.from(registeredUserFonts.keys()).sort(),
           initials: Array.from(initials).sort(),
           ornaments: Array.from(ornaments).sort(),
           loaded_font_families: JSON.parse(s.font_families()),

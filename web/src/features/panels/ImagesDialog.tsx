@@ -1,4 +1,3 @@
-import { RefreshCw } from '@/ui/icons';
 import { useEffect, useState } from 'react';
 import type { ImageDiagnostic, ImagePlacement } from '@/client/types';
 import styles from '@/components/studio.module.css';
@@ -189,7 +188,7 @@ function ImageCard({ item }: { item: ImageDiagnostic }) {
 
 export function ImagesDialog() {
   const { t, tp } = useI18n();
-  const { imagesModalOpen, setImagesModalOpen, images, refreshImages } = useStudio();
+  const { imagesModalOpen, setImagesModalOpen, images } = useStudio();
 
   return (
     <QDialog
@@ -199,20 +198,9 @@ export function ImagesDialog() {
       wide
       testId="images-dialog"
       footer={
-        <>
-          <QButton
-            variant="secondary"
-            size="sm"
-            ariaLabel="Refresh Images"
-            icon={<RefreshCw size={14} />}
-            onClick={() => void refreshImages()}
-          >
-            {t('common.refresh')}
-          </QButton>
-          <QButton variant="primary" size="sm" onClick={() => setImagesModalOpen(false)}>
-            {t('common.close')}
-          </QButton>
-        </>
+        <QButton variant="primary" size="sm" onClick={() => setImagesModalOpen(false)}>
+          {t('common.close')}
+        </QButton>
       }
     >
       {images.length === 0 ? (

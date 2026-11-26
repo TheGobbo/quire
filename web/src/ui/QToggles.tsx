@@ -44,9 +44,18 @@ export interface QCheckboxProps {
   onChange: (checked: boolean) => void;
   disabled?: boolean;
   testId?: string;
+  /** Keep the label for assistive tech and agents but do not draw it. */
+  hideLabel?: boolean;
 }
 
-export function QCheckbox({ label, checked, onChange, disabled = false, testId }: QCheckboxProps) {
+export function QCheckbox({
+  label,
+  checked,
+  onChange,
+  disabled = false,
+  testId,
+  hideLabel = false,
+}: QCheckboxProps) {
   return (
     <label className={styles.checkboxRow} data-q-slot="checkbox">
       <Checkbox
@@ -61,7 +70,7 @@ export function QCheckbox({ label, checked, onChange, disabled = false, testId }
           <Check size={11} strokeWidth={3} aria-hidden="true" />
         </CheckboxIndicator>
       </Checkbox>
-      <span>{label}</span>
+      <span className={hideLabel ? 'q-sr-only' : undefined}>{label}</span>
     </label>
   );
 }
@@ -140,6 +149,8 @@ export interface QSegmentedControlProps<T extends string = string> {
   options: readonly QSegmentedOption<T>[];
   ariaLabel: string;
   testId?: string;
+  /** Show icons only below 1366px wide; each option keeps its label as the accessible name. */
+  collapseLabels?: boolean;
 }
 
 export function QSegmentedControl<T extends string = string>({
@@ -148,6 +159,7 @@ export function QSegmentedControl<T extends string = string>({
   options,
   ariaLabel,
   testId,
+  collapseLabels = false,
 }: QSegmentedControlProps<T>) {
   return (
     <SegmentedControl<T>
@@ -168,10 +180,12 @@ export function QSegmentedControl<T extends string = string>({
           value={opt.value}
           disabled={opt.disabled}
           data-testid={opt.testId}
+          aria-label={collapseLabels ? opt.label : undefined}
+          title={collapseLabels ? opt.label : undefined}
           className={styles.segItem}
         >
           {opt.icon}
-          <span>{opt.label}</span>
+          <span className={collapseLabels ? styles.collapsibleLabel : undefined}>{opt.label}</span>
         </SegmentedControlItem>
       ))}
     </SegmentedControl>

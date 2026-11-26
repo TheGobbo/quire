@@ -1,4 +1,4 @@
-import { Eye, Play, SlidersHorizontal } from '@/ui/icons';
+import { Play, SlidersHorizontal } from '@/ui/icons';
 import { useState } from 'react';
 import type {
   ChapterHeadingStyle,
@@ -8,6 +8,7 @@ import type {
   TocStyle,
 } from '@/client/types';
 import { useI18n } from '@/i18n';
+import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
 import { useStudio } from '@/state/studioStore';
 import {
   QButton,
@@ -36,11 +37,14 @@ export function TypesetTab() {
     volumeSettings,
     localAssets,
     compileState,
+    diagnostics,
+    tourStep,
     updateTypography,
-    previewCurrentChapter,
     compileActiveVolume,
   } = useStudio();
+  const oversize = useOversizeInfo() !== null;
   const [craftModalOpen, setCraftModalOpen] = useState(false);
+  const [customTrimForced, setCustomTrimForced] = useState(false);
 
   const layout = volumeSettings?.layout;
   const toc = volumeSettings?.toc;
@@ -54,18 +58,19 @@ export function TypesetTab() {
     ]),
   ).sort();
 
-  const currentTrimPreset =
+  const matchedTrimPreset =
     TRIM_PRESETS.find(
       (p) =>
         layout &&
         Math.abs(p.w - layout.trim_width_mm) < 0.6 &&
         Math.abs(p.h - layout.trim_height_mm) < 0.6,
     )?.id ?? 'custom';
+  const currentTrimPreset = customTrimForced ? 'custom' : matchedTrimPreset;
 
   return (
     <>
       <QToolbar ariaLabel={t('ribbon.tab.typeset')} testId="ribbon-panel-typeset">
-        <QToolbarGroup label={t('typeset.group.trim')} disabled={disabled}>
+        <QToolbarGroup label={t('typeset.group.page')} disabled={disabled}>
           <div className={styles.ribbonCol}>
             <QSelect
               compact
@@ -79,38 +84,45 @@ export function TypesetTab() {
                 { value: 'custom', label: 'Custom mm' },
               ]}
               onChange={(id) => {
+                if (id === 'custom') {
+                  setCustomTrimForced(true);
+                  return;
+                }
+                setCustomTrimForced(false);
                 const p = TRIM_PRESETS.find((x) => x.id === id);
                 if (p) {
                   void updateTypography({ trim_width_mm: p.w, trim_height_mm: p.h });
                 }
               }}
             />
-            <div className={styles.ribbonRow}>
-              <QNumberInput
+            {currentTrimPreset === 'custom' && (
+              <div className={styles.ribbonRow}>
+                <QNumberInput
                 ariaLabel={t('typeset.trimWidth')}
                 value={layout?.trim_width_mm ?? 148}
                 min={50}
                 max={500}
                 step={1}
                 unit="W"
-                width={44}
+                width={40}
                 disabled={disabled}
                 testId="input-trim-width"
                 onChange={(v) => void updateTypography({ trim_width_mm: v })}
               />
-              <QNumberInput
+                <QNumberInput
                 ariaLabel={t('typeset.trimHeight')}
                 value={layout?.trim_height_mm ?? 210}
                 min={50}
                 max={600}
                 step={1}
                 unit="H"
-                width={44}
+                width={40}
                 disabled={disabled}
                 testId="input-trim-height"
                 onChange={(v) => void updateTypography({ trim_height_mm: v })}
               />
-            </div>
+              </div>
+            )}
           </div>
 
           <div className={styles.ribbonCol}>
@@ -122,7 +134,7 @@ export function TypesetTab() {
                 max={60}
                 step={0.5}
                 unit="In"
-                width={42}
+                width={36}
                 disabled={disabled}
                 testId="input-margin-inner"
                 onChange={(v) => void updateTypography({ margin_inner_mm: v })}
@@ -134,7 +146,7 @@ export function TypesetTab() {
                 max={60}
                 step={0.5}
                 unit="Out"
-                width={42}
+                width={36}
                 disabled={disabled}
                 testId="input-margin-outer"
                 onChange={(v) => void updateTypography({ margin_outer_mm: v })}
@@ -148,7 +160,7 @@ export function TypesetTab() {
                 max={60}
                 step={0.5}
                 unit="Top"
-                width={42}
+                width={36}
                 disabled={disabled}
                 testId="input-margin-top"
                 onChange={(v) => void updateTypography({ margin_top_mm: v })}
@@ -160,7 +172,7 @@ export function TypesetTab() {
                 max={60}
                 step={0.5}
                 unit="Bot"
-                width={42}
+                width={36}
                 disabled={disabled}
                 testId="input-margin-bottom"
                 onChange={(v) => void updateTypography({ margin_bottom_mm: v })}
@@ -171,7 +183,7 @@ export function TypesetTab() {
 
         <QToolbarSeparator />
 
-        <QToolbarGroup label={t('typeset.group.typeface')} disabled={disabled}>
+        <QToolbarGroup label={t('typeset.group.type')} disabled={disabled}>
           <div className={styles.ribbonCol}>
             <QSelect
               compact
@@ -191,7 +203,7 @@ export function TypesetTab() {
                 max={24}
                 step={0.5}
                 unit="pt"
-                width={42}
+                width={36}
                 disabled={disabled}
                 testId="input-font-size"
                 onChange={(font_size_pt) => void updateTypography({ font_size_pt })}
@@ -203,7 +215,7 @@ export function TypesetTab() {
                 max={36}
                 step={0.5}
                 unit="ld"
-                width={42}
+                width={36}
                 disabled={disabled}
                 testId="input-leading"
                 onChange={(leading_pt) => void updateTypography({ leading_pt })}
@@ -215,7 +227,7 @@ export function TypesetTab() {
                 max={5}
                 step={0.2}
                 unit="em"
-                width={40}
+                width={34}
                 disabled={disabled}
                 testId="input-indent"
                 onChange={(indent_em) => void updateTypography({ indent_em })}
@@ -226,113 +238,49 @@ export function TypesetTab() {
 
         <QToolbarSeparator />
 
-        <QToolbarGroup label={t('typeset.group.chapters')} disabled={disabled}>
-          <div className={styles.ribbonCol}>
-            <div className={styles.ribbonRow}>
-              <QSelect<ChapterStart>
-                compact
-                ariaLabel={t('typeset.chapterStart')}
-                value={layout?.chapter_start ?? 'recto'}
-                disabled={disabled}
-                testId="select-chapter-start"
-                minWidth={108}
-                options={[
-                  { value: 'recto', label: t('typeset.chapterStartRecto') },
-                  { value: 'next_page', label: t('typeset.chapterStartNext') },
-                  { value: 'same_page', label: t('typeset.chapterStartSame') },
-                ]}
-                onChange={(chapter_start) => void updateTypography({ chapter_start })}
-              />
-              <QSelect<PageDirection>
-                compact
-                ariaLabel={t('typeset.direction')}
-                value={layout?.page_direction ?? 'ltr'}
-                disabled={disabled}
-                testId="select-page-direction"
-                minWidth={118}
-                options={[
-                  { value: 'ltr', label: t('typeset.dirLtr') },
-                  { value: 'rtl', label: t('typeset.dirRtl') },
-                ]}
-                onChange={(dir) =>
-                  void updateTypography({ page_direction: dir, text_direction: dir })
-                }
-              />
-            </div>
-            <div className={styles.ribbonRow}>
-              <QSwitch
-                label={t('typeset.justify')}
-                checked={layout?.justify ?? true}
-                disabled={disabled}
-                testId="switch-justify"
-                onChange={(justify) => void updateTypography({ justify })}
-              />
-              <QSwitch
-                label={t('typeset.hyphenate')}
-                checked={layout?.hyphenate ?? true}
-                disabled={disabled}
-                testId="switch-hyphenate"
-                onChange={(hyphenate) => void updateTypography({ hyphenate })}
-              />
-              <QSwitch
-                label={t('typeset.runningHeaders')}
-                checked={layout?.running_headers ?? true}
-                disabled={disabled}
-                testId="switch-headers"
-                onChange={(running_headers) => void updateTypography({ running_headers })}
-              />
-            </div>
-          </div>
-        </QToolbarGroup>
-
-        <QToolbarSeparator />
-
-        <QToolbarGroup label={t('typeset.group.ornaments')} disabled={disabled}>
-          <div className={styles.ribbonCol}>
-            <QSelect<FolioPosition>
-              compact
-              ariaLabel={t('typeset.folioPosition')}
-              value={layout?.folio_position ?? 'bottom_center'}
+        <QToolbarGroup label={t('typeset.group.paragraph')} disabled={disabled}>
+          <div className={styles.ribbonStack}>
+            <QSwitch
+              label={t('typeset.justify')}
+              checked={layout?.justify ?? true}
               disabled={disabled}
-              testId="select-folio-position"
-              minWidth={118}
-              options={[
-                { value: 'bottom_center', label: t('typeset.folioBottomCenter') },
-                { value: 'bottom_outer', label: t('typeset.folioBottomOuter') },
-                { value: 'top_outer', label: t('typeset.folioTopOuter') },
-              ]}
-              onChange={(folio_position) => void updateTypography({ folio_position })}
+              testId="switch-justify"
+              onChange={(justify) => void updateTypography({ justify })}
             />
-            <QButton
-              variant="secondary"
-              size="xs"
-              icon={<SlidersHorizontal size={12} />}
+            <QSwitch
+              label={t('typeset.hyphenate')}
+              checked={layout?.hyphenate ?? true}
               disabled={disabled}
-              testId="btn-more-typeset-options"
-              onClick={() => setCraftModalOpen(true)}
-            >
-              {t('typeset.moreOptions')}
-            </QButton>
+              testId="switch-hyphenate"
+              onChange={(hyphenate) => void updateTypography({ hyphenate })}
+            />
           </div>
         </QToolbarGroup>
 
         <QToolbarSeparator />
 
-        <QToolbarGroup label={t('typeset.group.compile')} disabled={disabled}>
+        <QToolbarGroup label={t('typeset.group.book')} disabled={disabled}>
           <QButton
             variant="ribbon"
-            icon={<Eye size={17} />}
+            icon={<SlidersHorizontal size={17} />}
             disabled={disabled}
-            testId="ribbon-quick-preview"
-            onClick={() => void previewCurrentChapter()}
+            testId="btn-more-typeset-options"
+            onClick={() => setCraftModalOpen(true)}
           >
-            {t('typeset.quickPreview')}
+            {t('typeset.bookOptions')}
           </QButton>
+        </QToolbarGroup>
+
+        <QToolbarSeparator />
+
+        <QToolbarGroup label={t('typeset.group.compile')} disabled={disabled} pinned>
           <QButton
-            variant="primary"
-            size="md"
+            // Filled only while compiling is the obvious next step: not after a fresh compile,
+            // and not while the guided tour owns the primary action.
+            variant={diagnostics || tourStep !== null || oversize ? 'ribbon' : 'ribbonPrimary'}
             icon={<Play size={15} />}
-            disabled={disabled || compileState === 'compiling'}
+            disabled={disabled}
+            busy={compileState === 'compiling'}
             testId="ribbon-compile-book"
             onClick={compileActiveVolume}
           >
@@ -341,16 +289,50 @@ export function TypesetTab() {
         </QToolbarGroup>
       </QToolbar>
 
-      {/* TOC, Heading Style, Title Page, Scene Break & Drop Caps Modal */}
+      {/* Book Options: chapter flow, direction, folios, headings, TOC and drop caps. */}
       <QDialog
         open={craftModalOpen}
         onOpenChange={setCraftModalOpen}
-        title={t('typeset.group.ornaments')}
+        title={t('typeset.bookOptionsTitle')}
         testId="typeset-craft-dialog"
       >
         {layout && toc && (
           <>
             <div className={styles.formGrid}>
+              <QSelect<ChapterStart>
+                label={t('typeset.chapterStart')}
+                value={layout.chapter_start}
+                testId="select-chapter-start"
+                options={[
+                  { value: 'recto', label: t('typeset.chapterStartRecto') },
+                  { value: 'next_page', label: t('typeset.chapterStartNext') },
+                  { value: 'same_page', label: t('typeset.chapterStartSame') },
+                ]}
+                onChange={(chapter_start) => void updateTypography({ chapter_start })}
+              />
+              <QSelect<PageDirection>
+                label={t('typeset.direction')}
+                value={layout.page_direction}
+                testId="select-page-direction"
+                options={[
+                  { value: 'ltr', label: t('typeset.dirLtr') },
+                  { value: 'rtl', label: t('typeset.dirRtl') },
+                ]}
+                onChange={(dir) =>
+                  void updateTypography({ page_direction: dir, text_direction: dir })
+                }
+              />
+              <QSelect<FolioPosition>
+                label={t('typeset.folioPosition')}
+                value={layout.folio_position}
+                testId="select-folio-position"
+                options={[
+                  { value: 'bottom_center', label: t('typeset.folioBottomCenter') },
+                  { value: 'bottom_outer', label: t('typeset.folioBottomOuter') },
+                  { value: 'top_outer', label: t('typeset.folioTopOuter') },
+                ]}
+                onChange={(folio_position) => void updateTypography({ folio_position })}
+              />
               <QSelect<ChapterHeadingStyle>
                 label={t('typeset.headingStyle')}
                 value={layout.chapter_heading_style}
@@ -371,6 +353,12 @@ export function TypesetTab() {
             </div>
 
             <div className={styles.formRow}>
+              <QSwitch
+                label={t('typeset.runningHeaders')}
+                checked={layout.running_headers}
+                testId="switch-headers"
+                onChange={(running_headers) => void updateTypography({ running_headers })}
+              />
               <QSwitch
                 label={t('typeset.titlePage')}
                 checked={layout.include_title_page}

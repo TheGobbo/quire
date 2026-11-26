@@ -23,6 +23,7 @@ export function ImpositionTab() {
   const {
     volumeSettings,
     compileState,
+    imposedOutput,
     updateImposition,
     imposeActiveVolume,
     downloadCalibrationSheet,
@@ -30,6 +31,7 @@ export function ImpositionTab() {
 
   const imp = volumeSettings?.imposition;
   const disabled = !imp;
+  const working = compileState === 'imposing' || compileState === 'compiling';
 
   const currentSheet =
     SHEET_PRESETS.find(
@@ -68,7 +70,7 @@ export function ImpositionTab() {
               min={1}
               max={16}
               step={1}
-              unit="sh"
+              unit="sheets"
               width={40}
               disabled={disabled}
               testId="input-sheets-per-sig"
@@ -109,7 +111,7 @@ export function ImpositionTab() {
               min={0}
               max={15}
               step={0.1}
-              unit="crp"
+              unit="creep"
               width={42}
               disabled={disabled}
               testId="input-creep-mm"
@@ -123,7 +125,7 @@ export function ImpositionTab() {
               min={-25}
               max={25}
               step={0.25}
-              unit="dX"
+              unit="back X"
               width={42}
               disabled={disabled}
               testId="input-offset-x"
@@ -135,7 +137,7 @@ export function ImpositionTab() {
               min={-25}
               max={25}
               step={0.25}
-              unit="dY"
+              unit="back Y"
               width={42}
               disabled={disabled}
               testId="input-offset-y"
@@ -148,7 +150,7 @@ export function ImpositionTab() {
               max={0.4}
               step={0.005}
               unit="mm"
-              width={46}
+              width={54}
               disabled={disabled}
               testId="input-caliper"
               onChange={(paper_caliper_mm) => void updateImposition({ paper_caliper_mm })}
@@ -160,7 +162,7 @@ export function ImpositionTab() {
       <QToolbarSeparator />
 
       <QToolbarGroup label={t('impose.group.marks')} disabled={disabled}>
-        <div className={styles.ribbonCol}>
+        <div className={styles.ribbonStack}>
           <QSwitch
             label={t('impose.foldMarks')}
             checked={imp?.fold_marks ?? true}
@@ -197,20 +199,19 @@ export function ImpositionTab() {
           {t('impose.calibrationSheet')}
         </QButton>
         <QButton
-          variant="secondary"
-          size="md"
-          icon={<Layers size={15} />}
-          disabled={disabled || compileState === 'imposing' || compileState === 'compiling'}
+          variant="ribbon"
+          icon={<Layers size={17} />}
+          disabled={disabled || working}
           testId="ribbon-impose-view"
           onClick={() => void imposeActiveVolume(false)}
         >
           {t('impose.imposeAndView')}
         </QButton>
         <QButton
-          variant="primary"
-          size="md"
-          icon={<Download size={15} />}
-          disabled={disabled || compileState === 'imposing' || compileState === 'compiling'}
+          // The primary next step once sheets are on the canvas.
+          variant={imposedOutput ? 'ribbonPrimary' : 'ribbon'}
+          icon={<Download size={17} />}
+          disabled={disabled || working}
           testId="ribbon-impose-download"
           onClick={() => void imposeActiveVolume(true)}
         >

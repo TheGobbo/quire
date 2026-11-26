@@ -1,15 +1,14 @@
 import { FolderPlus, FolderMinus, Pencil, Scissors, Split } from '@/ui/icons';
 import { useMemo, useState } from 'react';
-import type { NodeKind, NodeSummary, PhysicalSplitSpec } from '@/client/types';
+import type { NodeKind } from '@/client/types';
+import { collectLeafIds, findNodeSummary } from '@/state/structureTree';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import {
   QBadge,
   QButton,
-  QCheckbox,
   QDialog,
   QInput,
-  QNumberInput,
   QSelect,
   QToolbar,
   QToolbarGroup,
@@ -17,46 +16,18 @@ import {
 } from '@/ui';
 import styles from '@/components/studio.module.css';
 
-function findNodeSummary(nodes: NodeSummary[], id: number | null): NodeSummary | null {
-  if (id === null) return null;
-  for (const n of nodes) {
-    if (n.id === id) return n;
-    const found = findNodeSummary(n.children, id);
-    if (found) return found;
-  }
-  return null;
-}
-
-function collectLeafIds(nodes: NodeSummary[], out: number[] = []): number[] {
-  for (const n of nodes) {
-    if (n.block_count > 0 || n.children.length === 0) out.push(n.id);
-    collectLeafIds(n.children, out);
-  }
-  return out;
-}
-
 export function StructureTab() {
   const { t, tp } = useI18n();
   const {
     structure,
     selectedNodeId,
-    autoSplitVolumes,
     setPhysicalSplits,
+    openAutoSplit,
+    setExplicitSplitsOpen,
     organizeGroup,
     ungroupLiterary,
     updateNode,
   } = useStudio();
-
-  const [autoOpen, setAutoOpen] = useState(false);
-  const [targetPages, setTargetPages] = useState(260);
-  const [titlePrefix, setTitlePrefix] = useState('');
-  const [subtitlePattern, setSubtitlePattern] = useState('Book {n}');
-  const [respectContainers, setRespectContainers] = useState(false);
-
-  const [explicitOpen, setExplicitOpen] = useState(false);
-  const [draftSplits, setDraftSplits] = useState<
-    Array<{ title: string; subtitle: string; author_line: string; nodeIdsText: string }>
-  >([]);
 
   const [groupOpen, setGroupOpen] = useState(false);
   const [groupKind, setGroupKind] = useState<'part' | 'volume' | 'book'>('volume');
@@ -73,26 +44,7 @@ export function StructureTab() {
     [structure, selectedNodeId],
   );
   const isSelectedContainer = Boolean(selectedNode && selectedNode.children.length > 0);
-
-  const openExplicitModal = () => {
-    if (!structure) return;
-    const allLeaves = collectLeafIds(structure.tree);
-    setDraftSplits(
-      structure.volumes.map((v) => {
-        const startIdx = v.first_node ? allLeaves.indexOf(v.first_node) : 0;
-        const endIdx = v.last_node ? allLeaves.indexOf(v.last_node) : allLeaves.length - 1;
-        const ids =
-          startIdx >= 0 && endIdx >= startIdx ? allLeaves.slice(startIdx, endIdx + 1) : [];
-        return {
-          title: v.title,
-          subtitle: v.subtitle ?? '',
-          author_line: structure.authors[0] ?? '',
-          nodeIdsText: ids.join(', '),
-        };
-      }),
-    );
-    setExplicitOpen(true);
-  };
+  const boilerplateCount = structure?.boilerplate_candidates.length ?? 0;
 
   const openRenameModal = () => {
     if (!selectedNode) return;
@@ -135,10 +87,7 @@ export function StructureTab() {
             icon={<Split size={17} />}
             disabled={!hasProject}
             testId="ribbon-auto-split"
-            onClick={() => {
-              setTitlePrefix(structure?.title ?? '');
-              setAutoOpen(true);
-            }}
+            onClick={() => openAutoSplit()}
           >
             {t('structure.autoSplit')}
           </QButton>
@@ -147,7 +96,7 @@ export function StructureTab() {
             icon={<Scissors size={17} />}
             disabled={!hasProject}
             testId="ribbon-explicit-splits"
-            onClick={openExplicitModal}
+            onClick={() => setExplicitSplitsOpen(true)}
           >
             {t('structure.editSplits')}
           </QButton>
@@ -198,168 +147,13 @@ export function StructureTab() {
           >
             {t('structure.renameNode')}
           </QButton>
-        </QToolbarGroup>
-
-        <QToolbarSeparator />
-
-        <QToolbarGroup label={t('structure.group.cleanup')}>
-          <QBadge
-            tone={(structure?.boilerplate_candidates.length ?? 0) > 0 ? 'warn' : 'ok'}
-            testId="boilerplate-count-badge"
-          >
-            {tp('structure.boilerplateCount', structure?.boilerplate_candidates.length ?? 0)}
-          </QBadge>
+          {boilerplateCount > 0 && (
+            <QBadge tone="warn" testId="boilerplate-count-badge">
+              {tp('structure.boilerplateCount', boilerplateCount)}
+            </QBadge>
+          )}
         </QToolbarGroup>
       </QToolbar>
-
-      {/* Auto-Split Dialog */}
-      <QDialog
-        open={autoOpen}
-        onOpenChange={setAutoOpen}
-        title={t('structure.autoSplitTitle')}
-        testId="auto-split-dialog"
-        footer={
-          <>
-            <QButton variant="secondary" onClick={() => setAutoOpen(false)}>
-              {t('common.cancel')}
-            </QButton>
-            <QButton
-              variant="primary"
-              testId="confirm-auto-split"
-              onClick={async () => {
-                await autoSplitVolumes({
-                  targetPages,
-                  titlePrefix: titlePrefix.trim() || undefined,
-                  subtitlePattern: subtitlePattern.trim() || undefined,
-                  respectContainers,
-                });
-                setAutoOpen(false);
-              }}
-            >
-              {t('common.apply')}
-            </QButton>
-          </>
-        }
-      >
-        <div className={styles.formGrid}>
-          <QNumberInput
-            label={t('structure.targetPages')}
-            value={targetPages}
-            min={24}
-            max={1200}
-            step={16}
-            unit="pp"
-            testId="auto-split-target-pages"
-            onChange={setTargetPages}
-          />
-          <QInput
-            label={t('structure.subtitlePattern')}
-            value={subtitlePattern}
-            placeholder="Book {n}"
-            testId="auto-split-subtitle-pattern"
-            onChange={setSubtitlePattern}
-          />
-        </div>
-        <QInput
-          label={t('structure.titlePrefix')}
-          value={titlePrefix}
-          testId="auto-split-title-prefix"
-          onChange={setTitlePrefix}
-        />
-        <QCheckbox
-          label={t('structure.respectContainers')}
-          checked={respectContainers}
-          testId="auto-split-respect-containers"
-          onChange={setRespectContainers}
-        />
-      </QDialog>
-
-      {/* Explicit Splits Dialog */}
-      <QDialog
-        open={explicitOpen}
-        onOpenChange={setExplicitOpen}
-        title={t('structure.explicitTitle')}
-        wide
-        testId="explicit-splits-dialog"
-        footer={
-          <>
-            <QButton
-              variant="secondary"
-              onClick={() =>
-                setDraftSplits((prev) => [
-                  ...prev,
-                  {
-                    title: structure?.title ?? 'Untitled',
-                    subtitle: `Book ${prev.length + 1}`,
-                    author_line: structure?.authors[0] ?? '',
-                    nodeIdsText: '',
-                  },
-                ])
-              }
-            >
-              {t('structure.addVolume')}
-            </QButton>
-            <QButton variant="secondary" onClick={() => setExplicitOpen(false)}>
-              {t('common.cancel')}
-            </QButton>
-            <QButton
-              variant="primary"
-              testId="confirm-explicit-splits"
-              onClick={async () => {
-                const specs: PhysicalSplitSpec[] = draftSplits
-                  .map((s) => ({
-                    title: s.title.trim() || structure?.title || 'Untitled',
-                    subtitle: s.subtitle.trim() || undefined,
-                    author_line: s.author_line.trim() || undefined,
-                    node_ids: s.nodeIdsText
-                      .split(/[,\s]+/)
-                      .map((n) => Number(n.trim()))
-                      .filter((n) => Number.isInteger(n) && n > 0),
-                  }))
-                  .filter((s) => s.node_ids.length > 0);
-                if (specs.length > 0) {
-                  await setPhysicalSplits(specs);
-                  setExplicitOpen(false);
-                }
-              }}
-            >
-              {t('common.apply')}
-            </QButton>
-          </>
-        }
-      >
-        {draftSplits.map((split, idx) => (
-          <div key={idx} className={styles.blockCard}>
-            <div className={styles.formGrid}>
-              <QInput
-                label={`${t('structure.volumeTitle')} #${idx + 1}`}
-                value={split.title}
-                onChange={(v) =>
-                  setDraftSplits((prev) => prev.map((x, i) => (i === idx ? { ...x, title: v } : x)))
-                }
-              />
-              <QInput
-                label={t('structure.volumeSubtitle')}
-                value={split.subtitle}
-                onChange={(v) =>
-                  setDraftSplits((prev) =>
-                    prev.map((x, i) => (i === idx ? { ...x, subtitle: v } : x)),
-                  )
-                }
-              />
-            </div>
-            <QInput
-              label={t('structure.volumeNodes')}
-              value={split.nodeIdsText}
-              onChange={(v) =>
-                setDraftSplits((prev) =>
-                  prev.map((x, i) => (i === idx ? { ...x, nodeIdsText: v } : x)),
-                )
-              }
-            />
-          </div>
-        ))}
-      </QDialog>
 
       {/* Group Literary Nodes Dialog */}
       <QDialog

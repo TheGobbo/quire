@@ -56,7 +56,7 @@ export function LeftPane() {
           }
           trailing={
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              {volStart !== undefined && (
+              {volStart !== undefined && (structure?.volumes.length ?? 0) > 1 && (
                 <>
                   <span className="q-sr-only"> · </span>
                   <QBadge tone="accent">{t('pane.volBadge', { id: volStart })}</QBadge>

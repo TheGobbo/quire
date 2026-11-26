@@ -340,6 +340,25 @@ impl QuireSession {
         }
     }
 
+    /// Removes a custom craft asset from the active project if present and invalidates
+    /// compiled caches so subsequent previews/compiles reflect the removal.
+    pub fn remove_custom_asset(&mut self, id: &AssetId) -> bool {
+        let Some(project) = self.project.as_mut() else {
+            return false;
+        };
+        let removed = project.custom_assets.items.remove(id).is_some();
+        if removed {
+            self.compiled_cache.clear();
+        }
+        removed
+    }
+
+    /// Records a host-level validation or pre-parse failure into the privacy-safe trace buffer
+    /// (e.g. non-EPUB upload rejection before calling `import_source`).
+    pub fn record_trace_error(&mut self, op: &str, err: &SessionError) {
+        self.traces.record_err(op, None, "failed", err);
+    }
+
     /// Exports a privacy-safe diagnostic bundle (version, target, font count, project counts/settings,
     /// and recent trace events — ZERO book text, titles, or file paths).
     pub fn export_trace_report(&self) -> DiagnosticBundle {

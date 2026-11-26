@@ -46,6 +46,20 @@ interface RawApiInfo {
   lan_mcp_url?: string | null;
 }
 
+const STATELESS_RECOVERABLE_TOOLS = new Set([
+  'import_source',
+  'bookshelf',
+  'local_assets',
+  'generate_calibration_sheet',
+  'get_traces',
+]);
+
+function isRecoverableTool(name: string, args: Record<string, unknown>): boolean {
+  if (STATELESS_RECOVERABLE_TOOLS.has(name)) return true;
+  if (name === 'project_archive' && args.action === 'load') return true;
+  return false;
+}
+
 export class LocalHttpQuireClient implements QuireClient {
   private sessionId: string | null = null;
   private rpcSeq = 1;
@@ -59,6 +73,10 @@ export class LocalHttpQuireClient implements QuireClient {
     this.info = this.mapRuntimeInfo(initialInfo);
   }
 
+  getAuthToken(): string | undefined {
+    return this.authToken;
+  }
+
   private mapRuntimeInfo(raw?: RawApiInfo): RuntimeInfo {
     return {
       mode: 'local_native',
@@ -69,7 +87,7 @@ export class LocalHttpQuireClient implements QuireClient {
         localMcp: true,
         customThemeCss: true,
         canShutdown: Boolean(raw?.can_shutdown),
-        draftRecovery: false,
+        draftRecovery: true,
       },
       localMcpUrl: raw?.local_mcp_url ?? `${window.location.origin}/mcp`,
       lanMcpUrl: raw?.lan_mcp_url ?? null,
@@ -89,6 +107,15 @@ export class LocalHttpQuireClient implements QuireClient {
     return out;
   }
 
+  private async initializeSession(): Promise<void> {
+    this.sessionId = null;
+    await this.rpc('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'quire-web-ui', version: this.info.version },
+    });
+  }
+
   async init(): Promise<RuntimeInfo> {
     const infoResp = await fetch(`${this.baseUrl}/api/info`, {
       headers: this.headers(),
@@ -99,11 +126,7 @@ export class LocalHttpQuireClient implements QuireClient {
     const rawInfo = (await infoResp.json()) as RawApiInfo;
     this.info = this.mapRuntimeInfo(rawInfo);
 
-    await this.rpc('initialize', {
-      protocolVersion: '2025-03-26',
-      capabilities: {},
-      clientInfo: { name: 'quire-web-ui', version: this.info.version },
-    });
+    await this.initializeSession();
     return this.info;
   }
 
@@ -121,7 +144,10 @@ export class LocalHttpQuireClient implements QuireClient {
     }
   }
 
-  private async rpc(method: string, params?: Record<string, unknown>): Promise<JsonRpcResponse> {
+  private async rpc(
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<{ response: JsonRpcResponse; sessionExpired?: false } | { sessionExpired: true }> {
     const id = this.rpcSeq++;
     const resp = await fetch(`${this.baseUrl}/mcp`, {
       method: 'POST',
@@ -134,17 +160,33 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');
+      if (resp.status === 404 && /session/i.test(errText) && method !== 'initialize') {
+        return { sessionExpired: true };
+      }
       throw new Error(`HTTP ${resp.status}: ${errText || resp.statusText}`);
     }
     const data = (await resp.json()) as JsonRpcResponse;
     if (data.error) {
       throw new Error(data.error.message);
     }
-    return data;
+    return { response: data };
   }
 
   private async callTool<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
-    const resp = await this.rpc('tools/call', { name, arguments: args });
+    let outcome = await this.rpc('tools/call', { name, arguments: args });
+    if (outcome.sessionExpired) {
+      // Re-establish a clean MCP session immediately so this tab never stays wedged on HTTP 404.
+      await this.initializeSession();
+      if (isRecoverableTool(name, args)) {
+        outcome = await this.rpc('tools/call', { name, arguments: args });
+        if (outcome.sessionExpired) {
+          throw new Error('Local Quire session expired or server restarted');
+        }
+      } else {
+        throw new Error('Local Quire session expired or server restarted');
+      }
+    }
+    const resp = outcome.response;
     const text = resp.result?.content?.[0]?.text ?? '';
     if (resp.result?.isError) {
       throw new Error(text || `Tool '${name}' failed`);

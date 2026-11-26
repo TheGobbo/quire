@@ -1,5 +1,5 @@
-import { Check, Copy, Eraser, Image as ImageIcon, RefreshCw, Sparkles, X } from '@/ui/icons';
-import { useCallback, useEffect, useState } from 'react';
+import { Eraser, Image as ImageIcon, Sparkles, X } from '@/ui/icons';
+import { useState } from 'react';
 import type { NudgeReport } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
@@ -31,8 +31,6 @@ export function InspectorDrawer() {
     setImagesModalOpen,
     nudgeTrailingPages,
     updateTypography,
-    getTraces,
-    pushToast,
   } = useStudio();
 
   const [maxLeadingDelta, setMaxLeadingDelta] = useState(0.35);
@@ -40,26 +38,6 @@ export function InspectorDrawer() {
   const [nudgePreview, setNudgePreview] = useState<NudgeReport | null>(null);
   const [nudgeBusy, setNudgeBusy] = useState(false);
 
-  const [traceJson, setTraceJson] = useState<string>('');
-  const [traceCopied, setTraceCopied] = useState(false);
-
-  const loadTraces = useCallback(async () => {
-    const data = await getTraces(false);
-    setTraceJson(JSON.stringify(data ?? [], null, 2));
-  }, [getTraces]);
-
-  useEffect(() => {
-    if (!inspectorOpen || inspectorTab !== 'traces') return;
-    let cancelled = false;
-    void getTraces(false).then((data) => {
-      if (!cancelled) {
-        setTraceJson(JSON.stringify(data ?? [], null, 2));
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [inspectorOpen, inspectorTab, getTraces]);
 
   if (!inspectorOpen) return null;
 
@@ -88,16 +66,6 @@ export function InspectorDrawer() {
     }
   };
 
-  const handleCopyTraces = async () => {
-    try {
-      await navigator.clipboard.writeText(traceJson);
-      setTraceCopied(true);
-      pushToast('ok', t('common.copied'));
-      window.setTimeout(() => setTraceCopied(false), 1800);
-    } catch {
-      pushToast('warn', 'Clipboard unavailable');
-    }
-  };
 
   return (
     <section
@@ -128,9 +96,6 @@ export function InspectorDrawer() {
             </QTabsTab>
             <QTabsTab value="warnings" testId="inspector-tab-warnings">
               {t('inspector.tab.warnings')} ({allWarnings.length})
-            </QTabsTab>
-            <QTabsTab value="traces" testId="inspector-tab-traces">
-              {t('inspector.tab.traces')}
             </QTabsTab>
           </QTabsList>
 
@@ -322,38 +287,6 @@ export function InspectorDrawer() {
           )}
         </QTabsPanel>
 
-        <QTabsPanel value="traces" className={styles.inspectorBody}>
-          <div className={styles.ribbonRow}>
-            <QButton
-              variant="secondary"
-              size="xs"
-              ariaLabel="Refresh Traces"
-              icon={<RefreshCw size={12} />}
-              onClick={() => void loadTraces()}
-            >
-              {t('common.refresh')}
-            </QButton>
-            <QButton
-              variant="secondary"
-              size="xs"
-              icon={traceCopied ? <Check size={12} /> : <Copy size={12} />}
-              onClick={() => void handleCopyTraces()}
-            >
-              {t('inspector.copyTraces')}
-            </QButton>
-            <QButton
-              variant="ghost"
-              size="xs"
-              onClick={async () => {
-                const cleared = await getTraces(true);
-                setTraceJson(JSON.stringify(cleared ?? [], null, 2));
-              }}
-            >
-              {t('inspector.clearTraces')}
-            </QButton>
-          </div>
-          <pre className={styles.codeBlock}>{traceJson || '[]'}</pre>
-        </QTabsPanel>
       </QTabs>
     </section>
   );

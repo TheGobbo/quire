@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { LeftPane } from '@/components/LeftPane';
-import { TopBar } from '@/components/TopBar';
+import { BareTopBar } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
+import { BusyOverlay } from '@/features/canvas/BusyOverlay';
 import { ImposedSheetView } from '@/features/canvas/ImposedSheetView';
+import { OversizeGuidance } from '@/features/canvas/OversizeGuidance';
 import { SpreadView } from '@/features/canvas/SpreadView';
 import { TextEditView } from '@/features/canvas/TextEditView';
 import { WelcomeDropzone } from '@/features/canvas/WelcomeDropzone';
@@ -12,18 +14,39 @@ import { DownloadView } from '@/features/panels/DownloadView';
 import { ImagesDialog } from '@/features/panels/ImagesDialog';
 import { InspectorDrawer } from '@/features/panels/InspectorDrawer';
 import { SettingsDialog } from '@/features/panels/SettingsDialog';
+import { SplitDialogs } from '@/features/panels/SplitDialogs';
+import { GuidedTour, TutorialConfirmDialog } from '@/features/panels/GuidedTour';
 import { StatusBar } from '@/features/panels/StatusBar';
 import { Ribbon } from '@/features/ribbon/Ribbon';
 import { I18nProvider, useI18n } from '@/i18n';
 import { StudioProvider, useStudio } from '@/state/studioStore';
 import { ThemeProvider } from '@/theme/ThemeProvider';
-import { QSplitHandle, QSplitPane, QSplitPanel, QToastStack } from '@/ui';
+import { QButton, QInput, QSplitHandle, QSplitPane, QSplitPanel, QToastStack } from '@/ui';
+
+/** Center canvas column: oversize guidance, the active view, and the busy card. */
+function CanvasArea() {
+  const { canvasView } = useStudio();
+  return (
+    <div className={styles.canvasColumn} data-testid="canvas-area">
+      {canvasView !== 'edit' && <OversizeGuidance />}
+      {canvasView === 'edit' ? (
+        <TextEditView />
+      ) : canvasView === 'imposed' ? (
+        <ImposedSheetView />
+      ) : (
+        <SpreadView />
+      )}
+      <BusyOverlay />
+    </div>
+  );
+}
 
 function StudioShell() {
   const { t } = useI18n();
   const {
     ready,
     initError,
+    authRequired,
     serverStopped,
     runtime,
     route,
@@ -38,12 +61,17 @@ function StudioShell() {
     canvasView,
     leftPaneOpen,
     toasts,
+    busyLabel,
+    tourStep,
     dismissToast,
     importEpub,
     loadArchive,
+    submitAuthToken,
   } = useStudio();
 
   const [windowDragOver, setWindowDragOver] = useState(false);
+  const [tokenInput, setTokenInput] = useState('');
+  const [tokenBusy, setTokenBusy] = useState(false);
 
   // Global drag-and-drop for .epub / .quire anywhere on the Studio window
   useEffect(() => {
@@ -91,9 +119,63 @@ function StudioShell() {
     );
   }
 
+  if (authRequired) {
+    return (
+      <div className={styles.studioShell} data-testid="auth-token-gate">
+        <BareTopBar />
+        <div className={styles.canvasStage}>
+          <form
+            className={styles.welcomeWrap}
+            style={{ maxWidth: 460 }}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!tokenInput.trim() || tokenBusy) return;
+              setTokenBusy(true);
+              try {
+                await submitAuthToken(tokenInput);
+              } finally {
+                setTokenBusy(false);
+              }
+            }}
+          >
+            <div className={styles.dropzone} style={{ alignItems: 'stretch', textAlign: 'start' }}>
+              <h1 className={styles.welcomeTitle}>{t('auth.title')}</h1>
+              <p className={styles.welcomeBody}>{t('auth.body')}</p>
+              {authRequired.invalid && (
+                <div className={`${styles.banner} ${styles.bannerWarn}`} data-testid="auth-token-error">
+                  <span>{t('auth.invalidToken')}</span>
+                </div>
+              )}
+              <QInput
+                type="password"
+                label={t('auth.tokenLabel')}
+                value={tokenInput}
+                onChange={setTokenInput}
+                placeholder={t('auth.tokenPlaceholder')}
+                testId="auth-token-input"
+              />
+              <div>
+                <QButton
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  disabled={!tokenInput.trim() || tokenBusy}
+                  testId="auth-token-submit"
+                >
+                  {t('auth.connect')}
+                </QButton>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   if (initError) {
     return (
       <div className={styles.studioShell} data-testid="studio-init-error">
+        <BareTopBar />
         <div className={styles.welcomeWrap}>
           <div className={`${styles.banner} ${styles.bannerWarn}`}>
             <span>Failed to initialize Quire engine: {initError}</span>
@@ -125,58 +207,55 @@ function StudioShell() {
     'data-quire-last-toast': lastToast ?? '',
     'data-quire-last-error': lastError ?? '',
     'data-quire-dry-run-summary': dryRunSummary ?? '',
+    'data-quire-busy': busyLabel ?? '',
+    'data-quire-tour-step': tourStep !== null ? String(tourStep + 1) : '',
   };
 
   return (
     <div className={styles.studioShell} {...telemetryAttrs}>
-      <TopBar />
-
       {route === 'download' ? (
-        <DownloadView />
+        <>
+          <BareTopBar />
+          <DownloadView />
+        </>
+      ) : !ready ? (
+        <>
+          <BareTopBar />
+          <div className={styles.canvasStage}>
+            <div className={styles.welcomeWrap} style={{ textAlign: 'center' }}>
+              <p className={styles.welcomeBody}>{t('common.loading')}</p>
+            </div>
+          </div>
+        </>
       ) : (
         <>
           <Ribbon />
 
           <div className={styles.workspaceBody}>
-            {!ready ? (
-              <div className={styles.canvasStage}>
-                <div className={styles.welcomeWrap} style={{ textAlign: 'center' }}>
-                  <p className={styles.welcomeBody}>{t('common.loading')}</p>
+            {!structure ? (
+              <div className={styles.canvasColumn}>
+                <div className={styles.canvasStage}>
+                  <WelcomeDropzone />
                 </div>
-              </div>
-            ) : !structure ? (
-              <div className={styles.canvasStage}>
-                <WelcomeDropzone />
+                <BusyOverlay />
               </div>
             ) : leftPaneOpen ? (
               <QSplitPane
                 orientation="horizontal"
-                autoSaveId="quire-main-split"
+                autoSaveId="quire-main-split-v2"
                 className={styles.mainSplit}
               >
-                <QSplitPanel id="left-nav" defaultSize="270px" minSize="190px" maxSize="440px">
+                <QSplitPanel id="left-nav" defaultSize="260px" minSize="200px" maxSize="420px">
                   <LeftPane />
                 </QSplitPanel>
                 <QSplitHandle orientation="horizontal" ariaLabel="Resize navigation pane" />
-                <QSplitPanel id="center-canvas" minSize="340px">
-                  {canvasView === 'edit' ? (
-                    <TextEditView />
-                  ) : canvasView === 'imposed' ? (
-                    <ImposedSheetView />
-                  ) : (
-                    <SpreadView />
-                  )}
+                <QSplitPanel id="center-canvas" minSize="380px">
+                  <CanvasArea />
                 </QSplitPanel>
               </QSplitPane>
             ) : (
               <div className={styles.mainSplit}>
-                {canvasView === 'edit' ? (
-                  <TextEditView />
-                ) : canvasView === 'imposed' ? (
-                  <ImposedSheetView />
-                ) : (
-                  <SpreadView />
-                )}
+                <CanvasArea />
               </div>
             )}
           </div>
@@ -192,7 +271,7 @@ function StudioShell() {
             position: 'fixed',
             inset: 0,
             zIndex: 180,
-            background: 'rgba(139, 58, 43, 0.14)',
+            background: 'var(--q-accent-subtle)',
             border: '3px dashed var(--q-accent)',
             display: 'flex',
             alignItems: 'center',
@@ -210,6 +289,9 @@ function StudioShell() {
       <BookshelfDialog />
       <AssetsDialog />
       <SettingsDialog />
+      <SplitDialogs />
+      <TutorialConfirmDialog />
+      <GuidedTour />
       <QToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );

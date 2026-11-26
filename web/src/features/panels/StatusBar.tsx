@@ -1,13 +1,13 @@
 import { ChevronDown, ChevronUp, TriangleAlert } from '@/ui/icons';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
+import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton } from '@/ui';
 
 export function StatusBar() {
   const { t, tp, formatNumber } = useI18n();
   const {
-    runtime,
     structure,
     activeVolumeId,
     diagnostics,
@@ -15,7 +15,11 @@ export function StatusBar() {
     inspectorOpen,
     setInspectorOpen,
     setInspectorTab,
+    busyLabel,
+    dismissedOversize,
+    setDismissedOversize,
   } = useStudio();
+  const oversize = useOversizeInfo();
 
   const activeEstimate = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
   const pages = diagnostics?.total_pages ?? activeEstimate?.estimated_pages ?? null;
@@ -36,9 +40,11 @@ export function StatusBar() {
         ? t('status.imposing')
         : compileState === 'error'
           ? t('status.error')
-          : structure
-            ? t('status.ready')
-            : t('status.noProject');
+          : !structure
+            ? t('status.noProject')
+            : diagnostics
+              ? t('status.compiled')
+              : t('status.preview');
 
   const stateTone =
     compileState === 'error'
@@ -52,29 +58,31 @@ export function StatusBar() {
   return (
     <footer className={styles.statusBar} role="status" aria-live="polite">
       <div className={styles.statusMetrics} data-testid="status-telemetry">
-        <QBadge tone={stateTone} testId="status-compile-badge">
-          {stateLabel}
-        </QBadge>
-
-        {runtime && (
-          <span>
-            {runtime.mode === 'local_native' ? 'Native' : 'WASM'} · v{runtime.version}
+        {busyLabel ? (
+          <span className={styles.statusBusy} data-testid="status-busy">
+            <span className={styles.spinner} aria-hidden="true" />
+            {busyLabel}
           </span>
+        ) : (
+          <QBadge tone={stateTone} testId="status-compile-badge">
+            {stateLabel}
+          </QBadge>
         )}
 
         {structure && (
           <>
-            <span>·</span>
-            <span>{t('pane.volBadge', { id: activeVolumeId })}</span>
+            <span>
+              {t('status.volumeOf', { id: activeVolumeId, total: structure.volumes.length })}
+            </span>
             {pages !== null && (
               <>
-                <span>·</span>
+                <span className={styles.statusSep}>·</span>
                 <span>{t('status.pages', { pages: formatNumber(pages, 0) })}</span>
               </>
             )}
             {sigs && (
               <>
-                <span>·</span>
+                <span className={styles.statusSep}>·</span>
                 <span>
                   {t('status.sigs', {
                     sigs: sigs.sheets_per_sig.length,
@@ -85,48 +93,46 @@ export function StatusBar() {
             )}
             {spineMm !== null && (
               <>
-                <span>·</span>
+                <span className={styles.statusSep}>·</span>
                 <span>{t('status.spine', { mm: formatNumber(spineMm, 1) })}</span>
               </>
             )}
             {diagnostics && (
               <>
-                <span>·</span>
-                <button
-                  type="button"
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    padding: 0,
-                    color: shortEnds > 0 ? 'var(--q-warn)' : 'inherit',
-                    cursor: 'pointer',
-                    font: 'inherit',
-                  }}
-                  onClick={() => {
-                    setInspectorTab('trailing');
-                    setInspectorOpen(true);
-                  }}
-                >
-                  {tp('status.shortEnds', shortEnds)}
-                </button>
-                <span>·</span>
-                <button
-                  type="button"
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    padding: 0,
-                    color: widows > 0 ? 'var(--q-warn)' : 'inherit',
-                    cursor: 'pointer',
-                    font: 'inherit',
-                  }}
-                  onClick={() => {
-                    setInspectorTab('widows');
-                    setInspectorOpen(true);
-                  }}
-                >
-                  {tp('status.widows', widows)}
-                </button>
+                <span className={styles.statusSep}>·</span>
+                {shortEnds === 0 && widows === 0 ? (
+                  <span data-testid="status-layout-clean">{t('status.layoutClean')}</span>
+                ) : (
+                  <>
+                    {shortEnds > 0 && (
+                      <button
+                        type="button"
+                        className={styles.statusLink}
+                        style={{ color: 'var(--q-warn)' }}
+                        onClick={() => {
+                          setInspectorTab('trailing');
+                          setInspectorOpen(true);
+                        }}
+                      >
+                        {tp('status.shortEnds', shortEnds)}
+                      </button>
+                    )}
+                    {shortEnds > 0 && widows > 0 && <span className={styles.statusSep}>·</span>}
+                    {widows > 0 && (
+                      <button
+                        type="button"
+                        className={styles.statusLink}
+                        style={{ color: 'var(--q-warn)' }}
+                        onClick={() => {
+                          setInspectorTab('widows');
+                          setInspectorOpen(true);
+                        }}
+                      >
+                        {tp('status.widows', widows)}
+                      </button>
+                    )}
+                  </>
+                )}
               </>
             )}
           </>
@@ -134,21 +140,42 @@ export function StatusBar() {
       </div>
 
       <div className={styles.ribbonRow}>
-        {warningCount > 0 && (
-          <QBadge tone="warn">
-            <TriangleAlert size={11} aria-hidden="true" />
-            {warningCount}
-          </QBadge>
+        {oversize && dismissedOversize === oversize.key && (
+          <button
+            type="button"
+            className={styles.statusWarnings}
+            data-testid="status-oversize"
+            onClick={() => setDismissedOversize(null)}
+          >
+            <TriangleAlert size={14} aria-hidden="true" />
+            {t('oversize.reopen')}
+          </button>
         )}
-        <QButton
-          variant="ghost"
-          size="xs"
-          testId="status-inspector-toggle"
-          icon={inspectorOpen ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
-          onClick={() => setInspectorOpen(!inspectorOpen)}
-        >
-          {t('status.inspectorToggle')}
-        </QButton>
+        {warningCount > 0 && (
+          <button
+            type="button"
+            className={styles.statusWarnings}
+            data-testid="status-warnings"
+            onClick={() => {
+              setInspectorTab('warnings');
+              setInspectorOpen(true);
+            }}
+          >
+            <TriangleAlert size={14} aria-hidden="true" />
+            {tp('status.warnings', warningCount)}
+          </button>
+        )}
+        {structure && (
+          <QButton
+            variant="ghost"
+            size="xs"
+            testId="status-inspector-toggle"
+            icon={inspectorOpen ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+            onClick={() => setInspectorOpen(!inspectorOpen)}
+          >
+            {t('status.inspectorToggle')}
+          </QButton>
+        )}
       </div>
     </footer>
   );

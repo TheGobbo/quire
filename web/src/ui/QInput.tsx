@@ -9,7 +9,7 @@ export interface QInputProps {
   onChange: (value: string) => void;
   placeholder?: string;
   disabled?: boolean;
-  type?: 'text' | 'search' | 'url';
+  type?: 'text' | 'search' | 'url' | 'password';
   ariaLabel?: string;
   testId?: string;
   className?: string;

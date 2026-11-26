@@ -9,6 +9,7 @@ export function AssetsDialog() {
   const { t } = useI18n();
   const {
     runtime,
+    client,
     assetsOpen,
     setAssetsOpen,
     localAssets,
@@ -31,6 +32,7 @@ export function AssetsDialog() {
   }, [assetsOpen, refreshAssets]);
 
   const isNative = runtime?.mode === 'local_native';
+  const canRemove = Boolean(client?.removeLocalAsset);
 
   return (
     <QDialog
@@ -90,7 +92,7 @@ export function AssetsDialog() {
             ))}
           </div>
 
-          {isNative && (localAssets?.fonts ?? []).length > 0 && (
+          {canRemove && (localAssets?.fonts ?? []).length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               {(localAssets?.fonts ?? []).map((f) => (
                 <div key={f} className={styles.diagRow}>
@@ -99,6 +101,7 @@ export function AssetsDialog() {
                     variant="ghost"
                     size="xs"
                     icon={<Trash2 size={12} />}
+                    ariaLabel={`Remove font ${f}`}
                     onClick={() => void removeLocalAsset('fonts', f)}
                   >
                     {t('common.remove')}
@@ -173,10 +176,11 @@ export function AssetsDialog() {
                 (localAssets?.initials ?? []).map((id) => (
                   <div key={id} className={styles.diagRow}>
                     <code>{id}</code>
-                    {isNative && (
+                    {canRemove && (
                       <QButton
                         variant="ghost"
                         size="xs"
+                        ariaLabel={`Remove initial ${id}`}
                         icon={<Trash2 size={12} />}
                         onClick={() => void removeLocalAsset('initials', id)}
                       />
@@ -196,10 +200,11 @@ export function AssetsDialog() {
                 (localAssets?.ornaments ?? []).map((id) => (
                   <div key={id} className={styles.diagRow}>
                     <code>{id}</code>
-                    {isNative && (
+                    {canRemove && (
                       <QButton
                         variant="ghost"
                         size="xs"
+                        ariaLabel={`Remove ornament ${id}`}
                         icon={<Trash2 size={12} />}
                         onClick={() => void removeLocalAsset('ornaments', id)}
                       />

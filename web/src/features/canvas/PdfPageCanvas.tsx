@@ -74,11 +74,14 @@ export function PdfPageCanvas({
   pageNumber,
   scale,
   testId,
+  fill = false,
 }: {
   doc: PDFDocumentProxy;
   pageNumber: number;
   scale: number;
   testId?: string;
+  /** Stretch to the parent box (which is already sized to the page) instead of sizing itself. */
+  fill?: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -99,8 +102,10 @@ export function PdfPageCanvas({
 
         canvas.width = Math.floor(viewport.width * dpr);
         canvas.height = Math.floor(viewport.height * dpr);
-        canvas.style.width = `${Math.floor(viewport.width)}px`;
-        canvas.style.height = `${Math.floor(viewport.height)}px`;
+        if (!fill) {
+          canvas.style.width = `${Math.floor(viewport.width)}px`;
+          canvas.style.height = `${Math.floor(viewport.height)}px`;
+        }
 
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         renderTask = page.render({ canvasContext: ctx, viewport, canvas });
@@ -114,7 +119,36 @@ export function PdfPageCanvas({
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [doc, pageNumber, scale]);
+  }, [doc, pageNumber, scale, fill]);
 
-  return <canvas ref={canvasRef} data-testid={testId} style={{ display: 'block' }} />;
+  return (
+    <canvas
+      ref={canvasRef}
+      data-testid={testId}
+      style={fill ? { display: 'block', width: '100%', height: '100%' } : { display: 'block' }}
+    />
+  );
+}
+
+/** Size in PDF points of `pageNumber` (defaults to the first page). */
+export function usePdfPageSize(doc: PDFDocumentProxy | null, pageNumber = 1) {
+  const [size, setSize] = useState<{ doc: PDFDocumentProxy; width: number; height: number } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!doc) return;
+    let cancelled = false;
+    doc
+      .getPage(Math.min(Math.max(1, pageNumber), doc.numPages))
+      .then((page) => {
+        if (cancelled) return;
+        const vp = page.getViewport({ scale: 1 });
+        setSize({ doc, width: vp.width, height: vp.height });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [doc, pageNumber]);
+  return size && size.doc === doc ? { width: size.width, height: size.height } : null;
 }

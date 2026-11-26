@@ -59,11 +59,18 @@ export function QTabsTab({
   children,
   disabled,
   testId,
+  title,
+  onClick,
+  onDoubleClick,
 }: {
   value: string;
   children: React.ReactNode;
   disabled?: boolean;
   testId?: string;
+  title?: string;
+  /** Receives the click count (`event.detail`): 1 for a single click, 2 within a double-click. */
+  onClick?: (clickCount: number) => void;
+  onDoubleClick?: () => void;
 }) {
   return (
     <TabsTab
@@ -72,6 +79,9 @@ export function QTabsTab({
       data-testid={testId}
       data-q-slot="tabs-tab"
       className={styles.tabsTab}
+      title={title}
+      onClick={onClick ? (event) => onClick(event.detail) : undefined}
+      onDoubleClick={onDoubleClick ? () => onDoubleClick() : undefined}
     >
       {children}
     </TabsTab>

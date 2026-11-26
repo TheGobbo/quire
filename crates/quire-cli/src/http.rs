@@ -27,8 +27,9 @@ pub struct HttpServerOptions {
 
 const MAX_CONCURRENT_CONNS: usize = 32;
 const MAX_ACTIVE_SESSIONS: usize = 32;
-/// Short TTL for empty sessions that never loaded a book (defeats bare-initialize slot exhaustion).
-const EMPTY_SESSION_TTL: Duration = Duration::from_secs(2 * 60);
+/// TTL for empty sessions that never loaded a book (generous enough for users browsing the
+/// Welcome/Tutorial screen, while oldest empty sessions are still evicted first under capacity).
+const EMPTY_SESSION_TTL: Duration = Duration::from_secs(15 * 60);
 /// Generous TTL for sessions holding a loaded book project so a binder pausing work doesn't lose edits.
 const PROJECT_SESSION_TTL: Duration = Duration::from_secs(8 * 60 * 60);
 /// When all 32 slots hold loaded projects, evict the oldest session idle for at least 30 minutes
@@ -523,13 +524,17 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
             scheme.eq_ignore_ascii_case("bearer").then_some(tok.trim())
         });
         if provided != Some(expected.as_str()) {
-            return write_json(
-                &mut stream,
-                "401 Unauthorized",
-                &json!({ "error": "missing or invalid Authorization: Bearer token" }),
-                None,
-                cors_origin,
-            );
+            let body = if path == "/api/info" {
+                json!({
+                    "name": "quire",
+                    "mode": "local_native",
+                    "auth_required": true,
+                    "error": "missing or invalid Authorization: Bearer token"
+                })
+            } else {
+                json!({ "error": "missing or invalid Authorization: Bearer token" })
+            };
+            return write_json(&mut stream, "401 Unauthorized", &body, None, cors_origin);
         }
     }
 
@@ -1640,6 +1645,38 @@ mod tests {
         );
         assert!(lan_info.contains("\"can_shutdown\":false"));
         assert!(lan_info.contains("\"custom_theme_css_path\":null"));
+
+        // 5b. Token-protected /api/info returns 401 with auth_required marker so the UI prompts
+        //     for the Bearer token instead of silently falling back to Browser WASM mode.
+        let auth_state = Arc::new(
+            HttpAppState::new(
+                ServerEndpoints {
+                    bind_addr: "127.0.0.1:7420".into(),
+                    port: 7420,
+                    lan_enabled: false,
+                    auth_token: Some("bindery-secret".into()),
+                    local_mcp_url: "http://127.0.0.1:7420/mcp".into(),
+                    lan_mcp_url: None,
+                },
+                false,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap(),
+        );
+        let unauth_info = send_raw_http(
+            &auth_state,
+            "GET /api/info HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
+        );
+        assert!(unauth_info.starts_with("HTTP/1.1 401 Unauthorized"));
+        assert!(unauth_info.contains("\"auth_required\":true"));
+        assert!(unauth_info.contains("\"mode\":\"local_native\""));
+
+        let authed_info = send_raw_http(
+            &auth_state,
+            "GET /api/info HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nAuthorization: Bearer bindery-secret\r\n\r\n",
+        );
+        assert!(authed_info.starts_with("HTTP/1.1 200 OK"));
+        assert!(authed_info.contains("\"auth_required\":true"));
 
         // 6. Accept header negotiation helper for GET /.
         assert!(prefers_json_over_html(Some("application/json")));

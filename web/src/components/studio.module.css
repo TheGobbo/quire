@@ -10,34 +10,56 @@
   color: var(--q-ink-primary);
 }
 
-/* Top Utility Bar */
+/* Single header row: brand + title + undo/redo, ribbon tabs, then view switch & settings. */
 .topBar {
+  position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 6px;
   height: var(--q-topbar-h);
-  padding-inline: 10px;
+  padding-inline: 8px;
   background: var(--q-bg-chrome);
-  border-block-end: 1px solid var(--q-border-subtle);
+  /* Hairline under the row; the ribbon panel (or the canvas, when folded) starts below it. */
+  box-shadow: inset 0 -1px 0 var(--q-border-subtle);
   flex-shrink: 0;
 }
 
 .topGroup {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
+  flex: none;
+}
+
+.topGroup > * {
+  flex-shrink: 0;
+}
+
+/* The book title is the only element that gives way when the row gets tight. */
+.topGroupStart {
+  flex: 0 1 auto;
+}
+
+.topGroupEnd {
+  justify-content: flex-end;
+}
+
+.topSpacer {
+  flex: 1 1 0;
+  min-width: 8px;
 }
 
 .brandMark {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-lg);
   font-weight: 700;
-  letter-spacing: -0.01em;
+  letter-spacing: 0.01em;
   color: var(--q-ink-primary);
-  padding-inline-end: 6px;
+  padding-inline: 2px 8px;
   border-inline-end: 1px solid var(--q-border-subtle);
 }
 
@@ -45,16 +67,103 @@
   width: 20px;
   height: 20px;
   display: inline-block;
+  border-radius: 5px;
+  box-shadow: 0 0 0 1px var(--q-border-strong);
 }
 
-.projectTitle {
-  font-size: var(--q-text-sm);
+.topGroup > .projectTitle {
+  flex: 0 1 auto;
+  min-width: 60px;
+  max-width: 280px;
+  font-size: var(--q-text-md);
   font-weight: 600;
   color: var(--q-ink-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 240px;
+  padding-inline: 2px 4px;
+}
+
+.topDivider {
+  width: 1px;
+  height: 18px;
+  background: var(--q-border-subtle);
+  margin-inline: 4px;
+}
+
+/* Ribbon command panel under the header row; folds away to give the canvas more room. */
+.ribbonRoot {
+  flex-shrink: 0;
+}
+
+.ribbonPanels {
+  display: flex;
+  align-items: stretch;
+  background: var(--q-bg-ribbon);
+  border-block-end: 1px solid var(--q-border-subtle);
+  box-shadow: 0 1px 0 rgba(40, 30, 18, 0.03);
+}
+
+.ribbonPanels[hidden] {
+  display: none;
+}
+
+.ribbonPanels > [data-q-slot='tabs-panel'] {
+  flex: 1;
+  min-width: 0;
+}
+
+.ribbonCollapse {
+  flex: none;
+  align-self: flex-end;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 18px;
+  margin-block-end: 3px;
+  margin-inline: 2px 6px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--q-radius-xs);
+  background: transparent;
+  color: var(--q-ink-muted);
+  cursor: pointer;
+}
+
+.ribbonCollapse:hover {
+  background: var(--q-bg-hover);
+  color: var(--q-ink-primary);
+}
+
+/* Indeterminate progress thread along the bottom edge of the top bar. */
+.progressTrack {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: -1px;
+  height: 4px;
+  overflow: hidden;
+  background: var(--q-accent-strong-subtle);
+  z-index: 20;
+  pointer-events: none;
+}
+
+.progressThread {
+  position: absolute;
+  inset-block: 0;
+  width: 45%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, transparent, var(--q-accent-fill) 25%, var(--q-gilt) 75%, transparent);
+  animation: q-progress-slide 1.25s cubic-bezier(0.45, 0.05, 0.4, 0.95) infinite;
+}
+
+@keyframes q-progress-slide {
+  from {
+    inset-inline-start: -40%;
+  }
+  to {
+    inset-inline-start: 100%;
+  }
 }
 
 /* Workspace Body (Left Pane + Center Canvas) */
@@ -77,18 +186,27 @@
   flex-direction: column;
   height: 100%;
   background: var(--q-bg-chrome);
-  border-inline-end: 1px solid var(--q-border-subtle);
   min-width: 0;
 }
 
 .leftPaneHeader {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding-block: 6px;
-  padding-inline: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding-block: 8px;
+  padding-inline: 10px;
   border-block-end: 1px solid var(--q-border-subtle);
+}
+
+.leftPaneHeader [data-q-slot='segmented-control'],
+.leftPaneHeader > div {
+  width: 100%;
+}
+
+.leftPaneHeader [role='radio'] {
+  flex: 1;
+  justify-content: center;
 }
 
 .leftPaneScroll {
@@ -98,8 +216,8 @@
 }
 
 .nodeMeta {
-  font-family: var(--q-font-mono);
-  font-size: 0.68rem;
+  font-size: var(--q-text-xs);
+  font-variant-numeric: tabular-nums;
   color: var(--q-ink-muted);
   flex-shrink: 0;
 }
@@ -108,14 +226,14 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 8px;
+  padding: 10px;
 }
 
 .volumeCard {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 10px;
+  padding: 10px 12px;
   border-radius: var(--q-radius-md);
   border: 1px solid var(--q-border-subtle);
   background: var(--q-bg-surface);
@@ -134,28 +252,29 @@
 }
 
 .volumeCardTitle {
-  font-size: var(--q-text-sm);
+  font-size: var(--q-text-md);
   font-weight: 600;
   color: var(--q-ink-primary);
 }
 
 .volumeCardSub {
-  font-size: var(--q-text-xs);
+  font-size: var(--q-text-sm);
   color: var(--q-ink-secondary);
 }
 
 .volumeCardMetrics {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 6px 12px;
   margin-block-start: 2px;
   font-family: var(--q-font-mono);
-  font-size: 0.7rem;
+  font-size: var(--q-text-xs);
   color: var(--q-ink-secondary);
 }
 
 /* Center Canvas */
 .canvasColumn {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -164,16 +283,62 @@
   background: var(--q-bg-workbench);
 }
 
-.canvasToolbar {
+.pageIndicator {
+  min-width: 112px;
+  padding-inline: 4px;
+  text-align: center;
+  font-size: var(--q-text-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--q-ink-primary);
+  white-space: nowrap;
+}
+
+.zoomReadout {
+  min-width: 40px;
+  text-align: center;
+  font-size: var(--q-text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--q-ink-secondary);
+}
+
+/* Floating page / zoom controls at the bottom centre of the canvas (zero layout cost). */
+.canvasPill {
+  position: absolute;
+  inset-block-end: 10px;
+  inset-inline: 0;
+  margin-inline: auto;
+  width: fit-content;
+  max-width: calc(100% - 16px);
+  z-index: 6;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-block: 6px;
-  padding-inline: 12px;
-  background: var(--q-bg-surface-subtle);
-  border-block-end: 1px solid var(--q-border-subtle);
+  gap: 2px;
+  height: 32px;
+  padding-inline: 3px;
+  border-radius: 999px;
+  background: var(--q-bg-surface);
+  border: 1px solid var(--q-border-subtle);
+  box-shadow: var(--q-shadow-md);
+  white-space: nowrap;
+}
+
+.canvasPill > [data-q-slot='button'] {
+  border-radius: 999px;
+}
+
+.pillDivider {
+  width: 1px;
+  height: 16px;
+  margin-inline: 4px;
+  background: var(--q-border-subtle);
   flex-shrink: 0;
+}
+
+.pillNote {
+  padding-inline: 4px 2px;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
 }
 
 .canvasStage {
@@ -183,31 +348,46 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 24px;
-  gap: 18px;
+  padding: 20px 24px;
+  gap: 14px;
 }
 
 /* Welcome / Empty Dropzone */
 .welcomeWrap {
-  max-width: 560px;
+  max-width: 980px;
   width: 100%;
   margin: auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
 }
+
+.welcomeGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: stretch;
+}
+
+@media (max-width: 1100px) {
+  .welcomeGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 
 .dropzone {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   text-align: center;
   gap: 12px;
-  padding: 36px 28px;
+  padding: 32px 28px;
   border-radius: var(--q-radius-lg);
   border: 2px dashed var(--q-border-strong);
   background: var(--q-bg-surface);
-  box-shadow: var(--q-shadow-sm);
+  box-shadow: var(--q-shadow-md);
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
@@ -216,32 +396,167 @@
   background: var(--q-accent-subtle);
 }
 
+.dropzoneIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: var(--q-accent-subtle);
+  color: var(--q-accent);
+}
+
 .welcomeTitle {
   margin: 0;
   font-family: var(--q-font-serif);
-  font-size: 1.55rem;
+  font-size: var(--q-text-display);
+  line-height: 1.15;
   font-weight: 700;
   color: var(--q-ink-primary);
+  text-wrap: balance;
 }
 
 .welcomeBody {
   margin: 0;
+  font-size: var(--q-text-md);
+  line-height: 1.55;
+  color: var(--q-ink-secondary);
+  max-width: 48ch;
+}
+
+.welcomeActions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin-block-start: 4px;
+}
+
+
+/* Tutorial book card: a little cloth-bound cover beside the call to action. */
+.tutorialCard {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 24px;
+  border-radius: var(--q-radius-lg);
+  border: 1px solid var(--q-border-subtle);
+  background:
+    radial-gradient(120% 90% at 100% 0%, var(--q-accent-subtle), transparent 60%),
+    var(--q-bg-surface);
+  box-shadow: var(--q-shadow-md);
+  overflow: hidden;
+}
+
+.tutorialCover {
+  align-self: flex-start;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 112px;
+  height: 148px;
+  padding: 14px 12px 12px 18px;
+  border-radius: 3px 8px 8px 3px;
+  background:
+    linear-gradient(90deg, rgba(0, 0, 0, 0.22) 0 6px, rgba(255, 255, 255, 0.08) 6px 8px, transparent 8px),
+    linear-gradient(160deg, #9b3a2a, #6e2419);
+  color: #f6e7c8;
+  box-shadow:
+    4px 4px 0 -1px #efe6d3,
+    5px 5px 0 -1px rgba(60, 40, 20, 0.2),
+    var(--q-shadow-md);
+  font-family: var(--q-font-serif);
+  transform: rotate(-3deg);
+}
+
+.tutorialCoverTitle {
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1.15;
+  border-block: 1px solid rgba(246, 231, 200, 0.5);
+  padding-block: 6px;
+  text-align: center;
+}
+
+.tutorialCoverMouse {
+  align-self: center;
+  width: 44px;
+  height: 34px;
+}
+
+.tutorialTitle {
+  margin: 0;
+  font-family: var(--q-font-serif);
+  font-size: 1.35rem;
+  line-height: 1.25;
+  color: var(--q-ink-primary);
+}
+
+.tutorialHeader {
+  display: flex;
+  gap: 20px;
+  align-items: center;
+}
+
+.tutorialCta {
+  align-self: stretch;
+  border-color: var(--q-accent);
+  color: var(--q-accent);
+}
+
+.tutorialCta:hover:not(:disabled) {
+  background: var(--q-accent-subtle);
+}
+
+.tutorialSteps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: tour;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
   font-size: var(--q-text-sm);
   color: var(--q-ink-secondary);
-  max-width: 46ch;
+}
+
+.tutorialSteps li {
+  counter-increment: tour;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+}
+
+.tutorialSteps li::before {
+  content: counter(tour);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--q-accent-subtle);
+  color: var(--q-accent);
+  font-size: var(--q-text-xs);
+  font-weight: 700;
 }
 
 .banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding-block: 10px;
-  padding-inline: 14px;
+  gap: 14px;
+  padding-block: 12px;
+  padding-inline: 16px;
   border-radius: var(--q-radius-md);
   border: 1px solid var(--q-border-strong);
   background: var(--q-bg-surface);
-  font-size: var(--q-text-sm);
+  font-size: var(--q-text-md);
 }
 
 .bannerWarn {
@@ -250,105 +565,151 @@
 }
 
 /* Physical Book Spreads (explicit physical left/right geometry, independent of UI locale dir!) */
+.spreadStage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: safe center;
+  justify-content: safe center;
+  outline: none;
+  background:
+    radial-gradient(70% 60% at 50% 45%, var(--q-stage-glow), transparent 70%),
+    var(--q-bg-workbench);
+}
+
 .spreadContainer {
   direction: ltr;
+  position: relative;
   display: flex;
-  align-items: flex-start;
+  align-items: stretch;
   justify-content: center;
-  gap: 0;
-  margin-block: auto;
+  margin: auto;
+  flex-shrink: 0;
 }
 
 .paperSlot {
   position: relative;
   background: var(--q-bg-paper);
-  box-shadow: var(--q-shadow-paper);
-  border: 1px solid rgba(31, 29, 26, 0.14);
-  cursor: pointer;
   overflow: hidden;
+  user-select: none;
+  transition: opacity 160ms ease;
 }
 
+.paperSlot svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.paperSlot canvas {
+  display: block;
+}
+
+/* Left page: stacked fore-edge on the outside, shaded gutter toward the spine. */
 .paperSlotLeft {
-  border-right-color: rgba(31, 29, 26, 0.25);
+  border-radius: 3px 0 0 3px;
+  box-shadow:
+    -1px 0 0 var(--q-page-edge-line),
+    -3px 1px 0 -1px var(--q-page-edge),
+    -4px 1px 0 -1px var(--q-page-edge-line),
+    -6px 2px 0 -2px var(--q-page-edge),
+    var(--q-shadow-paper);
+}
+
+.paperSlotRight {
+  border-radius: 0 3px 3px 0;
+  box-shadow:
+    1px 0 0 var(--q-page-edge-line),
+    3px 1px 0 -1px var(--q-page-edge),
+    4px 1px 0 -1px var(--q-page-edge-line),
+    6px 2px 0 -2px var(--q-page-edge),
+    var(--q-shadow-paper);
+}
+
+.paperSlotSolo {
+  border-radius: 3px;
+}
+
+.paperSlotLeft::after,
+.paperSlotRight::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  width: 9%;
+  pointer-events: none;
 }
 
 .paperSlotLeft::after {
-  content: '';
-  position: absolute;
-  top: 0;
   right: 0;
-  bottom: 0;
-  width: 18px;
-  pointer-events: none;
-  background: linear-gradient(to left, rgba(20, 17, 13, 0.14), transparent);
+  background: linear-gradient(to left, var(--q-gutter-shade), rgba(54, 40, 24, 0.06) 35%, transparent);
 }
 
-.paperSlotRight::before {
-  content: '';
-  position: absolute;
-  top: 0;
+.paperSlotRight::after {
   left: 0;
-  bottom: 0;
-  width: 18px;
-  pointer-events: none;
-  background: linear-gradient(to right, rgba(20, 17, 13, 0.12), transparent);
+  background: linear-gradient(to right, var(--q-gutter-shade), rgba(54, 40, 24, 0.06) 35%, transparent);
 }
 
-.paperPlaceholder {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: repeating-linear-gradient(
-    -45deg,
-    transparent,
-    transparent 8px,
-    rgba(128, 120, 108, 0.08) 8px,
-    rgba(128, 120, 108, 0.08) 16px
-  );
-  color: var(--q-ink-muted);
-  font-size: var(--q-text-xs);
-  border: 1px dashed var(--q-border-strong);
-}
-
-.pageCaption {
+/* Spine crease drawn between facing pages. */
+.spine {
   position: absolute;
-  bottom: 6px;
-  inset-inline: 8px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
+  inset-block: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-1px);
+  background: linear-gradient(to bottom, rgba(54, 40, 24, 0.08), rgba(54, 40, 24, 0.28) 50%, rgba(54, 40, 24, 0.08));
   pointer-events: none;
+  z-index: 2;
 }
 
-.svgPreviewGrid {
-  direction: ltr;
+/* The empty side opposite page 1. */
+.pageSpacer {
+  flex-shrink: 0;
+}
+
+.stageMeasure {
+  position: relative;
+  flex: 1;
+  min-height: 0;
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 16px;
-  width: 100%;
+  flex-direction: column;
 }
 
-.svgPageFrame {
-  background: var(--q-bg-paper);
-  box-shadow: var(--q-shadow-paper);
-  border: 1px solid rgba(31, 29, 26, 0.14);
-  overflow: hidden;
+/* Padding matches STAGE_PAD in canvasHooks.ts: the bottom keeps the canvas pill clear. */
+.spreadBook,
+.sheetBook {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+  margin: auto;
+  padding-block: 16px 52px;
+  padding-inline: 24px;
 }
 
-.svgPageFrame svg {
-  display: block;
+.svgPage {
   width: 100%;
-  height: auto;
+  height: 100%;
+}
+
+.emptyNote {
+  margin: auto;
+  max-width: 42ch;
+  text-align: center;
+  font-size: var(--q-text-md);
+  color: var(--q-ink-muted);
 }
 
 /* Imposed A4 Sheet */
 .sheetFrame {
   direction: ltr;
   position: relative;
+  margin: auto;
+  flex-shrink: 0;
   background: var(--q-bg-paper);
   box-shadow: var(--q-shadow-paper);
-  border: 1px solid rgba(31, 29, 26, 0.16);
+  border-radius: 2px;
 }
 
 /* Text Edit View */
@@ -360,24 +721,169 @@
 }
 
 .editorHeader {
+  position: sticky;
+  inset-block-start: -16px;
+  z-index: 3;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  align-items: baseline;
   gap: 12px;
-  padding: 12px 14px;
+  min-height: 44px;
+  padding: 10px 16px;
   border-radius: var(--q-radius-md);
   background: var(--q-bg-surface);
   border: 1px solid var(--q-border-subtle);
+  box-shadow: var(--q-shadow-sm);
+}
+
+.editorTitle {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-lg);
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.editorMeta {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .blockCard {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 12px 16px 14px;
   border-radius: var(--q-radius-md);
   background: var(--q-bg-surface);
   border: 1px solid var(--q-border-subtle);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.blockCard:focus-within {
+  border-color: var(--q-border-strong);
+  box-shadow: var(--q-shadow-sm);
+}
+
+/* Text Edit: one continuous manuscript sheet; block controls live in the margins on hover. */
+.manuscriptStage {
+  padding-block-start: 16px;
+}
+
+.manuscriptSheet {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 22px 60px 28px 60px;
+  border-radius: var(--q-radius-md);
+  background: var(--q-bg-surface);
+  border: 1px solid var(--q-border-subtle);
+  box-shadow: var(--q-shadow-paper);
+}
+
+.msBlock {
+  position: relative;
+  padding-block: 2px;
+  border-radius: var(--q-radius-sm);
+  transition: background-color 120ms ease;
+}
+
+.msBlock:hover {
+  background: var(--q-bg-surface-subtle);
+}
+
+/* Accent rule in the left margin marks the block being edited. */
+.msBlock::before {
+  content: '';
+  position: absolute;
+  inset-block: 6px;
+  inset-inline-start: -14px;
+  width: 3px;
+  border-radius: 2px;
+  background: transparent;
+}
+
+.msBlock:focus-within::before {
+  background: var(--q-accent-fill);
+}
+
+.msBlockSelected {
+  background: var(--q-accent-subtle);
+}
+
+.msBlockDirty::before {
+  background: var(--q-gilt);
+}
+
+.msBlockDirty {
+  background: color-mix(in srgb, var(--q-bg-surface) 90%, var(--q-gilt) 10%);
+}
+
+.msGutter {
+  position: absolute;
+  inset-block-start: 9px;
+  inset-inline-start: -46px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.msTools {
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-end: -48px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.msBlock:hover .msGutter,
+.msBlock:focus-within .msGutter,
+.msBlockSelected .msGutter,
+.msBlock:hover .msTools,
+.msBlock:focus-within .msTools,
+.msBlockDirty .msTools {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.msFigureLabel {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 4px 0;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
+}
+
+.msBlock textarea {
+  font-family: var(--q-font-serif);
+  font-size: 1.05rem;
+  line-height: 1.65;
+  resize: none;
+  field-sizing: content;
+  min-height: 2.2em;
+  border-color: transparent;
+  background: transparent;
+  padding-inline: 4px;
+}
+
+.msBlock textarea:focus {
+  border-color: transparent;
+  box-shadow: none;
+  background: transparent;
 }
 
 .blockCardHeader {
@@ -399,13 +905,22 @@
 .ribbonCol {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  justify-content: center;
+  gap: 6px;
 }
 
 .ribbonRow {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+/* Word-style stack of up to three small commands (18px switch rows fill the 62px body). */
+.ribbonStack {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
 }
 
 /* Bottom Status Bar & Inspector Drawer */
@@ -415,10 +930,10 @@
   justify-content: space-between;
   gap: 12px;
   height: var(--q-statusbar-h);
-  padding-inline: 12px;
+  padding-inline: 12px 6px;
   background: var(--q-bg-chrome);
   border-block-start: 1px solid var(--q-border-subtle);
-  font-size: var(--q-text-xs);
+  font-size: var(--q-text-sm);
   color: var(--q-ink-secondary);
   flex-shrink: 0;
 }
@@ -429,10 +944,58 @@
   gap: 10px;
   overflow: hidden;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.statusSep {
+  color: var(--q-border-strong);
+}
+
+.statusLink {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted transparent;
+  text-underline-offset: 3px;
+}
+
+.statusLink:hover {
+  text-decoration-color: currentColor;
+}
+
+.statusWarnings {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 20px;
+  padding-inline: 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--q-warn-subtle);
+  color: var(--q-warn);
+  font: inherit;
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.statusWarnings:hover {
+  border-color: var(--q-warn);
+}
+
+.statusBusy {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--q-accent);
+  font-weight: 600;
 }
 
 .inspectorDrawer {
-  height: 220px;
+  height: 260px;
   background: var(--q-bg-surface);
   border-block-start: 1px solid var(--q-border-strong);
   display: flex;
@@ -449,16 +1012,23 @@
   gap: 8px;
 }
 
+.inspectorLabel {
+  margin-block-end: 4px;
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  color: var(--q-ink-secondary);
+}
+
 .diagRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 6px 10px;
+  padding: 8px 12px;
   border-radius: var(--q-radius-sm);
   background: var(--q-bg-surface-subtle);
   border: 1px solid var(--q-border-subtle);
-  font-size: var(--q-text-xs);
+  font-size: var(--q-text-sm);
 }
 
 /* Modals / Forms / Galleries */
@@ -571,4 +1141,438 @@
 
 .diffAfter {
   color: var(--q-ok);
+}
+
+/* Spinner used by busy states (inherits currentColor). */
+.spinner {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  animation: q-spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+/* Calm busy card floating over the canvas while slow work runs. */
+.busyOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--q-bg-canvas-overlay);
+  backdrop-filter: saturate(0.7);
+  animation: q-fade-in 220ms ease-out;
+}
+
+@keyframes q-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.busyCard {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  width: min(440px, 100%);
+  padding: 22px 24px;
+  border-radius: var(--q-radius-lg);
+  background: var(--q-bg-surface);
+  border: 1px solid var(--q-border-subtle);
+  box-shadow: var(--q-shadow-lg);
+}
+
+.busyMark {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  color: var(--q-accent);
+}
+
+.busyMark::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 3px solid var(--q-accent-subtle);
+  border-block-start-color: var(--q-accent);
+  border-inline-end-color: var(--q-gilt);
+  animation: q-spin 1s linear infinite;
+}
+
+.busyMark svg {
+  position: absolute;
+  inset: 12px;
+  width: 24px;
+  height: 24px;
+}
+
+.busyTitle {
+  margin: 0;
+  font-size: var(--q-text-lg);
+  font-weight: 650;
+  color: var(--q-ink-primary);
+}
+
+.busyElapsed {
+  margin-inline-start: 8px;
+  font-weight: 500;
+  font-size: var(--q-text-md);
+  color: var(--q-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.busyHint {
+  margin: 4px 0 0;
+  font-size: var(--q-text-sm);
+  color: var(--q-ink-secondary);
+}
+
+/* Oversize volume guidance: a floating card in the canvas corner (zero layout cost). */
+/* Anchored at the start edge: in a left-bound book the first spread's verso side is empty there. */
+.guidance {
+  position: absolute;
+  inset-block-start: 12px;
+  inset-inline-start: 12px;
+  z-index: 25;
+  width: min(340px, calc(100% - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 10px 12px 12px;
+  border-radius: var(--q-radius-md);
+  background: var(--q-warn-surface);
+  border: 1px solid var(--q-warn-border);
+  box-shadow: var(--q-shadow-md);
+}
+
+.guidanceHead {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.guidanceIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--q-warn-subtle);
+  color: var(--q-warn);
+  flex-shrink: 0;
+}
+
+.guidanceIcon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.guidanceTitle {
+  flex: 1;
+  min-width: 0;
+  margin: 2px 0 0;
+  font-size: var(--q-text-md);
+  font-weight: 650;
+  line-height: 1.3;
+  color: var(--q-ink-primary);
+}
+
+.guidanceSummary {
+  margin: 0;
+  font-size: var(--q-text-sm);
+  line-height: 1.4;
+  color: var(--q-ink-secondary);
+}
+
+.guidanceActions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-block-start: 2px;
+}
+
+.textLink {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--q-text-sm);
+  color: var(--q-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.textLink:hover {
+  color: var(--q-accent-hover);
+}
+
+.meterTrack {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--q-bg-active);
+  overflow: visible;
+}
+
+.meterFill {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  border-radius: 999px;
+  background: var(--q-warn);
+}
+
+.meterLimit {
+  position: absolute;
+  inset-block: -3px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--q-ink-primary);
+}
+
+/* Coach-mark Guided Tour: a dim mask with a hole around the taught control, plus a callout. */
+.tourLayer {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  pointer-events: none;
+}
+
+/* The hole: its giant shadow dims everything else; shadows take no clicks, so the UI stays live. */
+.tourHole {
+  position: fixed;
+  border-radius: var(--q-radius-md);
+  box-shadow:
+    0 0 0 2px var(--q-accent-fill),
+    0 0 0 6px var(--q-accent-subtle),
+    0 0 0 100vmax rgba(24, 16, 10, 0.42);
+  transition: top 220ms ease, left 220ms ease, width 220ms ease, height 220ms ease;
+  pointer-events: none;
+}
+
+.tourCard {
+  position: fixed;
+  width: min(400px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px 12px 18px;
+  border-radius: var(--q-radius-lg);
+  background: var(--q-bg-surface);
+  border: 1px solid var(--q-border-subtle);
+  box-shadow: var(--q-shadow-lg);
+  color: var(--q-ink-primary);
+  pointer-events: auto;
+  transition: top 220ms ease, left 220ms ease;
+  animation: q-fade-in 200ms ease-out;
+}
+
+/* Arrow pointing at the target (offset set inline via --tour-arrow). */
+.tourCard::before {
+  content: '';
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  background: var(--q-bg-surface);
+  border: 1px solid var(--q-border-subtle);
+  transform: rotate(45deg);
+  display: none;
+}
+
+.tourCard[data-placement='below']::before {
+  display: block;
+  top: -8px;
+  left: calc(var(--tour-arrow) - 7px);
+  border-right: 0;
+  border-bottom: 0;
+}
+
+.tourCard[data-placement='above']::before {
+  display: block;
+  bottom: -8px;
+  left: calc(var(--tour-arrow) - 7px);
+  border-left: 0;
+  border-top: 0;
+}
+
+.tourCard[data-placement='right']::before {
+  display: block;
+  left: -8px;
+  top: calc(var(--tour-arrow) - 7px);
+  border-top: 0;
+  border-right: 0;
+}
+
+.tourCard[data-placement='left']::before {
+  display: block;
+  right: -8px;
+  top: calc(var(--tour-arrow) - 7px);
+  border-bottom: 0;
+  border-left: 0;
+}
+
+.tourCardHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tourClose {
+  margin-inline-start: auto;
+  margin-inline-end: -6px;
+}
+
+.tourEyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--q-text-xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--q-accent);
+  white-space: nowrap;
+}
+
+.tourDots {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.tourDot {
+  width: 18px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--q-border-strong);
+}
+
+.tourDotDone {
+  background: var(--q-accent);
+  opacity: 0.55;
+}
+
+.tourDotCurrent {
+  background: var(--q-accent);
+}
+
+.tourTitle {
+  margin: 0;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-lg);
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--q-ink-primary);
+}
+
+.tourBody {
+  margin: 0;
+  font-size: var(--q-text-sm);
+  line-height: 1.5;
+  color: var(--q-ink-secondary);
+}
+
+.tourActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-start: 4px;
+}
+
+.tourNav {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-block-start: 2px;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--q-border-subtle);
+}
+
+
+/* Dashed fold guide down the middle of an imposed 2-up sheet. */
+.foldGuide {
+  position: absolute;
+  inset-block: 0;
+  left: 50%;
+  width: 0;
+  border-inline-start: 1px dashed var(--q-accent);
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.foldGuide span {
+  position: absolute;
+  top: -15px;
+  line-height: 14px;
+  transform: translateX(-50%);
+  font-size: var(--q-text-xs);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--q-accent);
+}
+
+.inlineBanner {
+  margin: 12px 16px 0;
+  flex-shrink: 0;
+}
+
+/* Centered empty-state card (imposed view before imposing, etc.). */
+.emptyCard {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  max-width: 520px;
+  padding: 36px 40px;
+  border-radius: var(--q-radius-lg);
+  background: var(--q-bg-surface);
+  border: 1px solid var(--q-border-subtle);
+  box-shadow: var(--q-shadow-md);
+}
+
+.emptyCardIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: var(--q-accent-subtle);
+  color: var(--q-accent);
+}
+
+.emptyCardIcon svg {
+  width: 28px;
+  height: 28px;
+}
+
+.emptyCardTitle {
+  margin: 0;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-xl);
+  color: var(--q-ink-primary);
+}
+
+.emptyCardBody {
+  margin: 0 0 6px;
+  font-size: var(--q-text-md);
+  line-height: 1.55;
+  color: var(--q-ink-secondary);
+}
+
+/* Rendered pages (PDF canvas / Typst SVG): dimmed slightly in dark mode so paper does not glare. */
+.paperSlot > *,
+.sheetFrame canvas {
+  filter: var(--q-paper-filter);
 }

@@ -1,6 +1,8 @@
 use wasm_bindgen::prelude::*;
 
 use quire_core::error::{SessionError, format_error_chain};
+use quire_core::images::validate_image_bytes;
+use quire_core::importer::Importer;
 use quire_core::impose::ImpositionSpec;
 use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
 use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch};
@@ -22,6 +24,7 @@ pub fn quire_version() -> String {
 #[wasm_bindgen]
 pub struct WasmQuireSession {
     inner: QuireSession,
+    last_imposed: Option<(u32, Vec<u8>)>,
 }
 
 #[wasm_bindgen]
@@ -30,6 +33,7 @@ impl WasmQuireSession {
     pub fn new() -> Self {
         Self {
             inner: QuireSession::new(),
+            last_imposed: None,
         }
     }
 
@@ -43,6 +47,10 @@ impl WasmQuireSession {
         self.inner.add_user_font_bytes(name, font_bytes.to_vec())
     }
 
+    pub fn clear_fonts(&mut self) {
+        self.inner.clear_fonts();
+    }
+
     pub fn font_families(&self) -> Result<String, JsValue> {
         serde_json::to_string(&self.inner.font_families())
             .map_err(|e| JsValue::from_str(&e.to_string()))
@@ -50,6 +58,12 @@ impl WasmQuireSession {
 
     pub fn has_project(&self) -> bool {
         self.inner.has_project()
+    }
+
+    pub fn validate_image_asset(&self, mime: &str, bytes: &[u8]) -> Result<(), JsValue> {
+        validate_image_bytes(mime, bytes)
+            .map(|_| ())
+            .map_err(|e| session_err(SessionError::InvalidInput(e)))
     }
 
     pub fn add_custom_asset(
@@ -63,6 +77,22 @@ impl WasmQuireSession {
             .add_custom_asset(id, mime, bytes.to_vec())
             .map_err(session_err)?;
         Ok(aid.0)
+    }
+
+    pub fn ensure_custom_asset(
+        &mut self,
+        id: &str,
+        mime: &str,
+        bytes: &[u8],
+    ) -> Result<(), JsValue> {
+        validate_image_bytes(mime, bytes)
+            .map_err(|e| session_err(SessionError::InvalidInput(e)))?;
+        self.inner.ensure_custom_asset(id, mime, bytes.to_vec());
+        Ok(())
+    }
+
+    pub fn remove_custom_asset(&mut self, id: &str) -> bool {
+        self.inner.remove_custom_asset(&AssetId(id.to_string()))
     }
 
     pub fn custom_asset_ids(&self) -> Result<String, JsValue> {
@@ -85,9 +115,32 @@ impl WasmQuireSession {
     }
 
     pub fn import_epub(&mut self, epub_bytes: &[u8]) -> Result<String, JsValue> {
+        self.import_epub_named("book.epub", epub_bytes)
+    }
+
+    /// Validates filename/magic header identically to the native MCP `import_source` path
+    /// and records pre-parse rejections into the privacy-safe engine trace buffer.
+    pub fn import_epub_named(
+        &mut self,
+        filename: &str,
+        epub_bytes: &[u8],
+    ) -> Result<String, JsValue> {
+        let head = &epub_bytes[..epub_bytes.len().min(64)];
+        let epub = EpubImporter;
+        if !epub.can_import(filename, head) {
+            let msg = if filename.to_ascii_lowercase().ends_with(".epub") {
+                format!("file '{filename}' is named .epub but is not a valid ZIP/EPUB archive")
+            } else {
+                format!("unsupported source format for '{filename}' (v1 supports .epub)")
+            };
+            let err = SessionError::InvalidInput(msg);
+            self.inner.record_trace_error("import_source", &err);
+            return Err(session_err(err));
+        }
+        self.last_imposed = None;
         let report = self
             .inner
-            .import_source(&EpubImporter, epub_bytes)
+            .import_source(&epub, epub_bytes)
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -387,6 +440,28 @@ impl WasmQuireSession {
     pub fn impose_pdf(&mut self, volume_id: u32) -> Result<Vec<u8>, JsValue> {
         let imposed = self.inner.impose_volume(volume_id).map_err(session_err)?;
         Ok(imposed.pdf_bytes)
+    }
+
+    /// Imposes a volume and returns full metadata JSON (`output_pdf_pages`, `scale_factor`,
+    /// `warnings`, `plan`) matching the native MCP `impose_pdf` response; retrieve the PDF
+    /// bytes via `last_imposed_pdf(volume_id)`.
+    pub fn impose_volume(&mut self, volume_id: u32) -> Result<String, JsValue> {
+        let imposed = self.inner.impose_volume(volume_id).map_err(session_err)?;
+        let meta = serde_json::json!({
+            "output_pdf_pages": imposed.output_pdf_pages,
+            "scale_factor": imposed.scale_factor,
+            "warnings": imposed.warnings,
+            "plan": imposed.plan,
+        });
+        self.last_imposed = Some((volume_id, imposed.pdf_bytes));
+        serde_json::to_string(&meta).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn last_imposed_pdf(&self, volume_id: u32) -> Result<Vec<u8>, JsValue> {
+        match &self.last_imposed {
+            Some((vid, bytes)) if *vid == volume_id => Ok(bytes.clone()),
+            _ => Err(JsValue::from_str("volume has not been imposed yet")),
+        }
     }
 
     pub fn calibration_sheet_pdf(&mut self, volume_id: Option<u32>) -> Result<Vec<u8>, JsValue> {

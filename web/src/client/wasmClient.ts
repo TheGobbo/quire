@@ -1,3 +1,8 @@
+import {
+  deleteBrowserAsset,
+  loadBrowserAssets,
+  saveBrowserAsset,
+} from './browserAssetStore';
 import type {
   AssetBinary,
   BookDiagnostics,
@@ -91,6 +96,20 @@ export class WasmWorkerQuireClient implements QuireClient {
 
     const res = await this.call<{ version: string }>('init');
     this.info = { ...this.info, version: res.version };
+    const saved = await loadBrowserAssets();
+    if (saved.length > 0) {
+      const copies = saved.map((a) => ({
+        category: a.category,
+        id: a.id,
+        mime: a.mime,
+        bytes: new Uint8Array(a.bytes),
+      }));
+      await this.call(
+        'hydrateBrowserAssets',
+        [copies],
+        copies.map((c) => c.bytes.buffer),
+      );
+    }
     return this.info;
   }
 
@@ -118,9 +137,9 @@ export class WasmWorkerQuireClient implements QuireClient {
     });
   }
 
-  importEpub(_filename: string, bytes: Uint8Array): Promise<StructureReport> {
+  importEpub(filename: string, bytes: Uint8Array): Promise<StructureReport> {
     const copy = new Uint8Array(bytes);
-    return this.call('importEpub', [copy], [copy.buffer]);
+    return this.call('importEpub', [filename, copy], [copy.buffer]);
   }
 
   inspectStructure(offset = 0, limit = 200): Promise<StructureReport> {
@@ -267,23 +286,36 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('listFontFamilies');
   }
 
-  registerUserFont(filename: string, bytes: Uint8Array): Promise<string[]> {
+  async registerUserFont(filename: string, bytes: Uint8Array): Promise<string[]> {
     const copy = new Uint8Array(bytes);
-    return this.call('registerUserFont', [filename, copy], [copy.buffer]);
+    const families = await this.call<string[]>('registerUserFont', [filename, copy], [copy.buffer]);
+    await saveBrowserAsset('fonts', filename, 'font/ttf', bytes);
+    return families;
   }
 
-  registerCraftAsset(
+  async registerCraftAsset(
     category: 'initials' | 'ornaments',
     assetId: string,
     filename: string,
     bytes: Uint8Array,
   ): Promise<void> {
+    const mime = guessImageMime(filename);
     const copy = new Uint8Array(bytes);
-    return this.call('registerCraftAsset', [category, assetId, guessImageMime(filename), copy], [copy.buffer]);
+    await this.call('registerCraftAsset', [category, assetId, mime, copy], [copy.buffer]);
+    await saveBrowserAsset(category, assetId, mime, bytes);
   }
 
   listLocalAssets(): Promise<LocalAssetListing> {
     return this.call('listLocalAssets');
+  }
+
+  async removeLocalAsset(
+    category: 'fonts' | 'initials' | 'ornaments',
+    assetId: string,
+  ): Promise<boolean> {
+    const removed = await this.call<boolean>('removeLocalAsset', [category, assetId]);
+    await deleteBrowserAsset(category, assetId);
+    return removed;
   }
 
   getTraces(clear = false): Promise<unknown> {

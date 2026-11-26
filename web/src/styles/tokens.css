@@ -9,58 +9,76 @@
 :root[data-theme='light'] {
   color-scheme: light;
 
-  /* Surfaces */
-  --q-bg-workbench: #ebe6dc;
-  --q-bg-chrome: #f3efe7;
-  --q-bg-ribbon: #faf8f4;
-  --q-bg-surface: #ffffff;
-  --q-bg-surface-subtle: #f5f2eb;
-  --q-bg-hover: #eae4d9;
-  --q-bg-active: #e2dacb;
-  --q-bg-input: #ffffff;
+  /* Surfaces — warm linen workbench, vellum chrome */
+  --q-bg-workbench: #e8e1d3;
+  --q-bg-chrome: #f3eee5;
+  --q-bg-ribbon: #fbf8f2;
+  --q-bg-surface: #fffefb;
+  --q-bg-surface-subtle: #f6f2ea;
+  --q-bg-hover: #ece5d8;
+  --q-bg-active: #e3d9c7;
+  --q-bg-input: #fffefb;
   --q-bg-backdrop: rgba(24, 21, 18, 0.45);
-  --q-bg-paper: #fffdf9;
+  --q-bg-paper: #fffdf8;
+  --q-bg-canvas-overlay: rgba(232, 225, 211, 0.72);
 
   /* Ink / Text */
-  --q-ink-primary: #1f1d1a;
-  --q-ink-secondary: #59534b;
-  --q-ink-muted: #7d766b;
-  --q-ink-on-accent: #fffdf9;
+  --q-ink-primary: #221d18;
+  --q-ink-secondary: #574e44;
+  --q-ink-muted: #786e62;
+  --q-ink-on-accent: #fffdf8;
 
   /* Borders */
-  --q-border-subtle: #dfd8cc;
-  --q-border-strong: #c6bdb0;
-  --q-border-focus: #9e3a28;
+  --q-border-subtle: #ddd4c4;
+  --q-border-strong: #c2b6a3;
+  --q-border-focus: #8f2f22;
 
-  /* Craft Accent (Oxblood / Terracotta Buckram) */
-  --q-accent: #9e3a28;
-  --q-accent-hover: #852e1f;
-  --q-accent-subtle: rgba(158, 58, 40, 0.11);
+  /* Craft Accent (Oxblood crimson buckram) */
+  --q-accent: #8f2f22;
+  --q-accent-hover: #77251a;
+  --q-accent-subtle: rgba(143, 47, 34, 0.1);
+  --q-accent-strong-subtle: rgba(143, 47, 34, 0.18);
+  /* Filled surfaces (primary buttons, switches) carrying --q-ink-on-accent text. */
+  --q-accent-fill: #8f2f22;
+  --q-accent-fill-hover: #77251a;
+  /* Gilt thread used for progress and tour highlights */
+  --q-gilt: #b5832a;
 
   /* Semantic Status */
   --q-ok: #2d6a4f;
   --q-ok-subtle: rgba(45, 106, 79, 0.12);
-  --q-warn: #a4600e;
-  --q-warn-subtle: rgba(164, 96, 14, 0.13);
+  --q-warn: #94560b;
+  --q-warn-subtle: rgba(181, 110, 20, 0.13);
+  --q-warn-surface: #fbf1dc;
+  --q-warn-border: #e2c48c;
   --q-danger: #b42318;
   --q-danger-subtle: rgba(180, 35, 24, 0.12);
 
   /* Elevation */
-  --q-shadow-sm: 0 1px 2px rgba(28, 24, 18, 0.08);
-  --q-shadow-md: 0 6px 20px rgba(28, 24, 18, 0.12);
-  --q-shadow-paper: 0 2px 6px rgba(28, 24, 18, 0.12), 0 10px 28px rgba(28, 24, 18, 0.1);
+  --q-shadow-sm: 0 1px 2px rgba(40, 30, 18, 0.08);
+  --q-shadow-md: 0 8px 24px rgba(40, 30, 18, 0.14);
+  --q-shadow-lg: 0 18px 48px rgba(40, 30, 18, 0.2);
+  --q-shadow-paper: 0 1px 2px rgba(40, 30, 18, 0.1), 0 12px 32px rgba(40, 30, 18, 0.16);
   --q-shadow-gutter: inset 0 0 16px rgba(28, 24, 18, 0.14);
+  /* Spine gutter shading on facing pages, and the stacked fore-edge of the book block */
+  --q-gutter-shade: rgba(54, 40, 24, 0.2);
+  --q-page-edge: #ece5d6;
+  --q-page-edge-line: rgba(80, 64, 44, 0.16);
+  /* Soft light pooling behind the open book, and how rendered paper is shown. */
+  --q-stage-glow: rgba(255, 255, 255, 0.22);
+  --q-paper-filter: none;
 
   /* Typography */
   --q-font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
   --q-font-serif: 'Liberation Serif', Georgia, 'Times New Roman', serif;
   --q-font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
 
-  --q-text-xs: 0.72rem;
-  --q-text-sm: 0.8125rem;
-  --q-text-md: 0.875rem;
-  --q-text-lg: 1.05rem;
-  --q-text-xl: 1.35rem;
+  --q-text-xs: 0.7857rem;
+  --q-text-sm: 0.8571rem;
+  --q-text-md: 0.9286rem;
+  --q-text-lg: 1.0714rem;
+  --q-text-xl: 1.4286rem;
+  --q-text-display: 1.857rem;
 
   /* Spacing & Geometry */
   --q-space-1: 4px;
@@ -68,60 +86,77 @@
   --q-space-3: 12px;
   --q-space-4: 16px;
   --q-space-5: 24px;
+  --q-space-6: 32px;
 
-  --q-radius-xs: 3px;
-  --q-radius-sm: 5px;
-  --q-radius-md: 8px;
-  --q-radius-lg: 12px;
+  --q-radius-xs: 4px;
+  --q-radius-sm: 6px;
+  --q-radius-md: 10px;
+  --q-radius-lg: 14px;
 
   --q-topbar-h: 40px;
-  --q-ribbon-tabs-h: 32px;
-  --q-ribbon-panel-h: 82px;
-  --q-statusbar-h: 28px;
+  --q-ribbon-tabs-h: 30px;
+  --q-ribbon-panel-h: 86px;
+  --q-statusbar-h: 26px;
+  --q-leftpane-w: 260px;
+  --q-tree-row-h: 28px;
 }
 
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  /* Surfaces */
-  --q-bg-workbench: #12110f;
-  --q-bg-chrome: #1a1815;
-  --q-bg-ribbon: #22201c;
-  --q-bg-surface: #26231f;
-  --q-bg-surface-subtle: #1e1c18;
-  --q-bg-hover: #2f2b26;
-  --q-bg-active: #39342d;
-  --q-bg-input: #171513;
-  --q-bg-backdrop: rgba(8, 7, 6, 0.68);
-  --q-bg-paper: #fdfbf6;
+  /* Surfaces — warm charcoal & espresso */
+  --q-bg-workbench: #15110e;
+  --q-bg-chrome: #1e1915;
+  --q-bg-ribbon: #28211c;
+  --q-bg-surface: #2c251f;
+  --q-bg-surface-subtle: #231d18;
+  --q-bg-hover: #352c25;
+  --q-bg-active: #41362d;
+  --q-bg-input: #1a1512;
+  --q-bg-backdrop: rgba(8, 6, 5, 0.68);
+  --q-bg-paper: #fbf8f1;
+  --q-bg-canvas-overlay: rgba(21, 17, 14, 0.72);
 
   /* Ink / Text */
-  --q-ink-primary: #efeae0;
-  --q-ink-secondary: #b4aba0;
-  --q-ink-muted: #847c71;
-  --q-ink-on-accent: #fffdf9;
+  --q-ink-primary: #f1ebe1;
+  --q-ink-secondary: #c2b7a8;
+  --q-ink-muted: #968b7d;
+  --q-ink-on-accent: #fffaf3;
 
   /* Borders */
-  --q-border-subtle: #332f29;
-  --q-border-strong: #4a443b;
-  --q-border-focus: #df745c;
+  --q-border-subtle: #3a3129;
+  --q-border-strong: #55493d;
+  --q-border-focus: #ec8a62;
 
-  /* Craft Accent */
-  --q-accent: #d46a52;
-  --q-accent-hover: #e27e67;
-  --q-accent-subtle: rgba(212, 106, 82, 0.18);
+  /* Craft Accent — amber crimson */
+  --q-accent: #e07a55;
+  --q-accent-hover: #ea8f6c;
+  --q-accent-subtle: rgba(224, 122, 85, 0.16);
+  --q-accent-strong-subtle: rgba(224, 122, 85, 0.26);
+  /* Deeper crimson keeps white labels above 4.5:1 on filled controls. */
+  --q-accent-fill: #ad4129;
+  --q-accent-fill-hover: #bf4d33;
+  --q-gilt: #e0ac4e;
 
   /* Semantic Status */
-  --q-ok: #52b788;
-  --q-ok-subtle: rgba(82, 183, 136, 0.16);
-  --q-warn: #e9a23b;
-  --q-warn-subtle: rgba(233, 162, 59, 0.18);
-  --q-danger: #f0655b;
-  --q-danger-subtle: rgba(240, 101, 91, 0.18);
+  --q-ok: #5cc092;
+  --q-ok-subtle: rgba(92, 192, 146, 0.16);
+  --q-warn: #eab05a;
+  --q-warn-subtle: rgba(234, 176, 90, 0.16);
+  --q-warn-surface: #33281a;
+  --q-warn-border: #6b532c;
+  --q-danger: #f2766b;
+  --q-danger-subtle: rgba(242, 118, 107, 0.18);
 
   /* Elevation */
-  --q-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --q-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.5);
-  --q-shadow-paper: 0 3px 10px rgba(0, 0, 0, 0.45), 0 14px 36px rgba(0, 0, 0, 0.45);
+  --q-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --q-shadow-md: 0 10px 28px rgba(0, 0, 0, 0.5);
+  --q-shadow-lg: 0 20px 52px rgba(0, 0, 0, 0.6);
+  --q-shadow-paper: 0 2px 6px rgba(0, 0, 0, 0.45), 0 16px 40px rgba(0, 0, 0, 0.5);
   --q-shadow-gutter: inset 0 0 16px rgba(28, 24, 18, 0.18);
+  --q-gutter-shade: rgba(54, 40, 24, 0.24);
+  --q-page-edge: #ddd5c6;
+  --q-page-edge-line: rgba(60, 46, 30, 0.28);
+  --q-stage-glow: transparent;
+  --q-paper-filter: brightness(0.9) sepia(0.08);
 }

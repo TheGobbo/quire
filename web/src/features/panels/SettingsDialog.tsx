@@ -1,5 +1,6 @@
-import { Check, Copy, Download, RefreshCw } from '@/ui/icons';
-import { useState } from 'react';
+import { Check, Copy, Download, RefreshCw, Trash2 } from '@/ui/icons';
+import { useEffect, useState } from 'react';
+import { buildDiagnosticReport } from '@/client/diagnosticReport';
 import {
   compareCalVer,
   DEFAULT_RELEASE_MANIFEST_URL,
@@ -13,9 +14,21 @@ import { type ThemePreference, useTheme } from '@/theme/ThemeProvider';
 import { QBadge, QButton, QDialog, QSegmentedControl, QSelect, QSeparator } from '@/ui';
 
 export function SettingsDialog() {
-  const { t, locale, locales, setLocale } = useI18n();
+  const { t, tp, formatDate, locale, locales, setLocale } = useI18n();
   const { preference, setPreference } = useTheme();
-  const { runtime, settingsOpen, setSettingsOpen, setRoute, pushToast } = useStudio();
+  const {
+    runtime,
+    structure,
+    settingsOpen,
+    setSettingsOpen,
+    setRoute,
+    pushToast,
+    problemLog,
+    clearProblemLog,
+    getTraces,
+    settingsFocus,
+    setSettingsFocus,
+  } = useStudio();
 
   const [checking, setChecking] = useState(false);
   const [updateState, setUpdateState] = useState<
@@ -51,6 +64,55 @@ export function SettingsDialog() {
     } catch {
       pushToast('warn', 'Clipboard unavailable');
     }
+  };
+
+  // Opening from an error toast's "Details" scrolls straight to Diagnostics.
+  useEffect(() => {
+    if (!settingsOpen || settingsFocus !== 'diagnostics') return;
+    const frame = window.requestAnimationFrame(() => {
+      document
+        .querySelector('[data-testid="settings-diagnostics"]')
+        ?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      setSettingsFocus(null);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [settingsOpen, settingsFocus, setSettingsFocus]);
+
+  const importWarningCount =
+    (structure?.import_warnings?.length ?? 0) + (structure?.warnings?.length ?? 0);
+
+  const makeReport = async () =>
+    buildDiagnosticReport({
+      runtime,
+      structure,
+      problems: problemLog,
+      traces: (await getTraces(false)) ?? '(engine traces unavailable: the engine did not answer)',
+      now: new Date(),
+      userAgent: navigator.userAgent,
+    });
+
+  const handleCopyReport = async () => {
+    const report = await makeReport();
+    try {
+      await navigator.clipboard.writeText(report);
+      setCopiedKey('report');
+      pushToast('ok', t('settings.reportCopied'));
+      window.setTimeout(() => setCopiedKey(null), 1800);
+    } catch {
+      pushToast('warn', 'Clipboard unavailable');
+    }
+  };
+
+  const handleSaveReport = async () => {
+    const report = await makeReport();
+    const url = URL.createObjectURL(new Blob([report], { type: 'text/plain' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `quire-diagnostics-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
 
   const handleCheckUpdates = async () => {
@@ -200,6 +262,81 @@ export function SettingsDialog() {
             </section>
           </>
         )}
+
+        <QSeparator />
+
+        {/* Diagnostics: copyable report for failed imports / compiles */}
+        <section
+          style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+          data-testid="settings-diagnostics"
+        >
+          <div className={styles.blockCardHeader}>
+            <div>
+              <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.diagnostics')}</strong>
+              <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>
+                {t('settings.diagnosticsHint')}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+              <QButton
+                variant="primary"
+                size="sm"
+                testId="settings-copy-report"
+                icon={copiedKey === 'report' ? <Check size={13} /> : <Copy size={13} />}
+                onClick={() => void handleCopyReport()}
+              >
+                {t('settings.copyReport')}
+              </QButton>
+              <QButton
+                variant="secondary"
+                size="sm"
+                testId="settings-save-report"
+                icon={<Download size={13} />}
+                onClick={() => void handleSaveReport()}
+              >
+                {t('settings.saveReport')}
+              </QButton>
+            </div>
+          </div>
+
+          <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>
+            {problemLog.length > 0
+              ? tp('settings.diagnosticsCount', problemLog.length)
+              : t('settings.diagnosticsEmpty')}
+            {importWarningCount > 0 && <> · {tp('settings.diagnosticsWarnings', importWarningCount)}</>}
+          </div>
+
+          {problemLog.length > 0 && (
+            <div className={styles.diffList} data-testid="settings-problem-log">
+              {problemLog.slice(0, 8).map((p) => (
+                <div key={p.id} className={styles.diffItem}>
+                  <span>
+                    <span className="q-mono">{formatDate(Math.floor(p.at / 1000))}</span>
+                    {p.context ? ` · ${p.context}` : ''}
+                  </span>
+                  <strong>{p.message}</strong>
+                  <details>
+                    <summary>{t('settings.diagnosticsEngineText')}</summary>
+                    <pre className={styles.codeBlock} style={{ whiteSpace: 'pre-wrap' }}>
+                      {p.raw}
+                    </pre>
+                  </details>
+                </div>
+              ))}
+              <div>
+                <QButton
+                  variant="ghost"
+                  size="xs"
+                  icon={<Trash2 size={13} />}
+                  testId="settings-clear-problems"
+                  onClick={clearProblemLog}
+                >
+                  {t('settings.clearProblems')}
+                </QButton>
+              </div>
+            </div>
+          )}
+        </section>
 
         <QSeparator />
 

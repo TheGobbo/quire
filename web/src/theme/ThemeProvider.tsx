@@ -8,7 +8,7 @@ interface ThemeContextValue {
   resolved: ResolvedTheme;
   setPreference: (pref: ThemePreference) => void;
   toggle: () => void;
-  attachNativeThemeCss: (enabled: boolean) => void;
+  attachNativeThemeCss: (enabled: boolean, authToken?: string) => void;
 }
 
 const STORAGE_KEY = 'quire.theme';
@@ -38,7 +38,10 @@ function getSystemTheme(): ResolvedTheme {
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [preference, setPreferenceState] = useState<ThemePreference>(readInitialPreference);
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(getSystemTheme);
-  const [nativeCssEnabled, setNativeCssEnabled] = useState(false);
+  const [nativeCssConfig, setNativeCssConfig] = useState<{
+    enabled: boolean;
+    authToken?: string;
+  }>({ enabled: false });
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -56,9 +59,31 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const existing = document.getElementById(NATIVE_THEME_LINK_ID);
-    if (!nativeCssEnabled) {
+    if (!nativeCssConfig.enabled) {
       existing?.remove();
       return;
+    }
+    if (nativeCssConfig.authToken) {
+      let cancelled = false;
+      fetch('/api/theme.css', {
+        headers: { Authorization: `Bearer ${nativeCssConfig.authToken}` },
+      })
+        .then(async (resp) => {
+          if (cancelled || resp.status !== 200) return;
+          const css = await resp.text();
+          if (cancelled || !css.trim()) return;
+          document.getElementById(NATIVE_THEME_LINK_ID)?.remove();
+          const style = document.createElement('style');
+          style.id = NATIVE_THEME_LINK_ID;
+          style.textContent = css;
+          document.head.appendChild(style);
+        })
+        .catch(() => {
+          // Optional theme file unavailable.
+        });
+      return () => {
+        cancelled = true;
+      };
     }
     if (!existing) {
       const link = document.createElement('link');
@@ -67,7 +92,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       link.href = '/api/theme.css';
       document.head.appendChild(link);
     }
-  }, [nativeCssEnabled]);
+  }, [nativeCssConfig]);
 
   const setPreference = useCallback((pref: ThemePreference) => {
     setPreferenceState(pref);
@@ -82,8 +107,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     setPreference(resolved === 'dark' ? 'light' : 'dark');
   }, [resolved, setPreference]);
 
-  const attachNativeThemeCss = useCallback((enabled: boolean) => {
-    setNativeCssEnabled(enabled);
+  const attachNativeThemeCss = useCallback((enabled: boolean, authToken?: string) => {
+    setNativeCssConfig({ enabled, authToken });
   }, []);
 
   const value = useMemo<ThemeContextValue>(

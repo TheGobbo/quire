@@ -1,15 +1,4 @@
-import {
-  BookMarked,
-  Download,
-  FileDown,
-  FolderOpen,
-  Layers,
-  Palette,
-  Ruler,
-  Save,
-  Settings,
-  Upload,
-} from '@/ui/icons';
+import { BookMarked, FileDown, FolderOpen, GraduationCap, Palette, Save, Upload } from '@/ui/icons';
 import { useRef } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
@@ -18,19 +7,15 @@ import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 export function FileTab() {
   const { t } = useI18n();
   const {
-    runtime,
     structure,
     importEpub,
     loadArchive,
     exportArchive,
-    saveToBookshelf,
     setBookshelfOpen,
     setAssetsOpen,
-    setSettingsOpen,
-    setRoute,
     downloadReadingPdf,
-    imposeActiveVolume,
-    downloadCalibrationSheet,
+    requestTutorial,
+    busyLabel,
   } = useStudio();
   const epubRef = useRef<HTMLInputElement | null>(null);
   const archiveRef = useRef<HTMLInputElement | null>(null);
@@ -63,7 +48,7 @@ export function FileTab() {
         }}
       />
 
-      <QToolbarGroup label={t('file.group.source')}>
+      <QToolbarGroup label={t('file.group.project')}>
         <QButton
           variant="ribbon"
           icon={<Upload size={17} />}
@@ -89,11 +74,6 @@ export function FileTab() {
         >
           {t('file.exportArchive')}
         </QButton>
-      </QToolbarGroup>
-
-      <QToolbarSeparator />
-
-      <QToolbarGroup label={t('file.group.bookshelf')}>
         <QButton
           variant="ribbon"
           icon={<BookMarked size={17} />}
@@ -102,17 +82,6 @@ export function FileTab() {
         >
           {t('file.bookshelfOpen')}
         </QButton>
-        {runtime?.capabilities.bookshelf && (
-          <QButton
-            variant="ribbon"
-            icon={<Save size={17} />}
-            disabled={!hasProject}
-            testId="ribbon-save-bookshelf"
-            onClick={() => void saveToBookshelf()}
-          >
-            {t('file.bookshelfSave')}
-          </QButton>
-        )}
       </QToolbarGroup>
 
       <QToolbarSeparator />
@@ -126,23 +95,6 @@ export function FileTab() {
           onClick={downloadReadingPdf}
         >
           {t('file.exportReadingPdf')}
-        </QButton>
-        <QButton
-          variant="ribbon"
-          icon={<Layers size={17} />}
-          disabled={!hasProject}
-          testId="ribbon-export-imposed-pdf"
-          onClick={() => void imposeActiveVolume(true)}
-        >
-          {t('file.exportImposedPdf')}
-        </QButton>
-        <QButton
-          variant="ribbon"
-          icon={<Ruler size={17} />}
-          testId="ribbon-export-calibration"
-          onClick={downloadCalibrationSheet}
-        >
-          {t('file.exportCalibration')}
         </QButton>
       </QToolbarGroup>
 
@@ -161,22 +113,15 @@ export function FileTab() {
 
       <QToolbarSeparator />
 
-      <QToolbarGroup label={t('file.group.studio')}>
+      <QToolbarGroup label={t('file.group.help')}>
         <QButton
           variant="ribbon"
-          icon={<Settings size={17} />}
-          testId="ribbon-open-settings"
-          onClick={() => setSettingsOpen(true)}
+          icon={<GraduationCap size={17} />}
+          disabled={Boolean(busyLabel)}
+          testId="ribbon-tutorial-book"
+          onClick={requestTutorial}
         >
-          {t('file.settings')}
-        </QButton>
-        <QButton
-          variant="ribbon"
-          icon={<Download size={17} />}
-          testId="ribbon-open-download"
-          onClick={() => setRoute('download')}
-        >
-          {t('file.downloadNative')}
+          {t('file.tutorialBook')}
         </QButton>
       </QToolbarGroup>
     </QToolbar>

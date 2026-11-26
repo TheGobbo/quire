@@ -6,6 +6,7 @@ import {
   NumberInputIncrement,
 } from '@ui-sdk/react/number-input';
 import { useId } from 'react';
+import { ChevronDown, ChevronUp } from './icons';
 import styles from './ui.module.css';
 
 export interface QNumberInputProps {
@@ -69,7 +70,7 @@ export function QNumberInput({
           {label}
         </label>
       )}
-      <NumberInputGroup className={styles.numGroup}>
+      <NumberInputGroup className={styles.numGroup} title={ariaLabel ?? label}>
         <NumberInputControl
           id={id}
           aria-label={ariaLabel ?? label}
@@ -78,18 +79,20 @@ export function QNumberInput({
           style={width ? { width } : undefined}
         />
         {unit && <span className={styles.numUnit}>{unit}</span>}
-        <NumberInputDecrement
-          aria-label={`Decrease ${ariaLabel ?? label ?? 'value'}`}
-          className={styles.numStepBtn}
-        >
-          −
-        </NumberInputDecrement>
-        <NumberInputIncrement
-          aria-label={`Increase ${ariaLabel ?? label ?? 'value'}`}
-          className={styles.numStepBtn}
-        >
-          +
-        </NumberInputIncrement>
+        <span className={styles.numSteppers}>
+          <NumberInputIncrement
+            aria-label={`Increase ${ariaLabel ?? label ?? 'value'}`}
+            className={styles.numStepBtn}
+          >
+            <ChevronUp size={11} strokeWidth={2.5} aria-hidden="true" />
+          </NumberInputIncrement>
+          <NumberInputDecrement
+            aria-label={`Decrease ${ariaLabel ?? label ?? 'value'}`}
+            className={styles.numStepBtn}
+          >
+            <ChevronDown size={11} strokeWidth={2.5} aria-hidden="true" />
+          </NumberInputDecrement>
+        </span>
       </NumberInputGroup>
     </NumberInput>
   );

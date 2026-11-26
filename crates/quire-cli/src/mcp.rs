@@ -251,14 +251,19 @@ impl McpServer {
                 let epub = EpubImporter;
                 let importer: &dyn Importer = if epub.can_import(&filename, head) {
                     &epub
-                } else if filename.to_ascii_lowercase().ends_with(".epub") {
-                    return Err(format!(
-                        "file '{filename}' is named .epub but is not a valid ZIP/EPUB archive"
-                    ));
                 } else {
-                    return Err(format!(
-                        "unsupported source format for '{filename}' (v1 supports .epub)"
-                    ));
+                    let msg = if filename.to_ascii_lowercase().ends_with(".epub") {
+                        format!(
+                            "file '{filename}' is named .epub but is not a valid ZIP/EPUB archive"
+                        )
+                    } else {
+                        format!("unsupported source format for '{filename}' (v1 supports .epub)")
+                    };
+                    self.session.record_trace_error(
+                        "import_source",
+                        &quire_core::error::SessionError::InvalidInput(msg.clone()),
+                    );
+                    return Err(msg);
                 };
                 let report = self
                     .session

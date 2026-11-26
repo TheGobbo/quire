@@ -28,13 +28,20 @@ export function QToolbarGroup({
   label,
   children,
   disabled,
+  pinned = false,
 }: {
   label: string;
   children: React.ReactNode;
   disabled?: boolean;
+  /** Keep this group visible at the trailing edge when the ribbon must scroll. */
+  pinned?: boolean;
 }) {
   return (
-    <ToolbarGroup disabled={disabled} data-q-slot="ribbon-group" className={styles.toolbarGroup}>
+    <ToolbarGroup
+      disabled={disabled}
+      data-q-slot="ribbon-group"
+      className={`${styles.toolbarGroup} ${pinned ? styles.toolbarGroupPinned : ''}`}
+    >
       <div className={styles.toolbarGroupBody}>{children}</div>
       <div className={styles.toolbarGroupLabel}>{label}</div>
     </ToolbarGroup>

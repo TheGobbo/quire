@@ -1,41 +1,77 @@
-import { useI18n } from '@/i18n';
+import { useRef } from 'react';
+import { TopBarEnd, TopBarStart } from '@/components/TopBar';
+import styles from '@/components/studio.module.css';
+import { type MessageKey, useI18n } from '@/i18n';
 import { type RibbonTabId, useStudio } from '@/state/studioStore';
+import { ChevronUp } from '@/ui/icons';
 import { QTabs, QTabsList, QTabsPanel, QTabsTab } from '@/ui';
 import { EditTab } from './EditTab';
 import { FileTab } from './FileTab';
-import { ImagesTab } from './ImagesTab';
 import { ImpositionTab } from './ImpositionTab';
 import { StructureTab } from './StructureTab';
 import { TypesetTab } from './TypesetTab';
 
+const TABS: { id: RibbonTabId; label: MessageKey }[] = [
+  { id: 'file', label: 'ribbon.tab.file' },
+  { id: 'structure', label: 'ribbon.tab.structure' },
+  { id: 'edit', label: 'ribbon.tab.edit' },
+  { id: 'typeset', label: 'ribbon.tab.typeset' },
+  { id: 'impose', label: 'ribbon.tab.impose' },
+];
+
+/**
+ * The single header row (brand, title, ribbon tabs, view switch, settings) above the command
+ * panel. Double-clicking a tab or pressing the chevron folds the panel away for reading.
+ */
 export function Ribbon() {
   const { t } = useI18n();
-  const { ribbonTab, setRibbonTab } = useStudio();
+  const { ribbonTab, ribbonCollapsed, setRibbonTab, setRibbonCollapsed } = useStudio();
+  // True when the first click of the current gesture expanded the ribbon, so the double-click
+  // that completes the same gesture must not fold it again.
+  const gestureExpanded = useRef(false);
 
   return (
-    <nav aria-label="Craft ribbon" data-testid="craft-ribbon">
-      <QTabs<RibbonTabId> value={ribbonTab} onChange={setRibbonTab}>
+    <QTabs<RibbonTabId>
+      value={ribbonTab}
+      onChange={setRibbonTab}
+      testId="craft-ribbon"
+      className={styles.ribbonRoot}
+    >
+      <header
+        className={styles.topBar}
+        data-testid="top-bar"
+        data-ribbon-collapsed={ribbonCollapsed ? '' : undefined}
+      >
+        <TopBarStart />
         <QTabsList ariaLabel="Ribbon tabs">
-          <QTabsTab value="file" testId="ribbon-tab-file">
-            {t('ribbon.tab.file')}
-          </QTabsTab>
-          <QTabsTab value="structure" testId="ribbon-tab-structure">
-            {t('ribbon.tab.structure')}
-          </QTabsTab>
-          <QTabsTab value="edit" testId="ribbon-tab-edit">
-            {t('ribbon.tab.edit')}
-          </QTabsTab>
-          <QTabsTab value="typeset" testId="ribbon-tab-typeset">
-            {t('ribbon.tab.typeset')}
-          </QTabsTab>
-          <QTabsTab value="images" testId="ribbon-tab-images">
-            {t('ribbon.tab.images')}
-          </QTabsTab>
-          <QTabsTab value="impose" testId="ribbon-tab-impose">
-            {t('ribbon.tab.impose')}
-          </QTabsTab>
+          {TABS.map((tab) => (
+            <QTabsTab
+              key={tab.id}
+              value={tab.id}
+              testId={`ribbon-tab-${tab.id}`}
+              title={t('ribbon.toggleHint')}
+              onClick={(clickCount) => {
+                if (clickCount > 1) return;
+                gestureExpanded.current = ribbonCollapsed;
+                if (ribbonCollapsed) setRibbonCollapsed(false);
+              }}
+              onDoubleClick={() => {
+                if (gestureExpanded.current) {
+                  gestureExpanded.current = false;
+                  return;
+                }
+                setRibbonCollapsed(!ribbonCollapsed);
+              }}
+            >
+              {t(tab.label)}
+            </QTabsTab>
+          ))}
         </QTabsList>
+        <span className={styles.topSpacer} />
+        <TopBarEnd />
+      </header>
 
+      <div className={styles.ribbonPanels} hidden={ribbonCollapsed}>
         <QTabsPanel value="file">
           <FileTab />
         </QTabsPanel>
@@ -48,13 +84,20 @@ export function Ribbon() {
         <QTabsPanel value="typeset">
           <TypesetTab />
         </QTabsPanel>
-        <QTabsPanel value="images">
-          <ImagesTab />
-        </QTabsPanel>
         <QTabsPanel value="impose">
           <ImpositionTab />
         </QTabsPanel>
-      </QTabs>
-    </nav>
+        <button
+          type="button"
+          className={styles.ribbonCollapse}
+          aria-label={t('ribbon.collapse')}
+          title={t('ribbon.collapse')}
+          data-testid="ribbon-collapse"
+          onClick={() => setRibbonCollapsed(true)}
+        >
+          <ChevronUp size={14} aria-hidden="true" />
+        </button>
+      </div>
+    </QTabs>
   );
 }
