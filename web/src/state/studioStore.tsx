@@ -270,6 +270,8 @@ export interface StudioActions {
   importEpub: (file: File) => Promise<boolean>;
   /** Resolves `true` when the pre-typeset PDF was imported. */
   importPdf: (file: File) => Promise<boolean>;
+  /** Sniffs magic bytes/extension for dropped `.epub`, `.pdf`, `.quire`, or extensionless files. */
+  importDroppedFile: (file: File) => Promise<void>;
   loadArchive: (file: File) => Promise<void>;
   exportArchive: () => Promise<void>;
   restoreDraft: () => Promise<void>;
@@ -718,6 +720,16 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       setSmartTypographyCount(0);
       setSawBookOptions(false);
       setRenamedNodeCount(0);
+      setTourStep(null);
+      setTutorialConfirmOpen(false);
+      setBookOptionsOpenState(false);
+      setImposeOptionsOpen(false);
+      setImagesModalOpenState(false);
+      setAutoSplitRequest(null);
+      setExplicitSplitsOpen(false);
+      setExportPreflight(null);
+      setCommandPaletteOpen(false);
+      setBookshelfOpen(false);
       setRightToolPanel(null);
       setSelectedImageAssetId(null);
       setCompileState(isPdf ? 'imposing' : 'idle');
@@ -761,6 +773,11 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         scheduleDraftSnapshot(report.title, report.asset_bytes);
         return;
       }
+
+      canvasViewRef.current = 'spread';
+      setCanvasViewState('spread');
+      setRibbonTabState('typeset');
+      setRibbonCollapsed(false);
 
       const firstNode = report.volumes[0]?.first_node ?? findFirstLeafNodeId(report.tree);
       setSelectedNodeId(firstNode);
@@ -828,7 +845,11 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       setCanvasView('spread');
       setTourStep(null);
       reportProblem(rawError, 'WASM engine');
-      void loadBrowserDraftMeta(true).then((draft) => {
+      const isOom =
+        /out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed/i.test(
+          rawError,
+        );
+      void loadBrowserDraftMeta(isOom).then((draft) => {
         if (draft) setRecoveredDraft(draft);
       });
     },
@@ -974,11 +995,14 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         setRecoveredDraft(null);
         setTreeLimit(200);
         setTourStep(null);
-        canvasViewRef.current = 'spread';
-        setCanvasViewState('spread');
         await syncAfterProjectLoad(report, 1);
-        setRibbonTab('typeset');
-        pushToast('ok', `Imported "${report.title}" (${report.chapter_count} chapters)`);
+        if (report.source_kind === 'pdf') {
+          const pp = report.pdf_source?.page_count ?? 0;
+          pushToast('ok', `Imported "${report.title}" (${pp} ${pp === 1 ? 'page' : 'pages'})`);
+        } else {
+          setRibbonTab('typeset');
+          pushToast('ok', `Imported "${report.title}" (${report.chapter_count} chapters)`);
+        }
         return true;
       }, t('busy.importEpub', { name: file.name }));
       return ok === true;
@@ -1017,6 +1041,45 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       }, t('busy.openArchive', { name: file.name }));
     },
     [runAction, syncAfterProjectLoad, pushToast, t],
+  );
+
+  const importDroppedFile = useCallback(
+    async (file: File) => {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.quire')) {
+        await loadArchive(file);
+        return;
+      }
+      // Sniff first 1 KB so extensionless PDFs route consistently across WASM and Native,
+      // while ZIP archives (including EPUBs containing stored PDF attachments) never route to PDF.
+      const head = new Uint8Array(await file.slice(0, 1024).arrayBuffer());
+      const isZip =
+        head.length >= 4 &&
+        head[0] === 0x50 &&
+        head[1] === 0x4b &&
+        (head[2] === 0x03 || head[2] === 0x05 || head[2] === 0x07);
+      let hasPdfMagic = false;
+      if (!isZip) {
+        for (let i = 0; i + 5 <= head.length; i++) {
+          if (
+            head[i] === 0x25 &&
+            head[i + 1] === 0x50 &&
+            head[i + 2] === 0x44 &&
+            head[i + 3] === 0x46 &&
+            head[i + 4] === 0x2d
+          ) {
+            hasPdfMagic = true;
+            break;
+          }
+        }
+      }
+      if (!isZip && (lower.endsWith('.pdf') || hasPdfMagic)) {
+        await importPdf(file);
+      } else {
+        await importEpub(file);
+      }
+    },
+    [loadArchive, importPdf, importEpub],
   );
 
   const exportArchive = useCallback(async () => {
@@ -1494,6 +1557,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   );
 
   const downloadReadingPdf = useCallback(async () => {
+    if (isPdfRef.current) return;
     let bytes = compiledPdfBytes;
     if (!bytes) {
       setCompileState('compiling');
@@ -2108,6 +2172,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     const kind = exportPreflight?.kind;
     setExportPreflight(null);
     if (kind === 'reading') {
+      if (isPdfRef.current) return;
       await downloadReadingPdf();
     } else if (kind === 'imposed') {
       await imposeActiveVolume(true);
@@ -2283,6 +2348,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       dismissToast,
       importEpub,
       importPdf,
+      importDroppedFile,
       loadArchive,
       exportArchive,
       restoreDraft,
@@ -2415,6 +2481,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       dismissToast,
       importEpub,
       importPdf,
+      importDroppedFile,
       loadArchive,
       exportArchive,
       restoreDraft,

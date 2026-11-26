@@ -53,7 +53,7 @@ function guessImageMime(filename: string): string {
 }
 
 const FATAL_WASM_ERROR_RE =
-  /out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed|RuntimeError:\s*unreachable|recursive use of an object/i;
+  /out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed|RuntimeError:\s*unreachable|^unreachable$|recursive use of an object/i;
 
 export class WasmWorkerQuireClient implements QuireClient {
   private worker: Worker | null = null;

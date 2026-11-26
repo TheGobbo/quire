@@ -38,9 +38,16 @@ export function buildDiagnosticReport(input: {
   lines.push('');
 
   if (structure) {
-    lines.push(
-      `Book: "${structure.title}" · ${structure.chapter_count} chapters · ${structure.total_words} words · ${structure.volumes.length} volume(s)`,
-    );
+    if (structure.source_kind === 'pdf' && structure.pdf_source) {
+      const info = structure.pdf_source;
+      lines.push(
+        `Book: "${structure.title}" (PDF) · ${info.page_count} pages · ${info.page_width_mm}×${info.page_height_mm} mm${info.mixed_page_sizes ? ' (mixed sizes)' : ''}`,
+      );
+    } else {
+      lines.push(
+        `Book: "${structure.title}" · ${structure.chapter_count} chapters · ${structure.total_words} words · ${structure.volumes.length} volume(s)`,
+      );
+    }
     const warnings = [...(structure.import_warnings ?? []), ...(structure.warnings ?? [])];
     lines.push(`Import and structure warnings (${warnings.length}):`);
     for (const w of warnings) lines.push(`- ${w}`);

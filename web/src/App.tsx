@@ -71,9 +71,7 @@ function StudioShell() {
     busyLabel,
     tourStep,
     dismissToast,
-    importEpub,
-    importPdf,
-    loadArchive,
+    importDroppedFile,
     submitAuthToken,
   } = useStudio();
 
@@ -99,14 +97,7 @@ function StudioShell() {
       setWindowDragOver(false);
       const file = e.dataTransfer?.files?.[0];
       if (!file) return;
-      const lower = file.name.toLowerCase();
-      if (lower.endsWith('.quire')) {
-        void loadArchive(file);
-      } else if (lower.endsWith('.pdf')) {
-        void importPdf(file);
-      } else if (lower.endsWith('.epub')) {
-        void importEpub(file);
-      }
+      void importDroppedFile(file);
     };
     window.addEventListener('dragover', onDragOver);
     window.addEventListener('dragleave', onDragLeave);
@@ -116,7 +107,7 @@ function StudioShell() {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [importEpub, importPdf, loadArchive]);
+  }, [importDroppedFile]);
 
   if (serverStopped) {
     return (

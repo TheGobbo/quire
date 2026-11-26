@@ -457,7 +457,12 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       self.postMessage(response);
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message =
+      err instanceof Error
+        ? err.name && err.message && !err.message.startsWith(err.name)
+          ? `${err.name}: ${err.message}`
+          : err.message || err.name
+        : String(err);
     const response: WorkerResponse = { id, ok: false, error: message };
     self.postMessage(response);
   }

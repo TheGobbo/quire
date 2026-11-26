@@ -113,6 +113,10 @@ export function humanizeError(raw: string, t: Translate): HumanError {
     return generic(t('errors.pdfInvalid'));
   }
   if (/source PDF contains no pages/i.test(raw)) return generic(t('errors.pdfEmpty'));
+  if (/PDF import failed/i.test(raw)) {
+    const cause = causeOf(raw, 'PDF import failed');
+    return generic(t('errors.pdfImportFailed', { cause: cause ? sentence(cause) : '' }).trim());
+  }
   if (/source import failed/i.test(raw)) {
     const cause = causeOf(raw, 'source import failed');
     return generic(t('errors.importFailed', { cause: cause ? sentence(cause) : '' }).trim());
@@ -132,12 +136,15 @@ export function humanizeError(raw: string, t: Translate): HumanError {
     const cause = causeOf(raw, 'imposition failed');
     return generic(t('errors.imposeFailed', { cause: cause ? sentence(cause) : '' }).trim());
   }
+  if (/out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed/i.test(raw)) {
+    return generic(t('errors.outOfMemory'));
+  }
   if (
-    /out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed|WASM worker crashed|RuntimeError:\s*unreachable|recursive use of an object/i.test(
+    /WASM worker crashed|RuntimeError:\s*unreachable|^unreachable$|recursive use of an object/i.test(
       raw,
     )
   ) {
-    return generic(t('errors.outOfMemory'));
+    return generic(t('errors.engineCrashed'));
   }
   if (/Failed to reach Local Native server|Failed to fetch|NetworkError/i.test(raw)) {
     return generic(t('errors.serverUnreachable'));
@@ -154,12 +161,12 @@ export function humanizeWarningText(raw: string): string {
     return 'Corner trim marks omitted — pages fill the sheet cell with no trim margin.';
   }
   const scaleMatch =
-    /(?:source pages|trim size|PDF page size) \(([^)]+)\) exceeds? ([^(]+?)\s*\(([^)]+)\)(?:.*?scaled down to ([\d.]+%))?/i.exec(
+    /(?:source pages|trim size|PDF page size) \(([^)]+mm)\)\s+exceeds?\s+(.+?)\s*\(([^)]+mm)\)(?:.*?scaled down to ([\d.]+%))?/i.exec(
       raw,
     );
   if (scaleMatch) {
     const [, pageDim, cellName, cellDim, pct] = scaleMatch;
-    const cleanCell = cellName.replace(/^the configured\s+/i, '').trim();
+    const cleanCell = cellName.replace(/\bthe configured\s+/i, '').trim();
     return pct
       ? `Pages (${pageDim}) exceed ${cleanCell} (${cellDim}) and were scaled down to ${pct}.`
       : `Pages (${pageDim}) exceed ${cleanCell} (${cellDim}) and will be scaled down unless Scaling is set to Fit.`;

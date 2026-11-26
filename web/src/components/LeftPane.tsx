@@ -8,6 +8,34 @@ import { type LeftPaneTab, useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './studio.module.css';
 
+function resolveSelectedPdfPages(pageRange: string | null | undefined, totalPages: number): number[] {
+  const all = () => Array.from({ length: totalPages }, (_, idx) => idx + 1);
+  const trimmed = pageRange?.trim();
+  if (!trimmed || totalPages <= 0) return all();
+  const selected: number[] = [];
+  for (const rawSeg of trimmed.split(',')) {
+    const seg = rawSeg.trim();
+    if (!seg) return all();
+    if (seg.includes('-')) {
+      const parts = seg.split('-');
+      if (parts.length !== 2) return all();
+      const startStr = parts[0].trim();
+      const endStr = parts[1].trim();
+      if (!/^\d+$/.test(startStr)) return all();
+      const start = Number(startStr);
+      const end = endStr === '' ? totalPages : /^\d+$/.test(endStr) ? Number(endStr) : NaN;
+      if (!Number.isInteger(end) || start < 1 || end < start || end > totalPages) return all();
+      for (let p = start; p <= end; p++) selected.push(p);
+    } else {
+      if (!/^\d+$/.test(seg)) return all();
+      const n = Number(seg);
+      if (n < 1 || n > totalPages) return all();
+      selected.push(n);
+    }
+  }
+  return selected.length > 0 ? selected : all();
+}
+
 export function LeftPane() {
   const { t, tp, formatNumber } = useI18n();
   const {
@@ -129,7 +157,11 @@ export function LeftPane() {
     const pps = pdfSigPlan?.pages_per_sheet ?? 4;
     const contentOffset =
       (pdfSigPlan?.front_flyleaf_pages ?? 0) + (pdfSigPlan?.leading_blank_pages ?? 0);
-    const totalLogical = pdfSigPlan?.logical_pages ?? info.page_count;
+    const selectedSourcePages = resolveSelectedPdfPages(imp?.page_range, info.page_count);
+    const totalLogical = Math.min(
+      pdfSigPlan?.logical_pages ?? selectedSourcePages.length,
+      selectedSourcePages.length,
+    );
     const sigItems: Array<{
       sig: number;
       sheets: number;
@@ -137,20 +169,25 @@ export function LeftPane() {
       startPage: number;
       endPage: number;
     }> = [];
-    if (pdfSigPlan) {
+    if (pdfSigPlan && totalLogical > 0) {
       let sheetCursor = 0;
       let pageCursor = 0;
       for (let i = 0; i < pdfSigPlan.sheets_per_sig.length; i++) {
         const sheets = pdfSigPlan.sheets_per_sig[i];
         const sigPages = sheets * pps;
-        const firstLogical = Math.max(1, pageCursor - contentOffset + 1);
-        const lastLogical = Math.min(totalLogical, pageCursor + sigPages - contentOffset);
+        const firstLogical = Math.min(totalLogical, Math.max(1, pageCursor - contentOffset + 1));
+        const lastLogical = Math.max(
+          firstLogical,
+          Math.min(totalLogical, pageCursor + sigPages - contentOffset),
+        );
+        const startSource = selectedSourcePages[firstLogical - 1] ?? firstLogical;
+        const endSource = selectedSourcePages[lastLogical - 1] ?? lastLogical;
         sigItems.push({
           sig: i + 1,
           sheets,
           firstSheet: sheetCursor,
-          startPage: Math.min(firstLogical, totalLogical),
-          endPage: Math.max(Math.min(firstLogical, totalLogical), lastLogical),
+          startPage: startSource,
+          endPage: endSource,
         });
         sheetCursor += sheets;
         pageCursor += sigPages;

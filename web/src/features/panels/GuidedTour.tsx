@@ -650,7 +650,7 @@ export function GuidedTour() {
     setInspectorTab,
     diagnostics,
   } = studio;
-  const active = tourStep !== null && Boolean(studio.structure);
+  const active = tourStep !== null && Boolean(studio.structure) && !studio.isPdfProject;
   const stepIndex = Math.min(tourStep ?? 0, TUTORIAL_STEP_COUNT - 1);
   const layerRef = useRef<HTMLDivElement | null>(null);
   const cardRef = useRef<HTMLElement | null>(null);

@@ -677,6 +677,9 @@
 
 .paperSlot {
   position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: var(--q-bg-paper);
   overflow: hidden;
   user-select: none;

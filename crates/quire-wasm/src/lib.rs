@@ -1,3 +1,5 @@
+use std::sync::Once;
+
 use wasm_bindgen::prelude::*;
 
 use quire_core::error::{SessionError, format_error_chain};
@@ -9,6 +11,22 @@ use quire_core::session::{ImpositionPatch, QuireSession, SewingMarksPatch, Typog
 use quire_core::structure::PhysicalSplitSpec;
 use quire_core::typeset::{MemoryProfile, PreviewFormat};
 use quire_import_epub::EpubImporter;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console, js_name = error)]
+    fn console_error(s: &str);
+}
+
+static PANIC_HOOK_INIT: Once = Once::new();
+
+fn install_panic_hook() {
+    PANIC_HOOK_INIT.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            console_error(&format!("[quire-wasm panic] {info}"));
+        }));
+    });
+}
 
 fn session_err(err: SessionError) -> JsValue {
     JsValue::from_str(&format_error_chain(&err))
@@ -31,6 +49,7 @@ pub struct WasmQuireSession {
 impl WasmQuireSession {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
+        install_panic_hook();
         Self {
             inner: QuireSession::new(),
             last_imposed: None,
@@ -132,7 +151,7 @@ impl WasmQuireSession {
     }
 
     /// Validates filename/magic header identically to the native MCP `import_source` path
-    /// and records pre-parse rejections into the privacy-safe engine trace buffer.
+    /// and records privacy-safe (filename-free) pre-parse rejections into the engine trace buffer.
     pub fn import_epub_named(
         &mut self,
         filename: &str,
@@ -141,14 +160,22 @@ impl WasmQuireSession {
         let head = &epub_bytes[..epub_bytes.len().min(64)];
         let epub = EpubImporter;
         if !epub.can_import(filename, head) {
-            let msg = if filename.to_ascii_lowercase().ends_with(".epub") {
+            let is_epub_ext = filename.to_ascii_lowercase().ends_with(".epub");
+            let trace_msg = if is_epub_ext {
+                "source file named .epub is not a valid ZIP/EPUB archive"
+            } else {
+                "unsupported source format (supports .epub and .pdf)"
+            };
+            self.inner.record_trace_error(
+                "import_source",
+                &SessionError::InvalidInput(trace_msg.to_string()),
+            );
+            let user_msg = if is_epub_ext {
                 format!("file '{filename}' is named .epub but is not a valid ZIP/EPUB archive")
             } else {
                 format!("unsupported source format for '{filename}' (supports .epub and .pdf)")
             };
-            let err = SessionError::InvalidInput(msg);
-            self.inner.record_trace_error("import_source", &err);
-            return Err(session_err(err));
+            return Err(session_err(SessionError::InvalidInput(user_msg)));
         }
         self.last_imposed = None;
         let report = self
@@ -159,21 +186,33 @@ impl WasmQuireSession {
     }
 
     pub fn import_pdf(&mut self, pdf_bytes: &[u8]) -> Result<String, JsValue> {
-        self.import_pdf_named("book.pdf", pdf_bytes)
+        if !is_pdf_bytes(pdf_bytes) {
+            let err = SessionError::InvalidInput("file is not a valid PDF document".into());
+            self.inner.record_trace_error("import_pdf", &err);
+            return Err(session_err(err));
+        }
+        self.last_imposed = None;
+        let report = self
+            .inner
+            .import_pdf(None, pdf_bytes.to_vec())
+            .map_err(session_err)?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     /// Imports a pre-typeset PDF directly for signature imposition, rejecting non-PDF files
-    /// and recording pre-parse rejections into the privacy-safe engine trace buffer.
+    /// and recording privacy-safe (filename-free) pre-parse rejections into the engine trace buffer.
     pub fn import_pdf_named(
         &mut self,
         filename: &str,
         pdf_bytes: &[u8],
     ) -> Result<String, JsValue> {
         if !is_pdf_bytes(pdf_bytes) {
-            let msg = format!("file '{filename}' is not a valid PDF document");
-            let err = SessionError::InvalidInput(msg);
-            self.inner.record_trace_error("import_pdf", &err);
-            return Err(session_err(err));
+            self.inner.record_trace_error(
+                "import_pdf",
+                &SessionError::InvalidInput("source file is not a valid PDF document".into()),
+            );
+            let user_msg = format!("file '{filename}' is not a valid PDF document");
+            return Err(session_err(SessionError::InvalidInput(user_msg)));
         }
         self.last_imposed = None;
         let report = self

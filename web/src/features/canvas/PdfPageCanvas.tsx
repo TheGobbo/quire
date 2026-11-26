@@ -93,18 +93,24 @@ export function PdfPageCanvas({
   scale,
   testId,
   fill = false,
+  maxWidth,
+  maxHeight,
 }: {
   doc: PDFDocumentProxy;
   pageNumber: number;
   scale: number;
   testId?: string;
-  /** Stretch to the parent box (which is already sized to the page) instead of sizing itself. */
+  /** Stretch to the parent box (when uniform) instead of sizing itself. Ignored when maxWidth/maxHeight are provided. */
   fill?: boolean;
+  /** Contain-fit this page's own aspect ratio inside a fixed spread slot without stretching. */
+  maxWidth?: number;
+  maxHeight?: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const { memoryProfile } = useStudio();
   const maxDpr = MEMORY_PROFILE_LIMITS[memoryProfile].maxCanvasDpr;
   const maxPixels = memoryProfile === 'low_memory' ? 4_000_000 : 16_000_000;
+  const contain = Boolean(maxWidth && maxHeight);
 
   useEffect(() => {
     let cancelled = false;
@@ -119,7 +125,14 @@ export function PdfPageCanvas({
           page.cleanup();
           return;
         }
-        const viewport = page.getViewport({ scale });
+        let effScale = scale;
+        if (maxWidth && maxHeight) {
+          const baseVp = page.getViewport({ scale: 1 });
+          if (baseVp.width > 0 && baseVp.height > 0) {
+            effScale = Math.min(maxWidth / baseVp.width, maxHeight / baseVp.height);
+          }
+        }
+        const viewport = page.getViewport({ scale: effScale });
         const baseDpr = Math.min(window.devicePixelRatio || 1, maxDpr);
         const rawPixels = viewport.width * baseDpr * viewport.height * baseDpr;
         const pixelScale = rawPixels > maxPixels ? Math.sqrt(maxPixels / rawPixels) : 1;
@@ -131,9 +144,9 @@ export function PdfPageCanvas({
 
         canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
         canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
-        if (!fill) {
-          canvas.style.width = `${Math.floor(viewport.width)}px`;
-          canvas.style.height = `${Math.floor(viewport.height)}px`;
+        if (contain || !fill) {
+          canvas.style.width = `${Math.max(1, Math.round(viewport.width))}px`;
+          canvas.style.height = `${Math.max(1, Math.round(viewport.height))}px`;
         }
 
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -153,7 +166,7 @@ export function PdfPageCanvas({
       activePage?.cleanup();
       void doc.cleanup();
     };
-  }, [doc, pageNumber, scale, fill, maxDpr, maxPixels]);
+  }, [doc, pageNumber, scale, fill, contain, maxWidth, maxHeight, maxDpr, maxPixels]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -169,7 +182,11 @@ export function PdfPageCanvas({
     <canvas
       ref={canvasRef}
       data-testid={testId}
-      style={fill ? { display: 'block', width: '100%', height: '100%' } : { display: 'block' }}
+      style={
+        fill && !contain
+          ? { display: 'block', width: '100%', height: '100%' }
+          : { display: 'block' }
+      }
     />
   );
 }

@@ -333,6 +333,31 @@ pub fn analyze_document(
     }
 }
 
+/// Returns a pre-impose oversize warning if the largest page in `pdf_info` exceeds the configured
+/// imposition sheet cell under `ScalingMode::Original`.
+pub fn pdf_oversize_warning(
+    pdf_info: &PdfSourceInfo,
+    imposition: &ImpositionSpec,
+) -> Option<String> {
+    if imposition.scaling_mode != crate::impose::ScalingMode::Original {
+        return None;
+    }
+    let (cell_avail_w, cell_avail_h) = imposition.cell_available_mm();
+    let max_w = pdf_info.effective_max_width_mm();
+    let max_h = pdf_info.effective_max_height_mm();
+    if max_w <= cell_avail_w + 0.2 && max_h <= cell_avail_h + 0.2 {
+        return None;
+    }
+    let cell_desc = match imposition.format {
+        crate::impose::ImpositionFormat::Folio => "half of the configured imposition sheet",
+        crate::impose::ImpositionFormat::Quarto => "a quarter of the configured Quarto sheet (2×2)",
+        crate::impose::ImpositionFormat::Octavo => "an eighth of the configured Octavo sheet (4×2)",
+    };
+    Some(format!(
+        "PDF page size ({max_w:.1}×{max_h:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); impose_pdf will scale pages down instead of printing 1:1"
+    ))
+}
+
 /// Computes exact imposition and spine diagnostics for an imported pre-typeset PDF without
 /// running Typst typesetting.
 pub fn analyze_pdf_document(
@@ -369,24 +394,8 @@ pub fn analyze_pdf_document(
             "estimated spine thickness ({estimated_spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; use Page range in Impose Options to bind in smaller volumes"
         ));
     }
-    let (cell_avail_w, cell_avail_h) = imposition.cell_available_mm();
-    if imposition.scaling_mode == crate::impose::ScalingMode::Original
-        && (pdf_info.page_width_mm > cell_avail_w + 0.2
-            || pdf_info.page_height_mm > cell_avail_h + 0.2)
-    {
-        let cell_desc = match imposition.format {
-            crate::impose::ImpositionFormat::Folio => "half of the configured imposition sheet",
-            crate::impose::ImpositionFormat::Quarto => {
-                "a quarter of the configured Quarto sheet (2×2)"
-            }
-            crate::impose::ImpositionFormat::Octavo => {
-                "an eighth of the configured Octavo sheet (4×2)"
-            }
-        };
-        warnings.push(format!(
-            "PDF page size ({:.1}×{:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); impose_pdf will scale pages down instead of printing 1:1",
-            pdf_info.page_width_mm, pdf_info.page_height_mm,
-        ));
+    if let Some(w) = pdf_oversize_warning(pdf_info, imposition) {
+        warnings.push(w);
     }
 
     BookDiagnostics {

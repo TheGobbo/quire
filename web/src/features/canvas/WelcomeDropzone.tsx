@@ -11,8 +11,8 @@ export function WelcomeDropzone() {
     runtime,
     recoveredDraft,
     bookshelf,
-    importEpub,
     importPdf,
+    importDroppedFile,
     loadArchive,
     restoreDraft,
     discardDraft,
@@ -25,16 +25,9 @@ export function WelcomeDropzone() {
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const archiveInputRef = useRef<HTMLInputElement | null>(null);
 
-  const handleFile = (file: File | undefined) => {
+  const handleDropFile = (file: File | undefined) => {
     if (!file) return;
-    const lower = file.name.toLowerCase();
-    if (lower.endsWith('.quire')) {
-      void loadArchive(file);
-    } else if (lower.endsWith('.pdf')) {
-      void importPdf(file);
-    } else {
-      void importEpub(file);
-    }
+    void importDroppedFile(file);
   };
 
   return (
@@ -69,7 +62,7 @@ export function WelcomeDropzone() {
           onDrop={(e) => {
             e.preventDefault();
             setDragging(false);
-            handleFile(e.dataTransfer.files?.[0]);
+            handleDropFile(e.dataTransfer.files?.[0]);
           }}
         >
           <span className={styles.dropzoneIcon} aria-hidden="true">
@@ -119,7 +112,7 @@ export function WelcomeDropzone() {
             className="q-sr-only"
             data-testid="input-import-epub"
             onChange={(e) => {
-              handleFile(e.target.files?.[0]);
+              handleDropFile(e.target.files?.[0]);
               e.target.value = '';
             }}
           />
@@ -142,7 +135,8 @@ export function WelcomeDropzone() {
             className="q-sr-only"
             data-testid="input-open-archive"
             onChange={(e) => {
-              handleFile(e.target.files?.[0]);
+              const f = e.target.files?.[0];
+              if (f) void loadArchive(f);
               e.target.value = '';
             }}
           />

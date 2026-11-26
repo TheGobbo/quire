@@ -1,6 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
-import { buildSamplePdf } from './fixtures';
+import { buildSampleEpub, buildSamplePdf } from './fixtures';
+
+const SAMPLE_EPUB = buildSampleEpub({
+  title: 'Crossmode Test Book',
+  chapters: 2,
+  paragraphsPerChapter: 4,
+});
 
 const SAMPLE_PDF_16 = buildSamplePdf({
   pages: 16,
@@ -16,6 +22,18 @@ const OVERSIZE_PDF = buildSamplePdf({
   heightMm: 290,
   title: 'Oversize Folio Plate',
 });
+
+const NO_TITLE_PDF_32 = (() => {
+  const buf = buildSamplePdf({
+    pages: 32,
+    widthMm: 148,
+    heightMm: 210,
+    title: 'TEMP_PLACEHOLDER_TITLE',
+  });
+  // Blank out the /Title literal while keeping exact byte length so xref offsets remain valid.
+  const replaced = buf.toString('latin1').replace('(TEMP_PLACEHOLDER_TITLE)', '(                      )');
+  return Buffer.from(replaced, 'latin1');
+})();
 
 test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
   test('imports PDF, gates EPUB-only tools, toggles RTL + Quarto with undo/redo, exports imposed PDF & .quire, and persists', async ({
@@ -190,7 +208,86 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
     const warnBanner = page.getByTestId('imposed-warnings-banner');
     await expect(warnBanner).toBeVisible();
+    // P3-14: Cell dimensions (mm) stay intact in the scale banner.
+    await expect(warnBanner).toContainText(/148\.5×210\.0 mm/);
+    // P3-15: Craft Inspector shows Impose Options fix button for PDF oversize warnings.
+    await page.getByTestId('status-inspector-toggle').click();
+    await expect(page.getByTestId('craft-inspector')).toBeVisible();
+    await expect(
+      page.getByTestId('craft-inspector').getByRole('button', { name: /Impose Options/i }).first(),
+    ).toBeVisible();
+    await page.getByTestId('status-inspector-toggle').click();
+
     await warnBanner.getByRole('button', { name: /Impose Options/i }).click();
     await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
+  });
+
+  test('preserves non-ASCII PDF filenames, maps page_range in sidebar, closes EPUB modals on switch, and formats diagnostic report', async ({
+    page,
+  }) => {
+    await page.goto('/studio');
+    const studio = page.locator('[data-quire-studio]');
+
+    // 1. Open EPUB, open Book Options dialog, then import PDF -> modal closes and stays closed on next EPUB
+    await page.getByTestId('input-import-epub').setInputFiles({
+      name: 'crossmode.epub',
+      mimeType: 'application/epub+zip',
+      buffer: SAMPLE_EPUB,
+    });
+    await expect(page.getByTestId('project-title')).toHaveText('Crossmode Test Book');
+    await page.getByTestId('btn-more-typeset-options').click();
+    await expect(page.getByTestId('typeset-craft-dialog')).toBeVisible();
+
+    // P2-4 + P2-7 + P0-1: Drop a title-less PDF with non-ASCII UTF-8 filename over open Book Options modal
+    const pdfB64 = NO_TITLE_PDF_32.toString('base64');
+    await page.evaluate((b64) => {
+      const raw = atob(b64);
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      const dt = new DataTransfer();
+      dt.items.add(new File([bytes], '日本語 — العربية.pdf', { type: 'application/pdf' }));
+      window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, cancelable: true }));
+    }, pdfB64);
+
+    await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
+    await expect(page.getByTestId('project-title')).toHaveText('日本語 — العربية');
+    await expect(studio).toHaveAttribute('data-quire-source-kind', 'pdf');
+
+    // P3-12: Disabled ribbon tabs show not-allowed cursor
+    const disabledCursor = await page
+      .getByTestId('ribbon-tab-typeset')
+      .evaluate((el) => getComputedStyle(el).cursor);
+    expect(disabledCursor).toBe('not-allowed');
+
+    // P2-6: Applying page_range 17-32 updates sidebar signature labels & Spread view jump target
+    await page.getByTestId('ribbon-impose-options').click();
+    await page.getByTestId('input-page-range').fill('17-32');
+    await page.getByTestId('btn-apply-page-range').click();
+    await page.getByTestId('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
+    await expect(page.getByTestId('pdf-sig-jump-1')).toContainText('pp. 17–32');
+    await page.getByTestId('view-mode-spread').click();
+    await page.getByTestId('pdf-sig-jump-1').click();
+    await expect(page.getByTestId('spread-indicator')).toContainText('17');
+
+    // P3-13: Diagnostic report prints PDF page/size info instead of "0 chapters · 0 words"
+    await page.getByTestId('btn-settings').click();
+    const reportDl = page.waitForEvent('download');
+    await page.getByTestId('settings-save-report').click();
+    const reportText = await readFile((await (await reportDl).path())!, 'utf8');
+    expect(reportText).toContain('(PDF) · 32 pages');
+    expect(reportText).not.toContain('0 chapters · 0 words');
+    await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
+
+    // Switching back to EPUB resets cleanly without stale Book Options dialog popping back open
+    await page.getByTestId('ribbon-tab-file').click();
+    await page.getByTestId('ribbon-input-epub').setInputFiles({
+      name: 'crossmode.epub',
+      mimeType: 'application/epub+zip',
+      buffer: SAMPLE_EPUB,
+    });
+    await expect(page.getByTestId('project-title')).toHaveText('Crossmode Test Book');
+    await expect(studio).toHaveAttribute('data-quire-source-kind', 'epub');
+    await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
+    await expect(page.getByTestId('ribbon-tab-typeset')).toBeEnabled();
   });
 });

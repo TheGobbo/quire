@@ -4,6 +4,8 @@ export interface PdfSourceInfo {
   page_count: number;
   page_width_mm: number;
   page_height_mm: number;
+  max_page_width_mm?: number;
+  max_page_height_mm?: number;
   mixed_page_sizes?: boolean;
 }
 

@@ -638,9 +638,15 @@
   user-select: none;
 }
 
-.tabsTab:hover {
+.tabsTab:hover:not([disabled]):not([aria-disabled='true']) {
   color: var(--q-ink-primary);
   background: var(--q-bg-hover);
+}
+
+.tabsTab[disabled],
+.tabsTab[aria-disabled='true'] {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .tabsTab[data-selected],

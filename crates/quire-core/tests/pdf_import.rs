@@ -1,5 +1,5 @@
 use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
-use lopdf::{Dictionary, Document, Object, Stream, StringFormat};
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat, dictionary};
 use quire_core::archive::import_project_archive;
 use quire_core::error::SessionError;
 use quire_core::impose::{ImposeError, ImpositionFormat, impose_folio_pdf, inspect_pdf};
@@ -22,6 +22,7 @@ struct SyntheticPdfOpts<'a> {
     indirect_contents_array: bool,
 }
 
+#[derive(Clone)]
 struct SyntheticPage {
     media_box: [f64; 4],
     crop_box: Option<[f64; 4]>,
@@ -490,7 +491,7 @@ fn pdf_import_rejects_corrupt_non_pdf_and_password_protected_pdfs() {
     let mut session = QuireSession::new();
     assert!(matches!(
         session.import_pdf(Some("locked.pdf"), locked_bytes),
-        Err(SessionError::Impose(ImposeError::EncryptedDocument))
+        Err(SessionError::PdfImport(ImposeError::EncryptedDocument))
     ));
 
     // Owner-only encrypted PDF (empty user password) should unlock and impose transparently!
@@ -522,4 +523,378 @@ fn pdf_import_rejects_corrupt_non_pdf_and_password_protected_pdfs() {
     assert_eq!(report.source_kind, SourceKind::Pdf);
     assert_eq!(report.pdf_source.unwrap().page_count, 4);
     assert_eq!(session.impose_volume(1).unwrap().output_pdf_pages, 2);
+}
+
+#[test]
+fn pdf_import_qa_regressions_cover_utf8_dangling_refs_trimbox_annots_pdfdoc_deep_tree_and_userunit()
+{
+    // P2-3: ZIP archive containing %PDF- in its first 1 KB must never sniff as PDF.
+    let mut fake_epub_with_pdf = b"PK\x03\x04\x14\x00\x00\x00".to_vec();
+    fake_epub_with_pdf.extend_from_slice(b"OEBPS/attachment.pdf%PDF-1.7\n");
+    assert!(!quire_core::impose::is_pdf_bytes(&fake_epub_with_pdf));
+
+    // P0-1 & P3-9: Non-ASCII extensionless filename without /Title must not panic.
+    let no_title_pdf = build_synthetic_pdf(&SyntheticPdfOpts {
+        pages: a5_pages(4),
+        title: None,
+        title_utf16be: false,
+        author: None,
+        rtl_viewer: false,
+        indirect_contents_array: false,
+    });
+    for (fname, expected) in [
+        ("日本語", "日本語"),
+        ("книга1", "книга1"),
+        ("x.bin", "x"),
+        ("Dr. Jekyll.pdf", "Dr. Jekyll"),
+    ] {
+        let inspected = inspect_pdf(&no_title_pdf, Some(fname)).expect("inspect non-ASCII name");
+        assert_eq!(inspected.title, expected);
+    }
+
+    // P1-1: Dangling /Contents reference must render blank (never collide with Page 1 form) + warn.
+    let mut dangling_doc = Document::load_mem(&no_title_pdf).unwrap();
+    let pages: Vec<ObjectId> = dangling_doc.get_pages().into_values().collect();
+    let max_obj_num = dangling_doc
+        .objects
+        .keys()
+        .map(|&(n, _)| n)
+        .max()
+        .unwrap_or(1);
+    let dangling_ref = (max_obj_num + 10, 0);
+    if let Ok(p3) = dangling_doc.get_dictionary_mut(pages[2]) {
+        p3.set("Contents", Object::Reference(dangling_ref));
+    }
+    let mut dangling_bytes = Vec::new();
+    dangling_doc.save_to(&mut dangling_bytes).unwrap();
+    let inspected_dangling = inspect_pdf(&dangling_bytes, Some("dangling.pdf")).unwrap();
+    assert!(
+        inspected_dangling
+            .warnings
+            .iter()
+            .any(|w| w.contains("missing content objects"))
+    );
+    let mut s = QuireSession::new();
+    s.import_pdf(Some("dangling.pdf"), dangling_bytes).unwrap();
+    let imposed_dangling = s.impose_volume(1).unwrap();
+    assert!(
+        imposed_dangling
+            .warnings
+            .iter()
+            .any(|w| w.contains("missing content object"))
+    );
+    let out_doc = Document::load_mem(&imposed_dangling.pdf_bytes).unwrap();
+    // Verify the form created for Page 3 has an empty content stream (not Page 1's "Page 1" text!).
+    let mut empty_forms = 0usize;
+    for obj in out_doc.objects.values() {
+        if let Object::Stream(st) = obj
+            && st.dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Form")
+        {
+            let raw = st
+                .decompressed_content()
+                .unwrap_or_else(|_| st.content.clone());
+            if raw.is_empty() {
+                empty_forms += 1;
+            }
+        }
+    }
+    assert_eq!(empty_forms, 1, "dangling page 3 must produce an empty form");
+
+    // P2-2: /TrimBox inside larger bleed /MediaBox reports TrimBox dimensions and imposes at 1:1.
+    let bleed_pdf = build_synthetic_pdf(&SyntheticPdfOpts {
+        pages: vec![
+            SyntheticPage {
+                media_box: [0.0, 0.0, 436.54, 612.28], // 154x216 mm (A5 + 3mm bleed)
+                crop_box: None,
+                rotate: None,
+                label: "Bleed".into(),
+            };
+            4
+        ],
+        title: Some("Bleed TrimBox Test"),
+        title_utf16be: false,
+        author: None,
+        rtl_viewer: false,
+        indirect_contents_array: false,
+    });
+    let mut trim_doc = Document::load_mem(&bleed_pdf).unwrap();
+    let trim_pages: Vec<ObjectId> = trim_doc.get_pages().into_values().collect();
+    for pid in trim_pages {
+        if let Ok(d) = trim_doc.get_dictionary_mut(pid) {
+            d.set(
+                "TrimBox",
+                Object::Array(vec![
+                    Object::Real(8.5),
+                    Object::Real(8.5),
+                    Object::Real(428.03),
+                    Object::Real(603.78),
+                ]),
+            );
+        }
+    }
+    let mut trim_bytes = Vec::new();
+    trim_doc.save_to(&mut trim_bytes).unwrap();
+    let trim_info = inspect_pdf(&trim_bytes, Some("bleed.pdf")).unwrap();
+    assert!((trim_info.info.page_width_mm - 148.0).abs() <= 0.2);
+    assert!((trim_info.info.page_height_mm - 210.0).abs() <= 0.2);
+    let mut s_trim = QuireSession::new();
+    s_trim.import_pdf(Some("bleed.pdf"), trim_bytes).unwrap();
+    let res_trim = s_trim.impose_volume(1).unwrap();
+    assert!(
+        (res_trim.scale_factor - 1.0).abs() < 0.001,
+        "A5 TrimBox inside bleed MediaBox must impose at 100%, got {}",
+        res_trim.scale_factor
+    );
+
+    // P2-1 & P3-4: Printable /Annots with /AP /N flattened + /OpenAction & /AcroForm stripped.
+    let mut annot_doc = Document::load_mem(&no_title_pdf).unwrap();
+    let annot_pages: Vec<ObjectId> = annot_doc.get_pages().into_values().collect();
+    let ap_stream = Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "FormType" => 1,
+            "BBox" => vec![0.into(), 0.into(), 100.into(), 40.into()],
+        },
+        b"q 1 0 1 rg 0 0 100 40 re f Q\n".to_vec(),
+    );
+    let ap_id = annot_doc.add_object(Object::Stream(ap_stream));
+    let stamp_annot = dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Stamp",
+        "Rect" => vec![50.into(), 50.into(), 150.into(), 90.into()],
+        "F" => 4,
+        "AP" => dictionary! { "N" => Object::Reference(ap_id) },
+    };
+    let no_ap_annot = dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "FreeText",
+        "Rect" => vec![50.into(), 120.into(), 150.into(), 150.into()],
+        "F" => 4,
+    };
+    let stamp_id = annot_doc.add_object(Object::Dictionary(stamp_annot));
+    let no_ap_id = annot_doc.add_object(Object::Dictionary(no_ap_annot));
+    if let Ok(p1) = annot_doc.get_dictionary_mut(annot_pages[0]) {
+        p1.set(
+            "Annots",
+            Object::Array(vec![
+                Object::Reference(stamp_id),
+                Object::Reference(no_ap_id),
+            ]),
+        );
+    }
+    let cat_id = annot_doc
+        .trailer
+        .get(b"Root")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    if let Ok(cat) = annot_doc.get_dictionary_mut(cat_id) {
+        cat.set(
+            "OpenAction",
+            Object::Array(vec![
+                Object::Reference(annot_pages[0]),
+                Object::Name(b"Fit".to_vec()),
+            ]),
+        );
+        cat.set(
+            "AcroForm",
+            Object::Dictionary(dictionary! { "Fields" => Object::Array(vec![]) }),
+        );
+    }
+    let mut annot_bytes = Vec::new();
+    annot_doc.save_to(&mut annot_bytes).unwrap();
+    let mut s_ann = QuireSession::new();
+    s_ann.import_pdf(Some("annot.pdf"), annot_bytes).unwrap();
+    let res_ann = s_ann.impose_volume(1).unwrap();
+    assert!(
+        res_ann
+            .warnings
+            .iter()
+            .any(|w| w.contains("without an appearance stream")),
+        "missing /AP printable annot should warn"
+    );
+    let ann_out = Document::load_mem(&res_ann.pdf_bytes).unwrap();
+    let out_cat_id = ann_out
+        .trailer
+        .get(b"Root")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    let out_cat = ann_out.get_dictionary(out_cat_id).unwrap();
+    assert!(out_cat.get(b"OpenAction").is_err());
+    assert!(out_cat.get(b"AcroForm").is_err());
+    // Ensure the magenta stamp appearance survived into the imposed PDF objects.
+    let has_stamp_ops = ann_out.objects.values().any(|obj| {
+        if let Object::Stream(st) = obj {
+            let raw = st
+                .decompressed_content()
+                .unwrap_or_else(|_| st.content.clone());
+            raw.windows(16).any(|w| w == b"1 0 1 rg 0 0 100")
+        } else {
+            false
+        }
+    });
+    assert!(
+        has_stamp_ops,
+        "flattened stamp /AP /N must be present in imposed PDF"
+    );
+
+    // P3-2: PDFDocEncoding decoding in /Info Title & Author.
+    let mut pdfdoc_doc = Document::load_mem(&no_title_pdf).unwrap();
+    let info_id = pdfdoc_doc.add_object(Object::Dictionary(dictionary! {
+        "Title" => Object::String(
+            b"Caf\xE9 \x84 \x8DQuoted\x8E \xA05 Brand\x92".to_vec(),
+            StringFormat::Literal,
+        ),
+        "Author" => Object::String(
+            b"\x95. M\xFCller".to_vec(),
+            StringFormat::Literal,
+        ),
+    }));
+    pdfdoc_doc.trailer.set("Info", Object::Reference(info_id));
+    let mut pdfdoc_bytes = Vec::new();
+    pdfdoc_doc.save_to(&mut pdfdoc_bytes).unwrap();
+    let pdfdoc_inspected = inspect_pdf(&pdfdoc_bytes, Some("meta.pdf")).unwrap();
+    assert_eq!(pdfdoc_inspected.title, "Café — “Quoted” €5 Brand™");
+    assert_eq!(pdfdoc_inspected.authors, vec!["Ł. Müller"]);
+
+    // P3-1 & P3-7: Deep 20-level page tree + /UserUnit 2.0.
+    let mut deep_doc = Document::with_version("1.5");
+    let root_pages_id = deep_doc.new_object_id();
+    let mut parent_id = root_pages_id;
+    let mut chain_ids = vec![root_pages_id];
+    for _ in 0..20 {
+        let next_id = deep_doc.new_object_id();
+        chain_ids.push(next_id);
+    }
+    let leaf_page_id = deep_doc.new_object_id();
+    let content_id = deep_doc.add_object(Object::Stream(Stream::new(
+        dictionary! {},
+        b"q Q\n".to_vec(),
+    )));
+    for i in 0..chain_ids.len() {
+        let id = chain_ids[i];
+        let child = if i + 1 < chain_ids.len() {
+            chain_ids[i + 1]
+        } else {
+            leaf_page_id
+        };
+        let mut d = dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(child)],
+            "Count" => 1,
+        };
+        if i == 0 {
+            d.set(
+                "MediaBox",
+                vec![
+                    0.into(),
+                    0.into(),
+                    Object::Real(209.76),
+                    Object::Real(297.64),
+                ],
+            );
+        } else {
+            d.set("Parent", Object::Reference(parent_id));
+        }
+        deep_doc.objects.insert(id, Object::Dictionary(d));
+        parent_id = id;
+    }
+    deep_doc.objects.insert(
+        leaf_page_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Page",
+            "Parent" => Object::Reference(parent_id),
+            "UserUnit" => Object::Real(2.0),
+            "Contents" => Object::Reference(content_id),
+        }),
+    );
+    let deep_cat = deep_doc.add_object(Object::Dictionary(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => Object::Reference(root_pages_id),
+    }));
+    deep_doc.trailer.set("Root", Object::Reference(deep_cat));
+    let mut deep_bytes = Vec::new();
+    deep_doc.save_to(&mut deep_bytes).unwrap();
+    let deep_info = inspect_pdf(&deep_bytes, Some("deep.pdf")).unwrap();
+    assert_eq!(deep_info.info.page_count, 1);
+    assert!((deep_info.info.page_width_mm - 148.0).abs() <= 0.2);
+    assert!((deep_info.info.page_height_mm - 210.0).abs() <= 0.2);
+
+    // P3-8: Mixed page sizes (A5 on page 1, A4 on page 3) warn in BOTH compile & get_volume_settings.
+    let mixed_pdf = build_synthetic_pdf(&SyntheticPdfOpts {
+        pages: vec![
+            SyntheticPage {
+                media_box: [0.0, 0.0, 419.53, 595.28],
+                crop_box: None,
+                rotate: None,
+                label: "P1".into(),
+            },
+            SyntheticPage {
+                media_box: [0.0, 0.0, 419.53, 595.28],
+                crop_box: None,
+                rotate: None,
+                label: "P2".into(),
+            },
+            SyntheticPage {
+                media_box: [0.0, 0.0, 595.28, 841.89], // A4 oversize on page 3
+                crop_box: None,
+                rotate: None,
+                label: "P3-A4".into(),
+            },
+            SyntheticPage {
+                media_box: [0.0, 0.0, 419.53, 595.28],
+                crop_box: None,
+                rotate: None,
+                label: "P4".into(),
+            },
+        ],
+        title: Some("Mixed Sizes"),
+        title_utf16be: false,
+        author: None,
+        rtl_viewer: false,
+        indirect_contents_array: false,
+    });
+    let mut s_mix = QuireSession::new();
+    s_mix.import_pdf(Some("mixed.pdf"), mixed_pdf).unwrap();
+    let mix_settings = s_mix.get_volume_settings(1).unwrap();
+    assert!(
+        mix_settings
+            .warnings
+            .iter()
+            .any(|w| w.contains("PDF page size") && w.contains("exceeds")),
+        "get_volume_settings should warn on max page size oversize: {:?}",
+        mix_settings.warnings
+    );
+    let mix_diag = s_mix.compile_and_inspect(1).unwrap();
+    assert!(
+        mix_diag
+            .warnings
+            .iter()
+            .any(|w| w.contains("PDF page size") && w.contains("exceeds"))
+    );
+
+    // P3-3: Tampered .quire archive with corrupt source.pdf is rejected at load time.
+    let mut bad_archive = Vec::new();
+    {
+        let mut cur = std::io::Cursor::new(&mut bad_archive);
+        let mut zw = zip::ZipWriter::new(&mut cur);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("project.json", opts).unwrap();
+        let valid_archive = s_mix.export_project_archive().unwrap();
+        let mut zr = zip::ZipArchive::new(std::io::Cursor::new(&valid_archive)).unwrap();
+        let mut manifest = Vec::new();
+        std::io::Read::read_to_end(&mut zr.by_name("project.json").unwrap(), &mut manifest)
+            .unwrap();
+        std::io::Write::write_all(&mut zw, &manifest).unwrap();
+        zw.start_file("source.pdf", opts).unwrap();
+        std::io::Write::write_all(&mut zw, b"not a valid pdf").unwrap();
+        zw.finish().unwrap();
+    }
+    let mut s_tamper = QuireSession::new();
+    assert!(matches!(
+        s_tamper.load_project_archive(&bad_archive),
+        Err(SessionError::PdfImport(ImposeError::NotAPdf))
+    ));
 }

@@ -554,9 +554,9 @@ pub(crate) fn install_local_craft_asset_bytes_in(
     let mime = guess_mime(Path::new(&stored_name));
     validate_image_bytes(mime, &bytes)
         .map_err(|reason| format!("invalid image asset '{asset_id}': {reason}"))?;
-    // Register in active project if one is loaded (still allow installing to the persistent
-    // library even before a book is imported so assets are ready for future projects).
-    if session.has_project() {
+    // Register in active EPUB project if one is loaded (still allow installing to the persistent
+    // library when no book is loaded or while a pre-typeset PDF is open).
+    if session.has_project() && !session.project().is_ok_and(|p| p.is_pdf()) {
         session
             .add_custom_asset(asset_id, mime, bytes.clone())
             .map_err(|e| format_error_chain(&e))?;

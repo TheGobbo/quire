@@ -103,7 +103,7 @@ pub(crate) fn save_to_bookshelf_in(
             validate_slug_id(raw, "project_id")?;
             raw.to_string()
         }
-        None => slugify_id(&title),
+        None => unique_bookshelf_slug(root, &slugify_id(&title)),
     };
 
     let archive_bytes = session
@@ -197,6 +197,30 @@ pub(crate) fn delete_from_bookshelf_in(root: &Path, project_id: &str) -> Result<
     }
     fs::remove_dir_all(&proj_dir).map_err(|e| format!("delete bookshelf project: {e}"))?;
     Ok(true)
+}
+
+/// Allocates a non-colliding bookshelf slug when saving a new project without an explicit
+/// `project_id`, preventing a newly imported PDF or book with the same title from silently
+/// overwriting a different project already on the shelf.
+fn unique_bookshelf_slug(root: &Path, base: &str) -> String {
+    if !root.join(base).exists() {
+        return base.to_string();
+    }
+    for n in 2u32..10_000 {
+        let suffix = format!("-{n}");
+        let max_prefix = 64usize.saturating_sub(suffix.len());
+        let prefix = if base.len() > max_prefix {
+            base[..max_prefix].trim_end_matches('-')
+        } else {
+            base
+        };
+        let candidate = format!("{prefix}{suffix}");
+        if !root.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("project-{seq}")
 }
 
 fn atomic_write(dst: &Path, bytes: &[u8]) -> Result<(), String> {

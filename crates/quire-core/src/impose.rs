@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
@@ -14,6 +14,10 @@ pub const MAX_CUSTOM_SIGNATURES: usize = 512;
 pub const MAX_FLYLEAVES: usize = 8;
 pub const MAX_SEWING_STATIONS: usize = 12;
 pub const MAX_PAGE_RANGE_PAGES: usize = 10_000;
+/// Maximum raw source PDF size accepted for direct import and `.quire` archival (128 MiB).
+pub const MAX_SOURCE_PDF_BYTES: usize = 128 * 1024 * 1024;
+/// Total decompressed content-stream byte budget across a single imposition run (64 MiB).
+const MAX_CONTENT_DECOMPRESS_BYTES: usize = 64 * 1024 * 1024;
 
 fn default_true() -> bool {
     true
@@ -53,8 +57,16 @@ pub struct InspectedPdf {
 }
 
 /// Returns `true` if `bytes` starts with a `%PDF-` signature within the first 1,024 bytes
-/// (matching the PDF specification allowance for leading junk bytes).
+/// (matching the PDF specification allowance for leading junk bytes) and is not a ZIP archive
+/// (preventing an EPUB storing an uncompressed PDF attachment in its first 1 KB from being
+/// misclassified as a PDF).
 pub fn is_pdf_bytes(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"PK\x03\x04")
+        || bytes.starts_with(b"PK\x05\x06")
+        || bytes.starts_with(b"PK\x07\x08")
+    {
+        return false;
+    }
     let head = &bytes[..bytes.len().min(1024)];
     head.windows(5).any(|w| w == b"%PDF-")
 }
@@ -72,11 +84,18 @@ fn load_and_decrypt_pdf(bytes: &[u8]) -> Result<Document, ImposeError> {
     Ok(doc)
 }
 
-/// Inspects an arbitrary PDF for direct imposition import: validates PDF structure and
-/// encryption, resolves every page's visible `/CropBox` (intersected with `/MediaBox`) and
-/// inherited `/Rotate`, reads `/Info` metadata and `/ViewerPreferences /Direction`, and
-/// surfaces non-fatal notices (such as mixed page sizes).
+/// Inspects an arbitrary PDF for direct imposition import: validates PDF size, structure, and
+/// encryption, resolves every page's visible `/TrimBox` / `/CropBox` / `/MediaBox`, `/UserUnit`,
+/// and inherited `/Rotate`, reads `/Info` metadata and `/ViewerPreferences /Direction`, and
+/// surfaces non-fatal notices (such as mixed page sizes or damaged/truncated streams).
 pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf, ImposeError> {
+    if bytes.len() > MAX_SOURCE_PDF_BYTES {
+        return Err(ImposeError::InvalidStructure(format!(
+            "source PDF is too large ({:.1} MiB; maximum is {} MiB)",
+            bytes.len() as f64 / (1024.0 * 1024.0),
+            MAX_SOURCE_PDF_BYTES / (1024 * 1024)
+        )));
+    }
     let doc = load_and_decrypt_pdf(bytes)?;
     let page_map: BTreeMap<u32, ObjectId> = doc.get_pages();
     if page_map.is_empty() {
@@ -95,12 +114,14 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
     let mut max_w = 0.0f64;
     let mut min_h = f64::INFINITY;
     let mut max_h = 0.0f64;
+    let mut pages_with_missing_contents = 0usize;
 
     for page_id in page_map.into_values() {
         let vis_box = resolve_visible_box(&doc, page_id)?;
         let rot = resolve_page_rotate(&doc, page_id);
-        let raw_w_pt = (vis_box[2] - vis_box[0]).abs().max(1.0);
-        let raw_h_pt = (vis_box[3] - vis_box[1]).abs().max(1.0);
+        let user_unit = resolve_page_user_unit(&doc, page_id);
+        let raw_w_pt = (vis_box[2] - vis_box[0]).abs().max(1.0) * user_unit;
+        let raw_h_pt = (vis_box[3] - vis_box[1]).abs().max(1.0) * user_unit;
         let (eff_w_pt, eff_h_pt) = if rot == 90 || rot == 270 {
             (raw_h_pt, raw_w_pt)
         } else {
@@ -119,14 +140,36 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
         } else {
             first_dims_mm = Some((w_mm, h_mm));
         }
+        if page_has_dangling_contents(&doc, page_id) {
+            pages_with_missing_contents += 1;
+        }
     }
 
     let (page_width_mm, page_height_mm) = first_dims_mm.unwrap_or((148.0, 210.0));
     let round_tenth = |v: f64| (v * 10.0).round() / 10.0;
     let page_width_mm = round_tenth(page_width_mm);
     let page_height_mm = round_tenth(page_height_mm);
+    let max_page_width_mm = round_tenth(max_w.max(page_width_mm));
+    let max_page_height_mm = round_tenth(max_h.max(page_height_mm));
 
     let mut warnings = Vec::new();
+    let tail = &bytes[bytes.len().saturating_sub(2048)..];
+    let missing_eof = !tail.windows(5).any(|w| w == b"%%EOF");
+    if missing_eof || pages_with_missing_contents > 0 {
+        let detail = match (missing_eof, pages_with_missing_contents) {
+            (true, n) if n > 0 => format!(
+                "missing %%EOF marker and {n} page(s) reference missing content objects (those pages will render blank)"
+            ),
+            (true, _) => {
+                "missing %%EOF marker; cross-reference table was reconstructed and trailing pages may be incomplete"
+                    .to_string()
+            }
+            (false, n) => format!(
+                "{n} page(s) reference missing content objects and will render blank"
+            ),
+        };
+        warnings.push(format!("source PDF appears damaged or truncated: {detail}"));
+    }
     if mixed_page_sizes {
         warnings.push(format!(
             "source PDF contains mixed page sizes ({min_w:.1}–{max_w:.1} × {min_h:.1}–{max_h:.1} mm); each page will be scaled/placed individually inside its sheet cell"
@@ -149,24 +192,58 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
             page_count,
             page_width_mm,
             page_height_mm,
+            max_page_width_mm: Some(max_page_width_mm),
+            max_page_height_mm: Some(max_page_height_mm),
             mixed_page_sizes,
         },
         warnings,
     })
 }
 
+fn page_has_dangling_contents(doc: &Document, page_id: ObjectId) -> bool {
+    let Ok(dict) = doc.get_dictionary(page_id) else {
+        return false;
+    };
+    let Ok(contents) = dict.get(b"Contents") else {
+        return false;
+    };
+    match contents {
+        Object::Reference(id) => match doc.objects.get(id) {
+            None => true,
+            Some(Object::Array(items)) => items
+                .iter()
+                .any(|it| matches!(it, Object::Reference(r) if !doc.objects.contains_key(r))),
+            _ => false,
+        },
+        Object::Array(items) => items
+            .iter()
+            .any(|it| matches!(it, Object::Reference(r) if !doc.objects.contains_key(r))),
+        _ => false,
+    }
+}
+
 fn title_from_pdf_filename(filename: &str) -> Option<String> {
-    let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
-    let stem = base
-        .strip_suffix(".pdf")
-        .or_else(|| base.strip_suffix(".PDF"))
-        .unwrap_or_else(|| {
-            if base.len() >= 4 && base[base.len() - 4..].eq_ignore_ascii_case(".pdf") {
-                &base[..base.len() - 4]
-            } else {
-                base
-            }
-        });
+    let base = filename
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(filename)
+        .trim();
+    if base.is_empty() || base.eq_ignore_ascii_case(".pdf") {
+        return None;
+    }
+    // Strip a trailing ASCII file extension (e.g. `.pdf`, `.PDF`, `.bin`, `.epub`) safely on char
+    // boundaries without corrupting multibyte UTF-8 filenames or dotted titles like `"Dr. Jekyll"`.
+    let stem = match base.rsplit_once('.') {
+        Some((prefix, ext))
+            if !prefix.is_empty()
+                && !ext.is_empty()
+                && ext.len() <= 8
+                && ext.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+        {
+            prefix
+        }
+        _ => base,
+    };
     let cleaned = sanitize_pdf_text(stem.replace('_', " ").as_str(), 500);
     (!cleaned.is_empty()).then_some(cleaned)
 }
@@ -198,6 +275,54 @@ fn read_pdf_info_metadata(doc: &Document) -> (Option<String>, Option<String>) {
     (title, author)
 }
 
+/// Decodes a single byte according to ISO 32000-1 Annex D.2 (PDFDocEncoding).
+fn decode_pdf_doc_encoding_byte(b: u8) -> Option<char> {
+    match b {
+        0x18 => Some('\u{02D8}'),
+        0x19 => Some('\u{02C7}'),
+        0x1A => Some('\u{02C6}'),
+        0x1B => Some('\u{02D9}'),
+        0x1C => Some('\u{02DD}'),
+        0x1D => Some('\u{02DB}'),
+        0x1E => Some('\u{02DA}'),
+        0x1F => Some('\u{02DC}'),
+        0x80 => Some('\u{2022}'),
+        0x81 => Some('\u{2020}'),
+        0x82 => Some('\u{2021}'),
+        0x83 => Some('\u{2026}'),
+        0x84 => Some('\u{2014}'),
+        0x85 => Some('\u{2013}'),
+        0x86 => Some('\u{0192}'),
+        0x87 => Some('\u{2044}'),
+        0x88 => Some('\u{2039}'),
+        0x89 => Some('\u{203A}'),
+        0x8A => Some('\u{2212}'),
+        0x8B => Some('\u{2030}'),
+        0x8C => Some('\u{201E}'),
+        0x8D => Some('\u{201C}'),
+        0x8E => Some('\u{201D}'),
+        0x8F => Some('\u{2018}'),
+        0x90 => Some('\u{2019}'),
+        0x91 => Some('\u{201A}'),
+        0x92 => Some('\u{2122}'),
+        0x93 => Some('\u{FB01}'),
+        0x94 => Some('\u{FB02}'),
+        0x95 => Some('\u{0141}'),
+        0x96 => Some('\u{0152}'),
+        0x97 => Some('\u{0160}'),
+        0x98 => Some('\u{0178}'),
+        0x99 => Some('\u{017D}'),
+        0x9A => Some('\u{0131}'),
+        0x9B => Some('\u{0142}'),
+        0x9C => Some('\u{0153}'),
+        0x9D => Some('\u{0161}'),
+        0x9E => Some('\u{017E}'),
+        0x9F | 0xAD => None,
+        0xA0 => Some('\u{20AC}'),
+        other => Some(other as char),
+    }
+}
+
 fn decode_pdf_string_obj(doc: &Document, obj: &Object) -> Option<String> {
     let resolved = match obj {
         Object::Reference(r) => doc.get_object(*r).ok()?,
@@ -218,11 +343,30 @@ fn decode_pdf_string_obj(doc: &Document, obj: &Object) -> Option<String> {
             .collect();
         return Some(decoded);
     }
-    let slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    if let Ok(utf8) = std::str::from_utf8(slice) {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .collect();
+        let decoded: String = char::decode_utf16(units)
+            .map(|r| r.unwrap_or('\u{FFFD}'))
+            .collect();
+        return Some(decoded);
+    }
+    if let Some(utf8_bom) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return Some(String::from_utf8_lossy(utf8_bom).into_owned());
+    }
+    if let Ok(utf8) = std::str::from_utf8(bytes) {
         return Some(utf8.to_string());
     }
-    Some(slice.iter().map(|&b| b as char).collect())
+    Some(
+        bytes
+            .iter()
+            .filter_map(|&b| decode_pdf_doc_encoding_byte(b))
+            .collect(),
+    )
 }
 
 fn sanitize_pdf_text(raw: &str, max_chars: usize) -> String {
@@ -1412,12 +1556,34 @@ pub fn impose_pdf_with_options(
         signature_index,
     );
 
+    // Snapshot original object IDs and raise `doc.max_id` above every referenced object number
+    // BEFORE allocating any Form XObjects so dangling references in damaged PDFs resolve to null
+    // per ISO 32000-1 §7.3.10 instead of colliding with newly created page forms.
+    let original_object_ids: HashSet<ObjectId> = doc.objects.keys().copied().collect();
+    doc.max_id = doc.max_id.max(max_referenced_object_num(&doc));
+    let mut decompress_budget = MAX_CONTENT_DECOMPRESS_BYTES;
+    let mut page_warnings: Vec<String> = Vec::new();
+    let tail = &source_pdf[source_pdf.len().saturating_sub(2048)..];
+    if !tail.windows(5).any(|w| w == b"%%EOF") {
+        page_warnings.push(
+            "source PDF is missing its %%EOF marker; cross-reference table was reconstructed and trailing pages may be incomplete"
+                .into(),
+        );
+    }
+
     // 1. Convert each unique referenced source /Page into a Form XObject in-place (preserving shared font/image refs).
     let mut forms_by_source: BTreeMap<usize, FormPage> = BTreeMap::new();
     for &src_idx in &selected_indices {
         if let std::collections::btree_map::Entry::Vacant(e) = forms_by_source.entry(src_idx) {
             let page_id = all_source_page_ids[src_idx];
-            e.insert(page_to_form_xobject(&mut doc, page_id)?);
+            e.insert(page_to_form_xobject(
+                &mut doc,
+                page_id,
+                src_idx + 1,
+                &original_object_ids,
+                &mut decompress_budget,
+                &mut page_warnings,
+            )?);
         }
     }
 
@@ -1644,12 +1810,14 @@ pub fn impose_pdf_with_options(
     doc.objects
         .insert(pages_root_id, Object::Dictionary(pages_dict));
 
-    // Update catalog to point to our new imposed page tree and drop stale un-imposed outlines/tags.
+    // Update catalog to point to our new imposed page tree and drop stale un-imposed outlines,
+    // destinations, actions, and AcroForm references so orphaned source pages are pruned cleanly.
     let catalog_id = doc
         .trailer
         .get(b"Root")
         .and_then(Object::as_reference)
         .map_err(|e| ImposeError::InvalidStructure(format!("missing PDF catalog: {e}")))?;
+    let mut names_ref_to_strip: Option<ObjectId> = None;
     if let Ok(catalog) = doc.get_dictionary_mut(catalog_id) {
         catalog.set("Pages", Object::Reference(pages_root_id));
         catalog.set(
@@ -1660,6 +1828,30 @@ pub fn impose_pdf_with_options(
         catalog.remove(b"StructTreeRoot");
         catalog.remove(b"PageLabels");
         catalog.remove(b"Dests");
+        catalog.remove(b"OpenAction");
+        catalog.remove(b"AcroForm");
+        match catalog.get_mut(b"Names") {
+            Ok(Object::Dictionary(names_dict)) => {
+                names_dict.remove(b"Dests");
+                if names_dict.is_empty() {
+                    catalog.remove(b"Names");
+                }
+            }
+            Ok(Object::Reference(id)) => {
+                names_ref_to_strip = Some(*id);
+            }
+            _ => {}
+        }
+    }
+    if let Some(names_id) = names_ref_to_strip {
+        let mut names_empty = false;
+        if let Ok(names_dict) = doc.get_dictionary_mut(names_id) {
+            names_dict.remove(b"Dests");
+            names_empty = names_dict.is_empty();
+        }
+        if names_empty && let Ok(catalog) = doc.get_dictionary_mut(catalog_id) {
+            catalog.remove(b"Names");
+        }
     }
 
     // Prune orphaned source /Page dictionaries while keeping every shared font, image, and Form XObject.
@@ -1670,6 +1862,7 @@ pub fn impose_pdf_with_options(
 
     let final_scale = reported_scale.unwrap_or(1.0);
     let mut warnings = imposition_plan_warnings(all_source_page_ids.len(), spec);
+    warnings.extend(page_warnings);
     if spec.scaling_mode == ScalingMode::Original && final_scale < 0.999 {
         let (sw, sh) = scaled_src_dims.unwrap_or((0.0, 0.0));
         let cell_desc = match spec.format {
@@ -2568,9 +2761,320 @@ fn draw_sewing_marks(
     }
 }
 
-fn page_to_form_xobject(doc: &mut Document, page_id: ObjectId) -> Result<FormPage, ImposeError> {
+fn max_referenced_object_num(doc: &Document) -> u32 {
+    fn walk(obj: &Object, max_num: &mut u32, depth: usize) {
+        if depth > 64 {
+            return;
+        }
+        match obj {
+            Object::Reference((num, _)) => {
+                *max_num = (*max_num).max(*num);
+            }
+            Object::Array(items) => {
+                for item in items {
+                    walk(item, max_num, depth + 1);
+                }
+            }
+            Object::Dictionary(dict) => {
+                for (_, val) in dict.iter() {
+                    walk(val, max_num, depth + 1);
+                }
+            }
+            Object::Stream(st) => {
+                for (_, val) in st.dict.iter() {
+                    walk(val, max_num, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut max_num = doc.max_id;
+    for (&(num, _), obj) in &doc.objects {
+        max_num = max_num.max(num);
+        walk(obj, &mut max_num, 0);
+    }
+    for (_, val) in doc.trailer.iter() {
+        walk(val, &mut max_num, 0);
+    }
+    max_num
+}
+
+struct FlattenedAnnot {
+    ap_id: ObjectId,
+    ctm: [f64; 6],
+}
+
+fn parse_pdf_matrix(doc: &Document, obj: Option<&Object>) -> [f64; 6] {
+    let default = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let Some(obj) = obj else {
+        return default;
+    };
+    let arr = match obj {
+        Object::Array(a) => a,
+        Object::Reference(r) => match doc.get_object(*r).and_then(Object::as_array) {
+            Ok(a) => a,
+            Err(_) => return default,
+        },
+        _ => return default,
+    };
+    if arr.len() != 6 {
+        return default;
+    }
+    let mut out = default;
+    for (i, item) in arr.iter().enumerate() {
+        let resolved = match item {
+            Object::Reference(r) => match doc.get_object(*r) {
+                Ok(o) => o,
+                Err(_) => return default,
+            },
+            other => other,
+        };
+        out[i] = match resolved {
+            Object::Real(v) => f64::from(*v),
+            Object::Integer(v) => *v as f64,
+            _ => return default,
+        };
+        if !out[i].is_finite() {
+            return default;
+        }
+    }
+    out
+}
+
+fn collect_printable_annots(
+    doc: &mut Document,
+    page_id: ObjectId,
+    page_num_1based: usize,
+    original_object_ids: &HashSet<ObjectId>,
+    warnings: &mut Vec<String>,
+) -> Vec<FlattenedAnnot> {
+    let annots_obj = doc
+        .get_dictionary(page_id)
+        .ok()
+        .and_then(|d| d.get(b"Annots").ok())
+        .cloned();
+    let annot_items = match annots_obj {
+        Some(Object::Array(items)) => items,
+        Some(Object::Reference(r)) if original_object_ids.contains(&r) => {
+            match doc.get_object(r).and_then(Object::as_array) {
+                Ok(items) => items.clone(),
+                Err(_) => return Vec::new(),
+            }
+        }
+        _ => return Vec::new(),
+    };
+
+    let mut out = Vec::new();
+    let mut missing_ap_count = 0usize;
+
+    for item in annot_items {
+        let annot_dict = match item {
+            Object::Dictionary(d) => d,
+            Object::Reference(r) if original_object_ids.contains(&r) => {
+                match doc.get_dictionary(r) {
+                    Ok(d) => d.clone(),
+                    Err(_) => continue,
+                }
+            }
+            _ => continue,
+        };
+
+        // Resolve annotation flags (/F), falling back to /Parent for split AcroForm widgets.
+        let flags = annot_dict
+            .get(b"F")
+            .ok()
+            .and_then(|o| o.as_i64().ok())
+            .or_else(|| {
+                annot_dict
+                    .get(b"Parent")
+                    .ok()
+                    .and_then(|o| o.as_reference().ok())
+                    .filter(|r| original_object_ids.contains(r))
+                    .and_then(|r| doc.get_dictionary(r).ok())
+                    .and_then(|p| p.get(b"F").ok())
+                    .and_then(|o| o.as_i64().ok())
+            })
+            .unwrap_or(0);
+
+        // ISO 32000-1 §12.5.3: bit 2 (2) = Hidden, bit 3 (4) = Print.
+        if (flags & 4) == 0 || (flags & 2) != 0 {
+            continue;
+        }
+
+        let subtype = annot_dict
+            .get(b"Subtype")
+            .ok()
+            .and_then(|o| o.as_name().ok())
+            .unwrap_or(b"");
+
+        let rect = match annot_dict
+            .get(b"Rect")
+            .ok()
+            .cloned()
+            .and_then(|o| parse_pdf_rect(doc, o, "Annot Rect").ok())
+        {
+            Some(r) if (r[2] - r[0]) > 0.1 && (r[3] - r[1]) > 0.1 => r,
+            _ => continue,
+        };
+
+        let ap_dict = match annot_dict.get(b"AP").ok() {
+            Some(Object::Dictionary(d)) => Some(d.clone()),
+            Some(Object::Reference(r)) if original_object_ids.contains(r) => {
+                doc.get_dictionary(*r).ok().cloned()
+            }
+            _ => None,
+        };
+
+        let normal_ap = ap_dict.as_ref().and_then(|ap| ap.get(b"N").ok()).cloned();
+        let resolved_ap = match normal_ap {
+            Some(Object::Reference(r)) if original_object_ids.contains(&r) => {
+                match doc.get_object(r) {
+                    Ok(Object::Stream(_)) => Some((Some(r), None)),
+                    Ok(Object::Dictionary(state_map)) => {
+                        let state_key = annot_dict
+                            .get(b"AS")
+                            .ok()
+                            .and_then(|o| o.as_name().ok())
+                            .unwrap_or(b"On");
+                        match state_map.get(state_key).ok() {
+                            Some(Object::Reference(sr))
+                                if original_object_ids.contains(sr)
+                                    && matches!(doc.get_object(*sr), Ok(Object::Stream(_))) =>
+                            {
+                                Some((Some(*sr), None))
+                            }
+                            Some(Object::Stream(st)) => Some((None, Some(st.clone()))),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            Some(Object::Stream(st)) => Some((None, Some(st))),
+            Some(Object::Dictionary(state_map)) => {
+                let state_key = annot_dict
+                    .get(b"AS")
+                    .ok()
+                    .and_then(|o| o.as_name().ok())
+                    .unwrap_or(b"On");
+                match state_map.get(state_key).ok() {
+                    Some(Object::Reference(sr))
+                        if original_object_ids.contains(sr)
+                            && matches!(doc.get_object(*sr), Ok(Object::Stream(_))) =>
+                    {
+                        Some((Some(*sr), None))
+                    }
+                    Some(Object::Stream(st)) => Some((None, Some(st.clone()))),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+
+        let Some((existing_id, inline_stream)) = resolved_ap else {
+            if !matches!(subtype, b"Link" | b"Popup" | b"TrapNet" | b"PrinterMark") {
+                missing_ap_count += 1;
+            }
+            continue;
+        };
+
+        let (ap_id, bbox, ap_matrix) = if let Some(id) = existing_id {
+            let Ok(Object::Stream(st)) = doc.get_object(id) else {
+                continue;
+            };
+            let Ok(bbox_obj) = st.dict.get(b"BBox").cloned() else {
+                continue;
+            };
+            let Ok(bbox) = parse_pdf_rect(doc, bbox_obj, "Annot BBox") else {
+                continue;
+            };
+            let mat = parse_pdf_matrix(doc, st.dict.get(b"Matrix").ok());
+            let needs_form_header =
+                st.dict.get(b"Subtype").ok().and_then(|o| o.as_name().ok()) != Some(b"Form");
+            let final_id = if needs_form_header {
+                let mut cloned = st.clone();
+                cloned.dict.set("Type", Object::Name(b"XObject".to_vec()));
+                cloned.dict.set("Subtype", Object::Name(b"Form".to_vec()));
+                cloned.dict.set("FormType", Object::Integer(1));
+                doc.add_object(Object::Stream(cloned))
+            } else {
+                id
+            };
+            (final_id, bbox, mat)
+        } else if let Some(mut st) = inline_stream {
+            let Ok(bbox_obj) = st.dict.get(b"BBox").cloned() else {
+                continue;
+            };
+            let Ok(bbox) = parse_pdf_rect(doc, bbox_obj, "Annot BBox") else {
+                continue;
+            };
+            let mat = parse_pdf_matrix(doc, st.dict.get(b"Matrix").ok());
+            st.dict.set("Type", Object::Name(b"XObject".to_vec()));
+            st.dict.set("Subtype", Object::Name(b"Form".to_vec()));
+            st.dict.set("FormType", Object::Integer(1));
+            let id = doc.add_object(Object::Stream(st));
+            (id, bbox, mat)
+        } else {
+            continue;
+        };
+
+        // ISO 32000-1 §12.5.5: transform appearance BBox by its /Matrix, then scale/translate into /Rect.
+        let [a, b, c, d, e, f] = ap_matrix;
+        let corners = [
+            (bbox[0], bbox[1]),
+            (bbox[2], bbox[1]),
+            (bbox[0], bbox[3]),
+            (bbox[2], bbox[3]),
+        ];
+        let mut tx0 = f64::INFINITY;
+        let mut ty0 = f64::INFINITY;
+        let mut tx1 = f64::NEG_INFINITY;
+        let mut ty1 = f64::NEG_INFINITY;
+        for (cx, cy) in corners {
+            let tx = a * cx + c * cy + e;
+            let ty = b * cx + d * cy + f;
+            tx0 = tx0.min(tx);
+            ty0 = ty0.min(ty);
+            tx1 = tx1.max(tx);
+            ty1 = ty1.max(ty);
+        }
+        let tw = tx1 - tx0;
+        let th = ty1 - ty0;
+        if tw < 1e-6 || th < 1e-6 || !tw.is_finite() || !th.is_finite() {
+            continue;
+        }
+        let sx = (rect[2] - rect[0]) / tw;
+        let sy = (rect[3] - rect[1]) / th;
+        let dx = rect[0] - tx0 * sx;
+        let dy = rect[1] - ty0 * sy;
+        if !sx.is_finite() || !sy.is_finite() || !dx.is_finite() || !dy.is_finite() {
+            continue;
+        }
+        out.push(FlattenedAnnot {
+            ap_id,
+            ctm: [sx, 0.0, 0.0, sy, dx, dy],
+        });
+    }
+
+    if missing_ap_count > 0 {
+        warnings.push(format!(
+            "source PDF page {page_num_1based} has {missing_ap_count} printable annotation(s) without an appearance stream (/AP /N) that could not be flattened"
+        ));
+    }
+    out
+}
+
+fn page_to_form_xobject(
+    doc: &mut Document,
+    page_id: ObjectId,
+    page_num_1based: usize,
+    original_object_ids: &HashSet<ObjectId>,
+    decompress_budget: &mut usize,
+    warnings: &mut Vec<String>,
+) -> Result<FormPage, ImposeError> {
     let vis_box = resolve_visible_box(doc, page_id)?;
     let rotate = resolve_page_rotate(doc, page_id);
+    let user_unit = resolve_page_user_unit(doc, page_id);
     let resources = resolve_inherited_obj(doc, page_id, b"Resources")
         .unwrap_or_else(|| Object::Dictionary(Dictionary::new()));
     let page_group = doc
@@ -2586,14 +3090,24 @@ fn page_to_form_xobject(doc: &mut Document, page_id: ObjectId) -> Result<FormPag
     let bw = (x1 - x0).abs().max(1.0);
     let bh = (y1 - y0).abs().max(1.0);
 
-    // Bake non-zero CropBox/MediaBox origin translation AND inherited /Rotate (0/90/180/270° CW)
-    // directly into the Form XObject's /Matrix so the placed Form XObject spans [0, 0, width_pt, height_pt].
-    let (width_pt, height_pt, matrix): (f64, f64, [f64; 6]) = match rotate {
+    // Bake non-zero TrimBox/CropBox/MediaBox origin translation, inherited /Rotate (0/90/180/270° CW),
+    // and /UserUnit directly into the Form XObject's /Matrix so it spans [0, 0, width_pt, height_pt].
+    let (raw_w, raw_h, raw_matrix): (f64, f64, [f64; 6]) = match rotate {
         90 => (bh, bw, [0.0, -1.0, 1.0, 0.0, -y0, x1]),
         180 => (bw, bh, [-1.0, 0.0, 0.0, -1.0, x1, y1]),
         270 => (bh, bw, [0.0, 1.0, -1.0, 0.0, y1, -x0]),
         _ => (bw, bh, [1.0, 0.0, 0.0, 1.0, -x0, -y0]),
     };
+    let width_pt = raw_w * user_unit;
+    let height_pt = raw_h * user_unit;
+    let matrix = [
+        raw_matrix[0] * user_unit,
+        raw_matrix[1] * user_unit,
+        raw_matrix[2] * user_unit,
+        raw_matrix[3] * user_unit,
+        raw_matrix[4] * user_unit,
+        raw_matrix[5] * user_unit,
+    ];
 
     let contents_obj = doc
         .get_dictionary(page_id)
@@ -2601,50 +3115,103 @@ fn page_to_form_xobject(doc: &mut Document, page_id: ObjectId) -> Result<FormPag
         .and_then(|d| d.get(b"Contents").ok())
         .cloned();
 
-    // Resolve indirect /Contents references cleanly (handles single stream, indirect array of streams,
-    // and inline array of streams from arbitrary PDF generators like Word, InDesign, LibreOffice, or Quartz).
+    // Resolve indirect /Contents references strictly against the pre-mutation object table so
+    // dangling references in damaged PDFs resolve to null (blank) per ISO 32000-1 §7.3.10.
+    let mut missing_contents_ref = false;
     let resolved_contents = match contents_obj {
-        Some(Object::Reference(id)) => doc.get_object(id).ok().cloned(),
+        Some(Object::Reference(id)) => {
+            if original_object_ids.contains(&id) {
+                doc.get_object(id).ok().cloned()
+            } else {
+                missing_contents_ref = true;
+                None
+            }
+        }
         other => other,
     };
 
     let mut form_stream = match resolved_contents {
-        Some(Object::Stream(st)) => {
-            // Fast path: single content stream -> reuse its compressed bytes verbatim.
-            let mut dict = Dictionary::new();
-            if let Ok(f) = st.dict.get(b"Filter") {
-                dict.set("Filter", f.clone());
-            }
-            if let Ok(dp) = st.dict.get(b"DecodeParms") {
-                dict.set("DecodeParms", dp.clone());
-            }
-            Stream::new(dict, st.content)
-        }
+        Some(Object::Stream(st)) => clone_passthrough_stream(st),
         Some(Object::Array(items)) => {
-            let mut merged = Vec::new();
+            // Collect valid streams in order, flagging dangling refs without crashing or colliding.
+            let mut valid_streams: Vec<Stream> = Vec::with_capacity(items.len());
             for item in items {
-                let st_opt = match item {
-                    Object::Reference(r) => match doc.get_object(r) {
-                        Ok(Object::Stream(st)) => Some(st),
-                        _ => None,
-                    },
-                    Object::Stream(ref st) => Some(st),
-                    _ => None,
-                };
-                if let Some(st) = st_opt {
-                    let bytes = st
-                        .decompressed_content()
-                        .unwrap_or_else(|_| st.content.clone());
-                    merged.extend_from_slice(&bytes);
-                    merged.push(b'\n');
+                match item {
+                    Object::Reference(r) => {
+                        if !original_object_ids.contains(&r) {
+                            missing_contents_ref = true;
+                            continue;
+                        }
+                        if let Ok(Object::Stream(st)) = doc.get_object(r) {
+                            valid_streams.push(st.clone());
+                        }
+                    }
+                    Object::Stream(st) => valid_streams.push(st),
+                    _ => {}
                 }
             }
-            let mut s = Stream::new(Dictionary::new(), merged);
-            let _ = s.compress();
-            s
+            if valid_streams.is_empty() {
+                Stream::new(Dictionary::new(), Vec::new())
+            } else if valid_streams.len() == 1 {
+                // Single-stream array fast path: reuse compressed bytes verbatim (zero decode cost).
+                clone_passthrough_stream(valid_streams.pop().unwrap())
+            } else {
+                let mut merged = Vec::new();
+                let mut skipped_undecodable = 0usize;
+                for st in &valid_streams {
+                    match st.decompressed_content_with_limit(*decompress_budget) {
+                        Ok(bytes) => {
+                            *decompress_budget = decompress_budget.saturating_sub(bytes.len());
+                            merged.extend_from_slice(&bytes);
+                            merged.push(b'\n');
+                        }
+                        Err(lopdf::Error::Decompress(
+                            lopdf::DecompressError::MemoryLimitExceeded { .. },
+                        )) => {
+                            return Err(ImposeError::InvalidStructure(format!(
+                                "source PDF page {page_num_1based} content exceeds decompressed size limit ({} MiB)",
+                                MAX_CONTENT_DECOMPRESS_BYTES / (1024 * 1024)
+                            )));
+                        }
+                        Err(_) => {
+                            skipped_undecodable += 1;
+                        }
+                    }
+                }
+                if skipped_undecodable > 0 {
+                    warnings.push(format!(
+                        "source PDF page {page_num_1based} contained {skipped_undecodable} undecodable content stream(s) that were skipped"
+                    ));
+                }
+                let mut s = Stream::new(Dictionary::new(), merged);
+                let _ = s.compress();
+                s
+            }
         }
         _ => Stream::new(Dictionary::new(), Vec::new()),
     };
+
+    if missing_contents_ref {
+        warnings.push(format!(
+            "source PDF page {page_num_1based} referenced a missing content object and was rendered blank"
+        ));
+    }
+
+    let bbox_arr = Object::Array(vec![
+        Object::Real(x0 as f32),
+        Object::Real(y0 as f32),
+        Object::Real(x1 as f32),
+        Object::Real(y1 as f32),
+    ]);
+    let is_identity = (matrix[0] - 1.0).abs() < 1e-6
+        && matrix[1].abs() < 1e-6
+        && matrix[2].abs() < 1e-6
+        && (matrix[3] - 1.0).abs() < 1e-6
+        && matrix[4].abs() < 1e-6
+        && matrix[5].abs() < 1e-6;
+
+    let printable_annots =
+        collect_printable_annots(doc, page_id, page_num_1based, original_object_ids, warnings);
 
     form_stream
         .dict
@@ -2653,36 +3220,65 @@ fn page_to_form_xobject(doc: &mut Document, page_id: ObjectId) -> Result<FormPag
         .dict
         .set("Subtype", Object::Name(b"Form".to_vec()));
     form_stream.dict.set("FormType", Object::Integer(1));
-    form_stream.dict.set(
-        "BBox",
-        Object::Array(vec![
-            Object::Real(x0 as f32),
-            Object::Real(y0 as f32),
-            Object::Real(x1 as f32),
-            Object::Real(y1 as f32),
-        ]),
-    );
-    let is_identity = (matrix[0] - 1.0).abs() < 1e-6
-        && matrix[1].abs() < 1e-6
-        && matrix[2].abs() < 1e-6
-        && (matrix[3] - 1.0).abs() < 1e-6
-        && matrix[4].abs() < 1e-6
-        && matrix[5].abs() < 1e-6;
-    if !is_identity {
-        form_stream.dict.set(
-            "Matrix",
-            Object::Array(matrix.into_iter().map(|v| Object::Real(v as f32)).collect()),
-        );
-    }
-    if let Some(group) = page_group {
-        form_stream.dict.set("Group", group);
-    }
+    form_stream.dict.set("BBox", bbox_arr.clone());
     form_stream.dict.set("Resources", resources);
     form_stream
         .dict
         .set("Length", Object::Integer(form_stream.content.len() as i64));
 
-    let xobj_id = doc.add_object(Object::Stream(form_stream));
+    let xobj_id = if printable_annots.is_empty() {
+        if !is_identity {
+            form_stream.dict.set(
+                "Matrix",
+                Object::Array(matrix.into_iter().map(|v| Object::Real(v as f32)).collect()),
+            );
+        }
+        if let Some(group) = page_group {
+            form_stream.dict.set("Group", group);
+        }
+        doc.add_object(Object::Stream(form_stream))
+    } else {
+        // Isolate base page content in its own Form XObject and layer flattened printable
+        // annotation appearances above it inside a wrapper Form XObject with the page matrix/clip.
+        let base_id = doc.add_object(Object::Stream(form_stream));
+        let mut xobjs = Dictionary::new();
+        xobjs.set("QBase", Object::Reference(base_id));
+        let mut ops = String::from("q /QBase Do Q\n");
+        for (idx, ann) in printable_annots.iter().enumerate() {
+            let name = format!("QAnn{idx}");
+            xobjs.set(name.as_bytes(), Object::Reference(ann.ap_id));
+            let [a, b, c, d, e, f] = ann.ctm;
+            let _ = writeln!(
+                ops,
+                "q {a:.6} {b:.6} {c:.6} {d:.6} {e:.4} {f:.4} cm /{name} Do Q"
+            );
+        }
+        let mut wrapper_res = Dictionary::new();
+        wrapper_res.set("XObject", Object::Dictionary(xobjs));
+        let mut wrapper = Stream::new(Dictionary::new(), ops.into_bytes());
+        let _ = wrapper.compress();
+        wrapper.dict.set("Type", Object::Name(b"XObject".to_vec()));
+        wrapper.dict.set("Subtype", Object::Name(b"Form".to_vec()));
+        wrapper.dict.set("FormType", Object::Integer(1));
+        wrapper.dict.set("BBox", bbox_arr);
+        if !is_identity {
+            wrapper.dict.set(
+                "Matrix",
+                Object::Array(matrix.into_iter().map(|v| Object::Real(v as f32)).collect()),
+            );
+        }
+        if let Some(group) = page_group {
+            wrapper.dict.set("Group", group);
+        }
+        wrapper
+            .dict
+            .set("Resources", Object::Dictionary(wrapper_res));
+        wrapper
+            .dict
+            .set("Length", Object::Integer(wrapper.content.len() as i64));
+        doc.add_object(Object::Stream(wrapper))
+    };
+
     Ok(FormPage {
         xobj_id,
         width_pt,
@@ -2690,8 +3286,20 @@ fn page_to_form_xobject(doc: &mut Document, page_id: ObjectId) -> Result<FormPag
     })
 }
 
+fn clone_passthrough_stream(st: Stream) -> Stream {
+    let mut dict = Dictionary::new();
+    if let Ok(f) = st.dict.get(b"Filter") {
+        dict.set("Filter", f.clone());
+    }
+    if let Ok(dp) = st.dict.get(b"DecodeParms") {
+        dict.set("DecodeParms", dp.clone());
+    }
+    Stream::new(dict, st.content)
+}
+
 fn resolve_inherited_obj(doc: &Document, mut id: ObjectId, key: &[u8]) -> Option<Object> {
-    for _ in 0..16 {
+    let mut visited = HashSet::new();
+    while visited.insert(id) && visited.len() <= 256 {
         let dict = doc.get_dictionary(id).ok()?;
         if let Ok(val) = dict.get(key) {
             return Some(val.clone());
@@ -2744,24 +3352,62 @@ fn parse_pdf_rect(doc: &Document, obj: Object, name: &str) -> Result<[f64; 4], I
     Ok([x0, y0, x1, y1])
 }
 
-/// Resolves the page's visible rectangle: inherited `/CropBox` intersected with `/MediaBox`
-/// (falling back to `/MediaBox` when `/CropBox` is absent or degenerate).
+fn intersect_rects(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
+    let ix0 = a[0].max(b[0]);
+    let iy0 = a[1].max(b[1]);
+    let ix1 = a[2].min(b[2]);
+    let iy1 = a[3].min(b[3]);
+    (ix1 - ix0 > 0.5 && iy1 - iy0 > 0.5).then_some([ix0, iy0, ix1, iy1])
+}
+
+/// Resolves the page's visible finished-trim rectangle: prefers page `/TrimBox` (clipped inside
+/// inherited `/CropBox` ∩ `/MediaBox`) so print-ready PDFs with bleed impose at true trim size,
+/// falling back to `/CropBox` ∩ `/MediaBox` and finally `/MediaBox`.
 fn resolve_visible_box(doc: &Document, page_id: ObjectId) -> Result<[f64; 4], ImposeError> {
     let media_obj = resolve_inherited_obj(doc, page_id, b"MediaBox")
         .ok_or_else(|| ImposeError::InvalidStructure("page missing MediaBox".into()))?;
-    let media = parse_pdf_rect(doc, media_obj, "MediaBox")?;
+    let mut visible = parse_pdf_rect(doc, media_obj, "MediaBox")?;
     if let Some(crop_obj) = resolve_inherited_obj(doc, page_id, b"CropBox")
         && let Ok(crop) = parse_pdf_rect(doc, crop_obj, "CropBox")
+        && let Some(inter) = intersect_rects(visible, crop)
     {
-        let ix0 = media[0].max(crop[0]);
-        let iy0 = media[1].max(crop[1]);
-        let ix1 = media[2].min(crop[2]);
-        let iy1 = media[3].min(crop[3]);
-        if ix1 - ix0 > 0.5 && iy1 - iy0 > 0.5 {
-            return Ok([ix0, iy0, ix1, iy1]);
-        }
+        visible = inter;
     }
-    Ok(media)
+    if let Ok(page_dict) = doc.get_dictionary(page_id)
+        && let Ok(trim_obj) = page_dict.get(b"TrimBox")
+        && let Ok(trim) = parse_pdf_rect(doc, trim_obj.clone(), "TrimBox")
+        && let Some(inter) = intersect_rects(visible, trim)
+    {
+        visible = inter;
+    }
+    Ok(visible)
+}
+
+/// Resolves the page's optional `/UserUnit` scale factor (ISO 32000-1 Table 30; default `1.0`).
+fn resolve_page_user_unit(doc: &Document, page_id: ObjectId) -> f64 {
+    let Ok(dict) = doc.get_dictionary(page_id) else {
+        return 1.0;
+    };
+    let Ok(obj) = dict.get(b"UserUnit") else {
+        return 1.0;
+    };
+    let resolved = match obj {
+        Object::Reference(r) => match doc.get_object(*r) {
+            Ok(o) => o,
+            Err(_) => return 1.0,
+        },
+        other => other,
+    };
+    let val = match resolved {
+        Object::Real(v) => f64::from(*v),
+        Object::Integer(v) => *v as f64,
+        _ => return 1.0,
+    };
+    if val.is_finite() && (0.001..=75_000.0).contains(&val) {
+        val
+    } else {
+        1.0
+    }
 }
 
 /// Resolves inherited `/Rotate` normalized to `0`, `90`, `180`, or `270` degrees clockwise.

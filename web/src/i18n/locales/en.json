@@ -446,6 +446,7 @@
   "errors.nothingToUndo": "Nothing to undo.",
   "errors.nothingToRedo": "Nothing to redo.",
   "errors.importFailed": "Couldn't read this EPUB. {cause}",
+  "errors.pdfImportFailed": "Couldn't read this PDF. {cause}",
   "errors.pdfEncrypted": "This PDF is password-protected or encrypted. Remove the password first, then import again.",
   "errors.pdfInvalid": "Couldn't read this PDF. The file is not a valid PDF document.",
   "errors.pdfEmpty": "This PDF contains no pages.",
@@ -456,6 +457,7 @@
   "errors.serverUnreachable": "Local Quire isn't responding. Restart the app and try again.",
   "errors.sessionExpired": "Session expired. Reopen from Bookshelf or restore your draft.",
   "errors.outOfMemory": "Ran out of memory on this volume. Switch to Low Memory mode in Settings, split into smaller volumes with Auto-Split, or use the Local Native app.",
+  "errors.engineCrashed": "The browser engine hit an unexpected error and restarted. Restore your last auto-saved draft if available.",
   "errors.unknown": "Something went wrong. Choose Details to inspect the error.",
 
   "auth.title": "Server Access Token",

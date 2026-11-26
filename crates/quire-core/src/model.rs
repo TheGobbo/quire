@@ -1170,8 +1170,28 @@ pub struct PdfSourceInfo {
     pub page_count: usize,
     pub page_width_mm: f64,
     pub page_height_mm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_page_width_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_page_height_mm: Option<f64>,
     #[serde(default)]
     pub mixed_page_sizes: bool,
+}
+
+impl PdfSourceInfo {
+    /// Maximum effective page width across all pages in the source PDF.
+    pub fn effective_max_width_mm(&self) -> f64 {
+        self.max_page_width_mm
+            .unwrap_or(self.page_width_mm)
+            .max(self.page_width_mm)
+    }
+
+    /// Maximum effective page height across all pages in the source PDF.
+    pub fn effective_max_height_mm(&self) -> f64 {
+        self.max_page_height_mm
+            .unwrap_or(self.page_height_mm)
+            .max(self.page_height_mm)
+    }
 }
 
 /// Complete portable Quire project (source literary tree or pre-typeset PDF + physical volumes + craft overrides).
@@ -1434,6 +1454,12 @@ impl Project {
                 || info.page_width_mm <= 0.0
                 || !info.page_height_mm.is_finite()
                 || info.page_height_mm <= 0.0
+                || info
+                    .max_page_width_mm
+                    .is_some_and(|v| !v.is_finite() || v <= 0.0)
+                || info
+                    .max_page_height_mm
+                    .is_some_and(|v| !v.is_finite() || v <= 0.0)
             {
                 return Err("PDF project page dimensions must be finite and positive".into());
             }

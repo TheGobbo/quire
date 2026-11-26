@@ -247,7 +247,15 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
         pageSizePt={pageSize}
         scale={scale}
         onPageDoubleClick={isPdfProject ? undefined : (p) => void jumpToPageChapter(p)}
-        renderPage={(p, s) => <PdfPageCanvas doc={doc} pageNumber={p} scale={s} fill />}
+        renderPage={(p, s) => (
+          <PdfPageCanvas
+            doc={doc}
+            pageNumber={p}
+            scale={s}
+            maxWidth={Math.round(pageSize.width * s)}
+            maxHeight={Math.round(pageSize.height * s)}
+          />
+        )}
       />
       <CanvasPill
         testId="spread-toolbar"

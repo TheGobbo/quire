@@ -749,7 +749,7 @@ impl QuireSession {
         let sw = Stopwatch::start();
         let input_bytes = bytes.len();
         let res = (|| {
-            let inspected = inspect_pdf(&bytes, filename)?;
+            let inspected = inspect_pdf(&bytes, filename).map_err(SessionError::PdfImport)?;
             self.project = Some(Project::from_pdf(
                 inspected.title,
                 inspected.authors,
@@ -778,6 +778,23 @@ impl QuireSession {
             let mut project = import_project_archive(bytes)?;
             for vol in &mut project.volumes {
                 vol.layout.drop_cap.normalize_keys();
+            }
+            if project.is_pdf() {
+                let pdf_bytes = project.source_pdf.as_deref().ok_or(SessionError::Archive(
+                    crate::archive::ArchiveError::MissingSourcePdf,
+                ))?;
+                let inspected = inspect_pdf(pdf_bytes, Some(&project.work.metadata.title))
+                    .map_err(SessionError::PdfImport)?;
+                project.pdf_source = Some(inspected.info);
+                project.work.import_warnings = inspected.warnings;
+                if let Some(vol) = project.volumes.first()
+                    && let Some(raw_range) = vol.imposition.page_range.as_deref()
+                    && !raw_range.trim().is_empty()
+                    && let Some(ref info) = project.pdf_source
+                {
+                    parse_page_range(raw_range, info.page_count)
+                        .map_err(SessionError::InvalidInput)?;
+                }
             }
             project.validate().map_err(SessionError::InvalidInput)?;
             let archived_fonts = std::mem::take(&mut project.custom_fonts.items);
@@ -961,7 +978,12 @@ impl QuireSession {
                 .map(|c| c.diagnostics.total_pages)
                 .unwrap_or_else(|| estimate_volume_metrics(&project.work, vol, 1.0).1)
         };
-        let warnings = imposition_plan_warnings(page_basis, &vol.imposition);
+        let mut warnings = imposition_plan_warnings(page_basis, &vol.imposition);
+        if let Some(ref pdf_info) = project.pdf_source
+            && let Some(w) = crate::diagnostics::pdf_oversize_warning(pdf_info, &vol.imposition)
+        {
+            warnings.push(w);
+        }
         Ok(VolumeSettingsView {
             volume_id: vol.id,
             title: vol.title.clone(),

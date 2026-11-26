@@ -72,6 +72,9 @@ pub struct HttpContext {
 pub struct McpServer {
     pub session: QuireSession,
     active_bookshelf_id: Option<String>,
+    /// Cached HTTP file-store token `(fnv1a_hash, byte_len, token)` for the active PDF project's
+    /// immutable source bytes so repeated `compile_book` calls do not duplicate large PDFs on disk.
+    cached_source_pdf_token: Option<(u64, usize, String)>,
     #[cfg(test)]
     bookshelf_root_override: Option<std::path::PathBuf>,
 }
@@ -88,6 +91,7 @@ impl McpServer {
         Self {
             session,
             active_bookshelf_id: None,
+            cached_source_pdf_token: None,
             #[cfg(test)]
             bookshelf_root_override: None,
         }
@@ -247,50 +251,66 @@ impl McpServer {
         match name {
             "import_source" => {
                 reject_unknown_keys(args, &["path", "upload_id", "base64_data", "filename"])?;
-                let (filename, bytes) = resolve_input_bytes(args, http_ctx, "book.epub")?;
-                let lower = filename.to_ascii_lowercase();
+                let (filename_opt, bytes) = resolve_input_bytes_opt(args, http_ctx, None)?;
+                let filename_display = filename_opt.as_deref().unwrap_or("uploaded file");
+                let lower = filename_opt
+                    .as_deref()
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_default();
+                let is_zip_magic = bytes.starts_with(b"PK\x03\x04")
+                    || bytes.starts_with(b"PK\x05\x06")
+                    || bytes.starts_with(b"PK\x07\x08");
+                let is_epub_name = lower.ends_with(".epub");
                 let is_pdf_name = lower.ends_with(".pdf");
-                let is_pdf_magic = is_pdf_bytes(&bytes);
-                let report = if is_pdf_name || is_pdf_magic {
+                let is_pdf_magic = !is_zip_magic && is_pdf_bytes(&bytes);
+                let report = if !is_zip_magic && (is_pdf_name || is_pdf_magic) {
                     if !is_pdf_magic {
-                        let msg = format!(
-                            "file '{filename}' is named .pdf but is not a valid PDF document"
-                        );
                         self.session.record_trace_error(
                             "import_pdf",
-                            &quire_core::error::SessionError::InvalidInput(msg.clone()),
+                            &quire_core::error::SessionError::InvalidInput(
+                                "source file named .pdf is not a valid PDF document".into(),
+                            ),
                         );
-                        return Err(msg);
+                        return Err(format!(
+                            "file '{filename_display}' is named .pdf but is not a valid PDF document"
+                        ));
                     }
                     self.session
-                        .import_pdf(Some(&filename), bytes)
+                        .import_pdf(filename_opt.as_deref(), bytes)
                         .map_err(err_str)?
                 } else {
                     let head = &bytes[..bytes.len().min(64)];
                     let epub = EpubImporter;
-                    let importer: &dyn Importer = if epub.can_import(&filename, head) {
+                    let epub_probe_name = filename_opt.as_deref().unwrap_or("book.epub");
+                    let importer: &dyn Importer = if epub.can_import(epub_probe_name, head) {
                         &epub
                     } else {
-                        let msg = if lower.ends_with(".epub") {
-                            format!(
-                                "file '{filename}' is named .epub but is not a valid ZIP/EPUB archive"
-                            )
+                        let trace_msg = if is_epub_name {
+                            "source file named .epub is not a valid ZIP/EPUB archive"
                         } else {
-                            format!(
-                                "unsupported source format for '{filename}' (supports .epub and .pdf)"
-                            )
+                            "unsupported source format (supports .epub and .pdf)"
                         };
                         self.session.record_trace_error(
                             "import_source",
-                            &quire_core::error::SessionError::InvalidInput(msg.clone()),
+                            &quire_core::error::SessionError::InvalidInput(trace_msg.into()),
                         );
-                        return Err(msg);
+                        let user_msg = if is_epub_name {
+                            format!(
+                                "file '{filename_display}' is named .epub but is not a valid ZIP/EPUB archive"
+                            )
+                        } else {
+                            format!(
+                                "unsupported source format for '{filename_display}' (supports .epub and .pdf)"
+                            )
+                        };
+                        return Err(user_msg);
                     };
                     self.session
                         .import_source(importer, &bytes)
                         .map_err(err_str)?
                 };
                 self.active_bookshelf_id = None;
+                self.cached_source_pdf_token = None;
                 let _ = load_local_craft_assets(&mut self.session);
                 serde_json::to_value(report).map_err(|e| e.to_string())
             }
@@ -727,13 +747,30 @@ impl McpServer {
                         fs::write(out_path, pdf).map_err(|e| format!("write '{out_path}': {e}"))?;
                     }
                     if let Some(ctx) = http_ctx {
-                        let suffix = if self.session.project().is_ok_and(|p| p.is_pdf()) {
-                            "source.pdf"
+                        let is_pdf = self.session.project().is_ok_and(|p| p.is_pdf());
+                        let token = if is_pdf {
+                            let hash = fnv1a_64(pdf);
+                            let reused = self.cached_source_pdf_token.as_ref().and_then(
+                                |(cached_hash, cached_len, tok)| {
+                                    (*cached_hash == hash
+                                        && *cached_len == pdf.len()
+                                        && ctx.files.get(tok).is_some())
+                                    .then(|| tok.clone())
+                                },
+                            );
+                            if let Some(tok) = reused {
+                                tok
+                            } else {
+                                let fname = self.volume_download_slug(volume_id, "source.pdf");
+                                let (tok, _) = ctx.files.put(&fname, "application/pdf", pdf)?;
+                                self.cached_source_pdf_token = Some((hash, pdf.len(), tok.clone()));
+                                tok
+                            }
                         } else {
-                            "reading-a5.pdf"
+                            let fname = self.volume_download_slug(volume_id, "reading-a5.pdf");
+                            let (tok, _) = ctx.files.put(&fname, "application/pdf", pdf)?;
+                            tok
                         };
-                        let fname = self.volume_download_slug(volume_id, suffix);
-                        let (token, _) = ctx.files.put(&fname, "application/pdf", pdf)?;
                         if let Some(obj) = val.as_object_mut() {
                             obj.insert(
                                 "reading_pdf_download_url".into(),
@@ -888,6 +925,7 @@ impl McpServer {
                         let (_, bytes) = resolve_input_bytes(args, http_ctx, "project.quire")?;
                         let report = self.session.load_project_archive(&bytes).map_err(err_str)?;
                         self.active_bookshelf_id = None;
+                        self.cached_source_pdf_token = None;
                         let _ = load_local_craft_assets(&mut self.session);
                         serde_json::to_value(report).map_err(|e| e.to_string())
                     }
@@ -924,6 +962,7 @@ impl McpServer {
                             checkpoint,
                         )?;
                         self.active_bookshelf_id = Some(project_id.to_string());
+                        self.cached_source_pdf_token = None;
                         let _ = load_local_craft_assets(&mut self.session);
                         serde_json::to_value(report).map_err(|e| e.to_string())
                     }
@@ -1127,20 +1166,45 @@ pub fn run_stdio(verbose: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 /// Resolves binary input from `upload_id` (HTTP `POST /api/upload`), `base64_data`, or server `path`.
 fn resolve_input_bytes(
     args: &Value,
     http_ctx: Option<&HttpContext>,
     default_filename: &str,
 ) -> Result<(String, Vec<u8>), String> {
-    let filename_override = opt_str(args, "filename")?;
+    let (fname_opt, bytes) = resolve_input_bytes_opt(args, http_ctx, Some(default_filename))?;
+    Ok((
+        fname_opt.unwrap_or_else(|| default_filename.to_string()),
+        bytes,
+    ))
+}
+
+fn resolve_input_bytes_opt(
+    args: &Value,
+    http_ctx: Option<&HttpContext>,
+    default_filename: Option<&str>,
+) -> Result<(Option<String>, Vec<u8>), String> {
+    let filename_override = opt_str(args, "filename")?
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     if let Some(upload_id) = opt_str(args, "upload_id")? {
         let ctx = http_ctx
             .ok_or("upload_id is only available when connected via HTTP (`quire serve`)")?;
         let (entry, bytes) = ctx.files.read_bytes(upload_id)?;
-        let fname = filename_override.unwrap_or(&entry.filename).to_string();
-        return Ok((fname, bytes));
+        let fname = filename_override
+            .map(ToString::to_string)
+            .unwrap_or(entry.filename);
+        return Ok((Some(fname), bytes));
     }
 
     if let Some(b64) = opt_str(args, "base64_data")? {
@@ -1158,19 +1222,23 @@ fn resolve_input_bytes(
         if bytes.is_empty() {
             return Err("base64_data decoded to 0 bytes".into());
         }
-        let fname = filename_override.unwrap_or(default_filename).to_string();
+        let fname = filename_override
+            .or(default_filename)
+            .map(ToString::to_string);
         return Ok((fname, bytes));
     }
 
     if let Some(path) = opt_str(args, "path")? {
         if let Some(ctx) = http_ctx {
+            let hint = default_filename.unwrap_or("book.epub");
             return Err(format!(
-                "server filesystem 'path' is disabled over HTTP for security. Upload your file via `POST {}/api/upload?filename={default_filename}` and pass the returned `upload_id`, or pass `base64_data`.",
+                "server filesystem 'path' is disabled over HTTP for security. Upload your file via `POST {}/api/upload?filename={hint}` and pass the returned `upload_id`, or pass `base64_data`.",
                 ctx.base_url
             ));
         }
         let bytes = fs::read(path).map_err(|e| format!("read '{path}': {e}"))?;
-        return Ok((path.to_string(), bytes));
+        let fname = filename_override.unwrap_or(path).to_string();
+        return Ok((Some(fname), bytes));
     }
 
     if http_ctx.is_some() {
@@ -2269,6 +2337,64 @@ mod tests {
             .expect("reopen pdf from bookshelf");
         assert_eq!(reopened["source_kind"], "pdf");
         assert_eq!(reopened["pdf_source"]["page_count"], 2);
+
+        // P2-8: Importing a second project with the same derived title must NOT overwrite the first.
+        let mut srv3 = McpServer::new_with_verbose(false);
+        srv3.bookshelf_root_override = Some(tmp.clone());
+        srv3.dispatch_tool(
+            "import_source",
+            &json!({ "base64_data": b64, "filename": "pamphlet_draft.pdf" }),
+            None,
+        )
+        .unwrap();
+        let saved2 = srv3
+            .dispatch_tool("bookshelf", &json!({ "action": "save" }), None)
+            .expect("second save with colliding title");
+        assert_ne!(saved2["project_id"], saved["project_id"]);
+        assert_eq!(saved2["project_id"], "pamphlet-draft-2");
+
+        // P2-9: Apostrophe filename rejection must never leak fragments into privacy-safe traces.
+        let bad_apostrophe = srv3.dispatch_tool(
+            "import_source",
+            &json!({
+                "base64_data": encode_base64(b"not a pdf"),
+                "filename": "O'Brien's Secret Diary.pdf"
+            }),
+            None,
+        );
+        assert!(bad_apostrophe.is_err());
+        let traces = srv3
+            .dispatch_tool("get_traces", &json!({}), None)
+            .expect("get_traces")
+            .to_string();
+        assert!(
+            !traces.contains("Brien") && !traces.contains("Diary"),
+            "trace leaked filename fragment: {traces}"
+        );
+
+        // P3-9: Unnamed base64 PDF gets "Untitled PDF" instead of "book.epub".
+        let unnamed = srv3
+            .dispatch_tool("import_source", &json!({ "base64_data": b64 }), None)
+            .expect("import unnamed base64 pdf");
+        assert_eq!(unnamed["title"], "Untitled PDF");
+
+        // P3-6: Repeated compile_book over HTTP reuses one FileStore token for PDF source bytes.
+        let store = Arc::new(FileStore::new().unwrap());
+        let http_ctx = HttpContext {
+            base_url: "http://127.0.0.1:9999".into(),
+            files: store.clone(),
+        };
+        let c1 = srv3
+            .dispatch_tool("compile_book", &json!({ "volume_id": 1 }), Some(&http_ctx))
+            .expect("first http compile");
+        let c2 = srv3
+            .dispatch_tool("compile_book", &json!({ "volume_id": 1 }), Some(&http_ctx))
+            .expect("second http compile");
+        assert_eq!(
+            c1["reading_pdf_download_url"], c2["reading_pdf_download_url"],
+            "PDF compile_book must reuse cached FileStore token"
+        );
+        store.cleanup();
 
         let _ = fs::remove_dir_all(&tmp);
     }

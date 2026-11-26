@@ -31,22 +31,6 @@ interface ParsedWarning {
   actions: GuidedWarningAction[];
 }
 
-function formatScaleWarning(raw: string): string {
-  const m =
-    /(?:source pages|trim size|PDF page size) \(([^)]+)\) exceeds? ([^(]+?)\s*\(([^)]+)\)(?:.*?scaled down to ([\d.]+%))?/i.exec(
-      raw,
-    );
-  if (m) {
-    const [, pageDim, cellName, cellDim, pct] = m;
-    const cleanCell = cellName.replace(/^the configured\s+/i, '').trim();
-    return pct
-      ? `Pages (${pageDim}) exceed ${cleanCell} (${cellDim}) and were scaled down to ${pct}.`
-      : `Pages (${pageDim}) exceed ${cleanCell} (${cellDim}) and will be scaled down unless you switch Scaling to Fit.`;
-  }
-  const trimmed = raw.trim();
-  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
-}
-
 function parseWarning(raw: string): ParsedWarning {
   if (/trim_marks is enabled/i.test(raw)) {
     return {
@@ -67,9 +51,9 @@ function parseWarning(raw: string): ParsedWarning {
       ],
     };
   }
-  if (/exceed (?:half|a? ?quarter|an? ?eighth) of|scaled down/i.test(raw)) {
+  if (/exceeds?\s+(?:half|a?\s*quarter|an?\s*eighth)\s+of|scaled down|scale pages down/i.test(raw)) {
     return {
-      text: formatScaleWarning(raw),
+      text: humanizeWarningText(raw),
       actions: [
         {
           label: 'Trim size',

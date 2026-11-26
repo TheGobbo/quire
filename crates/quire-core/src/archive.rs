@@ -10,8 +10,10 @@ use crate::model::{
     AssetId, AssetStore, ImageSpec, PdfSourceInfo, PhysicalBook, Project, SourceKind, Work,
 };
 
-/// Per-entry decompressed byte limit for `.quire` archives (64 MiB).
+/// Per-entry decompressed byte limit for manifest and asset entries in `.quire` archives (64 MiB).
 pub const MAX_ARCHIVE_ENTRY_BYTES: usize = 64 * 1024 * 1024;
+/// Dedicated byte limit for `source.pdf` inside a PDF `.quire` archive (128 MiB, matching upload cap).
+pub const MAX_ARCHIVE_SOURCE_PDF_BYTES: usize = crate::impose::MAX_SOURCE_PDF_BYTES;
 /// Total decompressed byte budget across an entire `.quire` archive (256 MiB).
 pub const MAX_ARCHIVE_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
@@ -89,6 +91,11 @@ pub(crate) fn export_project_archive_with_stores(
     writer.write_all(&manifest)?;
 
     if let Some(ref pdf_bytes) = project.source_pdf {
+        if pdf_bytes.len() > MAX_ARCHIVE_SOURCE_PDF_BYTES {
+            return Err(ArchiveError::SizeLimitExceeded(
+                MAX_ARCHIVE_SOURCE_PDF_BYTES,
+            ));
+        }
         writer.start_file("source.pdf", bin_opts)?;
         writer.write_all(pdf_bytes)?;
     }
@@ -145,7 +152,7 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
 
     if project.source_kind == SourceKind::Pdf {
         let pdf_bytes = match archive.by_name("source.pdf") {
-            Ok(f) => read_bounded(f, MAX_ARCHIVE_ENTRY_BYTES, &mut remaining_total)?,
+            Ok(f) => read_bounded(f, MAX_ARCHIVE_SOURCE_PDF_BYTES, &mut remaining_total)?,
             Err(zip::result::ZipError::FileNotFound) => {
                 return Err(ArchiveError::MissingSourcePdf);
             }
@@ -218,7 +225,7 @@ fn read_bounded<R: Read>(
     if out.len() > allowed {
         return Err(ArchiveError::SizeLimitExceeded(
             if max_entry <= *remaining_total {
-                MAX_ARCHIVE_ENTRY_BYTES
+                max_entry
             } else {
                 MAX_ARCHIVE_TOTAL_BYTES
             },

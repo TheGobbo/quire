@@ -252,12 +252,12 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async importEpub(filename: string, bytes: Uint8Array): Promise<StructureReport> {
     const uploadId = await this.uploadFile(filename, bytes);
-    return this.callTool<StructureReport>('import_source', { upload_id: uploadId });
+    return this.callTool<StructureReport>('import_source', { upload_id: uploadId, filename });
   }
 
   async importPdf(filename: string, bytes: Uint8Array): Promise<StructureReport> {
     const uploadId = await this.uploadFile(filename, bytes);
-    return this.callTool<StructureReport>('import_source', { upload_id: uploadId });
+    return this.callTool<StructureReport>('import_source', { upload_id: uploadId, filename });
   }
 
   async inspectStructure(offset = 0, limit = 200): Promise<StructureReport> {

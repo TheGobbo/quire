@@ -388,10 +388,17 @@ pub(crate) fn redact_trace_message(raw: &str) -> String {
             let quote = ch;
             let mut inner = String::new();
             let mut closed = false;
-            for next_ch in chars.by_ref() {
+            while let Some(next_ch) = chars.next() {
                 if next_ch == quote {
-                    closed = true;
-                    break;
+                    // For single-quoted spans (e.g. `'O'Brien's Secret Diary.pdf'`), do not
+                    // close on an internal apostrophe immediately followed by an alphanumeric
+                    // character; wait for the terminating quote at whitespace/punctuation/EOF.
+                    let internal_apostrophe =
+                        quote == '\'' && chars.peek().is_some_and(|after| after.is_alphanumeric());
+                    if !internal_apostrophe {
+                        closed = true;
+                        break;
+                    }
                 }
                 inner.push(next_ch);
             }

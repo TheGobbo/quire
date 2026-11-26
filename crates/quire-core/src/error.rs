@@ -44,6 +44,8 @@ pub enum SessionError {
     InvalidInput(String),
     #[error("source import failed")]
     Import(#[from] ImportError),
+    #[error("PDF import failed")]
+    PdfImport(#[source] ImposeError),
     #[error("typesetting failed")]
     Typeset(#[from] TypesetError),
     #[error("imposition failed")]
