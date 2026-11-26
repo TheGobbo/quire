@@ -20,10 +20,10 @@ use crate::impose::{
     impose_pdf_with_options, parse_page_range, plan_signatures_for_document,
 };
 use crate::model::{
-    AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle,
-    FolioPosition, ImagePlacement, ImageSpec, ImageSpecPatch, LayoutSpec, LiteraryNode, NodeId,
-    NodeKind, PageDirection, PhysicalBook, Project, QUIRE_VERSION, SourceWritingMode,
-    TextDirection, TocConfig, TocStyle, is_cjk_traditionally_vertical_language, is_rtl_language,
+    AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition,
+    ImagePlacement, ImageSpec, ImageSpecPatch, LayoutSpec, LiteraryNode, NodeId, NodeKind,
+    PageDirection, PhysicalBook, Project, QUIRE_VERSION, SourceWritingMode, TextDirection,
+    TocConfig, TocStyle, is_cjk_traditionally_vertical_language, is_rtl_language,
 };
 use crate::structure::{
     PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, estimate_spine_thickness_mm,
@@ -160,9 +160,19 @@ pub struct TypographyPatch {
     /// Clears all existing `chapter_overrides` before applying any new entries below.
     #[serde(default)]
     pub clear_chapter_overrides: Option<bool>,
-    /// Per-chapter nudges merged into `layout.chapter_overrides` (`null` removes an entry).
+    /// Per-chapter nudges merged into `layout.chapter_overrides` (`null` removes an entry; omitted fields keep prior values).
     #[serde(default)]
-    pub chapter_overrides: BTreeMap<NodeId, Option<ChapterOverride>>,
+    pub chapter_overrides: BTreeMap<NodeId, Option<ChapterOverridePatch>>,
+}
+
+/// Partial patch merged onto an existing `ChapterOverride` entry (omitted fields stay unchanged).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChapterOverridePatch {
+    pub leading_delta_pt: Option<f64>,
+    pub tracking_em: Option<f64>,
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    pub drop_cap_asset: Option<Option<AssetId>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1467,8 +1477,29 @@ impl QuireSession {
                         return Err(SessionError::NodeNotFound(nid.0));
                     }
                     match maybe_ov {
-                        Some(ov) => {
-                            next_layout.chapter_overrides.insert(nid, ov);
+                        Some(ov_patch) => {
+                            let mut merged = next_layout
+                                .chapter_overrides
+                                .get(&nid)
+                                .cloned()
+                                .unwrap_or_default();
+                            if let Some(ld) = ov_patch.leading_delta_pt {
+                                merged.leading_delta_pt = ld;
+                            }
+                            if let Some(tr) = ov_patch.tracking_em {
+                                merged.tracking_em = tr;
+                            }
+                            if let Some(dc) = ov_patch.drop_cap_asset {
+                                merged.drop_cap_asset = dc;
+                            }
+                            let is_noop = merged.leading_delta_pt.abs() < 1e-9
+                                && merged.tracking_em.abs() < 1e-9
+                                && merged.drop_cap_asset.is_none();
+                            if is_noop {
+                                next_layout.chapter_overrides.remove(&nid);
+                            } else {
+                                next_layout.chapter_overrides.insert(nid, merged);
+                            }
                         }
                         None => {
                             next_layout.chapter_overrides.remove(&nid);

@@ -145,8 +145,6 @@ function ImpositionSchematic({ imp }: { imp: ImpositionSpec }) {
 
   const cols = format === 'octavo' ? 4 : 2;
   const rows = format === 'folio' ? 1 : 2;
-  const cellW = sheetW / cols;
-  const cellH = sheetH / rows;
 
   // Front-side 1-based page labels for a 1-sheet signature (matches engine 3D folding matrices).
   const cells: Array<{ col: number; row: number; label: string; rot180: boolean }> = [];
@@ -175,13 +173,21 @@ function ImpositionSchematic({ imp }: { imp: ImpositionSpec }) {
   }
 
   const marginPx = Math.min(
-    Math.min(cellW, cellH) * 0.28,
+    Math.min(sheetW, sheetH) * 0.24,
     ((imp.sheet_margin_mm ?? 0) / Math.max(1, imp.sheet_width_mm)) * sheetW,
   );
 
-  // Spine fold X lines in SVG coordinates.
+  // Inner printable sheet area strictly inside outer sheet margin.
+  const safeX = ox + marginPx;
+  const safeY = oy + marginPx;
+  const safeW = Math.max(24, sheetW - marginPx * 2);
+  const safeH = Math.max(24, sheetH - marginPx * 2);
+  const innerW = safeW / cols;
+  const innerH = safeH / rows;
+
+  // Spine fold X lines in SVG coordinates (aligned to cell grid inside safe margin).
   const primarySpineX =
-    format === 'octavo' ? ox + (isRtl ? sheetW * 0.25 : sheetW * 0.75) : ox + sheetW * 0.5;
+    format === 'octavo' ? safeX + (isRtl ? safeW * 0.25 : safeW * 0.75) : safeX + safeW * 0.5;
   const sewing = imp.sewing_marks ?? {
     mode: 'none' as SewingMarksMode,
     stations: 5,
@@ -191,8 +197,8 @@ function ImpositionSchematic({ imp }: { imp: ImpositionSpec }) {
   const showSewing = sewing.mode !== 'none';
 
   // Compute sewing dot Y positions on the bottom-row spine segment in SVG space.
-  const segTop = rows === 2 ? oy + cellH : oy + marginPx;
-  const segBot = oy + sheetH - marginPx;
+  const segTop = rows === 2 ? safeY + innerH : safeY;
+  const segBot = safeY + safeH;
   const segH = Math.max(24, segBot - segTop);
   const scaleMmToSvg = sheetH / Math.max(1, imp.sheet_height_mm);
   const endInset = Math.min(segH * 0.35, sewing.margin_mm * scaleMmToSvg);
@@ -251,12 +257,6 @@ function ImpositionSchematic({ imp }: { imp: ImpositionSpec }) {
 
         {/* Placed page cells strictly inside outer sheet margin */}
         {(() => {
-          const safeX = ox + marginPx;
-          const safeY = oy + marginPx;
-          const safeW = Math.max(24, sheetW - marginPx * 2);
-          const safeH = Math.max(24, sheetH - marginPx * 2);
-          const innerW = safeW / cols;
-          const innerH = safeH / rows;
           const gap = 3.5;
           return cells.map((c) => {
             const svgRow = rows === 1 ? 0 : c.row === 1 ? 0 : 1;
@@ -307,10 +307,10 @@ function ImpositionSchematic({ imp }: { imp: ImpositionSpec }) {
         {/* Outer non-printing margin inset guide when configured */}
         {marginPx > 0.5 && (
           <rect
-            x={ox + marginPx}
-            y={oy + marginPx}
-            width={sheetW - marginPx * 2}
-            height={sheetH - marginPx * 2}
+            x={safeX}
+            y={safeY}
+            width={safeW}
+            height={safeH}
             fill="none"
             stroke="#5b8def"
             strokeWidth={1}
@@ -318,31 +318,31 @@ function ImpositionSchematic({ imp }: { imp: ImpositionSpec }) {
           />
         )}
 
-        {/* Vertical fold lines */}
+        {/* Vertical fold lines aligned cleanly along inner cell boundaries */}
         {format === 'octavo' ? (
           <>
             <line
-              x1={ox + sheetW * 0.25}
+              x1={safeX + safeW * 0.25}
               y1={oy - 6}
-              x2={ox + sheetW * 0.25}
+              x2={safeX + safeW * 0.25}
               y2={oy + sheetH + 6}
               stroke="#c45c34"
               strokeWidth={1.3}
               strokeDasharray="4 3"
             />
             <line
-              x1={ox + sheetW * 0.5}
+              x1={safeX + safeW * 0.5}
               y1={oy - 6}
-              x2={ox + sheetW * 0.5}
+              x2={safeX + safeW * 0.5}
               y2={oy + sheetH + 6}
               stroke="#7e7468"
               strokeWidth={1.1}
               strokeDasharray="3 3"
             />
             <line
-              x1={ox + sheetW * 0.75}
+              x1={safeX + safeW * 0.75}
               y1={oy - 6}
-              x2={ox + sheetW * 0.75}
+              x2={safeX + safeW * 0.75}
               y2={oy + sheetH + 6}
               stroke="#c45c34"
               strokeWidth={1.3}
@@ -351,9 +351,9 @@ function ImpositionSchematic({ imp }: { imp: ImpositionSpec }) {
           </>
         ) : (
           <line
-            x1={ox + sheetW * 0.5}
+            x1={safeX + safeW * 0.5}
             y1={oy - 6}
-            x2={ox + sheetW * 0.5}
+            x2={safeX + safeW * 0.5}
             y2={oy + sheetH + 6}
             stroke="#c45c34"
             strokeWidth={1.4}
@@ -365,9 +365,9 @@ function ImpositionSchematic({ imp }: { imp: ImpositionSpec }) {
         {rows === 2 && (
           <line
             x1={ox - 6}
-            y1={oy + sheetH * 0.5}
+            y1={safeY + safeH * 0.5}
             x2={ox + sheetW + 6}
-            y2={oy + sheetH * 0.5}
+            y2={safeY + safeH * 0.5}
             stroke="#7e7468"
             strokeWidth={1.2}
             strokeDasharray="4 3"

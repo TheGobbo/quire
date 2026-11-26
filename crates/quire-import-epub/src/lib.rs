@@ -3020,6 +3020,9 @@ fn classify_node(path: &str, title: &str, is_first: bool) -> NodeKind {
         || t.contains("license")
         || t == "index"
         || t == "glossary"
+        || t == "appendix"
+        || t.starts_with("appendix ")
+        || t.starts_with("appendix:")
         || t.contains("transcriber")
     {
         return NodeKind::BackMatter;
@@ -3980,8 +3983,8 @@ mod tests {
             .collect();
         assert_eq!(
             chapters.len(),
-            3,
-            "expected 3 split chapters from single-file h2s"
+            2,
+            "expected 2 split chapters from single-file h2s"
         );
         assert_eq!(chapters[0].title, "Chapter I: Arrival");
         assert_eq!(
@@ -3993,7 +3996,12 @@ mod tests {
             chapters[1].blocks[0].plain_text(),
             "Second chapter prose here."
         );
-        assert_eq!(chapters[2].title, "Appendix");
+        let appendix = work
+            .tree
+            .iter()
+            .find(|n| n.title == "Appendix")
+            .expect("Appendix section present");
+        assert_eq!(appendix.kind, NodeKind::BackMatter);
 
         // 3. Normal multi-chapter EPUB containing `<h2>` subheadings must NOT falsely split.
         let mut multi_buf = Cursor::new(Vec::new());

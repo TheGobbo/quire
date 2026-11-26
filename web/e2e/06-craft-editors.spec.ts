@@ -79,6 +79,24 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       { timeout: 40_000 },
     );
 
+    // P1 #6 regression: deleting an in-use initial warns, cleanly unlinks from typography, and keeps compile green
+    await page.getByTestId('ribbon-tab-file').click();
+    await page.getByTestId('ribbon-manage-assets').click();
+    await expect(page.getByTestId('assets-dialog')).toBeVisible();
+    await page.getByRole('button', { name: 'Remove initial init-a' }).click();
+    await expect(page.getByTestId('assets-remove-inuse-confirm')).toBeVisible();
+    await page.getByTestId('confirm-remove-inuse-asset').click();
+    await expect(page.getByTestId('assets-remove-inuse-confirm')).toBeHidden();
+    await page.getByTestId('assets-dialog').getByRole('button', { name: 'Close' }).click();
+
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('ribbon-compile-book').click();
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute(
+      'data-quire-compile-state',
+      'ready',
+      { timeout: 40_000 },
+    );
+
     // Delete individual override cleanly
     await page.locator('[data-testid^="override-delete-"]').first().click();
     await expect(page.getByTestId('inspector-tab-overrides')).toContainText('(0)');
@@ -106,26 +124,45 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(page.getByTestId('group-nodes-dialog')).toBeHidden();
     await expect(page.getByTestId('left-pane')).toContainText('Part One');
 
-    // 4. Explicit Splits Visual Node Picker + author_line + reading-order guard
+    // 4. Explicit Splits Visual Node Picker + author_line + gapped-split round-trip persistence (P0 regression)
     await page.getByTestId('ribbon-explicit-splits').click();
     await expect(page.getByTestId('explicit-splits-dialog')).toBeVisible();
     await expect(page.getByTestId('split-author-0')).toBeVisible();
     await page.getByTestId('split-author-0').fill('Clara Vellum, Ed.');
+
+    // Untick Chapter 2 in Book #1 to test gapped split preservation on reopen
+    const vol1Checkboxes = page.locator('[data-testid^="split-node-0-"]');
+    await vol1Checkboxes.nth(1).click();
 
     await page.getByTestId('btn-add-split-volume').click();
     // Newly added empty Book #2 disables Apply until chapters are assigned
     await expect(page.getByTestId('splits-validation-error')).toBeVisible();
     await expect(page.getByTestId('confirm-explicit-splits')).toBeDisabled();
 
-    // Move Chapters 3 & 4 into Book #2 (auto-removes from Book #1 with zero overlap)
+    // Move Chapter 4 into Book #2 (Book #1 has gapped [Ch 1, Ch 3], Book #2 has [Ch 4])
     const vol2Checkboxes = page.locator('[data-testid^="split-node-1-"]');
-    await vol2Checkboxes.nth(2).click();
     await vol2Checkboxes.nth(3).click();
     await expect(page.getByTestId('splits-validation-error')).toBeHidden();
     await expect(page.getByTestId('confirm-explicit-splits')).toBeEnabled();
 
     await page.getByTestId('confirm-explicit-splits').click();
     await expect(page.getByTestId('explicit-splits-dialog')).toBeHidden();
+
+    // Reopen Explicit Splits and verify BOTH custom author_line AND excluded Chapter 2 stay intact!
+    await page.getByTestId('ribbon-explicit-splits').click();
+    await expect(page.getByTestId('explicit-splits-dialog')).toBeVisible();
+    await expect(page.getByTestId('split-author-0')).toHaveValue('Clara Vellum, Ed.');
+    await expect(page.locator('[data-testid^="split-node-0-"]').nth(1)).not.toBeChecked();
+    await page.getByTestId('explicit-splits-dialog').getByRole('button', { name: 'Cancel' }).click();
+
+    // P1 #7 regression: Chapter Overrides dropdown on Vol 1 only lists Vol 1 chapters (not Ch 4 from Vol 2)
+    await page.getByTestId('status-inspector-toggle').click();
+    await page.getByTestId('inspector-tab-overrides').click();
+    await page.getByTestId('override-chapter-select').click();
+    await expect(page.getByRole('option', { name: /Chapter 1/ })).toBeVisible();
+    await expect(page.getByRole('option', { name: /Chapter 4/ })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await page.getByTestId('status-inspector-toggle').click();
 
     // Verify 2 physical volumes exist
     await page.getByTestId('left-tab-physical').click();

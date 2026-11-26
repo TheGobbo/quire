@@ -22,6 +22,7 @@ interface GuidedWarningAction {
   selector: string;
   beaconLabel: string;
   openImposeOptions?: boolean;
+  openAssets?: boolean;
 }
 
 interface ParsedWarning {
@@ -100,6 +101,20 @@ function parseWarning(raw: string): ParsedWarning {
           tab: 'typeset',
           selector: '[data-testid="input-margin-inner"]',
           beaconLabel: 'Increase inner gutter margin',
+        },
+      ],
+    };
+  }
+  if (/no glyph in loaded fonts/i.test(raw)) {
+    return {
+      text: raw,
+      actions: [
+        {
+          label: 'Fonts & Ornaments',
+          tab: 'file',
+          selector: '[data-testid="assets-upload-font"]',
+          beaconLabel: 'Add a font covering these scripts',
+          openAssets: true,
         },
       ],
     };
@@ -246,6 +261,7 @@ export function InspectorDrawer() {
     setCanvasView,
     setImagesModalOpen,
     setImposeOptionsOpen,
+    setAssetsOpen,
     setRibbonTab,
     pulseSpotlight,
     nudgeTrailingPages,
@@ -256,14 +272,29 @@ export function InspectorDrawer() {
   const [maxTrackingEm, setMaxTrackingEm] = useState(0.01);
   const [nudgeEntry, setNudgeEntry] = useState<{ key: string; report: NudgeReport } | null>(null);
   const [nudgeBusy, setNudgeBusy] = useState(false);
-  const [pickedOverrideNodeId, setPickedOverrideNodeId] = useState<number | null>(null);
+  const [pickedOverride, setPickedOverride] = useState<{
+    forSelected: number | null;
+    nodeId: number;
+  } | null>(null);
 
-  const chapterEntries = useMemo(
+  const allLeafEntries = useMemo(
     () => (structure ? collectLeafNodes(structure.tree) : []),
     [structure],
   );
+  const chapterEntries = useMemo(() => {
+    const activeVol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
+    if (activeVol?.node_ids && activeVol.node_ids.length > 0) {
+      const allowed = new Set(activeVol.node_ids);
+      return allLeafEntries.filter((e) => allowed.has(e.node.id));
+    }
+    return allLeafEntries;
+  }, [structure, activeVolumeId, allLeafEntries]);
   const chapterTitleById = useMemo(
-    () => new Map(chapterEntries.map((e) => [e.node.id, e.node.title])),
+    () => new Map(allLeafEntries.map((e) => [e.node.id, e.node.title])),
+    [allLeafEntries],
+  );
+  const activeVolNodeSet = useMemo(
+    () => new Set(chapterEntries.map((e) => e.node.id)),
     [chapterEntries],
   );
 
@@ -284,21 +315,27 @@ export function InspectorDrawer() {
   const imageWarnings =
     diagnostics?.image_warnings ??
     images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden');
-  const allWarnings = [
-    ...(structure?.import_warnings ?? []),
-    ...(structure?.warnings ?? []),
-    ...(diagnostics?.warnings ?? []),
-    ...(imposedOutput?.warnings ?? []),
-  ];
+  const allWarnings = Array.from(
+    new Set([
+      ...(structure?.import_warnings ?? []),
+      ...(structure?.warnings ?? []),
+      ...(diagnostics?.warnings ?? []),
+      ...(imposedOutput?.warnings ?? []),
+    ]),
+  );
   const chapterOverrides = volumeSettings?.layout.chapter_overrides ?? {};
   const overrideEntries = Object.entries(chapterOverrides);
   const overrideCount = overrideEntries.length;
 
+  const activePickedNodeId =
+    pickedOverride &&
+    pickedOverride.forSelected === selectedNodeId &&
+    activeVolNodeSet.has(pickedOverride.nodeId)
+      ? pickedOverride.nodeId
+      : null;
   const activeOverrideNodeId =
-    (pickedOverrideNodeId !== null && chapterTitleById.has(pickedOverrideNodeId)
-      ? pickedOverrideNodeId
-      : null) ??
-    (selectedNodeId !== null && chapterTitleById.has(selectedNodeId) ? selectedNodeId : null) ??
+    activePickedNodeId ??
+    (selectedNodeId !== null && activeVolNodeSet.has(selectedNodeId) ? selectedNodeId : null) ??
     chapterEntries[0]?.node.id ??
     null;
   const activeSavedOverride =
@@ -469,7 +506,7 @@ export function InspectorDrawer() {
                     icon={<SlidersHorizontal size={12} />}
                     testId={`trailing-tune-${item.node_id}`}
                     onClick={() => {
-                      setPickedOverrideNodeId(item.node_id);
+                      setPickedOverride({ forSelected: selectedNodeId, nodeId: item.node_id });
                       setInspectorTab('overrides');
                     }}
                   >
@@ -490,7 +527,7 @@ export function InspectorDrawer() {
                     size="xs"
                     onClick={() => void selectNode(item.node_id, true)}
                   >
-                    {t('canvas.editChapterFromPage')}
+                    Edit text
                   </QButton>
                 </div>
               </div>
@@ -594,7 +631,9 @@ export function InspectorDrawer() {
                       label: hasOv ? `${node.title} ★` : node.title,
                     };
                   })}
-                  onChange={(val) => setPickedOverrideNodeId(Number(val))}
+                  onChange={(val) =>
+                    setPickedOverride({ forSelected: selectedNodeId, nodeId: Number(val) })
+                  }
                 />
 
                 {activeOverrideNodeId !== null && (
@@ -665,7 +704,9 @@ export function InspectorDrawer() {
                         <QButton
                           variant="ghost"
                           size="xs"
-                          onClick={() => setPickedOverrideNodeId(nid)}
+                          onClick={() =>
+                            setPickedOverride({ forSelected: selectedNodeId, nodeId: nid })
+                          }
                         >
                           {t('common.open')}
                         </QButton>
@@ -708,7 +749,13 @@ export function InspectorDrawer() {
                           size="xs"
                           onClick={() => {
                             setRibbonTab(act.tab);
-                            if (act.openImposeOptions) {
+                            if (act.openAssets) {
+                              setAssetsOpen(true);
+                              window.setTimeout(
+                                () => pulseSpotlight(act.selector, act.beaconLabel),
+                                120,
+                              );
+                            } else if (act.openImposeOptions) {
                               setImposeOptionsOpen(true);
                               window.setTimeout(
                                 () => pulseSpotlight(act.selector, act.beaconLabel),

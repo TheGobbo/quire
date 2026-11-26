@@ -32,11 +32,15 @@ export function StatusBar() {
   const imageWarnCount =
     diagnostics?.image_warnings.length ??
     images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden').length;
-  const engineWarnCount =
-    (diagnostics?.warnings.length ?? 0) +
-    (imposedOutput?.warnings.length ?? 0) +
-    (structure?.warnings?.length ?? 0) +
-    (structure?.import_warnings?.length ?? 0);
+  const uniqueEngineWarnings = Array.from(
+    new Set([
+      ...(structure?.import_warnings ?? []),
+      ...(structure?.warnings ?? []),
+      ...(diagnostics?.warnings ?? []),
+      ...(imposedOutput?.warnings ?? []),
+    ]),
+  );
+  const engineWarnCount = uniqueEngineWarnings.length;
   const warningCount = engineWarnCount + imageWarnCount;
 
   const stateLabel =

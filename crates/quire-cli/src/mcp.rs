@@ -1033,6 +1033,10 @@ impl McpServer {
                         let removed = remove_local_asset(category, asset_id)?;
                         if removed && category == "fonts" {
                             let _ = reload_session_fonts(&mut self.session);
+                        } else if matches!(category, "initials" | "ornaments") {
+                            let _ = self
+                                .session
+                                .remove_custom_asset(&AssetId(asset_id.to_string()));
                         }
                         let mut out = json!({
                             "category": category,
@@ -1605,7 +1609,7 @@ fn tool_definitions() -> Value {
                             "clear_chapter_overrides": { "type": "boolean", "description": "Remove all existing per-chapter overrides before applying `chapter_overrides`" },
                             "chapter_overrides": {
                                 "type": "object",
-                                "description": "Map of node_id string -> { leading_delta_pt, tracking_em, drop_cap_asset } or null to delete that chapter's override",
+                                "description": "Map of node_id string -> partial patch { leading_delta_pt?, tracking_em?, drop_cap_asset? } merged onto existing override (omitted fields stay unchanged; null deletes that chapter's override)",
                                 "additionalProperties": {
                                     "type": ["object", "null"],
                                     "additionalProperties": false,

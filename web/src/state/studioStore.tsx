@@ -350,8 +350,9 @@ function triggerDownload(bytes: Uint8Array, filename: string, mime: string) {
 
 function slugFile(title: string, suffix: string): string {
   const slug = title
+    .normalize('NFKC')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 48);
   return `${slug || 'quire'}-${suffix}`;
@@ -424,6 +425,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [spotlight, setSpotlight] = useState<SpotlightTarget | null>(null);
   const spotlightTimerRef = useRef<number | null>(null);
+  const projectGenRef = useRef(0);
   const [exportPreflight, setExportPreflight] = useState<ExportPreflightState | null>(null);
   const [selectedImageAssetId, setSelectedImageAssetId] = useState<string | null>(null);
   const [smartTypographyCount, setSmartTypographyCount] = useState(0);
@@ -508,14 +510,14 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
 
   const pushToast = useCallback(
     (tone: ToastNotice['tone'], message: string, action?: ToastNotice['action']) => {
-    const id = toastSeq.current++;
-    setLastToast(message);
-    // One notice at a time: a new event replaces the previous one.
-    setToasts([{ id, tone, message, action }]);
-    window.setTimeout(
-      () => setToasts((prev) => prev.filter((t) => t.id !== id)),
-      tone === 'danger' || tone === 'warn' ? 7000 : 4500,
-    );
+      const id = toastSeq.current++;
+      setLastToast(message);
+      // Stack up to 3 concurrent notices so warnings are never immediately wiped by follow-up success toasts.
+      setToasts((prev) => [...prev.slice(-2), { id, tone, message, action }]);
+      window.setTimeout(
+        () => setToasts((prev) => prev.filter((t) => t.id !== id)),
+        tone === 'danger' || tone === 'warn' ? 7000 : 4500,
+      );
     },
     [],
   );
@@ -617,6 +619,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     async (report: StructureReport, preferredVolId = 1) => {
       const client = clientRef.current;
       if (!client) return;
+      projectGenRef.current += 1;
+      imposeSeqRef.current += 1;
       setStructure(report);
       const volId =
         report.volumes.find((v) => v.volume_id === preferredVolId)?.volume_id ??
@@ -1193,9 +1197,11 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   );
 
   const compileActiveVolume = useCallback(async () => {
+    const gen = projectGenRef.current;
     setCompileState('compiling');
     const res = await runAction(async (client) => {
       const out = await client.compileBook(activeVolumeId);
+      if (projectGenRef.current !== gen) return null;
       setDiagnostics(out.diagnostics);
       setCompiledPdfBytes(out.pdfBytes);
       setImposedOutput(null);
@@ -1208,21 +1214,38 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       );
       return out.diagnostics;
     }, t('busy.compile', { id: activeVolumeId }));
-    if (!res) setCompileState('error');
+    if (!res && projectGenRef.current === gen) setCompileState('error');
     return res;
   }, [activeVolumeId, runAction, pushToast, t]);
 
   const imposeActiveVolume = useCallback(
     async (download = false) => {
+      const gen = projectGenRef.current;
       setCompileState('imposing');
       const res = await runAction(async (client) => {
         if (!diagnostics) {
           const compiled = await client.compileBook(activeVolumeId);
+          if (projectGenRef.current !== gen) return null;
           setDiagnostics(compiled.diagnostics);
           setCompiledPdfBytes(compiled.pdfBytes);
         }
         const imposed = await client.imposePdf(activeVolumeId);
+        if (projectGenRef.current !== gen) return null;
         setImposedOutput(imposed);
+        if (imposed.plan) {
+          const caliper = volumeSettings?.paper_caliper_mm ?? 0.105;
+          const exactSpineMm =
+            Math.round(((imposed.plan.padded_pages / 2) * caliper) * 10) / 10;
+          setDiagnostics((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  signature_plan: imposed.plan!,
+                  estimated_spine_mm: exactSpineMm,
+                }
+              : prev,
+          );
+        }
         setCompileState('ready');
         setActiveSheetIndex(0);
         setCanvasView('imposed');
@@ -1237,13 +1260,14 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         }
         return imposed;
       }, t('busy.impose', { id: activeVolumeId }));
-      if (!res) setCompileState('error');
+      if (!res && projectGenRef.current === gen) setCompileState('error');
       return res;
     },
     [
       activeVolumeId,
       diagnostics,
       volumeSettings?.imposition,
+      volumeSettings?.paper_caliper_mm,
       volumeSettings?.title,
       structure?.title,
       runAction,
@@ -1433,7 +1457,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         }
       }
       await invalidateCompiled(true, activeVolumeId, selectedNodeId);
-      pushToast('neutral', `Undid ${report.reverted_action}`);
+      pushToast('neutral', `Undid ${report.reverted_action.replace(/_/g, ' ')}`);
     });
   }, [activeVolumeId, refreshStructureAndSettings, invalidateCompiled, selectedNodeId, runAction, pushToast]);
 
@@ -1449,7 +1473,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         }
       }
       await invalidateCompiled(true, activeVolumeId, selectedNodeId);
-      pushToast('neutral', `Redid ${report.reapplied_action}`);
+      pushToast('neutral', `Redid ${report.reapplied_action.replace(/_/g, ' ')}`);
     });
   }, [activeVolumeId, refreshStructureAndSettings, invalidateCompiled, selectedNodeId, runAction, pushToast]);
 
@@ -1599,7 +1623,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         if (structure) {
           setStructure(await client.inspectStructure(0, treeLimit));
         }
-        pushToast('ok', `Added font "${file.name}"`);
+        pushToast('ok', `${overwrite ? 'Replaced' : 'Added'} font "${file.name}"`);
       });
     },
     [structure, treeLimit, runAction, pushToast],
@@ -1611,7 +1635,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         const bytes = new Uint8Array(await file.arrayBuffer());
         await client.registerCraftAsset(category, assetId, file.name, bytes, overwrite);
         setLocalAssets(await client.listLocalAssets());
-        pushToast('ok', `Registered ${category} asset "${assetId}"`);
+        pushToast(
+          'ok',
+          `${overwrite ? 'Replaced' : 'Registered'} ${category} asset "${assetId}"`,
+        );
       });
     },
     [runAction, pushToast],
@@ -1759,10 +1786,25 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const closeAutoSplit = useCallback(() => setAutoSplitRequest(null), []);
 
   const startTutorial = useCallback(async () => {
+    // Cancel any in-flight compile/auto-impose and switch off Sheets view BEFORE importing so
+    // ImposedSheetView cannot trigger a competing auto-impose while the tutorial book loads.
+    projectGenRef.current += 1;
+    imposeSeqRef.current += 1;
+    if (imposeTimerRef.current !== null) {
+      window.clearTimeout(imposeTimerRef.current);
+      imposeTimerRef.current = null;
+    }
+    canvasViewRef.current = 'spread';
+    setCanvasView('spread');
     setTutorialConfirmOpen(false);
     setInspectorOpen(false);
     setBookOptionsOpenState(false);
+    setImposeOptionsOpen(false);
     setImagesModalOpenState(false);
+    setAssetsOpen(false);
+    setSettingsOpen(false);
+    setBookshelfOpen(false);
+    setCommandPaletteOpen(false);
     setRightToolPanel(null);
     // One busy span covers download + import so the canvas card does not blink between them.
     await withBusy(t('busy.tutorial'), async () => {
@@ -1781,6 +1823,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       if (await importEpub(file)) {
+        canvasViewRef.current = 'spread';
         setCanvasView('spread');
         setTourRunId((n) => n + 1);
         setTourStep(0);

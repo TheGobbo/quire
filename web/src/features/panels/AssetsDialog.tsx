@@ -45,6 +45,12 @@ type PendingOverwrite =
       fresh: InitialUploadItem[];
     };
 
+interface PendingRemoveInUse {
+  category: 'initials' | 'ornaments';
+  assetId: string;
+  usages: string[];
+}
+
 export function AssetsDialog() {
   const { t } = useI18n();
   const {
@@ -71,6 +77,7 @@ export function AssetsDialog() {
   const [ornamentId, setOrnamentId] = useState('');
   const [initialLetter, setInitialLetter] = useState('A');
   const [pendingOverwrite, setPendingOverwrite] = useState<PendingOverwrite | null>(null);
+  const [pendingRemoveInUse, setPendingRemoveInUse] = useState<PendingRemoveInUse | null>(null);
 
   useEffect(() => {
     if (assetsOpen) {
@@ -86,6 +93,87 @@ export function AssetsDialog() {
   const fonts = localAssets?.fonts ?? [];
   const initials = localAssets?.initials ?? [];
   const ornaments = localAssets?.ornaments ?? [];
+
+  const findAssetUsages = (category: 'initials' | 'ornaments', assetId: string): string[] => {
+    const layout = volumeSettings?.layout;
+    if (!layout) return [];
+    const uses: string[] = [];
+    if (category === 'ornaments' && layout.scene_break_asset === assetId) {
+      uses.push('Scene-break ornament');
+    }
+    if (category === 'initials') {
+      if (layout.drop_cap.mode === 'woodcut_images') {
+        const letters = Object.entries(layout.drop_cap.assets_by_letter)
+          .filter(([, id]) => id === assetId)
+          .map(([ch]) => ch);
+        if (letters.length > 0) {
+          uses.push(`Woodcut drop cap (${letters.join(', ')})`);
+        }
+      }
+      const chOvCount = Object.values(layout.chapter_overrides).filter(
+        (ov) => ov.drop_cap_asset === assetId,
+      ).length;
+      if (chOvCount > 0) {
+        uses.push(`${chOvCount} chapter override(s)`);
+      }
+    }
+    return uses;
+  };
+
+  const requestRemoveAsset = (category: 'initials' | 'ornaments', assetId: string) => {
+    const usages = findAssetUsages(category, assetId);
+    if (usages.length > 0) {
+      setPendingRemoveInUse({ category, assetId, usages });
+      return;
+    }
+    void removeLocalAsset(category, assetId);
+  };
+
+  const confirmRemoveInUseAsset = async () => {
+    const target = pendingRemoveInUse;
+    if (!target) return;
+    setPendingRemoveInUse(null);
+    const layout = volumeSettings?.layout;
+    if (layout) {
+      const patch: Parameters<typeof updateTypography>[0] = {};
+      if (target.category === 'ornaments' && layout.scene_break_asset === target.assetId) {
+        patch.scene_break_asset = null;
+      }
+      if (target.category === 'initials') {
+        if (layout.drop_cap.mode === 'woodcut_images') {
+          const remaining = Object.fromEntries(
+            Object.entries(layout.drop_cap.assets_by_letter).filter(
+              ([, id]) => id !== target.assetId,
+            ),
+          );
+          if (Object.keys(remaining).length !== Object.keys(layout.drop_cap.assets_by_letter).length) {
+            patch.drop_cap =
+              Object.keys(remaining).length > 0
+                ? {
+                    mode: 'woodcut_images',
+                    assets_by_letter: remaining,
+                    lines: layout.drop_cap.lines,
+                    gap_mm: layout.drop_cap.gap_mm,
+                  }
+                : { mode: 'none' };
+          }
+        }
+        const ovPatch: Record<string, { drop_cap_asset: null }> = {};
+        for (const [nid, ov] of Object.entries(layout.chapter_overrides)) {
+          if (ov.drop_cap_asset === target.assetId) {
+            ovPatch[nid] = { drop_cap_asset: null };
+          }
+        }
+        if (Object.keys(ovPatch).length > 0) {
+          patch.chapter_overrides = ovPatch;
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        await updateTypography(patch);
+      }
+    }
+    await removeLocalAsset(target.category, target.assetId);
+  };
 
   const syncActiveWoodcutLetters = async (allInitialIds: string[]) => {
     if (!structure || !woodcutActive || volumeSettings?.layout.drop_cap.mode !== 'woodcut_images') {
@@ -374,7 +462,7 @@ export function AssetsDialog() {
                             size="xs"
                             ariaLabel={`Remove ornament ${id}`}
                             icon={<Trash2 size={12} />}
-                            onClick={() => void removeLocalAsset('ornaments', id)}
+                            onClick={() => requestRemoveAsset('ornaments', id)}
                           />
                         )}
                       </div>
@@ -477,7 +565,7 @@ export function AssetsDialog() {
                         size="xs"
                         ariaLabel={`Remove initial ${id}`}
                         icon={<Trash2 size={12} />}
-                        onClick={() => void removeLocalAsset('initials', id)}
+                        onClick={() => requestRemoveAsset('initials', id)}
                       />
                     )}
                   </div>
@@ -486,6 +574,43 @@ export function AssetsDialog() {
             )}
           </section>
         </div>
+      </QDialog>
+
+      {/* In-Use Asset Removal Confirmation Dialog */}
+      <QDialog
+        open={Boolean(pendingRemoveInUse)}
+        onOpenChange={(open) => {
+          if (!open) setPendingRemoveInUse(null);
+        }}
+        title={t('assets.removeInUseTitle')}
+        size="sm"
+        testId="assets-remove-inuse-confirm"
+        footer={
+          pendingRemoveInUse && (
+            <>
+              <QButton variant="secondary" size="sm" onClick={() => setPendingRemoveInUse(null)}>
+                {t('common.cancel')}
+              </QButton>
+              <QButton
+                variant="danger"
+                size="sm"
+                testId="confirm-remove-inuse-asset"
+                onClick={() => void confirmRemoveInUseAsset()}
+              >
+                {t('assets.unlinkAndRemove')}
+              </QButton>
+            </>
+          )
+        }
+      >
+        {pendingRemoveInUse && (
+          <p className={styles.preflightLead}>
+            {t('assets.removeInUseBody', {
+              id: pendingRemoveInUse.assetId,
+              usages: pendingRemoveInUse.usages.join(', '),
+            })}
+          </p>
+        )}
       </QDialog>
 
       {/* Overwrite Confirmation Dialog */}

@@ -148,8 +148,10 @@ export interface VolumeEstimate {
   volume_id: number;
   title: string;
   subtitle?: string | null;
+  author_line?: string | null;
   chapter_count: number;
   node_count: number;
+  node_ids?: number[];
   word_count: number;
   first_node?: number | null;
   last_node?: number | null;
@@ -324,7 +326,7 @@ export interface TypographyPatch {
   scene_break_asset?: string | null;
   drop_cap?: DropCapStyle;
   clear_chapter_overrides?: boolean;
-  chapter_overrides?: Record<string, ChapterOverride | null>;
+  chapter_overrides?: Record<string, Partial<ChapterOverride> | null>;
 }
 
 export interface ImpositionPatch {

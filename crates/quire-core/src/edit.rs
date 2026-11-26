@@ -799,6 +799,7 @@ pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
             )
         } else if node.kind == NodeKind::FrontMatter
             && node.word_count() < 15
+            && !matches!(title_low.as_str(), "half title" | "title page")
             && (!has_images || is_cover_title(&title_low))
         {
             Some("Sparse front-matter wrapper (e.g. cover image wrapper)")

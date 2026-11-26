@@ -96,10 +96,15 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
 
     // 7. Impose Sheets (front + back), Bookbinder-JS parity (Quarto, Sewing, Manual Duplex, Per-Sig PDF), & Calibration Sheet
     await page.getByTestId('ribbon-tab-impose').click();
-    // Regression check: Impose Options button must not be covered by pinned Print Output at 1280px
+    // Regression check: Impose Options & Print Output buttons all fit cleanly at 1280×720 AND 1024×680
     const optBtnBox = await page.getByTestId('ribbon-impose-options').boundingBox();
     const calBtnBox = await page.getByTestId('ribbon-calibration-btn').boundingBox();
     expect(optBtnBox && calBtnBox && optBtnBox.x + optBtnBox.width <= calBtnBox.x + 1).toBe(true);
+    await page.setViewportSize({ width: 1024, height: 680 });
+    const opt1024 = await page.getByTestId('ribbon-impose-options').boundingBox();
+    const dl1024 = await page.getByTestId('ribbon-impose-download').boundingBox();
+    expect(opt1024 && dl1024 && opt1024.x + opt1024.width < dl1024.x && dl1024.x + dl1024.width <= 1024).toBe(true);
+    await page.setViewportSize({ width: 1280, height: 720 });
 
     await page.getByTestId('ribbon-impose-view').click();
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });

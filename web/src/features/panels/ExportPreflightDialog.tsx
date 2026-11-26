@@ -48,10 +48,12 @@ export function ExportPreflightDialog() {
   const imageItems =
     diagnostics?.image_warnings ??
     images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden');
-  const rawWarnings = [
-    ...(diagnostics?.warnings ?? []),
-    ...(isImposed ? (imposedOutput?.warnings ?? []) : []),
-  ];
+  const rawWarnings = Array.from(
+    new Set([
+      ...(diagnostics?.warnings ?? []),
+      ...(isImposed ? (imposedOutput?.warnings ?? []) : []),
+    ]),
+  );
 
   const shortCount = shortItems.length;
   const widowCount = widowItems.length;

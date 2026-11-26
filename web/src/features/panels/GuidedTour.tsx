@@ -747,11 +747,19 @@ export function GuidedTour() {
 
   useEffect(() => {
     if (!active) return;
+    // Run in capture phase so we observe any open modal/dialog BEFORE its own Escape handler
+    // unmounts `[role="dialog"]` — pressing Escape closes only the open dialog, never the tour.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !document.querySelector('[role="dialog"]')) setTourStep(null);
+      if (e.key !== 'Escape') return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      const openListbox = Array.from(document.querySelectorAll<HTMLElement>('[role="listbox"]')).some(
+        (el) => el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0,
+      );
+      if (openListbox) return;
+      setTourStep(null);
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [active, setTourStep]);
 
   if (!active || tourStep === null || typeof document === 'undefined') return null;

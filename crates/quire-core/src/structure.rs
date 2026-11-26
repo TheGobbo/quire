@@ -30,10 +30,15 @@ pub struct VolumeEstimate {
     pub volume_id: u32,
     pub title: String,
     pub subtitle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_line: Option<String>,
     /// Number of `NodeKind::Chapter` nodes assigned to this volume (matches `StructureReport.chapter_count` sums).
     pub chapter_count: usize,
     /// Total assigned reading-order nodes (including any FrontMatter / BackMatter).
     pub node_count: usize,
+    /// Exact assigned content node IDs in reading order (preserves gapped/explicit splits).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_ids: Vec<NodeId>,
     pub word_count: usize,
     pub first_node: Option<NodeId>,
     pub last_node: Option<NodeId>,
@@ -810,11 +815,13 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                 volume_id: vol.id,
                 title: vol.title.clone(),
                 subtitle: vol.subtitle.clone(),
+                author_line: vol.author_line.clone(),
                 chapter_count,
                 node_count: expanded.len(),
                 word_count: words,
                 first_node: expanded.first().copied(),
                 last_node: expanded.last().copied(),
+                node_ids: expanded,
                 literary_containers: containers,
                 estimated_pages: est_pages,
                 estimated_spine_mm: spine_mm,

@@ -378,12 +378,61 @@ fn boundary_validation_and_tampered_archive_rejection() {
     let clear_sb: TypographyPatch = serde_json::from_str(r#"{"scene_break_asset": null}"#).unwrap();
     assert_eq!(clear_sb.scene_break_asset, Some(None));
 
-    // chapter_overrides rejects unknown node IDs; empty typography patch does not burn undo slots.
+    // chapter_overrides merges partial patches (omitted fields stay intact), drops no-op entries,
+    // and rejects unknown node IDs; empty typography patch does not burn undo slots.
     let undo_before = session.undo_depth();
     session
         .set_typography(1, TypographyPatch::default())
         .unwrap();
     assert_eq!(session.undo_depth(), undo_before);
+    let merged1: TypographyPatch = serde_json::from_str(
+        r#"{"chapter_overrides": {"1": {"leading_delta_pt": 0.3, "tracking_em": 0.01}}}"#,
+    )
+    .unwrap();
+    let v1 = session.set_typography(1, merged1).unwrap();
+    let ov1 = v1.layout.chapter_overrides.get(&NodeId(1)).unwrap();
+    assert!((ov1.leading_delta_pt - 0.3).abs() < 1e-6);
+    assert!((ov1.tracking_em - 0.01).abs() < 1e-6);
+
+    // Partial update touching only leading_delta_pt preserves tracking_em!
+    let merged2: TypographyPatch =
+        serde_json::from_str(r#"{"chapter_overrides": {"1": {"leading_delta_pt": -0.2}}}"#)
+            .unwrap();
+    let v2 = session.set_typography(1, merged2).unwrap();
+    let ov2 = v2.layout.chapter_overrides.get(&NodeId(1)).unwrap();
+    assert!((ov2.leading_delta_pt - -0.2).abs() < 1e-6);
+    assert!((ov2.tracking_em - 0.01).abs() < 1e-6);
+
+    // Explicit clear via null removes the entry cleanly.
+    let clear_ov: TypographyPatch =
+        serde_json::from_str(r#"{"chapter_overrides": {"1": null}}"#).unwrap();
+    let v3 = session.set_typography(1, clear_ov).unwrap();
+    assert!(v3.layout.chapter_overrides.is_empty());
+
+    // Empty no-op override `{}` does not leave a stale zero entry behind.
+    let noop_ov: TypographyPatch =
+        serde_json::from_str(r#"{"chapter_overrides": {"1": {}}}"#).unwrap();
+    let v4 = session.set_typography(1, noop_ov).unwrap();
+    assert!(v4.layout.chapter_overrides.is_empty());
+
+    // VolumeEstimate carries exact author_line and gapped node_ids so UI dialogs round-trip faithfully.
+    let mut split_session = common::make_session(make_flat_work(3, 20), false).unwrap();
+    let split_ests = split_session
+        .set_physical_splits(vec![PhysicalSplitSpec {
+            title: "Custom Book".into(),
+            subtitle: Some("Vol A".into()),
+            author_line: Some("Clara Vellum, Ed.".into()),
+            node_ids: vec![NodeId(1), NodeId(3)],
+            include_toc: None,
+            toc: None,
+        }])
+        .unwrap();
+    assert_eq!(
+        split_ests[0].author_line.as_deref(),
+        Some("Clara Vellum, Ed.")
+    );
+    assert_eq!(split_ests[0].node_ids, vec![NodeId(1), NodeId(3)]);
+
     assert!(
         session
             .set_typography(

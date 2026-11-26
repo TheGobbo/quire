@@ -122,18 +122,23 @@ function draftsFromStructure(structure: StructureReport): DraftSplit[] {
   const allLeaves = leafEntries.map((e) => e.node.id);
   const boilerplate = new Set(structure.boilerplate_candidates.map((b) => b.node_id));
   return structure.volumes.map((v, idx) => {
-    const startIdx = v.first_node ? allLeaves.indexOf(v.first_node) : 0;
-    const endIdx = v.last_node ? allLeaves.indexOf(v.last_node) : allLeaves.length - 1;
-    let ids = startIdx >= 0 && endIdx >= startIdx ? allLeaves.slice(startIdx, endIdx + 1) : [];
-    const withoutBoilerplate = ids.filter((id) => !boilerplate.has(id));
-    if (v.node_count === withoutBoilerplate.length && withoutBoilerplate.length < ids.length) {
-      ids = withoutBoilerplate;
+    let ids: number[];
+    if (v.node_ids && v.node_ids.length > 0) {
+      ids = [...v.node_ids];
+    } else {
+      const startIdx = v.first_node ? allLeaves.indexOf(v.first_node) : 0;
+      const endIdx = v.last_node ? allLeaves.indexOf(v.last_node) : allLeaves.length - 1;
+      ids = startIdx >= 0 && endIdx >= startIdx ? allLeaves.slice(startIdx, endIdx + 1) : [];
+      const withoutBoilerplate = ids.filter((id) => !boilerplate.has(id));
+      if (v.node_count === withoutBoilerplate.length && withoutBoilerplate.length < ids.length) {
+        ids = withoutBoilerplate;
+      }
     }
     return {
       key: idx + 1,
       title: v.title,
       subtitle: v.subtitle ?? '',
-      author_line: structure.authors[0] ?? '',
+      author_line: v.author_line ?? structure.authors[0] ?? '',
       nodeIds: ids,
     };
   });
@@ -248,7 +253,8 @@ function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
                   key,
                   title: structure.title || 'Untitled',
                   subtitle: `Book ${prev.length + 1}`,
-                  author_line: structure.authors[0] ?? '',
+                  author_line:
+                    prev[prev.length - 1]?.author_line ?? structure.authors[0] ?? '',
                   nodeIds: [],
                 },
               ]);

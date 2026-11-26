@@ -1255,7 +1255,7 @@ fn collect_content_warnings(
             .collect::<Vec<_>>()
             .join(", ");
         out.push(format!(
-            "{} distinct character(s) have no glyph in loaded fonts (e.g. {samples}) and may render blank/tofu; register a font covering these scripts via local_assets",
+            "{} distinct character(s) have no glyph in loaded fonts (e.g. {samples}) and may render blank/tofu; register a font covering these scripts via File → Fonts & Ornaments (or MCP local_assets)",
             scan.missing_total
         ));
     }

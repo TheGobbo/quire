@@ -697,12 +697,63 @@
   box-shadow: -8px 0 12px -6px rgba(0, 0, 0, 0.25);
 }
 
-/* On narrow viewports where a ribbon overflows slightly, avoid covering adjacent controls. */
-@media (max-width: 1120px) {
+/* Compact ribbon controls on narrower viewports (e.g. 1024px) so all groups fit onscreen without clipping or horizontal scroll. */
+@media (max-width: 1180px) {
+  .toolbar {
+    gap: 1px;
+    padding-inline: 2px;
+  }
+  .toolbarGroup {
+    padding-inline: 2px;
+  }
+  .toolbarGroupBody {
+    gap: 4px;
+  }
   .toolbarGroupPinned {
     position: static;
     box-shadow: none;
-    padding-inline: 4px;
+    padding-inline: 2px;
+  }
+  .toolbar .btn-ribbon {
+    min-width: 46px;
+    max-width: 68px;
+    padding-inline: 3px;
+    font-size: var(--q-text-xs);
+  }
+  .toolbar .numControl {
+    min-width: 24px;
+    width: 30px !important;
+    padding-inline: 3px 2px;
+    font-size: var(--q-text-xs);
+  }
+  .toolbar .numUnit {
+    min-width: 14px;
+    padding-inline-end: 3px;
+    font-size: 0.66rem;
+  }
+  .toolbar .numStepBtn {
+    width: 13px;
+  }
+  .toolbar .selectTriggerSm {
+    min-width: 0 !important;
+    padding-inline: 6px;
+    gap: 4px;
+    font-size: var(--q-text-xs);
+  }
+  .toolbar .switchRow {
+    gap: 4px;
+    font-size: var(--q-text-xs);
+  }
+  .toolbar .switchRoot {
+    width: 24px;
+    height: 14px;
+  }
+  .toolbar .switchThumb {
+    width: 10px;
+    height: 10px;
+  }
+  .toolbar .switchRoot[data-checked] .switchThumb {
+    transform: translateX(10px);
   }
 }
 
