@@ -51,6 +51,52 @@ interface PendingRemoveInUse {
   usages: string[];
 }
 
+function AssetThumb({
+  category,
+  assetId,
+  rev,
+}: {
+  category: 'initials' | 'ornaments';
+  assetId: string;
+  rev: number;
+}) {
+  const { client } = useStudio();
+  const [url, setUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!client) return;
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    client
+      .getAssetBytes(assetId, category)
+      .then((bin) => {
+        if (cancelled) return;
+        const blob = new Blob([new Uint8Array(bin.bytes)], { type: bin.mime });
+        objectUrl = URL.createObjectURL(blob);
+        setUrl(objectUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setUrl(null);
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [client, assetId, category, rev]);
+
+  if (!url) return null;
+  return (
+    <span
+      className={`${styles.assetThumbBox} ${
+        category === 'ornaments' ? styles.assetThumbOrnament : styles.assetThumbInitial
+      }`}
+      data-testid={`asset-thumb-${category}-${assetId}`}
+    >
+      <img src={url} alt={assetId} className={styles.assetThumbImg} />
+    </span>
+  );
+}
+
 export function AssetsDialog() {
   const { t } = useI18n();
   const {
@@ -76,6 +122,7 @@ export function AssetsDialog() {
   const bulkInitialsInputRef = useRef<HTMLInputElement | null>(null);
   const [ornamentId, setOrnamentId] = useState('');
   const [initialLetter, setInitialLetter] = useState('A');
+  const [thumbRev, setThumbRev] = useState(0);
   const [pendingOverwrite, setPendingOverwrite] = useState<PendingOverwrite | null>(null);
   const [pendingRemoveInUse, setPendingRemoveInUse] = useState<PendingRemoveInUse | null>(null);
 
@@ -224,6 +271,7 @@ export function AssetsDialog() {
         await syncActiveWoodcutLetters([...initials, ...registered]);
       }
     }
+    setThumbRev((n) => n + 1);
   };
 
   const handleFontFile = (file: File) => {
@@ -247,7 +295,9 @@ export function AssetsDialog() {
       setPendingOverwrite({ kind: 'ornament', assetId: cleanId, file });
       return;
     }
-    void registerCraftAsset('ornaments', cleanId, file, false);
+    void registerCraftAsset('ornaments', cleanId, file, false).then(() =>
+      setThumbRev((n) => n + 1),
+    );
     setOrnamentId('');
   };
 
@@ -442,7 +492,10 @@ export function AssetsDialog() {
                   const isUsed = activeOrnament === id;
                   return (
                     <div key={id} className={styles.diagRow}>
-                      <code>{id}</code>
+                      <div className={styles.ribbonRow}>
+                        <AssetThumb category="ornaments" assetId={id} rev={thumbRev} />
+                        <code>{id}</code>
+                      </div>
                       <div className={styles.ribbonRow}>
                         {structure && (
                           <QButton
@@ -557,6 +610,7 @@ export function AssetsDialog() {
               <div className={styles.formRow}>
                 {initials.map((id) => (
                   <div key={id} className={styles.diagRow} style={{ gap: 8 }}>
+                    <AssetThumb category="initials" assetId={id} rev={thumbRev} />
                     <QBadge tone="accent">{inferLetter(id) ?? '?'}</QBadge>
                     <code>{id}</code>
                     {canRemove && (
@@ -652,7 +706,9 @@ export function AssetsDialog() {
                   if (target.kind === 'font') {
                     void registerUserFont(target.file, true);
                   } else if (target.kind === 'ornament') {
-                    void registerCraftAsset('ornaments', target.assetId, target.file, true);
+                    void registerCraftAsset('ornaments', target.assetId, target.file, true).then(
+                      () => setThumbRev((n) => n + 1),
+                    );
                     setOrnamentId('');
                   } else {
                     void commitInitialsUpload(target.items, true);

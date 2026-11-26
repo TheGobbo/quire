@@ -205,6 +205,7 @@ export interface VolumeSettingsView {
   layout: LayoutSpec;
   imposition: ImpositionSpec;
   paper_caliper_mm: number;
+  warnings?: string[];
 }
 
 export interface PhysicalSplitSpec {
@@ -457,6 +458,7 @@ export interface LocalAssetListing {
 }
 
 export type RuntimeMode = 'browser_wasm' | 'local_native';
+export type MemoryProfile = 'low_memory' | 'balanced' | 'fast';
 
 export interface RuntimeCapabilities {
   bookshelf: boolean;
@@ -530,7 +532,8 @@ export interface QuireClient {
 
   inspectImages(volumeId: number): Promise<ImageDiagnostic[]>;
   configureImage(assetId: string, patch: ImageSpecPatch): Promise<void>;
-  getAssetBytes(assetId: string): Promise<AssetBinary>;
+  getAssetBytes(assetId: string, category?: 'initials' | 'ornaments'): Promise<AssetBinary>;
+  setMemoryProfile?(profile: MemoryProfile): Promise<void>;
 
   setTypography(volumeId: number, patch: TypographyPatch): Promise<VolumeSettingsView>;
   setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView>;

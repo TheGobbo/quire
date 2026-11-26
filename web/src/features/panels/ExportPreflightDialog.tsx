@@ -31,6 +31,7 @@ export function ExportPreflightDialog() {
   const { t, tp } = useI18n();
   const {
     exportPreflight,
+    volumeSettings,
     diagnostics,
     imposedOutput,
     images,
@@ -51,6 +52,7 @@ export function ExportPreflightDialog() {
   const rawWarnings = Array.from(
     new Set([
       ...(diagnostics?.warnings ?? []),
+      ...(isImposed ? (volumeSettings?.warnings ?? []) : []),
       ...(isImposed ? (imposedOutput?.warnings ?? []) : []),
     ]),
   );

@@ -10,6 +10,7 @@ import type {
   ImposedOutput,
   ImpositionPatch,
   LocalAssetListing,
+  MemoryProfile,
   NodeKind,
   NudgeReport,
   PhysicalSplitSpec,
@@ -62,6 +63,7 @@ function isRecoverableTool(name: string, args: Record<string, unknown>): boolean
 
 export class LocalHttpQuireClient implements QuireClient {
   private sessionId: string | null = null;
+  private memoryProfile: MemoryProfile = 'balanced';
   private rpcSeq = 1;
   private readonly baseUrl: string;
   private readonly authToken?: string;
@@ -114,6 +116,29 @@ export class LocalHttpQuireClient implements QuireClient {
       capabilities: {},
       clientInfo: { name: 'quire-web-ui', version: this.info.version },
     });
+    if (this.memoryProfile !== 'balanced') {
+      await this.applyMemoryProfile(this.memoryProfile).catch(() => {
+        // Older servers may not expose /api/memory-profile.
+      });
+    }
+  }
+
+  private async applyMemoryProfile(profile: MemoryProfile): Promise<void> {
+    if (!this.sessionId) return;
+    const resp = await fetch(`${this.baseUrl}/api/memory-profile`, {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ profile }),
+    });
+    if (!resp.ok && resp.status !== 404) {
+      const msg = await resp.text().catch(() => resp.statusText);
+      throw new Error(`Memory profile update failed (${resp.status}): ${msg}`);
+    }
+  }
+
+  async setMemoryProfile(profile: MemoryProfile): Promise<void> {
+    this.memoryProfile = profile;
+    await this.applyMemoryProfile(profile);
   }
 
   async init(): Promise<RuntimeInfo> {
@@ -375,10 +400,17 @@ export class LocalHttpQuireClient implements QuireClient {
     await this.callTool('configure_image', { asset_id: assetId, spec: patch });
   }
 
-  async getAssetBytes(assetId: string): Promise<AssetBinary> {
-    const resp = await fetch(`${this.baseUrl}/api/asset?id=${encodeURIComponent(assetId)}`, {
-      headers: this.headers(),
-    });
+  async getAssetBytes(
+    assetId: string,
+    category?: 'initials' | 'ornaments',
+  ): Promise<AssetBinary> {
+    const catQuery = category ? `&category=${encodeURIComponent(category)}` : '';
+    const resp = await fetch(
+      `${this.baseUrl}/api/asset?id=${encodeURIComponent(assetId)}${catQuery}`,
+      {
+        headers: this.headers(),
+      },
+    );
     if (!resp.ok) {
       throw new Error(`Asset '${assetId}' unavailable (${resp.status})`);
     }

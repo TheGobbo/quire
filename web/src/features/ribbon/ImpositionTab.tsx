@@ -1144,7 +1144,7 @@ export function ImpositionTab() {
             <QSwitch
               label={t('impose.trimMarks')}
               title={t('tip.trimMarks')}
-              checked={imp?.trim_marks ?? true}
+              checked={imp?.trim_marks ?? false}
               disabled={disabled}
               testId="switch-trim-marks"
               onChange={(trim_marks) => void updateImposition({ trim_marks })}

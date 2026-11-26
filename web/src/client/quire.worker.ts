@@ -247,11 +247,34 @@ async function handleCall(
       s.configure_image(assetId, JSON.stringify(patch));
       return { value: undefined };
     }
+    case 'setMemoryProfile': {
+      const [profile] = args as [string];
+      s.set_memory_profile(profile);
+      return { value: undefined };
+    }
     case 'getAssetBytes': {
-      const [assetId] = args as [string];
-      const mime = s.get_asset_mime(assetId);
-      const bytes = s.get_asset_bytes(assetId);
-      return { value: { mime, bytes }, transfer: [bytes.buffer] };
+      const [assetId, category] = args as [string, ('initials' | 'ornaments')?];
+      if (s.has_project()) {
+        try {
+          const mime = s.get_asset_mime(assetId);
+          const bytes = s.get_asset_bytes(assetId);
+          return { value: { mime, bytes }, transfer: [bytes.buffer] };
+        } catch {
+          // Fall through to persistent browser craft assets (e.g. uploaded before project load).
+        }
+      }
+      const entry =
+        category === 'initials'
+          ? registeredCustomAssets.initials.get(assetId)
+          : category === 'ornaments'
+            ? registeredCustomAssets.ornaments.get(assetId)
+            : (registeredCustomAssets.initials.get(assetId) ??
+              registeredCustomAssets.ornaments.get(assetId));
+      if (!entry) {
+        throw new Error(`Asset '${assetId}' not found`);
+      }
+      const copy = new Uint8Array(entry.bytes);
+      return { value: { mime: entry.mime, bytes: copy }, transfer: [copy.buffer] };
     }
     case 'setTypography': {
       const [volumeId, patch] = args as [number, unknown];

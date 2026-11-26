@@ -1,3 +1,4 @@
+import type { MemoryProfile } from '@/client/types';
 import type { MessageKey, TemplateParams } from '@/i18n';
 
 type Translate = (key: MessageKey, params?: TemplateParams) => string;
@@ -21,8 +22,17 @@ export interface HumanError {
   oversize?: OversizeDetails;
 }
 
-/** Mirrors `MAX_COMPILE_WORDS` / `MAX_COMPILE_EST_PAGES` in `crates/quire-core/src/session.rs`. */
+/** Mirrors `MAX_COMPILE_WORDS` / `MAX_COMPILE_EST_PAGES` in `crates/quire-core/src/session.rs` & `MemoryProfile`. */
 export const SINGLE_VOLUME_LIMITS = { maxWords: 450_000, maxPages: 1_500 } as const;
+
+export const MEMORY_PROFILE_LIMITS: Record<
+  MemoryProfile,
+  { maxWords: number; maxPages: number; previewPages: number; maxCanvasDpr: number }
+> = {
+  low_memory: { maxWords: 150_000, maxPages: 500, previewPages: 2, maxCanvasDpr: 1 },
+  balanced: { maxWords: 450_000, maxPages: 1_500, previewPages: 6, maxCanvasDpr: 2 },
+  fast: { maxWords: 450_000, maxPages: 1_500, previewPages: 6, maxCanvasDpr: 2 },
+};
 
 const OVERSIZE_RE =
   /volume (\d+) is too large for a single compile \((\d+) words, ~(\d+) est\. pages; limit (\d+) words \/ (\d+) pages\)/;
@@ -115,6 +125,13 @@ export function humanizeError(raw: string, t: Translate): HumanError {
   if (/imposition failed/i.test(raw)) {
     const cause = causeOf(raw, 'imposition failed');
     return generic(t('errors.imposeFailed', { cause: cause ? sentence(cause) : '' }).trim());
+  }
+  if (
+    /out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed|WASM worker crashed|RuntimeError:\s*unreachable/i.test(
+      raw,
+    )
+  ) {
+    return generic(t('errors.outOfMemory'));
   }
   if (/Failed to reach Local Native server|Failed to fetch|NetworkError/i.test(raw)) {
     return generic(t('errors.serverUnreachable'));

@@ -17,7 +17,8 @@ use crate::importer::Importer;
 use crate::impose::{
     BlankPlacement, DuplexMode, FlipEdge, ImposedResult, ImpositionFormat, ImpositionSpec,
     PagePositioning, ScalingMode, SewingMarksMode, generate_calibration_sheet_pdf,
-    impose_pdf_with_options, parse_page_range, plan_signatures_for_document,
+    impose_pdf_with_options, imposition_plan_warnings, parse_page_range,
+    plan_signatures_for_document,
 };
 use crate::model::{
     AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition,
@@ -32,8 +33,9 @@ use crate::structure::{
 };
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::{
-    ChapterPreview, CompiledBook, FontRegistry, PreviewFormat, compile_book_with_library,
-    evict_typst_cache, is_short_figure_caption, new_library, preview_chapter,
+    ChapterPreview, CompiledBook, FontRegistry, MemoryProfile, PreviewFormat,
+    compile_book_with_library_profile, evict_typst_cache, is_short_figure_caption, new_library,
+    preview_chapter_with_profile,
 };
 
 /// Single-volume compile guardrails to prevent runaway OOM when a user accidentally
@@ -95,6 +97,8 @@ pub struct VolumeSettingsView {
     pub layout: LayoutSpec,
     pub imposition: ImpositionSpec,
     pub paper_caliper_mm: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -278,6 +282,7 @@ pub struct QuireSession {
     user_fonts: BTreeMap<String, UserFontEntry>,
     library: LazyHash<Library>,
     compiled_cache: BTreeMap<u32, CompiledBook>,
+    memory_profile: MemoryProfile,
     undo_stack: VecDeque<ProjectSnapshot>,
     redo_stack: VecDeque<ProjectSnapshot>,
     traces: TraceBuffer,
@@ -306,10 +311,23 @@ impl QuireSession {
             user_fonts: BTreeMap::new(),
             library: new_library(),
             compiled_cache: BTreeMap::new(),
+            memory_profile: MemoryProfile::Balanced,
             undo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             redo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             traces: TraceBuffer::default(),
         }
+    }
+
+    pub fn memory_profile(&self) -> MemoryProfile {
+        self.memory_profile
+    }
+
+    pub fn set_memory_profile(&mut self, profile: MemoryProfile) {
+        self.memory_profile = profile;
+        if profile == MemoryProfile::LowMemory {
+            self.compiled_cache.clear();
+        }
+        profile.evict_typst_cache();
     }
 
     pub fn set_verbose_logging(&mut self, enabled: bool) {
@@ -877,6 +895,12 @@ impl QuireSession {
             .filter_map(|&id| project.work.find_node(id))
             .filter(|n| n.kind == NodeKind::Chapter)
             .count();
+        let page_basis = self
+            .compiled_cache
+            .get(&volume_id)
+            .map(|c| c.diagnostics.total_pages)
+            .unwrap_or_else(|| estimate_volume_metrics(&project.work, vol, 1.0).1);
+        let warnings = imposition_plan_warnings(page_basis, &vol.imposition);
         Ok(VolumeSettingsView {
             volume_id: vol.id,
             title: vol.title.clone(),
@@ -888,6 +912,7 @@ impl QuireSession {
             layout: vol.layout.clone(),
             imposition: vol.imposition.clone(),
             paper_caliper_mm: vol.paper_caliper_mm,
+            warnings,
         })
     }
 
@@ -1701,10 +1726,19 @@ impl QuireSession {
                 } else if let (Some(cached), Some((imp, caliper))) =
                     (self.compiled_cache.get_mut(&volume_id), updated_imposition)
                 {
-                    let plan = plan_signatures_for_document(cached.diagnostics.total_pages, &imp);
+                    let total_pages = cached.diagnostics.total_pages;
+                    let plan = plan_signatures_for_document(total_pages, &imp);
                     cached.diagnostics.estimated_spine_mm =
                         estimate_spine_thickness_mm(plan.padded_pages, caliper);
                     cached.diagnostics.signature_plan = plan;
+                    cached.diagnostics.warnings.retain(|w| {
+                        !w.starts_with("page_range selects ")
+                            && !w.starts_with("custom_signatures sums to ")
+                    });
+                    cached
+                        .diagnostics
+                        .warnings
+                        .extend(imposition_plan_warnings(total_pages, &imp));
                 }
             }
             self.get_volume_settings(volume_id)
@@ -1831,7 +1865,7 @@ impl QuireSession {
                     entry.leading_delta_pt = ld;
                     entry.tracking_em = td;
                 }
-                compile_book_with_library(
+                compile_book_with_library_profile(
                     &project.work,
                     &candidate_vol,
                     &self.fonts,
@@ -1839,6 +1873,7 @@ impl QuireSession {
                     &project.custom_assets,
                     &project.image_overrides,
                     &candidate_vol.imposition,
+                    self.memory_profile,
                 )?
             };
 
@@ -1986,7 +2021,7 @@ impl QuireSession {
                 .find_node(target_id)
                 .ok_or(SessionError::NodeNotFound(target_id.0))?;
 
-            let preview = preview_chapter(
+            let preview = preview_chapter_with_profile(
                 &project.work,
                 vol,
                 node,
@@ -1996,6 +2031,7 @@ impl QuireSession {
                 &project.image_overrides,
                 max_pages,
                 format,
+                self.memory_profile,
             )?;
             Ok(preview)
         })();
@@ -2025,19 +2061,21 @@ impl QuireSession {
 
             // Pre-compile memory/size guardrail using the exact same volume estimator as `inspect_structure`
             // so compiling an unsplit 2.7M-word webnovel or pathological trim/font returns an actionable error.
+            let max_words = self.memory_profile.max_compile_words();
+            let max_pages = self.memory_profile.max_compile_est_pages();
             let (total_words, est_pages_rounded, _, _) =
                 estimate_volume_metrics(&project.work, vol, 1.0);
-            if total_words > MAX_COMPILE_WORDS || est_pages_rounded > MAX_COMPILE_EST_PAGES {
+            if total_words > max_words || est_pages_rounded > max_pages {
                 return Err(SessionError::VolumeTooLarge {
                     volume_id,
                     words: total_words,
                     estimated_pages: est_pages_rounded,
-                    max_words: MAX_COMPILE_WORDS,
-                    max_pages: MAX_COMPILE_EST_PAGES,
+                    max_words,
+                    max_pages,
                 });
             }
 
-            let mut compiled = compile_book_with_library(
+            let mut compiled = compile_book_with_library_profile(
                 &project.work,
                 vol,
                 &self.fonts,
@@ -2045,6 +2083,7 @@ impl QuireSession {
                 &project.custom_assets,
                 &project.image_overrides,
                 &vol.imposition,
+                self.memory_profile,
             )?;
 
             let unassigned = unassigned_non_boilerplate_nodes(project);

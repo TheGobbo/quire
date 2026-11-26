@@ -598,3 +598,89 @@ fn oom_compile_guard_rejects_oversized_extreme_layouts_and_bounds_giant_preview(
         vols.iter().map(|v| &v.warnings).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn imposition_plan_warnings_consistent_across_set_compile_impose_and_memory_profile_limits() {
+    use quire_core::typeset::MemoryProfile;
+
+    let Some(mut sess) = common::make_session(make_flat_work(6, 400), true) else {
+        return;
+    };
+
+    // 1) Default A5-on-A4 imposition must NOT emit a noisy trim_marks warning.
+    let compiled_default = sess.compile_and_inspect(1).unwrap();
+    let imposed_default = sess.impose_volume(1).unwrap();
+    assert!(
+        !imposed_default
+            .warnings
+            .iter()
+            .any(|w| w.contains("trim_marks")),
+        "default A5-on-A4 imposition should not warn about trim_marks; got {:?}",
+        imposed_default.warnings
+    );
+    assert!(compiled_default.total_pages >= 8);
+
+    // 2) Overlapping page_range + excess custom_signatures must warn in set_imposition, compile_book, AND impose_pdf.
+    let updated = sess
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                page_range: Some(Some("1-4, 3-6".into())),
+                custom_signatures: Some(Some(vec![4, 4])),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        updated
+            .warnings
+            .iter()
+            .any(|w| w.contains("duplicate page")),
+        "set_imposition should report duplicate page_range warning: {:?}",
+        updated.warnings
+    );
+    assert!(
+        updated
+            .warnings
+            .iter()
+            .any(|w| w.contains("extra blank sheet")),
+        "set_imposition should report excess custom_signatures warning: {:?}",
+        updated.warnings
+    );
+
+    let diag = sess.compile_and_inspect(1).unwrap();
+    assert!(
+        diag.warnings.iter().any(|w| w.contains("duplicate page")),
+        "compile_book should report duplicate page_range warning: {:?}",
+        diag.warnings
+    );
+    assert!(
+        diag.warnings
+            .iter()
+            .any(|w| w.contains("extra blank sheet")),
+        "compile_book should report excess custom_signatures warning: {:?}",
+        diag.warnings
+    );
+
+    let imp = sess.impose_volume(1).unwrap();
+    assert!(imp.warnings.iter().any(|w| w.contains("duplicate page")));
+    assert!(imp.warnings.iter().any(|w| w.contains("extra blank sheet")));
+
+    // 3) LowMemory profile tightens the single-volume compile guardrail to 150k words / 500 est. pages.
+    let Some(mut medium) = common::make_session(make_flat_work(10, 18_000), true) else {
+        return;
+    };
+    medium.set_memory_profile(MemoryProfile::LowMemory);
+    assert_eq!(medium.memory_profile(), MemoryProfile::LowMemory);
+    let err = medium
+        .compile_and_inspect(1)
+        .expect_err("180k words must exceed LowMemory 150k-word ceiling");
+    assert!(matches!(
+        err,
+        SessionError::VolumeTooLarge {
+            max_words: 150_000,
+            max_pages: 500,
+            ..
+        }
+    ));
+}

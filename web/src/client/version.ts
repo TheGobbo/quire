@@ -51,6 +51,18 @@ export interface ReleaseManifest {
 
 export const DEFAULT_RELEASE_MANIFEST_URL = 'https://quire.magician.party/release.json';
 
+/** Optional GitHub repository URL set via `VITE_GITHUB_REPO_URL` (e.g. `https://github.com/owner/quire`). */
+export const QUIRE_GITHUB_REPO_URL: string = (
+  (import.meta.env?.VITE_GITHUB_REPO_URL as string | undefined) ?? ''
+)
+  .trim()
+  .replace(/\/+$/, '');
+
+export function githubIssuesUrl(repoUrl = QUIRE_GITHUB_REPO_URL): string | null {
+  if (!repoUrl) return null;
+  return `${repoUrl}/issues/new/choose`;
+}
+
 export async function fetchReleaseManifest(
   url = DEFAULT_RELEASE_MANIFEST_URL,
 ): Promise<ReleaseManifest> {

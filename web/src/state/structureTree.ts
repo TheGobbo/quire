@@ -83,3 +83,22 @@ export function findParentId(
   }
   return null;
 }
+
+/** Ancestor container ids from root down to the direct parent of `targetId`. */
+export function findAncestorIds(
+  nodes: NodeSummary[],
+  targetId: number | null,
+  trail: number[] = [],
+): number[] {
+  if (targetId === null) return [];
+  for (const n of nodes) {
+    if (n.id === targetId) return trail;
+    if (n.children.length > 0) {
+      const found = findAncestorIds(n.children, targetId, [...trail, n.id]);
+      if (found.length > 0 || n.children.some((c) => c.id === targetId)) {
+        return found.length > 0 ? found : [...trail, n.id];
+      }
+    }
+  }
+  return [];
+}

@@ -8,7 +8,8 @@ use typst_layout::PagedDocument;
 
 use crate::images::{DpiSeverity, ImageDiagnostic, inspect_referenced_images};
 use crate::impose::{
-    ImpositionSpec, SignaturePlan, parse_page_range, plan_signatures_for_document,
+    ImpositionSpec, SignaturePlan, imposition_plan_warnings, parse_page_range,
+    plan_signatures_for_document,
 };
 use crate::model::{
     AssetId, AssetStore, Block, ChapterStart, ImageSpec, LayoutSpec, LiteraryNode, NodeId,
@@ -265,6 +266,7 @@ pub fn analyze_document(
     {
         warnings.push(err);
     }
+    warnings.extend(imposition_plan_warnings(total_pages, imposition));
     if estimated_spine_mm > 40.0 {
         warnings.push(format!(
             "estimated spine thickness ({estimated_spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; consider splitting into smaller physical volumes"

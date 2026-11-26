@@ -7,7 +7,7 @@ use quire_core::impose::ImpositionSpec;
 use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
 use quire_core::session::{ImpositionPatch, QuireSession, SewingMarksPatch, TypographyPatch};
 use quire_core::structure::PhysicalSplitSpec;
-use quire_core::typeset::PreviewFormat;
+use quire_core::typeset::{MemoryProfile, PreviewFormat};
 use quire_import_epub::EpubImporter;
 
 fn session_err(err: SessionError) -> JsValue {
@@ -58,6 +58,16 @@ impl WasmQuireSession {
 
     pub fn has_project(&self) -> bool {
         self.inner.has_project()
+    }
+
+    pub fn set_memory_profile(&mut self, profile: &str) -> Result<(), JsValue> {
+        let parsed = MemoryProfile::from_str_opt(profile).ok_or_else(|| {
+            session_err(SessionError::InvalidInput(format!(
+                "unknown memory profile '{profile}'; expected 'low_memory', 'balanced', or 'fast'"
+            )))
+        })?;
+        self.inner.set_memory_profile(parsed);
+        Ok(())
     }
 
     pub fn validate_image_asset(&self, mime: &str, bytes: &[u8]) -> Result<(), JsValue> {

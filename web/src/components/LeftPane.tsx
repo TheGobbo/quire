@@ -1,7 +1,8 @@
 import { Book, FileText, FolderTree } from '@/ui/icons';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type { NodeSummary } from '@/client/types';
 import { useI18n } from '@/i18n';
+import { findAncestorIds } from '@/state/structureTree';
 import { type LeftPaneTab, useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './studio.module.css';
@@ -13,11 +14,34 @@ export function LeftPane() {
     leftPaneTab,
     activeVolumeId,
     selectedNodeId,
+    lastGroupedNodeId,
     setLeftPaneTab,
     selectNode,
     selectVolume,
     loadMoreTreeNodes,
   } = useStudio();
+
+  const [expandedIds, setExpandedIds] = useState<string[]>([]);
+  const [prevRevealKey, setPrevRevealKey] = useState('');
+  const revealKey = `${selectedNodeId ?? ''}:${lastGroupedNodeId ?? ''}:${structure?.total_nodes ?? 0}`;
+  if (revealKey !== prevRevealKey) {
+    setPrevRevealKey(revealKey);
+    if (structure) {
+      const toExpand = new Set(expandedIds);
+      for (const anc of findAncestorIds(structure.tree, selectedNodeId)) {
+        toExpand.add(String(anc));
+      }
+      if (lastGroupedNodeId !== null) {
+        for (const anc of findAncestorIds(structure.tree, lastGroupedNodeId)) {
+          toExpand.add(String(anc));
+        }
+        toExpand.add(String(lastGroupedNodeId));
+      }
+      if (toExpand.size !== expandedIds.length) {
+        setExpandedIds(Array.from(toExpand));
+      }
+    }
+  }
 
   const boilerplateIds = useMemo(
     () => new Set((structure?.boilerplate_candidates ?? []).map((b) => b.node_id)),
@@ -103,6 +127,8 @@ export function LeftPane() {
             <QTree
               ariaLabel={t('pane.literary')}
               value={selectedNodeId !== null ? String(selectedNodeId) : null}
+              expanded={expandedIds}
+              onExpandedChange={setExpandedIds}
               testId="literary-tree"
               onChange={() => {
                 // Handled by onActivate so clicking the already-selected chapter also navigates.

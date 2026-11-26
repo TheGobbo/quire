@@ -14,6 +14,7 @@ import type {
   ImposedOutput,
   ImpositionPatch,
   LocalAssetListing,
+  MemoryProfile,
   NodeKind,
   NudgeReport,
   PhysicalSplitSpec,
@@ -51,8 +52,13 @@ function guessImageMime(filename: string): string {
   }
 }
 
+const FATAL_WASM_ERROR_RE =
+  /out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed|RuntimeError:\s*unreachable|recursive use of an object/i;
+
 export class WasmWorkerQuireClient implements QuireClient {
   private worker: Worker | null = null;
+  private initPromise: Promise<RuntimeInfo> | null = null;
+  private memoryProfile: MemoryProfile = 'balanced';
   private seq = 1;
   private pending = new Map<number, PendingCall>();
 
@@ -69,57 +75,94 @@ export class WasmWorkerQuireClient implements QuireClient {
     },
   };
 
-  async init(): Promise<RuntimeInfo> {
-    if (!this.worker) {
-      this.worker = new Worker(new URL('./quire.worker.ts', import.meta.url), {
-        type: 'module',
-      });
-      this.worker.onmessage = (event: MessageEvent<{ id: number; ok: boolean; result?: unknown; error?: string }>) => {
-        const { id, ok, result, error } = event.data;
-        const entry = this.pending.get(id);
-        if (!entry) return;
-        this.pending.delete(id);
-        if (ok) {
-          entry.resolve(result);
+  private resetBrokenWorker(reason: Error) {
+    this.worker?.terminate();
+    this.worker = null;
+    this.initPromise = null;
+    for (const entry of this.pending.values()) {
+      entry.reject(reason);
+    }
+    this.pending.clear();
+  }
+
+  private spawnWorker() {
+    this.worker = new Worker(new URL('./quire.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    this.worker.onmessage = (
+      event: MessageEvent<{ id: number; ok: boolean; result?: unknown; error?: string }>,
+    ) => {
+      const { id, ok, result, error } = event.data;
+      const entry = this.pending.get(id);
+      if (!entry) return;
+      this.pending.delete(id);
+      if (ok) {
+        entry.resolve(result);
+      } else {
+        const msg = error || 'WASM worker call failed';
+        const err = new Error(msg);
+        if (FATAL_WASM_ERROR_RE.test(msg)) {
+          // A WASM memory trap leaves linear memory / borrow state poisoned — recycle cleanly.
+          entry.reject(err);
+          this.resetBrokenWorker(err);
         } else {
-          entry.reject(new Error(error || 'WASM worker call failed'));
-        }
-      };
-      this.worker.onerror = (event) => {
-        const err = new Error(event.message || 'WASM worker crashed');
-        for (const entry of this.pending.values()) {
           entry.reject(err);
         }
-        this.pending.clear();
-      };
-    }
+      }
+    };
+    this.worker.onerror = (event) => {
+      const err = new Error(event.message || 'WASM worker crashed (out of memory)');
+      this.resetBrokenWorker(err);
+    };
+  }
 
-    const res = await this.call<{ version: string }>('init');
-    this.info = { ...this.info, version: res.version };
-    const saved = await loadBrowserAssets();
-    if (saved.length > 0) {
-      const copies = saved.map((a) => ({
-        category: a.category,
-        id: a.id,
-        mime: a.mime,
-        bytes: new Uint8Array(a.bytes),
-      }));
-      await this.call(
-        'hydrateBrowserAssets',
-        [copies],
-        copies.map((c) => c.bytes.buffer),
-      );
+  async init(): Promise<RuntimeInfo> {
+    if (this.initPromise) {
+      return this.initPromise;
     }
-    return this.info;
+    this.initPromise = (async () => {
+      if (!this.worker) {
+        this.spawnWorker();
+      }
+      const res = await this.rawCall<{ version: string }>('init');
+      this.info = { ...this.info, version: res.version };
+      if (this.memoryProfile !== 'balanced') {
+        await this.rawCall('setMemoryProfile', [this.memoryProfile]);
+      }
+      const saved = await loadBrowserAssets();
+      if (saved.length > 0) {
+        const copies = saved.map((a) => ({
+          category: a.category,
+          id: a.id,
+          mime: a.mime,
+          bytes: new Uint8Array(a.bytes),
+        }));
+        await this.rawCall(
+          'hydrateBrowserAssets',
+          [copies],
+          copies.map((c) => c.bytes.buffer),
+        );
+      }
+      return this.info;
+    })().catch((err) => {
+      this.initPromise = null;
+      throw err;
+    });
+    return this.initPromise;
   }
 
   async dispose(): Promise<void> {
     this.worker?.terminate();
     this.worker = null;
+    this.initPromise = null;
     this.pending.clear();
   }
 
-  private call<T>(method: string, args: unknown[] = [], transfer: Transferable[] = []): Promise<T> {
+  private rawCall<T>(
+    method: string,
+    args: unknown[] = [],
+    transfer: Transferable[] = [],
+  ): Promise<T> {
     if (!this.worker) {
       return Promise.reject(new Error('WASM worker not started'));
     }
@@ -135,6 +178,18 @@ export class WasmWorkerQuireClient implements QuireClient {
         this.worker!.postMessage({ id, method, args });
       }
     });
+  }
+
+  private async call<T>(
+    method: string,
+    args: unknown[] = [],
+    transfer: Transferable[] = [],
+  ): Promise<T> {
+    // If an earlier OOM / trap terminated the worker, respawn cleanly before the next action.
+    if (!this.worker) {
+      await this.init();
+    }
+    return this.rawCall<T>(method, args, transfer);
   }
 
   importEpub(filename: string, bytes: Uint8Array): Promise<StructureReport> {
@@ -230,8 +285,15 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('configureImage', [assetId, patch]);
   }
 
-  getAssetBytes(assetId: string): Promise<AssetBinary> {
-    return this.call('getAssetBytes', [assetId]);
+  getAssetBytes(assetId: string, category?: 'initials' | 'ornaments'): Promise<AssetBinary> {
+    return this.call('getAssetBytes', [assetId, category]);
+  }
+
+  async setMemoryProfile(profile: MemoryProfile): Promise<void> {
+    this.memoryProfile = profile;
+    if (this.worker) {
+      await this.call('setMemoryProfile', [profile]);
+    }
   }
 
   setTypography(volumeId: number, patch: TypographyPatch): Promise<VolumeSettingsView> {

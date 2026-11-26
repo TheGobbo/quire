@@ -573,6 +573,37 @@ pub(crate) fn install_local_craft_asset_bytes_in(
     Ok(dst.display().to_string())
 }
 
+/// Reads a saved craft image (`initials` or `ornaments`) from the persistent local asset library
+/// for Studio thumbnails even when no book project is currently loaded.
+pub fn read_local_craft_asset(category: Option<&str>, asset_id: &str) -> Option<(String, Vec<u8>)> {
+    read_local_craft_asset_from(&local_asset_root(), category, asset_id)
+}
+
+pub(crate) fn read_local_craft_asset_from(
+    root: &Path,
+    category: Option<&str>,
+    asset_id: &str,
+) -> Option<(String, Vec<u8>)> {
+    if validate_asset_id(asset_id).is_err() {
+        return None;
+    }
+    let categories: &[&str] = match category {
+        Some("initials") => &["initials"],
+        Some("ornaments") => &["ornaments"],
+        None => &["initials", "ornaments"],
+        _ => return None,
+    };
+    for &cat in categories {
+        let dir = root.join(cat);
+        if let Some(path) = find_asset_file_by_id(&dir, asset_id)
+            && let Ok(bytes) = fs::read(&path)
+        {
+            return Some((guess_mime(&path).to_string(), bytes));
+        }
+    }
+    None
+}
+
 /// Removes a saved font, initial, or ornament from the persistent local asset library.
 pub fn remove_local_asset(category: &str, name_or_id: &str) -> Result<bool, String> {
     remove_local_asset_in(&local_asset_root(), category, name_or_id)

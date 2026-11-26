@@ -1,10 +1,12 @@
-import { Check, Copy, Download, RefreshCw, Trash2 } from '@/ui/icons';
+import { Check, Copy, Download, ExternalLink, RefreshCw, Trash2 } from '@/ui/icons';
 import { useEffect, useState } from 'react';
 import { buildDiagnosticReport } from '@/client/diagnosticReport';
+import type { MemoryProfile } from '@/client/types';
 import {
   compareCalVer,
   DEFAULT_RELEASE_MANIFEST_URL,
   fetchReleaseManifest,
+  githubIssuesUrl,
   type ReleaseManifest,
 } from '@/client/version';
 import styles from '@/components/studio.module.css';
@@ -28,7 +30,11 @@ export function SettingsDialog() {
     getTraces,
     settingsFocus,
     setSettingsFocus,
+    memoryProfile,
+    setMemoryProfile,
   } = useStudio();
+
+  const issuesUrl = githubIssuesUrl();
 
   const [checking, setChecking] = useState(false);
   const [updateState, setUpdateState] = useState<
@@ -206,6 +212,36 @@ export function SettingsDialog() {
           </div>
         </section>
 
+        <QSeparator />
+
+        {/* Memory & Performance tradeoff */}
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.memoryTitle')}</strong>
+          <div>
+            <QSegmentedControl<MemoryProfile>
+              value={memoryProfile}
+              ariaLabel={t('settings.memoryTitle')}
+              testId="settings-memory-profile"
+              options={[
+                { value: 'low_memory', label: t('settings.memoryLow') },
+                { value: 'balanced', label: t('settings.memoryBalanced') },
+                { value: 'fast', label: t('settings.memoryFast') },
+              ]}
+              onChange={setMemoryProfile}
+            />
+          </div>
+          <span
+            style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}
+            data-testid="settings-memory-hint"
+          >
+            {memoryProfile === 'low_memory'
+              ? t('settings.memoryLowHint')
+              : memoryProfile === 'fast'
+                ? t('settings.memoryFastHint')
+                : t('settings.memoryBalancedHint')}
+          </span>
+        </section>
+
         {/* Custom Theme CSS (Local Native) */}
         {isNative && (
           <>
@@ -291,6 +327,23 @@ export function SettingsDialog() {
               >
                 {t('settings.saveReport')}
               </QButton>
+              {issuesUrl && (
+                <a
+                  href={issuesUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ textDecoration: 'none' }}
+                >
+                  <QButton
+                    variant="secondary"
+                    size="xs"
+                    testId="settings-github-issues"
+                    icon={<ExternalLink size={13} />}
+                  >
+                    {t('settings.reportOnGithub')}
+                  </QButton>
+                </a>
+              )}
             </div>
           </div>
           <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>

@@ -10,6 +10,7 @@ export function StatusBar() {
   const {
     structure,
     activeVolumeId,
+    volumeSettings,
     diagnostics,
     imposedOutput,
     images,
@@ -36,6 +37,7 @@ export function StatusBar() {
     new Set([
       ...(structure?.import_warnings ?? []),
       ...(structure?.warnings ?? []),
+      ...(volumeSettings?.warnings ?? []),
       ...(diagnostics?.warnings ?? []),
       ...(imposedOutput?.warnings ?? []),
     ]),

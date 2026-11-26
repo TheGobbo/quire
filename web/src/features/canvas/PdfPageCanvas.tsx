@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
+import { useStudio } from '@/state/studioStore';
 
 let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
 
@@ -84,6 +86,8 @@ export function PdfPageCanvas({
   fill?: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const { memoryProfile } = useStudio();
+  const maxDpr = MEMORY_PROFILE_LIMITS[memoryProfile].maxCanvasDpr;
 
   useEffect(() => {
     let cancelled = false;
@@ -94,7 +98,7 @@ export function PdfPageCanvas({
         const page = await doc.getPage(pageNumber);
         if (cancelled) return;
         const viewport = page.getViewport({ scale });
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
         const canvas = canvasRef.current;
         if (!canvas) return;
         const ctx = canvas.getContext('2d');
@@ -119,7 +123,7 @@ export function PdfPageCanvas({
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [doc, pageNumber, scale, fill]);
+  }, [doc, pageNumber, scale, fill, maxDpr]);
 
   return (
     <canvas

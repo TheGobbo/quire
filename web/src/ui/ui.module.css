@@ -820,7 +820,7 @@
 
 .dialogXl {
   width: min(1160px, calc(100vw - 48px));
-  height: min(82vh, 760px);
+  max-height: min(86vh, 780px);
 }
 
 .dialogHeader {
@@ -847,6 +847,8 @@
 }
 
 .dialogBody {
+  flex: 1;
+  min-height: 0;
   padding: 16px;
   overflow-y: auto;
   display: flex;

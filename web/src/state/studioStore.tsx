@@ -16,7 +16,7 @@ import {
 import { createQuireClient, NativeAuthRequiredError } from '@/client/factory';
 import { LocalHttpQuireClient } from '@/client/httpClient';
 import type { ProblemEntry } from '@/client/diagnosticReport';
-import { humanizeError } from '@/client/humanizeError';
+import { humanizeError, MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
 import type {
   BookDiagnostics,
   BookshelfEntry,
@@ -28,6 +28,7 @@ import type {
   ImposedOutput,
   ImpositionPatch,
   LocalAssetListing,
+  MemoryProfile,
   NodeKind,
   NudgeReport,
   PhysicalSplitSpec,
@@ -55,14 +56,32 @@ import type { ToastNotice } from '@/ui';
 export const TUTORIAL_BOOK_URL = '/samples/little-gingerbread-man.epub';
 export const TUTORIAL_BOOK_COVER_URL = '/samples/little-gingerbread-man-cover.jpg';
 export const TUTORIAL_STEP_COUNT = 9;
-/** Pages rendered by the instant chapter preview (engine caps this at 20). */
-const PREVIEW_PAGES = 6;
 /** Problems kept in the in-memory Diagnostics log. */
 const MAX_PROBLEMS = 50;
 /** localStorage key remembering whether the ribbon panel is collapsed to its tab row. */
 const RIBBON_COLLAPSED_KEY = 'quire.ribbonCollapsed';
+/** localStorage key remembering the user's Memory & Performance mode. */
+const MEMORY_PROFILE_KEY = 'quire.memoryProfile';
 
 const PROBLEM_LOG_KEY = 'quire.problemLog';
+
+function readMemoryProfile(): MemoryProfile {
+  try {
+    const raw = window.localStorage.getItem(MEMORY_PROFILE_KEY);
+    if (raw === 'low_memory' || raw === 'balanced' || raw === 'fast') return raw;
+  } catch {
+    // Ignore storage unavailability.
+  }
+  return 'balanced';
+}
+
+function writeMemoryProfile(profile: MemoryProfile) {
+  try {
+    window.localStorage.setItem(MEMORY_PROFILE_KEY, profile);
+  } catch {
+    // Ignore storage unavailability.
+  }
+}
 
 function readStoredProblems(): ProblemEntry[] {
   try {
@@ -194,9 +213,14 @@ export interface StudioState {
   settingsFocus: 'diagnostics' | null;
   /** `volumeId:words` of an oversize warning the user dismissed (reappears if the volume changes). */
   dismissedOversize: string | null;
+  /** User-configurable memory vs speed profile synced to the engine & PDF canvas. */
+  memoryProfile: MemoryProfile;
+  /** Most recently created literary container id, so the Left Pane expands and reveals it. */
+  lastGroupedNodeId: number | null;
 }
 
 export interface StudioActions {
+  setMemoryProfile: (profile: MemoryProfile) => void;
   setRoute: (route: AppRoute) => void;
   /** Brings a ribbon tab forward and always expands a collapsed ribbon. */
   setRibbonTab: (tab: RibbonTabId) => void;
@@ -494,6 +518,18 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   } | null>(null);
   const [tutorialConfirmOpen, setTutorialConfirmOpen] = useState(false);
   const [dismissedOversize, setDismissedOversize] = useState<string | null>(null);
+  const [memoryProfile, setMemoryProfileState] = useState<MemoryProfile>(readMemoryProfile);
+  const memoryProfileRef = useRef<MemoryProfile>(readMemoryProfile());
+  const [lastGroupedNodeId, setLastGroupedNodeId] = useState<number | null>(null);
+
+  const setMemoryProfile = useCallback((profile: MemoryProfile) => {
+    memoryProfileRef.current = profile;
+    setMemoryProfileState(profile);
+    writeMemoryProfile(profile);
+    void clientRef.current?.setMemoryProfile?.(profile).catch(() => {
+      // Ignore if client isn't connected yet; connectClient syncs on init.
+    });
+  }, []);
 
   /** Runs `fn` while showing `label` in the progress bar and canvas busy card (nest-safe). */
   const withBusy = useCallback(async <T,>(label: string, fn: () => Promise<T>): Promise<T> => {
@@ -648,6 +684,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
 
       const firstNode = report.volumes[0]?.first_node ?? findFirstLeafNodeId(report.tree);
       setSelectedNodeId(firstNode);
+      setLastGroupedNodeId(null);
 
       try {
         const [settings, imgs, assets] = await Promise.all([
@@ -666,7 +703,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         }
         // Fast initial single-chapter SVG preview so canvas shows real typography immediately.
         try {
-          const prev = await client.previewChapterSvg(volId, firstNode ?? undefined, PREVIEW_PAGES);
+          const previewPages = MEMORY_PROFILE_LIMITS[memoryProfileRef.current].previewPages;
+          const prev = await client.previewChapterSvg(volId, firstNode ?? undefined, previewPages);
           setChapterPreview(prev);
           setPreviewSpreadPage(1);
         } catch {
@@ -696,6 +734,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         const authToken =
           client instanceof LocalHttpQuireClient ? client.getAuthToken() : undefined;
         attachNativeThemeCss(client.info.capabilities.customThemeCss, authToken);
+        await client.setMemoryProfile?.(memoryProfileRef.current).catch(() => {
+          // Best-effort sync of persisted memory preference.
+        });
 
         try {
           const assets = await client.listLocalAssets();
@@ -927,7 +968,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         try {
-          const prev = await client.previewChapterSvg(volumeId, firstNode ?? undefined, PREVIEW_PAGES);
+          const previewPages = MEMORY_PROFILE_LIMITS[memoryProfileRef.current].previewPages;
+          const prev = await client.previewChapterSvg(volumeId, firstNode ?? undefined, previewPages);
           setChapterPreview(prev);
           setPreviewSpreadPage(1);
         } catch {
@@ -1009,7 +1051,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         const client = clientRef.current;
         if (!previewIt || !client) return;
         try {
-          setChapterPreview(await client.previewChapterSvg(activeVolumeId, leafId, PREVIEW_PAGES));
+          const previewPages = MEMORY_PROFILE_LIMITS[memoryProfileRef.current].previewPages;
+          setChapterPreview(await client.previewChapterSvg(activeVolumeId, leafId, previewPages));
           setPreviewSpreadPage(1);
         } catch {
           // A chapter outside the active volume has no preview; the spread keeps what it shows.
@@ -1083,7 +1126,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       const client = clientRef.current;
       if (!client) return;
       try {
-        const prev = await client.previewChapterSvg(volId, nodeId ?? undefined, PREVIEW_PAGES);
+        const previewPages = MEMORY_PROFILE_LIMITS[memoryProfileRef.current].previewPages;
+        const prev = await client.previewChapterSvg(volId, nodeId ?? undefined, previewPages);
         setChapterPreview(prev);
         const pageCount = prev.svgs?.length ?? prev.rendered_pages ?? 1;
         setPreviewSpreadPage((cur) => Math.max(1, Math.min(cur, pageCount || 1)));
@@ -1515,8 +1559,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       memberIds: number[],
     ) => {
       await runAction(async (client) => {
-        await client.organizeLiteraryGroup(kind, title, memberIds);
+        const createdId = await client.organizeLiteraryGroup(kind, title, memberIds);
         await refreshStructureAndSettings();
+        setSelectedNodeId(createdId);
+        setLastGroupedNodeId(createdId);
         await invalidateCompiled(false);
         pushToast('ok', `Grouped ${memberIds.length} nodes into "${title}"`);
       });
@@ -1672,7 +1718,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         if (uploaded.length > 0) {
           pushToast(
             'ok',
-            `Registered ${uploaded.length} ${category} asset(s)${failed.length > 0 ? ` (${failed.length} failed)` : ''}`,
+            `${overwrite ? 'Updated' : 'Registered'} ${uploaded.length} ${category} asset(s)${failed.length > 0 ? ` (${failed.length} failed)` : ''}`,
           );
         } else if (failed.length > 0) {
           pushToast('danger', `Failed to register ${failed.length} file(s): ${failed.slice(0, 3).join(', ')}`);
@@ -1962,9 +2008,12 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       focusedBlock,
       tutorialConfirmOpen,
       dismissedOversize,
+      memoryProfile,
+      lastGroupedNodeId,
       problemLog,
       settingsFocus,
 
+      setMemoryProfile,
       setRoute,
       setRibbonTab,
       setRibbonCollapsed,
@@ -2109,8 +2158,11 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       focusedBlock,
       tutorialConfirmOpen,
       dismissedOversize,
+      memoryProfile,
+      lastGroupedNodeId,
       problemLog,
       settingsFocus,
+      setMemoryProfile,
       openDiagnostics,
       clearProblemLog,
       turnSpread,

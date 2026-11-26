@@ -28,8 +28,65 @@ use crate::model::{
 /// Hard post-layout page cap protecting both native servers and the 4 GiB wasm32 heap
 /// against pathological layout combinations that bypass pre-compile heuristics.
 pub const MAX_ACTUAL_COMPILE_PAGES: usize = 2_200;
+const LOW_MEMORY_MAX_ACTUAL_COMPILE_PAGES: usize = 750;
 const MAX_PREVIEW_WORDS: usize = 25_000;
 const MAX_PREVIEW_BLOCKS: usize = 500;
+
+/// User-configurable memory vs. speed profile for typesetting and layout caching.
+///
+/// - `LowMemory`: tighter single-volume ceiling (~500 est. / 750 actual pages) and aggressive
+///   cache eviction after every compile/preview so low-RAM laptops and mobile browsers avoid OOM.
+/// - `Balanced` (default): standard ~1,500 est. / 2,200 actual page ceiling with full cache eviction
+///   between compiles so RAM stays flat across long sessions.
+/// - `Fast`: keeps recent Typst `comemo` memoization frames alive across incremental edits for
+///   faster re-previews and re-compiles at higher peak memory usage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryProfile {
+    LowMemory,
+    #[default]
+    Balanced,
+    Fast,
+}
+
+impl MemoryProfile {
+    pub fn from_str_opt(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "low_memory" | "low-memory" | "low" => Some(Self::LowMemory),
+            "balanced" | "default" => Some(Self::Balanced),
+            "fast" | "high_memory" | "high" => Some(Self::Fast),
+            _ => None,
+        }
+    }
+
+    pub fn max_compile_words(self) -> usize {
+        match self {
+            Self::LowMemory => 150_000,
+            Self::Balanced | Self::Fast => crate::session::MAX_COMPILE_WORDS,
+        }
+    }
+
+    pub fn max_compile_est_pages(self) -> usize {
+        match self {
+            Self::LowMemory => 500,
+            Self::Balanced | Self::Fast => crate::session::MAX_COMPILE_EST_PAGES,
+        }
+    }
+
+    pub fn max_actual_compile_pages(self) -> usize {
+        match self {
+            Self::LowMemory => LOW_MEMORY_MAX_ACTUAL_COMPILE_PAGES,
+            Self::Balanced | Self::Fast => MAX_ACTUAL_COMPILE_PAGES,
+        }
+    }
+
+    pub fn evict_typst_cache(self) {
+        match self {
+            Self::LowMemory | Self::Balanced => comemo::evict(0),
+            Self::Fast => comemo::evict(10),
+        }
+    }
+}
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -517,6 +574,34 @@ pub fn preview_chapter(
     max_pages: usize,
     format: PreviewFormat,
 ) -> Result<ChapterPreview, TypesetError> {
+    preview_chapter_with_profile(
+        work,
+        book,
+        node,
+        fonts,
+        library,
+        extra_assets,
+        image_overrides,
+        max_pages,
+        format,
+        MemoryProfile::Balanced,
+    )
+}
+
+/// Fast single-chapter preview honoring the caller's `MemoryProfile` cache policy.
+#[allow(clippy::too_many_arguments)]
+pub fn preview_chapter_with_profile(
+    work: &Work,
+    book: &PhysicalBook,
+    node: &LiteraryNode,
+    fonts: &FontRegistry,
+    library: &LazyHash<Library>,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    max_pages: usize,
+    format: PreviewFormat,
+    memory_profile: MemoryProfile,
+) -> Result<ChapterPreview, TypesetError> {
     if fonts.face_count() == 0 {
         return Err(TypesetError::NoFonts);
     }
@@ -677,7 +762,7 @@ pub fn preview_chapter(
         }
     };
     drop(document);
-    evict_typst_cache();
+    memory_profile.evict_typst_cache();
     let (svgs, pdf_bytes, rendered_pages) = res?;
 
     Ok(ChapterPreview {
@@ -724,7 +809,7 @@ pub fn compile_book_with_library(
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     imposition: &ImpositionSpec,
 ) -> Result<CompiledBook, TypesetError> {
-    let (document, diagnostics, warnings) = compile_document_with_library(
+    compile_book_with_library_profile(
         work,
         book,
         fonts,
@@ -732,6 +817,31 @@ pub fn compile_book_with_library(
         extra_assets,
         image_overrides,
         imposition,
+        MemoryProfile::Balanced,
+    )
+}
+
+/// Full compilation entrypoint reusing a cached Typst `Library` and honoring `MemoryProfile`.
+#[allow(clippy::too_many_arguments)]
+pub fn compile_book_with_library_profile(
+    work: &Work,
+    book: &PhysicalBook,
+    fonts: &FontRegistry,
+    library: &LazyHash<Library>,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    imposition: &ImpositionSpec,
+    memory_profile: MemoryProfile,
+) -> Result<CompiledBook, TypesetError> {
+    let (document, diagnostics, warnings) = compile_document_with_library_profile(
+        work,
+        book,
+        fonts,
+        library,
+        extra_assets,
+        image_overrides,
+        imposition,
+        memory_profile,
     )?;
 
     let pdf_options = PdfOptions {
@@ -751,7 +861,7 @@ pub fn compile_book_with_library(
 
     let typst_compile_pages = document.pages().len();
     drop(document);
-    evict_typst_cache();
+    memory_profile.evict_typst_cache();
     let pdf_bytes = pdf_res?;
     Ok(CompiledBook {
         pdf_bytes,
@@ -771,6 +881,29 @@ pub fn compile_document_with_library(
     extra_assets: &AssetStore,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     imposition: &ImpositionSpec,
+) -> Result<(PagedDocument, BookDiagnostics, Vec<String>), TypesetError> {
+    compile_document_with_library_profile(
+        work,
+        book,
+        fonts,
+        library,
+        extra_assets,
+        image_overrides,
+        imposition,
+        MemoryProfile::Balanced,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compile_document_with_library_profile(
+    work: &Work,
+    book: &PhysicalBook,
+    fonts: &FontRegistry,
+    library: &LazyHash<Library>,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    imposition: &ImpositionSpec,
+    memory_profile: MemoryProfile,
 ) -> Result<(PagedDocument, BookDiagnostics, Vec<String>), TypesetError> {
     if fonts.face_count() == 0 {
         return Err(TypesetError::NoFonts);
@@ -833,13 +966,14 @@ pub fn compile_document_with_library(
         }
     };
 
-    if document.pages().len() > MAX_ACTUAL_COMPILE_PAGES {
+    let max_actual_pages = memory_profile.max_actual_compile_pages();
+    if document.pages().len() > max_actual_pages {
         let pages = document.pages().len();
         drop(document);
         evict_typst_cache();
         return Err(TypesetError::PageLimitExceeded {
             pages,
-            max_pages: MAX_ACTUAL_COMPILE_PAGES,
+            max_pages: max_actual_pages,
         });
     }
 

@@ -389,7 +389,7 @@ impl Default for ImpositionSpec {
             scaling_mode: ScalingMode::Original,
             page_positioning: PagePositioning::SpineAligned,
             fold_marks: true,
-            trim_marks: true,
+            trim_marks: false,
             collation_marks: true,
             spine_bounds_marks: false,
             sewing_marks: SewingMarksSpec::default(),
@@ -551,6 +551,59 @@ pub fn effective_logical_pages(total_pages: usize, spec: &ImpositionSpec) -> usi
 /// Computes signature layout for a document of `total_pages`, honoring `spec.page_range` if active.
 pub fn plan_signatures_for_document(total_pages: usize, spec: &ImpositionSpec) -> SignaturePlan {
     plan_signatures_for_spec(effective_logical_pages(total_pages, spec), spec)
+}
+
+/// Computes non-fatal imposition planning warnings (`page_range` duplicate pages and
+/// `custom_signatures` short-extension / extra-blank-sheet notices) so `set_imposition`,
+/// `compile_book`, and `impose_pdf` report identical guidance.
+pub fn imposition_plan_warnings(total_pages: usize, spec: &ImpositionSpec) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if total_pages == 0 {
+        return warnings;
+    }
+    if let Some(raw) = spec.page_range.as_deref().map(str::trim)
+        && !raw.is_empty()
+        && let Ok(selected_indices) = parse_page_range(raw, total_pages)
+    {
+        let mut seen = std::collections::HashSet::with_capacity(selected_indices.len());
+        let mut dup_pages: Vec<usize> = Vec::new();
+        for &idx in &selected_indices {
+            if !seen.insert(idx) {
+                dup_pages.push(idx + 1);
+            }
+        }
+        if !dup_pages.is_empty() {
+            let sample: Vec<String> = dup_pages
+                .iter()
+                .take(4)
+                .map(|p| format!("p. {p}"))
+                .collect();
+            warnings.push(format!(
+                "page_range selects {} duplicate page(s) (e.g. {}) which will print more than once",
+                dup_pages.len(),
+                sample.join(", ")
+            ));
+        }
+    }
+    if let Some(ref custom) = spec.custom_signatures {
+        let plan = plan_signatures_for_document(total_pages, spec);
+        let requested: usize = custom.iter().sum();
+        let min_needed = (plan.front_flyleaf_pages + plan.logical_pages + plan.back_flyleaf_pages)
+            .div_ceil(plan.pages_per_sheet)
+            .max(1);
+        if requested < min_needed {
+            warnings.push(format!(
+                "custom_signatures sums to {requested} sheet(s), fewer than the {min_needed} sheet(s) required; added trailing signature(s) to fit all pages"
+            ));
+        } else if requested > min_needed {
+            let extra = requested - min_needed;
+            warnings.push(format!(
+                "custom_signatures sums to {requested} sheet(s), adding {extra} extra blank sheet(s) ({} extra blank pages) beyond the {min_needed} sheet(s) needed",
+                extra * plan.pages_per_sheet
+            ));
+        }
+    }
+    warnings
 }
 
 /// Computes folio signature layout with optional even balancing to avoid 1-sheet stub signatures.
@@ -1385,32 +1438,7 @@ pub fn impose_pdf_with_options(
     doc.save_to(&mut out)?;
 
     let final_scale = reported_scale.unwrap_or(1.0);
-    let mut warnings = Vec::new();
-    if spec
-        .page_range
-        .as_deref()
-        .is_some_and(|r| !r.trim().is_empty())
-    {
-        let mut seen = std::collections::HashSet::with_capacity(selected_indices.len());
-        let mut dup_pages: Vec<usize> = Vec::new();
-        for &idx in &selected_indices {
-            if !seen.insert(idx) {
-                dup_pages.push(idx + 1);
-            }
-        }
-        if !dup_pages.is_empty() {
-            let sample: Vec<String> = dup_pages
-                .iter()
-                .take(4)
-                .map(|p| format!("p. {p}"))
-                .collect();
-            warnings.push(format!(
-                "page_range selects {} duplicate page(s) (e.g. {}) which will print more than once",
-                dup_pages.len(),
-                sample.join(", ")
-            ));
-        }
-    }
+    let mut warnings = imposition_plan_warnings(all_source_page_ids.len(), spec);
     if spec.scaling_mode == ScalingMode::Original && final_scale < 0.999 {
         let (sw, sh) = scaled_src_dims.unwrap_or((0.0, 0.0));
         let cell_desc = match spec.format {
@@ -1422,23 +1450,6 @@ pub fn impose_pdf_with_options(
             "source pages ({sw:.1}×{sh:.1} mm) exceed {cell_desc} ({avail_w_mm:.1}×{avail_h_mm:.1} mm) and were scaled down to {:.2}%; adjust trim, sheet size, or switch Scaling to Fit",
             final_scale * 100.0
         ));
-    }
-    if let Some(ref custom) = spec.custom_signatures {
-        let requested: usize = custom.iter().sum();
-        let min_needed = (plan.front_flyleaf_pages + plan.logical_pages + plan.back_flyleaf_pages)
-            .div_ceil(plan.pages_per_sheet)
-            .max(1);
-        if requested < min_needed {
-            warnings.push(format!(
-                "custom_signatures sums to {requested} sheet(s), fewer than the {min_needed} sheet(s) required; added trailing signature(s) to fit all pages"
-            ));
-        } else if requested > min_needed {
-            let extra = requested - min_needed;
-            warnings.push(format!(
-                "custom_signatures sums to {requested} sheet(s), adding {extra} extra blank sheet(s) ({} extra blank pages) beyond the {min_needed} sheet(s) needed",
-                extra * plan.pages_per_sheet
-            ));
-        }
     }
     if spec.trim_marks && !any_trim_marks_drawn {
         warnings.push(

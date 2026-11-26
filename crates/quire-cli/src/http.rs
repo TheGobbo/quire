@@ -710,6 +710,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
                     cors_origin,
                 );
             };
+            let category = query_param(query, "category");
             let asset_data = {
                 let Ok(guard) = srv.lock() else {
                     return write_json(
@@ -722,9 +723,10 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
                 };
                 guard
                     .session
-                    .get_asset(&AssetId(asset_id))
+                    .get_asset(&AssetId(asset_id.clone()))
                     .map(|(mime, bytes)| (mime.to_string(), bytes.to_vec()))
-            };
+            }
+            .or_else(|| crate::assets::read_local_craft_asset(category.as_deref(), &asset_id));
             let Some((mime, bytes)) = asset_data else {
                 return write_response(
                     &mut stream,
@@ -761,6 +763,59 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
                     cors_origin,
                 )
             }
+        }
+        ("POST", "/api/memory-profile") => {
+            let Some(sid) = req_session_id.as_deref() else {
+                return write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({ "error": "missing Mcp-Session-Id header" }),
+                    None,
+                    cors_origin,
+                );
+            };
+            let Some(srv) = state.get_session(sid) else {
+                return write_json(
+                    &mut stream,
+                    "404 Not Found",
+                    &json!({ "error": "unknown or expired Mcp-Session-Id" }),
+                    None,
+                    cors_origin,
+                );
+            };
+            let parsed = serde_json::from_slice::<serde_json::Value>(&body).ok();
+            let raw_profile = parsed
+                .as_ref()
+                .and_then(|v| v.get("profile"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let Some(profile) = quire_core::typeset::MemoryProfile::from_str_opt(raw_profile)
+            else {
+                return write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({ "error": "invalid profile; expected 'low_memory', 'balanced', or 'fast'" }),
+                    Some(sid),
+                    cors_origin,
+                );
+            };
+            let Ok(mut guard) = srv.lock() else {
+                return write_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &json!({ "error": "session state invalidated" }),
+                    None,
+                    cors_origin,
+                );
+            };
+            guard.session.set_memory_profile(profile);
+            write_json(
+                &mut stream,
+                "200 OK",
+                &json!({ "profile": profile }),
+                Some(sid),
+                cors_origin,
+            )
         }
         ("POST", "/api/shutdown") => {
             if endpoints.lan_enabled {

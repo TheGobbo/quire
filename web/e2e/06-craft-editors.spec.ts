@@ -21,6 +21,9 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     ]);
     await expect(page.getByTestId('assets-dialog')).toContainText('init-a');
     await expect(page.getByTestId('assets-dialog')).toContainText('init-b');
+    // Option 1 P2: verify uploaded woodcut initials render live thumbnails even before a book is open
+    await expect(page.getByTestId('asset-thumb-initials-init-a')).toBeVisible();
+    await expect(page.getByTestId('asset-thumb-initials-init-b')).toBeVisible();
 
     // Mixed batch (1 existing + 1 new) prompts overwrite confirmation with Skip Existing option
     await page.getByTestId('assets-initials-bulk-file').setInputFiles([
@@ -61,7 +64,9 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await page.getByTestId('override-tracking-em').fill('-0.01');
     await page.getByTestId('override-tracking-em').blur();
     await page.getByTestId('override-drop-cap').click();
-    await page.getByRole('option', { name: 'init-a' }).click();
+    await page.getByRole('option', { name: /init-a/ }).click();
+    // Chapter starts with a different letter than 'A' -> inline mismatch notice appears
+    await expect(page.getByTestId('override-opening-letter')).toBeVisible();
     await page.getByTestId('override-apply-btn').click();
 
     await expect(page.getByTestId('inspector-tab-overrides')).toContainText('(1)');
@@ -123,6 +128,16 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await page.getByTestId('confirm-group-nodes').click();
     await expect(page.getByTestId('group-nodes-dialog')).toBeHidden();
     await expect(page.getByTestId('left-pane')).toContainText('Part One');
+    // Option 1 P2: newly created container auto-expands so nested chapters are immediately visible
+    await expect(page.getByTestId('left-pane')).toContainText('Chapter 1');
+
+    // Settings → Memory & Performance switcher works cleanly
+    await page.getByTestId('btn-settings').click();
+    await expect(page.getByTestId('settings-memory-profile')).toBeVisible();
+    await page.getByTestId('settings-memory-profile').getByText('Low Memory').click();
+    await expect(page.getByTestId('settings-memory-hint')).toContainText('500 pp/vol');
+    await page.getByTestId('settings-memory-profile').getByText('Balanced').click();
+    await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
 
     // 4. Explicit Splits Visual Node Picker + author_line + gapped-split round-trip persistence (P0 regression)
     await page.getByTestId('ribbon-explicit-splits').click();

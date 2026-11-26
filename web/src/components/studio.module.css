@@ -2314,6 +2314,35 @@
   gap: 10px;
 }
 
+.assetThumbBox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: #fbf8f1;
+  border: 1px solid var(--q-border-subtle);
+  border-radius: var(--q-radius-xs);
+  overflow: hidden;
+  padding: 2px;
+}
+
+.assetThumbOrnament {
+  width: 48px;
+  height: 24px;
+}
+
+.assetThumbInitial {
+  width: 28px;
+  height: 28px;
+}
+
+.assetThumbImg {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
 /* Spacious 2-column Book Options Studio + High-Contrast Spread / TOC Preview */
 .bookOptLayout {
   display: grid;

@@ -1,6 +1,6 @@
 import { Eraser, Image as ImageIcon, Play, SlidersHorizontal, Sparkles, Trash2, X } from '@/ui/icons';
 import { useEffect, useMemo, useState } from 'react';
-import type { ChapterOverride, NudgeReport } from '@/client/types';
+import type { ChapterOverride, ChapterView, NudgeReport } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { collectLeafNodes } from '@/state/structureTree';
@@ -135,16 +135,35 @@ function parseWarning(raw: string): ParsedWarning {
   return { text: raw, actions: [] };
 }
 
+function inferInitialLetter(id: string): string | null {
+  const match = /(?:^|[-_])([a-zA-Z])$/.exec(id) ?? /^([a-zA-Z])/.exec(id);
+  return match ? match[1].toUpperCase() : null;
+}
+
+function extractOpeningLetter(ch: ChapterView | null): string | null {
+  if (!ch) return null;
+  for (const blk of ch.blocks) {
+    if (blk.kind === 'heading' || blk.kind === 'image' || blk.kind === 'scene_break') {
+      continue;
+    }
+    const m = /\p{L}/u.exec(blk.text);
+    if (m) return m[0].toUpperCase();
+  }
+  return null;
+}
+
 function ChapterOverrideEditor({
   nodeId,
   saved,
   initials,
+  openingLetter,
   onSave,
   onClear,
 }: {
   nodeId: number;
   saved: ChapterOverride | undefined;
   initials: string[];
+  openingLetter: string | null;
   onSave: (override: ChapterOverride | null) => Promise<void>;
   onClear: () => Promise<void>;
 }) {
@@ -154,13 +173,34 @@ function ChapterOverrideEditor({
   const [dropCapAsset, setDropCapAsset] = useState(saved?.drop_cap_asset ?? '');
   const [busy, setBusy] = useState(false);
 
+  const sortedInitials = [...initials].sort((a, b) => {
+    const aMatch = openingLetter && inferInitialLetter(a) === openingLetter ? 0 : 1;
+    const bMatch = openingLetter && inferInitialLetter(b) === openingLetter ? 0 : 1;
+    return aMatch - bMatch || a.localeCompare(b);
+  });
   const dropCapOptions = [
     { value: '', label: t('inspector.overrideDefault') },
-    ...initials.map((id) => ({ value: id, label: id })),
+    ...sortedInitials.map((id) => {
+      const ch = inferInitialLetter(id);
+      const matches = Boolean(openingLetter && ch === openingLetter);
+      return {
+        value: id,
+        label: matches ? `${id} (matches “${openingLetter}”)` : id,
+      };
+    }),
   ];
   if (dropCapAsset && !initials.includes(dropCapAsset)) {
     dropCapOptions.push({ value: dropCapAsset, label: dropCapAsset });
   }
+
+  const chosenLetter = dropCapAsset ? inferInitialLetter(dropCapAsset) : null;
+  const letterMismatch = Boolean(
+    openingLetter && dropCapAsset && chosenLetter && chosenLetter !== openingLetter,
+  );
+  const atLimit =
+    Math.abs(leadingDelta) >= 4 - 1e-6 ||
+    trackingEm <= -0.1 + 1e-6 ||
+    trackingEm >= 0.2 - 1e-6;
 
   const isDefault =
     Math.abs(leadingDelta) < 1e-6 && Math.abs(trackingEm) < 1e-6 && !dropCapAsset.trim();
@@ -183,57 +223,81 @@ function ChapterOverrideEditor({
   };
 
   return (
-    <div className={styles.overrideFormRow} data-testid={`override-editor-${nodeId}`}>
-      <QNumberInput
-        label={t('inspector.overrideLeading')}
-        value={leadingDelta}
-        min={-4}
-        max={4}
-        step={0.05}
-        unit="pt"
-        width={54}
-        testId="override-leading-delta"
-        onChange={setLeadingDelta}
-      />
-      <QNumberInput
-        label={t('inspector.overrideTracking')}
-        value={trackingEm}
-        min={-0.1}
-        max={0.2}
-        step={0.005}
-        unit="em"
-        width={58}
-        testId="override-tracking-em"
-        onChange={setTrackingEm}
-      />
-      <QSelect
-        label={t('inspector.overrideDropCap')}
-        value={dropCapAsset}
-        minWidth={144}
-        testId="override-drop-cap"
-        options={dropCapOptions}
-        onChange={setDropCapAsset}
-      />
-      <QButton
-        variant="primary"
-        size="xs"
-        disabled={busy}
-        testId="override-apply-btn"
-        onClick={() => void handleApply()}
-      >
-        {t('common.apply')}
-      </QButton>
-      {saved && (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <div className={styles.overrideFormRow} data-testid={`override-editor-${nodeId}`}>
+        <QNumberInput
+          label={t('inspector.overrideLeading')}
+          value={leadingDelta}
+          min={-4}
+          max={4}
+          step={0.05}
+          unit="pt"
+          width={54}
+          testId="override-leading-delta"
+          onChange={setLeadingDelta}
+        />
+        <QNumberInput
+          label={t('inspector.overrideTracking')}
+          value={trackingEm}
+          min={-0.1}
+          max={0.2}
+          step={0.005}
+          unit="em"
+          width={58}
+          testId="override-tracking-em"
+          onChange={setTrackingEm}
+        />
+        <QSelect
+          label={t('inspector.overrideDropCap')}
+          value={dropCapAsset}
+          minWidth={154}
+          testId="override-drop-cap"
+          options={dropCapOptions}
+          onChange={setDropCapAsset}
+        />
+        {openingLetter && (
+          <QBadge tone="neutral" testId="override-opening-letter">
+            {t('inspector.overrideStartsWith', { letter: openingLetter })}
+          </QBadge>
+        )}
         <QButton
-          variant="ghost"
+          variant="primary"
           size="xs"
           disabled={busy}
-          icon={<Eraser size={12} />}
-          testId="override-reset-btn"
-          onClick={() => void onClear()}
+          testId="override-apply-btn"
+          onClick={() => void handleApply()}
         >
-          {t('common.reset')}
+          {t('common.apply')}
         </QButton>
+        {saved && (
+          <QButton
+            variant="ghost"
+            size="xs"
+            disabled={busy}
+            icon={<Eraser size={12} />}
+            testId="override-reset-btn"
+            onClick={() => void onClear()}
+          >
+            {t('common.reset')}
+          </QButton>
+        )}
+      </div>
+      {letterMismatch && openingLetter && (
+        <span
+          className={styles.optHint}
+          style={{ color: 'var(--q-warn)' }}
+          data-testid="override-letter-mismatch"
+        >
+          {t('inspector.overrideLetterMismatch', {
+            chapterLetter: openingLetter,
+            assetId: dropCapAsset,
+          })}
+        </span>
+      )}
+      {atLimit && (
+        <span className={styles.optHint} data-testid="override-range-hint">
+          {t('inspector.overrideRangeHint')}
+        </span>
       )}
     </div>
   );
@@ -242,6 +306,7 @@ function ChapterOverrideEditor({
 export function InspectorDrawer() {
   const { t, tp, formatNumber } = useI18n();
   const {
+    client,
     inspectorOpen,
     setInspectorOpen,
     inspectorTab,
@@ -249,6 +314,7 @@ export function InspectorDrawer() {
     structure,
     activeVolumeId,
     selectedNodeId,
+    activeChapter,
     diagnostics,
     imposedOutput,
     images,
@@ -276,6 +342,7 @@ export function InspectorDrawer() {
     forSelected: number | null;
     nodeId: number;
   } | null>(null);
+  const [openingLetterCache, setOpeningLetterCache] = useState<Record<string, string | null>>({});
 
   const allLeafEntries = useMemo(
     () => (structure ? collectLeafNodes(structure.tree) : []),
@@ -298,13 +365,68 @@ export function InspectorDrawer() {
     [chapterEntries],
   );
 
+  const projectKey = `${structure?.title ?? ''}:${activeVolumeId}:${structure?.total_nodes ?? 0}`;
+  const activePickedNodeId =
+    pickedOverride &&
+    pickedOverride.forSelected === selectedNodeId &&
+    activeVolNodeSet.has(pickedOverride.nodeId)
+      ? pickedOverride.nodeId
+      : null;
+  const activeOverrideNodeId =
+    activePickedNodeId ??
+    (selectedNodeId !== null && activeVolNodeSet.has(selectedNodeId) ? selectedNodeId : null) ??
+    chapterEntries[0]?.node.id ??
+    null;
+  const activeOverrideCacheKey =
+    activeOverrideNodeId !== null ? `${projectKey}:${activeOverrideNodeId}` : null;
+
   useEffect(() => {
     if (inspectorOpen && inspectorTab === 'overrides' && !localAssets) {
       void refreshAssets();
     }
   }, [inspectorOpen, inspectorTab, localAssets, refreshAssets]);
 
-  const projectKey = `${structure?.title ?? ''}:${activeVolumeId}:${structure?.total_nodes ?? 0}`;
+  useEffect(() => {
+    if (
+      !inspectorOpen ||
+      inspectorTab !== 'overrides' ||
+      activeOverrideNodeId === null ||
+      !activeOverrideCacheKey ||
+      !client
+    ) {
+      return;
+    }
+    if (activeChapter && activeChapter.node_id === activeOverrideNodeId) return;
+    if (Object.prototype.hasOwnProperty.call(openingLetterCache, activeOverrideCacheKey)) return;
+    let cancelled = false;
+    client
+      .readChapter(activeOverrideNodeId, 0, 6)
+      .then((ch) => {
+        if (!cancelled) {
+          setOpeningLetterCache((prev) => ({
+            ...prev,
+            [activeOverrideCacheKey]: extractOpeningLetter(ch),
+          }));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setOpeningLetterCache((prev) => ({ ...prev, [activeOverrideCacheKey]: null }));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    inspectorOpen,
+    inspectorTab,
+    activeOverrideNodeId,
+    activeOverrideCacheKey,
+    activeChapter,
+    client,
+    openingLetterCache,
+  ]);
+
   const nudgePreview = nudgeEntry?.key === projectKey ? nudgeEntry.report : null;
 
   if (!inspectorOpen) return null;
@@ -319,6 +441,7 @@ export function InspectorDrawer() {
     new Set([
       ...(structure?.import_warnings ?? []),
       ...(structure?.warnings ?? []),
+      ...(volumeSettings?.warnings ?? []),
       ...(diagnostics?.warnings ?? []),
       ...(imposedOutput?.warnings ?? []),
     ]),
@@ -327,19 +450,14 @@ export function InspectorDrawer() {
   const overrideEntries = Object.entries(chapterOverrides);
   const overrideCount = overrideEntries.length;
 
-  const activePickedNodeId =
-    pickedOverride &&
-    pickedOverride.forSelected === selectedNodeId &&
-    activeVolNodeSet.has(pickedOverride.nodeId)
-      ? pickedOverride.nodeId
-      : null;
-  const activeOverrideNodeId =
-    activePickedNodeId ??
-    (selectedNodeId !== null && activeVolNodeSet.has(selectedNodeId) ? selectedNodeId : null) ??
-    chapterEntries[0]?.node.id ??
-    null;
   const activeSavedOverride =
     activeOverrideNodeId !== null ? chapterOverrides[String(activeOverrideNodeId)] : undefined;
+  const activeOpeningLetter =
+    activeOverrideNodeId !== null && activeChapter?.node_id === activeOverrideNodeId
+      ? extractOpeningLetter(activeChapter)
+      : activeOverrideCacheKey
+        ? (openingLetterCache[activeOverrideCacheKey] ?? null)
+        : null;
 
   const handleNudge = async (dryRun: boolean) => {
     setNudgeBusy(true);
@@ -642,6 +760,7 @@ export function InspectorDrawer() {
                     nodeId={activeOverrideNodeId}
                     saved={activeSavedOverride}
                     initials={localAssets?.initials ?? []}
+                    openingLetter={activeOpeningLetter}
                     onSave={async (override) => {
                       await updateTypography({
                         chapter_overrides: { [String(activeOverrideNodeId)]: override },
