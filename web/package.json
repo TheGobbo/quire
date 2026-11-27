@@ -12,7 +12,9 @@
     "lint": "eslint .",
     "typecheck": "tsc -b",
     "test": "playwright test",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:e2e:record": "QUIRE_E2E_RECORD=1 playwright test",
+    "fixture:grand-chronicle": "node e2e/scripts/generate-large-fixture.mjs"
   },
   "dependencies": {
     "@ui-sdk/core": "0.1.0-beta.17",

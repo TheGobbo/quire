@@ -129,9 +129,12 @@ pub struct ChapterPreview {
     pub node_id: NodeId,
     pub title: String,
     pub format: PreviewFormat,
+    /// Zero-based starting page offset of this preview window within the chapter.
+    #[serde(default)]
+    pub page_offset: usize,
     pub total_chapter_pages: usize,
     pub rendered_pages: usize,
-    /// `true` when the chapter has more pages than `max_pages` or was truncated to fit preview budgets.
+    /// `true` when the chapter has more pages past this window or was truncated to fit preview budgets.
     pub truncated: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub svgs: Vec<String>,
@@ -602,6 +605,37 @@ pub fn preview_chapter_with_profile(
     format: PreviewFormat,
     memory_profile: MemoryProfile,
 ) -> Result<ChapterPreview, TypesetError> {
+    preview_chapter_window_with_profile(
+        work,
+        book,
+        node,
+        fonts,
+        library,
+        extra_assets,
+        image_overrides,
+        max_pages,
+        0,
+        format,
+        memory_profile,
+    )
+}
+
+/// Fast single-chapter sliding-window preview starting at 0-based `page_offset`
+/// and honoring the caller's `MemoryProfile` cache policy.
+#[allow(clippy::too_many_arguments)]
+pub fn preview_chapter_window_with_profile(
+    work: &Work,
+    book: &PhysicalBook,
+    node: &LiteraryNode,
+    fonts: &FontRegistry,
+    library: &LazyHash<Library>,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    max_pages: usize,
+    page_offset: usize,
+    format: PreviewFormat,
+    memory_profile: MemoryProfile,
+) -> Result<ChapterPreview, TypesetError> {
     if fonts.face_count() == 0 {
         return Err(TypesetError::NoFonts);
     }
@@ -621,55 +655,89 @@ pub fn preview_chapter_with_profile(
         paper_caliper_mm: book.paper_caliper_mm,
     };
 
-    // Guard against giant single-chapter EPUBs (e.g. a 2.7M-word monolithic XHTML) so
-    // `preview_chapter(max_pages: 1)` never typesets 6,000+ pages or OOMs the host.
+    // Guard against giant monolithic single-chapter EPUBs (e.g. a 2.7M-word XHTML) so
+    // `preview_chapter` never OOMs, while preserving exact stable page counts for normal
+    // chapters (up to MAX_PREVIEW_BLOCKS / MAX_PREVIEW_WORDS) and sliding forward cleanly
+    // when a giant chapter is browsed past its opening blocks.
     let target_pages_clamped = max_pages.clamp(1, 20);
+    let end_target = page_offset.saturating_add(target_pages_clamped);
     let est_full_pages = crate::structure::estimate_node_pages(node, &preview_book.layout);
-    let (sliced_node_owned, was_truncated) = if node.word_count() > MAX_PREVIEW_WORDS
-        || est_full_pages > (target_pages_clamped as f64 * 3.0 + 30.0)
-    {
-        let body_h_pt = ((preview_book.layout.trim_height_mm
-            - preview_book.layout.margin_top_mm
-            - preview_book.layout.margin_bottom_mm)
-            * (72.0 / 25.4))
-            .max(12.0);
-        let line_step = preview_book
-            .layout
-            .leading_pt
-            .max(preview_book.layout.font_size_pt)
-            .max(4.0);
-        let lines_per_page = (body_h_pt / line_step).max(1.0);
-        let line_budget = (target_pages_clamped as f64 + 4.0) * lines_per_page;
+    let exceeds_single_shot_budget =
+        node.blocks.len() > MAX_PREVIEW_BLOCKS || node.word_count() > MAX_PREVIEW_WORDS;
+    let (sliced_node_owned, was_truncated, approx_page_base, stable_total_est) =
+        if exceeds_single_shot_budget {
+            let body_h_pt = ((preview_book.layout.trim_height_mm
+                - preview_book.layout.margin_top_mm
+                - preview_book.layout.margin_bottom_mm)
+                * (72.0 / 25.4))
+                .max(12.0);
+            let line_step = preview_book
+                .layout
+                .leading_pt
+                .max(preview_book.layout.font_size_pt)
+                .max(4.0);
+            let lines_per_page = (body_h_pt / line_step).max(1.0);
+            // Keep 2 pages of lead-in before `page_offset` so page breaks settle before the window.
+            let skip_pages_goal = page_offset.saturating_sub(2);
+            let skip_line_goal = skip_pages_goal as f64 * lines_per_page;
 
-        let mut kept_blocks = Vec::new();
-        let mut acc_lines = 0.0f64;
-        let mut acc_words = 0usize;
-        for blk in &node.blocks {
-            if !kept_blocks.is_empty()
-                && (kept_blocks.len() >= MAX_PREVIEW_BLOCKS
-                    || acc_words >= MAX_PREVIEW_WORDS
-                    || (kept_blocks.len() >= 12 && acc_lines >= line_budget))
-            {
-                break;
+            let mut start_idx = 0usize;
+            let mut skipped_lines = 0.0f64;
+            if skip_pages_goal > 0 {
+                for (i, blk) in node.blocks.iter().enumerate() {
+                    let blk_lines =
+                        crate::structure::estimate_block_lines(blk, &preview_book.layout);
+                    if skipped_lines + blk_lines > skip_line_goal {
+                        start_idx = i;
+                        break;
+                    }
+                    skipped_lines += blk_lines;
+                    start_idx = i + 1;
+                }
+                if start_idx >= node.blocks.len() {
+                    start_idx = node.blocks.len().saturating_sub(1);
+                }
             }
-            acc_lines += crate::structure::estimate_block_lines(blk, &preview_book.layout);
-            acc_words = acc_words.saturating_add(blk.word_count());
-            kept_blocks.push(blk.clone());
-        }
-        let truncated = kept_blocks.len() < node.blocks.len();
-        (
-            Some(LiteraryNode {
-                id: node.id,
-                kind: node.kind,
-                title: node.title.clone(),
-                blocks: kept_blocks,
-                children: Vec::new(),
-            }),
-            truncated,
-        )
-    } else {
-        (None, false)
-    };
+            let page_base = if start_idx == 0 {
+                0
+            } else {
+                (skipped_lines / lines_per_page).floor() as usize
+            };
+            let window_line_budget =
+                ((end_target.saturating_sub(page_base)) as f64 + 6.0) * lines_per_page;
+
+            let mut kept_blocks = Vec::new();
+            let mut acc_lines = 0.0f64;
+            let mut acc_words = 0usize;
+            for blk in &node.blocks[start_idx..] {
+                if !kept_blocks.is_empty()
+                    && (kept_blocks.len() >= MAX_PREVIEW_BLOCKS
+                        || acc_words >= MAX_PREVIEW_WORDS
+                        || (kept_blocks.len() >= 12 && acc_lines >= window_line_budget))
+                {
+                    break;
+                }
+                acc_lines += crate::structure::estimate_block_lines(blk, &preview_book.layout);
+                acc_words = acc_words.saturating_add(blk.word_count());
+                kept_blocks.push(blk.clone());
+            }
+            let truncated = start_idx > 0 || kept_blocks.len() < node.blocks.len();
+            let stable_est = (est_full_pages.ceil() as usize).max(1);
+            (
+                Some(LiteraryNode {
+                    id: node.id,
+                    kind: node.kind,
+                    title: node.title.clone(),
+                    blocks: kept_blocks,
+                    children: Vec::new(),
+                }),
+                truncated,
+                page_base,
+                Some(stable_est),
+            )
+        } else {
+            (None, false, 0, None)
+        };
     let effective_node = sliced_node_owned.as_ref().unwrap_or(node);
 
     let needed = collect_needed_assets(effective_node, &preview_book.layout);
@@ -725,8 +793,20 @@ pub fn preview_chapter_with_profile(
 
     detect_line_overflows(&document, &preview_book.layout, &mut warnings);
 
-    let total_chapter_pages = document.pages().len();
-    let limit = target_pages_clamped.min(total_chapter_pages.max(1));
+    let slice_pages = document.pages().len();
+    let total_chapter_pages = stable_total_est
+        .map(|est| est.max(approx_page_base.saturating_add(slice_pages)))
+        .unwrap_or(slice_pages);
+    let local_offset = if slice_pages == 0 {
+        0
+    } else {
+        page_offset
+            .saturating_sub(approx_page_base)
+            .min(slice_pages.saturating_sub(1))
+    };
+    let effective_offset = approx_page_base.saturating_add(local_offset);
+    let remaining = slice_pages.saturating_sub(local_offset);
+    let limit = target_pages_clamped.min(remaining.max(1));
 
     let res = match format {
         PreviewFormat::Svg => {
@@ -734,6 +814,7 @@ pub fn preview_chapter_with_profile(
             let pages: Vec<String> = document
                 .pages()
                 .iter()
+                .skip(local_offset)
                 .take(limit)
                 .map(|page| typst_svg::svg(page, &opts))
                 .collect();
@@ -741,16 +822,17 @@ pub fn preview_chapter_with_profile(
             Ok((pages, None, count))
         }
         PreviewFormat::Pdf => {
-            let end = NonZeroUsize::new(limit);
+            let start_1 = NonZeroUsize::new(local_offset + 1);
+            let end_1 = NonZeroUsize::new((local_offset + limit).min(slice_pages.max(1)));
             let pdf_options = PdfOptions {
                 ident: Smart::Auto,
                 creator: Smart::Custom(Some(format!("Quire {}", crate::model::QUIRE_VERSION))),
-                page_ranges: Some(PageRanges::new(vec![Some(NonZeroUsize::MIN)..=end])),
+                page_ranges: Some(PageRanges::new(vec![start_1..=end_1])),
                 tagged: false,
                 ..PdfOptions::default()
             };
             typst_pdf::pdf(&document, &pdf_options)
-                .map(|bytes| (Vec::new(), Some(bytes), total_chapter_pages.min(limit)))
+                .map(|bytes| (Vec::new(), Some(bytes), remaining.min(limit)))
                 .map_err(|errs| {
                     let joined = errs
                         .into_iter()
@@ -769,9 +851,11 @@ pub fn preview_chapter_with_profile(
         node_id: node.id,
         title: node.title.clone(),
         format,
+        page_offset: effective_offset,
         total_chapter_pages,
         rendered_pages,
-        truncated: was_truncated || rendered_pages < total_chapter_pages,
+        truncated: was_truncated
+            || effective_offset.saturating_add(rendered_pages) < total_chapter_pages,
         svgs,
         pdf_bytes,
         warnings,
@@ -833,7 +917,7 @@ pub fn compile_book_with_library_profile(
     imposition: &ImpositionSpec,
     memory_profile: MemoryProfile,
 ) -> Result<CompiledBook, TypesetError> {
-    let (document, diagnostics, warnings) = compile_document_with_library_profile(
+    compile_book_with_library_limits(
         work,
         book,
         fonts,
@@ -842,6 +926,34 @@ pub fn compile_book_with_library_profile(
         image_overrides,
         imposition,
         memory_profile,
+        None,
+    )
+}
+
+/// Full compilation entrypoint allowing an explicit actual-page ceiling override
+/// (`Some(0)` = unlimited; `Some(n)` = cap at `n` pages; `None` = profile default).
+#[allow(clippy::too_many_arguments)]
+pub fn compile_book_with_library_limits(
+    work: &Work,
+    book: &PhysicalBook,
+    fonts: &FontRegistry,
+    library: &LazyHash<Library>,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    imposition: &ImpositionSpec,
+    memory_profile: MemoryProfile,
+    max_actual_pages_override: Option<usize>,
+) -> Result<CompiledBook, TypesetError> {
+    let (document, diagnostics, warnings) = compile_document_with_library_limits(
+        work,
+        book,
+        fonts,
+        library,
+        extra_assets,
+        image_overrides,
+        imposition,
+        memory_profile,
+        max_actual_pages_override,
     )?;
 
     let pdf_options = PdfOptions {
@@ -905,6 +1017,31 @@ pub fn compile_document_with_library_profile(
     imposition: &ImpositionSpec,
     memory_profile: MemoryProfile,
 ) -> Result<(PagedDocument, BookDiagnostics, Vec<String>), TypesetError> {
+    compile_document_with_library_limits(
+        work,
+        book,
+        fonts,
+        library,
+        extra_assets,
+        image_overrides,
+        imposition,
+        memory_profile,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compile_document_with_library_limits(
+    work: &Work,
+    book: &PhysicalBook,
+    fonts: &FontRegistry,
+    library: &LazyHash<Library>,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    imposition: &ImpositionSpec,
+    memory_profile: MemoryProfile,
+    max_actual_pages_override: Option<usize>,
+) -> Result<(PagedDocument, BookDiagnostics, Vec<String>), TypesetError> {
     if fonts.face_count() == 0 {
         return Err(TypesetError::NoFonts);
     }
@@ -966,7 +1103,11 @@ pub fn compile_document_with_library_profile(
         }
     };
 
-    let max_actual_pages = memory_profile.max_actual_compile_pages();
+    let max_actual_pages = match max_actual_pages_override {
+        Some(0) => usize::MAX,
+        Some(limit) => limit,
+        None => memory_profile.max_actual_compile_pages(),
+    };
     if document.pages().len() > max_actual_pages {
         let pages = document.pages().len();
         drop(document);
@@ -2324,13 +2465,36 @@ fn emit_chapter(
         escape_leading_numbered_list(&escape_typst_markup(&node.title))
     );
 
+    let kwn_set = layout.keep_with_next_blocks.get(&node.id);
+    let eff_par_gap = (layout.leading_pt + override_cfg.map_or(0.0, |o| o.leading_delta_pt)
+        - layout.font_size_pt)
+        .max(0.0);
     let mut drop_cap_applied = false;
     let mut suppress_next_indent = true;
     let mut bi = 0usize;
     while bi < node.blocks.len() {
         let block = &node.blocks[bi];
+        let keep_with_next = kwn_set.is_some_and(|s| s.contains(&bi));
         if !drop_cap_applied && let Block::Paragraph(inlines) = block {
-            if try_emit_drop_cap_paragraph(out, inlines, layout, override_cfg, prepared_assets) {
+            let mut drop_buf = String::new();
+            if try_emit_drop_cap_paragraph(
+                &mut drop_buf,
+                inlines,
+                layout,
+                override_cfg,
+                prepared_assets,
+            ) {
+                if keep_with_next {
+                    let breakable = block.word_count() > 40;
+                    let _ = writeln!(
+                        out,
+                        "#block(sticky: true, breakable: {breakable}, width: 100%, above: {eff_par_gap:.3}pt, below: {eff_par_gap:.3}pt)["
+                    );
+                    out.push_str(&drop_buf);
+                    out.push_str("]\n\n");
+                } else {
+                    out.push_str(&drop_buf);
+                }
                 drop_cap_applied = true;
                 suppress_next_indent = false;
                 bi += 1;
@@ -2387,7 +2551,17 @@ fn emit_chapter(
 
         match block {
             Block::Paragraph(inlines) => {
-                emit_paragraph(out, inlines, suppress_next_indent);
+                if keep_with_next {
+                    let breakable = block.word_count() > 40;
+                    let _ = writeln!(
+                        out,
+                        "#block(sticky: true, breakable: {breakable}, width: 100%, above: {eff_par_gap:.3}pt, below: {eff_par_gap:.3}pt)["
+                    );
+                    emit_paragraph(out, inlines, suppress_next_indent);
+                    out.push_str("]\n\n");
+                } else {
+                    emit_paragraph(out, inlines, suppress_next_indent);
+                }
                 suppress_next_indent = false;
             }
             Block::Heading { level, content } => {

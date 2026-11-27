@@ -264,6 +264,15 @@ async function handleCall(
       s.set_memory_profile(profile);
       return { value: undefined };
     }
+    case 'setMaxCompilePagesOverride': {
+      const [maxPages] = args as [number | null];
+      s.set_max_compile_pages_override(maxPages === null ? undefined : maxPages);
+      return { value: undefined };
+    }
+    case 'toggleNodeExcluded': {
+      const [nodeId] = args as [number];
+      return { value: s.toggle_node_excluded(nodeId) };
+    }
     case 'getAssetBytes': {
       const [assetId, category] = args as [string, ('initials' | 'ornaments')?];
       if (s.has_project()) {
@@ -312,8 +321,24 @@ async function handleCall(
       };
     }
     case 'previewChapterSvg': {
-      const [volumeId, nodeId, maxPages = 4] = args as [number, number | undefined, number?];
-      return { value: JSON.parse(s.preview_chapter_svg(volumeId, nodeId, maxPages)) };
+      const [volumeId, nodeId, maxPages = 4, pageOffset = 0, allowUnassigned = false] = args as [
+        number,
+        number | undefined,
+        number?,
+        number?,
+        boolean?,
+      ];
+      return {
+        value: JSON.parse(
+          s.preview_chapter_svg_window(
+            volumeId,
+            nodeId,
+            maxPages,
+            pageOffset,
+            allowUnassigned,
+          ),
+        ),
+      };
     }
     case 'compileBook': {
       const [volumeId] = args as [number];
@@ -353,6 +378,21 @@ async function handleCall(
     case 'calibrationSheetPdf': {
       const [volumeId] = args as [number | undefined];
       const pdfBytes = s.calibration_sheet_pdf(volumeId);
+      return { value: pdfBytes, transfer: [pdfBytes.buffer] };
+    }
+    case 'exportAllSignaturesZip': {
+      const [volumeId] = args as [number];
+      const zipBytes = s.export_all_signatures_zip(volumeId);
+      return { value: zipBytes, transfer: [zipBytes.buffer] };
+    }
+    case 'exportTestPrintPdf': {
+      const [volumeId, nodeId, page, imposedSheet] = args as [
+        number,
+        number | undefined,
+        number,
+        boolean,
+      ];
+      const pdfBytes = s.export_test_print_pdf(volumeId, nodeId, page, imposedSheet);
       return { value: pdfBytes, transfer: [pdfBytes.buffer] };
     }
     case 'exportProjectArchive': {

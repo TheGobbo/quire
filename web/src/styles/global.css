@@ -11,7 +11,7 @@ body,
   padding: 0;
   height: 100%;
   width: 100%;
-  overflow: hidden;
+  overflow: clip;
   background-color: var(--q-bg-workbench);
   color: var(--q-ink-primary);
   font-family: var(--q-font-ui);

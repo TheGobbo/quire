@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -928,6 +928,10 @@ pub struct LayoutSpec {
     pub scene_break_asset: Option<AssetId>,
     pub drop_cap: DropCapStyle,
     pub chapter_overrides: BTreeMap<NodeId, ChapterOverride>,
+    /// Per-block indices wrapped in Typst `block(sticky: true)` to keep a paragraph attached
+    /// to the following block (manual widow/orphan fine-tuning without mutating text).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keep_with_next_blocks: BTreeMap<NodeId, BTreeSet<usize>>,
 }
 
 impl LayoutSpec {
@@ -1126,6 +1130,7 @@ impl Default for LayoutSpec {
             scene_break_asset: None,
             drop_cap: DropCapStyle::None,
             chapter_overrides: BTreeMap::new(),
+            keep_with_next_blocks: BTreeMap::new(),
         }
     }
 }
@@ -1512,6 +1517,25 @@ impl Project {
                         "volume {} chapter_overrides references unknown node_id {}",
                         vol.id, nid.0
                     ));
+                }
+            }
+            for (&nid, indices) in &vol.layout.keep_with_next_blocks {
+                let Some(node) = self.work.find_node(nid) else {
+                    return Err(format!(
+                        "volume {} keep_with_next_blocks references unknown node_id {}",
+                        vol.id, nid.0
+                    ));
+                };
+                for &idx in indices {
+                    if idx >= node.blocks.len() {
+                        return Err(format!(
+                            "volume {} keep_with_next_blocks node {} block index {} out of bounds (len {})",
+                            vol.id,
+                            nid.0,
+                            idx,
+                            node.blocks.len()
+                        ));
+                    }
                 }
             }
             if self.source_kind == SourceKind::Pdf {

@@ -1,10 +1,11 @@
-import { ChevronLeft, ChevronRight } from '@/ui/icons';
-import { type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react';
+import { ChevronLeft, ChevronRight, Play, Printer } from '@/ui/icons';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
 import type { PageDirection } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
-import { QBadge, QButton } from '@/ui';
+import { QBadge, QButton, QDialog, QSegmentedControl } from '@/ui';
 import styles from '@/components/studio.module.css';
 import {
   type FitZoomState,
@@ -23,6 +24,7 @@ import {
   spreadCount,
   spreadFor,
   spreadIndex,
+  spreadStart,
 } from './spreadMath';
 
 const A5_PT = { width: 419.53, height: 595.28 };
@@ -37,7 +39,11 @@ interface SpreadBookProps {
   pageSizePt: { width: number; height: number };
   /** CSS px per pt, already fitted to the stage. */
   scale: number;
+  /** Optional predicate filtering which absolute page numbers are currently loaded into memory. */
+  isPageLoaded?: (page: number) => boolean;
   renderPage: (page: number, scale: number) => ReactNode;
+  /** Optional custom facing card rendered inside an otherwise vacant slot (e.g. End of Quick Preview). */
+  renderEmptySlot?: (side: 'left' | 'right', width: number, height: number) => ReactNode;
   /** Double-clicking a page opens its chapter in Text view. */
   onPageDoubleClick?: (page: number) => void;
 }
@@ -51,7 +57,9 @@ function SpreadBook({
   dir,
   pageSizePt,
   scale,
+  isPageLoaded,
   renderPage,
+  renderEmptySlot,
   onPageDoubleClick,
 }: SpreadBookProps) {
   const { t } = useI18n();
@@ -59,18 +67,29 @@ function SpreadBook({
   const spread = spreadFor(page, numPages, dir);
   const pw = Math.round(pageSizePt.width * scale);
   const ph = Math.round(pageSizePt.height * scale);
-  const spreadStart = spread?.start ?? 1;
+  const spreadStartVal = spread?.start ?? 1;
 
   // A page turn starts reading the new spread from its top (matters in Fit width).
   useEffect(() => {
     stageRef.current?.scrollTo({ top: 0 });
-  }, [spreadStart]);
+  }, [spreadStartVal]);
+
+  const effectiveLeft =
+    spread?.leftPage !== null && spread?.leftPage !== undefined && (!isPageLoaded || isPageLoaded(spread.leftPage))
+      ? spread.leftPage
+      : null;
+  const effectiveRight =
+    spread?.rightPage !== null && spread?.rightPage !== undefined && (!isPageLoaded || isPageLoaded(spread.rightPage))
+      ? spread.rightPage
+      : null;
+  const solo = effectiveLeft === null || effectiveRight === null;
 
   const slot = (side: 'left' | 'right', p: number | null) => {
     if (p === null) {
+      const custom = renderEmptySlot?.(side, pw, ph);
+      if (custom) return custom;
       return <div className={styles.pageSpacer} style={{ width: pw, height: ph }} aria-hidden="true" />;
     }
-    const solo = spread?.leftPage === null || spread?.rightPage === null;
     return (
       <div
         className={`${styles.paperSlot} ${side === 'left' ? styles.paperSlotLeft : styles.paperSlotRight} ${
@@ -95,9 +114,9 @@ function SpreadBook({
             style={{ width: pw * 2, height: ph }}
             data-testid="spread-book"
           >
-            {slot('left', spread.leftPage)}
-            {slot('right', spread.rightPage)}
-            {spread.leftPage !== null && spread.rightPage !== null && (
+            {slot('left', effectiveLeft)}
+            {slot('right', effectiveRight)}
+            {effectiveLeft !== null && effectiveRight !== null && (
               <div className={styles.spine} aria-hidden="true" />
             )}
           </div>
@@ -107,12 +126,28 @@ function SpreadBook({
   );
 }
 
-function SpreadIndicator({ page, numPages, dir }: { page: number; numPages: number; dir: PageDirection }) {
+function SpreadIndicator({
+  page,
+  numPages,
+  dir,
+  visibleMin,
+  visibleMax,
+}: {
+  page: number;
+  numPages: number;
+  dir: PageDirection;
+  visibleMin?: number;
+  visibleMax?: number;
+}) {
   const { t } = useI18n();
   const spread = spreadFor(page, numPages, dir);
   if (!spread) {
     return <span className={styles.pageIndicator}>—</span>;
   }
+  const start = visibleMin !== undefined ? Math.max(spread.start, visibleMin) : spread.start;
+  const end = visibleMax !== undefined ? Math.min(spread.end, visibleMax) : spread.end;
+  const safeStart = Math.min(start, end);
+  const safeEnd = Math.max(start, end);
   return (
     <span
       className={styles.pageIndicator}
@@ -122,9 +157,9 @@ function SpreadIndicator({ page, numPages, dir }: { page: number; numPages: numb
         count: spreadCount(numPages),
       })}
     >
-      {spread.start === spread.end
-        ? t('canvas.spreadPage', { page: spread.start, total: numPages })
-        : t('canvas.spreadPages', { left: spread.start, right: spread.end, total: numPages })}
+      {safeStart === safeEnd
+        ? t('canvas.spreadPage', { page: safeStart, total: numPages })
+        : t('canvas.spreadPages', { left: safeStart, right: safeEnd, total: numPages })}
     </span>
   );
 }
@@ -134,16 +169,26 @@ function SpreadPager({
   page,
   numPages,
   dir,
+  visibleMin,
+  visibleMax,
+  canPrev,
+  canNext,
   onPrev,
   onNext,
 }: {
   page: number;
   numPages: number;
   dir: PageDirection;
+  visibleMin?: number;
+  visibleMax?: number;
+  canPrev?: boolean;
+  canNext?: boolean;
   onPrev: () => void;
   onNext: () => void;
 }) {
   const { t } = useI18n();
+  const prevAllowed = canPrev ?? prevSpreadStart(page, numPages) !== null;
+  const nextAllowed = canNext ?? nextSpreadStart(page, numPages) !== null;
   return (
     <>
       <QButton
@@ -152,22 +197,130 @@ function SpreadPager({
         icon={<ChevronLeft />}
         ariaLabel={t('canvas.prevSpread')}
         title={t('canvas.prevSpread')}
-        disabled={prevSpreadStart(page, numPages) === null}
+        disabled={!prevAllowed}
         testId="btn-prev-spread"
         onClick={onPrev}
       />
-      <SpreadIndicator page={page} numPages={numPages} dir={dir} />
+      <SpreadIndicator
+        page={page}
+        numPages={numPages}
+        dir={dir}
+        visibleMin={visibleMin}
+        visibleMax={visibleMax}
+      />
       <QButton
         variant="ghost"
         size="xs"
         icon={<ChevronRight />}
         ariaLabel={t('canvas.nextSpread')}
         title={t('canvas.nextSpread')}
-        disabled={nextSpreadStart(page, numPages) === null}
+        disabled={!nextAllowed}
         testId="btn-next-spread"
         onClick={onNext}
       />
     </>
+  );
+}
+
+function TestPrintDialog({
+  open,
+  onOpenChange,
+  visiblePages,
+  nodeId,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  visiblePages: number[];
+  nodeId?: number;
+}) {
+  const { t } = useI18n();
+  const { downloadTestPrint, volumeSettings } = useStudio();
+  const choices = visiblePages.length > 0 ? visiblePages : [1];
+  const [selectedPage, setSelectedPage] = useState<number>(choices[0]);
+  const activePage = choices.includes(selectedPage) ? selectedPage : choices[0];
+
+  const imp = volumeSettings?.imposition;
+  const sheetDesc = imp
+    ? `${Math.round(imp.sheet_width_mm)}×${Math.round(imp.sheet_height_mm)} mm`
+    : 'A4';
+  return (
+    <QDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t('canvas.testPrintTitle')}
+      description={t('canvas.testPrintDesc', { page: activePage })}
+      size="sm"
+      testId="test-print-dialog"
+      footer={
+        <QButton variant="secondary" size="sm" onClick={() => onOpenChange(false)}>
+          {t('common.close')}
+        </QButton>
+      }
+    >
+      <div className={styles.testPrintChoices}>
+        {choices.length > 1 && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+            }}
+          >
+            <span className={styles.optLabel}>{t('canvas.testPrintPickPage')}</span>
+            <QSegmentedControl<string>
+              value={String(activePage)}
+              ariaLabel={t('canvas.testPrintPickPage')}
+              testId="test-print-page-picker"
+              options={choices.map((p) => ({
+                value: String(p),
+                label: t('canvas.pageNum', { page: p }),
+                testId: `test-print-pick-p${p}`,
+              }))}
+              onChange={(val) => setSelectedPage(Number(val))}
+            />
+          </div>
+        )}
+
+        <div className={styles.blockCard}>
+          <strong>{t('canvas.testPrintSingleTitle')}</strong>
+          <p className={styles.optHint} style={{ margin: '4px 0 10px' }}>
+            {t('canvas.testPrintSingleHint')}
+          </p>
+          <QButton
+            variant="secondary"
+            size="sm"
+            icon={<Printer size={13} />}
+            testId="btn-test-print-single"
+            onClick={() => {
+              onOpenChange(false);
+              void downloadTestPrint({ page: activePage, imposedSheet: false, nodeId });
+            }}
+          >
+            {t('canvas.testPrintSingleAction', { page: activePage })}
+          </QButton>
+        </div>
+
+        <div className={styles.blockCard}>
+          <strong>{t('canvas.testPrintSheetTitle', { sheet: sheetDesc })}</strong>
+          <p className={styles.optHint} style={{ margin: '4px 0 10px' }}>
+            {t('canvas.testPrintSheetHint')}
+          </p>
+          <QButton
+            variant="primary"
+            size="sm"
+            icon={<Printer size={13} />}
+            testId="btn-test-print-sheet"
+            onClick={() => {
+              onOpenChange(false);
+              void downloadTestPrint({ page: activePage, imposedSheet: true, nodeId });
+            }}
+          >
+            {t('canvas.testPrintSheetAction')}
+          </QButton>
+        </div>
+      </div>
+    </QDialog>
   );
 }
 
@@ -185,8 +338,17 @@ function useSpreadScale(pageSizePt: { width: number; height: number }, zoomState
 
 export function SpreadView() {
   const { t } = useI18n();
-  const { compiledPdfBytes } = useStudio();
+  const { compiledPdfBytes, isPdfProject, structure, selectedNodeId, chapterPreview } = useStudio();
   const { doc, numPages, error } = usePdfDocument(compiledPdfBytes);
+  const selectedExcluded = useMemo(() => {
+    if (isPdfProject || !structure || selectedNodeId === null) return false;
+    const assigned = new Set<number>();
+    for (const v of structure.volumes) {
+      for (const nid of v.node_ids ?? []) assigned.add(nid);
+    }
+    return assigned.size > 0 && !assigned.has(selectedNodeId);
+  }, [isPdfProject, structure, selectedNodeId]);
+
   if (error) {
     return (
       <div className={styles.canvasStage} data-testid="spread-pdf-error">
@@ -197,10 +359,13 @@ export function SpreadView() {
       </div>
     );
   }
+  if (selectedExcluded && chapterPreview?.node_id === selectedNodeId) {
+    return <PreviewSpread isExcluded />;
+  }
   if (doc && numPages > 0) {
     return <CompiledSpread doc={doc} numPages={numPages} />;
   }
-  return <PreviewSpread />;
+  return <PreviewSpread isExcluded={selectedExcluded} />;
 }
 
 function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: number }) {
@@ -213,6 +378,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
     setActiveSpreadPage,
     jumpToPageChapter,
   } = useStudio();
+  const [testPrintOpen, setTestPrintOpen] = useState(false);
   const zoomState = useFitZoom();
   const pageSize = usePdfPageSize(doc) ?? A5_PT;
   const [measureRef, scale, relative] = useSpreadScale(pageSize, zoomState);
@@ -281,23 +447,56 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
           fitLabel={t('canvas.zoomFitLabel')}
           fitWidth
         />
+        <PillDivider />
+        <QButton
+          variant="ghost"
+          size="xs"
+          icon={<Printer size={13} />}
+          title={t('canvas.testPrintTip')}
+          testId="btn-open-test-print"
+          onClick={() => setTestPrintOpen(true)}
+        >
+          {t('canvas.testPrintBtn')}
+        </QButton>
       </CanvasPill>
+      <TestPrintDialog
+        open={testPrintOpen}
+        onOpenChange={setTestPrintOpen}
+        visiblePages={
+          spread
+            ? spread.start === spread.end
+              ? [spread.start]
+              : [spread.start, spread.end]
+            : [activeSpreadPage]
+        }
+      />
     </div>
   );
 }
 
-function PreviewSpread() {
+function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
   const { t } = useI18n();
   const {
     volumeSettings,
+    selectedNodeId,
     chapterPreview,
     previewSpreadPage,
     setPreviewSpreadPage,
     selectNode,
+    loadPreviewWindow,
+    compileActiveVolume,
+    toggleNodeExcluded,
+    memoryProfile,
   } = useStudio();
+  const [testPrintOpen, setTestPrintOpen] = useState(false);
   const zoomState = useFitZoom();
   const svgs = useMemo(() => chapterPreview?.svgs ?? [], [chapterPreview?.svgs]);
   const numPages = svgs.length;
+  const pageOffset = chapterPreview?.page_offset ?? 0;
+  const shownStart = pageOffset + 1;
+  const shownEnd = pageOffset + numPages;
+  const totalChapterPages = Math.max(shownEnd, chapterPreview?.total_chapter_pages ?? numPages);
+  const windowSize = MEMORY_PROFILE_LIMITS[memoryProfile].previewPages;
   const layout = volumeSettings?.layout;
   const pageSize = svgPageSize(svgs[0]) ??
     (layout
@@ -305,44 +504,188 @@ function PreviewSpread() {
       : A5_PT);
   const [measureRef, scale, relative] = useSpreadScale(pageSize, zoomState);
   const dir: PageDirection = layout?.page_direction ?? 'ltr';
-  const spread = spreadFor(previewSpreadPage, numPages, dir);
+  const clampedAbsPage = Math.max(shownStart, Math.min(Math.max(shownStart, shownEnd), previewSpreadPage));
+  const spread = spreadFor(clampedAbsPage, totalChapterPages, dir);
+
+  const hasMoreAfterWindow =
+    chapterPreview !== null && shownEnd < totalChapterPages;
+  const hasPrevWindow = pageOffset > 0;
+  const isLoaded = useCallback(
+    (p: number) => p >= shownStart && p <= shownEnd,
+    [shownStart, shownEnd],
+  );
+  const spreadHasUnloadedNext =
+    spread !== null && hasMoreAfterWindow && spread.end > shownEnd;
+  const atWindowEnd =
+    numPages > 0 &&
+    (spreadHasUnloadedNext || nextSpreadStart(clampedAbsPage, shownEnd) === null);
+  const showEndCard = atWindowEnd && (hasMoreAfterWindow || hasPrevWindow);
+
+  const remainingPages = Math.max(0, totalChapterPages - shownEnd);
+  const nextBatch = Math.min(windowSize, remainingPages);
+
+  // Step to the next window overlapping the final even verso page so facing spreads
+  // (e.g. [6, 7], [12, 13]) keep authentic physical recto/verso geometry in both LTR & RTL.
+  const loadNextWindow = useCallback(() => {
+    const firstUnloaded = shownEnd + 1;
+    const nextSpread = spreadStart(firstUnloaded, totalChapterPages);
+    const nextOffset = Math.max(0, nextSpread - 1);
+    const overlap = Math.max(0, firstUnloaded - nextSpread);
+    void loadPreviewWindow(nextOffset, {
+      maxPages: windowSize + overlap,
+      targetSpreadPage: nextSpread,
+    });
+  }, [shownEnd, totalChapterPages, windowSize, loadPreviewWindow]);
+
+  const loadPrevWindow = useCallback(
+    (targetPage?: number) => {
+      const prevOffset = Math.max(0, pageOffset - windowSize);
+      const maxPages = prevOffset === 0 ? windowSize : windowSize + 1;
+      void loadPreviewWindow(prevOffset, {
+        maxPages,
+        targetSpreadPage: targetPage ?? prevOffset + 1,
+      });
+    },
+    [pageOffset, windowSize, loadPreviewWindow],
+  );
 
   const goPrev = useCallback(() => {
-    const target = prevSpreadStart(previewSpreadPage, numPages);
-    if (target !== null) setPreviewSpreadPage(target);
-  }, [previewSpreadPage, numPages, setPreviewSpreadPage]);
+    const target = prevSpreadStart(clampedAbsPage, totalChapterPages);
+    if (target === null) return;
+    if (target >= shownStart) {
+      setPreviewSpreadPage(target);
+    } else if (hasPrevWindow) {
+      loadPrevWindow(target);
+    }
+  }, [clampedAbsPage, totalChapterPages, shownStart, hasPrevWindow, setPreviewSpreadPage, loadPrevWindow]);
+
   const goNext = useCallback(() => {
-    const target = nextSpreadStart(previewSpreadPage, numPages);
-    if (target !== null) setPreviewSpreadPage(target);
-  }, [previewSpreadPage, numPages, setPreviewSpreadPage]);
+    if (spreadHasUnloadedNext) {
+      loadNextWindow();
+      return;
+    }
+    const target = nextSpreadStart(clampedAbsPage, totalChapterPages);
+    if (target === null) return;
+    if (target <= shownEnd) {
+      setPreviewSpreadPage(target);
+    } else if (hasMoreAfterWindow) {
+      loadNextWindow();
+    }
+  }, [
+    spreadHasUnloadedNext,
+    clampedAbsPage,
+    totalChapterPages,
+    shownEnd,
+    hasMoreAfterWindow,
+    setPreviewSpreadPage,
+    loadNextWindow,
+  ]);
   usePageTurnKeys(numPages > 0, dir, goPrev, goNext);
 
-  // The "first N of M pages" note only matters once the reader reaches the last previewed spread.
-  const truncatedHere =
-    chapterPreview !== null &&
-    chapterPreview.total_chapter_pages > chapterPreview.rendered_pages &&
-    numPages > 0 &&
-    nextSpreadStart(previewSpreadPage, numPages) === null;
+  const visibleLoadedPages = spread
+    ? [spread.start, spread.end].filter((p, i, arr) => isLoaded(p) && arr.indexOf(p) === i)
+    : [clampedAbsPage];
+
+  const showExcludedBanner =
+    isExcluded && chapterPreview !== null && chapterPreview.node_id === selectedNodeId;
 
   return (
     <div className={styles.stageMeasure} ref={measureRef}>
+      {showExcludedBanner && chapterPreview && (
+        <div
+          className={`${styles.banner} ${styles.bannerWarn} ${styles.inlineBanner}`}
+          data-testid="excluded-chapter-banner"
+        >
+          <span>{t('canvas.excludedBanner', { title: chapterPreview.title })}</span>
+          <QButton
+            variant="secondary"
+            size="xs"
+            testId="btn-reinclude-chapter"
+            onClick={() => void toggleNodeExcluded(chapterPreview.node_id)}
+          >
+            {t('canvas.reincludeChapter')}
+          </QButton>
+        </div>
+      )}
       {numPages > 0 ? (
         <SpreadBook
           testId="svg-preview-stage"
           pageTestId={(p) => `preview-svg-page-${p}`}
-          numPages={numPages}
-          page={previewSpreadPage}
+          numPages={totalChapterPages}
+          page={clampedAbsPage}
           dir={dir}
           pageSizePt={pageSize}
           scale={scale}
+          isPageLoaded={isLoaded}
           onPageDoubleClick={
             chapterPreview ? () => void selectNode(chapterPreview.node_id, true) : undefined
+          }
+          renderEmptySlot={
+            showEndCard
+              ? (_side, pw, ph) => (
+                  <div
+                    className={styles.previewEndCard}
+                    style={{ width: pw, height: ph }}
+                    data-testid="preview-end-card"
+                  >
+                    <div className={styles.previewEndInner}>
+                      <QBadge tone="accent">{t('canvas.quickPreviewBadge')}</QBadge>
+                      <h3 className={styles.previewEndTitle}>
+                        {hasMoreAfterWindow
+                          ? t('canvas.previewWindowEndTitle')
+                          : t('canvas.previewChapterEndTitle')}
+                      </h3>
+                      <p className={styles.previewEndBody}>
+                        {t('canvas.previewWindowRange', {
+                          start: shownStart,
+                          end: shownEnd,
+                          total: totalChapterPages,
+                        })}
+                      </p>
+                      <p className={styles.previewEndHint}>{t('canvas.previewWindowWhy')}</p>
+                      <div className={styles.previewEndActions}>
+                        {hasMoreAfterWindow && (
+                          <QButton
+                            variant="primary"
+                            size="sm"
+                            icon={<ChevronRight size={14} />}
+                            testId="btn-preview-next-window"
+                            onClick={loadNextWindow}
+                          >
+                            {t('canvas.previewNextWindow', { count: nextBatch })}
+                          </QButton>
+                        )}
+                        {hasPrevWindow && (
+                          <QButton
+                            variant="secondary"
+                            size="sm"
+                            icon={<ChevronLeft size={14} />}
+                            testId="btn-preview-prev-window"
+                            onClick={() => loadPrevWindow()}
+                          >
+                            {t('canvas.previewPrevWindow')}
+                          </QButton>
+                        )}
+                        <QButton
+                          variant={hasMoreAfterWindow ? 'secondary' : 'primary'}
+                          size="sm"
+                          icon={<Play size={13} />}
+                          testId="btn-preview-compile-volume"
+                          onClick={() => void compileActiveVolume()}
+                        >
+                          {t('typeset.compileBook')}
+                        </QButton>
+                      </div>
+                    </div>
+                  </div>
+                )
+              : undefined
           }
           renderPage={(p) => (
             <div
               className={styles.svgPage}
               // Typst emits self-contained SVG markup for each rendered page.
-              dangerouslySetInnerHTML={{ __html: svgs[p - 1] ?? '' }}
+              dangerouslySetInnerHTML={{ __html: svgs[p - shownStart] ?? '' }}
             />
           )}
         />
@@ -355,17 +698,47 @@ function PreviewSpread() {
         testId="preview-toolbar"
         ariaLabel={t('canvas.pillLabel')}
         attrs={{
-          'data-quire-spread-left-page': spread?.leftPage ?? '',
-          'data-quire-spread-right-page': spread?.rightPage ?? '',
+          'data-quire-spread-left-page':
+            spread?.leftPage && isLoaded(spread.leftPage) ? spread.leftPage : '',
+          'data-quire-spread-right-page':
+            spread?.rightPage && isLoaded(spread.rightPage) ? spread.rightPage : '',
         }}
       >
+        {hasPrevWindow && (
+          <QButton
+            variant="ghost"
+            size="xs"
+            title={t('canvas.previewPrevWindow')}
+            testId="pill-preview-prev-window"
+            onClick={() => loadPrevWindow()}
+          >
+            «
+          </QButton>
+        )}
         <SpreadPager
-          page={previewSpreadPage}
-          numPages={numPages}
+          page={clampedAbsPage}
+          numPages={totalChapterPages}
           dir={dir}
+          visibleMin={shownStart}
+          visibleMax={shownEnd}
+          canPrev={prevSpreadStart(clampedAbsPage, totalChapterPages) !== null}
+          canNext={
+            spreadHasUnloadedNext || nextSpreadStart(clampedAbsPage, totalChapterPages) !== null
+          }
           onPrev={goPrev}
           onNext={goNext}
         />
+        {hasMoreAfterWindow && (
+          <QButton
+            variant="secondary"
+            size="xs"
+            title={t('canvas.previewNextWindow', { count: nextBatch })}
+            testId="pill-preview-next-window"
+            onClick={loadNextWindow}
+          >
+            +{nextBatch} pp
+          </QButton>
+        )}
         <PillDivider />
         <ZoomControls
           zoomState={zoomState}
@@ -374,18 +747,30 @@ function PreviewSpread() {
           fitLabel={t('canvas.zoomFitLabel')}
           fitWidth
         />
-        {truncatedHere && (
+        {numPages > 0 && chapterPreview && (
           <>
             <PillDivider />
-            <span className={styles.pillNote}>
-              {t('canvas.previewTruncated', {
-                shown: chapterPreview.rendered_pages,
-                total: chapterPreview.total_chapter_pages,
-              })}
-            </span>
+            <QButton
+              variant="ghost"
+              size="xs"
+              icon={<Printer size={13} />}
+              title={t('canvas.testPrintTip')}
+              testId="btn-open-test-print"
+              onClick={() => setTestPrintOpen(true)}
+            >
+              {t('canvas.testPrintBtn')}
+            </QButton>
           </>
         )}
       </CanvasPill>
+      {chapterPreview && (
+        <TestPrintDialog
+          open={testPrintOpen}
+          onOpenChange={setTestPrintOpen}
+          visiblePages={visibleLoadedPages}
+          nodeId={chapterPreview.node_id}
+        />
+      )}
     </div>
   );
 }

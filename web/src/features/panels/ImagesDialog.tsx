@@ -2,6 +2,8 @@ import { RotateCcw } from '@/ui/icons';
 import { useEffect, useRef, useState } from 'react';
 import type { ImageDiagnostic, ImagePlacement, ImageSpecPatch } from '@/client/types';
 import styles from '@/components/studio.module.css';
+import { CanvasPill, ZoomControls } from '@/features/canvas/CanvasPill';
+import { fitScale, useElementSize, useFitZoom } from '@/features/canvas/canvasHooks';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import {
@@ -117,6 +119,8 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
   const [draftBrightness, setDraftBrightness] = useState<number | null>(null);
   const [captionDraft, setCaptionDraft] = useState<string | null>(null);
   const [showOriginal, setShowOriginal] = useState(false);
+  const zoomState = useFitZoom();
+  const [stageRef, stageSize] = useElementSize();
 
   const commitTimerRef = useRef<number | null>(null);
   const pendingPatchRef = useRef<ImageSpecPatch>({});
@@ -148,7 +152,15 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
   const caption = captionDraft ?? item.caption_override ?? '';
 
   const layout = volumeSettings?.layout;
-  const aspectRatio = layout ? layout.trim_width_mm / layout.trim_height_mm : 148 / 210;
+  const trimWmm = layout?.trim_width_mm ?? 148;
+  const trimHmm = layout?.trim_height_mm ?? 210;
+  const pagePt = { width: (trimWmm * 72) / 25.4, height: (trimHmm * 72) / 25.4 };
+  const stagePad = { top: 16, inline: 16, bottom: 52 };
+  const scale = fitScale(stageSize, pagePt, stagePad, zoomState.zoom, zoomState.mode);
+  const baseScale = fitScale(stageSize, pagePt, stagePad, 1, 'spread');
+  const relativeZoom = baseScale > 0 ? scale / baseScale : 1;
+  const mockW = scale > 0 ? Math.round(pagePt.width * scale) : 260;
+  const mockH = scale > 0 ? Math.round(pagePt.height * scale) : Math.round((260 * trimHmm) / trimWmm);
 
   // Approximate visual cap when "Cap to natural DPI" limits upscaling on the page.
   const textWidthMm = layout
@@ -246,56 +258,68 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
           </div>
         </div>
 
-        {/* Live miniature book page mockup showing real placement, scale, filter, and caption */}
-        <div className={styles.imagePageStage}>
-          <div
-            className={`${styles.imageMockPage} ${
-              item.placement === 'full_page_plate' ? styles.imageMockPlate : ''
-            }`}
-            style={{ aspectRatio: String(aspectRatio) }}
-            data-testid="image-page-preview"
-            data-placement={item.placement}
-          >
-            {item.placement === 'inline' && (
-              <div className={styles.mockLines} aria-hidden="true">
-                <span style={{ width: '94%' }} />
-                <span style={{ width: '100%' }} />
-                <span style={{ width: '76%' }} />
-              </div>
-            )}
-
+        {/* Live zoomable book page mockup showing real placement, scale, filter, and caption */}
+        <div className={styles.imageStageShell} ref={stageRef}>
+          <div className={styles.imagePageStage}>
             <div
-              className={`${styles.mockFigure} ${
-                item.placement === 'hidden' ? styles.mockFigureHidden : ''
+              className={`${styles.imageMockPage} ${
+                item.placement === 'full_page_plate' ? styles.imageMockPlate : ''
               }`}
-              style={{ width: `${visualWidthPct}%` }}
+              style={{ width: mockW, height: mockH }}
+              data-testid="image-page-preview"
+              data-placement={item.placement}
             >
-              {previewUrl ? (
-                <img
-                  src={previewUrl}
-                  alt={caption || shortAssetName(item.asset_id)}
-                  className={styles.imagePreviewImg}
-                  style={{ filter: filterCss }}
-                  data-testid="image-live-preview"
-                />
-              ) : (
-                <div className={styles.imagePreviewPlaceholder}>{item.mime}</div>
+              {item.placement === 'inline' && (
+                <div className={styles.mockLines} aria-hidden="true">
+                  <span style={{ width: '94%' }} />
+                  <span style={{ width: '100%' }} />
+                  <span style={{ width: '76%' }} />
+                </div>
               )}
-              {item.placement === 'hidden' ? (
-                <span className={styles.mockHiddenBadge}>{t('images.hiddenLabel')}</span>
-              ) : (
-                caption.trim() && <span className={styles.mockCaption}>{caption.trim()}</span>
+
+              <div
+                className={`${styles.mockFigure} ${
+                  item.placement === 'hidden' ? styles.mockFigureHidden : ''
+                }`}
+                style={{ width: `${visualWidthPct}%` }}
+              >
+                {previewUrl ? (
+                  <img
+                    src={previewUrl}
+                    alt={caption || shortAssetName(item.asset_id)}
+                    className={styles.imagePreviewImg}
+                    style={{ filter: filterCss }}
+                    data-testid="image-live-preview"
+                  />
+                ) : (
+                  <div className={styles.imagePreviewPlaceholder}>{item.mime}</div>
+                )}
+                {item.placement === 'hidden' ? (
+                  <span className={styles.mockHiddenBadge}>{t('images.hiddenLabel')}</span>
+                ) : (
+                  caption.trim() && <span className={styles.mockCaption}>{caption.trim()}</span>
+                )}
+              </div>
+
+              {item.placement === 'inline' && (
+                <div className={styles.mockLines} aria-hidden="true">
+                  <span style={{ width: '92%' }} />
+                  <span style={{ width: '100%' }} />
+                  <span style={{ width: '88%' }} />
+                </div>
               )}
             </div>
-
-            {item.placement === 'inline' && (
-              <div className={styles.mockLines} aria-hidden="true">
-                <span style={{ width: '92%' }} />
-                <span style={{ width: '100%' }} />
-                <span style={{ width: '88%' }} />
-              </div>
-            )}
           </div>
+
+          <CanvasPill testId="image-preview-zoom-pill" ariaLabel={t('canvas.pillLabel')}>
+            <ZoomControls
+              zoomState={zoomState}
+              scale={scale}
+              relative={relativeZoom}
+              fitLabel={t('canvas.zoomFitLabel')}
+              fitWidth
+            />
+          </CanvasPill>
         </div>
 
         {item.severity !== 'ok' && item.placement !== 'hidden' && (

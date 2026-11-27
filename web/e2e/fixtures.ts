@@ -1,4 +1,7 @@
-import { deflateSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { deflateSync, inflateRawSync } from 'node:zlib';
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -309,4 +312,90 @@ export function buildSamplePdf(opts?: {
     `startxref\n${xrefOffset}\n%%EOF\n`;
   chunks.push(Buffer.from(xrefLines.join('') + trailer, 'latin1'));
   return Buffer.concat(chunks);
+}
+
+/**
+ * Minimal ZIP reader supporting STORE (0) and DEFLATE (8) entries via the Central Directory.
+ * Used both to load `grand-chronicle.epub.zip` and to inspect exported `*-signatures.zip` archives.
+ */
+export function extractZipEntries(buf: Buffer): Array<{ name: string; data: Buffer }> {
+  // Locate End of Central Directory (0x06054b50) scanning backwards from the tail.
+  let eocdOffset = -1;
+  const minPos = Math.max(0, buf.length - 65557);
+  for (let pos = buf.length - 22; pos >= minPos; pos--) {
+    if (buf.readUInt32LE(pos) === 0x06054b50) {
+      eocdOffset = pos;
+      break;
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new Error('Not a valid ZIP archive: missing EOCD record');
+  }
+  const entryCount = buf.readUInt16LE(eocdOffset + 10);
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+
+  const out: Array<{ name: string; data: Buffer }> = [];
+  let cursor = cdOffset;
+  for (let i = 0; i < entryCount; i++) {
+    if (buf.readUInt32LE(cursor) !== 0x02014b50) {
+      throw new Error(`Invalid ZIP central directory signature at ${cursor}`);
+    }
+    const method = buf.readUInt16LE(cursor + 10);
+    const compressedSize = buf.readUInt32LE(cursor + 20);
+    const nameLen = buf.readUInt16LE(cursor + 28);
+    const extraLen = buf.readUInt16LE(cursor + 30);
+    const commentLen = buf.readUInt16LE(cursor + 32);
+    const localHeaderOffset = buf.readUInt32LE(cursor + 42);
+    const name = buf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
+    cursor += 46 + nameLen + extraLen + commentLen;
+
+    if (buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      throw new Error(`Invalid ZIP local header signature for ${name}`);
+    }
+    const localNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+    const localExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const raw = buf.subarray(dataStart, dataStart + compressedSize);
+    const data = method === 0 ? Buffer.from(raw) : method === 8 ? inflateRawSync(raw) : (() => {
+      throw new Error(`Unsupported ZIP compression method ${method} for ${name}`);
+    })();
+    out.push({ name, data });
+  }
+  return out;
+}
+
+let cachedGrandChronicle: Buffer | null = null;
+
+/**
+ * Loads the repository's novel-scale (~400+ page, 36-chapter, 3-plate, boilerplate-inclusive)
+ * EPUB from the compressed `web/e2e/fixtures/grand-chronicle.epub.zip` (~15 KiB in git).
+ */
+export function loadGrandChronicleEpub(): Buffer {
+  if (cachedGrandChronicle) return cachedGrandChronicle;
+  const fixtureDir = dirname(fileURLToPath(import.meta.url));
+  const zipPath = resolve(fixtureDir, 'fixtures/grand-chronicle.epub.zip');
+  const entries = extractZipEntries(readFileSync(zipPath));
+  const epub = entries.find((e) => e.name.endsWith('.epub'));
+  if (!epub) {
+    throw new Error(`No .epub entry found inside ${zipPath}`);
+  }
+  cachedGrandChronicle = epub.data;
+  return cachedGrandChronicle;
+}
+
+/**
+ * Builds an intentionally oversized single-volume EPUB (>500 estimated pages)
+ * in memory for red-path compile-limit testing without committing binary bloat.
+ */
+export function buildOversizeEpub(opts?: {
+  title?: string;
+  chapters?: number;
+  paragraphsPerChapter?: number;
+}): Buffer {
+  return buildSampleEpub({
+    title: opts?.title ?? 'The Endless Folio',
+    author: 'Gargantua Press',
+    chapters: opts?.chapters ?? 16,
+    paragraphsPerChapter: opts?.paragraphsPerChapter ?? 110,
+  });
 }

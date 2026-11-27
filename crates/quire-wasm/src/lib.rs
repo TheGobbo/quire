@@ -103,6 +103,10 @@ impl WasmQuireSession {
         Ok(())
     }
 
+    pub fn set_max_compile_pages_override(&mut self, max_pages: Option<usize>) {
+        self.inner.set_max_compile_pages_override(max_pages);
+    }
+
     pub fn validate_image_asset(&self, mime: &str, bytes: &[u8]) -> Result<(), JsValue> {
         validate_image_bytes(mime, bytes)
             .map(|_| ())
@@ -476,12 +480,27 @@ impl WasmQuireSession {
         node_id: Option<u32>,
         max_pages: usize,
     ) -> Result<String, JsValue> {
+        self.preview_chapter_svg_window(volume_id, node_id, max_pages, 0, false)
+    }
+
+    /// Sliding-window single-chapter SVG preview starting at 0-based `page_offset`,
+    /// optionally allowing preview of excluded/unassigned chapters.
+    pub fn preview_chapter_svg_window(
+        &mut self,
+        volume_id: u32,
+        node_id: Option<u32>,
+        max_pages: usize,
+        page_offset: usize,
+        allow_unassigned: bool,
+    ) -> Result<String, JsValue> {
         let preview = self
             .inner
-            .preview_chapter(
+            .preview_chapter_window(
                 volume_id,
                 node_id.map(NodeId),
                 max_pages,
+                page_offset,
+                allow_unassigned,
                 PreviewFormat::Svg,
             )
             .map_err(session_err)?;
@@ -571,6 +590,33 @@ impl WasmQuireSession {
     pub fn calibration_sheet_pdf(&mut self, volume_id: Option<u32>) -> Result<Vec<u8>, JsValue> {
         self.inner
             .generate_calibration_sheet(volume_id)
+            .map_err(session_err)
+    }
+
+    pub fn export_all_signatures_zip(&mut self, volume_id: u32) -> Result<Vec<u8>, JsValue> {
+        let (bytes, _) = self
+            .inner
+            .export_all_signatures_zip(volume_id)
+            .map_err(session_err)?;
+        Ok(bytes)
+    }
+
+    pub fn export_test_print_pdf(
+        &mut self,
+        volume_id: u32,
+        node_id: Option<u32>,
+        page_1based: usize,
+        imposed_sheet: bool,
+    ) -> Result<Vec<u8>, JsValue> {
+        self.inner
+            .export_test_print_pdf(volume_id, node_id.map(NodeId), page_1based, imposed_sheet)
+            .map_err(session_err)
+    }
+
+    pub fn toggle_node_excluded(&mut self, node_id: u32) -> Result<bool, JsValue> {
+        self.last_imposed = None;
+        self.inner
+            .toggle_node_excluded(NodeId(node_id))
             .map_err(session_err)
     }
 
@@ -685,11 +731,14 @@ pub fn compile_and_impose_epub(
                     trim_marks: Some(imp.trim_marks),
                     collation_marks: Some(imp.collation_marks),
                     spine_bounds_marks: Some(imp.spine_bounds_marks),
+                    mark_tone: Some(imp.mark_tone),
+                    mark_line_style: Some(imp.mark_line_style),
                     sewing_marks: Some(SewingMarksPatch {
                         mode: Some(imp.sewing_marks.mode),
                         stations: Some(imp.sewing_marks.stations),
                         margin_mm: Some(imp.sewing_marks.margin_mm),
                         tape_width_mm: Some(imp.sewing_marks.tape_width_mm),
+                        style: Some(imp.sewing_marks.style),
                     }),
                     page_direction: Some(imp.page_direction),
                     blank_placement: Some(imp.blank_placement),

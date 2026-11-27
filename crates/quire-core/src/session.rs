@@ -1,8 +1,11 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::io::{Cursor, Write as _};
 
 use serde::{Deserialize, Serialize};
 use typst::Library;
 use typst::utils::LazyHash;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
 
 use crate::archive::{export_project_archive_with_stores, import_project_archive};
 use crate::diagnostics::{BookDiagnostics, analyze_pdf_document};
@@ -16,9 +19,10 @@ use crate::images::{ImageDiagnostic, inspect_image_with_caption, validate_image_
 use crate::importer::Importer;
 use crate::impose::{
     BlankPlacement, DuplexMode, FlipEdge, ImposedResult, ImpositionFormat, ImpositionSpec,
-    PagePositioning, ScalingMode, SewingMarksMode, generate_calibration_sheet_pdf,
-    impose_pdf_with_options, imposition_plan_warnings, inspect_pdf, parse_page_range,
-    plan_signatures_for_document,
+    MarkLineStyle, MarkTone, PagePositioning, ScalingMode, SewingMarkStyle, SewingMarksMode,
+    extract_pdf_pages, generate_calibration_sheet_pdf, impose_loaded_pdf_with_options,
+    impose_pdf_with_options, imposition_plan_warnings, inspect_pdf, load_pdf_for_imposition,
+    parse_page_range, plan_signatures_for_document, sheet_size_slug,
 };
 use crate::model::{
     AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition,
@@ -35,8 +39,8 @@ use crate::structure::{
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::{
     ChapterPreview, CompiledBook, FontRegistry, MemoryProfile, PreviewFormat,
-    compile_book_with_library_profile, evict_typst_cache, is_short_figure_caption, new_library,
-    preview_chapter_with_profile,
+    compile_book_with_library_limits, evict_typst_cache, is_short_figure_caption, new_library,
+    preview_chapter_window_with_profile,
 };
 
 /// Single-volume compile guardrails to prevent runaway OOM when a user accidentally
@@ -172,6 +176,9 @@ pub struct TypographyPatch {
     /// Per-chapter nudges merged into `layout.chapter_overrides` (`null` removes an entry; omitted fields keep prior values).
     #[serde(default)]
     pub chapter_overrides: BTreeMap<NodeId, Option<ChapterOverridePatch>>,
+    /// Per-chapter block indices kept attached to the following block (`null` or `[]` clears that node).
+    #[serde(default)]
+    pub keep_with_next_blocks: BTreeMap<NodeId, Option<Vec<usize>>>,
 }
 
 /// Partial patch merged onto an existing `ChapterOverride` entry (omitted fields stay unchanged).
@@ -191,6 +198,7 @@ pub struct SewingMarksPatch {
     pub stations: Option<usize>,
     pub margin_mm: Option<f64>,
     pub tape_width_mm: Option<f64>,
+    pub style: Option<SewingMarkStyle>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -216,6 +224,8 @@ pub struct ImpositionPatch {
     pub trim_marks: Option<bool>,
     pub collation_marks: Option<bool>,
     pub spine_bounds_marks: Option<bool>,
+    pub mark_tone: Option<MarkTone>,
+    pub mark_line_style: Option<MarkLineStyle>,
     pub sewing_marks: Option<SewingMarksPatch>,
     /// Physical page/binding progression (`"ltr"` = left-bound or `"rtl"` = right-bound).
     /// Kept synchronized with `layout.page_direction`.
@@ -288,6 +298,9 @@ pub struct QuireSession {
     library: LazyHash<Library>,
     compiled_cache: BTreeMap<u32, CompiledBook>,
     memory_profile: MemoryProfile,
+    /// Optional user override for the single-volume page ceiling (`None` = profile default,
+    /// `Some(0)` = unlimited at user's own risk, `Some(n)` = cap at `n` estimated pages).
+    max_compile_pages_override: Option<usize>,
     undo_stack: VecDeque<ProjectSnapshot>,
     redo_stack: VecDeque<ProjectSnapshot>,
     traces: TraceBuffer,
@@ -317,6 +330,7 @@ impl QuireSession {
             library: new_library(),
             compiled_cache: BTreeMap::new(),
             memory_profile: MemoryProfile::Balanced,
+            max_compile_pages_override: None,
             undo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             redo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             traces: TraceBuffer::default(),
@@ -333,6 +347,42 @@ impl QuireSession {
             self.compiled_cache.clear();
         }
         profile.evict_typst_cache();
+    }
+
+    pub fn max_compile_pages_override(&self) -> Option<usize> {
+        self.max_compile_pages_override
+    }
+
+    /// Sets an opt-in single-volume page ceiling override (`None` = profile default,
+    /// `Some(0)` = unlimited, `Some(n)` = raise ceiling to at least `n` estimated pages,
+    /// never lowering below the active memory profile's default ceiling).
+    pub fn set_max_compile_pages_override(&mut self, max_pages: Option<usize>) {
+        self.max_compile_pages_override = max_pages;
+    }
+
+    /// Returns the effective `(max_words, max_est_pages)` compile guard currently enforced
+    /// for this session (`usize::MAX` when unlimited).
+    pub fn effective_compile_limits_info(&self) -> (usize, usize) {
+        let (words, pages, _) = self.effective_compile_limits();
+        (words, pages)
+    }
+
+    fn effective_compile_limits(&self) -> (usize, usize, Option<usize>) {
+        let base_words = self.memory_profile.max_compile_words();
+        let base_pages = self.memory_profile.max_compile_est_pages();
+        match self.max_compile_pages_override {
+            None => (base_words, base_pages, None),
+            Some(0) => (usize::MAX, usize::MAX, Some(0)),
+            Some(n) => {
+                let est_pages = n.max(base_pages);
+                let max_words = est_pages.saturating_mul(350).max(base_words);
+                let actual_pages = est_pages
+                    .saturating_mul(3)
+                    .saturating_div(2)
+                    .max(est_pages.saturating_add(500));
+                (max_words, est_pages, Some(actual_pages))
+            }
+        }
     }
 
     pub fn set_verbose_logging(&mut self, enabled: bool) {
@@ -1106,6 +1156,120 @@ impl QuireSession {
         })
     }
 
+    /// Toggles whether a single leaf chapter `node_id` is excluded from print.
+    ///
+    /// Uses the canonical document reading order in `project.work`, preserves every surviving
+    /// physical volume's own layout/imposition/TOC/caliper settings (never shifting Volume 2's
+    /// settings onto Volume 1), and refuses to exclude the last printed chapter in the book.
+    /// Returns `Ok(true)` if the chapter is now excluded, `Ok(false)` if re-included.
+    pub fn toggle_node_excluded(&mut self, node_id: NodeId) -> Result<bool, SessionError> {
+        let sw = Stopwatch::start();
+        let snap = self.capture_meta_snapshot("toggle_node_excluded");
+        let res = (|| {
+            self.require_editable_work("toggle_node_excluded")?;
+            let project = self.project_mut()?;
+            let Some(target) = project.work.find_node(node_id) else {
+                return Err(SessionError::NodeNotFound(node_id.0));
+            };
+            if !target.children.is_empty() {
+                return Err(SessionError::InvalidInput(format!(
+                    "node {} is a container; toggle exclusion on individual leaf chapters",
+                    node_id.0
+                )));
+            }
+
+            let all_leaves: Vec<NodeId> = project
+                .work
+                .reading_order_nodes()
+                .into_iter()
+                .map(|n| n.id)
+                .collect();
+            let order_pos: HashMap<NodeId, usize> = all_leaves
+                .iter()
+                .enumerate()
+                .map(|(i, &id)| (id, i))
+                .collect();
+            let Some(&target_pos) = order_pos.get(&node_id) else {
+                return Err(SessionError::NodeNotFound(node_id.0));
+            };
+
+            // Expand every volume's node_ids to canonical leaf lists.
+            let mut vol_leaves: Vec<Vec<NodeId>> = Vec::with_capacity(project.volumes.len());
+            for vol in &project.volumes {
+                let expanded = project
+                    .work
+                    .expand_node_ids(&vol.node_ids)
+                    .map_err(SessionError::InvalidInput)?;
+                vol_leaves.push(expanded);
+            }
+
+            let owner_idx = vol_leaves.iter().position(|ids| ids.contains(&node_id));
+            let now_excluded = if let Some(v_idx) = owner_idx {
+                let total_assigned: usize = vol_leaves.iter().map(Vec::len).sum();
+                if total_assigned <= 1 {
+                    return Err(SessionError::InvalidInput(
+                        "cannot exclude the only printed chapter in the book".into(),
+                    ));
+                }
+                vol_leaves[v_idx].retain(|&id| id != node_id);
+                if vol_leaves[v_idx].is_empty() {
+                    // Drop the emptied volume cleanly while preserving each surviving volume's
+                    // exact settings, then re-number IDs sequentially 1..=N.
+                    project.volumes.remove(v_idx);
+                    for (idx, vol) in project.volumes.iter_mut().enumerate() {
+                        vol.id = (idx + 1) as u32;
+                    }
+                    self.compiled_cache.clear();
+                } else {
+                    let vol = &mut project.volumes[v_idx];
+                    vol.node_ids = vol_leaves[v_idx].clone();
+                    let vid = vol.id;
+                    self.compiled_cache.remove(&vid);
+                }
+                true
+            } else {
+                if project.volumes.is_empty() {
+                    return Err(SessionError::InvalidInput(
+                        "no physical volumes available to include chapter".into(),
+                    ));
+                }
+                // Pick the last volume whose first leaf starts at or before `target_pos`
+                // so volumes remain strictly monotonically ordered in reading order.
+                let mut dest_idx = 0usize;
+                for (i, ids) in vol_leaves.iter().enumerate() {
+                    if let Some(min_pos) = ids.iter().filter_map(|id| order_pos.get(id)).min()
+                        && *min_pos <= target_pos
+                    {
+                        dest_idx = i;
+                    }
+                }
+                let mut next_ids = vol_leaves[dest_idx].clone();
+                next_ids.push(node_id);
+                next_ids.sort_by_key(|id| order_pos.get(id).copied().unwrap_or(usize::MAX));
+                next_ids.dedup();
+                let vol = &mut project.volumes[dest_idx];
+                vol.node_ids = next_ids;
+                let vid = vol.id;
+                self.compiled_cache.remove(&vid);
+                false
+            };
+
+            Ok(now_excluded)
+        })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("toggle_node_excluded", &sw, res, |excluded| {
+            format!(
+                "node {} {}",
+                node_id.0,
+                if *excluded { "excluded" } else { "included" }
+            )
+        })
+    }
+
     /// Auto-splits into balanced physical books targeting `target_pages` each using
     /// the layout-aware page estimator (zero sample-compile overhead or giant-chapter OOM risk).
     pub fn auto_split_volumes(
@@ -1219,6 +1383,7 @@ impl QuireSession {
             let project = self.project_mut()?;
             delete_block(&mut project.work, node_id, block_index)
                 .map_err(SessionError::InvalidInput)?;
+            remap_keep_with_next_after_delete(&mut project.volumes, node_id, &[block_index]);
             self.compiled_cache.clear();
             Ok(())
         })();
@@ -1244,6 +1409,7 @@ impl QuireSession {
             let project = self.project_mut()?;
             let n = delete_blocks(&mut project.work, node_id, block_indices)
                 .map_err(SessionError::InvalidInput)?;
+            remap_keep_with_next_after_delete(&mut project.volumes, node_id, block_indices);
             self.compiled_cache.clear();
             Ok(n)
         })();
@@ -1630,6 +1796,36 @@ impl QuireSession {
                         }
                     }
                 }
+                for (nid, maybe_indices) in patch.keep_with_next_blocks {
+                    let Some(node) = project.work.find_node(nid) else {
+                        return Err(SessionError::NodeNotFound(nid.0));
+                    };
+                    match maybe_indices {
+                        Some(indices) if !indices.is_empty() => {
+                            let mut set = BTreeSet::new();
+                            for idx in indices {
+                                let Some(blk) = node.blocks.get(idx) else {
+                                    return Err(SessionError::InvalidInput(format!(
+                                        "keep_with_next block index {idx} out of bounds for node {} (len {})",
+                                        nid.0,
+                                        node.blocks.len()
+                                    )));
+                                };
+                                if !matches!(blk, Block::Paragraph(_)) {
+                                    return Err(SessionError::InvalidInput(format!(
+                                        "keep_with_next block index {idx} on node {} must be a paragraph",
+                                        nid.0
+                                    )));
+                                }
+                                set.insert(idx);
+                            }
+                            next_layout.keep_with_next_blocks.insert(nid, set);
+                        }
+                        _ => {
+                            next_layout.keep_with_next_blocks.remove(&nid);
+                        }
+                    }
+                }
 
                 // Validate candidate settings strictly BEFORE mutating live volume.
                 next_toc.validate().map_err(SessionError::InvalidInput)?;
@@ -1756,6 +1952,12 @@ impl QuireSession {
                 if let Some(v) = patch.spine_bounds_marks {
                     next_imp.spine_bounds_marks = v;
                 }
+                if let Some(v) = patch.mark_tone {
+                    next_imp.mark_tone = v;
+                }
+                if let Some(v) = patch.mark_line_style {
+                    next_imp.mark_line_style = v;
+                }
                 if let Some(sm) = patch.sewing_marks {
                     if let Some(m) = sm.mode {
                         next_imp.sewing_marks.mode = m;
@@ -1768,6 +1970,9 @@ impl QuireSession {
                     }
                     if let Some(tw) = sm.tape_width_mm {
                         next_imp.sewing_marks.tape_width_mm = tw;
+                    }
+                    if let Some(st) = sm.style {
+                        next_imp.sewing_marks.style = st;
                     }
                 }
                 if let Some(v) = patch.page_direction {
@@ -1971,7 +2176,8 @@ impl QuireSession {
                     entry.leading_delta_pt = ld;
                     entry.tracking_em = td;
                 }
-                compile_book_with_library_profile(
+                let (_, _, max_actual_pages_override) = self.effective_compile_limits();
+                compile_book_with_library_limits(
                     &project.work,
                     &candidate_vol,
                     &self.fonts,
@@ -1980,6 +2186,7 @@ impl QuireSession {
                     &project.image_overrides,
                     &candidate_vol.imposition,
                     self.memory_profile,
+                    max_actual_pages_override,
                 )?
             };
 
@@ -2088,6 +2295,21 @@ impl QuireSession {
         max_pages: usize,
         format: PreviewFormat,
     ) -> Result<ChapterPreview, SessionError> {
+        self.preview_chapter_window(volume_id, node_id, max_pages, 0, false, format)
+    }
+
+    /// Sliding-window single-chapter preview starting at 0-based `page_offset`.
+    /// When `allow_unassigned` is `true`, excluded/boilerplate chapters can also be previewed
+    /// using `volume_id`'s typography settings.
+    pub fn preview_chapter_window(
+        &mut self,
+        volume_id: u32,
+        node_id: Option<NodeId>,
+        max_pages: usize,
+        page_offset: usize,
+        allow_unassigned: bool,
+        format: PreviewFormat,
+    ) -> Result<ChapterPreview, SessionError> {
         let sw = Stopwatch::start();
         let res = (|| {
             self.require_editable_work("preview_chapter")?;
@@ -2111,7 +2333,7 @@ impl QuireSession {
                         .expand_node_ids(&[id])
                         .map_err(SessionError::InvalidInput)?;
                     let first = *expanded.first().ok_or(SessionError::NodeNotFound(id.0))?;
-                    if !vol_expanded.contains(&first) {
+                    if !allow_unassigned && !vol_expanded.contains(&first) {
                         return Err(SessionError::InvalidInput(format!(
                             "node {} is not assigned to physical volume {volume_id}",
                             id.0
@@ -2128,7 +2350,7 @@ impl QuireSession {
                 .find_node(target_id)
                 .ok_or(SessionError::NodeNotFound(target_id.0))?;
 
-            let preview = preview_chapter_with_profile(
+            let preview = preview_chapter_window_with_profile(
                 &project.work,
                 vol,
                 node,
@@ -2137,6 +2359,7 @@ impl QuireSession {
                 &project.custom_assets,
                 &project.image_overrides,
                 max_pages,
+                page_offset,
                 format,
                 self.memory_profile,
             )?;
@@ -2144,8 +2367,8 @@ impl QuireSession {
         })();
         self.record_result("preview_chapter", &sw, res, |p| {
             format!(
-                "vol={volume_id} node={} format={:?} pages={}/{}",
-                p.node_id.0, p.format, p.rendered_pages, p.total_chapter_pages
+                "vol={volume_id} node={} offset={} format={:?} pages={}/{}",
+                p.node_id.0, p.page_offset, p.format, p.rendered_pages, p.total_chapter_pages
             )
         })
     }
@@ -2153,6 +2376,7 @@ impl QuireSession {
     pub fn compile_and_inspect(&mut self, volume_id: u32) -> Result<BookDiagnostics, SessionError> {
         let sw = Stopwatch::start();
         let res = (|| {
+            let (max_words, max_pages, max_actual_pages_override) = self.effective_compile_limits();
             let project = self.project.as_ref().ok_or(SessionError::NoProject)?;
             let vol = project
                 .volume(volume_id)
@@ -2181,8 +2405,6 @@ impl QuireSession {
 
             // Pre-compile memory/size guardrail using the exact same volume estimator as `inspect_structure`
             // so compiling an unsplit 2.7M-word webnovel or pathological trim/font returns an actionable error.
-            let max_words = self.memory_profile.max_compile_words();
-            let max_pages = self.memory_profile.max_compile_est_pages();
             let (total_words, est_pages_rounded, _, _) =
                 estimate_volume_metrics(&project.work, vol, 1.0);
             if total_words > max_words || est_pages_rounded > max_pages {
@@ -2200,7 +2422,7 @@ impl QuireSession {
                 self.compiled_cache.clear();
             }
 
-            let mut compiled = compile_book_with_library_profile(
+            let mut compiled = compile_book_with_library_limits(
                 &project.work,
                 vol,
                 &self.fonts,
@@ -2209,6 +2431,7 @@ impl QuireSession {
                 &project.image_overrides,
                 &vol.imposition,
                 self.memory_profile,
+                max_actual_pages_override,
             )?;
 
             let unassigned = unassigned_non_boilerplate_nodes(project);
@@ -2341,6 +2564,253 @@ impl QuireSession {
         self.record_result("generate_calibration_sheet", &sw, res, |b| {
             format!("generated {} bytes (2 pages)", b.len())
         })
+    }
+
+    /// Exports every individual signature of `volume_id` as separate zero-padded PDF files
+    /// bundled into a single uncompressed (Stored) ZIP archive for one-click batch printing.
+    pub fn export_all_signatures_zip(
+        &mut self,
+        volume_id: u32,
+    ) -> Result<(Vec<u8>, usize), SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            let is_pdf = self.project()?.is_pdf();
+            if !is_pdf && !self.compiled_cache.contains_key(&volume_id) {
+                self.compile_and_inspect(volume_id)?;
+            }
+            let (imp_spec, title_slug) = {
+                let project = self.project()?;
+                let vol = project
+                    .volume(volume_id)
+                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                let slug = ascii_slug(&vol.title);
+                (vol.imposition.clone(), slug)
+            };
+            imp_spec.validate().map_err(SessionError::InvalidInput)?;
+
+            let loaded = {
+                let raw_pdf: &[u8] = if is_pdf {
+                    self.project()?.source_pdf.as_deref().ok_or_else(|| {
+                        SessionError::InvalidInput("missing source PDF bytes".into())
+                    })?
+                } else {
+                    self.compiled_cache
+                        .get(&volume_id)
+                        .ok_or_else(|| {
+                            SessionError::InvalidInput("missing compiled book in cache".into())
+                        })?
+                        .pdf_bytes
+                        .as_slice()
+                };
+                load_pdf_for_imposition(raw_pdf)?
+            };
+
+            let plan = plan_signatures_for_document(loaded.page_count(), &imp_spec);
+            let num_sigs = plan.sheets_per_sig.len().max(1);
+            let pad_w = num_sigs.to_string().len().max(2);
+            let sheet_tag = sheet_size_slug(&imp_spec);
+
+            let mut cursor = Cursor::new(Vec::new());
+            {
+                let mut writer = ZipWriter::new(&mut cursor);
+                let opts =
+                    SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+                for sig in 1..=num_sigs {
+                    let imposed = impose_loaded_pdf_with_options(&loaded, &imp_spec, Some(sig))?;
+                    let fname = format!(
+                        "{title_slug}-vol{volume_id}-sig-{sig:0pad_w$}-of-{num_sigs:0pad_w$}-{sheet_tag}.pdf"
+                    );
+                    writer
+                        .start_file(fname, opts)
+                        .map_err(|e| SessionError::InvalidInput(format!("zip write error: {e}")))?;
+                    writer
+                        .write_all(&imposed.pdf_bytes)
+                        .map_err(|e| SessionError::InvalidInput(format!("zip write error: {e}")))?;
+                }
+                writer
+                    .finish()
+                    .map_err(|e| SessionError::InvalidInput(format!("zip finalize error: {e}")))?;
+            }
+            Ok((cursor.into_inner(), num_sigs))
+        })();
+        self.record_result("export_all_signatures_zip", &sw, res, |(b, n)| {
+            format!("vol={volume_id} sigs={n} bytes={}", b.len())
+        })
+    }
+
+    /// Exports a fast 1-page (trim-size) or 1-sheet (imposed 1:1 on the configured print sheet)
+    /// test-print PDF for checking font size, margins, and paper feel without printing a full book.
+    ///
+    /// Mode rules:
+    /// - When `node_id` is `Some(nid)`, `page_1based` is explicitly interpreted as a 1-based page
+    ///   within that chapter (works for both included and excluded chapters, never silently
+    ///   redirected to the compiled volume cache).
+    /// - When `node_id` is `None` and the project is a PDF or `volume_id` is compiled,
+    ///   `page_1based` is a 1-based page of the volume/PDF.
+    /// - When `imposed_sheet` is `true`, pages are aligned to the sheet boundary
+    ///   `((page - 1) / pages_per_sheet) * pages_per_sheet + 1` so recto/verso margin parity is
+    ///   preserved across Folio (4 pp), Quarto (8 pp), and Octavo (16 pp).
+    pub fn export_test_print_pdf(
+        &mut self,
+        volume_id: u32,
+        node_id: Option<NodeId>,
+        page_1based: usize,
+        imposed_sheet: bool,
+    ) -> Result<Vec<u8>, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            if page_1based == 0 {
+                return Err(SessionError::InvalidInput(
+                    "test print page number must be >= 1".into(),
+                ));
+            }
+            let is_pdf = self.project()?.is_pdf();
+            if is_pdf && node_id.is_some() {
+                return Err(SessionError::InvalidInput(
+                    "node_id cannot be specified for PDF-imported projects".into(),
+                ));
+            }
+            let imp_spec = {
+                let project = self.project()?;
+                let vol = project
+                    .volume(volume_id)
+                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                vol.imposition.clone()
+            };
+            imp_spec.validate().map_err(SessionError::InvalidInput)?;
+
+            let mut test_imp = imp_spec.clone();
+            test_imp.sheets_per_signature = 1;
+            test_imp.balance_signatures = false;
+            test_imp.custom_signatures = None;
+            test_imp.front_flyleaves = 0;
+            test_imp.back_flyleaves = 0;
+            test_imp.page_range = None;
+
+            let pps = test_imp.format.pages_per_sheet();
+
+            // Explicit `node_id` ALWAYS renders that chapter directly (even if the volume is
+            // compiled), preventing excluded-chapter test prints from exporting the wrong page.
+            if node_id.is_none() && (is_pdf || self.compiled_cache.contains_key(&volume_id)) {
+                let raw_pdf: &[u8] = if is_pdf {
+                    self.project()?.source_pdf.as_deref().ok_or_else(|| {
+                        SessionError::InvalidInput("missing source PDF bytes".into())
+                    })?
+                } else {
+                    self.compiled_cache
+                        .get(&volume_id)
+                        .ok_or_else(|| {
+                            SessionError::InvalidInput("missing compiled book in cache".into())
+                        })?
+                        .pdf_bytes
+                        .as_slice()
+                };
+                let total = inspect_pdf(raw_pdf, None)?.info.page_count;
+                if page_1based > total {
+                    return Err(SessionError::InvalidInput(format!(
+                        "page {page_1based} is out of bounds for volume {volume_id} ({total} page(s))"
+                    )));
+                }
+                if !imposed_sheet {
+                    return Ok(extract_pdf_pages(raw_pdf, &[page_1based])?);
+                }
+                // Align to sheet boundary so odd pages always land on recto and even pages on verso.
+                let sheet_start = ((page_1based - 1) / pps) * pps + 1;
+                let end = sheet_start.saturating_add(pps - 1).min(total);
+                let pages: Vec<usize> = (sheet_start..=end).collect();
+                let subset = extract_pdf_pages(raw_pdf, &pages)?;
+                return Ok(impose_pdf_with_options(&subset, &test_imp, None)?.pdf_bytes);
+            }
+
+            // Explicit chapter or uncompiled EPUB: typeset ONLY the parity-aligned chapter window.
+            let (start_page, sample_count) = if imposed_sheet {
+                (((page_1based - 1) / pps) * pps + 1, pps)
+            } else {
+                (page_1based, 1)
+            };
+            let preview = self.preview_chapter_window(
+                volume_id,
+                node_id,
+                sample_count,
+                start_page.saturating_sub(1),
+                true,
+                PreviewFormat::Pdf,
+            )?;
+            if page_1based > preview.total_chapter_pages {
+                return Err(SessionError::InvalidInput(format!(
+                    "page {page_1based} is out of bounds for chapter {} ({} page(s))",
+                    preview.node_id.0, preview.total_chapter_pages
+                )));
+            }
+            let preview_pdf = preview.pdf_bytes.ok_or_else(|| {
+                SessionError::InvalidInput("preview did not produce PDF bytes".into())
+            })?;
+            if !imposed_sheet {
+                Ok(preview_pdf)
+            } else {
+                Ok(impose_pdf_with_options(&preview_pdf, &test_imp, None)?.pdf_bytes)
+            }
+        })();
+        self.record_result("export_test_print_pdf", &sw, res, |b| {
+            format!(
+                "vol={volume_id} node={node_id:?} page={page_1based} imposed_sheet={imposed_sheet} bytes={}",
+                b.len()
+            )
+        })
+    }
+}
+
+fn ascii_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    let trimmed = out.trim_end_matches('-').to_string();
+    if trimmed.is_empty() {
+        "quire".to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn remap_keep_with_next_after_delete(
+    volumes: &mut [PhysicalBook],
+    node_id: NodeId,
+    deleted: &[usize],
+) {
+    if deleted.is_empty() {
+        return;
+    }
+    let mut sorted_deleted: Vec<usize> = deleted.to_vec();
+    sorted_deleted.sort_unstable();
+    sorted_deleted.dedup();
+    for vol in volumes {
+        let Some(existing) = vol.layout.keep_with_next_blocks.get(&node_id) else {
+            continue;
+        };
+        let mut next = BTreeSet::new();
+        for &idx in existing {
+            if sorted_deleted.binary_search(&idx).is_ok() {
+                continue;
+            }
+            let shift = sorted_deleted.partition_point(|&d| d < idx);
+            next.insert(idx - shift);
+        }
+        if next.is_empty() {
+            vol.layout.keep_with_next_blocks.remove(&node_id);
+        } else {
+            vol.layout.keep_with_next_blocks.insert(node_id, next);
+        }
     }
 }
 

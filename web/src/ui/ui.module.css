@@ -546,15 +546,17 @@
 }
 
 .sliderThumb {
-  position: absolute;
-  top: 50%;
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   border-radius: 999px;
   background: var(--q-bg-surface);
   border: 2px solid var(--q-accent);
-  transform: translate(-50%, -50%);
   box-shadow: var(--q-shadow-sm);
+  cursor: grab;
+}
+
+.sliderThumb[data-dragging] {
+  cursor: grabbing;
 }
 
 /* Segmented Control */
@@ -797,7 +799,6 @@
   inset: 0;
   z-index: 80;
   background: var(--q-bg-backdrop);
-  backdrop-filter: blur(2px);
 }
 
 .dialogContent {
@@ -806,8 +807,8 @@
   left: 50%;
   transform: translate(-50%, -50%);
   z-index: 90;
-  width: min(620px, calc(100vw - 32px));
-  max-height: calc(100vh - 48px);
+  width: min(640px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
   display: flex;
   flex-direction: column;
   background: var(--q-bg-surface);
@@ -815,7 +816,7 @@
   border: 1px solid var(--q-border-strong);
   border-radius: var(--q-radius-lg);
   box-shadow: var(--q-shadow-lg);
-  overflow: hidden;
+  overflow: clip;
 }
 
 .dialogSm {
@@ -823,12 +824,30 @@
 }
 
 .dialogWide {
-  width: min(880px, calc(100vw - 40px));
+  width: min(960px, calc(100vw - 32px));
+  max-height: min(88dvh, 820px);
 }
 
 .dialogXl {
-  width: min(1160px, calc(100vw - 48px));
-  max-height: min(86vh, 780px);
+  width: min(1240px, calc(100vw - 32px));
+  height: min(88dvh, 840px);
+  max-height: calc(100dvh - 32px);
+}
+
+/* On smaller monitors / laptops, promote large workspace dialogs to clean full-screen sheets. */
+@media (max-width: 1120px), (max-height: 700px) {
+  .dialogWide,
+  .dialogXl {
+    top: 0;
+    left: 0;
+    transform: none;
+    width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: 0;
+    box-shadow: none;
+  }
 }
 
 .dialogHeader {
@@ -1027,7 +1046,7 @@
 .splitPanel {
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  overflow: clip;
   display: flex;
   flex-direction: column;
 }

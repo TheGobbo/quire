@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
@@ -501,6 +501,62 @@ pub enum PagePositioning {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum MarkTone {
+    /// Solid 100% black (sharpest on B&W laser printers with zero halftone dither).
+    #[default]
+    Black,
+    /// Medium-dark neutral gray (~65% ink) for subtler guides.
+    DarkGray,
+    /// Light neutral gray (~38% ink) for barely-there fold and trim cues.
+    LightGray,
+}
+
+impl MarkTone {
+    pub const fn pdf_gray(self) -> f64 {
+        match self {
+            Self::Black => 0.0,
+            Self::DarkGray => 0.35,
+            Self::LightGray => 0.62,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkLineStyle {
+    /// Continuous hairline strokes (default).
+    #[default]
+    Solid,
+    /// Crisp short dashes (`[2.5 2]`) — stays visually light even in pure black on laser printers.
+    Dashed,
+    /// Fine pinpoint dots (`[0.7 1.5]`) — ultra-subtle without grayscale halftoning.
+    Dotted,
+}
+
+impl MarkLineStyle {
+    pub const fn pdf_dash_op(self) -> &'static str {
+        match self {
+            Self::Solid => "[] 0 d",
+            Self::Dashed => "[2.5 2] 0 d",
+            Self::Dotted => "[0.7 1.5] 0 d",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SewingMarkStyle {
+    /// Horizontal hairline tick with center piercing dot (classic awl target).
+    #[default]
+    Crosshair,
+    /// Minimal horizontal hairline tick only (no center square).
+    Tick,
+    /// Subtle micro-dot centered right on the spine fold (disappears under the awl hole).
+    MicroDot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SewingMarksMode {
     /// Do not print sewing needle-station guides (default).
     #[default]
@@ -523,6 +579,9 @@ pub struct SewingMarksSpec {
     pub margin_mm: f64,
     /// Width of linen sewing tapes (mm). `0.0` prints single holes; `> 0` prints paired holes straddling each inner tape.
     pub tape_width_mm: f64,
+    /// Visual glyph style for sewing station marks (`crosshair`, `tick`, or `micro_dot`).
+    #[serde(default)]
+    pub style: SewingMarkStyle,
 }
 
 impl Default for SewingMarksSpec {
@@ -532,6 +591,7 @@ impl Default for SewingMarksSpec {
             stations: 5,
             margin_mm: 15.0,
             tape_width_mm: 0.0,
+            style: SewingMarkStyle::Crosshair,
         }
     }
 }
@@ -616,6 +676,12 @@ pub struct ImpositionSpec {
     /// Print subtle head/tail spine boundary ticks along the outer spine fold.
     #[serde(default)]
     pub spine_bounds_marks: bool,
+    /// Ink tone/strength for bindery marks (`black`, `dark_gray`, or `light_gray`).
+    #[serde(default)]
+    pub mark_tone: MarkTone,
+    /// Stroke style for fold, trim, and spine-bound guide lines (`solid`, `dashed`, or `dotted`).
+    #[serde(default)]
+    pub mark_line_style: MarkLineStyle,
     /// Needle-station and kettle-stitch sewing guides along the signature fold.
     #[serde(default)]
     pub sewing_marks: SewingMarksSpec,
@@ -775,10 +841,12 @@ impl Default for ImpositionSpec {
             sheet_margin_mm: 0.0,
             scaling_mode: ScalingMode::Original,
             page_positioning: PagePositioning::SpineAligned,
-            fold_marks: true,
+            fold_marks: false,
             trim_marks: false,
             collation_marks: true,
             spine_bounds_marks: false,
+            mark_tone: MarkTone::Black,
+            mark_line_style: MarkLineStyle::Solid,
             sewing_marks: SewingMarksSpec::default(),
             page_direction: PageDirection::Ltr,
             blank_placement: BlankPlacement::AllAtBack,
@@ -1521,6 +1589,65 @@ pub fn impose_folio_pdf(
     impose_pdf_with_options(source_pdf, spec, None)
 }
 
+/// Pre-parsed and sanitized source PDF ready for repeated single-signature or full-book
+/// imposition without re-parsing compressed streams and cross-reference tables on every call.
+pub struct LoadedPdf {
+    doc: Document,
+    all_source_page_ids: Vec<ObjectId>,
+    dangling_content_pages: HashSet<usize>,
+    sanitized_object_ids: HashSet<ObjectId>,
+    raw_len: usize,
+    missing_eof: bool,
+}
+
+impl LoadedPdf {
+    pub fn page_count(&self) -> usize {
+        self.all_source_page_ids.len()
+    }
+}
+
+/// Loads, decrypts, and sanitizes a PDF once so callers (such as batch signature ZIP export)
+/// can impose multiple signatures without re-parsing the full source PDF `N` times.
+pub fn load_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf, ImposeError> {
+    let mut doc = load_and_decrypt_pdf(source_pdf)?;
+    let page_map: BTreeMap<u32, ObjectId> = doc.get_pages();
+    if page_map.is_empty() {
+        return Err(ImposeError::EmptyDocument);
+    }
+
+    let initial_page_ids: Vec<ObjectId> = page_map.into_values().collect();
+    // Snapshot original object IDs, detect dangling /Contents refs for warnings, and rewrite
+    // every dangling indirect reference across the document to Null (ISO 32000-1 §7.3.10)
+    // BEFORE allocating any Form XObjects so damaged PDFs never collide with new objects or
+    // overflow `max_id` on huge dangling references (e.g. `u32::MAX 0 R`).
+    let original_object_ids: HashSet<ObjectId> = doc.objects.keys().copied().collect();
+    let dangling_content_pages: HashSet<usize> = initial_page_ids
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &pid)| page_has_dangling_contents(&doc, pid).then_some(idx))
+        .collect();
+    nullify_dangling_references(&mut doc, &original_object_ids);
+    let all_source_page_ids = if doc.max_id >= 1_000_000 {
+        doc.renumber_objects();
+        doc.get_pages().into_values().collect::<Vec<ObjectId>>()
+    } else {
+        doc.max_id = doc.objects.keys().map(|&(n, _)| n).max().unwrap_or(0);
+        initial_page_ids
+    };
+    let sanitized_object_ids: HashSet<ObjectId> = doc.objects.keys().copied().collect();
+    let tail = &source_pdf[source_pdf.len().saturating_sub(2048)..];
+    let missing_eof = !tail.windows(5).any(|w| w == b"%%EOF");
+
+    Ok(LoadedPdf {
+        doc,
+        all_source_page_ids,
+        dangling_content_pages,
+        sanitized_object_ids,
+        raw_len: source_pdf.len(),
+        missing_eof,
+    })
+}
+
 /// Pure-Rust vector PDF imposer with optional 1-based `signature_index` to export a single
 /// signature while preserving exact global page numbers, creep, and stepped collation positions.
 pub fn impose_pdf_with_options(
@@ -1529,14 +1656,20 @@ pub fn impose_pdf_with_options(
     signature_index: Option<usize>,
 ) -> Result<ImposedResult, ImposeError> {
     spec.validate().map_err(ImposeError::InvalidOption)?;
+    let loaded = load_pdf_for_imposition(source_pdf)?;
+    impose_loaded_pdf_with_options(&loaded, spec, signature_index)
+}
 
-    let mut doc = load_and_decrypt_pdf(source_pdf)?;
-    let page_map: BTreeMap<u32, ObjectId> = doc.get_pages();
-    if page_map.is_empty() {
-        return Err(ImposeError::EmptyDocument);
-    }
+/// Imposes a pre-loaded PDF (`load_pdf_for_imposition`) for all signatures or a single
+/// 1-based `signature_index`.
+pub fn impose_loaded_pdf_with_options(
+    loaded: &LoadedPdf,
+    spec: &ImpositionSpec,
+    signature_index: Option<usize>,
+) -> Result<ImposedResult, ImposeError> {
+    spec.validate().map_err(ImposeError::InvalidOption)?;
 
-    let all_source_page_ids: Vec<ObjectId> = page_map.into_values().collect();
+    let all_source_page_ids = &loaded.all_source_page_ids;
     let selected_indices: Vec<usize> = match spec.page_range.as_deref().map(str::trim) {
         Some(raw) if !raw.is_empty() => {
             parse_page_range(raw, all_source_page_ids.len()).map_err(ImposeError::InvalidOption)?
@@ -1568,28 +1701,9 @@ pub fn impose_pdf_with_options(
         signature_index,
     );
 
-    // Snapshot original object IDs, detect dangling /Contents refs for warnings, and rewrite
-    // every dangling indirect reference across the document to Null (ISO 32000-1 §7.3.10)
-    // BEFORE allocating any Form XObjects so damaged PDFs never collide with new objects or
-    // overflow `max_id` on huge dangling references (e.g. `u32::MAX 0 R`).
-    let original_object_ids: HashSet<ObjectId> = doc.objects.keys().copied().collect();
-    let dangling_content_pages: HashSet<usize> = all_source_page_ids
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, &pid)| page_has_dangling_contents(&doc, pid).then_some(idx))
-        .collect();
-    nullify_dangling_references(&mut doc, &original_object_ids);
-    let all_source_page_ids = if doc.max_id >= 1_000_000 {
-        doc.renumber_objects();
-        doc.get_pages().into_values().collect::<Vec<ObjectId>>()
-    } else {
-        doc.max_id = doc.objects.keys().map(|&(n, _)| n).max().unwrap_or(0);
-        all_source_page_ids
-    };
-    let sanitized_object_ids: HashSet<ObjectId> = doc.objects.keys().copied().collect();
+    let mut doc = loaded.doc.clone();
     let mut page_warnings: Vec<String> = Vec::new();
-    let tail = &source_pdf[source_pdf.len().saturating_sub(2048)..];
-    if !tail.windows(5).any(|w| w == b"%%EOF") {
+    if loaded.missing_eof {
         page_warnings.push(
             "source PDF is missing its %%EOF marker; cross-reference table was reconstructed and trailing pages may be incomplete"
                 .into(),
@@ -1597,11 +1711,28 @@ pub fn impose_pdf_with_options(
     }
 
     // 1. Convert each unique referenced source /Page into a Form XObject in-place (preserving shared font/image refs).
+    // When exporting a single signature, only convert the source pages that actually appear on its sheets.
+    let referenced_src_indices: Vec<usize> = if signature_index.is_some() {
+        let mut needed = BTreeSet::new();
+        for side in &sides {
+            for cell in &side.cells {
+                if let Some(logical_idx) = cell.page
+                    && let Some(&src_idx) = selected_indices.get(logical_idx)
+                {
+                    needed.insert(src_idx);
+                }
+            }
+        }
+        needed.into_iter().collect()
+    } else {
+        selected_indices.clone()
+    };
+
     let mut forms_by_source: BTreeMap<usize, FormPage> = BTreeMap::new();
-    for &src_idx in &selected_indices {
+    for src_idx in referenced_src_indices {
         if let std::collections::btree_map::Entry::Vacant(e) = forms_by_source.entry(src_idx) {
             let page_id = all_source_page_ids[src_idx];
-            if dangling_content_pages.contains(&src_idx) {
+            if loaded.dangling_content_pages.contains(&src_idx) {
                 page_warnings.push(format!(
                     "source PDF page {} referenced a missing content object and was rendered blank",
                     src_idx + 1
@@ -1611,7 +1742,7 @@ pub fn impose_pdf_with_options(
                 &mut doc,
                 page_id,
                 src_idx + 1,
-                &sanitized_object_ids,
+                &loaded.sanitized_object_ids,
                 &mut page_warnings,
             )?);
         }
@@ -1842,54 +1973,22 @@ pub fn impose_pdf_with_options(
 
     // Update catalog to point to our new imposed page tree and drop stale un-imposed outlines,
     // destinations, actions, and AcroForm references so orphaned source pages are pruned cleanly.
-    let catalog_id = doc
-        .trailer
-        .get(b"Root")
-        .and_then(Object::as_reference)
-        .map_err(|e| ImposeError::InvalidStructure(format!("missing PDF catalog: {e}")))?;
-    let mut names_ref_to_strip: Option<ObjectId> = None;
-    if let Ok(catalog) = doc.get_dictionary_mut(catalog_id) {
-        catalog.set("Pages", Object::Reference(pages_root_id));
-        catalog.set(
-            "ViewerPreferences",
-            Object::Dictionary(build_viewer_preferences(spec)),
-        );
-        catalog.remove(b"Outlines");
-        catalog.remove(b"StructTreeRoot");
-        catalog.remove(b"PageLabels");
-        catalog.remove(b"Dests");
-        catalog.remove(b"OpenAction");
-        catalog.remove(b"AcroForm");
-        match catalog.get_mut(b"Names") {
-            Ok(Object::Dictionary(names_dict)) => {
-                names_dict.remove(b"Dests");
-                if names_dict.is_empty() {
-                    catalog.remove(b"Names");
-                }
-            }
-            Ok(Object::Reference(id)) => {
-                names_ref_to_strip = Some(*id);
-            }
-            _ => {}
-        }
-    }
-    if let Some(names_id) = names_ref_to_strip {
-        let mut names_empty = false;
-        if let Ok(names_dict) = doc.get_dictionary_mut(names_id) {
-            names_dict.remove(b"Dests");
-            names_empty = names_dict.is_empty();
-        }
-        if names_empty && let Ok(catalog) = doc.get_dictionary_mut(catalog_id) {
-            catalog.remove(b"Names");
-        }
-    }
+    reparent_and_prune_catalog(
+        &mut doc,
+        pages_root_id,
+        Some(build_viewer_preferences(spec)),
+    )?;
 
     // Prune orphaned source /Page dictionaries and compact sparse object IDs so downstream
     // validators (Ghostscript, qpdf 12) accept partial/signature exports cleanly.
     doc.prune_objects();
     doc.renumber_objects();
 
-    let mut out = Vec::with_capacity(source_pdf.len() + sides.len() * 512);
+    let mut out = Vec::with_capacity(if signature_index.is_some() {
+        (loaded.raw_len / num_sigs.max(1)).max(16_384)
+    } else {
+        loaded.raw_len + sides.len() * 512
+    });
     doc.save_to(&mut out)?;
 
     let final_scale = reported_scale.unwrap_or(1.0);
@@ -1926,6 +2025,160 @@ pub fn impose_pdf_with_options(
         scale_factor: (final_scale * 10_000.0).round() / 10_000.0,
         warnings,
     })
+}
+
+/// Shared catalog cleanup used by both imposition and single-page extraction so stale
+/// `/Outlines`, `/Dests`, `/Names -> /Dests`, `/OpenAction`, and `/AcroForm` references
+/// can never keep pruned pages alive in the output PDF.
+fn reparent_and_prune_catalog(
+    doc: &mut Document,
+    pages_root_id: ObjectId,
+    viewer_prefs: Option<Dictionary>,
+) -> Result<(), ImposeError> {
+    let catalog_id = doc
+        .trailer
+        .get(b"Root")
+        .and_then(Object::as_reference)
+        .map_err(|e| ImposeError::InvalidStructure(format!("missing PDF catalog: {e}")))?;
+    let mut names_ref_to_strip: Option<ObjectId> = None;
+    if let Ok(catalog) = doc.get_dictionary_mut(catalog_id) {
+        catalog.set("Pages", Object::Reference(pages_root_id));
+        if let Some(vp) = viewer_prefs {
+            catalog.set("ViewerPreferences", Object::Dictionary(vp));
+        }
+        catalog.remove(b"Outlines");
+        catalog.remove(b"StructTreeRoot");
+        catalog.remove(b"PageLabels");
+        catalog.remove(b"Dests");
+        catalog.remove(b"OpenAction");
+        catalog.remove(b"AcroForm");
+        match catalog.get_mut(b"Names") {
+            Ok(Object::Dictionary(names_dict)) => {
+                names_dict.remove(b"Dests");
+                if names_dict.is_empty() {
+                    catalog.remove(b"Names");
+                }
+            }
+            Ok(Object::Reference(id)) => {
+                names_ref_to_strip = Some(*id);
+            }
+            _ => {}
+        }
+    }
+    if let Some(names_id) = names_ref_to_strip {
+        let mut names_empty = false;
+        if let Ok(names_dict) = doc.get_dictionary_mut(names_id) {
+            names_dict.remove(b"Dests");
+            names_empty = names_dict.is_empty();
+        }
+        if names_empty && let Ok(catalog) = doc.get_dictionary_mut(catalog_id) {
+            catalog.remove(b"Names");
+        }
+    }
+    Ok(())
+}
+
+/// Extracts an ordered subset of distinct 1-based pages from a PDF into a compact standalone PDF,
+/// preserving exact trim/media boxes, fonts, images, and vector streams for single-page test prints.
+pub fn extract_pdf_pages(
+    source_pdf: &[u8],
+    pages_1based: &[usize],
+) -> Result<Vec<u8>, ImposeError> {
+    if pages_1based.is_empty() {
+        return Err(ImposeError::InvalidOption(
+            "pages_1based must contain at least one page".into(),
+        ));
+    }
+    let loaded = load_pdf_for_imposition(source_pdf)?;
+    let mut doc = loaded.doc;
+    let all_page_ids = loaded.all_source_page_ids;
+    let total = all_page_ids.len();
+
+    let mut seen = HashSet::with_capacity(pages_1based.len());
+    let mut kept_ids = Vec::with_capacity(pages_1based.len());
+    for &p in pages_1based {
+        if p == 0 || p > total {
+            return Err(ImposeError::InvalidOption(format!(
+                "page {p} is out of bounds for document with {total} page(s)"
+            )));
+        }
+        if !seen.insert(p) {
+            return Err(ImposeError::InvalidOption(format!(
+                "duplicate page {p} in pages_1based"
+            )));
+        }
+        kept_ids.push(all_page_ids[p - 1]);
+    }
+
+    let pages_root_id = doc.new_object_id();
+    for &pid in &kept_ids {
+        // Materialize inherited /MediaBox, /CropBox, /Resources, /Rotate before reparenting,
+        // and drop interactive /Annots links that could pull pruned pages back into the file.
+        let inherited_media = resolve_inherited_entry(&doc, pid, b"MediaBox");
+        let inherited_crop = resolve_inherited_entry(&doc, pid, b"CropBox");
+        let inherited_res = resolve_inherited_entry(&doc, pid, b"Resources");
+        let inherited_rot = resolve_inherited_entry(&doc, pid, b"Rotate");
+        if let Ok(page_dict) = doc.get_dictionary_mut(pid) {
+            page_dict.set("Parent", Object::Reference(pages_root_id));
+            page_dict.remove(b"Annots");
+            if page_dict.get(b"MediaBox").is_err()
+                && let Some(v) = inherited_media
+            {
+                page_dict.set("MediaBox", v);
+            }
+            if page_dict.get(b"CropBox").is_err()
+                && let Some(v) = inherited_crop
+            {
+                page_dict.set("CropBox", v);
+            }
+            if page_dict.get(b"Resources").is_err()
+                && let Some(v) = inherited_res
+            {
+                page_dict.set("Resources", v);
+            }
+            if page_dict.get(b"Rotate").is_err()
+                && let Some(v) = inherited_rot
+            {
+                page_dict.set("Rotate", v);
+            }
+        }
+    }
+
+    let mut pages_dict = Dictionary::new();
+    pages_dict.set("Type", Object::Name(b"Pages".to_vec()));
+    pages_dict.set(
+        "Kids",
+        Object::Array(kept_ids.iter().copied().map(Object::Reference).collect()),
+    );
+    pages_dict.set("Count", Object::Integer(kept_ids.len() as i64));
+    doc.objects
+        .insert(pages_root_id, Object::Dictionary(pages_dict));
+
+    reparent_and_prune_catalog(&mut doc, pages_root_id, None)?;
+
+    doc.prune_objects();
+    doc.renumber_objects();
+
+    let mut out = Vec::with_capacity(16_384);
+    doc.save_to(&mut out)?;
+    Ok(out)
+}
+
+fn resolve_inherited_entry(doc: &Document, page_id: ObjectId, key: &[u8]) -> Option<Object> {
+    let mut cur = Some(page_id);
+    let mut depth = 0usize;
+    while let Some(id) = cur {
+        if depth > 32 {
+            break;
+        }
+        depth += 1;
+        let dict = doc.get_dictionary(id).ok()?;
+        if let Ok(val) = dict.get(key) {
+            return Some(val.clone());
+        }
+        cur = dict.get(b"Parent").ok().and_then(|o| o.as_reference().ok());
+    }
+    None
 }
 
 fn build_viewer_preferences(spec: &ImpositionSpec) -> Dictionary {
@@ -2451,7 +2704,16 @@ fn draw_print_marks(
     let (_, rows) = spec.format.grid_dims();
     let primary_fold_x = primary_spine_fold_x(spec, sheet_w);
     let mut drew_trim_marks = false;
-    ops.push_str("q 0 0 0 RG 0 0 0 rg 0.25 w\n");
+    let gray = spec.mark_tone.pdf_gray();
+    let dash_op = spec.mark_line_style.pdf_dash_op();
+    if spec.mark_tone == MarkTone::Black {
+        let _ = writeln!(ops, "q 0 0 0 RG 0 0 0 rg 0.25 w {dash_op}");
+    } else {
+        let _ = writeln!(
+            ops,
+            "q {gray:.2} {gray:.2} {gray:.2} RG {gray:.2} {gray:.2} {gray:.2} rg 0.25 w {dash_op}"
+        );
+    }
 
     if spec.fold_marks {
         // Place fold hairlines inside laser-printable margins (5.5..10.5 mm from sheet edges),
@@ -2625,6 +2887,7 @@ fn draw_print_marks(
     // Stepped spine collation mark on the OUTSIDE fold of each signature's outermost sheet (s == 0, front, bottom row).
     // Automatically scales bar height smoothly for large signature counts so neighboring bars never overlap.
     if spec.collation_marks && !side.is_back && side.sheet_in_sig == 0 {
+        ops.push_str("[] 0 d\n");
         let (seg_bot, seg_top) =
             placed_row_vertical_span(spec, 0, rows, cell_h, avail_h, margin_pt, placed_h);
         let seg_h = (seg_top - seg_bot).max(12.0 * MM_TO_PT);
@@ -2751,9 +3014,11 @@ fn draw_sewing_marks(
     let stations = spec.sewing_marks.stations.clamp(2, MAX_SEWING_STATIONS);
     let tape_pt = spec.sewing_marks.tape_width_mm * MM_TO_PT;
     let tick_half = 1.4 * MM_TO_PT;
+    let subtle_tick_half = 1.15 * MM_TO_PT;
     let dot_r = 0.42 * MM_TO_PT;
+    let micro_dot_r = 0.28 * MM_TO_PT;
 
-    ops.push_str("0.35 w\n");
+    ops.push_str("[] 0 d 0.35 w\n");
     for (fx, seg_bot, seg_top) in segments {
         let seg_h = seg_top - seg_bot;
         if seg_h < 8.0 * MM_TO_PT {
@@ -2777,18 +3042,42 @@ fn draw_sewing_marks(
         }
 
         for y in ys {
-            let _ = writeln!(
-                ops,
-                "{:.3} {:.3} m {:.3} {:.3} l S {:.3} {:.3} {:.3} {:.3} re f",
-                fx - tick_half,
-                y,
-                fx + tick_half,
-                y,
-                fx - dot_r,
-                y - dot_r,
-                dot_r * 2.0,
-                dot_r * 2.0
-            );
+            match spec.sewing_marks.style {
+                SewingMarkStyle::Crosshair => {
+                    let _ = writeln!(
+                        ops,
+                        "{:.3} {:.3} m {:.3} {:.3} l S {:.3} {:.3} {:.3} {:.3} re f",
+                        fx - tick_half,
+                        y,
+                        fx + tick_half,
+                        y,
+                        fx - dot_r,
+                        y - dot_r,
+                        dot_r * 2.0,
+                        dot_r * 2.0
+                    );
+                }
+                SewingMarkStyle::Tick => {
+                    let _ = writeln!(
+                        ops,
+                        "0.3 w {:.3} {:.3} m {:.3} {:.3} l S",
+                        fx - subtle_tick_half,
+                        y,
+                        fx + subtle_tick_half,
+                        y
+                    );
+                }
+                SewingMarkStyle::MicroDot => {
+                    let _ = writeln!(
+                        ops,
+                        "{:.3} {:.3} {:.3} {:.3} re f",
+                        fx - micro_dot_r,
+                        y - micro_dot_r,
+                        micro_dot_r * 2.0,
+                        micro_dot_r * 2.0
+                    );
+                }
+            }
         }
     }
 }

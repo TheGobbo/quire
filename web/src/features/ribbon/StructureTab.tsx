@@ -34,6 +34,7 @@ export function StructureTab() {
     ungroupLiterary,
     updateNode,
     excludeBoilerplate,
+    toggleNodeExcluded,
   } = useStudio();
 
   const [groupOpen, setGroupOpen] = useState(false);
@@ -45,6 +46,8 @@ export function StructureTab() {
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameTitle, setRenameTitle] = useState('');
   const [renameKind, setRenameKind] = useState<NodeKind>('chapter');
+  const [renameIncluded, setRenameIncluded] = useState(true);
+  const [renameInitialIncluded, setRenameInitialIncluded] = useState(true);
 
   const hasProject = Boolean(structure);
   const selectedNode = useMemo(
@@ -84,6 +87,13 @@ export function StructureTab() {
     if (!selectedNode) return;
     setRenameTitle(selectedNode.title);
     setRenameKind(selectedNode.kind);
+    const assigned = new Set<number>();
+    for (const v of structure?.volumes ?? []) {
+      for (const nid of v.node_ids ?? []) assigned.add(nid);
+    }
+    const currentlyIncluded = assigned.size === 0 || assigned.has(selectedNode.id);
+    setRenameIncluded(currentlyIncluded);
+    setRenameInitialIncluded(currentlyIncluded);
     setRenameOpen(true);
   };
 
@@ -347,6 +357,9 @@ export function StructureTab() {
               onClick={async () => {
                 if (selectedNodeId !== null) {
                   await updateNode(selectedNodeId, renameTitle.trim() || undefined, renameKind);
+                  if (!isSelectedContainer && renameIncluded !== renameInitialIncluded) {
+                    await toggleNodeExcluded(selectedNodeId);
+                  }
                   setRenameOpen(false);
                 }
               }}
@@ -376,6 +389,14 @@ export function StructureTab() {
             { value: 'back_matter', label: 'Back Matter' },
           ]}
         />
+        {!isSelectedContainer && (
+          <QCheckbox
+            label={t('structure.includeInPrint')}
+            checked={renameIncluded}
+            testId="rename-node-include"
+            onChange={setRenameIncluded}
+          />
+        )}
       </QDialog>
     </>
   );

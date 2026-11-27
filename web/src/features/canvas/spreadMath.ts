@@ -173,3 +173,59 @@ export function encodeOutputSide(
   }
   return s * 2 + (side === 'back' ? 1 : 0);
 }
+
+/**
+ * Resolves a 1-based page-range expression (e.g. `"10-20, 25"`) against `totalPages` into
+ * the ordered list of selected source page numbers. Falls back to `1..totalPages` on empty or
+ * invalid input (matching engine parsing in `impose.rs`).
+ */
+export function resolveSelectedPages(
+  pageRange: string | null | undefined,
+  totalPages: number,
+): number[] {
+  const all = () => Array.from({ length: totalPages }, (_, idx) => idx + 1);
+  const trimmed = pageRange?.trim();
+  if (!trimmed || totalPages <= 0) return all();
+  const selected: number[] = [];
+  for (const rawSeg of trimmed.split(',')) {
+    const seg = rawSeg.trim();
+    if (!seg) return all();
+    if (seg.includes('-')) {
+      const parts = seg.split('-');
+      if (parts.length !== 2) return all();
+      const startStr = parts[0].trim();
+      const endStr = parts[1].trim();
+      if (!/^\d+$/.test(startStr)) return all();
+      const start = Number(startStr);
+      const end = endStr === '' ? totalPages : /^\d+$/.test(endStr) ? Number(endStr) : NaN;
+      if (!Number.isInteger(end) || start < 1 || end < start || end > totalPages) return all();
+      for (let p = start; p <= end; p++) selected.push(p);
+    } else {
+      if (!/^\d+$/.test(seg)) return all();
+      const n = Number(seg);
+      if (n < 1 || n > totalPages) return all();
+      selected.push(n);
+    }
+  }
+  return selected.length > 0 ? selected : all();
+}
+
+/** Formats an ordered list of 1-based page numbers into compact runs (e.g. `"pp. 10–20, 25"`). */
+export function formatPageRuns(pages: number[]): string {
+  if (pages.length === 0) return '';
+  const runs: string[] = [];
+  let start = pages[0];
+  let prev = pages[0];
+  for (let i = 1; i < pages.length; i++) {
+    const p = pages[i];
+    if (p === prev + 1) {
+      prev = p;
+    } else {
+      runs.push(start === prev ? `${start}` : `${start}–${prev}`);
+      start = p;
+      prev = p;
+    }
+  }
+  runs.push(start === prev ? `${start}` : `${start}–${prev}`);
+  return runs.length === 1 && !runs[0].includes('–') ? `p. ${runs[0]}` : `pp. ${runs.join(', ')}`;
+}

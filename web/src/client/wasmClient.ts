@@ -59,6 +59,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   private worker: Worker | null = null;
   private initPromise: Promise<RuntimeInfo> | null = null;
   private memoryProfile: MemoryProfile = 'balanced';
+  private maxCompilePagesOverride: number | null = null;
   private seq = 1;
   private pending = new Map<number, PendingCall>();
   private fatalListeners = new Set<(rawError: string) => void>();
@@ -143,6 +144,9 @@ export class WasmWorkerQuireClient implements QuireClient {
       this.info = { ...this.info, version: res.version };
       if (this.memoryProfile !== 'balanced') {
         await this.rawCall('setMemoryProfile', [this.memoryProfile]);
+      }
+      if (this.maxCompilePagesOverride !== null) {
+        await this.rawCall('setMaxCompilePagesOverride', [this.maxCompilePagesOverride]);
       }
       const saved = await loadBrowserAssets();
       if (saved.length > 0) {
@@ -317,6 +321,17 @@ export class WasmWorkerQuireClient implements QuireClient {
     }
   }
 
+  async setMaxCompilePagesOverride(maxPages: number | null): Promise<void> {
+    this.maxCompilePagesOverride = maxPages;
+    if (this.worker) {
+      await this.call('setMaxCompilePagesOverride', [maxPages]);
+    }
+  }
+
+  toggleNodeExcluded(nodeId: number): Promise<boolean> {
+    return this.call('toggleNodeExcluded', [nodeId]);
+  }
+
   setTypography(volumeId: number, patch: TypographyPatch): Promise<VolumeSettingsView> {
     return this.call('setTypography', [volumeId, patch]);
   }
@@ -338,8 +353,10 @@ export class WasmWorkerQuireClient implements QuireClient {
     volumeId: number,
     nodeId?: number,
     maxPages = 4,
+    pageOffset = 0,
+    allowUnassigned = false,
   ): Promise<ChapterPreview> {
-    return this.call('previewChapterSvg', [volumeId, nodeId, maxPages]);
+    return this.call('previewChapterSvg', [volumeId, nodeId, maxPages, pageOffset, allowUnassigned]);
   }
 
   compileBook(
@@ -358,6 +375,17 @@ export class WasmWorkerQuireClient implements QuireClient {
 
   calibrationSheetPdf(volumeId?: number): Promise<Uint8Array> {
     return this.call('calibrationSheetPdf', [volumeId]);
+  }
+
+  exportAllSignaturesZip(volumeId: number): Promise<Uint8Array> {
+    return this.call('exportAllSignaturesZip', [volumeId]);
+  }
+
+  exportTestPrintPdf(
+    volumeId: number,
+    opts: { nodeId?: number; page: number; imposedSheet: boolean },
+  ): Promise<Uint8Array> {
+    return this.call('exportTestPrintPdf', [volumeId, opts.nodeId, opts.page, opts.imposedSheet]);
   }
 
   exportProjectArchive(): Promise<Uint8Array> {

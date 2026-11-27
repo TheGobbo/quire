@@ -20,19 +20,32 @@ export interface OversizeInfo {
 
 /** Size check for the active physical volume against the single-compile limits. */
 export function useOversizeInfo(): OversizeInfo | null {
-  const { structure, activeVolumeId, lastError, memoryProfile } = useStudio();
+  const { structure, activeVolumeId, lastError, memoryProfile, maxCompilePagesOverride } =
+    useStudio();
   if (structure?.source_kind === 'pdf') return null;
+  if (maxCompilePagesOverride === 0) return null;
   const vol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
   const fromError = lastError ? parseOversizeError(lastError) : null;
   const errorForVol = fromError && fromError.volumeId === activeVolumeId ? fromError : null;
   const limits = MEMORY_PROFILE_LIMITS[memoryProfile];
-  const maxWords = errorForVol?.maxWords ?? limits.maxWords;
-  const maxPages = errorForVol?.maxPages ?? limits.maxPages;
-  const words = vol?.word_count ?? errorForVol?.words ?? 0;
-  const pages = vol?.estimated_pages ?? errorForVol?.estimatedPages ?? 0;
-  const oversize = Boolean(errorForVol) || words > maxWords || pages > maxPages;
+  const overridePages =
+    maxCompilePagesOverride !== null && maxCompilePagesOverride > 0
+      ? Math.max(100, maxCompilePagesOverride)
+      : null;
+  // Ignore an older oversize error if the user has since raised the limit above its threshold.
+  const errorStillApplies =
+    errorForVol !== null &&
+    (overridePages === null || errorForVol.maxPages >= overridePages);
+  const activeError = errorStillApplies ? errorForVol : null;
+  const maxPages = activeError?.maxPages ?? overridePages ?? limits.maxPages;
+  const maxWords =
+    activeError?.maxWords ??
+    (overridePages !== null ? Math.max(limits.maxWords, overridePages * 350) : limits.maxWords);
+  const words = vol?.word_count ?? activeError?.words ?? 0;
+  const pages = vol?.estimated_pages ?? activeError?.estimatedPages ?? 0;
+  const oversize = Boolean(activeError) || words > maxWords || pages > maxPages;
   if (!structure || !oversize) return null;
-  return { key: `${activeVolumeId}:${words}`, words, pages, maxWords, maxPages };
+  return { key: `${activeVolumeId}:${words}:${maxPages}`, words, pages, maxWords, maxPages };
 }
 
 /**
@@ -46,6 +59,7 @@ export function OversizeGuidance() {
     activeVolumeId,
     openAutoSplit,
     setExplicitSplitsOpen,
+    setSettingsOpen,
     dismissedOversize,
     setDismissedOversize,
   } = useStudio();
@@ -126,6 +140,14 @@ export function OversizeGuidance() {
           onClick={() => setExplicitSplitsOpen(true)}
         >
           {t('oversize.editSplits')}
+        </button>
+        <button
+          type="button"
+          className={styles.textLink}
+          data-testid="oversize-open-settings"
+          onClick={() => setSettingsOpen(true)}
+        >
+          {t('oversize.raiseLimit')}
         </button>
       </div>
     </section>

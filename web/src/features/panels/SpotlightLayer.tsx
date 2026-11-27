@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useStudio } from '@/state/studioStore';
-import { useTopLayer } from '@/ui';
+import { scrollElementIntoContainer, useTopLayer } from '@/ui';
 import styles from '@/components/studio.module.css';
 
 interface RingBox {
@@ -32,7 +32,7 @@ export function SpotlightLayer() {
       const el = document.querySelector(spotlight.selector);
       if (el && !focusedTarget) {
         focusedTarget = true;
-        el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        scrollElementIntoContainer(el, { block: 'nearest' });
         if (el instanceof HTMLElement) {
           el.focus({ preventScroll: true });
         }

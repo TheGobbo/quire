@@ -1,4 +1,4 @@
-import { Play, SlidersHorizontal } from '@/ui/icons';
+import { Play, RotateCcw, SlidersHorizontal, Sparkles } from '@/ui/icons';
 import { useState } from 'react';
 import type {
   BookDiagnostics,
@@ -165,6 +165,14 @@ function BookOptionsPreview({
     const hasDropCap = layout.drop_cap.mode !== 'none';
     const dcLines =
       layout.drop_cap.mode === 'none' ? 0 : Math.max(2, Math.min(5, layout.drop_cap.lines));
+    const dcGapPx =
+      layout.drop_cap.mode === 'none'
+        ? 0
+        : Math.round(Math.max(2, Math.min(20, layout.drop_cap.gap_mm * 2.5)));
+    const dcFont =
+      layout.drop_cap.mode === 'typographic' && layout.drop_cap.font_family
+        ? `"${layout.drop_cap.font_family}", Georgia, serif`
+        : 'Georgia, serif';
 
     return (
       <g key={side}>
@@ -283,7 +291,7 @@ function BookOptionsPreview({
                         fontSize={dcLines * 11.5}
                         fontWeight={700}
                         fill={ACCENT}
-                        fontFamily="Georgia, serif"
+                        fontFamily={dcFont}
                       >
                         O
                       </text>
@@ -291,7 +299,7 @@ function BookOptionsPreview({
                     <g fill={INK_SUB} opacity={0.78}>
                       {Array.from({ length: Math.min(5, dcLines + 2) }, (_, idx) => {
                         const beside = idx < dcLines;
-                        const dx = beside ? dcLines * 10 + 7 : 0;
+                        const dx = beside ? dcLines * 10 + dcGapPx : 0;
                         const y = bodyY + 4 + idx * 10;
                         if (y > 218) return null;
                         return (
@@ -299,7 +307,7 @@ function BookOptionsPreview({
                             key={idx}
                             x={x + 20 + dx}
                             y={y}
-                            width={Math.max(40, 128 - dx - (idx === dcLines + 1 ? 26 : 0))}
+                            width={Math.max(36, 128 - dx - (idx === dcLines + 1 ? 26 : 0))}
                             height={3.8}
                             rx={1.5}
                           />
@@ -332,12 +340,12 @@ function BookOptionsPreview({
                       x={x + 84}
                       y={bodyY + 62}
                       textAnchor="middle"
-                      fontSize={12}
+                      fontSize={layout.scene_break_asset ? 10 : 12}
                       fill={ACCENT}
                       fontFamily="Georgia, serif"
                     >
                       {layout.scene_break_asset
-                        ? '✦'
+                        ? `✦ ${truncateEllipsis(layout.scene_break_asset, 14)} ✦`
                         : layout.scene_break_glyph.trim() || '* * *'}
                     </text>
                     <g fill={INK_SUB} opacity={0.74}>
@@ -386,39 +394,55 @@ function BookOptionsPreview({
     return (
       <g>
         <rect x={titlePageX} y={10} width={168} height={244} rx={3} fill={PAPER} stroke={PAPER_STROKE} strokeWidth={1.2} />
-        {titleLines.map((line, i) => (
+        {layout.include_title_page ? (
+          <>
+            {titleLines.map((line, i) => (
+              <text
+                key={i}
+                x={titlePageX + 84}
+                y={titleStartY + i * 16}
+                textAnchor="middle"
+                fontSize={11.5}
+                fontWeight={700}
+                fill={INK}
+                fontFamily="Georgia, serif"
+              >
+                {line}
+              </text>
+            ))}
+            <line
+              x1={titlePageX + 54}
+              y1={titleStartY + titleLines.length * 16 + 2}
+              x2={titlePageX + 114}
+              y2={titleStartY + titleLines.length * 16 + 2}
+              stroke={RULE}
+              strokeWidth={1}
+            />
+            <text
+              x={titlePageX + 84}
+              y={titleStartY + titleLines.length * 16 + 18}
+              textAnchor="middle"
+              fontSize={9}
+              fill={INK_SUB}
+              fontStyle="italic"
+              fontFamily="Georgia, serif"
+            >
+              Title Page
+            </text>
+          </>
+        ) : (
           <text
-            key={i}
             x={titlePageX + 84}
-            y={titleStartY + i * 16}
+            y={136}
             textAnchor="middle"
-            fontSize={11.5}
-            fontWeight={700}
-            fill={INK}
+            fontSize={10.5}
+            fill={INK_FAINT}
+            fontStyle="italic"
             fontFamily="Georgia, serif"
           >
-            {line}
+            Title page off
           </text>
-        ))}
-        <line
-          x1={titlePageX + 54}
-          y1={titleStartY + titleLines.length * 16 + 2}
-          x2={titlePageX + 114}
-          y2={titleStartY + titleLines.length * 16 + 2}
-          stroke={RULE}
-          strokeWidth={1}
-        />
-        <text
-          x={titlePageX + 84}
-          y={titleStartY + titleLines.length * 16 + 18}
-          textAnchor="middle"
-          fontSize={9}
-          fill={INK_SUB}
-          fontStyle="italic"
-          fontFamily="Georgia, serif"
-        >
-          {layout.include_title_page ? 'Title Page' : 'Half-Title'}
-        </text>
+        )}
 
         <rect x={tocPageX} y={10} width={168} height={244} rx={3} fill={PAPER} stroke={PAPER_STROKE} strokeWidth={1.2} />
         <text
@@ -515,22 +539,24 @@ function BookOptionsPreview({
         />
       </div>
 
-      <svg
-        viewBox="0 0 378 264"
-        className={styles.bookOptSvgLarge}
-        role="img"
-        aria-label={t('bookOpt.previewLabel')}
-      >
-        {mode === 'toc' ? (
-          renderTocPreview()
-        ) : (
-          <>
-            {renderSpreadPage('left', leftPageNum, chapterOnLeft && !leftIsBlank, leftIsBlank)}
-            {renderSpreadPage('right', rightPageNum, !chapterOnLeft && !rightIsBlank, rightIsBlank)}
-            <line x1={189} y1={10} x2={189} y2={254} stroke="#8f8578" strokeWidth={1.4} />
-          </>
-        )}
-      </svg>
+      <div className={styles.bookOptPreviewStage}>
+        <svg
+          viewBox="0 0 378 264"
+          className={styles.bookOptSvgLarge}
+          role="img"
+          aria-label={t('bookOpt.previewLabel')}
+        >
+          {mode === 'toc' ? (
+            renderTocPreview()
+          ) : (
+            <>
+              {renderSpreadPage('left', leftPageNum, chapterOnLeft && !leftIsBlank, leftIsBlank)}
+              {renderSpreadPage('right', rightPageNum, !chapterOnLeft && !rightIsBlank, rightIsBlank)}
+              <line x1={189} y1={10} x2={189} y2={254} stroke="#8f8578" strokeWidth={1.4} />
+            </>
+          )}
+        </svg>
+      </div>
 
       <div className={styles.bookOptChips}>
         <QBadge tone="neutral">
@@ -567,6 +593,7 @@ export function TypesetTab() {
     tourStep,
     bookOptionsOpen,
     setBookOptionsOpen,
+    setAssetsOpen,
     updateTypography,
     compileActiveVolume,
   } = useStudio();
@@ -862,14 +889,41 @@ export function TypesetTab() {
         size="xl"
         testId="typeset-craft-dialog"
         footer={
-          <QButton
-            variant="primary"
-            size="sm"
-            ariaLabel="Close Book Options"
-            onClick={() => setBookOptionsOpen(false)}
-          >
-            {t('common.close')}
-          </QButton>
+          <div className={styles.dialogFooterSpread}>
+            <QButton
+              variant="ghost"
+              size="sm"
+              icon={<RotateCcw size={13} />}
+              testId="book-options-reset"
+              onClick={() =>
+                void updateTypography({
+                  chapter_start: 'recto',
+                  chapter_heading_style: 'centered',
+                  page_direction: 'ltr',
+                  text_direction: 'ltr',
+                  folio_position: 'bottom_center',
+                  scene_break_glyph: '* * *',
+                  scene_break_asset: null,
+                  chapter_top_space_mm: 14,
+                  chapter_break_space_mm: 12,
+                  drop_cap: { mode: 'none' },
+                  running_headers: true,
+                  include_title_page: true,
+                  toc: { enabled: false, title: 'Contents', style: 'classic', depth: 1 },
+                })
+              }
+            >
+              {t('bookOpt.resetDefaults')}
+            </QButton>
+            <QButton
+              variant="primary"
+              size="sm"
+              ariaLabel="Close Book Options"
+              onClick={() => setBookOptionsOpen(false)}
+            >
+              {t('common.close')}
+            </QButton>
+          </div>
         }
       >
         {layout && toc && (
@@ -1147,6 +1201,22 @@ export function TypesetTab() {
                     ]}
                   />
                 )}
+
+                <div className={styles.bookOptAssetsBanner}>
+                  <span>{t('bookOpt.customAssetsBanner')}</span>
+                  <QButton
+                    variant="secondary"
+                    size="xs"
+                    icon={<Sparkles size={12} />}
+                    testId="book-options-open-assets"
+                    onClick={() => {
+                      setBookOptionsOpen(false);
+                      setAssetsOpen(true);
+                    }}
+                  >
+                    {t('bookOpt.manageAssets')}
+                  </QButton>
+                </div>
               </div>
 
               <div className={styles.bookOptSection}>
@@ -1165,7 +1235,11 @@ export function TypesetTab() {
                     label={t('typeset.titlePage')}
                     title={t('bookOpt.titlePageHint')}
                     checked={layout.include_title_page}
-                    onChange={(include_title_page) => void updateTypography({ include_title_page })}
+                    testId="switch-title-page"
+                    onChange={(include_title_page) => {
+                      setPreviewMode('toc');
+                      void updateTypography({ include_title_page });
+                    }}
                   />
                   <QSwitch
                     label={t('typeset.toc')}

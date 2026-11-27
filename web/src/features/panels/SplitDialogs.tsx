@@ -41,6 +41,7 @@ function AutoSplitDialog({
   const [titlePrefix, setTitlePrefix] = useState(structure.title);
   const [subtitlePattern, setSubtitlePattern] = useState('Book {n}');
   const [respectContainers, setRespectContainers] = useState(false);
+  const [groupLiteraryBooks, setGroupLiteraryBooks] = useState(false);
 
   return (
     <QDialog
@@ -66,6 +67,7 @@ function AutoSplitDialog({
                 titlePrefix: titlePrefix.trim() || undefined,
                 subtitlePattern: subtitlePattern.trim() || undefined,
                 respectContainers,
+                groupLiteraryBooks,
               });
             }}
           >
@@ -104,6 +106,12 @@ function AutoSplitDialog({
         checked={respectContainers}
         testId="auto-split-respect-containers"
         onChange={setRespectContainers}
+      />
+      <QCheckbox
+        label={t('structure.groupLiteraryBooks')}
+        checked={groupLiteraryBooks}
+        testId="auto-split-group-books"
+        onChange={setGroupLiteraryBooks}
       />
     </QDialog>
   );

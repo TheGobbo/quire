@@ -1,59 +1,16 @@
-import { Book, FileText, FolderTree, Layers } from '@/ui/icons';
-import { useMemo, useState } from 'react';
+import { Book, Eye, EyeOff, FileText, FolderTree, Layers } from '@/ui/icons';
+import { Fragment, useMemo, useState } from 'react';
 import type { NodeSummary } from '@/client/types';
-import { encodeOutputSide } from '@/features/canvas/spreadMath';
+import {
+  encodeOutputSide,
+  formatPageRuns,
+  resolveSelectedPages,
+} from '@/features/canvas/spreadMath';
 import { useI18n } from '@/i18n';
 import { findAncestorIds } from '@/state/structureTree';
 import { type LeftPaneTab, useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './studio.module.css';
-
-function resolveSelectedPdfPages(pageRange: string | null | undefined, totalPages: number): number[] {
-  const all = () => Array.from({ length: totalPages }, (_, idx) => idx + 1);
-  const trimmed = pageRange?.trim();
-  if (!trimmed || totalPages <= 0) return all();
-  const selected: number[] = [];
-  for (const rawSeg of trimmed.split(',')) {
-    const seg = rawSeg.trim();
-    if (!seg) return all();
-    if (seg.includes('-')) {
-      const parts = seg.split('-');
-      if (parts.length !== 2) return all();
-      const startStr = parts[0].trim();
-      const endStr = parts[1].trim();
-      if (!/^\d+$/.test(startStr)) return all();
-      const start = Number(startStr);
-      const end = endStr === '' ? totalPages : /^\d+$/.test(endStr) ? Number(endStr) : NaN;
-      if (!Number.isInteger(end) || start < 1 || end < start || end > totalPages) return all();
-      for (let p = start; p <= end; p++) selected.push(p);
-    } else {
-      if (!/^\d+$/.test(seg)) return all();
-      const n = Number(seg);
-      if (n < 1 || n > totalPages) return all();
-      selected.push(n);
-    }
-  }
-  return selected.length > 0 ? selected : all();
-}
-
-function formatPageRuns(pages: number[]): string {
-  if (pages.length === 0) return '';
-  const runs: string[] = [];
-  let start = pages[0];
-  let prev = pages[0];
-  for (let i = 1; i < pages.length; i++) {
-    const p = pages[i];
-    if (p === prev + 1) {
-      prev = p;
-    } else {
-      runs.push(start === prev ? `${start}` : `${start}–${prev}`);
-      start = p;
-      prev = p;
-    }
-  }
-  runs.push(start === prev ? `${start}` : `${start}–${prev}`);
-  return `pp. ${runs.join(', ')}`;
-}
 
 export function LeftPane() {
   const { t, tp, formatNumber } = useI18n();
@@ -73,6 +30,7 @@ export function LeftPane() {
     setActiveSheetIndex,
     selectNode,
     selectVolume,
+    toggleNodeExcluded,
     loadMoreTreeNodes,
   } = useStudio();
 
@@ -108,57 +66,140 @@ export function LeftPane() {
     [structure?.boilerplate_candidates],
   );
 
-  // Map first_node of each physical volume so inline split boundaries appear inside the Literary Tree.
+  const assignedNodeIds = useMemo(() => {
+    const set = new Set<number>();
+    for (const v of structure?.volumes ?? []) {
+      for (const nid of v.node_ids ?? []) set.add(nid);
+    }
+    return set;
+  }, [structure?.volumes]);
+
+  // Map each volume's boundary onto the outermost tree node whose first leaf starts that volume
+  // so inline volume headers stay visible even when Literary Book containers are collapsed.
   const volumeStartByNode = useMemo(() => {
-    const map = new Map<number, number>();
+    const firstLeafOf = (node: NodeSummary): number | null => {
+      if (node.children.length === 0) return node.id;
+      for (const ch of node.children) {
+        const found = firstLeafOf(ch);
+        if (found !== null) return found;
+      }
+      return null;
+    };
+    const byFirstLeaf = new Map<number, { id: number; label: string }>();
     for (const v of structure?.volumes ?? []) {
       if (v.first_node !== null && v.first_node !== undefined) {
-        map.set(v.first_node, v.volume_id);
+        byFirstLeaf.set(v.first_node, {
+          id: v.volume_id,
+          label: v.subtitle?.trim() ? `Vol ${v.volume_id} · ${v.subtitle}` : `Vol ${v.volume_id}`,
+        });
       }
     }
+    const map = new Map<number, { id: number; label: string }>();
+    const claimed = new Set<number>();
+    const walk = (nodes: NodeSummary[]) => {
+      for (const n of nodes) {
+        const leaf = firstLeafOf(n);
+        if (leaf !== null && byFirstLeaf.has(leaf) && !claimed.has(leaf)) {
+          map.set(n.id, byFirstLeaf.get(leaf)!);
+          claimed.add(leaf);
+        }
+        if (n.children.length > 0) walk(n.children);
+      }
+    };
+    walk(structure?.tree ?? []);
     return map;
-  }, [structure?.volumes]);
+  }, [structure?.tree, structure?.volumes]);
+
+  const multiVol = (structure?.volumes.length ?? 0) > 1;
 
   const renderNodes = (nodes: NodeSummary[]) =>
     nodes.map((node) => {
       const isContainer = node.children.length > 0;
       const isBoilerplate = boilerplateIds.has(node.id);
+      const isExcluded = !isContainer && assignedNodeIds.size > 0 && !assignedNodeIds.has(node.id);
       const volStart = volumeStartByNode.get(node.id);
       return (
-        <QTreeItem
-          key={node.id}
-          value={String(node.id)}
-          label={node.title}
-          active={selectedNodeId === node.id}
-          testId={`tree-node-${node.id}`}
-          leading={
-            isContainer ? (
-              <FolderTree size={13} aria-hidden="true" />
-            ) : (
-              <FileText size={13} aria-hidden="true" />
-            )
-          }
-          trailing={
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              {volStart !== undefined && (structure?.volumes.length ?? 0) > 1 && (
-                <>
-                  <span className="q-sr-only"> · </span>
-                  <QBadge tone="accent">{t('pane.volBadge', { id: volStart })}</QBadge>
-                </>
-              )}
-              {isBoilerplate && (
-                <>
-                  <span className="q-sr-only"> · </span>
-                  <QBadge tone="warn">{t('pane.boilerplateTag')}</QBadge>
-                </>
-              )}
-              <span className="q-sr-only"> · </span>
-              <span className={styles.nodeMeta}>{formatNumber(node.word_count, 0)}</span>
-            </span>
-          }
-        >
-          {isContainer ? renderNodes(node.children) : undefined}
-        </QTreeItem>
+        <Fragment key={node.id}>
+          {volStart && multiVol && (
+            <button
+              type="button"
+              className={`${styles.treeVolumeDivider} ${
+                volStart.id === activeVolumeId ? styles.treeVolumeDividerActive : ''
+              }`}
+              data-testid={`tree-vol-divider-${volStart.id}`}
+              onClick={() => void selectVolume(volStart.id)}
+            >
+              <Book size={11} aria-hidden="true" />
+              <span>{volStart.label}</span>
+            </button>
+          )}
+          <QTreeItem
+            value={String(node.id)}
+            label={node.title}
+            active={selectedNodeId === node.id}
+            testId={`tree-node-${node.id}`}
+            leading={
+              isContainer ? (
+                <FolderTree size={13} aria-hidden="true" />
+              ) : (
+                <span style={isExcluded ? { opacity: 0.45, display: 'inline-flex' } : { display: 'inline-flex' }}>
+                  <FileText size={13} aria-hidden="true" />
+                </span>
+              )
+            }
+            trailing={
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                {isExcluded && (
+                  <>
+                    <span className="q-sr-only"> · </span>
+                    <QBadge tone="neutral" testId={`excluded-badge-${node.id}`}>
+                      {t('pane.excludedTag')}
+                    </QBadge>
+                  </>
+                )}
+                {isBoilerplate && !isExcluded && (
+                  <>
+                    <span className="q-sr-only"> · </span>
+                    <QBadge tone="warn">{t('pane.boilerplateTag')}</QBadge>
+                  </>
+                )}
+                <span className="q-sr-only"> · </span>
+                <span className={styles.nodeMeta} style={isExcluded ? { opacity: 0.5 } : undefined}>
+                  {formatNumber(node.word_count, 0)}
+                </span>
+                {!isContainer && (
+                  <button
+                    type="button"
+                    className={`${styles.treeExcludeBtn} ${isExcluded ? styles.treeExcludeBtnActive : ''}`}
+                    aria-label={
+                      isExcluded
+                        ? t('pane.includeChapterAria', { title: node.title })
+                        : t('pane.excludeChapterAria', { title: node.title })
+                    }
+                    title={isExcluded ? t('pane.includeChapterTip') : t('pane.excludeChapterTip')}
+                    data-testid={`toggle-exclude-${node.id}`}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void toggleNodeExcluded(node.id);
+                      }
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void toggleNodeExcluded(node.id);
+                    }}
+                  >
+                    {isExcluded ? <EyeOff size={12} aria-hidden="true" /> : <Eye size={12} aria-hidden="true" />}
+                  </button>
+                )}
+              </span>
+            }
+          >
+            {isContainer ? renderNodes(node.children) : undefined}
+          </QTreeItem>
+        </Fragment>
       );
     });
 
@@ -176,7 +217,7 @@ export function LeftPane() {
     const pps = pdfSigPlan?.pages_per_sheet ?? 4;
     const contentOffset =
       (pdfSigPlan?.front_flyleaf_pages ?? 0) + (pdfSigPlan?.leading_blank_pages ?? 0);
-    const selectedSourcePages = resolveSelectedPdfPages(imp?.page_range, info.page_count);
+    const selectedSourcePages = resolveSelectedPages(imp?.page_range, info.page_count);
     const totalLogical = Math.min(
       pdfSigPlan?.logical_pages ?? selectedSourcePages.length,
       selectedSourcePages.length,

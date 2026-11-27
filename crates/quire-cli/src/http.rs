@@ -662,6 +662,9 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
         ("POST", "/api/upload") => MAX_FILE_BYTES,
         ("POST", "/mcp") => MAX_MCP_BODY_BYTES,
         ("POST", "/api/memory-profile") => 4 * 1024,
+        ("POST", "/api/compile-limit") => 4 * 1024,
+        ("POST", "/api/test-print") => 4 * 1024,
+        ("POST", "/api/structure/toggle-exclude") => 4 * 1024,
         ("POST", "/api/shutdown") => 1024,
         _ => 0,
     };
@@ -961,6 +964,271 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
                 Some(sid),
                 cors_origin,
             )
+        }
+        ("POST", "/api/compile-limit") => {
+            if endpoints.lan_enabled {
+                return write_json(
+                    &mut stream,
+                    "403 Forbidden",
+                    &json!({ "error": "compile-limit override is disabled in --lan mode" }),
+                    None,
+                    cors_origin,
+                );
+            }
+            let Some(sid) = req_session_id.as_deref() else {
+                return write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({ "error": "missing Mcp-Session-Id header" }),
+                    None,
+                    cors_origin,
+                );
+            };
+            let Some(srv) = state.get_session(sid) else {
+                return write_json(
+                    &mut stream,
+                    "404 Not Found",
+                    &json!({ "error": "unknown or expired Mcp-Session-Id" }),
+                    None,
+                    cors_origin,
+                );
+            };
+            let parsed = match serde_json::from_slice::<serde_json::Value>(&body) {
+                Ok(v) if v.is_object() => v,
+                _ => {
+                    return write_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &json!({ "error": "request body must be a JSON object" }),
+                        Some(sid),
+                        cors_origin,
+                    );
+                }
+            };
+            let max_pages = match parsed.get("max_pages") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                    Some(n) => Some(n),
+                    None => {
+                        return write_json(
+                            &mut stream,
+                            "400 Bad Request",
+                            &json!({ "error": "max_pages must be null or a non-negative integer" }),
+                            Some(sid),
+                            cors_origin,
+                        );
+                    }
+                },
+            };
+            let Ok(mut guard) = srv.lock() else {
+                return write_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &json!({ "error": "session state invalidated" }),
+                    None,
+                    cors_origin,
+                );
+            };
+            guard.session.set_max_compile_pages_override(max_pages);
+            let (eff_words, eff_pages) = guard.session.effective_compile_limits_info();
+            write_json(
+                &mut stream,
+                "200 OK",
+                &json!({
+                    "max_pages": max_pages,
+                    "effective_max_pages": if eff_pages == usize::MAX { serde_json::Value::Null } else { json!(eff_pages) },
+                    "effective_max_words": if eff_words == usize::MAX { serde_json::Value::Null } else { json!(eff_words) },
+                }),
+                Some(sid),
+                cors_origin,
+            )
+        }
+        ("POST", "/api/structure/toggle-exclude") => {
+            let Some(sid) = req_session_id.as_deref() else {
+                return write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({ "error": "missing Mcp-Session-Id header" }),
+                    None,
+                    cors_origin,
+                );
+            };
+            let Some(srv) = state.get_session(sid) else {
+                return write_json(
+                    &mut stream,
+                    "404 Not Found",
+                    &json!({ "error": "unknown or expired Mcp-Session-Id" }),
+                    None,
+                    cors_origin,
+                );
+            };
+            let parsed = match serde_json::from_slice::<serde_json::Value>(&body) {
+                Ok(v) if v.is_object() => v,
+                _ => {
+                    return write_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &json!({ "error": "request body must be a JSON object" }),
+                        Some(sid),
+                        cors_origin,
+                    );
+                }
+            };
+            let Some(node_id) = parsed
+                .get("node_id")
+                .and_then(|v| v.as_u64())
+                .and_then(|n| u32::try_from(n).ok())
+            else {
+                return write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({ "error": "node_id must be a valid u32 integer" }),
+                    Some(sid),
+                    cors_origin,
+                );
+            };
+            let Ok(mut guard) = srv.lock() else {
+                return write_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &json!({ "error": "session state invalidated" }),
+                    None,
+                    cors_origin,
+                );
+            };
+            match guard
+                .session
+                .toggle_node_excluded(quire_core::model::NodeId(node_id))
+            {
+                Ok(excluded) => write_json(
+                    &mut stream,
+                    "200 OK",
+                    &json!({ "node_id": node_id, "excluded": excluded }),
+                    Some(sid),
+                    cors_origin,
+                ),
+                Err(err) => write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({ "error": quire_core::error::format_error_chain(&err) }),
+                    Some(sid),
+                    cors_origin,
+                ),
+            }
+        }
+        ("POST", "/api/test-print") => {
+            let Some(sid) = req_session_id.as_deref() else {
+                return write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({ "error": "missing Mcp-Session-Id header" }),
+                    None,
+                    cors_origin,
+                );
+            };
+            let Some(srv) = state.get_session(sid) else {
+                return write_json(
+                    &mut stream,
+                    "404 Not Found",
+                    &json!({ "error": "unknown or expired Mcp-Session-Id" }),
+                    None,
+                    cors_origin,
+                );
+            };
+            let parsed = match serde_json::from_slice::<serde_json::Value>(&body) {
+                Ok(v) if v.is_object() => v,
+                _ => {
+                    return write_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &json!({ "error": "request body must be a JSON object" }),
+                        Some(sid),
+                        cors_origin,
+                    );
+                }
+            };
+            let volume_id = match parsed.get("volume_id") {
+                None | Some(serde_json::Value::Null) => 1u32,
+                Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                    Some(n) => n,
+                    None => {
+                        return write_json(
+                            &mut stream,
+                            "400 Bad Request",
+                            &json!({ "error": "volume_id must be a valid u32 integer" }),
+                            Some(sid),
+                            cors_origin,
+                        );
+                    }
+                },
+            };
+            let node_id = match parsed.get("node_id") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                    Some(n) => Some(quire_core::model::NodeId(n)),
+                    None => {
+                        return write_json(
+                            &mut stream,
+                            "400 Bad Request",
+                            &json!({ "error": "node_id must be null or a valid u32 integer" }),
+                            Some(sid),
+                            cors_origin,
+                        );
+                    }
+                },
+            };
+            let page_1based = match parsed.get("page") {
+                None | Some(serde_json::Value::Null) => 1usize,
+                Some(v) => match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                    Some(n) if n >= 1 => n,
+                    _ => {
+                        return write_json(
+                            &mut stream,
+                            "400 Bad Request",
+                            &json!({ "error": "page must be an integer >= 1" }),
+                            Some(sid),
+                            cors_origin,
+                        );
+                    }
+                },
+            };
+            let imposed_sheet = parsed
+                .get("imposed_sheet")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let Ok(mut guard) = srv.lock() else {
+                return write_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &json!({ "error": "session state invalidated" }),
+                    None,
+                    cors_origin,
+                );
+            };
+            match guard.session.export_test_print_pdf(
+                volume_id,
+                node_id,
+                page_1based,
+                imposed_sheet,
+            ) {
+                Ok(pdf_bytes) => write_response_with_cache(
+                    &mut stream,
+                    "200 OK",
+                    Some("application/pdf"),
+                    &pdf_bytes,
+                    Some(sid),
+                    None,
+                    Some("no-store"),
+                    cors_origin,
+                ),
+                Err(err) => write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({ "error": quire_core::error::format_error_chain(&err) }),
+                    Some(sid),
+                    cors_origin,
+                ),
+            }
         }
         ("POST", "/api/shutdown") => {
             if endpoints.lan_enabled {

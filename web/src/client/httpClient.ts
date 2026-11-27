@@ -78,6 +78,7 @@ function extractHttpErrorMessage(raw: string, fallback: string): string {
 export class LocalHttpQuireClient implements QuireClient {
   private sessionId: string | null = null;
   private memoryProfile: MemoryProfile = 'balanced';
+  private maxCompilePagesOverride: number | null = null;
   private compiledPdfUrls = new Map<number, string>();
   private rpcSeq = 1;
   private readonly baseUrl: string;
@@ -136,6 +137,29 @@ export class LocalHttpQuireClient implements QuireClient {
         // Older servers may not expose /api/memory-profile.
       });
     }
+    if (this.maxCompilePagesOverride !== null) {
+      await this.applyCompileLimit(this.maxCompilePagesOverride).catch(() => {
+        // Older servers may not expose /api/compile-limit.
+      });
+    }
+  }
+
+  private async applyCompileLimit(maxPages: number | null): Promise<void> {
+    if (!this.sessionId) return;
+    const resp = await fetch(`${this.baseUrl}/api/compile-limit`, {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ max_pages: maxPages }),
+    });
+    if (!resp.ok && resp.status !== 404) {
+      const msg = await resp.text().catch(() => resp.statusText);
+      throw new Error(`Compile limit update failed (${resp.status}): ${msg}`);
+    }
+  }
+
+  async setMaxCompilePagesOverride(maxPages: number | null): Promise<void> {
+    this.maxCompilePagesOverride = maxPages;
+    await this.applyCompileLimit(maxPages);
   }
 
   private async applyMemoryProfile(profile: MemoryProfile): Promise<void> {
@@ -468,6 +492,8 @@ export class LocalHttpQuireClient implements QuireClient {
     volumeId: number,
     nodeId?: number,
     maxPages = 4,
+    pageOffset = 0,
+    allowUnassigned = false,
   ): Promise<ChapterPreview> {
     const args: Record<string, unknown> = {
       volume_id: volumeId,
@@ -476,6 +502,8 @@ export class LocalHttpQuireClient implements QuireClient {
       inline_svg: true,
     };
     if (nodeId !== undefined) args.node_id = nodeId;
+    if (pageOffset > 0) args.page_offset = pageOffset;
+    if (allowUnassigned) args.allow_unassigned = true;
     return this.callTool<ChapterPreview>('preview_chapter', args);
   }
 
@@ -540,6 +568,57 @@ export class LocalHttpQuireClient implements QuireClient {
       throw new Error('Server did not return calibration download_url');
     }
     return this.fetchBinary(res.download_url);
+  }
+
+  async exportAllSignaturesZip(volumeId: number): Promise<Uint8Array> {
+    const res = await this.callTool<{ download_url?: string }>('impose_pdf', {
+      volume_id: volumeId,
+      all_signatures_zip: true,
+    });
+    if (!res.download_url) {
+      throw new Error('Server did not return signatures ZIP download_url');
+    }
+    return this.fetchBinary(res.download_url);
+  }
+
+  async toggleNodeExcluded(nodeId: number): Promise<boolean> {
+    const resp = await fetch(`${this.baseUrl}/api/structure/toggle-exclude`, {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ node_id: nodeId }),
+    });
+    const text = await resp.text();
+    let payload: { excluded?: boolean; error?: string } = {};
+    try {
+      payload = JSON.parse(text) as { excluded?: boolean; error?: string };
+    } catch {
+      // handled below
+    }
+    if (!resp.ok) {
+      throw new Error(payload.error || text || `HTTP ${resp.status}`);
+    }
+    return Boolean(payload.excluded);
+  }
+
+  async exportTestPrintPdf(
+    volumeId: number,
+    opts: { nodeId?: number; page: number; imposedSheet: boolean },
+  ): Promise<Uint8Array> {
+    const resp = await fetch(`${this.baseUrl}/api/test-print`, {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        volume_id: volumeId,
+        node_id: opts.nodeId,
+        page: opts.page,
+        imposed_sheet: opts.imposedSheet,
+      }),
+    });
+    if (!resp.ok) {
+      const raw = await resp.text().catch(() => resp.statusText);
+      throw new Error(extractHttpErrorMessage(raw, `Test print failed (${resp.status})`));
+    }
+    return new Uint8Array(await resp.arrayBuffer());
   }
 
   async exportProjectArchive(): Promise<Uint8Array> {

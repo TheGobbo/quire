@@ -28,10 +28,18 @@ See [FOUNDATION.md](FOUNDATION.md) for the architecture, CalVer versioning (`YYY
 
 ## Building & Testing
 
-### Full Build (WASM + Studio UI + Embedded Native Executable)
+### Quick Commands (`Makefile`)
 
 ```bash
-./scripts/build-all.sh
+make build       # Full build: quire-wasm + Studio UI (web/dist) + release native binary
+make front       # Rebuild Studio Web UI only (web/dist)
+make wasm        # Rebuild quire-wasm (web/src/wasm-pkg)
+make back        # Rebuild native executable only (add DEV=1 for fast debug build)
+make native      # Rebuild Studio UI + native executable (skips WASM)
+make serve       # Run ./target/release/quire serve (or make serve-lan for --lan)
+make check       # Run all Rust + Web CI checks
+make e2e         # Run dual-runtime Playwright E2E suite (or make e2e-record for videos)
+make report      # Open the Playwright HTML report & recordings
 ```
 
 ### Rust Workspace

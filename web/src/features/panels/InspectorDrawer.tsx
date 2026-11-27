@@ -327,6 +327,7 @@ export function InspectorDrawer() {
     volumeSettings,
     compileActiveVolume,
     selectNode,
+    jumpToBlock,
     setActiveSpreadPage,
     setCanvasView,
     setImagesModalOpen,
@@ -691,24 +692,88 @@ export function InspectorDrawer() {
               {t('inspector.noWidows')}
             </div>
           ) : (
-            widows.map((w, idx) => (
-              <div key={`${w.page}-${idx}`} className={styles.diagRow}>
-                <span>
-                  <QBadge tone="warn">{w.kind}</QBadge>{' '}
-                  <strong>{t('canvas.pageNum', { page: w.page })}</strong> — “{w.snippet}”
-                </span>
-                <QButton
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => {
-                    setActiveSpreadPage(w.page);
-                    setCanvasView('spread');
-                  }}
-                >
-                  {t('common.open')}
-                </QButton>
-              </div>
-            ))
+            widows.map((w, idx) => {
+              const chapterMatch = diagnostics?.chapters.find(
+                (c) => w.page >= c.start_page && w.page <= c.end_page,
+              );
+              const handleEditWidow = async () => {
+                if (!chapterMatch) {
+                  setActiveSpreadPage(w.page);
+                  setCanvasView('spread');
+                  return;
+                }
+                const needle = w.snippet
+                  .replace(/^[“"'\s…]+|[”"'\s…]+$/g, '')
+                  .trim()
+                  .toLowerCase();
+                if (client && needle.length >= 6) {
+                  try {
+                    const ch = await client.readChapter(chapterMatch.node_id, 0, 200);
+                    const probe = needle.slice(0, 32);
+                    const found = ch.blocks.find((b) =>
+                      b.text.toLowerCase().includes(probe),
+                    );
+                    if (found) {
+                      await jumpToBlock(chapterMatch.node_id, found.index);
+                      return;
+                    }
+                  } catch {
+                    // Fall back to opening the chapter in Text view.
+                  }
+                }
+                await selectNode(chapterMatch.node_id, true);
+              };
+              return (
+                <div key={`${w.page}-${idx}`} className={styles.diagRow}>
+                  <span>
+                    <QBadge tone="warn">{w.kind}</QBadge>{' '}
+                    {chapterMatch && <strong>{chapterMatch.title}</strong>}
+                    {chapterMatch ? ' · ' : ''}
+                    <strong>{t('canvas.pageNum', { page: w.page })}</strong> — “{w.snippet}”
+                  </span>
+                  <div className={styles.ribbonRow}>
+                    {chapterMatch && (
+                      <QButton
+                        variant="ghost"
+                        size="xs"
+                        icon={<SlidersHorizontal size={12} />}
+                        testId={`widow-tune-${idx}`}
+                        onClick={() => {
+                          setPickedOverride({
+                            forSelected: selectedNodeId,
+                            nodeId: chapterMatch.node_id,
+                          });
+                          setInspectorTab('overrides');
+                        }}
+                      >
+                        {t('inspector.overrideTune')}
+                      </QButton>
+                    )}
+                    <QButton
+                      variant="ghost"
+                      size="xs"
+                      testId={`widow-page-${idx}`}
+                      onClick={() => {
+                        setActiveSpreadPage(w.page);
+                        setCanvasView('spread');
+                      }}
+                    >
+                      {t('canvas.pageNum', { page: w.page })}
+                    </QButton>
+                    {chapterMatch && (
+                      <QButton
+                        variant="secondary"
+                        size="xs"
+                        testId={`widow-edit-${idx}`}
+                        onClick={() => void handleEditWidow()}
+                      >
+                        Edit text
+                      </QButton>
+                    )}
+                  </div>
+                </div>
+              );
+            })
           )}
         </QTabsPanel>
 

@@ -1,8 +1,8 @@
-import { Check, Image as ImageIcon, Trash2 } from '@/ui/icons';
-import { useEffect, useState } from 'react';
+import { Check, Image as ImageIcon, Link2, Trash2 } from '@/ui/icons';
+import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
-import { QButton, QCheckbox, QTextarea } from '@/ui';
+import { QButton, QCheckbox, QTextarea, scrollElementIntoContainer } from '@/ui';
 import styles from '@/components/studio.module.css';
 
 const EDITABLE_KINDS = new Set(['paragraph', 'heading']);
@@ -22,26 +22,22 @@ export function TextEditView() {
     activeChapter,
     volumeSettings,
     focusedBlock,
+    textDrafts,
+    setTextDraft,
     setImagesModalOpen,
     editBlock,
     deleteBlock,
     deleteBlocks,
+    toggleKeepWithNext,
     loadMoreBlocks,
   } = useStudio();
 
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(new Set());
-
-  const hasUnsavedDrafts = Object.keys(drafts).length > 0;
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const textDraftsRef = useRef(textDrafts);
   useEffect(() => {
-    if (!hasUnsavedDrafts) return;
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [hasUnsavedDrafts]);
+    textDraftsRef.current = textDrafts;
+  }, [textDrafts]);
 
   useEffect(() => {
     if (!focusedBlock || !activeChapter || activeChapter.node_id !== focusedBlock.nodeId) return;
@@ -49,7 +45,13 @@ export function TextEditView() {
       const el = document.querySelector(
         `[data-testid="block-card-${focusedBlock.nodeId}-${focusedBlock.blockIndex}"]`,
       );
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (el) {
+        scrollElementIntoContainer(el, {
+          block: 'center',
+          behavior: 'smooth',
+          container: stageRef.current,
+        });
+      }
     });
     return () => window.cancelAnimationFrame(id);
   }, [focusedBlock, activeChapter]);
@@ -63,6 +65,9 @@ export function TextEditView() {
   }
 
   const bookDir = volumeSettings?.layout.text_direction ?? 'ltr';
+  const keepWithNextSet = new Set(
+    volumeSettings?.layout.keep_with_next_blocks?.[String(activeChapter.node_id)] ?? [],
+  );
 
   const toggleSelect = (idx: number, checked: boolean) => {
     setSelectedIndices((prev) => {
@@ -74,7 +79,11 @@ export function TextEditView() {
   };
 
   return (
-    <div className={`${styles.canvasStage} ${styles.manuscriptStage}`} data-testid="text-edit-view">
+    <div
+      ref={stageRef}
+      className={`${styles.canvasStage} ${styles.manuscriptStage}`}
+      data-testid="text-edit-view"
+    >
       <div className={styles.editorContainer}>
         <div className={styles.editorHeader}>
           <h2 className={styles.editorTitle} title={activeChapter.title}>
@@ -105,7 +114,7 @@ export function TextEditView() {
           {activeChapter.blocks.map((block) => {
             const draftKey = `${activeChapter.node_id}:${block.index}`;
             const isEditable = EDITABLE_KINDS.has(block.kind);
-            const draftValue = drafts[draftKey] ?? block.text;
+            const draftValue = textDrafts[draftKey] ?? block.text;
             const isDirty = draftValue !== block.text;
             const hasRemoveMe = draftValue.includes('REMOVE ME');
             const isFocused =
@@ -115,12 +124,11 @@ export function TextEditView() {
 
             const commitDraft = async () => {
               if (!isDirty) return;
-              await editBlock(activeChapter.node_id, block.index, draftValue);
-              setDrafts((prev) => {
-                const copy = { ...prev };
-                delete copy[draftKey];
-                return copy;
-              });
+              const submitted = draftValue;
+              const res = await editBlock(activeChapter.node_id, block.index, submitted);
+              if (res !== null && textDraftsRef.current[draftKey] === submitted) {
+                setTextDraft(draftKey, null);
+              }
             };
 
             return (
@@ -129,6 +137,8 @@ export function TextEditView() {
                 className={`${styles.msBlock} ${isDirty ? styles.msBlockDirty : ''} ${
                   hasRemoveMe ? styles.msBlockMarker : ''
                 } ${isFocused ? styles.msBlockFocused : ''} ${
+                  keepWithNextSet.has(block.index) ? styles.msBlockKeepWithNext : ''
+                } ${
                   selectedIndices.has(block.index) ? styles.msBlockSelected : ''
                 }`}
                 data-testid={`block-card-${activeChapter.node_id}-${block.index}`}
@@ -160,6 +170,21 @@ export function TextEditView() {
                     >
                       {t('common.save')}
                     </QButton>
+                  )}
+                  {block.kind === 'paragraph' && (
+                    <QButton
+                      variant={keepWithNextSet.has(block.index) ? 'secondary' : 'ghost'}
+                      size="xs"
+                      icon={<Link2 size={13} />}
+                      ariaLabel={t('edit.keepWithNextAria', { index: block.index })}
+                      title={
+                        keepWithNextSet.has(block.index)
+                          ? t('edit.keepWithNextOnTip')
+                          : t('edit.keepWithNextOffTip')
+                      }
+                      testId={`keep-with-next-${activeChapter.node_id}-${block.index}`}
+                      onClick={() => void toggleKeepWithNext(activeChapter.node_id, block.index)}
+                    />
                   )}
                   <QButton
                     variant="ghost"
@@ -208,7 +233,7 @@ export function TextEditView() {
                     dir={bookDir}
                     ariaLabel={`Block ${block.index} (${block.kind})`}
                     testId={`block-editor-${activeChapter.node_id}-${block.index}`}
-                    onChange={(next) => setDrafts((prev) => ({ ...prev, [draftKey]: next }))}
+                    onChange={(next) => setTextDraft(draftKey, next === block.text ? null : next)}
                   />
                 ) : (
                   <div className={styles.blockTextReadonly} dir={bookDir}>

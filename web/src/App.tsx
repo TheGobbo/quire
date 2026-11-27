@@ -71,24 +71,42 @@ function MissingGlyphBanner() {
 
 function ReplaceBookConfirmDialog() {
   const { t } = useI18n();
-  const { pendingReplace, confirmPendingReplace, cancelPendingReplace } = useStudio();
+  const { pendingReplace, confirmPendingReplace, cancelPendingReplace, exportArchive } = useStudio();
+  const [saving, setSaving] = useState(false);
   return (
     <QDialog
       open={Boolean(pendingReplace)}
       onOpenChange={(open) => {
-        if (!open) cancelPendingReplace();
+        if (!open && !saving) cancelPendingReplace();
       }}
       title={t('replace.confirmTitle')}
       size="sm"
       testId="replace-book-confirm"
       footer={
         <>
-          <QButton variant="secondary" size="sm" onClick={cancelPendingReplace}>
+          <QButton variant="secondary" size="sm" disabled={saving} onClick={cancelPendingReplace}>
             {t('common.cancel')}
+          </QButton>
+          <QButton
+            variant="secondary"
+            size="sm"
+            disabled={saving}
+            testId="save-before-replace-book"
+            onClick={async () => {
+              setSaving(true);
+              try {
+                await exportArchive();
+              } finally {
+                setSaving(false);
+              }
+            }}
+          >
+            {t('replace.saveFirst')}
           </QButton>
           <QButton
             variant="danger"
             size="sm"
+            disabled={saving}
             testId="confirm-replace-book"
             onClick={() => void confirmPendingReplace()}
           >

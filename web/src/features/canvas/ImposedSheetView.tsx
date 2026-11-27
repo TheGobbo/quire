@@ -1,16 +1,21 @@
-import { ChevronLeft, ChevronRight, Download, Layers, X } from '@/ui/icons';
+import { ChevronLeft, ChevronRight, Download, Layers, Package, X } from '@/ui/icons';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { humanizeWarningText } from '@/client/humanizeError';
 import type { BlankPlacement, SignaturePlan } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
-import { QBadge, QButton, QSegmentedControl, QSelect } from '@/ui';
+import { QBadge, QButton, QDialog, QNumberInput, QSegmentedControl, QSelect } from '@/ui';
 import styles from '@/components/studio.module.css';
 import { STAGE_PAD, fitScale, useElementSize, useFitZoom, usePageTurnKeys } from './canvasHooks';
 import { CanvasPill, PillDivider, ZoomControls } from './CanvasPill';
 import { useOversizeInfo } from './OversizeGuidance';
 import { PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
-import { decodeOutputSide, encodeOutputSide } from './spreadMath';
+import {
+  decodeOutputSide,
+  encodeOutputSide,
+  formatPageRuns,
+  resolveSelectedPages,
+} from './spreadMath';
 
 const A4_LANDSCAPE_PT = { width: 841.89, height: 595.28 };
 
@@ -25,11 +30,12 @@ interface SigRow {
   sig: number;
   sheets: number;
   firstSheet: number;
+  pageLabel: string;
   leftSlots: SigSlot[];
   rightSlots: SigSlot[];
 }
 
-function buildSigRows(plan: SignaturePlan): SigRow[] {
+function buildSigRows(plan: SignaturePlan, sourcePages?: number[]): SigRow[] {
   const pps = plan.pages_per_sheet ?? 4;
   const frontFly = plan.front_flyleaf_pages ?? 0;
   const leadBlank = plan.leading_blank_pages ?? 0;
@@ -37,11 +43,16 @@ function buildSigRows(plan: SignaturePlan): SigRow[] {
   const contentEnd = contentStart + plan.logical_pages;
   const backFlyStart = plan.padded_pages - (plan.back_flyleaf_pages ?? 0);
 
+  const labelForLogical = (oneBasedPos: number): number =>
+    sourcePages && oneBasedPos >= 1 && oneBasedPos <= sourcePages.length
+      ? sourcePages[oneBasedPos - 1]
+      : oneBasedPos;
+
   const classify = (globalIdx: number): SigSlot => {
     if (globalIdx < frontFly) return { kind: 'flyleaf', tip: 'Front flyleaf (blank)' };
     if (globalIdx >= backFlyStart) return { kind: 'flyleaf', tip: 'Back flyleaf (blank)' };
     if (globalIdx >= contentStart && globalIdx < contentEnd) {
-      return { kind: 'text', tip: `Page ${globalIdx - contentStart + 1}` };
+      return { kind: 'text', tip: `Page ${labelForLogical(globalIdx - contentStart + 1)}` };
     }
     return { kind: 'blank', tip: 'Blank page (printer padding)' };
   };
@@ -55,15 +66,23 @@ function buildSigRows(plan: SignaturePlan): SigRow[] {
     const half = sigPages / 2;
     const leftSlots: SigSlot[] = [];
     const rightSlots: SigSlot[] = [];
+    const sigSourcePages: number[] = [];
     for (let p = 0; p < sigPages; p++) {
-      const slot = classify(pageOffset + p);
+      const globalIdx = pageOffset + p;
+      const slot = classify(globalIdx);
+      if (slot.kind === 'text') {
+        sigSourcePages.push(labelForLogical(globalIdx - contentStart + 1));
+      }
       if (p < half) leftSlots.push(slot);
       else rightSlots.push(slot);
     }
+    const pageLabel =
+      sigSourcePages.length > 0 ? formatPageRuns(sigSourcePages) : 'Blanks / Flyleaves';
     rows.push({
       sig: i + 1,
       sheets,
       firstSheet: sheetOffset,
+      pageLabel,
       leftSlots,
       rightSlots,
     });
@@ -78,6 +97,7 @@ export function ImposedSheetView() {
   const {
     structure,
     isPdfProject,
+    ribbonTab,
     volumeSettings,
     imposedOutput,
     diagnostics,
@@ -86,16 +106,18 @@ export function ImposedSheetView() {
     setActiveSheetIndex,
     imposeActiveVolume,
     downloadSignaturePdf,
+    downloadAllSignaturesZip,
     updateImposition,
     setRibbonTab,
+    imposeOptionsOpen,
     setImposeOptionsOpen,
     pulseSpotlight,
   } = useStudio();
   const oversize = useOversizeInfo() !== null;
   const autoRequested = useRef(false);
   const [dismissedScaleKey, setDismissedScaleKey] = useState<string | null>(null);
-  const [mapCollapsed, setMapCollapsed] = useState(false);
-  const [mapExpanded, setMapExpanded] = useState(false);
+  const [signaturesDialogOpen, setSignaturesDialogOpen] = useState(false);
+  const [zipExporting, setZipExporting] = useState(false);
   const zoomState = useFitZoom();
   const [stageRef, stage] = useElementSize();
   const { doc, numPages, error: pdfError } = usePdfDocument(imposedOutput?.pdfBytes ?? null);
@@ -103,7 +125,18 @@ export function ImposedSheetView() {
   const scale = fitScale(stage, sheetSize, STAGE_PAD, zoomState.zoom, zoomState.mode);
   const clampedIdx = Math.max(0, Math.min(numPages - 1, activeSheetIndex));
 
-  // Entering Sheets view with a ready book imposes automatically so there is no extra prompt click.
+  const handleDownloadAllZip = useCallback(async () => {
+    if (zipExporting) return;
+    setZipExporting(true);
+    try {
+      await downloadAllSignaturesZip();
+    } finally {
+      setZipExporting(false);
+    }
+  }, [zipExporting, downloadAllSignaturesZip]);
+
+  // Entering Sheets view on Impose with a ready book imposes automatically without an extra click,
+  // unless an options workspace modal is currently open in front of the canvas.
   useEffect(() => {
     if (imposedOutput) {
       autoRequested.current = false;
@@ -111,8 +144,10 @@ export function ImposedSheetView() {
     }
     if (
       !autoRequested.current &&
+      !imposeOptionsOpen &&
       structure &&
       !oversize &&
+      (ribbonTab === 'impose' || isPdfProject) &&
       compileState !== 'imposing' &&
       compileState !== 'compiling' &&
       compileState !== 'error'
@@ -120,7 +155,16 @@ export function ImposedSheetView() {
       autoRequested.current = true;
       void imposeActiveVolume(false);
     }
-  }, [imposedOutput, structure, oversize, compileState, imposeActiveVolume]);
+  }, [
+    imposedOutput,
+    imposeOptionsOpen,
+    structure,
+    oversize,
+    ribbonTab,
+    isPdfProject,
+    compileState,
+    imposeActiveVolume,
+  ]);
 
   const goPrev = useCallback(
     () => setActiveSheetIndex(Math.max(0, clampedIdx - 1)),
@@ -133,7 +177,16 @@ export function ImposedSheetView() {
   usePageTurnKeys(Boolean(doc) && numPages > 0, 'ltr', goPrev, goNext);
 
   const plan = imposedOutput?.plan ?? diagnostics?.signature_plan ?? null;
-  const sigRows = useMemo(() => (plan ? buildSigRows(plan) : []), [plan]);
+  const totalSourcePages =
+    diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? plan?.logical_pages ?? 0;
+  const sourcePages = useMemo(
+    () =>
+      totalSourcePages > 0
+        ? resolveSelectedPages(volumeSettings?.imposition?.page_range, totalSourcePages)
+        : undefined,
+    [volumeSettings?.imposition?.page_range, totalSourcePages],
+  );
+  const sigRows = useMemo(() => (plan ? buildSigRows(plan, sourcePages) : []), [plan, sourcePages]);
 
   if (pdfError) {
     return (
@@ -261,6 +314,9 @@ export function ImposedSheetView() {
                 {t('sig.legendFlyleaf')} (
                 {(plan.front_flyleaf_pages ?? 0) + (plan.back_flyleaf_pages ?? 0)})
               </span>
+              <span className={styles.sigLegendItem}>
+                {totalSheets} {totalSheets === 1 ? 'sheet' : 'sheets'}
+              </span>
               {format !== 'folio' && (
                 <QBadge tone="accent">
                   {format === 'quarto' ? 'Quarto · 8 pp/sh' : 'Octavo · 16 pp/sh'}
@@ -290,32 +346,47 @@ export function ImposedSheetView() {
                   onChange={(blank_placement) => void updateImposition({ blank_placement })}
                 />
               )}
-              {sigRows.length > 2 && !mapCollapsed && (
+              {sigRows.length > 2 && activeSig > 0 && (
+                <button
+                  type="button"
+                  className={styles.sigDownloadBtn}
+                  aria-label={t('sig.downloadSingle', { sig: activeSig })}
+                  data-q-tip={t('sig.downloadSingle', { sig: activeSig })}
+                  data-testid={`sig-download-${activeSig}`}
+                  disabled={compileState === 'imposing' || compileState === 'compiling'}
+                  onClick={() => void downloadSignaturePdf(activeSig)}
+                >
+                  <Download size={12} aria-hidden="true" />
+                </button>
+              )}
+              {sigRows.length > 1 && (
                 <QButton
                   variant="ghost"
                   size="xs"
-                  testId="sig-map-expand-toggle"
-                  onClick={() => setMapExpanded((v) => !v)}
+                  icon={<Package size={12} />}
+                  title={t('sig.downloadAllZipTip')}
+                  disabled={zipExporting || compileState === 'imposing' || compileState === 'compiling'}
+                  testId="btn-download-all-sigs-zip-bar"
+                  onClick={() => void handleDownloadAllZip()}
                 >
-                  {mapExpanded ? 'Current sig' : `All ${sigRows.length} sigs`}
+                  {zipExporting ? t('busy.allSignaturesZip') : t('sig.downloadAllZipShort')}
                 </QButton>
               )}
               <QButton
-                variant="ghost"
+                variant="secondary"
                 size="xs"
-                onClick={() => setMapCollapsed((c) => !c)}
+                icon={<Layers size={12} />}
+                testId="btn-open-signatures-dialog"
+                onClick={() => setSignaturesDialogOpen(true)}
               >
-                {mapCollapsed ? t('sig.showMap') : t('sig.hideMap')}
+                {t('sig.openDialog', { count: sigRows.length })}
               </QButton>
             </div>
           </div>
 
-          {!mapCollapsed && (
+          {sigRows.length <= 2 && (
             <div className={styles.sigMapRows} role="list" aria-label={t('sig.mapLabel')}>
-              {(sigRows.length > 2 && !mapExpanded
-                ? sigRows.filter((r) => r.sig === (activeSig || 1))
-                : sigRows
-              ).map((row) => (
+              {sigRows.map((row) => (
                 <div key={row.sig} className={styles.sigMapRowWrap} role="listitem">
                   <button
                     type="button"
@@ -389,6 +460,181 @@ export function ImposedSheetView() {
             </div>
           )}
         </div>
+      )}
+
+      {plan && (
+        <QDialog
+          open={signaturesDialogOpen}
+          onOpenChange={setSignaturesDialogOpen}
+          title={t('sig.dialogTitle', { count: sigRows.length, sheets: totalSheets })}
+          size="xl"
+          testId="signatures-dialog"
+          footer={
+            <div className={styles.dialogFooterSpread}>
+              <QButton
+                variant="secondary"
+                size="sm"
+                icon={<Package size={13} />}
+                disabled={zipExporting || compileState === 'imposing' || compileState === 'compiling'}
+                testId="btn-download-all-sigs-zip"
+                onClick={() => void handleDownloadAllZip()}
+              >
+                {zipExporting
+                  ? t('busy.allSignaturesZip')
+                  : t('sig.downloadAllZip', { count: sigRows.length })}
+              </QButton>
+              <QButton variant="primary" size="sm" onClick={() => setSignaturesDialogOpen(false)}>
+                {t('common.close')}
+              </QButton>
+            </div>
+          }
+        >
+          <div className={styles.sigDialogLayout}>
+            <div className={styles.sigDialogToolbar}>
+              <div className={styles.sigLegend} aria-label={t('sig.mapLabel')}>
+                <span className={styles.sigLegendItem}>
+                  <span className={`${styles.sigSq} ${styles.sigSqText}`} aria-hidden="true" />
+                  {t('sig.legendText')} ({plan.logical_pages})
+                </span>
+                <span className={styles.sigLegendItem}>
+                  <span className={`${styles.sigSq} ${styles.sigSqBlank}`} aria-hidden="true" />
+                  {t('sig.legendBlank')} ({plan.blank_pages})
+                </span>
+                <span className={styles.sigLegendItem}>
+                  <span className={`${styles.sigSq} ${styles.sigSqFlyleaf}`} aria-hidden="true" />
+                  {t('sig.legendFlyleaf')} (
+                  {(plan.front_flyleaf_pages ?? 0) + (plan.back_flyleaf_pages ?? 0)})
+                </span>
+              </div>
+
+              {imp && (
+                <div className={styles.formRow}>
+                  <QSelect<BlankPlacement>
+                    compact
+                    ariaLabel="Signatures dialog blank placement"
+                    value={imp.blank_placement ?? 'all_at_back'}
+                    minWidth={142}
+                    options={[
+                      { value: 'all_at_back', label: t('impose.blanksBack') },
+                      { value: 'more_in_back', label: t('impose.blanksMoreBack') },
+                      { value: 'split', label: t('impose.blanksSplit') },
+                      { value: 'more_in_front', label: t('impose.blanksMoreFront') },
+                      { value: 'all_at_front', label: t('impose.blanksFront') },
+                    ]}
+                    onChange={(blank_placement) => void updateImposition({ blank_placement })}
+                  />
+                  <QNumberInput
+                    ariaLabel={t('impose.frontFlyleaves')}
+                    value={imp.front_flyleaves ?? 0}
+                    min={0}
+                    max={8}
+                    step={1}
+                    unit="front"
+                    width={36}
+                    onChange={(front_flyleaves) => void updateImposition({ front_flyleaves })}
+                  />
+                  <QNumberInput
+                    ariaLabel={t('impose.backFlyleaves')}
+                    value={imp.back_flyleaves ?? 0}
+                    min={0}
+                    max={8}
+                    step={1}
+                    unit="back"
+                    width={36}
+                    onChange={(back_flyleaves) => void updateImposition({ back_flyleaves })}
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className={styles.sigDialogList} role="list" aria-label={t('sig.mapLabel')}>
+              {sigRows.map((row) => (
+                <div
+                  key={row.sig}
+                  role="listitem"
+                  className={`${styles.sigDialogRow} ${row.sig === activeSig ? styles.sigDialogRowActive : ''}`}
+                  data-testid={`sig-dialog-row-${row.sig}`}
+                >
+                  <div className={styles.sigDialogRowMain}>
+                    <QBadge tone={row.sig === activeSig ? 'accent' : 'neutral'}>
+                      Sig {row.sig}
+                    </QBadge>
+                    <span className={styles.sigMapSheets}>{row.pageLabel}</span>
+                    <span className={styles.sigMapHalf}>
+                      {row.leftSlots.map((slot, i) => (
+                        <span
+                          key={i}
+                          title={slot.tip}
+                          className={`${styles.sigSq} ${
+                            slot.kind === 'flyleaf'
+                              ? styles.sigSqFlyleaf
+                              : slot.kind === 'blank'
+                                ? styles.sigSqBlank
+                                : styles.sigSqText
+                          }`}
+                        />
+                      ))}
+                    </span>
+                    <span className={styles.sigMapFold} aria-hidden="true" />
+                    <span className={styles.sigMapHalf}>
+                      {row.rightSlots.map((slot, i) => (
+                        <span
+                          key={i}
+                          title={slot.tip}
+                          className={`${styles.sigSq} ${
+                            slot.kind === 'flyleaf'
+                              ? styles.sigSqFlyleaf
+                              : slot.kind === 'blank'
+                                ? styles.sigSqBlank
+                                : styles.sigSqText
+                          }`}
+                        />
+                      ))}
+                    </span>
+                    <span className={styles.sigMapSheets}>
+                      {row.sheets} {row.sheets === 1 ? 'sheet' : 'sheets'}
+                    </span>
+                  </div>
+
+                  <div className={styles.sigDialogRowActions}>
+                    <QButton
+                      variant="ghost"
+                      size="xs"
+                      testId={`sig-dialog-jump-${row.sig}`}
+                      onClick={() => {
+                        setActiveSheetIndex(
+                          Math.min(
+                            numPages - 1,
+                            encodeOutputSide(
+                              row.firstSheet + 1,
+                              duplexMode === 'backs_only' ? 'back' : 'front',
+                              totalSheets,
+                              duplexMode,
+                              reverseManualBacks,
+                            ),
+                          ),
+                        );
+                        setSignaturesDialogOpen(false);
+                      }}
+                    >
+                      {t('sig.jumpToSheet')}
+                    </QButton>
+                    <QButton
+                      variant="secondary"
+                      size="xs"
+                      icon={<Download size={12} />}
+                      disabled={compileState === 'imposing' || compileState === 'compiling'}
+                      testId={`sig-dialog-download-${row.sig}`}
+                      onClick={() => void downloadSignaturePdf(row.sig)}
+                    >
+                      PDF
+                    </QButton>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </QDialog>
       )}
 
       <div className={styles.stageMeasure} ref={stageRef}>

@@ -1,0 +1,70 @@
+.DEFAULT_GOAL := help
+
+DEV ?= 0
+CARGO_PROFILE_FLAG := $(if $(filter 1 true yes,$(DEV)),,--release)
+BIN := target/$(if $(filter 1 true yes,$(DEV)),debug,release)/quire
+ARGS ?=
+
+.PHONY: help install wasm front back native build all serve serve-lan dev-web check check-rust check-web e2e e2e-record report
+
+help: ## Show available build, serve, and test targets
+	@awk 'BEGIN {FS = ":.*##"; printf "\n\033[1mQuire Makefile\033[0m\n\n"} \
+		/^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2 } \
+		END { printf "\nOptions:\n  DEV=1          Use debug Rust build (target/debug/quire) instead of --release\n  ARGS=\"...\"     Extra flags passed to quire serve (e.g. ARGS=\"--port 7420 --verbose\")\n\n" }' $(MAKEFILE_LIST)
+
+web/node_modules: web/pnpm-lock.yaml
+	cd web && pnpm install --frozen-lockfile
+	@touch web/node_modules
+
+install: ## Install frontend dependencies (pnpm --frozen-lockfile)
+	cd web && pnpm install --frozen-lockfile
+
+wasm: web/node_modules ## Build quire-wasm (wasm32-unknown-unknown -> web/src/wasm-pkg)
+	cd web && pnpm build:wasm
+
+front: web/node_modules ## Build Studio Web UI only (web/dist)
+	cd web && pnpm build
+
+back: ## Build native quire executable embedding current web/dist (DEV=1 for debug)
+	cargo build $(CARGO_PROFILE_FLAG) -p quire-cli
+
+native: front back ## Rebuild Studio UI + native executable (skips WASM)
+
+build: wasm front back ## Full build: WASM + Studio UI + single-file native executable
+	@echo ""
+	@echo "Build complete:"
+	@echo "  Browser PWA bundle: web/dist"
+	@echo "  Native executable:  $(BIN)"
+
+all: build ## Alias for build
+
+serve: ## Launch native quire server on loopback (DEV=1 for debug, ARGS="..." for flags)
+	./$(BIN) serve $(ARGS)
+
+serve-lan: ## Launch native quire server on LAN (ARGS="--token ..." supported)
+	./$(BIN) serve --lan $(ARGS)
+
+dev-web: web/node_modules ## Run Vite dev server for Studio frontend
+	cd web && pnpm dev
+
+check-rust: ## Run Rust fmt check, clippy (-D warnings), tests, and wasm32 check
+	cargo fmt --all -- --check
+	cargo clippy --all --workspace --all-targets -- -D warnings
+	cargo test --all --workspace
+	cargo check --target wasm32-unknown-unknown -p quire-wasm
+
+check-web: web/node_modules ## Run TypeScript typecheck and ESLint
+	cd web && pnpm typecheck && pnpm lint
+
+check: check-rust check-web ## Run all Rust and Web checks (mirrors CI)
+
+e2e: front ## Run full dual-runtime Playwright E2E suite (Browser WASM + Local Native)
+	cargo build -p quire-cli
+	cd web && pnpm test:e2e
+
+e2e-record: front ## Run full dual-runtime E2E suite with video recordings + HTML report
+	cargo build -p quire-cli
+	cd web && pnpm test:e2e:record
+
+report: ## Open the latest Playwright HTML report (with recorded E2E videos)
+	cd web && npx playwright show-report

@@ -624,6 +624,8 @@ impl McpServer {
                         "volume_id",
                         "node_id",
                         "max_pages",
+                        "page_offset",
+                        "allow_unassigned",
                         "format",
                         "output_path",
                         "inline_svg",
@@ -635,6 +637,8 @@ impl McpServer {
                 if !(1..=20).contains(&max_pages) {
                     return Err("max_pages must be between 1 and 20".into());
                 }
+                let page_offset = opt_usize(args, "page_offset", 0)?;
+                let allow_unassigned = opt_bool(args, "allow_unassigned", false)?;
                 let format: PreviewFormat = opt_field(args, "format")?.unwrap_or_default();
                 let output_path = opt_str(args, "output_path")?;
                 if output_path.is_some() && http_ctx.is_some() {
@@ -651,7 +655,14 @@ impl McpServer {
 
                 let preview = self
                     .session
-                    .preview_chapter(volume_id, node_id, max_pages, format)
+                    .preview_chapter_window(
+                        volume_id,
+                        node_id,
+                        max_pages,
+                        page_offset,
+                        allow_unassigned,
+                        format,
+                    )
                     .map_err(err_str)?;
 
                 match format {
@@ -678,6 +689,7 @@ impl McpServer {
                             "node_id": preview.node_id.0,
                             "title": preview.title,
                             "format": "pdf",
+                            "page_offset": preview.page_offset,
                             "total_chapter_pages": preview.total_chapter_pages,
                             "rendered_pages": preview.rendered_pages,
                             "truncated": preview.truncated,
@@ -735,6 +747,7 @@ impl McpServer {
                             "node_id": preview.node_id.0,
                             "title": preview.title,
                             "format": "svg",
+                            "page_offset": preview.page_offset,
                             "total_chapter_pages": preview.total_chapter_pages,
                             "rendered_pages": preview.rendered_pages,
                             "truncated": preview.truncated,
@@ -807,9 +820,18 @@ impl McpServer {
                 Ok(val)
             }
             "impose_pdf" => {
-                reject_unknown_keys(args, &["volume_id", "output_path", "signature_index"])?;
+                reject_unknown_keys(
+                    args,
+                    &[
+                        "volume_id",
+                        "output_path",
+                        "signature_index",
+                        "all_signatures_zip",
+                    ],
+                )?;
                 let volume_id = opt_volume_id(args, "volume_id", 1)?;
                 let output_path = opt_str(args, "output_path")?;
+                let all_signatures_zip = opt_bool(args, "all_signatures_zip", false)?;
                 let signature_index = match args.get("signature_index") {
                     None => None,
                     Some(v) => {
@@ -822,6 +844,9 @@ impl McpServer {
                         Some(n as usize)
                     }
                 };
+                if all_signatures_zip && signature_index.is_some() {
+                    return Err("cannot combine all_signatures_zip with signature_index".into());
+                }
                 if output_path.is_some() && http_ctx.is_some() {
                     return Err(
                         "server filesystem 'output_path' is disabled over HTTP; download via returned download_url"
@@ -830,6 +855,29 @@ impl McpServer {
                 }
                 if output_path.is_none() && http_ctx.is_none() {
                     return Err("output_path is required in stdio mode".into());
+                }
+                if all_signatures_zip {
+                    let (zip_bytes, signature_count) = self
+                        .session
+                        .export_all_signatures_zip(volume_id)
+                        .map_err(err_str)?;
+                    if let Some(path) = output_path {
+                        ensure_parent_dir(path)?;
+                        fs::write(path, &zip_bytes).map_err(|e| format!("write '{path}': {e}"))?;
+                    }
+                    let download_url = if let Some(ctx) = http_ctx {
+                        let fname = self.volume_download_slug(volume_id, "signatures.zip");
+                        let (token, _) = ctx.files.put(&fname, "application/zip", &zip_bytes)?;
+                        Some(format!("{}/api/files/{token}", ctx.base_url))
+                    } else {
+                        None
+                    };
+                    return Ok(json!({
+                        "output_path": output_path,
+                        "download_url": download_url,
+                        "bytes": zip_bytes.len(),
+                        "signature_count": signature_count
+                    }));
                 }
                 let imposed = self
                     .session
@@ -1760,6 +1808,14 @@ fn tool_definitions() -> Value {
                                         "drop_cap_asset": { "type": ["string", "null"] }
                                     }
                                 }
+                            },
+                            "keep_with_next_blocks": {
+                                "type": "object",
+                                "description": "Map of node_id (string) -> array of 0-based paragraph block indices kept attached to the next block (null or [] clears)",
+                                "additionalProperties": {
+                                    "type": ["array", "null"],
+                                    "items": { "type": "integer", "minimum": 0 }
+                                }
                             }
                         }
                     }
@@ -1796,6 +1852,8 @@ fn tool_definitions() -> Value {
                             "trim_marks": { "type": "boolean" },
                             "collation_marks": { "type": "boolean" },
                             "spine_bounds_marks": { "type": "boolean", "description": "Print subtle head/tail boundary ticks on the outer spine fold" },
+                            "mark_tone": { "type": "string", "enum": ["black", "dark_gray", "light_gray"], "description": "Ink tone for bindery marks (black = sharpest on laser, dark_gray / light_gray = subtler)" },
+                            "mark_line_style": { "type": "string", "enum": ["solid", "dashed", "dotted"], "description": "Stroke pattern for fold, trim, and spine-bound lines (dashed/dotted stay visually light without halftoning)" },
                             "sewing_marks": {
                                 "type": "object",
                                 "additionalProperties": false,
@@ -1804,7 +1862,8 @@ fn tool_definitions() -> Value {
                                     "mode": { "type": "string", "enum": ["none", "spine_outside", "signature_center", "all_folios"], "description": "Where sewing marks appear: off ('none'), outer spine ('spine_outside'), inner signature centerfold ('signature_center'), or every sheet ('all_folios')" },
                                     "stations": { "type": "integer", "minimum": 2, "maximum": 12, "description": "Total sewing stations along the spine (outer 2 are kettle stitches)" },
                                     "margin_mm": { "type": "number", "minimum": 2, "maximum": 60, "description": "Head and tail inset (mm) from the trimmed page edges to the outer kettle-stitch marks" },
-                                    "tape_width_mm": { "type": "number", "minimum": 0, "maximum": 25, "description": "Linen sewing tape width (mm); 0 prints single piercing holes, >0 splits inner stations into paired holes straddling each tape" }
+                                    "tape_width_mm": { "type": "number", "minimum": 0, "maximum": 25, "description": "Linen sewing tape width (mm); 0 prints single piercing holes, >0 splits inner stations into paired holes straddling each tape" },
+                                    "style": { "type": "string", "enum": ["crosshair", "tick", "micro_dot"], "description": "Visual style for sewing station guides ('crosshair', 'tick', or 'micro_dot')" }
                                 }
                             },
                             "page_direction": { "type": "string", "enum": ["ltr", "rtl"], "description": "Physical folding direction ('ltr' = left-bound, 'rtl' = right-bound; kept in sync with layout.page_direction)" },
@@ -1842,6 +1901,8 @@ fn tool_definitions() -> Value {
                     "volume_id": { "type": "integer", "minimum": 1, "default": 1 },
                     "node_id": { "type": "integer", "description": "Optional chapter node_id (defaults to the first chapter in the volume)" },
                     "max_pages": { "type": "integer", "default": 4, "minimum": 1, "maximum": 20 },
+                    "page_offset": { "type": "integer", "default": 0, "minimum": 0, "description": "Zero-based starting page offset for sliding-window browsing through longer chapters" },
+                    "allow_unassigned": { "type": "boolean", "default": false, "description": "Allow previewing an excluded/unassigned chapter using the volume's typography settings" },
                     "format": { "type": "string", "enum": ["svg", "pdf"], "default": "svg" },
                     "output_path": { "type": "string", "description": "Local file/dir path (stdio mode only; disabled over HTTP)" },
                     "inline_svg": { "type": "boolean", "description": "When format='svg', include raw SVG XML inline in JSON (defaults to false when HTTP download URLs or output_path are used)" }
@@ -1869,6 +1930,7 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "volume_id": { "type": "integer", "minimum": 1, "default": 1 },
                     "signature_index": { "type": "integer", "minimum": 1, "description": "Optional 1-based signature number to export just that signature while keeping global page numbers and collation step" },
+                    "all_signatures_zip": { "type": "boolean", "default": false, "description": "Export every individual signature as separate PDFs bundled into one .zip archive" },
                     "output_path": { "type": "string", "description": "Local output path (required in stdio mode; disabled over HTTP)" }
                 }
             }

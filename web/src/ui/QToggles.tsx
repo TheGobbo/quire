@@ -113,7 +113,6 @@ export function QSlider({
   title,
   testId,
 }: QSliderProps) {
-  const pct = max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0;
   return (
     <Slider
       value={value}
@@ -137,13 +136,12 @@ export function QSlider({
       </div>
       <SliderControl className={styles.sliderControl}>
         <SliderTrack className={styles.sliderTrack}>
-          <SliderIndicator className={styles.sliderIndicator} style={{ width: `${pct}%` }} />
+          <SliderIndicator className={styles.sliderIndicator} />
           <SliderThumb
             index={0}
             aria-label={label}
             data-testid={testId}
             className={styles.sliderThumb}
-            style={{ left: `${pct}%` }}
           />
         </SliderTrack>
       </SliderControl>

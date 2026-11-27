@@ -29,6 +29,9 @@ export type ImpositionFormat = 'folio' | 'quarto' | 'octavo';
 export type DuplexMode = 'duplex' | 'manual_duplex' | 'fronts_only' | 'backs_only';
 export type ScalingMode = 'original' | 'fit';
 export type PagePositioning = 'spine_aligned' | 'centered';
+export type MarkTone = 'black' | 'dark_gray' | 'light_gray';
+export type MarkLineStyle = 'solid' | 'dashed' | 'dotted';
+export type SewingMarkStyle = 'crosshair' | 'tick' | 'micro_dot';
 export type SewingMarksMode = 'none' | 'spine_outside' | 'signature_center' | 'all_folios';
 export type BlankPlacement =
   | 'all_at_back'
@@ -42,6 +45,7 @@ export interface SewingMarksSpec {
   stations: number;
   margin_mm: number;
   tape_width_mm: number;
+  style?: SewingMarkStyle;
 }
 
 export interface SewingMarksPatch {
@@ -49,6 +53,7 @@ export interface SewingMarksPatch {
   stations?: number;
   margin_mm?: number;
   tape_width_mm?: number;
+  style?: SewingMarkStyle;
 }
 export type ImagePlacement = 'inline' | 'full_page_plate' | 'hidden';
 export type DpiSeverity = 'ok' | 'low' | 'critical';
@@ -103,6 +108,7 @@ export interface LayoutSpec {
   scene_break_asset?: string | null;
   drop_cap: DropCapStyle;
   chapter_overrides: Record<string, ChapterOverride>;
+  keep_with_next_blocks?: Record<string, number[]>;
 }
 
 export interface ImpositionSpec {
@@ -125,6 +131,8 @@ export interface ImpositionSpec {
   trim_marks: boolean;
   collation_marks: boolean;
   spine_bounds_marks?: boolean;
+  mark_tone?: MarkTone;
+  mark_line_style?: MarkLineStyle;
   sewing_marks?: SewingMarksSpec;
   page_direction: PageDirection;
   blank_placement: BlankPlacement;
@@ -341,6 +349,7 @@ export interface TypographyPatch {
   drop_cap?: DropCapStyle;
   clear_chapter_overrides?: boolean;
   chapter_overrides?: Record<string, Partial<ChapterOverride> | null>;
+  keep_with_next_blocks?: Record<string, number[] | null>;
 }
 
 export interface ImpositionPatch {
@@ -363,6 +372,8 @@ export interface ImpositionPatch {
   trim_marks?: boolean;
   collation_marks?: boolean;
   spine_bounds_marks?: boolean;
+  mark_tone?: MarkTone;
+  mark_line_style?: MarkLineStyle;
   sewing_marks?: SewingMarksPatch;
   page_direction?: PageDirection;
   blank_placement?: BlankPlacement;
@@ -436,6 +447,7 @@ export interface ChapterPreview {
   node_id: number;
   title: string;
   format: 'svg' | 'pdf';
+  page_offset?: number;
   total_chapter_pages: number;
   rendered_pages: number;
   truncated: boolean;
@@ -518,6 +530,7 @@ export interface QuireClient {
   updateNode(nodeId: number, title?: string, kind?: NodeKind): Promise<void>;
 
   setPhysicalSplits(specs: PhysicalSplitSpec[]): Promise<VolumeEstimate[]>;
+  toggleNodeExcluded(nodeId: number): Promise<boolean>;
   autoSplitVolumes(opts: {
     nodeIds?: number[];
     targetPages: number;
@@ -551,6 +564,7 @@ export interface QuireClient {
   getAssetBytes(assetId: string, category?: 'initials' | 'ornaments'): Promise<AssetBinary>;
   getCompiledPdf?(volumeId: number): Promise<Uint8Array>;
   setMemoryProfile?(profile: MemoryProfile): Promise<void>;
+  setMaxCompilePagesOverride?(maxPages: number | null): Promise<void>;
   onFatalReset?(listener: (rawError: string) => void): () => void;
 
   setTypography(volumeId: number, patch: TypographyPatch): Promise<VolumeSettingsView>;
@@ -566,9 +580,16 @@ export interface QuireClient {
     volumeId: number,
     nodeId?: number,
     maxPages?: number,
+    pageOffset?: number,
+    allowUnassigned?: boolean,
   ): Promise<ChapterPreview>;
   compileBook(volumeId: number): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array }>;
   imposePdf(volumeId: number, signatureIndex?: number): Promise<ImposedOutput>;
+  exportAllSignaturesZip(volumeId: number): Promise<Uint8Array>;
+  exportTestPrintPdf(
+    volumeId: number,
+    opts: { nodeId?: number; page: number; imposedSheet: boolean },
+  ): Promise<Uint8Array>;
   calibrationSheetPdf(volumeId?: number): Promise<Uint8Array>;
 
   exportProjectArchive(): Promise<Uint8Array>;

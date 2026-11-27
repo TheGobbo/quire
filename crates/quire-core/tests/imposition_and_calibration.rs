@@ -828,6 +828,7 @@ fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_ex
             stations: 5,
             margin_mm: 12.0,
             tape_width_mm: 10.0,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -1034,6 +1035,7 @@ fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_ex
             stations: 4,
             margin_mm: 10.0,
             tape_width_mm: 0.0,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -1052,4 +1054,118 @@ fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_ex
         "Fit mode must not emit Original-mode scale warnings: {:?}",
         o_imp.warnings
     );
+}
+
+#[test]
+fn mark_appearance_styles_default_fold_off_test_print_and_signatures_zip() {
+    use quire_core::impose::{MarkLineStyle, MarkTone, SewingMarkStyle, extract_pdf_pages};
+    use std::io::Cursor;
+
+    // Default fold_marks must now be false for cleaner home bookbinding output.
+    let def = ImpositionSpec::default();
+    assert!(!def.fold_marks, "fold_marks should default to false");
+    assert_eq!(def.mark_tone, MarkTone::Black);
+    assert_eq!(def.mark_line_style, MarkLineStyle::Solid);
+    assert_eq!(def.sewing_marks.style, SewingMarkStyle::Crosshair);
+
+    // LightGray + Dashed + MicroDot sewing marks emit exact gray stroke, dash pattern, and micro-dots.
+    let a5_48 = synthetic_pdf(48, 148.0, 210.0);
+    let styled_spec = ImpositionSpec {
+        fold_marks: true,
+        collation_marks: true,
+        mark_tone: MarkTone::LightGray,
+        mark_line_style: MarkLineStyle::Dashed,
+        sewing_marks: SewingMarksSpec {
+            mode: SewingMarksMode::SpineOutside,
+            stations: 4,
+            margin_mm: 15.0,
+            tape_width_mm: 0.0,
+            style: SewingMarkStyle::MicroDot,
+        },
+        ..Default::default()
+    };
+    let styled_imp = impose_folio_pdf(&a5_48, &styled_spec).expect("styled impose");
+    let styled_doc = Document::load_mem(&styled_imp.pdf_bytes).expect("parse styled PDF");
+    let ops = decode_page_ops(&styled_doc, 1);
+    assert!(
+        ops.contains("0.62 0.62 0.62 RG") && ops.contains("[2.5 2] 0 d"),
+        "expected LightGray stroke & Dashed line style in ops:\n{ops}"
+    );
+
+    // Tick-only sewing marks emit crisp horizontal ticks without center squares.
+    let tick_spec = ImpositionSpec {
+        fold_marks: false,
+        collation_marks: false,
+        mark_tone: MarkTone::DarkGray,
+        mark_line_style: MarkLineStyle::Dotted,
+        sewing_marks: SewingMarksSpec {
+            mode: SewingMarksMode::SpineOutside,
+            stations: 3,
+            margin_mm: 15.0,
+            tape_width_mm: 0.0,
+            style: SewingMarkStyle::Tick,
+        },
+        ..Default::default()
+    };
+    let tick_imp = impose_folio_pdf(&a5_48, &tick_spec).expect("tick impose");
+    let tick_doc = Document::load_mem(&tick_imp.pdf_bytes).expect("parse tick PDF");
+    let tick_ops = decode_page_ops(&tick_doc, 1);
+    assert!(
+        tick_ops.contains("0.35 0.35 0.35 RG")
+            && tick_ops.contains("0.3 w")
+            && !tick_ops.contains(" re f"),
+        "Tick sewing marks must emit hairline ticks without filled squares:\n{tick_ops}"
+    );
+
+    // Single-page extraction produces a valid 1-page PDF.
+    let single = extract_pdf_pages(&a5_48, &[5]).expect("extract page 5");
+    let single_doc = Document::load_mem(&single).expect("parse single page PDF");
+    assert_eq!(single_doc.get_pages().len(), 1);
+
+    // QuireSession: export_all_signatures_zip & export_test_print_pdf on PDF project (48 pp = 3 sigs).
+    let mut session = quire_core::session::QuireSession::new();
+    session
+        .import_pdf(Some("monograph.pdf"), a5_48)
+        .expect("import PDF");
+    let (zip_bytes, sig_count) = session
+        .export_all_signatures_zip(1)
+        .expect("export all signatures zip");
+    assert_eq!(sig_count, 3);
+    let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).expect("parse signatures zip");
+    assert_eq!(archive.len(), 3);
+    for i in 0..3 {
+        let f = archive.by_index(i).unwrap();
+        let entry_name = f.name().expect("valid zip entry name");
+        assert!(
+            entry_name.ends_with(".pdf"),
+            "unexpected zip entry: {entry_name}"
+        );
+        assert!(f.size() > 100);
+    }
+
+    let test_single = session
+        .export_test_print_pdf(1, None, 3, false)
+        .expect("single page test print");
+    assert_eq!(
+        Document::load_mem(&test_single).unwrap().get_pages().len(),
+        1
+    );
+
+    let test_sheet = session
+        .export_test_print_pdf(1, None, 3, true)
+        .expect("imposed 1-sheet test print");
+    assert_eq!(
+        Document::load_mem(&test_sheet).unwrap().get_pages().len(),
+        2
+    );
+
+    // M6 & L11: Out-of-range page and duplicate extraction pages are rejected (never silently clamped).
+    assert!(session.export_test_print_pdf(1, None, 0, false).is_err());
+    assert!(session.export_test_print_pdf(1, None, 999, false).is_err());
+    assert!(
+        session
+            .export_test_print_pdf(1, Some(quire_core::model::NodeId(1)), 1, false)
+            .is_err()
+    );
+    assert!(extract_pdf_pages(&test_sheet, &[1, 1]).is_err());
 }

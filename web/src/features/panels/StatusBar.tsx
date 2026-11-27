@@ -80,7 +80,7 @@ export function StatusBar() {
           : 'neutral';
 
   return (
-    <footer className={styles.statusBar} role="status" aria-live="polite">
+    <footer className={styles.statusBar} role="status" aria-live="polite" data-testid="status-bar">
       <div className={styles.statusMetrics} data-testid="status-telemetry">
         {busyLabel ? (
           <span className={styles.statusBusy} data-testid="status-busy">

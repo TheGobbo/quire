@@ -13,7 +13,7 @@ import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { type ThemePreference, useTheme } from '@/theme/ThemeProvider';
-import { QBadge, QButton, QDialog, QSegmentedControl, QSelect, QSeparator } from '@/ui';
+import { QBadge, QButton, QDialog, QSegmentedControl, QSelect, QSeparator, scrollElementIntoContainer } from '@/ui';
 
 export function SettingsDialog() {
   const { t, tp, formatDate, locale, locales, setLocale } = useI18n();
@@ -32,6 +32,8 @@ export function SettingsDialog() {
     setSettingsFocus,
     memoryProfile,
     setMemoryProfile,
+    maxCompilePagesOverride,
+    setMaxCompilePagesOverride,
   } = useStudio();
 
   const issuesUrl = githubIssuesUrl();
@@ -76,9 +78,10 @@ export function SettingsDialog() {
   useEffect(() => {
     if (!settingsOpen || settingsFocus !== 'diagnostics') return;
     const frame = window.requestAnimationFrame(() => {
-      document
-        .querySelector('[data-testid="settings-diagnostics"]')
-        ?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      const target = document.querySelector('[data-testid="settings-diagnostics"]');
+      if (target) {
+        scrollElementIntoContainer(target, { block: 'start', behavior: 'smooth' });
+      }
       setSettingsFocus(null);
     });
     return () => window.cancelAnimationFrame(frame);
@@ -244,6 +247,43 @@ export function SettingsDialog() {
                 ? t('settings.memoryFastHint')
                 : t('settings.memoryBalancedHint')}
           </span>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBlockStart: 8 }}>
+            <QSelect<string>
+              label={t('settings.compileLimitTitle')}
+              ariaLabel={t('settings.compileLimitTitle')}
+              value={maxCompilePagesOverride === null ? 'default' : String(maxCompilePagesOverride)}
+              testId="settings-compile-limit"
+              options={[
+                {
+                  value: 'default',
+                  label:
+                    memoryProfile === 'low_memory'
+                      ? t('settings.compileLimitDefaultLow')
+                      : t('settings.compileLimitDefault'),
+                },
+                { value: '3000', label: t('settings.compileLimit3000') },
+                { value: '5000', label: t('settings.compileLimit5000') },
+                { value: '0', label: t('settings.compileLimitUnlimited') },
+              ]}
+              onChange={(val) => {
+                if (val === 'default') void setMaxCompilePagesOverride(null);
+                else void setMaxCompilePagesOverride(Number(val));
+              }}
+            />
+            {maxCompilePagesOverride !== null && (
+              <div
+                className={`${styles.banner} ${styles.bannerWarn}`}
+                data-testid="settings-compile-limit-warning"
+              >
+                <span style={{ fontSize: 'var(--q-text-xs)' }}>
+                  {isNative
+                    ? t('settings.compileLimitWarnNative')
+                    : t('settings.compileLimitWarnWasm')}
+                </span>
+              </div>
+            )}
+          </div>
         </section>
 
         {/* Custom Theme CSS (Local Native) */}

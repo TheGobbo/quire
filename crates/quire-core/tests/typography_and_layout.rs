@@ -1703,3 +1703,307 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
         legacy_report.warnings
     );
 }
+
+#[test]
+fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
+    use quire_core::session::TypographyPatch;
+    use quire_core::typeset::PreviewFormat;
+
+    // Long chapter spanning 8+ pages + a second excluded boilerplate chapter.
+    let long_para = Block::Paragraph(vec![Inline::Text(
+        "Craft bookbinding combines careful typographic rhythm with durable sewn signatures that open flat on the reading table. "
+            .repeat(6),
+    )]);
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Bindery Craft".into(),
+            authors: vec!["Master Binder".into()],
+            language: Some("en".into()),
+            identifier: None,
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter I".into(),
+                blocks: (0..26).map(|_| long_para.clone()).collect(),
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::BackMatter,
+                title: "About the Publisher".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    "Published by the Press.".into(),
+                )])],
+                children: Vec::new(),
+            },
+        ],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+
+    let mut session = common::make_session(work, true).unwrap();
+    // Assign only Chapter I to Vol 1 so Node 2 is excluded from print.
+    session
+        .set_physical_splits(vec![quire_core::structure::PhysicalSplitSpec {
+            title: "Bindery Craft".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(1)],
+            include_toc: None,
+            toc: None,
+        }])
+        .unwrap();
+
+    // 1. Sliding-window preview: window 0 (pages 1..=3) vs window 1 (pages 4..=6).
+    let w0 = session
+        .preview_chapter_window(1, Some(NodeId(1)), 3, 0, false, PreviewFormat::Svg)
+        .expect("window 0");
+    assert_eq!(w0.page_offset, 0);
+    assert_eq!(w0.rendered_pages, 3);
+    assert!(w0.total_chapter_pages >= 6);
+    assert!(w0.truncated);
+
+    let w1 = session
+        .preview_chapter_window(1, Some(NodeId(1)), 3, 3, false, PreviewFormat::Svg)
+        .expect("window 1");
+    assert_eq!(w1.page_offset, 3);
+    assert_eq!(w1.rendered_pages, 3);
+    assert_ne!(
+        w0.svgs[0], w1.svgs[0],
+        "second window must render later pages"
+    );
+
+    // 2. Excluded chapter can be previewed when allow_unassigned = true (rejected when false).
+    assert!(
+        session
+            .preview_chapter_window(1, Some(NodeId(2)), 2, 0, false, PreviewFormat::Svg)
+            .is_err()
+    );
+    let ex_prev = session
+        .preview_chapter_window(1, Some(NodeId(2)), 2, 0, true, PreviewFormat::Svg)
+        .expect("preview excluded chapter");
+    assert_eq!(ex_prev.node_id, NodeId(2));
+    assert_eq!(ex_prev.rendered_pages, 1);
+
+    // 3. Per-block keep_with_next compiles cleanly and remaps indices when an earlier block is deleted.
+    let mut kwn = BTreeMap::new();
+    kwn.insert(NodeId(1), Some(vec![2, 5]));
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                keep_with_next_blocks: kwn,
+                ..Default::default()
+            },
+        )
+        .expect("set keep_with_next_blocks");
+    let view = session.get_volume_settings(1).unwrap();
+    let kept = view.layout.keep_with_next_blocks.get(&NodeId(1)).unwrap();
+    assert!(kept.contains(&2) && kept.contains(&5));
+
+    // Delete block 1 -> indices shift down to [1, 4].
+    session.delete_block(NodeId(1), 1).unwrap();
+    let view_after = session.get_volume_settings(1).unwrap();
+    let kept_after = view_after
+        .layout
+        .keep_with_next_blocks
+        .get(&NodeId(1))
+        .unwrap();
+    assert!(kept_after.contains(&1) && kept_after.contains(&4));
+
+    // Uncompiled single-page & 1-sheet test print work directly from chapter preview.
+    let test_1p = session
+        .export_test_print_pdf(1, Some(NodeId(1)), 2, false)
+        .expect("uncompiled 1-page test print");
+    assert_eq!(
+        lopdf::Document::load_mem(&test_1p)
+            .unwrap()
+            .get_pages()
+            .len(),
+        1
+    );
+    let test_sheet = session
+        .export_test_print_pdf(1, Some(NodeId(1)), 2, true)
+        .expect("uncompiled 1-sheet imposed test print");
+    assert_eq!(
+        lopdf::Document::load_mem(&test_sheet)
+            .unwrap()
+            .get_pages()
+            .len(),
+        2
+    );
+
+    // 4. Single-volume compile limit override setter round-trip + M9 floor + unlimited compile.
+    assert_eq!(session.max_compile_pages_override(), None);
+    session.set_max_compile_pages_override(Some(200));
+    let (eff_words, eff_pages) = session.effective_compile_limits_info();
+    assert!(
+        eff_pages >= 1_500 && eff_words >= 450_000,
+        "M9: finite override below profile default must never lower Balanced limits (got {eff_pages} pp / {eff_words} words)"
+    );
+    session.set_max_compile_pages_override(Some(0));
+    assert_eq!(session.max_compile_pages_override(), Some(0));
+    assert_eq!(
+        session.effective_compile_limits_info(),
+        (usize::MAX, usize::MAX)
+    );
+    let diag = session
+        .compile_and_inspect(1)
+        .expect("compile with unlimited override");
+    assert!(diag.total_pages >= 6);
+
+    // 5. H1: Single-page test print of a compiled Typst book prunes ALL other /Page objects
+    //    (must strip catalog /Names -> /Dests so Typst chapter labels don't pull the full book in).
+    let compiled_1p = session
+        .export_test_print_pdf(1, None, 2, false)
+        .expect("compiled 1-page test print");
+    let compiled_1p_doc = lopdf::Document::load_mem(&compiled_1p).unwrap();
+    let total_page_objs = compiled_1p_doc
+        .objects
+        .values()
+        .filter(|obj| {
+            obj.as_dict()
+                .ok()
+                .and_then(|d| d.get(b"Type").ok())
+                .and_then(|t| t.as_name().ok())
+                == Some(b"Page")
+        })
+        .count();
+    assert_eq!(
+        total_page_objs, 1,
+        "H1: single-page test print must contain exactly 1 /Page object after pruning, got {total_page_objs}"
+    );
+
+    // 6. H3 & M6: Explicit node_id takes precedence over compiled_cache even for excluded chapters.
+    let ex_1p = session
+        .export_test_print_pdf(1, Some(NodeId(2)), 1, false)
+        .expect("excluded chapter explicit test print");
+    assert_eq!(
+        lopdf::Document::load_mem(&ex_1p).unwrap().get_pages().len(),
+        1
+    );
+    assert!(
+        session
+            .export_test_print_pdf(1, Some(NodeId(2)), 5, false)
+            .is_err(),
+        "H3/M6: page 5 of 1-page excluded Node 2 must error instead of reading compiled Vol 1 page 5"
+    );
+
+    // 7. M7: Invalid keep_with_next block index is rejected, and valid index emits `sticky: true`.
+    let mut bad_kwn = BTreeMap::new();
+    bad_kwn.insert(NodeId(1), Some(vec![99_999]));
+    assert!(
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    keep_with_next_blocks: bad_kwn,
+                    ..Default::default()
+                },
+            )
+            .is_err(),
+        "M7: out-of-bounds keep_with_next index must be rejected"
+    );
+    let proj = session.project().unwrap();
+    let vol_nodes: Vec<&LiteraryNode> = proj.volumes[0]
+        .node_ids
+        .iter()
+        .filter_map(|&id| proj.work.find_node(id))
+        .collect();
+    let generated_markup = quire_core::typeset::generate_typst_source(
+        &proj.work,
+        &proj.volumes[0],
+        &vol_nodes,
+        &std::collections::HashMap::new(),
+        &BTreeMap::new(),
+    );
+    assert!(
+        generated_markup.contains("#block(sticky: true,"),
+        "M7: generated Typst markup must emit #block(sticky: true, ...) for keep_with_next_blocks"
+    );
+
+    // 8. Codex #3: toggle_node_excluded preserves surviving volume's custom typography when an
+    //    earlier 1-chapter volume becomes empty, and refuses to exclude the last printed chapter.
+    session
+        .set_physical_splits(vec![
+            quire_core::structure::PhysicalSplitSpec {
+                title: "Vol One".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(1)],
+                include_toc: None,
+                toc: None,
+            },
+            quire_core::structure::PhysicalSplitSpec {
+                title: "Vol Two".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(2)],
+                include_toc: None,
+                toc: None,
+            },
+        ])
+        .unwrap();
+    session
+        .set_typography(
+            2,
+            TypographyPatch {
+                font_size_pt: Some(13.5),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(session.toggle_node_excluded(NodeId(1)).unwrap());
+    let surviving = session.get_volume_settings(1).unwrap();
+    assert_eq!(surviving.title, "Vol Two");
+    assert!(
+        (surviving.layout.font_size_pt - 13.5).abs() < 1e-6,
+        "surviving Vol Two must retain its own 13.5pt font size, got {}",
+        surviving.layout.font_size_pt
+    );
+    assert!(
+        session.toggle_node_excluded(NodeId(2)).is_err(),
+        "cannot exclude the last remaining printed chapter in the book"
+    );
+    assert!(!session.toggle_node_excluded(NodeId(1)).unwrap());
+
+    // 9. H2: Giant chapter (> 500 blocks) slides smoothly past the opening block cap.
+    let giant_blocks: Vec<Block> = (0..620)
+        .map(|i| {
+            Block::Paragraph(vec![Inline::Text(format!(
+                "Giant chapter paragraph {i}: folding rag paper signatures with linen thread across the sewing frame."
+            ))])
+        })
+        .collect();
+    let giant_work = Work {
+        metadata: WorkMetadata {
+            title: "Giant Chapter Test".into(),
+            authors: vec!["Binder".into()],
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Endless Chapter".into(),
+            blocks: giant_blocks,
+            children: Vec::new(),
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let mut giant_session = common::make_session(giant_work, true).unwrap();
+    let g_early = giant_session
+        .preview_chapter_window(1, Some(NodeId(1)), 3, 0, false, PreviewFormat::Svg)
+        .expect("giant offset 0");
+    let g_late = giant_session
+        .preview_chapter_window(1, Some(NodeId(1)), 3, 32, false, PreviewFormat::Svg)
+        .expect("giant offset 32");
+    assert!(
+        g_late.page_offset >= 30,
+        "H2: giant chapter must advance past the 500-block opening cap (got offset {})",
+        g_late.page_offset
+    );
+    assert_ne!(g_early.svgs[0], g_late.svgs[0]);
+}
