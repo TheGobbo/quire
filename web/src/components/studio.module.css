@@ -17,12 +17,14 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  height: var(--q-topbar-h);
+  min-height: var(--q-topbar-h);
   padding-inline: 8px;
   background: var(--q-bg-chrome);
   /* Hairline under the row; the ribbon panel (or the canvas, when folded) starts below it. */
   box-shadow: inset 0 -1px 0 var(--q-border-subtle);
   flex-shrink: 0;
+  max-width: 100%;
+  overflow-x: hidden;
 }
 
 .topGroup {
@@ -996,6 +998,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1498,8 +1501,79 @@
 
 .downloadGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
+}
+
+@media (max-width: 640px) {
+  .downloadGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.downloadLinkBtn,
+.downloadLinkBtnSecondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 5px 12px;
+  border-radius: var(--q-radius-sm);
+  font-size: var(--q-text-sm);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.downloadLinkBtn {
+  background: var(--q-accent-fill);
+  color: var(--q-ink-on-accent);
+  border: 1px solid transparent;
+}
+
+.downloadLinkBtn:hover {
+  background: var(--q-accent-fill-hover);
+}
+
+.downloadLinkBtnSecondary {
+  background: var(--q-bg-surface-subtle);
+  color: var(--q-ink-primary);
+  border: 1px solid var(--q-border-strong);
+}
+
+.downloadLinkBtnSecondary:hover {
+  background: var(--q-bg-hover);
+}
+
+@media (max-width: 720px) {
+  .topBar {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    padding-block: 4px;
+  }
+  .topGroup > .projectTitle {
+    min-width: 0;
+    max-width: 140px;
+  }
+  .topDivider,
+  .kbdHint,
+  .settingsLabel {
+    display: none;
+  }
+  .topSpacer {
+    display: none;
+  }
+  .topBar > [data-q-slot='tabs-list'] {
+    order: 3;
+    flex-basis: 100%;
+    overflow-x: auto;
+    max-width: 100%;
+  }
+  .topGroupEnd {
+    margin-inline-start: auto;
+  }
 }
 
 .downloadCard {

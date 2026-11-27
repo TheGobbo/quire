@@ -52,10 +52,18 @@ pub fn custom_theme_css_path() -> PathBuf {
     quire_data_root().join("theme.css")
 }
 
+/// Returns `true` only for regular files (explicitly rejecting symlinks so the local asset
+/// library never follows symlinks outside Quire's data directory).
+fn is_regular_non_symlink_file(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_file())
+        .unwrap_or(false)
+}
+
 /// Reads an optional user-supplied `theme.css` override (capped at `MAX_CUSTOM_THEME_CSS_BYTES`).
 pub(crate) fn read_custom_theme_css_from(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    let meta = match fs::metadata(path) {
-        Ok(m) if m.is_file() => m,
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_file() => m,
         Ok(_) => return Ok(None),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("stat custom theme CSS: {e}")),
@@ -117,7 +125,7 @@ pub(crate) fn load_local_craft_assets_from(root: &Path, session: &mut QuireSessi
         let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         paths.sort();
         for path in paths {
-            if !path.is_file() {
+            if !is_regular_non_symlink_file(&path) {
                 continue;
             }
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
@@ -145,7 +153,8 @@ pub(crate) fn load_user_fonts_from(root: &Path, session: &mut QuireSession) -> u
         let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         paths.sort();
         for path in paths {
-            if is_font_file(&path)
+            if is_regular_non_symlink_file(&path)
+                && is_font_file(&path)
                 && let Ok(bytes) = fs::read(&path)
             {
                 let file_name = path
@@ -620,7 +629,7 @@ pub(crate) fn remove_local_asset_in(
     validate_asset_id(name_or_id)?;
     let dir = root.join(category);
     let exact = dir.join(name_or_id);
-    if exact.is_file() {
+    if is_regular_non_symlink_file(&exact) {
         fs::remove_file(&exact).map_err(|e| format!("remove asset: {e}"))?;
         return Ok(true);
     }
@@ -637,7 +646,9 @@ fn find_asset_file_by_id(dir: &Path, asset_id: &str) -> Option<PathBuf> {
     let entries = fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.is_file() && p.file_stem().and_then(|s| s.to_str()) == Some(asset_id) {
+        if is_regular_non_symlink_file(&p)
+            && p.file_stem().and_then(|s| s.to_str()) == Some(asset_id)
+        {
             return Some(p);
         }
     }

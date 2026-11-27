@@ -448,6 +448,8 @@ async function handleCall(
 
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const { id, method, args } = event.data;
+  const g = globalThis as { __quireLastPanic?: string };
+  g.__quireLastPanic = undefined;
   try {
     const { value, transfer } = await handleCall(method, args);
     const response: WorkerResponse = { id, ok: true, result: value };
@@ -457,12 +459,22 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       self.postMessage(response);
     }
   } catch (err) {
-    const message =
+    const recordedPanic = g.__quireLastPanic;
+    g.__quireLastPanic = undefined;
+    const rawMsg =
       err instanceof Error
         ? err.name && err.message && !err.message.startsWith(err.name)
           ? `${err.name}: ${err.message}`
           : err.message || err.name
         : String(err);
+    let message = rawMsg;
+    if (recordedPanic) {
+      message = `WASM panic: ${recordedPanic}`;
+    } else if (/^(?:RuntimeError:\s*)?unreachable$/i.test(rawMsg.trim())) {
+      // On wasm32, Rust's allocation failure handler aborts directly with an `unreachable` trap
+      // without running the panic hook. No recorded panic + bare `unreachable` => real OOM.
+      message = 'WASM out of memory (allocation aborted)';
+    }
     const response: WorkerResponse = { id, ok: false, error: message };
     self.postMessage(response);
   }

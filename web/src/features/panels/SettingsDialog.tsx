@@ -132,9 +132,13 @@ export function SettingsDialog() {
         setUpdateState({ kind: 'up_to_date', latest: manifest.version });
       }
     } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      const friendly = /Failed to fetch|NetworkError|Load failed/i.test(raw)
+        ? t('settings.updateOffline')
+        : raw;
       setUpdateState({
         kind: 'error',
-        message: err instanceof Error ? err.message : String(err),
+        message: friendly,
       });
     } finally {
       setChecking(false);
@@ -422,10 +426,14 @@ export function SettingsDialog() {
           {updateState.kind === 'available' && (
             <div className={`${styles.banner} ${styles.bannerWarn}`} data-testid="settings-update-result">
               <span>
-                {t('settings.updateAvailable', {
-                  latest: updateState.manifest.version,
-                  current: currentVersion,
-                })}
+                {isNative
+                  ? t('settings.updateAvailable', {
+                      latest: updateState.manifest.version,
+                      current: currentVersion,
+                    })
+                  : t('settings.desktopReleaseAvailable', {
+                      latest: updateState.manifest.version,
+                    })}
               </span>
               <QButton
                 variant="primary"

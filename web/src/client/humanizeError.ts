@@ -60,7 +60,19 @@ function causeOf(raw: string, head: string): string {
 function stripToolHints(raw: string): string {
   return raw
     .replace(/;\s*(?:run|call)\s+[a-z]+_[a-z_]+[^;]*$/i, '')
-    .replace(/\b[a-z]+(?:_[a-z]+)+\b(?=\s*\()/g, '')
+    .replace(/\bleading_pt\b/g, 'Leading')
+    .replace(/\bfont_size_pt\b/g, 'Font size')
+    .replace(/\bindent_em\b/g, 'Paragraph indent')
+    .replace(/\bmargin_inner_mm\b/g, 'Inner margin')
+    .replace(/\bmargin_outer_mm\b/g, 'Outer margin')
+    .replace(/\bmargin_top_mm\b/g, 'Top margin')
+    .replace(/\bmargin_bottom_mm\b/g, 'Bottom margin')
+    .replace(/\btrim_width_mm\b/g, 'Trim width')
+    .replace(/\btrim_height_mm\b/g, 'Trim height')
+    .replace(/\bsheet_width_mm\b/g, 'Sheet width')
+    .replace(/\bsheet_height_mm\b/g, 'Sheet height')
+    .replace(/\bback_offset_x_mm\b/g, 'Back X offset')
+    .replace(/\bback_offset_y_mm\b/g, 'Back Y offset')
     .replace(/\bpage_range\b/g, 'Page range')
     .replace(/\bcustom_signatures\b/g, 'Custom signatures')
     .replace(/\bsheet_margin_mm\b/g, 'Sheet margin')
@@ -112,6 +124,8 @@ export function humanizeError(raw: string, t: Translate): HumanError {
   if (/not a valid PDF document|failed to parse source PDF/i.test(raw)) {
     return generic(t('errors.pdfInvalid'));
   }
+  if (/empty upload body|0 bytes/i.test(raw)) return generic(t('errors.emptyFile'));
+  if (/unsupported source format/i.test(raw)) return generic(t('errors.unsupportedFormat'));
   if (/source PDF contains no pages/i.test(raw)) return generic(t('errors.pdfEmpty'));
   if (/PDF import failed/i.test(raw)) {
     const cause = causeOf(raw, 'PDF import failed');
@@ -121,7 +135,7 @@ export function humanizeError(raw: string, t: Translate): HumanError {
     const cause = causeOf(raw, 'source import failed');
     return generic(t('errors.importFailed', { cause: cause ? sentence(cause) : '' }).trim());
   }
-  if (/not a valid ZIP\/EPUB archive|unsupported source format/i.test(raw)) {
+  if (/not a valid ZIP\/EPUB archive/i.test(raw)) {
     return generic(t('errors.importFailed', { cause: sentence(stripToolHints(raw)) }).trim());
   }
   if (/session expired|unknown or expired Mcp-Session-Id/i.test(raw)) {
@@ -136,7 +150,14 @@ export function humanizeError(raw: string, t: Translate): HumanError {
     const cause = causeOf(raw, 'imposition failed');
     return generic(t('errors.imposeFailed', { cause: cause ? sentence(cause) : '' }).trim());
   }
-  if (/out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed/i.test(raw)) {
+  if (/WASM panic:/i.test(raw)) {
+    return generic(t('errors.engineCrashed'));
+  }
+  if (
+    /WASM out of memory|out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed/i.test(
+      raw,
+    )
+  ) {
     return generic(t('errors.outOfMemory'));
   }
   if (
@@ -167,9 +188,13 @@ export function humanizeWarningText(raw: string): string {
   if (scaleMatch) {
     const [, pageDim, cellName, cellDim, pct] = scaleMatch;
     const cleanCell = cellName.replace(/\bthe configured\s+/i, '').trim();
+    // Collapse double parentheticals like "the sheet cell (Quarto 2×2) (148.5×105.0 mm)"
+    const cellLabel = /\([^)]+\)$/.test(cleanCell)
+      ? `${cleanCell.slice(0, -1)}, ${cellDim})`
+      : `${cleanCell} (${cellDim})`;
     return pct
-      ? `Pages (${pageDim}) exceed ${cleanCell} (${cellDim}) and were scaled down to ${pct}.`
-      : `Pages (${pageDim}) exceed ${cleanCell} (${cellDim}) and will be scaled down unless Scaling is set to Fit.`;
+      ? `Pages (${pageDim}) exceed ${cellLabel} and were scaled down to ${pct}.`
+      : `Pages (${pageDim}) exceed ${cellLabel} and will be scaled down to fit.`;
   }
   const cleaned = stripToolHints(raw)
     .replace(/\bwidth_percent\b/g, 'Width %')

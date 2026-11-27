@@ -350,6 +350,7 @@
   "pane.pdfSignatures": "Signatures",
   "pane.pdfSigItem": "Sig {sig}",
   "pane.pdfSigPages": "pp. {start}–{end}",
+  "pane.pdfSigFlyleaves": "Flyleaves",
   "pane.pdfNote": "Pre-typeset PDF — Structure, Edit, and Typeset require an EPUB. Use Impose → Options → Page range to bind thick PDFs in separate volumes.",
 
   "canvas.welcomeTitle": "Drop an EPUB, PDF, or .quire file",
@@ -446,6 +447,8 @@
   "errors.nothingToUndo": "Nothing to undo.",
   "errors.nothingToRedo": "Nothing to redo.",
   "errors.importFailed": "Couldn't read this EPUB. {cause}",
+  "errors.unsupportedFormat": "Unsupported file format. Open an .epub, .pdf, or .quire file.",
+  "errors.emptyFile": "This file is empty (0 bytes) and can't be opened.",
   "errors.pdfImportFailed": "Couldn't read this PDF. {cause}",
   "errors.pdfEncrypted": "This PDF is password-protected or encrypted. Remove the password first, then import again.",
   "errors.pdfInvalid": "Couldn't read this PDF. The file is not a valid PDF document.",
@@ -487,6 +490,14 @@
   "tour.confirmTitle": "Open tutorial book?",
   "tour.confirmBody": "Replaces the open book. Save changes first if needed.",
   "tour.confirmOpen": "Open Tutorial",
+
+  "replace.confirmTitle": "Replace current book?",
+  "replace.confirmBody": "\"{title}\" has unsaved edits. Opening \"{incoming}\" will replace it and clear the current undo history.",
+  "replace.confirmAction": "Discard & Open",
+
+  "glyphBanner.title": "Missing font glyphs — some pages may look blank.",
+  "glyphBanner.body": "The bundled browser font does not cover all scripts in this book (such as Arabic, Hebrew, or CJK). Add a matching .ttf or .otf font to render it cleanly.",
+  "glyphBanner.addFont": "Add Font…",
 
   "tour.step1.title": "Turn a page",
   "tour.step1.body": "Click the highlighted › button (or press →) to leaf to the first spread.",
@@ -626,6 +637,8 @@
   "settings.upToDate": "Up to date ({version}).",
   "settings.upToDateShort": "You're up to date.",
   "settings.updateAvailable": "Update available: {latest} (installed {current}).",
+  "settings.desktopReleaseAvailable": "Desktop app {latest} is available for download.",
+  "settings.updateOffline": "Couldn't reach the release server — check your connection or visit GitHub Releases.",
   "settings.updateError": "Update check failed: {error}",
   "settings.noPhoneHome": "Manual checks only",
   "settings.diagnostics": "Diagnostics",
@@ -641,8 +654,8 @@
   "settings.clearProblems": "Clear Log",
   "settings.reportCopied": "Diagnostic report copied",
 
-  "download.title": "Download Quire Local Native",
-  "download.subtitle": "Single executable with Studio UI, native multi-core typesetting, Local Bookshelf, and MCP.",
+  "download.title": "Download Quire Desktop",
+  "download.subtitle": "Offline desktop app for large books — faster typesetting, a local Bookshelf on disk, system fonts, and built-in MCP.",
   "download.backToStudio": "Back to Studio",
   "download.versionBadge": "Release {version}",
   "download.doubleClickNote": "Double-click to open Studio in your browser. CLI and MCP stay built in.",
@@ -650,8 +663,11 @@
   "download.macosArm": "macOS (Apple Silicon)",
   "download.macosIntel": "macOS (Intel)",
   "download.windows": "Windows (x86_64)",
+  "download.recommended": "For your OS",
   "download.checksum": "SHA-256",
   "download.checksumPending": "Published with tagged GitHub Release",
+  "download.manifestFallback": "Couldn't load the release manifest right now. Download directly from GitHub Releases.",
+  "download.openReleases": "GitHub Releases",
 
   "tip.leftPane": "Show or hide chapters pane",
   "tip.viewSpread": "Facing-page book preview",

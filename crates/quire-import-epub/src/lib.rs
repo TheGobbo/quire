@@ -87,19 +87,36 @@ impl Importer for EpubImporter {
         let zip_index = ZipIndex::build(&archive, &mut import_warnings);
         let mut budget = ZipBudget::new();
 
-        check_drm_encryption(&mut archive, &zip_index, &mut budget, &mut import_warnings);
+        let has_drm_encryption =
+            check_drm_encryption(&mut archive, &zip_index, &mut budget, &mut import_warnings);
 
         let opf_path =
             parse_container_opf_path(&mut archive, &zip_index, &mut budget, &mut import_warnings)?;
         let opf_dir = parent_dir(&opf_path);
-        let opf_xml = read_zip_string(
+        let opf_xml = match read_zip_string(
             &mut archive,
             &zip_index,
             &opf_path,
             &mut budget,
             &mut import_warnings,
-        )?;
-        let opf = parse_opf(&opf_xml, &opf_dir)?;
+        ) {
+            Ok(xml) => xml,
+            Err(_) if has_drm_encryption => {
+                return Err(ImportError::InvalidStructure(
+                    "EPUB is DRM-protected (encrypted via META-INF/encryption.xml); remove DRM first or use a DRM-free EPUB".into(),
+                ));
+            }
+            Err(err) => return Err(err),
+        };
+        let opf = match parse_opf(&opf_xml, &opf_dir) {
+            Ok(o) => o,
+            Err(_) if has_drm_encryption => {
+                return Err(ImportError::InvalidStructure(
+                    "EPUB is DRM-protected (encrypted via META-INF/encryption.xml); remove DRM first or use a DRM-free EPUB".into(),
+                ));
+            }
+            Err(err) => return Err(err),
+        };
         import_warnings.extend(opf.warnings.iter().cloned());
 
         let toc_entries = load_toc(
@@ -149,6 +166,13 @@ impl Importer for EpubImporter {
         let mut data_uri_seq = 0usize;
         let mut raw_buf = Vec::with_capacity(32 * 1024);
 
+        let xhtml_spine_count = opf
+            .spine
+            .iter()
+            .filter_map(|idref| opf.manifest.get(idref))
+            .filter(|item| is_xhtml_media_type(&item.media_type))
+            .count();
+
         for idref in &opf.spine {
             if !seen_spine_idrefs.insert(idref.as_str()) {
                 import_warnings.push(format!(
@@ -165,13 +189,27 @@ impl Importer for EpubImporter {
             }
 
             raw_buf.clear();
-            read_zip_into(
+            if zip_index.resolve(&item.path).is_none() {
+                import_warnings.push(format!(
+                    "spine file '{}' is missing from the EPUB archive and was skipped",
+                    item.path
+                ));
+                continue;
+            }
+            if let Err(err) = read_zip_into(
                 &mut archive,
                 &zip_index,
                 &item.path,
                 &mut raw_buf,
                 &mut budget,
-            )?;
+            ) {
+                if has_drm_encryption {
+                    return Err(ImportError::InvalidStructure(
+                        "EPUB is DRM-protected (encrypted via META-INF/encryption.xml); remove DRM first or use a DRM-free EPUB".into(),
+                    ));
+                }
+                return Err(err);
+            }
             let xhtml = decode_xml_bytes(&raw_buf, &item.path, &mut import_warnings);
             let file_dir = parent_dir(&item.path);
             let file_toc = toc_by_file.get(&item.path);
@@ -195,14 +233,23 @@ impl Importer for EpubImporter {
                     .iter()
                     .any(|e| e.fragment.as_deref().is_none_or(|f| f.is_empty()))
             });
+            // Split an XHTML file on TOC fragment anchors unless an unfragmented TOC entry already
+            // owns the file in a multi-file EPUB (e.g. EPUB 2 NCX subsection anchors `#s1`, `#s2`
+            // inside `ch0.xhtml`).
             let use_fragment_splits =
-                frag_splits.len() >= 2 || (!frag_splits.is_empty() && !has_unfragmented_toc);
+                !frag_splits.is_empty() && !(has_unfragmented_toc && xhtml_spine_count > 1);
+            let allow_leading_continuation = use_fragment_splits
+                && !has_unfragmented_toc
+                && work
+                    .tree
+                    .last()
+                    .is_some_and(|n| n.kind == NodeKind::Chapter);
             let default_title = file_toc
                 .and_then(|v| v.first())
                 .map(|e| e.label.clone())
                 .unwrap_or_default();
 
-            let (sections, doc_meta) = parse_xhtml_sections(
+            let (sections, doc_meta) = match parse_xhtml_sections(
                 &xhtml,
                 &item.path,
                 &file_dir,
@@ -212,6 +259,7 @@ impl Importer for EpubImporter {
                 } else {
                     None
                 },
+                allow_leading_continuation,
                 &mut archive,
                 &zip_index,
                 &mut budget,
@@ -221,7 +269,15 @@ impl Importer for EpubImporter {
                 &mut data_uri_seq,
                 &mut linked_image_targets,
                 &mut import_warnings,
-            )?;
+            ) {
+                Ok(parsed) => parsed,
+                Err(_) if has_drm_encryption => {
+                    return Err(ImportError::InvalidStructure(
+                        "EPUB is DRM-protected (encrypted via META-INF/encryption.xml); remove DRM first or use a DRM-free EPUB".into(),
+                    ));
+                }
+                Err(err) => return Err(err),
+            };
             if doc_meta.has_vertical_style {
                 any_vertical_css = true;
             }
@@ -362,6 +418,11 @@ impl Importer for EpubImporter {
         }
 
         if work.tree.is_empty() {
+            if has_drm_encryption {
+                return Err(ImportError::InvalidStructure(
+                    "EPUB is DRM-protected (encrypted via META-INF/encryption.xml); remove DRM first or use a DRM-free EPUB".into(),
+                ));
+            }
             return Err(ImportError::InvalidStructure(
                 "EPUB spine contains no readable XHTML chapters".into(),
             ));
@@ -428,7 +489,7 @@ fn check_drm_encryption<R: Read + std::io::Seek>(
     zip_index: &ZipIndex,
     budget: &mut ZipBudget,
     warnings: &mut Vec<String>,
-) {
+) -> bool {
     let mut raw = Vec::new();
     if read_zip_into(
         archive,
@@ -439,7 +500,7 @@ fn check_drm_encryption<R: Read + std::io::Seek>(
     )
     .is_err()
     {
-        return;
+        return false;
     }
     let xml = String::from_utf8_lossy(&raw);
     let mut reader = Reader::from_str(&xml);
@@ -468,6 +529,7 @@ fn check_drm_encryption<R: Read + std::io::Seek>(
                 .into(),
         );
     }
+    has_non_font_encryption
 }
 
 fn upgrade_lightbox_thumbnails(
@@ -1154,6 +1216,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
     file_dir: &str,
     default_title: &str,
     fragment_splits: Option<&HashMap<&str, &str>>,
+    allow_leading_continuation: bool,
     archive: &mut ZipArchive<R>,
     zip_index: &ZipIndex,
     budget: &mut ZipBudget,
@@ -1172,14 +1235,14 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
     reader.config_mut().check_end_names = false;
 
     let mut sections: Vec<ParsedSection> = Vec::new();
-    // When splitting a multi-chapter XHTML file by TOC fragment anchors, blocks appearing
-    // BEFORE the first anchor belong to the preceding chapter (continuation), not the first anchor's title.
-    let mut cur_title = if fragment_splits.is_some() {
+    // Only treat blocks preceding the first fragment anchor as a continuation of the previous
+    // chapter when the file has no unfragmented TOC entry of its own and a previous chapter exists.
+    let mut cur_title = if allow_leading_continuation {
         String::new()
     } else {
         default_title.to_string()
     };
-    let mut cur_is_continuation = fragment_splits.is_some();
+    let mut cur_is_continuation = allow_leading_continuation;
     let mut matched_any_fragment = false;
     let mut cur_blocks: Vec<Block> = Vec::new();
     let mut html_title = String::new();
@@ -1419,13 +1482,26 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         &mut cur_blocks,
                     );
                     if !cur_blocks.is_empty() {
-                        sections.push(ParsedSection {
-                            title: std::mem::take(&mut cur_title),
-                            blocks: std::mem::take(&mut cur_blocks),
-                            is_continuation: cur_is_continuation,
-                            is_lightbox_wrapper: false,
-                            used_html_title_fallback: false,
-                        });
+                        let is_leading_opener = !matched_any_fragment
+                            && (!allow_leading_continuation
+                                || cur_blocks.iter().all(|b| {
+                                    matches!(
+                                        b,
+                                        Block::BlockQuote(_)
+                                            | Block::Image { .. }
+                                            | Block::SceneBreak
+                                            | Block::Heading { .. }
+                                    )
+                                }));
+                        if !is_leading_opener {
+                            sections.push(ParsedSection {
+                                title: std::mem::take(&mut cur_title),
+                                blocks: std::mem::take(&mut cur_blocks),
+                                is_continuation: cur_is_continuation,
+                                is_lightbox_wrapper: false,
+                                used_html_title_fallback: false,
+                            });
+                        }
                     }
                     cur_title = new_title.to_string();
                     cur_is_continuation = false;
@@ -1741,13 +1817,26 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         &mut cur_blocks,
                     );
                     if !cur_blocks.is_empty() {
-                        sections.push(ParsedSection {
-                            title: std::mem::take(&mut cur_title),
-                            blocks: std::mem::take(&mut cur_blocks),
-                            is_continuation: cur_is_continuation,
-                            is_lightbox_wrapper: false,
-                            used_html_title_fallback: false,
-                        });
+                        let is_leading_opener = !matched_any_fragment
+                            && (!allow_leading_continuation
+                                || cur_blocks.iter().all(|b| {
+                                    matches!(
+                                        b,
+                                        Block::BlockQuote(_)
+                                            | Block::Image { .. }
+                                            | Block::SceneBreak
+                                            | Block::Heading { .. }
+                                    )
+                                }));
+                        if !is_leading_opener {
+                            sections.push(ParsedSection {
+                                title: std::mem::take(&mut cur_title),
+                                blocks: std::mem::take(&mut cur_blocks),
+                                is_continuation: cur_is_continuation,
+                                is_lightbox_wrapper: false,
+                                used_html_title_fallback: false,
+                            });
+                        }
                     }
                     cur_title = new_title.to_string();
                     cur_is_continuation = false;
@@ -2768,14 +2857,19 @@ fn strip_duplicate_leading_heading(mut blocks: Vec<Block>, title: &str) -> Vec<B
     }
 
     // 2. Strip a matching leading Heading or short Paragraph, plus a consecutive duplicate Heading
-    //    (e.g. `<h1>Chapter 1</h1><h2>Chapter 1</h2>`).
+    //    (e.g. `<h1>Chapter 1</h1><h2>Chapter 1</h2>`). Also strip a leading Heading whose text
+    //    duplicates the subtitle suffix of a numbered TOC label (e.g. TOC `"Chapter 1: Loomings"`
+    //    or `"I. Loomings"` followed by `<h1>Loomings</h1>`).
     let mut removed_first = false;
-    if let Some(first) = blocks
-        .first()
-        .and_then(|b| block_heading_plain_text(b, 200))
+    if let Some(first_block) = blocks.first()
+        && let Some(first) = block_heading_plain_text(first_block, 200)
     {
         let norm_first = normalize_heading_compare(&first);
-        if !norm_first.is_empty() && norm_first == norm_title {
+        let is_exact = !norm_first.is_empty() && norm_first == norm_title;
+        let is_heading_suffix = !is_exact
+            && matches!(first_block, Block::Heading { .. })
+            && heading_matches_numbered_title_suffix(&norm_first, title);
+        if is_exact || is_heading_suffix {
             blocks.remove(0);
             removed_first = true;
         }
@@ -2786,11 +2880,69 @@ fn strip_duplicate_leading_heading(mut blocks: Vec<Block>, title: &str) -> Vec<B
             i.plain_text(&mut h);
         }
         let norm_next = normalize_heading_compare(&h);
-        if !norm_next.is_empty() && norm_next == norm_title {
+        if !norm_next.is_empty()
+            && (norm_next == norm_title || heading_matches_numbered_title_suffix(&norm_next, title))
+        {
             blocks.remove(0);
+        }
+    } else if !removed_first {
+        // Also strip a duplicate `Block::Heading` appearing immediately after chapter-opening
+        // epigraphs or illustrations (e.g. `<blockquote class="epigraph">...</blockquote><h1 id="h1">Chapter 1</h1>`).
+        let first_non_opener = blocks
+            .iter()
+            .position(|b| !matches!(b, Block::BlockQuote(_) | Block::Image { .. }));
+        if let Some(idx) = first_non_opener
+            && idx > 0
+            && let Block::Heading { content, .. } = &blocks[idx]
+        {
+            let mut h = String::new();
+            for i in content {
+                i.plain_text(&mut h);
+            }
+            let norm_h = normalize_heading_compare(&h);
+            if !norm_h.is_empty()
+                && (norm_h == norm_title || heading_matches_numbered_title_suffix(&norm_h, title))
+            {
+                blocks.remove(idx);
+            }
         }
     }
     blocks
+}
+
+fn heading_matches_numbered_title_suffix(norm_heading: &str, toc_title: &str) -> bool {
+    if norm_heading.chars().count() < 3 {
+        return false;
+    }
+    for sep in [":", "—", "–", " - ", ". "] {
+        if let Some((prefix, suffix)) = toc_title.split_once(sep) {
+            let norm_suffix = normalize_heading_compare(suffix);
+            if norm_suffix == norm_heading && looks_like_chapter_number_prefix(prefix) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn looks_like_chapter_number_prefix(prefix: &str) -> bool {
+    let trimmed = prefix.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if looks_like_section_heading(&low) {
+        return true;
+    }
+    // Pure digits ("1", "12") or Roman numerals ("I", "IV", "XII")
+    trimmed.chars().all(|c| c.is_ascii_digit())
+        || (trimmed.len() <= 8
+            && trimmed.chars().all(|c| {
+                matches!(
+                    c.to_ascii_uppercase(),
+                    'I' | 'V' | 'X' | 'L' | 'C' | 'D' | 'M'
+                )
+            }))
 }
 
 fn normalize_heading_compare(s: &str) -> String {

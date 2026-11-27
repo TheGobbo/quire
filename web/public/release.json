@@ -2,7 +2,7 @@
   "version": "2026.11.25",
   "published_at": "2026-11-25T00:00:00Z",
   "release_url": "https://github.com/quire-bind/quire/releases/tag/2026.11.25",
-  "notes": "Quire 2026.11.25 — Thin Ribbon & Canvas Studio UI + Dual-Runtime WASM/Native parity.",
+  "notes": "Quire 2026.11.25 — Offline EPUB typesetting and Folio, Quarto & Octavo PDF imposition.",
   "assets": {
     "linux_x86_64": {
       "filename": "quire-2026.11.25-linux-x86_64.tar.gz",

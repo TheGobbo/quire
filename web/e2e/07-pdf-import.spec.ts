@@ -278,13 +278,15 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     expect(reportText).not.toContain('0 chapters · 0 words');
     await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
 
-    // Switching back to EPUB resets cleanly without stale Book Options dialog popping back open
+    // Switching back to EPUB after editing page_range prompts to confirm replacing the edited book
     await page.getByTestId('ribbon-tab-file').click();
     await page.getByTestId('ribbon-input-epub').setInputFiles({
       name: 'crossmode.epub',
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,
     });
+    await expect(page.getByTestId('replace-book-confirm')).toBeVisible();
+    await page.getByTestId('confirm-replace-book').click();
     await expect(page.getByTestId('project-title')).toHaveText('Crossmode Test Book');
     await expect(studio).toHaveAttribute('data-quire-source-kind', 'epub');
     await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();

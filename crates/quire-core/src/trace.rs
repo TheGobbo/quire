@@ -416,16 +416,18 @@ pub(crate) fn redact_trace_message(raw: &str) -> String {
     // 2. Redact any remaining path-like tokens.
     let mut tokens: Vec<String> = Vec::new();
     for tok in unquoted.split_whitespace() {
-        let stripped = tok.trim_matches(|c: char| matches!(c, '\'' | '"' | ',' | ':' | ';'));
+        let stripped =
+            tok.trim_matches(|c: char| matches!(c, '\'' | '"' | ',' | ':' | ';' | '(' | ')'));
+        let has_stem_ext = |ext: &str| stripped.len() > ext.len() && stripped.ends_with(ext);
         let looks_like_path = stripped.contains('/')
             || stripped.contains('\\')
-            || stripped.ends_with(".xhtml")
-            || stripped.ends_with(".html")
-            || stripped.ends_with(".opf")
-            || stripped.ends_with(".ncx")
-            || stripped.ends_with(".epub")
-            || stripped.ends_with(".quire")
-            || stripped.ends_with(".pdf");
+            || has_stem_ext(".xhtml")
+            || has_stem_ext(".html")
+            || has_stem_ext(".opf")
+            || has_stem_ext(".ncx")
+            || has_stem_ext(".epub")
+            || has_stem_ext(".quire")
+            || has_stem_ext(".pdf");
         if looks_like_path {
             let suffix = if tok.ends_with(':') { ":" } else { "" };
             tokens.push(format!("<redacted-path>{suffix}"));

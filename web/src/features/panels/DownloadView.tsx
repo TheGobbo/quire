@@ -1,9 +1,10 @@
-import { ArrowLeft, Download, RefreshCw } from '@/ui/icons';
-import { type ReactNode, useEffect, useState } from 'react';
+import { ArrowLeft, Download, ExternalLink, RefreshCw } from '@/ui/icons';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import {
   compareCalVer,
   DEFAULT_RELEASE_MANIFEST_URL,
   fetchReleaseManifest,
+  QUIRE_GITHUB_REPO_URL,
   type ReleaseManifest,
 } from '@/client/version';
 import styles from '@/components/studio.module.css';
@@ -11,8 +12,10 @@ import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton } from '@/ui';
 
+type PlatformKey = 'linux_x86_64' | 'macos_arm64' | 'macos_x86_64' | 'windows_x86_64';
+
 const PLATFORM_CARDS: ReadonlyArray<{
-  key: 'linux_x86_64' | 'macos_arm64' | 'macos_x86_64' | 'windows_x86_64';
+  key: PlatformKey;
   labelKey: 'download.linux' | 'download.macosArm' | 'download.macosIntel' | 'download.windows';
   note: ReactNode;
 }> = [
@@ -21,7 +24,7 @@ const PLATFORM_CARDS: ReadonlyArray<{
     labelKey: 'download.linux',
     note: (
       <>
-        Single <code>quire</code> binary + <code>.desktop</code> launcher &amp; icon
+        Single <code>quire</code> binary + desktop launcher &amp; icon
       </>
     ),
   },
@@ -30,7 +33,7 @@ const PLATFORM_CARDS: ReadonlyArray<{
     labelKey: 'download.macosArm',
     note: (
       <>
-        Lightweight <code>Quire.app</code> bundle wrapping the native <code>quire</code> binary
+        Lightweight <code>Quire.app</code> bundle for Apple Silicon Macs
       </>
     ),
   },
@@ -54,22 +57,38 @@ const PLATFORM_CARDS: ReadonlyArray<{
   },
 ];
 
+function detectVisitorPlatform(): PlatformKey | null {
+  if (typeof navigator === 'undefined') return null;
+  const ua = `${navigator.userAgent ?? ''} ${navigator.platform ?? ''}`.toLowerCase();
+  if (ua.includes('win')) return 'windows_x86_64';
+  if (ua.includes('mac') || ua.includes('darwin')) {
+    return ua.includes('intel') && !ua.includes('arm') ? 'macos_x86_64' : 'macos_arm64';
+  }
+  if (ua.includes('linux')) return 'linux_x86_64';
+  return null;
+}
+
 export function DownloadView() {
   const { t } = useI18n();
   const { runtime, setRoute } = useStudio();
 
   const [manifest, setManifest] = useState<ReleaseManifest | null>(null);
+  const [manifestFailed, setManifestFailed] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
+  const detectedPlatform = useMemo(() => detectVisitorPlatform(), []);
 
   useEffect(() => {
     let cancelled = false;
     fetchReleaseManifest('/release.json')
       .then((m) => {
-        if (!cancelled) setManifest(m);
+        if (!cancelled) {
+          setManifest(m);
+          setManifestFailed(false);
+        }
       })
       .catch(() => {
-        // Static fallback if /release.json wasn't bundled.
+        if (!cancelled) setManifestFailed(true);
       });
     return () => {
       cancelled = true;
@@ -80,25 +99,43 @@ export function DownloadView() {
     setChecking(true);
     setStatusMessage(null);
     try {
-      const url = runtime?.mode === 'local_native' ? DEFAULT_RELEASE_MANIFEST_URL : '/release.json';
+      const isNative = runtime?.mode === 'local_native';
+      const url = isNative ? DEFAULT_RELEASE_MANIFEST_URL : '/release.json';
       const latest = await fetchReleaseManifest(url);
       setManifest(latest);
+      setManifestFailed(false);
       const installed = runtime?.version ?? '2026.11.25';
       if (compareCalVer(installed, latest.version) < 0) {
-        setStatusMessage(t('settings.updateAvailable', { latest: latest.version, current: installed }));
+        setStatusMessage(
+          isNative
+            ? t('settings.updateAvailable', { latest: latest.version, current: installed })
+            : t('settings.desktopReleaseAvailable', { latest: latest.version }),
+        );
       } else {
         setStatusMessage(t('settings.upToDate', { version: latest.version }));
       }
     } catch (err) {
-      setStatusMessage(
-        t('settings.updateError', { error: err instanceof Error ? err.message : String(err) }),
-      );
+      const raw = err instanceof Error ? err.message : String(err);
+      const friendly = /Failed to fetch|NetworkError|Load failed/i.test(raw)
+        ? t('settings.updateOffline')
+        : raw;
+      setStatusMessage(t('settings.updateError', { error: friendly }));
     } finally {
       setChecking(false);
     }
   };
 
-  const version = manifest?.version ?? runtime?.version ?? '2026.11.25';
+  const fallbackReleasesUrl =
+    manifest?.release_url ??
+    (QUIRE_GITHUB_REPO_URL ? `${QUIRE_GITHUB_REPO_URL}/releases/latest` : 'https://github.com/quire-bind/quire/releases/latest');
+
+  const orderedCards = useMemo(() => {
+    if (!detectedPlatform) return PLATFORM_CARDS;
+    return [
+      ...PLATFORM_CARDS.filter((c) => c.key === detectedPlatform),
+      ...PLATFORM_CARDS.filter((c) => c.key !== detectedPlatform),
+    ];
+  }, [detectedPlatform]);
 
   return (
     <main className={styles.downloadPage} data-testid="download-view">
@@ -128,9 +165,11 @@ export function DownloadView() {
             )}
           </div>
           <div className={styles.ribbonRow}>
-            <QBadge tone="accent" testId="download-version-badge">
-              {t('download.versionBadge', { version })}
-            </QBadge>
+            {manifest && (
+              <QBadge tone="accent" testId="download-version-badge">
+                {t('download.versionBadge', { version: manifest.version })}
+              </QBadge>
+            )}
             <QButton
               variant="secondary"
               size="sm"
@@ -168,6 +207,22 @@ export function DownloadView() {
           </p>
         )}
 
+        {manifestFailed && !manifest && (
+          <div className={`${styles.banner} ${styles.bannerWarn}`} data-testid="download-manifest-fallback">
+            <span>{t('download.manifestFallback')}</span>
+            <a
+              href={fallbackReleasesUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={styles.downloadLinkBtn}
+              data-testid="download-releases-fallback-link"
+            >
+              <ExternalLink size={14} aria-hidden="true" />
+              <span>{t('download.openReleases')}</span>
+            </a>
+          </div>
+        )}
+
         {statusMessage && (
           <div className={`${styles.banner} ${styles.bannerWarn}`} data-testid="download-update-status">
             <span>{statusMessage}</span>
@@ -175,11 +230,15 @@ export function DownloadView() {
         )}
 
         <div className={styles.downloadGrid}>
-          {PLATFORM_CARDS.map((card) => {
+          {orderedCards.map((card) => {
             const asset = manifest?.assets?.[card.key];
+            const isRecommended = card.key === detectedPlatform;
             return (
               <div key={card.key} className={styles.downloadCard} data-testid={`download-card-${card.key}`}>
-                <strong>{t(card.labelKey)}</strong>
+                <div className={styles.blockCardHeader}>
+                  <strong>{t(card.labelKey)}</strong>
+                  {isRecommended && <QBadge tone="ok">{t('download.recommended')}</QBadge>}
+                </div>
                 <span style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>
                   {card.note}
                 </span>
@@ -194,19 +253,26 @@ export function DownloadView() {
                       <a
                         href={asset.url}
                         target="_blank"
-                        rel="noreferrer"
-                        style={{ textDecoration: 'none' }}
+                        rel="noopener noreferrer"
+                        className={styles.downloadLinkBtn}
                       >
-                        <QButton variant="primary" size="sm" icon={<Download size={14} />}>
-                          {t('common.download')}
-                        </QButton>
+                        <Download size={14} aria-hidden="true" />
+                        <span>{t('common.download')}</span>
                       </a>
                     </div>
                   </>
                 ) : (
-                  <span style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
-                    {t('download.checksumPending')}
-                  </span>
+                  <div style={{ marginBlockStart: 'auto', paddingBlockStart: 6 }}>
+                    <a
+                      href={fallbackReleasesUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={styles.downloadLinkBtnSecondary}
+                    >
+                      <ExternalLink size={13} aria-hidden="true" />
+                      <span>{t('download.openReleases')}</span>
+                    </a>
+                  </div>
                 )}
               </div>
             );

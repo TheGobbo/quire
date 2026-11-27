@@ -10,8 +10,7 @@ export function FileTab() {
     runtime,
     structure,
     isPdfProject,
-    importEpub,
-    importPdf,
+    importDroppedFile,
     loadArchive,
     exportArchive,
     setBookshelfOpen,
@@ -32,11 +31,13 @@ export function FileTab() {
         ref={epubRef}
         type="file"
         accept=".epub,application/epub+zip"
+        tabIndex={-1}
+        aria-label={t('file.importEpub')}
         className="q-sr-only"
         data-testid="ribbon-input-epub"
         onChange={(e) => {
           const f = e.target.files?.[0];
-          if (f) void importEpub(f);
+          if (f) void importDroppedFile(f);
           e.target.value = '';
         }}
       />
@@ -44,11 +45,13 @@ export function FileTab() {
         ref={pdfRef}
         type="file"
         accept=".pdf,application/pdf"
+        tabIndex={-1}
+        aria-label={t('file.importPdf')}
         className="q-sr-only"
         data-testid="ribbon-input-pdf"
         onChange={(e) => {
           const f = e.target.files?.[0];
-          if (f) void importPdf(f);
+          if (f) void importDroppedFile(f);
           e.target.value = '';
         }}
       />
@@ -56,6 +59,8 @@ export function FileTab() {
         ref={archiveRef}
         type="file"
         accept=".quire,application/octet-stream"
+        tabIndex={-1}
+        aria-label={t('file.openArchive')}
         className="q-sr-only"
         data-testid="ribbon-input-archive"
         onChange={(e) => {

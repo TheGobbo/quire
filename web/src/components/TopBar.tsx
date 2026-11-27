@@ -197,11 +197,12 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
           variant="ghost"
           size="xs"
           icon={<Settings size={14} />}
+          ariaLabel={t('topbar.settings')}
           title={t('tip.settings')}
           testId="btn-settings"
           onClick={() => setSettingsOpen(true)}
         >
-          {t('topbar.settings')}
+          <span className={styles.settingsLabel}>{t('topbar.settings')}</span>
         </QButton>
         {runtime?.capabilities.canShutdown && (
           <QButton

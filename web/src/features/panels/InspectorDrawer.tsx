@@ -441,15 +441,25 @@ export function InspectorDrawer() {
   const imageWarnings =
     diagnostics?.image_warnings ??
     images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden');
-  const allWarnings = Array.from(
-    new Set([
-      ...(structure?.import_warnings ?? []),
-      ...(structure?.warnings ?? []),
-      ...(volumeSettings?.warnings ?? []),
-      ...(diagnostics?.warnings ?? []),
-      ...(imposedOutput?.warnings ?? []),
-    ]),
+  const imposedScaleWarn = (imposedOutput?.warnings ?? []).some((w) =>
+    /exceeds? .*scaled down/i.test(w),
   );
+  const rawWarnings = [
+    ...(structure?.import_warnings ?? []),
+    ...(structure?.warnings ?? []),
+    ...(volumeSettings?.warnings ?? []),
+    ...(diagnostics?.warnings ?? []).filter(
+      (w) => !(imposedScaleWarn && /exceeds? .*(?:scaled down|scale pages down)/i.test(w)),
+    ),
+    ...(imposedOutput?.warnings ?? []),
+  ];
+  const seenWarn = new Set<string>();
+  const allWarnings = rawWarnings.filter((w) => {
+    const key = humanizeWarningText(w);
+    if (seenWarn.has(key)) return false;
+    seenWarn.add(key);
+    return true;
+  });
   const chapterOverrides = volumeSettings?.layout.chapter_overrides ?? {};
   const overrideEntries = Object.entries(chapterOverrides);
   const overrideCount = overrideEntries.length;

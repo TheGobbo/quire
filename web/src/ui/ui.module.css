@@ -419,6 +419,7 @@
 
 /* Switch */
 .switchRow {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -673,6 +674,7 @@
 
 /* Toolbar / Ribbon Groups */
 .toolbar {
+  position: relative;
   display: flex;
   align-items: stretch;
   gap: 2px;

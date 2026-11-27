@@ -163,8 +163,12 @@ export function PdfPageCanvas({
     return () => {
       cancelled = true;
       renderTask?.cancel();
-      activePage?.cleanup();
-      void doc.cleanup();
+      try {
+        activePage?.cleanup();
+      } catch {
+        // Ignore cleanup races when cancelling an in-flight render.
+      }
+      void doc.cleanup().catch(() => {});
     };
   }, [doc, pageNumber, scale, fill, contain, maxWidth, maxHeight, maxDpr, maxPixels]);
 

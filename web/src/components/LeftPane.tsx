@@ -36,6 +36,25 @@ function resolveSelectedPdfPages(pageRange: string | null | undefined, totalPage
   return selected.length > 0 ? selected : all();
 }
 
+function formatPageRuns(pages: number[]): string {
+  if (pages.length === 0) return '';
+  const runs: string[] = [];
+  let start = pages[0];
+  let prev = pages[0];
+  for (let i = 1; i < pages.length; i++) {
+    const p = pages[i];
+    if (p === prev + 1) {
+      prev = p;
+    } else {
+      runs.push(start === prev ? `${start}` : `${start}–${prev}`);
+      start = p;
+      prev = p;
+    }
+  }
+  runs.push(start === prev ? `${start}` : `${start}–${prev}`);
+  return `pp. ${runs.join(', ')}`;
+}
+
 export function LeftPane() {
   const { t, tp, formatNumber } = useI18n();
   const {
@@ -166,8 +185,8 @@ export function LeftPane() {
       sig: number;
       sheets: number;
       firstSheet: number;
-      startPage: number;
-      endPage: number;
+      startPage: number | null;
+      rangeLabel: string;
     }> = [];
     if (pdfSigPlan && totalLogical > 0) {
       let sheetCursor = 0;
@@ -175,20 +194,28 @@ export function LeftPane() {
       for (let i = 0; i < pdfSigPlan.sheets_per_sig.length; i++) {
         const sheets = pdfSigPlan.sheets_per_sig[i];
         const sigPages = sheets * pps;
-        const firstLogical = Math.min(totalLogical, Math.max(1, pageCursor - contentOffset + 1));
-        const lastLogical = Math.max(
-          firstLogical,
-          Math.min(totalLogical, pageCursor + sigPages - contentOffset),
-        );
-        const startSource = selectedSourcePages[firstLogical - 1] ?? firstLogical;
-        const endSource = selectedSourcePages[lastLogical - 1] ?? lastLogical;
-        sigItems.push({
-          sig: i + 1,
-          sheets,
-          firstSheet: sheetCursor,
-          startPage: startSource,
-          endPage: endSource,
-        });
+        const rawStart = pageCursor - contentOffset + 1;
+        const rawEnd = pageCursor + sigPages - contentOffset;
+        if (rawEnd < 1 || rawStart > totalLogical) {
+          sigItems.push({
+            sig: i + 1,
+            sheets,
+            firstSheet: sheetCursor,
+            startPage: null,
+            rangeLabel: t('pane.pdfSigFlyleaves'),
+          });
+        } else {
+          const firstLogical = Math.max(1, rawStart);
+          const lastLogical = Math.min(totalLogical, rawEnd);
+          const slice = selectedSourcePages.slice(firstLogical - 1, lastLogical);
+          sigItems.push({
+            sig: i + 1,
+            sheets,
+            firstSheet: sheetCursor,
+            startPage: slice[0] ?? null,
+            rangeLabel: formatPageRuns(slice),
+          });
+        }
         sheetCursor += sheets;
         pageCursor += sigPages;
       }
@@ -248,7 +275,9 @@ export function LeftPane() {
                     data-testid={`pdf-sig-jump-${item.sig}`}
                     onClick={() => {
                       if (canvasView === 'spread') {
-                        setActiveSpreadPage(item.startPage);
+                        if (item.startPage !== null) {
+                          setActiveSpreadPage(item.startPage);
+                        }
                       } else if (pdfSigPlan) {
                         const targetSide = encodeOutputSide(
                           item.firstSheet + 1,
@@ -277,8 +306,7 @@ export function LeftPane() {
                         {t('pane.pdfSigItem', { sig: item.sig })}
                       </span>
                       <span className={styles.nodeMeta}>
-                        {t('pane.pdfSigPages', { start: item.startPage, end: item.endPage })} ·{' '}
-                        {item.sheets} sh
+                        {item.rangeLabel} · {item.sheets} sh
                       </span>
                     </div>
                   </button>

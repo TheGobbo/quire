@@ -803,7 +803,14 @@ pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
             && (!has_images || is_cover_title(&title_low))
         {
             Some("Sparse front-matter wrapper (e.g. cover image wrapper)")
-        } else if title_low.contains("transcriber") || title_low == "notes" {
+        } else if title_low.contains("transcriber")
+            || (title_low == "notes"
+                && node.word_count() < 120
+                && (sample.contains("transcrib")
+                    || sample.contains("gutenberg")
+                    || sample.contains("ebook")
+                    || sample.contains("http")))
+        {
             Some("Transcriber or scraper notes")
         } else {
             None

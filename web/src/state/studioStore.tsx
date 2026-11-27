@@ -209,6 +209,8 @@ export interface StudioState {
   /** Block scrolled into focus from Smart Typography / Find & Replace diff cards. */
   focusedBlock: { nodeId: number; blockIndex: number; token: number } | null;
   tutorialConfirmOpen: boolean;
+  /** Non-null when opening another book would discard unsaved edits on the current book. */
+  pendingReplace: { title: string; incomingName: string } | null;
   /** Failed operations this session, newest first (in memory only; shown in Settings → Diagnostics). */
   problemLog: ProblemEntry[];
   /** Settings section to reveal when the dialog opens (e.g. from an error toast's "Details"). */
@@ -258,6 +260,8 @@ export interface StudioActions {
   requestTutorial: () => void;
   setTutorialConfirmOpen: (open: boolean) => void;
   startTutorial: () => Promise<void>;
+  confirmPendingReplace: () => Promise<void>;
+  cancelPendingReplace: () => void;
   setTourStep: (step: number | null) => void;
   setDismissedOversize: (key: string | null) => void;
   pushToast: (tone: ToastNotice['tone'], message: string, action?: ToastNotice['action']) => void;
@@ -361,6 +365,7 @@ export interface StudioActions {
   getTraces: (clear?: boolean) => Promise<unknown>;
   shutdownLocalServer: () => Promise<void>;
   submitAuthToken: (token: string) => Promise<void>;
+  retryConnect: () => void;
 }
 
 const StudioContext = createContext<(StudioState & StudioActions) | null>(null);
@@ -415,6 +420,38 @@ function findFirstLeafNodeId(nodes: StructureReport['tree']): number | null {
   return null;
 }
 
+function isDownloadPathname(pathname: string): boolean {
+  return pathname === '/download' || pathname.startsWith('/download/');
+}
+
+function imposedFilenameSuffix(
+  volumeId: number,
+  imp?: {
+    sheet_width_mm: number;
+    sheet_height_mm: number;
+    format?: string;
+    duplex_mode?: string;
+  },
+): string {
+  const parts = [`vol${volumeId}`, 'imposed'];
+  if (imp?.format && imp.format !== 'folio') {
+    parts.push(imp.format);
+  }
+  if (imp?.duplex_mode && imp.duplex_mode !== 'duplex') {
+    const modeSlug =
+      imp.duplex_mode === 'manual_duplex'
+        ? 'manual'
+        : imp.duplex_mode === 'fronts_only'
+          ? 'fronts'
+          : imp.duplex_mode === 'backs_only'
+            ? 'backs'
+            : imp.duplex_mode;
+    parts.push(modeSlug);
+  }
+  parts.push(sheetSizeSlug(imp));
+  return `${parts.join('-')}.pdf`;
+}
+
 export function StudioProvider({ children }: { children: React.ReactNode }) {
   const { attachNativeThemeCss } = useTheme();
   const { t } = useI18n();
@@ -423,6 +460,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const draftTimerRef = useRef<number | null>(null);
   const imposeTimerRef = useRef<number | null>(null);
   const imposeSeqRef = useRef(0);
+  const importSeqRef = useRef(0);
+  const importQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const pendingReplaceRef = useRef<(() => Promise<void>) | null>(null);
+  const lastProblemRef = useRef<{ raw: string; at: number } | null>(null);
   const canvasViewRef = useRef<CanvasViewMode>('spread');
   const imposedOutputRef = useRef<ImposedOutput | null>(null);
   const isPdfRef = useRef(false);
@@ -435,7 +476,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [clientState, setClientState] = useState<QuireClient | null>(null);
 
   const [route, setRouteState] = useState<AppRoute>(() =>
-    typeof window !== 'undefined' && window.location.pathname === '/download'
+    typeof window !== 'undefined' && isDownloadPathname(window.location.pathname)
       ? 'download'
       : 'studio',
   );
@@ -443,7 +484,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [ribbonCollapsed, setRibbonCollapsedState] = useState(readRibbonCollapsed);
   const [canvasView, setCanvasViewState] = useState<CanvasViewMode>('spread');
   const [leftPaneTab, setLeftPaneTab] = useState<LeftPaneTab>('literary');
-  const [leftPaneOpen, setLeftPaneOpen] = useState(true);
+  const [leftPaneOpen, setLeftPaneOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth > 720 : true,
+  );
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTabId>('trailing');
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -488,6 +531,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const [structure, setStructure] = useState<StructureReport | null>(null);
+  const structureRef = useRef<StructureReport | null>(null);
+  useEffect(() => {
+    structureRef.current = structure;
+  }, [structure]);
   const isPdfProject = structure?.source_kind === 'pdf';
   const [treeLimit, setTreeLimit] = useState(200);
   const [activeVolumeId, setActiveVolumeId] = useState(1);
@@ -525,6 +572,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     token: number;
   } | null>(null);
   const [tutorialConfirmOpen, setTutorialConfirmOpen] = useState(false);
+  const [pendingReplace, setPendingReplace] = useState<{
+    title: string;
+    incomingName: string;
+  } | null>(null);
   const [dismissedOversize, setDismissedOversize] = useState<string | null>(null);
   const [memoryProfile, setMemoryProfileState] = useState<MemoryProfile>(readMemoryProfile);
   const memoryProfileRef = useRef<MemoryProfile>(readMemoryProfile());
@@ -559,8 +610,11 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     (tone: ToastNotice['tone'], message: string, action?: ToastNotice['action']) => {
       const id = toastSeq.current++;
       setLastToast(message);
-      // Stack up to 3 concurrent notices so warnings are never immediately wiped by follow-up success toasts.
-      setToasts((prev) => [...prev.slice(-2), { id, tone, message, action }]);
+      // Stack up to 3 distinct concurrent notices, collapsing identical active toasts.
+      setToasts((prev) => {
+        const deduped = prev.filter((item) => !(item.tone === tone && item.message === message));
+        return [...deduped.slice(-2), { id, tone, message, action }];
+      });
       window.setTimeout(
         () => setToasts((prev) => prev.filter((t) => t.id !== id)),
         tone === 'danger' || tone === 'warn' ? 7000 : 4500,
@@ -591,13 +645,22 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
    */
   const reportProblem = useCallback(
     (raw: string, context: string | null, shown?: string) => {
+      const now = Date.now();
+      if (
+        lastProblemRef.current &&
+        lastProblemRef.current.raw === raw &&
+        now - lastProblemRef.current.at < 2000
+      ) {
+        return;
+      }
+      lastProblemRef.current = { raw, at: now };
       setLastError(raw);
       const human = humanizeError(raw, t);
       const message = shown ?? human.message;
       console.warn(`[quire] ${context ?? 'operation'} failed: ${raw}`);
       setProblemLog((prev) => {
         const next = [
-          { id: problemSeq.current++, at: Date.now(), context, message, raw },
+          { id: problemSeq.current++, at: now, context, message, raw },
           ...prev,
         ].slice(0, MAX_PROBLEMS);
         writeStoredProblems(next);
@@ -660,7 +723,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const onPop = () => {
-      setRouteState(window.location.pathname === '/download' ? 'download' : 'studio');
+      setRouteState(isDownloadPathname(window.location.pathname) ? 'download' : 'studio');
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -694,9 +757,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const syncAfterProjectLoad = useCallback(
-    async (report: StructureReport, preferredVolId = 1) => {
+    async (report: StructureReport, preferredVolId = 1): Promise<boolean> => {
       const client = clientRef.current;
-      if (!client) return;
+      if (!client) return false;
       const isPdf = report.source_kind === 'pdf';
       isPdfRef.current = isPdf;
       projectGenRef.current += 1;
@@ -743,7 +806,6 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         setLastGroupedNode(null);
         setImages([]);
         setRibbonTabState('impose');
-        setRibbonCollapsed(false);
         canvasViewRef.current = 'imposed';
         setCanvasViewState('imposed');
         setInspectorTab('warnings');
@@ -753,31 +815,31 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
             client.listLocalAssets(),
             client.compileBook(volId),
           ]);
-          if (projectGenRef.current !== gen) return;
+          if (projectGenRef.current !== gen) return false;
           setVolumeSettings(settings);
           setLocalAssets(assets);
           setDiagnostics(compiled.diagnostics);
           setCompiledPdfBytes(compiled.pdfBytes);
           const imposed = await client.imposePdf(volId);
-          if (projectGenRef.current !== gen) return;
+          if (projectGenRef.current !== gen) return false;
           if (memoryProfileRef.current === 'low_memory') {
             setCompiledPdfBytes(null);
           }
           setImposedOutput(imposed);
           setCompileState('ready');
         } catch (err) {
-          if (projectGenRef.current !== gen) return;
+          if (projectGenRef.current !== gen) return false;
           setCompileState('error');
           reportProblem(err instanceof Error ? err.message : String(err), null);
+          return false;
         }
         scheduleDraftSnapshot(report.title, report.asset_bytes);
-        return;
+        return projectGenRef.current === gen;
       }
 
       canvasViewRef.current = 'spread';
       setCanvasViewState('spread');
       setRibbonTabState('typeset');
-      setRibbonCollapsed(false);
 
       const firstNode = report.volumes[0]?.first_node ?? findFirstLeafNodeId(report.tree);
       setSelectedNodeId(firstNode);
@@ -789,13 +851,13 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
           client.inspectImages(volId),
           client.listLocalAssets(),
         ]);
-        if (projectGenRef.current !== gen) return;
+        if (projectGenRef.current !== gen) return false;
         setVolumeSettings(settings);
         setImages(imgs);
         setLocalAssets(assets);
         if (firstNode !== null) {
           const ch = await client.readChapter(firstNode, 0, 80);
-          if (projectGenRef.current !== gen) return;
+          if (projectGenRef.current !== gen) return false;
           setActiveChapter(ch);
         } else {
           setActiveChapter(null);
@@ -804,18 +866,22 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         try {
           const previewPages = MEMORY_PROFILE_LIMITS[memoryProfileRef.current].previewPages;
           const prev = await client.previewChapterSvg(volId, firstNode ?? undefined, previewPages);
-          if (projectGenRef.current !== gen) return;
+          if (projectGenRef.current !== gen) return false;
           setChapterPreview(prev);
           setPreviewSpreadPage(1);
         } catch {
+          if (projectGenRef.current !== gen) return false;
           // Non-fatal if preview cannot render yet (e.g. empty chapter or missing font).
         }
       } catch (err) {
+        if (projectGenRef.current !== gen) return false;
         reportProblem(err instanceof Error ? err.message : String(err), null);
+        return false;
       }
       scheduleDraftSnapshot(report.title, report.asset_bytes);
+      return projectGenRef.current === gen;
     },
-    [reportProblem, scheduleDraftSnapshot, setRibbonCollapsed],
+    [reportProblem, scheduleDraftSnapshot],
   );
 
   const handleFatalWorkerReset = useCallback(
@@ -846,7 +912,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       setTourStep(null);
       reportProblem(rawError, 'WASM engine');
       const isOom =
-        /out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed/i.test(
+        !/WASM panic:/i.test(rawError) &&
+        /WASM out of memory|out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed/i.test(
           rawError,
         );
       void loadBrowserDraftMeta(isOom).then((draft) => {
@@ -919,6 +986,12 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     [connectClient],
   );
 
+  const retryConnect = useCallback(() => {
+    setInitError(null);
+    setReady(false);
+    void connectClient();
+  }, [connectClient]);
+
   useEffect(() => {
     let cancelled = false;
     void Promise.resolve().then(() => {
@@ -987,60 +1060,139 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     [activeVolumeId, treeLimit, scheduleDraftSnapshot],
   );
 
-  const importEpub = useCallback(
-    async (file: File) => {
-      const ok = await runAction(async (client) => {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const report = await client.importEpub(file.name, bytes);
-        setRecoveredDraft(null);
-        setTreeLimit(200);
-        setTourStep(null);
-        await syncAfterProjectLoad(report, 1);
-        if (report.source_kind === 'pdf') {
-          const pp = report.pdf_source?.page_count ?? 0;
-          pushToast('ok', `Imported "${report.title}" (${pp} ${pp === 1 ? 'page' : 'pages'})`);
-        } else {
-          setRibbonTab('typeset');
-          pushToast('ok', `Imported "${report.title}" (${report.chapter_count} chapters)`);
-        }
-        return true;
-      }, t('busy.importEpub', { name: file.name }));
-      return ok === true;
+  const enqueueImport = useCallback(
+    (fn: (isLatest: () => boolean) => Promise<boolean>): Promise<boolean> => {
+      const mySeq = ++importSeqRef.current;
+      const run = async (): Promise<boolean> => {
+        if (importSeqRef.current !== mySeq) return false;
+        return fn(() => importSeqRef.current === mySeq);
+      };
+      const next = importQueueRef.current.then(run, run);
+      importQueueRef.current = next;
+      return next;
     },
-    [runAction, syncAfterProjectLoad, setRibbonTab, pushToast, t],
+    [],
+  );
+
+  const confirmPendingReplace = useCallback(async () => {
+    const fn = pendingReplaceRef.current;
+    pendingReplaceRef.current = null;
+    setPendingReplace(null);
+    if (fn) await fn();
+  }, []);
+
+  const cancelPendingReplace = useCallback(() => {
+    pendingReplaceRef.current = null;
+    setPendingReplace(null);
+  }, []);
+
+  const guardReplaceOrRun = useCallback(
+    (incomingName: string, action: () => Promise<boolean>, bypassConfirm = false): Promise<boolean> => {
+      const cur = structureRef.current;
+      if (!bypassConfirm && cur && cur.undo_depth > 0) {
+        pendingReplaceRef.current = async () => {
+          await action();
+        };
+        setPendingReplace({ title: cur.title || t('app.untitled'), incomingName });
+        return Promise.resolve(false);
+      }
+      return action();
+    },
+    [t],
+  );
+
+  const announceImportedReport = useCallback(
+    (report: StructureReport) => {
+      if (report.source_kind === 'pdf') {
+        const pp = report.pdf_source?.page_count ?? 0;
+        pushToast('ok', `Imported "${report.title}" (${pp} ${pp === 1 ? 'page' : 'pages'})`);
+      } else {
+        const count =
+          report.volumes.reduce((sum, v) => sum + v.chapter_count, 0) || report.chapter_count;
+        pushToast('ok', `Imported "${report.title}" (${count} ${count === 1 ? 'chapter' : 'chapters'})`);
+      }
+    },
+    [pushToast],
+  );
+
+  const importEpubDirect = useCallback(
+    (file: File) =>
+      enqueueImport(async (isLatest) => {
+        const ok = await runAction(async (client) => {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          if (!isLatest()) return false;
+          const report = await client.importEpub(file.name, bytes);
+          if (!isLatest()) return false;
+          setRecoveredDraft(null);
+          setTreeLimit(200);
+          setTourStep(null);
+          const synced = await syncAfterProjectLoad(report, 1);
+          if (!synced || !isLatest()) return false;
+          announceImportedReport(report);
+          return true;
+        }, t('busy.importEpub', { name: file.name }));
+        return ok === true;
+      }),
+    [enqueueImport, runAction, syncAfterProjectLoad, announceImportedReport, t],
+  );
+
+  const importEpub = useCallback(
+    (file: File) => guardReplaceOrRun(file.name, () => importEpubDirect(file)),
+    [guardReplaceOrRun, importEpubDirect],
+  );
+
+  const importPdfDirect = useCallback(
+    (file: File) =>
+      enqueueImport(async (isLatest) => {
+        const ok = await runAction(async (client) => {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          if (!isLatest()) return false;
+          const report = await client.importPdf(file.name, bytes);
+          if (!isLatest()) return false;
+          setRecoveredDraft(null);
+          setTreeLimit(200);
+          setTourStep(null);
+          const synced = await syncAfterProjectLoad(report, 1);
+          if (!synced || !isLatest()) return false;
+          announceImportedReport(report);
+          return true;
+        }, t('busy.importPdf', { name: file.name }));
+        return ok === true;
+      }),
+    [enqueueImport, runAction, syncAfterProjectLoad, announceImportedReport, t],
   );
 
   const importPdf = useCallback(
-    async (file: File) => {
-      const ok = await runAction(async (client) => {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const report = await client.importPdf(file.name, bytes);
-        setRecoveredDraft(null);
-        setTreeLimit(200);
-        setTourStep(null);
-        await syncAfterProjectLoad(report, 1);
-        const pp = report.pdf_source?.page_count ?? 0;
-        pushToast('ok', `Imported "${report.title}" (${pp} ${pp === 1 ? 'page' : 'pages'})`);
-        return true;
-      }, t('busy.importPdf', { name: file.name }));
-      return ok === true;
-    },
-    [runAction, syncAfterProjectLoad, pushToast, t],
+    (file: File) => guardReplaceOrRun(file.name, () => importPdfDirect(file)),
+    [guardReplaceOrRun, importPdfDirect],
+  );
+
+  const loadArchiveDirect = useCallback(
+    (file: File) =>
+      enqueueImport(async (isLatest) => {
+        const ok = await runAction(async (client) => {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          if (!isLatest()) return false;
+          const report = await client.loadProjectArchive(file.name, bytes);
+          if (!isLatest()) return false;
+          setRecoveredDraft(null);
+          setTreeLimit(200);
+          setTourStep(null);
+          const synced = await syncAfterProjectLoad(report, 1);
+          if (!synced || !isLatest()) return false;
+          pushToast('ok', `Loaded "${report.title}"`);
+          return true;
+        }, t('busy.openArchive', { name: file.name }));
+        return ok === true;
+      }),
+    [enqueueImport, runAction, syncAfterProjectLoad, pushToast, t],
   );
 
   const loadArchive = useCallback(
     async (file: File) => {
-      await runAction(async (client) => {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const report = await client.loadProjectArchive(file.name, bytes);
-        setRecoveredDraft(null);
-        setTreeLimit(200);
-        setTourStep(null);
-        await syncAfterProjectLoad(report, 1);
-        pushToast('ok', `Loaded "${report.title}"`);
-      }, t('busy.openArchive', { name: file.name }));
+      await guardReplaceOrRun(file.name, () => loadArchiveDirect(file));
     },
-    [runAction, syncAfterProjectLoad, pushToast, t],
+    [guardReplaceOrRun, loadArchiveDirect],
   );
 
   const importDroppedFile = useCallback(
@@ -1101,8 +1253,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       }
       const report = await client.loadProjectArchive('draft.quire', fullDraft.bytes);
       setRecoveredDraft(null);
-      await syncAfterProjectLoad(report, 1);
-      pushToast('ok', `Restored browser draft "${report.title}"`);
+      if (await syncAfterProjectLoad(report, 1)) {
+        pushToast('ok', `Restored browser draft "${report.title}"`);
+      }
     }, t('busy.restoreDraft'));
   }, [recoveredDraft, runAction, syncAfterProjectLoad, pushToast, t]);
 
@@ -1509,10 +1662,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         setActiveSheetIndex(0);
         setCanvasView('imposed');
         if (download) {
-          const sheetTag = sheetSizeSlug(volumeSettings?.imposition);
           const fname = slugFile(
             volumeSettings?.title ?? structure?.title ?? 'book',
-            `vol${activeVolumeId}-imposed-${sheetTag}.pdf`,
+            imposedFilenameSuffix(activeVolumeId, volumeSettings?.imposition),
           );
           triggerDownload(imposed.pdfBytes, fname, 'application/pdf');
           pushToast('ok', `Downloaded ${fname}`);
@@ -1866,12 +2018,17 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     async (assetId: string, patch: ImageSpecPatch) => {
       await runAction(async (client) => {
         await client.configureImage(assetId, patch);
-        setImages(await client.inspectImages(activeVolumeId));
+        const [imgs, struct] = await Promise.all([
+          client.inspectImages(activeVolumeId),
+          client.inspectStructure(0, treeLimit),
+        ]);
+        setImages(imgs);
+        setStructure(struct);
         await invalidateCompiled(true, activeVolumeId, selectedNodeId);
-        if (structure) scheduleDraftSnapshot(structure.title, structure.asset_bytes);
+        scheduleDraftSnapshot(struct.title, struct.asset_bytes);
       });
     },
-    [activeVolumeId, selectedNodeId, structure, invalidateCompiled, runAction, scheduleDraftSnapshot],
+    [activeVolumeId, treeLimit, selectedNodeId, invalidateCompiled, runAction, scheduleDraftSnapshot],
   );
 
   const nudgeTrailingPages = useCallback(
@@ -2017,15 +2174,20 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
 
   const openFromBookshelf = useCallback(
     async (projectId: string, checkpoint?: string) => {
-      await runAction(async (client) => {
-        if (!client.openFromBookshelf) return;
-        const report = await client.openFromBookshelf(projectId, checkpoint);
-        await syncAfterProjectLoad(report, 1);
-        setBookshelfOpen(false);
-        pushToast('ok', `Opened "${report.title}" from Bookshelf`);
-      }, t('busy.openShelf'));
+      const label = bookshelf.find((b) => b.project_id === projectId)?.title ?? projectId;
+      await guardReplaceOrRun(label, async () => {
+        const ok = await runAction(async (client) => {
+          if (!client.openFromBookshelf) return false;
+          const report = await client.openFromBookshelf(projectId, checkpoint);
+          if (!(await syncAfterProjectLoad(report, 1))) return false;
+          setBookshelfOpen(false);
+          pushToast('ok', `Opened "${report.title}" from Bookshelf`);
+          return true;
+        }, t('busy.openShelf'));
+        return ok === true;
+      });
     },
-    [runAction, syncAfterProjectLoad, pushToast, t],
+    [bookshelf, guardReplaceOrRun, runAction, syncAfterProjectLoad, pushToast, t],
   );
 
   const deleteFromBookshelf = useCallback(
@@ -2117,14 +2279,14 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         );
         return;
       }
-      if (await importEpub(file)) {
+      if (await importEpubDirect(file)) {
         canvasViewRef.current = 'spread';
         setCanvasView('spread');
         setTourRunId((n) => n + 1);
         setTourStep(0);
       }
     });
-  }, [withBusy, importEpub, reportProblem, setCanvasView, t]);
+  }, [withBusy, importEpubDirect, reportProblem, setCanvasView, t]);
 
   useEffect(() => {
     if (!ready || route !== 'studio' || structure || tutorialQueryHandledRef.current) return;
@@ -2186,25 +2348,52 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const excludeBoilerplate = useCallback(async () => {
     if (!structure || structure.boilerplate_candidates.length === 0) return;
     const bp = new Set(structure.boilerplate_candidates.map((b) => b.node_id));
-    const allLeaves = collectLeafIds(structure.tree);
-    const keep = allLeaves.filter((id) => !bp.has(id));
-    if (keep.length === 0) {
-      pushToast('warn', 'Cannot exclude all chapters in the book');
-      return;
-    }
     await runAction(async (client) => {
-      await client.setPhysicalSplits([
-        {
-          title: structure.title || 'Untitled',
-          author_line: structure.authors[0],
-          node_ids: keep,
-        },
-      ]);
-      await refreshStructureAndSettings(1);
-      await invalidateCompiled(true, 1, keep[0] ?? null);
+      let specs: PhysicalSplitSpec[];
+      if (structure.volumes.length > 1) {
+        const allLeaves = collectLeafIds(structure.tree);
+        specs = structure.volumes
+          .map((v) => {
+            let ids = v.node_ids && v.node_ids.length > 0 ? v.node_ids : [];
+            if (ids.length === 0 && v.first_node != null && v.last_node != null) {
+              const s = allLeaves.indexOf(v.first_node);
+              const e = allLeaves.indexOf(v.last_node);
+              if (s >= 0 && e >= s) ids = allLeaves.slice(s, e + 1);
+            }
+            return {
+              title: v.title,
+              subtitle: v.subtitle ?? undefined,
+              author_line: v.author_line ?? undefined,
+              node_ids: ids.filter((id) => !bp.has(id)),
+            };
+          })
+          .filter((spec) => spec.node_ids.length > 0);
+      } else {
+        const allLeaves = collectLeafIds(structure.tree);
+        const keep = allLeaves.filter((id) => !bp.has(id));
+        specs =
+          keep.length > 0
+            ? [
+                {
+                  title: structure.title || 'Untitled',
+                  author_line: structure.authors[0],
+                  node_ids: keep,
+                },
+              ]
+            : [];
+      }
+      if (specs.length === 0) {
+        pushToast('warn', 'Cannot exclude all chapters in the book');
+        return;
+      }
+      await client.setPhysicalSplits(specs);
+      const nextVol = Math.min(activeVolumeId, specs.length);
+      await refreshStructureAndSettings(nextVol);
+      const firstKeep = specs[nextVol - 1]?.node_ids[0] ?? specs[0]?.node_ids[0] ?? null;
+      await invalidateCompiled(true, nextVol, firstKeep);
       pushToast('ok', `Excluded ${bp.size} boilerplate section${bp.size === 1 ? '' : 's'} from print`);
     }, t('busy.splits'));
-  }, [structure, runAction, refreshStructureAndSettings, invalidateCompiled, pushToast, t]);
+  }, [structure, activeVolumeId, runAction, refreshStructureAndSettings, invalidateCompiled, pushToast, t]);
 
   const requestTutorial = useCallback(() => {
     if (structure) {
@@ -2300,6 +2489,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       tourRunId,
       focusedBlock,
       tutorialConfirmOpen,
+      pendingReplace,
       dismissedOversize,
       memoryProfile,
       lastGroupedNode,
@@ -2339,6 +2529,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       requestTutorial,
       setTutorialConfirmOpen,
       startTutorial,
+      confirmPendingReplace,
+      cancelPendingReplace,
       setTourStep,
       setDismissedOversize,
       openDiagnostics,
@@ -2393,6 +2585,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       getTraces,
       shutdownLocalServer,
       submitAuthToken,
+      retryConnect,
     }),
     [
       ready,
@@ -2453,6 +2646,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       tourRunId,
       focusedBlock,
       tutorialConfirmOpen,
+      pendingReplace,
       dismissedOversize,
       memoryProfile,
       lastGroupedNode,
@@ -2466,6 +2660,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       closeAutoSplit,
       requestTutorial,
       startTutorial,
+      confirmPendingReplace,
+      cancelPendingReplace,
       setRoute,
       setRibbonTab,
       setRibbonCollapsed,
@@ -2526,6 +2722,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       getTraces,
       shutdownLocalServer,
       submitAuthToken,
+      retryConnect,
     ],
   );
 

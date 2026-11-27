@@ -16,8 +16,8 @@ pub const MAX_SEWING_STATIONS: usize = 12;
 pub const MAX_PAGE_RANGE_PAGES: usize = 10_000;
 /// Maximum raw source PDF size accepted for direct import and `.quire` archival (128 MiB).
 pub const MAX_SOURCE_PDF_BYTES: usize = 128 * 1024 * 1024;
-/// Total decompressed content-stream byte budget across a single imposition run (64 MiB).
-const MAX_CONTENT_DECOMPRESS_BYTES: usize = 64 * 1024 * 1024;
+/// Per-page decompressed content-stream byte budget when merging `/Contents` arrays (16 MiB).
+const MAX_PAGE_CONTENT_DECOMPRESS_BYTES: usize = 16 * 1024 * 1024;
 
 fn default_true() -> bool {
     true
@@ -90,9 +90,9 @@ fn load_and_decrypt_pdf(bytes: &[u8]) -> Result<Document, ImposeError> {
 /// surfaces non-fatal notices (such as mixed page sizes or damaged/truncated streams).
 pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf, ImposeError> {
     if bytes.len() > MAX_SOURCE_PDF_BYTES {
+        let mib = (bytes.len() as f64 / (1024.0 * 1024.0) * 10.0).ceil() / 10.0;
         return Err(ImposeError::InvalidStructure(format!(
-            "source PDF is too large ({:.1} MiB; maximum is {} MiB)",
-            bytes.len() as f64 / (1024.0 * 1024.0),
+            "source PDF is too large ({mib:.1} MiB; maximum is {} MiB)",
             MAX_SOURCE_PDF_BYTES / (1024 * 1024)
         )));
     }
@@ -231,14 +231,26 @@ fn title_from_pdf_filename(filename: &str) -> Option<String> {
     if base.is_empty() || base.eq_ignore_ascii_case(".pdf") {
         return None;
     }
-    // Strip a trailing ASCII file extension (e.g. `.pdf`, `.PDF`, `.bin`, `.epub`) safely on char
-    // boundaries without corrupting multibyte UTF-8 filenames or dotted titles like `"Dr. Jekyll"`.
+    // Strip only known document/archive extensions (e.g. `.pdf`, `.PDF`, `.epub`, `.bin`) safely
+    // on char boundaries so versioned/dotted titles like `"Report v1.2"`, `"Notes.final"`, and
+    // `"Dr. Jekyll"` are preserved intact.
     let stem = match base.rsplit_once('.') {
         Some((prefix, ext))
             if !prefix.is_empty()
-                && !ext.is_empty()
-                && ext.len() <= 8
-                && ext.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+                && matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "pdf"
+                        | "epub"
+                        | "quire"
+                        | "bin"
+                        | "dat"
+                        | "tmp"
+                        | "txt"
+                        | "zip"
+                        | "ps"
+                        | "eps"
+                        | "xps"
+                ) =>
         {
             prefix
         }
@@ -1556,12 +1568,25 @@ pub fn impose_pdf_with_options(
         signature_index,
     );
 
-    // Snapshot original object IDs and raise `doc.max_id` above every referenced object number
-    // BEFORE allocating any Form XObjects so dangling references in damaged PDFs resolve to null
-    // per ISO 32000-1 §7.3.10 instead of colliding with newly created page forms.
+    // Snapshot original object IDs, detect dangling /Contents refs for warnings, and rewrite
+    // every dangling indirect reference across the document to Null (ISO 32000-1 §7.3.10)
+    // BEFORE allocating any Form XObjects so damaged PDFs never collide with new objects or
+    // overflow `max_id` on huge dangling references (e.g. `u32::MAX 0 R`).
     let original_object_ids: HashSet<ObjectId> = doc.objects.keys().copied().collect();
-    doc.max_id = doc.max_id.max(max_referenced_object_num(&doc));
-    let mut decompress_budget = MAX_CONTENT_DECOMPRESS_BYTES;
+    let dangling_content_pages: HashSet<usize> = all_source_page_ids
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &pid)| page_has_dangling_contents(&doc, pid).then_some(idx))
+        .collect();
+    nullify_dangling_references(&mut doc, &original_object_ids);
+    let all_source_page_ids = if doc.max_id >= 1_000_000 {
+        doc.renumber_objects();
+        doc.get_pages().into_values().collect::<Vec<ObjectId>>()
+    } else {
+        doc.max_id = doc.objects.keys().map(|&(n, _)| n).max().unwrap_or(0);
+        all_source_page_ids
+    };
+    let sanitized_object_ids: HashSet<ObjectId> = doc.objects.keys().copied().collect();
     let mut page_warnings: Vec<String> = Vec::new();
     let tail = &source_pdf[source_pdf.len().saturating_sub(2048)..];
     if !tail.windows(5).any(|w| w == b"%%EOF") {
@@ -1576,12 +1601,17 @@ pub fn impose_pdf_with_options(
     for &src_idx in &selected_indices {
         if let std::collections::btree_map::Entry::Vacant(e) = forms_by_source.entry(src_idx) {
             let page_id = all_source_page_ids[src_idx];
+            if dangling_content_pages.contains(&src_idx) {
+                page_warnings.push(format!(
+                    "source PDF page {} referenced a missing content object and was rendered blank",
+                    src_idx + 1
+                ));
+            }
             e.insert(page_to_form_xobject(
                 &mut doc,
                 page_id,
                 src_idx + 1,
-                &original_object_ids,
-                &mut decompress_budget,
+                &sanitized_object_ids,
                 &mut page_warnings,
             )?);
         }
@@ -1854,8 +1884,10 @@ pub fn impose_pdf_with_options(
         }
     }
 
-    // Prune orphaned source /Page dictionaries while keeping every shared font, image, and Form XObject.
+    // Prune orphaned source /Page dictionaries and compact sparse object IDs so downstream
+    // validators (Ghostscript, qpdf 12) accept partial/signature exports cleanly.
     doc.prune_objects();
+    doc.renumber_objects();
 
     let mut out = Vec::with_capacity(source_pdf.len() + sides.len() * 512);
     doc.save_to(&mut out)?;
@@ -2761,42 +2793,67 @@ fn draw_sewing_marks(
     }
 }
 
-fn max_referenced_object_num(doc: &Document) -> u32 {
-    fn walk(obj: &Object, max_num: &mut u32, depth: usize) {
+fn nullify_dangling_references(doc: &mut Document, existing: &HashSet<ObjectId>) {
+    fn rewrite(obj: &mut Object, existing: &HashSet<ObjectId>, depth: usize) {
         if depth > 64 {
             return;
         }
         match obj {
-            Object::Reference((num, _)) => {
-                *max_num = (*max_num).max(*num);
+            Object::Reference(id) if !existing.contains(id) => {
+                *obj = Object::Null;
             }
             Object::Array(items) => {
                 for item in items {
-                    walk(item, max_num, depth + 1);
+                    rewrite(item, existing, depth + 1);
                 }
             }
             Object::Dictionary(dict) => {
-                for (_, val) in dict.iter() {
-                    walk(val, max_num, depth + 1);
+                for (_, val) in dict.iter_mut() {
+                    rewrite(val, existing, depth + 1);
                 }
             }
             Object::Stream(st) => {
-                for (_, val) in st.dict.iter() {
-                    walk(val, max_num, depth + 1);
+                for (_, val) in st.dict.iter_mut() {
+                    rewrite(val, existing, depth + 1);
                 }
             }
             _ => {}
         }
     }
-    let mut max_num = doc.max_id;
-    for (&(num, _), obj) in &doc.objects {
-        max_num = max_num.max(num);
-        walk(obj, &mut max_num, 0);
+    for obj in doc.objects.values_mut() {
+        rewrite(obj, existing, 0);
     }
-    for (_, val) in doc.trailer.iter() {
-        walk(val, &mut max_num, 0);
+    for (_, val) in doc.trailer.iter_mut() {
+        rewrite(val, existing, 0);
     }
-    max_num
+}
+
+fn resolve_int_obj(
+    doc: &Document,
+    obj: &Object,
+    original_object_ids: &HashSet<ObjectId>,
+) -> Option<i64> {
+    match obj {
+        Object::Integer(v) => Some(*v),
+        Object::Reference(r) if original_object_ids.contains(r) => {
+            doc.get_object(*r).ok().and_then(|o| o.as_i64().ok())
+        }
+        _ => None,
+    }
+}
+
+fn resolve_name_obj<'a>(
+    doc: &'a Document,
+    obj: &'a Object,
+    original_object_ids: &HashSet<ObjectId>,
+) -> Option<&'a [u8]> {
+    match obj {
+        Object::Name(n) => Some(n.as_slice()),
+        Object::Reference(r) if original_object_ids.contains(r) => {
+            doc.get_object(*r).ok().and_then(|o| o.as_name().ok())
+        }
+        _ => None,
+    }
 }
 
 struct FlattenedAnnot {
@@ -2845,6 +2902,7 @@ fn collect_printable_annots(
     doc: &mut Document,
     page_id: ObjectId,
     page_num_1based: usize,
+    page_resources: &Object,
     original_object_ids: &HashSet<ObjectId>,
     warnings: &mut Vec<String>,
 ) -> Vec<FlattenedAnnot> {
@@ -2879,11 +2937,11 @@ fn collect_printable_annots(
             _ => continue,
         };
 
-        // Resolve annotation flags (/F), falling back to /Parent for split AcroForm widgets.
+        // Resolve direct or indirect annotation flags (/F), falling back to /Parent for split AcroForm widgets.
         let flags = annot_dict
             .get(b"F")
             .ok()
-            .and_then(|o| o.as_i64().ok())
+            .and_then(|o| resolve_int_obj(doc, o, original_object_ids))
             .or_else(|| {
                 annot_dict
                     .get(b"Parent")
@@ -2892,7 +2950,7 @@ fn collect_printable_annots(
                     .filter(|r| original_object_ids.contains(r))
                     .and_then(|r| doc.get_dictionary(r).ok())
                     .and_then(|p| p.get(b"F").ok())
-                    .and_then(|o| o.as_i64().ok())
+                    .and_then(|o| resolve_int_obj(doc, o, original_object_ids))
             })
             .unwrap_or(0);
 
@@ -2904,7 +2962,7 @@ fn collect_printable_annots(
         let subtype = annot_dict
             .get(b"Subtype")
             .ok()
-            .and_then(|o| o.as_name().ok())
+            .and_then(|o| resolve_name_obj(doc, o, original_object_ids))
             .unwrap_or(b"");
 
         let rect = match annot_dict
@@ -2926,53 +2984,53 @@ fn collect_printable_annots(
         };
 
         let normal_ap = ap_dict.as_ref().and_then(|ap| ap.get(b"N").ok()).cloned();
+        let mut intentionally_off = false;
+        let resolve_state_map = |state_map: &Dictionary,
+                                 off_flag: &mut bool|
+         -> Option<(Option<ObjectId>, Option<Stream>)> {
+            // ISO 32000-1 §12.5.5: default appearance state for stateful widgets without /AS is /Off.
+            let state_key = annot_dict
+                .get(b"AS")
+                .ok()
+                .and_then(|o| resolve_name_obj(doc, o, original_object_ids))
+                .unwrap_or(b"Off");
+            match state_map.get(state_key).ok() {
+                Some(Object::Reference(sr))
+                    if original_object_ids.contains(sr)
+                        && matches!(doc.get_object(*sr), Ok(Object::Stream(_))) =>
+                {
+                    Some((Some(*sr), None))
+                }
+                Some(Object::Stream(st)) => Some((None, Some(st.clone()))),
+                _ => {
+                    if state_key == b"Off" {
+                        *off_flag = true;
+                    }
+                    None
+                }
+            }
+        };
         let resolved_ap = match normal_ap {
             Some(Object::Reference(r)) if original_object_ids.contains(&r) => {
                 match doc.get_object(r) {
                     Ok(Object::Stream(_)) => Some((Some(r), None)),
                     Ok(Object::Dictionary(state_map)) => {
-                        let state_key = annot_dict
-                            .get(b"AS")
-                            .ok()
-                            .and_then(|o| o.as_name().ok())
-                            .unwrap_or(b"On");
-                        match state_map.get(state_key).ok() {
-                            Some(Object::Reference(sr))
-                                if original_object_ids.contains(sr)
-                                    && matches!(doc.get_object(*sr), Ok(Object::Stream(_))) =>
-                            {
-                                Some((Some(*sr), None))
-                            }
-                            Some(Object::Stream(st)) => Some((None, Some(st.clone()))),
-                            _ => None,
-                        }
+                        resolve_state_map(state_map, &mut intentionally_off)
                     }
                     _ => None,
                 }
             }
             Some(Object::Stream(st)) => Some((None, Some(st))),
             Some(Object::Dictionary(state_map)) => {
-                let state_key = annot_dict
-                    .get(b"AS")
-                    .ok()
-                    .and_then(|o| o.as_name().ok())
-                    .unwrap_or(b"On");
-                match state_map.get(state_key).ok() {
-                    Some(Object::Reference(sr))
-                        if original_object_ids.contains(sr)
-                            && matches!(doc.get_object(*sr), Ok(Object::Stream(_))) =>
-                    {
-                        Some((Some(*sr), None))
-                    }
-                    Some(Object::Stream(st)) => Some((None, Some(st.clone()))),
-                    _ => None,
-                }
+                resolve_state_map(&state_map, &mut intentionally_off)
             }
             _ => None,
         };
 
         let Some((existing_id, inline_stream)) = resolved_ap else {
-            if !matches!(subtype, b"Link" | b"Popup" | b"TrapNet" | b"PrinterMark") {
+            if !intentionally_off
+                && !matches!(subtype, b"Link" | b"Popup" | b"TrapNet" | b"PrinterMark")
+            {
                 missing_ap_count += 1;
             }
             continue;
@@ -2991,11 +3049,17 @@ fn collect_printable_annots(
             let mat = parse_pdf_matrix(doc, st.dict.get(b"Matrix").ok());
             let needs_form_header =
                 st.dict.get(b"Subtype").ok().and_then(|o| o.as_name().ok()) != Some(b"Form");
-            let final_id = if needs_form_header {
+            let missing_resources = st.dict.get(b"Resources").is_err();
+            let final_id = if needs_form_header || missing_resources {
                 let mut cloned = st.clone();
-                cloned.dict.set("Type", Object::Name(b"XObject".to_vec()));
-                cloned.dict.set("Subtype", Object::Name(b"Form".to_vec()));
-                cloned.dict.set("FormType", Object::Integer(1));
+                if needs_form_header {
+                    cloned.dict.set("Type", Object::Name(b"XObject".to_vec()));
+                    cloned.dict.set("Subtype", Object::Name(b"Form".to_vec()));
+                    cloned.dict.set("FormType", Object::Integer(1));
+                }
+                if missing_resources {
+                    cloned.dict.set("Resources", page_resources.clone());
+                }
                 doc.add_object(Object::Stream(cloned))
             } else {
                 id
@@ -3012,6 +3076,9 @@ fn collect_printable_annots(
             st.dict.set("Type", Object::Name(b"XObject".to_vec()));
             st.dict.set("Subtype", Object::Name(b"Form".to_vec()));
             st.dict.set("FormType", Object::Integer(1));
+            if st.dict.get(b"Resources").is_err() {
+                st.dict.set("Resources", page_resources.clone());
+            }
             let id = doc.add_object(Object::Stream(st));
             (id, bbox, mat)
         } else {
@@ -3069,7 +3136,6 @@ fn page_to_form_xobject(
     page_id: ObjectId,
     page_num_1based: usize,
     original_object_ids: &HashSet<ObjectId>,
-    decompress_budget: &mut usize,
     warnings: &mut Vec<String>,
 ) -> Result<FormPage, ImposeError> {
     let vis_box = resolve_visible_box(doc, page_id)?;
@@ -3115,33 +3181,21 @@ fn page_to_form_xobject(
         .and_then(|d| d.get(b"Contents").ok())
         .cloned();
 
-    // Resolve indirect /Contents references strictly against the pre-mutation object table so
-    // dangling references in damaged PDFs resolve to null (blank) per ISO 32000-1 §7.3.10.
-    let mut missing_contents_ref = false;
     let resolved_contents = match contents_obj {
-        Some(Object::Reference(id)) => {
-            if original_object_ids.contains(&id) {
-                doc.get_object(id).ok().cloned()
-            } else {
-                missing_contents_ref = true;
-                None
-            }
+        Some(Object::Reference(id)) if original_object_ids.contains(&id) => {
+            doc.get_object(id).ok().cloned()
         }
+        Some(Object::Reference(_)) | Some(Object::Null) => None,
         other => other,
     };
 
     let mut form_stream = match resolved_contents {
         Some(Object::Stream(st)) => clone_passthrough_stream(st),
         Some(Object::Array(items)) => {
-            // Collect valid streams in order, flagging dangling refs without crashing or colliding.
             let mut valid_streams: Vec<Stream> = Vec::with_capacity(items.len());
             for item in items {
                 match item {
-                    Object::Reference(r) => {
-                        if !original_object_ids.contains(&r) {
-                            missing_contents_ref = true;
-                            continue;
-                        }
+                    Object::Reference(r) if original_object_ids.contains(&r) => {
                         if let Ok(Object::Stream(st)) = doc.get_object(r) {
                             valid_streams.push(st.clone());
                         }
@@ -3157,11 +3211,12 @@ fn page_to_form_xobject(
                 clone_passthrough_stream(valid_streams.pop().unwrap())
             } else {
                 let mut merged = Vec::new();
+                let mut page_budget = MAX_PAGE_CONTENT_DECOMPRESS_BYTES;
                 let mut skipped_undecodable = 0usize;
                 for st in &valid_streams {
-                    match st.decompressed_content_with_limit(*decompress_budget) {
+                    match st.decompressed_content_with_limit(page_budget) {
                         Ok(bytes) => {
-                            *decompress_budget = decompress_budget.saturating_sub(bytes.len());
+                            page_budget = page_budget.saturating_sub(bytes.len());
                             merged.extend_from_slice(&bytes);
                             merged.push(b'\n');
                         }
@@ -3169,8 +3224,8 @@ fn page_to_form_xobject(
                             lopdf::DecompressError::MemoryLimitExceeded { .. },
                         )) => {
                             return Err(ImposeError::InvalidStructure(format!(
-                                "source PDF page {page_num_1based} content exceeds decompressed size limit ({} MiB)",
-                                MAX_CONTENT_DECOMPRESS_BYTES / (1024 * 1024)
+                                "source PDF page {page_num_1based} content exceeds per-page decompressed size limit ({} MiB)",
+                                MAX_PAGE_CONTENT_DECOMPRESS_BYTES / (1024 * 1024)
                             )));
                         }
                         Err(_) => {
@@ -3191,12 +3246,6 @@ fn page_to_form_xobject(
         _ => Stream::new(Dictionary::new(), Vec::new()),
     };
 
-    if missing_contents_ref {
-        warnings.push(format!(
-            "source PDF page {page_num_1based} referenced a missing content object and was rendered blank"
-        ));
-    }
-
     let bbox_arr = Object::Array(vec![
         Object::Real(x0 as f32),
         Object::Real(y0 as f32),
@@ -3210,8 +3259,14 @@ fn page_to_form_xobject(
         && matrix[4].abs() < 1e-6
         && matrix[5].abs() < 1e-6;
 
-    let printable_annots =
-        collect_printable_annots(doc, page_id, page_num_1based, original_object_ids, warnings);
+    let printable_annots = collect_printable_annots(
+        doc,
+        page_id,
+        page_num_1based,
+        &resources,
+        original_object_ids,
+        warnings,
+    );
 
     form_stream
         .dict

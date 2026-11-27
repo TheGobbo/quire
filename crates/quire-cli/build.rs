@@ -82,8 +82,8 @@ fn should_skip_native_embed(rel_slash: &str) -> bool {
         || rel_slash.starts_with("screenshots/")
         || rel_slash.contains("quire.worker")
         || rel_slash == "index.html"
+        || rel_slash == "404.html"
         || rel_slash == "og-image.png"
-        || rel_slash == "icon-512.png"
         || rel_slash == "robots.txt"
         || rel_slash == "sitemap.xml"
         || rel_slash == "_headers"

@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -37,15 +37,45 @@ const PROJECT_SESSION_TTL: Duration = Duration::from_secs(8 * 60 * 60);
 const IDLE_LOADED_EVICT_AFTER: Duration = Duration::from_secs(30 * 60);
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADER_LINES: usize = 64;
+/// Overall deadline for receiving the complete HTTP request line + headers (mitigates slowloris).
+const HEADER_READ_DEADLINE: Duration = Duration::from_secs(10);
+/// Maximum JSON-RPC request body size accepted by `POST /mcp` (16 MiB). Large binaries belong on
+/// `POST /api/upload`, which accepts up to `MAX_FILE_BYTES`.
+const MAX_MCP_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone)]
 struct ServerEndpoints {
     bind_addr: String,
     port: u16,
     lan_enabled: bool,
+    lan_host: Option<String>,
     auth_token: Option<String>,
     local_mcp_url: String,
     lan_mcp_url: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionOccupancy {
+    /// Currently executing a tool call (mutex locked on another thread) — never evict.
+    Busy,
+    /// Idle with a loaded book project.
+    Loaded,
+    /// Idle with no loaded project (or poisoned lock).
+    Empty,
+}
+
+fn session_occupancy(entry: &SessionEntry) -> SessionOccupancy {
+    match entry.server.try_lock() {
+        Ok(guard) => {
+            if guard.session.has_project() {
+                SessionOccupancy::Loaded
+            } else {
+                SessionOccupancy::Empty
+            }
+        }
+        Err(TryLockError::WouldBlock) => SessionOccupancy::Busy,
+        Err(TryLockError::Poisoned(_)) => SessionOccupancy::Empty,
+    }
 }
 
 struct SessionEntry {
@@ -117,13 +147,14 @@ impl HttpAppState {
             .map_err(|_| CreateSessionError::Internal("session table lock poisoned".to_string()))?;
 
         // 1. Reclaim expired sessions using two-tier TTL (short for empty sessions, long for loaded projects).
+        //    Uses `try_lock()` so creating a new session never blocks behind another session's compile.
         let verbose = self.verbose;
         table.map.retain(|sid, entry| {
-            let has_project = entry
-                .server
-                .lock()
-                .map(|g| g.session.has_project())
-                .unwrap_or(false);
+            let occ = session_occupancy(entry);
+            if occ == SessionOccupancy::Busy {
+                return true;
+            }
+            let has_project = occ == SessionOccupancy::Loaded;
             let ttl = if has_project {
                 PROJECT_SESSION_TTL
             } else {
@@ -136,20 +167,14 @@ impl HttpAppState {
             keep
         });
 
-        // 2. If still at capacity, evict the oldest EMPTY (no-project) session first so bare
-        //    `initialize` floods can never lock out real users; if all slots hold loaded projects,
-        //    evict the oldest loaded session idle for >= 30 minutes before returning 503.
+        // 2. If still at capacity, evict the oldest idle EMPTY (no-project) session first so bare
+        //    `initialize` floods can never lock out real users; if all slots hold loaded/busy sessions,
+        //    evict the oldest idle loaded session idle for >= 30 minutes before returning 503.
         if table.map.len() >= MAX_ACTIVE_SESSIONS {
             let oldest_empty = table
                 .map
                 .iter()
-                .filter(|(_, entry)| {
-                    entry
-                        .server
-                        .lock()
-                        .map(|g| !g.session.has_project())
-                        .unwrap_or(true)
-                })
+                .filter(|(_, entry)| session_occupancy(entry) == SessionOccupancy::Empty)
                 .min_by_key(|(_, entry)| entry.last_active)
                 .map(|(k, _)| k.clone());
             if let Some(evict_id) = oldest_empty {
@@ -162,7 +187,9 @@ impl HttpAppState {
                     .map
                     .iter()
                     .filter(|(_, entry)| {
-                        now.saturating_duration_since(entry.last_active) >= IDLE_LOADED_EVICT_AFTER
+                        session_occupancy(entry) == SessionOccupancy::Loaded
+                            && now.saturating_duration_since(entry.last_active)
+                                >= IDLE_LOADED_EVICT_AFTER
                     })
                     .min_by_key(|(_, entry)| entry.last_active)
                     .map(|(k, _)| k.clone());
@@ -250,16 +277,19 @@ pub fn run_http_server(opts: HttpServerOptions) -> Result<(), String> {
 
     let local_ui_url = format!("http://127.0.0.1:{actual_port}");
     let local_mcp_url = format!("{local_ui_url}/mcp");
-    let lan_ui_url = if lan_enabled {
+    let lan_host = if lan_enabled {
         let lan_ip = if local_addr.ip().is_unspecified() {
             detect_lan_ipv4()
         } else {
             Some(local_addr.ip())
         };
-        lan_ip.map(|ip| format!("http://{ip}:{actual_port}"))
+        lan_ip.map(format_ip_host)
     } else {
         None
     };
+    let lan_ui_url = lan_host
+        .as_deref()
+        .map(|h| format!("http://{h}:{actual_port}"));
     let lan_mcp_url = lan_ui_url.as_deref().map(|u| format!("{u}/mcp"));
 
     let display_url = lan_mcp_url.as_deref().unwrap_or(&local_mcp_url);
@@ -303,6 +333,7 @@ pub fn run_http_server(opts: HttpServerOptions) -> Result<(), String> {
         bind_addr: local_addr.to_string(),
         port: actual_port,
         lan_enabled,
+        lan_host,
         auth_token: opts.auth_token,
         local_mcp_url,
         lan_mcp_url,
@@ -334,11 +365,11 @@ pub fn run_http_server(opts: HttpServerOptions) -> Result<(), String> {
         let mut stream = match listener.accept() {
             Ok((s, _)) => s,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(8));
                 continue;
             }
             Err(_) => {
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(8));
                 continue;
             }
         };
@@ -385,14 +416,40 @@ pub fn detect_lan_ipv4() -> Option<IpAddr> {
 }
 
 fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result<(), String> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let header_deadline = Instant::now() + HEADER_READ_DEADLINE;
+    let _ = stream.set_read_timeout(Some(HEADER_READ_DEADLINE));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
 
     let mut total_header_bytes = 0usize;
-    let Some(request_line) = read_bounded_line(&mut reader, &mut total_header_bytes)? else {
-        return Ok(());
-    };
+    let request_line =
+        match read_bounded_line(&mut reader, &mut total_header_bytes, header_deadline) {
+            Ok(Some(line)) => line,
+            Ok(None) => {
+                return write_response(
+                    &mut stream,
+                    "431 Request Header Fields Too Large",
+                    Some("text/plain; charset=utf-8"),
+                    b"Request line exceeds header limit",
+                    None,
+                    None,
+                    None,
+                );
+            }
+            Err(ReadLineError::Timeout) => {
+                let _ = write_response(
+                    &mut stream,
+                    "408 Request Timeout",
+                    Some("text/plain; charset=utf-8"),
+                    b"Timed out waiting for HTTP request headers",
+                    None,
+                    None,
+                    None,
+                );
+                return Ok(());
+            }
+            Err(ReadLineError::Io(e)) => return Err(e),
+        };
     if request_line.is_empty() {
         return Ok(());
     }
@@ -415,16 +472,32 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
     let mut header_count = 0usize;
 
     loop {
-        let Some(line) = read_bounded_line(&mut reader, &mut total_header_bytes)? else {
-            return write_response(
-                &mut stream,
-                "431 Request Header Fields Too Large",
-                Some("text/plain; charset=utf-8"),
-                b"Request headers exceed limit",
-                None,
-                None,
-                None,
-            );
+        let line = match read_bounded_line(&mut reader, &mut total_header_bytes, header_deadline) {
+            Ok(Some(l)) => l,
+            Ok(None) => {
+                return write_response(
+                    &mut stream,
+                    "431 Request Header Fields Too Large",
+                    Some("text/plain; charset=utf-8"),
+                    b"Request headers exceed limit",
+                    None,
+                    None,
+                    None,
+                );
+            }
+            Err(ReadLineError::Timeout) => {
+                let _ = write_response(
+                    &mut stream,
+                    "408 Request Timeout",
+                    Some("text/plain; charset=utf-8"),
+                    b"Timed out waiting for HTTP request headers",
+                    None,
+                    None,
+                    None,
+                );
+                return Ok(());
+            }
+            Err(ReadLineError::Io(e)) => return Err(e),
         };
         if line.is_empty() || line == "\r\n" || line == "\n" {
             break;
@@ -485,14 +558,58 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
         }
     }
 
+    // Restore generous read timeout for authorized body transfers now that headers are complete.
+    let _ = reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(30)));
+
     let endpoints = &state.endpoints;
-    // Validate Origin header against loopback when not running in LAN mode (defeats cross-origin browser attacks).
+    // Validate Host header to prevent DNS rebinding against loopback servers and malformed Host values.
+    if let Some(h) = host_header.as_deref() {
+        match validate_host_header(h, endpoints) {
+            HostCheck::Ok => {}
+            HostCheck::Invalid => {
+                return write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({ "error": "invalid Host header" }),
+                    None,
+                    None,
+                );
+            }
+            HostCheck::Forbidden => {
+                return write_json(
+                    &mut stream,
+                    "403 Forbidden",
+                    &json!({ "error": "Host header rejected (DNS rebinding protection)" }),
+                    None,
+                    None,
+                );
+            }
+        }
+    }
+
+    // Validate Mcp-Session-Id before echoing or looking up (reject CR/LF or non-token bytes).
+    if let Some(sid) = req_session_id.as_deref()
+        && !is_valid_session_id(sid)
+    {
+        return write_json(
+            &mut stream,
+            "400 Bad Request",
+            &json!({ "error": "invalid Mcp-Session-Id header" }),
+            None,
+            None,
+        );
+    }
+
+    // Strictly validate Origin header in BOTH loopback and --lan modes so arbitrary websites
+    // visited in the user's browser can never drive the local/LAN API cross-origin.
     let cors_origin = match origin_header.as_deref() {
-        Some(orig) if !endpoints.lan_enabled && !is_loopback_origin(orig) => {
+        Some(orig) if !is_allowed_origin(orig, host_header.as_deref(), endpoints) => {
             return write_json(
                 &mut stream,
                 "403 Forbidden",
-                &json!({ "error": "cross-origin request rejected on loopback server" }),
+                &json!({ "error": "cross-origin request rejected" }),
                 None,
                 None,
             );
@@ -513,7 +630,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
         );
     }
 
-    // Optional Bearer token authentication (case-insensitive scheme per RFC 7235).
+    // Optional Bearer token authentication (case-insensitive scheme per RFC 7235, constant-time compare).
     // Protects `/mcp` and all `/api/*` endpoints while keeping `/health` and static UI shell reachable.
     let requires_auth = path == "/mcp" || path.starts_with("/api/");
     if let Some(ref expected) = endpoints.auth_token
@@ -523,7 +640,8 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
             let (scheme, tok) = h.split_once(' ')?;
             scheme.eq_ignore_ascii_case("bearer").then_some(tok.trim())
         });
-        if provided != Some(expected.as_str()) {
+        let authed = provided.is_some_and(|tok| ct_eq(tok.as_bytes(), expected.as_bytes()));
+        if !authed {
             let body = if path == "/api/info" {
                 json!({
                     "name": "quire",
@@ -538,20 +656,47 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
         }
     }
 
+    // Determine route-specific body allowance BEFORE allocating or reading any request bytes so
+    // unauthenticated GET/unknown routes can never be used to amplify memory or tie up sockets.
+    let max_body_bytes = match (method, path) {
+        ("POST", "/api/upload") => MAX_FILE_BYTES,
+        ("POST", "/mcp") => MAX_MCP_BODY_BYTES,
+        ("POST", "/api/memory-profile") => 4 * 1024,
+        ("POST", "/api/shutdown") => 1024,
+        _ => 0,
+    };
     let len = content_length.unwrap_or(0);
-    if len > MAX_FILE_BYTES {
+    let mut body = Vec::new();
+    if max_body_bytes > 0 {
+        if len > max_body_bytes {
+            let msg = if path == "/mcp" {
+                format!(
+                    "MCP JSON-RPC body exceeds {} MiB limit; upload large files via POST /api/upload and pass the returned upload_id",
+                    MAX_MCP_BODY_BYTES / (1024 * 1024)
+                )
+            } else {
+                format!("request body exceeds {max_body_bytes} byte limit")
+            };
+            return write_json(
+                &mut stream,
+                "413 Payload Too Large",
+                &json!({ "error": msg }),
+                None,
+                cors_origin,
+            );
+        }
+        if len > 0 {
+            body.resize(len, 0);
+            reader.read_exact(&mut body).map_err(|e| e.to_string())?;
+        }
+    } else if len > 0 && matches!((method, path), ("GET" | "HEAD", _) | ("DELETE", "/mcp")) {
         return write_json(
             &mut stream,
             "413 Payload Too Large",
-            &json!({ "error": format!("request body exceeds {} byte limit", MAX_FILE_BYTES) }),
+            &json!({ "error": "request body is not accepted on this endpoint" }),
             None,
             cors_origin,
         );
-    }
-
-    let mut body = vec![0u8; len];
-    if !body.is_empty() {
-        reader.read_exact(&mut body).map_err(|e| e.to_string())?;
     }
 
     let base_url = host_header
@@ -950,9 +1095,11 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
             }
         }
         ("POST", "/mcp") => {
-            let raw = String::from_utf8_lossy(&body);
-            let parsed = serde_json::from_str::<serde_json::Value>(&raw).ok();
-            if matches!(parsed, Some(serde_json::Value::Array(_))) {
+            // Parse the JSON-RPC body exactly once and drop the raw byte buffer immediately before
+            // tool dispatch so large payloads do not double RSS.
+            let parsed_res = serde_json::from_slice::<serde_json::Value>(&body);
+            drop(body);
+            if matches!(parsed_res, Ok(serde_json::Value::Array(_))) {
                 return write_json(
                     &mut stream,
                     "200 OK",
@@ -968,15 +1115,17 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
                     cors_origin,
                 );
             }
-            let is_init_request = parsed
+            let is_init_request = parsed_res
                 .as_ref()
+                .ok()
                 .map(|v| {
                     v.get("method").and_then(|m| m.as_str()) == Some("initialize")
                         && v.get("id").is_some()
                 })
                 .unwrap_or(false);
-            let is_init_notification = parsed
+            let is_init_notification = parsed_res
                 .as_ref()
+                .ok()
                 .map(|v| {
                     v.get("method").and_then(|m| m.as_str()) == Some("initialize")
                         && v.get("id").is_none()
@@ -1044,6 +1193,26 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
                 (sid.to_string(), srv)
             };
 
+            let req_value = match parsed_res {
+                Ok(v) => v,
+                Err(e) => {
+                    return write_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": serde_json::Value::Null,
+                            "error": {
+                                "code": -32700,
+                                "message": format!("parse error: {e}")
+                            }
+                        }),
+                        Some(&active_sid),
+                        cors_origin,
+                    );
+                }
+            };
+
             let http_ctx = HttpContext {
                 base_url,
                 files: Arc::clone(&state.files),
@@ -1062,7 +1231,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
                         );
                     }
                 };
-                guard.handle_message(&raw, Some(&http_ctx))
+                guard.handle_parsed_value(req_value, Some(&http_ctx))
             };
             match reply {
                 Some(resp) => {
@@ -1211,21 +1380,44 @@ fn write_embedded_asset(
     }
 }
 
-/// Reads a single header line while enforcing an aggregate `MAX_HEADER_BYTES` cap.
-/// Returns `Ok(None)` if the cap is exceeded.
-fn read_bounded_line<R: BufRead>(
-    reader: &mut R,
+enum ReadLineError {
+    Timeout,
+    Io(String),
+}
+
+/// Reads a single header line while enforcing an aggregate `MAX_HEADER_BYTES` cap and an overall
+/// wall-clock deadline (`header_deadline`) across all header reads.
+/// Returns `Ok(None)` if the byte cap is exceeded.
+fn read_bounded_line(
+    reader: &mut BufReader<TcpStream>,
     total_bytes: &mut usize,
-) -> Result<Option<String>, String> {
+    header_deadline: Instant,
+) -> Result<Option<String>, ReadLineError> {
+    let remaining_time = header_deadline.saturating_duration_since(Instant::now());
+    if remaining_time.is_zero() {
+        return Err(ReadLineError::Timeout);
+    }
+    let _ = reader.get_ref().set_read_timeout(Some(remaining_time));
+
     let remaining = MAX_HEADER_BYTES.saturating_sub(*total_bytes);
     if remaining == 0 {
         return Ok(None);
     }
     let mut buf = Vec::new();
     let mut limited = reader.take(remaining.saturating_add(1) as u64);
-    let n = limited
-        .read_until(b'\n', &mut buf)
-        .map_err(|e| e.to_string())?;
+    let n = limited.read_until(b'\n', &mut buf).map_err(|e| {
+        if matches!(
+            e.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ) {
+            ReadLineError::Timeout
+        } else {
+            ReadLineError::Io(e.to_string())
+        }
+    })?;
+    if Instant::now() > header_deadline {
+        return Err(ReadLineError::Timeout);
+    }
     if n > remaining {
         return Ok(None);
     }
@@ -1233,17 +1425,163 @@ fn read_bounded_line<R: BufRead>(
     Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
 }
 
-fn is_loopback_origin(origin: &str) -> bool {
-    let rest = origin
-        .strip_prefix("http://")
-        .or_else(|| origin.strip_prefix("https://"))
-        .unwrap_or("");
-    let host_port = rest.split('/').next().unwrap_or("");
-    if host_port.starts_with("[::1]") {
+fn format_ip_host(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{v6}]"),
+    }
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_valid_session_id(sid: &str) -> bool {
+    !sid.is_empty()
+        && sid.len() <= 128
+        && sid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn parse_host_and_port(host_port: &str) -> Option<(&str, Option<u16>)> {
+    if !is_safe_host_header(host_port) {
+        return None;
+    }
+    if let Some(rest) = host_port.strip_prefix('[') {
+        let (ip, after) = rest.split_once(']')?;
+        if ip.is_empty() || ip.contains('[') || ip.contains(']') {
+            return None;
+        }
+        let bracketed = &host_port[..ip.len() + 2];
+        if after.is_empty() {
+            return Some((bracketed, None));
+        }
+        let port_str = after.strip_prefix(':')?;
+        let port = port_str.parse::<u16>().ok()?;
+        return Some((bracketed, Some(port)));
+    }
+    if host_port.contains('[') || host_port.contains(']') {
+        return None;
+    }
+    if let Some((host, port_str)) = host_port.rsplit_once(':') {
+        if host.is_empty() || host.contains(':') {
+            return None;
+        }
+        let port = port_str.parse::<u16>().ok()?;
+        return Some((host, Some(port)));
+    }
+    Some((host_port, None))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host == "127.0.0.1"
+        || host == "[::1]"
+        || host.eq_ignore_ascii_case("[::ffff:127.0.0.1]")
+}
+
+fn is_local_network_host(host: &str) -> bool {
+    if is_loopback_host(host) {
         return true;
     }
-    let host = host_port.split(':').next().unwrap_or("");
-    matches!(host, "localhost" | "127.0.0.1")
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => {
+                let oct = v4.octets();
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || (oct[0] == 100 && (oct[1] & 0b1100_0000) == 64)
+            }
+            IpAddr::V6(v6) => {
+                if let Some(v4) = v6.to_ipv4_mapped() {
+                    let oct = v4.octets();
+                    v4.is_loopback()
+                        || v4.is_private()
+                        || v4.is_link_local()
+                        || (oct[0] == 100 && (oct[1] & 0b1100_0000) == 64)
+                } else {
+                    let seg0 = v6.segments()[0];
+                    v6.is_loopback() || (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
+                }
+            }
+        };
+    }
+    let lower = host.to_ascii_lowercase();
+    !lower.contains('.')
+        || lower.ends_with(".local")
+        || lower.ends_with(".lan")
+        || lower.ends_with(".home.arpa")
+}
+
+enum HostCheck {
+    Ok,
+    Invalid,
+    Forbidden,
+}
+
+fn validate_host_header(host_header: &str, endpoints: &ServerEndpoints) -> HostCheck {
+    let Some((host, port)) = parse_host_and_port(host_header) else {
+        return HostCheck::Invalid;
+    };
+    if let Some(p) = port
+        && endpoints.port != 0
+        && p != endpoints.port
+    {
+        return HostCheck::Forbidden;
+    }
+    if !endpoints.lan_enabled && !is_loopback_host(host) {
+        return HostCheck::Forbidden;
+    }
+    HostCheck::Ok
+}
+
+fn is_allowed_origin(origin: &str, host_header: Option<&str>, endpoints: &ServerEndpoints) -> bool {
+    let Some(rest) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    if rest.contains('/') || rest.contains('?') || rest.contains('#') || rest.contains('@') {
+        return false;
+    }
+    let Some((orig_host, orig_port)) = parse_host_and_port(rest) else {
+        return false;
+    };
+    let effective_port = orig_port.unwrap_or(80);
+    if endpoints.port != 0 && effective_port != endpoints.port {
+        return false;
+    }
+    if is_loopback_host(orig_host) {
+        return true;
+    }
+    if !endpoints.lan_enabled {
+        return false;
+    }
+    if endpoints
+        .lan_host
+        .as_deref()
+        .is_some_and(|lan_h| orig_host.eq_ignore_ascii_case(lan_h))
+    {
+        return true;
+    }
+    if let Some((req_host, _)) = host_header.and_then(parse_host_and_port)
+        && orig_host.eq_ignore_ascii_case(req_host)
+        && is_local_network_host(orig_host)
+    {
+        return true;
+    }
+    false
 }
 
 fn is_safe_host_header(host: &str) -> bool {
@@ -1346,17 +1684,24 @@ fn write_response_with_cache(
     cache_control: Option<&str>,
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
-    let allow_origin = cors_origin.unwrap_or("*");
     let mut header = format!(
         "HTTP/1.1 {status}\r\n\
-         Access-Control-Allow-Origin: {allow_origin}\r\n\
-         Access-Control-Allow-Methods: GET, HEAD, POST, DELETE, OPTIONS\r\n\
-         Access-Control-Allow-Headers: Content-Type, Accept, Authorization, Mcp-Session-Id, X-Filename\r\n\
-         Access-Control-Expose-Headers: Mcp-Session-Id\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         Referrer-Policy: no-referrer\r\n\
+         X-Frame-Options: DENY\r\n\
          Content-Length: {}\r\n\
          Connection: close\r\n",
         body.len()
     );
+    if let Some(orig) = cors_origin {
+        header.push_str(&format!(
+            "Access-Control-Allow-Origin: {orig}\r\n\
+             Vary: Origin\r\n\
+             Access-Control-Allow-Methods: GET, HEAD, POST, DELETE, OPTIONS\r\n\
+             Access-Control-Allow-Headers: Content-Type, Accept, Authorization, Mcp-Session-Id, X-Filename\r\n\
+             Access-Control-Expose-Headers: Mcp-Session-Id\r\n"
+        ));
+    }
     if let Some(ct) = content_type {
         header.push_str(&format!("Content-Type: {ct}\r\n"));
     }
@@ -1388,16 +1733,23 @@ fn write_head_response(
     content_disposition: Option<&str>,
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
-    let allow_origin = cors_origin.unwrap_or("*");
     let mut header = format!(
         "HTTP/1.1 {status}\r\n\
-         Access-Control-Allow-Origin: {allow_origin}\r\n\
-         Access-Control-Allow-Methods: GET, HEAD, POST, DELETE, OPTIONS\r\n\
-         Access-Control-Allow-Headers: Content-Type, Accept, Authorization, Mcp-Session-Id, X-Filename\r\n\
-         Access-Control-Expose-Headers: Mcp-Session-Id\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         Referrer-Policy: no-referrer\r\n\
+         X-Frame-Options: DENY\r\n\
          Content-Length: {content_length}\r\n\
          Connection: close\r\n"
     );
+    if let Some(orig) = cors_origin {
+        header.push_str(&format!(
+            "Access-Control-Allow-Origin: {orig}\r\n\
+             Vary: Origin\r\n\
+             Access-Control-Allow-Methods: GET, HEAD, POST, DELETE, OPTIONS\r\n\
+             Access-Control-Allow-Headers: Content-Type, Accept, Authorization, Mcp-Session-Id, X-Filename\r\n\
+             Access-Control-Expose-Headers: Mcp-Session-Id\r\n"
+        ));
+    }
     if let Some(ct) = content_type {
         header.push_str(&format!("Content-Type: {ct}\r\n"));
     }
@@ -1448,6 +1800,7 @@ mod tests {
                 bind_addr: "127.0.0.1:0".into(),
                 port: 0,
                 lan_enabled: false,
+                lan_host: None,
                 auth_token: None,
                 local_mcp_url: "http://127.0.0.1:0/mcp".into(),
                 lan_mcp_url: None,
@@ -1478,6 +1831,7 @@ mod tests {
                 bind_addr: "127.0.0.1:0".into(),
                 port: 0,
                 lan_enabled: false,
+                lan_host: None,
                 auth_token: None,
                 local_mcp_url: "http://127.0.0.1:0/mcp".into(),
                 lan_mcp_url: None,
@@ -1582,6 +1936,7 @@ mod tests {
                 bind_addr: "127.0.0.1:7420".into(),
                 port: 7420,
                 lan_enabled: false,
+                lan_host: None,
                 auth_token: None,
                 local_mcp_url: "http://127.0.0.1:7420/mcp".into(),
                 lan_mcp_url: None,
@@ -1678,6 +2033,7 @@ mod tests {
                     bind_addr: "0.0.0.0:7420".into(),
                     port: 7420,
                     lan_enabled: true,
+                    lan_host: Some("192.168.1.10".into()),
                     auth_token: None,
                     local_mcp_url: "http://127.0.0.1:7420/mcp".into(),
                     lan_mcp_url: Some("http://192.168.1.10:7420/mcp".into()),
@@ -1709,6 +2065,7 @@ mod tests {
                     bind_addr: "127.0.0.1:7420".into(),
                     port: 7420,
                     lan_enabled: false,
+                    lan_host: None,
                     auth_token: Some("bindery-secret".into()),
                     local_mcp_url: "http://127.0.0.1:7420/mcp".into(),
                     lan_mcp_url: None,
@@ -1739,5 +2096,119 @@ mod tests {
         assert!(!prefers_json_over_html(None));
 
         let _ = fs::remove_file(&tmp_theme);
+    }
+
+    #[test]
+    fn http_security_hardening_lan_origin_host_rebinding_session_id_and_body_caps() {
+        let lan_state = Arc::new(
+            HttpAppState::new(
+                ServerEndpoints {
+                    bind_addr: "0.0.0.0:7420".into(),
+                    port: 7420,
+                    lan_enabled: true,
+                    lan_host: Some("192.168.1.10".into()),
+                    auth_token: None,
+                    local_mcp_url: "http://127.0.0.1:7420/mcp".into(),
+                    lan_mcp_url: Some("http://192.168.1.10:7420/mcp".into()),
+                },
+                false,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap(),
+        );
+        let loop_state = Arc::new(
+            HttpAppState::new(
+                ServerEndpoints {
+                    bind_addr: "127.0.0.1:7420".into(),
+                    port: 7420,
+                    lan_enabled: false,
+                    lan_host: None,
+                    auth_token: None,
+                    local_mcp_url: "http://127.0.0.1:7420/mcp".into(),
+                    lan_mcp_url: None,
+                },
+                false,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap(),
+        );
+
+        // P1-2: Cross-origin website requests in --lan mode must be rejected with 403 and NO ACAO header.
+        for bad_origin in [
+            "https://evil.example",
+            "http://evil.example:7420",
+            "null",
+            "file://",
+            "chrome-extension://abcdef",
+            "http://localhost:3000",
+            "http://[::1].evil.example:7420",
+        ] {
+            let resp = send_raw_http(
+                &lan_state,
+                &format!(
+                    "OPTIONS /mcp HTTP/1.1\r\nHost: 192.168.1.10:7420\r\nOrigin: {bad_origin}\r\n\r\n"
+                ),
+            );
+            assert!(
+                resp.starts_with("HTTP/1.1 403 Forbidden"),
+                "expected 403 for Origin={bad_origin}, got: {resp}"
+            );
+            assert!(!resp.contains("Access-Control-Allow-Origin"));
+        }
+
+        // Legitimate same-origin LAN & loopback-same-port origins pass with exact ACAO echo.
+        let lan_ok = send_raw_http(
+            &lan_state,
+            "OPTIONS /mcp HTTP/1.1\r\nHost: 192.168.1.10:7420\r\nOrigin: http://192.168.1.10:7420\r\n\r\n",
+        );
+        assert!(lan_ok.starts_with("HTTP/1.1 204 No Content"));
+        assert!(lan_ok.contains("Access-Control-Allow-Origin: http://192.168.1.10:7420"));
+
+        // Requests without Origin must NEVER receive Access-Control-Allow-Origin: * and must include security headers.
+        let health = send_raw_http(
+            &loop_state,
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
+        );
+        assert!(health.starts_with("HTTP/1.1 200 OK"));
+        assert!(!health.contains("Access-Control-Allow-Origin"));
+        assert!(health.contains("X-Content-Type-Options: nosniff"));
+        assert!(health.contains("X-Frame-Options: DENY"));
+        assert!(health.contains("Referrer-Policy: no-referrer"));
+
+        // DNS rebinding via non-loopback Host header on loopback server -> 403.
+        let rebind = send_raw_http(
+            &loop_state,
+            "GET /api/info HTTP/1.1\r\nHost: evil.example:7420\r\n\r\n",
+        );
+        assert!(rebind.starts_with("HTTP/1.1 403 Forbidden"));
+
+        // Invalid Mcp-Session-Id containing control/non-token chars -> 400 and not echoed.
+        let bad_sid = send_raw_http(
+            &loop_state,
+            "DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: bad sid!\r\n\r\n",
+        );
+        assert!(bad_sid.starts_with("HTTP/1.1 400 Bad Request"));
+        assert!(!bad_sid.contains("Mcp-Session-Id:"));
+
+        // P2-9: Huge Content-Length on GET /health or POST /health is rejected immediately without reading body.
+        let huge_health_post = send_raw_http(
+            &loop_state,
+            "POST /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 134217728\r\n\r\n",
+        );
+        assert!(huge_health_post.starts_with("HTTP/1.1 404 Not Found"));
+
+        let huge_health_get = send_raw_http(
+            &loop_state,
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 134217728\r\n\r\n",
+        );
+        assert!(huge_health_get.starts_with("HTTP/1.1 413 Payload Too Large"));
+
+        // P2-10: Oversized POST /mcp (>16 MiB) is rejected upfront with 413 guiding to /api/upload.
+        let huge_mcp = send_raw_http(
+            &loop_state,
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 20000000\r\n\r\n",
+        );
+        assert!(huge_mcp.starts_with("HTTP/1.1 413 Payload Too Large"));
+        assert!(huge_mcp.contains("/api/upload"));
     }
 }

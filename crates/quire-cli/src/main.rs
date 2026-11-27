@@ -54,8 +54,26 @@ fn run() -> Result<(), String> {
         "serve" => run_serve(&args[1..]),
         "calibrate" => run_calibrate(&args[1..]),
         "stress" => run_stress(&args[1..]),
-        _ => run_stress(&args),
+        other => {
+            if Path::new(other).is_file() {
+                run_stress(&args)
+            } else {
+                Err(format!(
+                    "unknown command '{other}'. Run `quire --help` to see available commands."
+                ))
+            }
+        }
     }
+}
+
+fn validate_auth_token(raw: &str) -> Result<String, String> {
+    if raw.is_empty() || raw.trim() != raw || raw.chars().any(|c| c.is_control()) {
+        return Err(
+            "--token / QUIRE_TOKEN must be non-empty without leading/trailing whitespace or control characters"
+                .into(),
+        );
+    }
+    Ok(raw.to_string())
 }
 
 fn run_mcp(args: &[String]) -> Result<(), String> {
@@ -65,10 +83,7 @@ fn run_mcp(args: &[String]) -> Result<(), String> {
             "--verbose" | "-v" => verbose = true,
             "--help" | "-h" => {
                 println!(
-                    "Usage: quire mcp [--verbose]\n\
-                     \n\
-                     Options:\n\
-                       --verbose, -v  Mirror structured trace logs to stderr (or set QUIRE_LOG=debug)"
+                    "Usage: quire mcp [--verbose]\n\nOptions:\n  --verbose, -v  Mirror structured trace logs to stderr (or set QUIRE_LOG=debug)"
                 );
                 return Ok(());
             }
@@ -81,6 +96,7 @@ fn run_mcp(args: &[String]) -> Result<(), String> {
 fn run_mcp_config(args: &[String]) -> Result<(), String> {
     let mut lan = false;
     let mut port: u16 = 7420;
+    let mut token: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -93,6 +109,17 @@ fn run_mcp_config(args: &[String]) -> Result<(), String> {
                     .parse()
                     .map_err(|_| "invalid port")?;
             }
+            "--token" => {
+                i += 1;
+                let raw = args.get(i).ok_or("--token requires value")?;
+                token = Some(validate_auth_token(raw)?);
+            }
+            "--help" | "-h" => {
+                println!(
+                    "Usage: quire mcp-config [--lan] [--port PORT] [--token SECRET]\n\nOptions:\n  --lan            Use detected LAN IP instead of 127.0.0.1\n  --port PORT      Server port for generated snippets (default: 7420)\n  --token SECRET   Include Authorization: Bearer header in HTTP snippets"
+                );
+                return Ok(());
+            }
             other => return Err(format!("unknown mcp-config argument: {other}")),
         }
         i += 1;
@@ -103,56 +130,108 @@ fn run_mcp_config(args: &[String]) -> Result<(), String> {
         .unwrap_or_else(|_| "quire".to_string());
     let host = if lan {
         http::detect_lan_ipv4()
-            .map(|ip| ip.to_string())
+            .map(|ip| match ip {
+                std::net::IpAddr::V4(v4) => v4.to_string(),
+                std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+            })
             .unwrap_or_else(|| "127.0.0.1".to_string())
     } else {
         "127.0.0.1".to_string()
     };
     let http_url = format!("http://{host}:{port}/mcp");
     let upload_url = format!("http://{host}:{port}/api/upload?filename=book.epub");
+    let http_json_obj = if let Some(ref tok) = token {
+        serde_json::json!({
+            "mcpServers": {
+                "quire": {
+                    "type": "http",
+                    "url": http_url,
+                    "headers": {
+                        "Authorization": format!("Bearer {tok}")
+                    }
+                }
+            }
+        })
+    } else {
+        serde_json::json!({
+            "mcpServers": {
+                "quire": {
+                    "type": "http",
+                    "url": http_url
+                }
+            }
+        })
+    };
+    let http_json = serde_json::to_string_pretty(&http_json_obj).map_err(|e| e.to_string())?;
+    let stdio_json = serde_json::to_string_pretty(&serde_json::json!({
+        "mcpServers": {
+            "quire": {
+                "command": exe,
+                "args": ["mcp"]
+            }
+        }
+    }))
+    .map_err(|e| e.to_string())?;
+    let indent_json = |s: &str| {
+        s.lines()
+            .map(|l| format!("     {l}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
 
     println!("=== Quire v{QUIRE_VERSION} MCP Client Setup ===\n");
+    let token_flag = token
+        .as_deref()
+        .map(|t| format!(" --token {}", shell_quote_hint(t)))
+        .unwrap_or_default();
     println!(
-        "1) Streamable HTTP (run `quire serve{} --port {port}` first):",
+        "1) Streamable HTTP (run `quire serve{} --port {port}{token_flag}` first):",
         if lan { " --lan" } else { "" }
     );
     println!("   Claude Code CLI (available in all projects via --scope user):");
-    println!("     claude mcp add --scope user --transport http quire {http_url}");
+    if let Some(ref tok) = token {
+        println!(
+            "     claude mcp add --scope user --transport http --header \"Authorization: Bearer {tok}\" quire {http_url}"
+        );
+    } else {
+        println!("     claude mcp add --scope user --transport http quire {http_url}");
+    }
     println!("     # Remove later: claude mcp remove --scope user quire\n");
     println!("   JSON config (Claude Desktop / Cursor / T3 Code / generic MCP client):");
-    println!(
-        r#"     {{
-       "mcpServers": {{
-         "quire": {{
-           "type": "http",
-           "url": "{http_url}"
-         }}
-       }}
-     }}"#
-    );
+    println!("{}", indent_json(&http_json));
     println!("\n   LAN file upload helper (returns `upload_id` for `import_source`):");
-    println!("     curl -X POST --data-binary @book.epub \"{upload_url}\"\n");
+    if let Some(ref tok) = token {
+        println!(
+            "     curl -X POST -H \"Authorization: Bearer {tok}\" --data-binary @book.epub \"{upload_url}\"\n"
+        );
+    } else {
+        println!("     curl -X POST --data-binary @book.epub \"{upload_url}\"\n");
+    }
 
     println!("2) Local stdio (no background server needed):");
     println!("   Claude Code CLI (available in all projects via --scope user):");
     println!("     claude mcp add --scope user quire -- \"{exe}\" mcp");
     println!("     # Remove later: claude mcp remove --scope user quire\n");
     println!("   JSON config:");
-    println!(
-        r#"     {{
-       "mcpServers": {{
-         "quire": {{
-           "command": "{exe}",
-           "args": ["mcp"]
-         }}
-       }}
-     }}"#
-    );
+    println!("{}", indent_json(&stdio_json));
     Ok(())
 }
 
+fn shell_quote_hint(s: &str) -> String {
+    if s.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
 fn run_serve_interactive() -> Result<(), String> {
-    let auth_token = env::var("QUIRE_TOKEN").ok().filter(|s| !s.is_empty());
+    let auth_token = match env::var("QUIRE_TOKEN") {
+        Ok(raw) if !raw.is_empty() => Some(validate_auth_token(&raw)?),
+        _ => None,
+    };
     http::run_http_server(http::HttpServerOptions {
         host: String::from("127.0.0.1"),
         port: 7420,
@@ -168,7 +247,10 @@ fn run_serve(args: &[String]) -> Result<(), String> {
     let mut lan = false;
     let mut open_browser = false;
     let mut verbose = mcp::env_verbose_enabled();
-    let mut auth_token = env::var("QUIRE_TOKEN").ok().filter(|s| !s.is_empty());
+    let mut auth_token = match env::var("QUIRE_TOKEN") {
+        Ok(raw) if !raw.is_empty() => Some(validate_auth_token(&raw)?),
+        _ => None,
+    };
     let mut port: u16 = 7420;
     let mut i = 0;
     while i < args.len() {
@@ -187,7 +269,8 @@ fn run_serve(args: &[String]) -> Result<(), String> {
             }
             "--token" => {
                 i += 1;
-                auth_token = Some(args.get(i).ok_or("--token requires value")?.clone());
+                let raw = args.get(i).ok_or("--token requires value")?;
+                auth_token = Some(validate_auth_token(raw)?);
             }
             "--host" => {
                 i += 1;
@@ -203,15 +286,7 @@ fn run_serve(args: &[String]) -> Result<(), String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: quire serve [--open] [--lan] [--host ADDR] [--port PORT] [--token SECRET] [--verbose]\n\
-                     \n\
-                     Options:\n\
-                       --open           Open the Quire Studio UI in your default web browser\n\
-                       --lan            Bind 0.0.0.0 so devices on your local network can connect\n\
-                       --host ADDR      Explicit bind address (default: 127.0.0.1, or 0.0.0.0 with --lan)\n\
-                       --port PORT      TCP port to listen on (default: 7420)\n\
-                       --token SECRET   Require Authorization: Bearer <SECRET> (or set QUIRE_TOKEN)\n\
-                       --verbose, -v    Mirror structured trace logs to stderr (or set QUIRE_LOG=debug)"
+                    "Usage: quire serve [--open] [--lan] [--host ADDR] [--port PORT] [--token SECRET] [--verbose]\n\nOptions:\n  --open           Open the Quire Studio UI in your default web browser\n  --lan            Bind 0.0.0.0 so devices on your local network can connect\n  --host ADDR      Explicit bind address (default: 127.0.0.1, or 0.0.0.0 with --lan)\n  --port PORT      TCP port to listen on (default: 7420)\n  --token SECRET   Require Authorization: Bearer <SECRET> (or set QUIRE_TOKEN)\n  --verbose, -v    Mirror structured trace logs to stderr (or set QUIRE_LOG=debug)"
                 );
                 return Ok(());
             }
@@ -269,6 +344,12 @@ fn run_calibrate(args: &[String]) -> Result<(), String> {
                     .ok_or("--offset-y requires mm")?
                     .parse()
                     .map_err(|_| "invalid offset-y")?;
+            }
+            "--help" | "-h" => {
+                println!(
+                    "Usage: quire calibrate [--out FILE] [--flip short|long] [--offset-x MM] [--offset-y MM]\n\nOptions:\n  --out, -o FILE   Output PDF path (default: quire-calibration-a4.pdf)\n  --flip MODE      Duplex flip edge: short or long (default: short)\n  --offset-x MM    Back-side horizontal shift in mm\n  --offset-y MM    Back-side vertical shift in mm"
+                );
+                return Ok(());
             }
             other => return Err(format!("unknown calibrate argument: {other}")),
         }
@@ -352,6 +433,12 @@ fn run_stress(args: &[String]) -> Result<(), String> {
             "--demo-woodcut" => demo_woodcut = true,
             "--no-recto" => chapter_start = ChapterStart::NextPage,
             "--inspect-only" => inspect_only = true,
+            "--help" | "-h" => {
+                println!(
+                    "Usage: quire stress <epub-path> [OPTIONS]\n\nOptions:\n  --chapters START..END   1-based inclusive chapter range (default: 1..20)\n  --font PATH             Additional TTF/OTF font file (repeatable)\n  --font-family NAME      Primary font family (default: Liberation Serif)\n  --creep MM              Signature creep in mm (default: 0.8)\n  --flip short|long       Duplex flip edge (default: short)\n  --out-dir DIR           Write typeset/imposed PDFs and diagnostics JSON\n  --demo-woodcut          Use generated woodcut drop caps\n  --no-recto              Start chapters on next page instead of recto\n  --inspect-only          Only run ingestion and print stats"
+                );
+                return Ok(());
+            }
             other if !other.starts_with("--") && epub_path.is_none() => {
                 epub_path = Some(PathBuf::from(other));
             }
@@ -578,7 +665,8 @@ Usage:
   quire serve [--open] [--lan] [--host ADDR] [--port PORT] [--token SECRET] [--verbose]
                                                    Start local HTTP + Studio UI + Streamable HTTP MCP server (default 127.0.0.1:7420; --lan binds 0.0.0.0)
   quire mcp [--verbose]                            Start local MCP server over stdio
-  quire mcp-config [--lan] [--port PORT]           Print ready-to-paste MCP client setup snippets
+  quire mcp-config [--lan] [--port PORT] [--token SECRET]
+                                                   Print ready-to-paste MCP client setup snippets
   quire calibrate [--out FILE] [--flip short|long] [--offset-x MM] [--offset-y MM]
                                                    Generate 1-sheet A4 duplex alignment calibration PDF
   quire stress <epub-path> [OPTIONS]               Benchmark ingest, typesetting, diagnostics, and imposition

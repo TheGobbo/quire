@@ -7,8 +7,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Maximum size of a single stored upload/download artifact (128 MiB).
-pub const MAX_FILE_BYTES: usize = 128 * 1024 * 1024;
+/// Maximum size of a single stored upload/download artifact (132 MiB — leaves overhead for
+/// `.quire` archives wrapping a maximum-size 128 MiB source PDF).
+pub const MAX_FILE_BYTES: usize = 132 * 1024 * 1024;
 /// Maximum number of stored temporary artifacts before oldest entries are evicted.
 pub const MAX_STORED_FILES: usize = 256;
 /// Maximum aggregate bytes kept on disk in the temporary store (512 MiB).
@@ -125,6 +126,30 @@ impl FileStore {
         let mut inner = self.inner.lock().ok()?;
         evict_expired(&mut inner, now);
         inner.entries.get(token).cloned()
+    }
+
+    /// Refreshes a token's TTL and moves it to the back of the eviction queue when it still exists.
+    /// Returns `true` if the token is live and was refreshed.
+    pub fn touch(&self, token: &str) -> bool {
+        let now = Instant::now();
+        let Ok(mut inner) = self.inner.lock() else {
+            return false;
+        };
+        evict_expired(&mut inner, now);
+        let Some(entry) = inner.entries.get_mut(token) else {
+            return false;
+        };
+        if !entry.path.is_file() {
+            if let Some(removed) = inner.entries.remove(token) {
+                inner.total_bytes = inner.total_bytes.saturating_sub(removed.size);
+            }
+            inner.order.retain(|t| t != token);
+            return false;
+        }
+        entry.created_at = now;
+        inner.order.retain(|t| t != token);
+        inner.order.push_back(token.to_string());
+        true
     }
 
     pub fn read_bytes(&self, token: &str) -> Result<(StoredFile, Vec<u8>), String> {

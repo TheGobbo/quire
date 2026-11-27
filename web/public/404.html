@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Page not found — Quire</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --ground: light-dark(#f3eee5, #1a1613);
+        --ink: light-dark(#221d18, #f1ebe1);
+        --ink-2: light-dark(#574e44, #c2b7a8);
+        --rule: light-dark(#d8cfbf, #362e27);
+        --accent: light-dark(#8f2f22, #e9896a);
+        --accent-fill: light-dark(#8f2f22, #ad4129);
+        --on-accent: light-dark(#fffdf8, #fffaf3);
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background: var(--ground);
+        color: var(--ink);
+        font-family: Georgia, 'Liberation Serif', 'Times New Roman', serif;
+        line-height: 1.5;
+        border-top: 3px solid var(--accent-fill);
+        box-sizing: border-box;
+      }
+      main {
+        max-width: 30rem;
+      }
+      .code {
+        margin: 0;
+        font-size: 0.8rem;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--accent);
+      }
+      h1 {
+        margin: 8px 0 12px;
+        font-size: 2.2rem;
+        font-weight: 400;
+        line-height: 1.15;
+      }
+      p {
+        margin: 0;
+        color: var(--ink-2);
+      }
+      nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 14px 22px;
+        align-items: baseline;
+        margin-top: 24px;
+        padding-top: 18px;
+        border-top: 1px solid var(--rule);
+      }
+      a {
+        color: inherit;
+        text-decoration-color: var(--accent);
+        text-underline-offset: 0.2em;
+      }
+      .btn {
+        display: inline-block;
+        padding: 0.55em 1.1em 0.6em;
+        border-radius: 3px;
+        background: var(--accent-fill);
+        color: var(--on-accent);
+        text-decoration: none;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <p class="code">404</p>
+      <h1>This page isn&rsquo;t in the binding.</h1>
+      <p>The link you followed doesn&rsquo;t exist on this site.</p>
+      <nav aria-label="Recovery">
+        <a href="/studio" class="btn">Open Studio &rarr;</a>
+        <a href="/">Overview</a>
+        <a href="/download">Download App</a>
+      </nav>
+    </main>
+  </body>
+</html>

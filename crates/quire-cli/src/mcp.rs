@@ -105,7 +105,7 @@ impl McpServer {
         bookshelf_root()
     }
 
-    /// Processes a single JSON-RPC 2.0 request. Returns `None` for notifications.
+    /// Processes a single JSON-RPC 2.0 request string. Returns `None` for notifications.
     pub fn handle_message(&mut self, raw: &str, http_ctx: Option<&HttpContext>) -> Option<Value> {
         let req: Value = match serde_json::from_str(raw) {
             Ok(v) => v,
@@ -117,7 +117,17 @@ impl McpServer {
                 ));
             }
         };
+        self.handle_parsed_value(req, http_ctx)
+    }
 
+    /// Processes an already-parsed JSON-RPC 2.0 request `Value` (avoiding double parsing over HTTP).
+    /// Returns `None` for notifications. Any unexpected panic inside tool dispatch is caught and
+    /// converted to a JSON-RPC `-32603` internal error so neither stdio nor HTTP sessions crash.
+    pub fn handle_parsed_value(
+        &mut self,
+        req: Value,
+        http_ctx: Option<&HttpContext>,
+    ) -> Option<Value> {
         if !req.is_object() {
             return Some(json_rpc_error(
                 Value::Null,
@@ -179,8 +189,11 @@ impl McpServer {
                         ));
                     }
                 };
-                match self.dispatch_tool(name, &args, http_ctx) {
-                    Ok(payload) => {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.dispatch_tool(name, &args, http_ctx)
+                }));
+                match outcome {
+                    Ok(Ok(payload)) => {
                         let text = serde_json::to_string_pretty(&payload)
                             .unwrap_or_else(|_| payload.to_string());
                         Some(json_rpc_ok(
@@ -191,13 +204,25 @@ impl McpServer {
                             }),
                         ))
                     }
-                    Err(err) => Some(json_rpc_ok(
+                    Ok(Err(err)) => Some(json_rpc_ok(
                         id,
                         json!({
                             "content": [{ "type": "text", "text": err }],
                             "isError": true
                         }),
                     )),
+                    Err(panic_payload) => {
+                        let detail = panic_payload
+                            .downcast_ref::<&str>()
+                            .copied()
+                            .or_else(|| panic_payload.downcast_ref::<String>().map(String::as_str))
+                            .unwrap_or("unexpected internal error");
+                        Some(json_rpc_error(
+                            id,
+                            -32603,
+                            &format!("internal error during '{name}': {detail}"),
+                        ))
+                    }
                 }
             }
             other => Some(json_rpc_error(
@@ -754,7 +779,7 @@ impl McpServer {
                                 |(cached_hash, cached_len, tok)| {
                                     (*cached_hash == hash
                                         && *cached_len == pdf.len()
-                                        && ctx.files.get(tok).is_some())
+                                        && ctx.files.touch(tok))
                                     .then(|| tok.clone())
                                 },
                             );
@@ -1149,15 +1174,33 @@ pub fn run_stdio(verbose: bool) -> Result<(), String> {
     let mut server = McpServer::new_with_verbose(verbose);
     let stdin = io::stdin();
     let stdout = io::stdout();
+    let mut reader = stdin.lock();
     let mut out = stdout.lock();
+    let mut buf = Vec::new();
 
-    for line in stdin.lock().lines() {
-        let line = line.map_err(|e| format!("stdin read: {e}"))?;
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+    loop {
+        buf.clear();
+        let n = reader
+            .read_until(b'\n', &mut buf)
+            .map_err(|e| format!("stdin read: {e}"))?;
+        if n == 0 {
+            break;
         }
-        if let Some(reply) = server.handle_message(trimmed, None) {
+        let reply = match std::str::from_utf8(&buf) {
+            Ok(line) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                server.handle_message(trimmed, None)
+            }
+            Err(_) => Some(json_rpc_error(
+                Value::Null,
+                -32700,
+                "parse error: invalid UTF-8 input",
+            )),
+        };
+        if let Some(reply) = reply {
             let encoded = serde_json::to_string(&reply).map_err(|e| e.to_string())?;
             writeln!(out, "{encoded}").map_err(|e| format!("stdout write: {e}"))?;
             out.flush().map_err(|e| format!("stdout flush: {e}"))?;
@@ -1212,7 +1255,11 @@ fn resolve_input_bytes_opt(
         if trimmed.is_empty() {
             return Err("base64_data must not be empty".into());
         }
-        if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:") {
+        if trimmed
+            .as_bytes()
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"data:"))
+        {
             return Err(
                 "base64_data must be raw base64 bytes (strip any 'data:...;base64,' URI prefix)"
                     .into(),
@@ -2395,6 +2442,14 @@ mod tests {
             "PDF compile_book must reuse cached FileStore token"
         );
         store.cleanup();
+
+        // P1-3: Non-ASCII base64_data must return a clean error instead of panicking on UTF-8 slice boundary.
+        let non_ascii_b64 = srv3.handle_message(
+            r#"{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"import_source","arguments":{"base64_data":"日本"}}}"#,
+            None,
+        );
+        let resp = non_ascii_b64.expect("json-rpc response");
+        assert_eq!(resp["result"]["isError"], true);
 
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -743,7 +743,23 @@ export function TypesetTab() {
                 width={36}
                 disabled={disabled}
                 testId="input-font-size"
-                onChange={(font_size_pt) => void updateTypography({ font_size_pt })}
+                onChange={(font_size_pt) => {
+                  const currentLeading = layout?.leading_pt ?? 13.5;
+                  if (font_size_pt > currentLeading) {
+                    const scaled = Math.min(36, Math.round(font_size_pt * 1.35 * 2) / 2);
+                    void updateTypography({
+                      font_size_pt,
+                      leading_pt: Math.max(font_size_pt, scaled),
+                    });
+                  } else if (currentLeading > font_size_pt * 4) {
+                    void updateTypography({
+                      font_size_pt,
+                      leading_pt: Math.max(font_size_pt, Math.round(font_size_pt * 1.35 * 2) / 2),
+                    });
+                  } else {
+                    void updateTypography({ font_size_pt });
+                  }
+                }}
               />
               <QNumberInput
                 ariaLabel={t('typeset.leading')}

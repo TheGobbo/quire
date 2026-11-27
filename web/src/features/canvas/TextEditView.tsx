@@ -32,6 +32,17 @@ export function TextEditView() {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(new Set());
 
+  const hasUnsavedDrafts = Object.keys(drafts).length > 0;
+  useEffect(() => {
+    if (!hasUnsavedDrafts) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasUnsavedDrafts]);
+
   useEffect(() => {
     if (!focusedBlock || !activeChapter || activeChapter.node_id !== focusedBlock.nodeId) return;
     const id = window.requestAnimationFrame(() => {

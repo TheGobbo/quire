@@ -383,6 +383,17 @@ function EditToolPanelInner() {
     replaceText,
   ]);
 
+  useEffect(() => {
+    if (!rightToolPanel) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setRightToolPanel(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [rightToolPanel, setRightToolPanel]);
+
   if (!rightToolPanel || !structure) return null;
 
   const bookDir = volumeSettings?.layout.text_direction ?? 'ltr';

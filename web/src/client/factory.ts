@@ -59,6 +59,7 @@ export async function createQuireClient(explicitToken?: string): Promise<QuireCl
   if (forcedMode !== 'wasm') {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 1200);
+    let confirmedLocalNative = false;
     try {
       const headers: Record<string, string> = { Accept: 'application/json' };
       if (token) {
@@ -81,6 +82,7 @@ export async function createQuireClient(explicitToken?: string): Promise<QuireCl
       if (resp.ok && ct.includes('application/json')) {
         const data = (await resp.json()) as ProbeInfo;
         if (data.name === 'quire' && data.mode === 'local_native') {
+          confirmedLocalNative = true;
           if (explicitToken && explicitToken.trim()) {
             writeStoredAuthToken(explicitToken);
           }
@@ -102,7 +104,7 @@ export async function createQuireClient(explicitToken?: string): Promise<QuireCl
         }
       }
     } catch (err) {
-      if (err instanceof NativeAuthRequiredError) {
+      if (err instanceof NativeAuthRequiredError || confirmedLocalNative) {
         throw err;
       }
       // Not served by Local Native binary — proceed with Browser WASM mode.

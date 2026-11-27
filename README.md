@@ -1,23 +1,30 @@
 # Quire
 
-**Quire** is a local-first craft bookbinding engine that turns ebooks (`.epub` in v1; format-agnostic `Importer` trait) into typeset, imposed, print-ready duplex folio signature PDFs.
+**Quire** is a local-first craft bookbinding studio that turns **EPUBs** — or **pre-typeset PDFs** laid out elsewhere — into imposed, print-ready **Folio, Quarto, and Octavo** duplex signature PDFs.
 
-It is designed around two identical runtime targets from one pure-Rust core:
+Everything runs on your own machine from a single pure-Rust core:
 
-- **Browser WASM (`quire-wasm` + `web/`)**: client-side `wasm32-unknown-unknown` PWA Studio UI with zero server upload required.
-- **Local Native (`quire-cli`)**: single-file executable embedding the Studio Web UI (launchable by double-clicking `quire` or running `quire serve --open`), plus stdio MCP (`quire mcp`), Streamable HTTP LAN MCP (`quire serve --lan`), Local Bookshelf, and persistent craft assets.
+- **Browser Mode (`quire-wasm` + `web/`)**: client-side `wasm32-unknown-unknown` offline-capable PWA Studio with zero file uploads.
+- **Desktop App / CLI (`quire-cli`)**: single-file native executable embedding the Studio Web UI (double-click `quire` or run `quire serve --open`), plus stdio MCP (`quire mcp`), Streamable HTTP LAN MCP (`quire serve --lan`), Local Bookshelf, and persistent craft assets.
 
-See [FOUNDATION.md](FOUNDATION.md) for the architecture, CalVer versioning, and zero-bloat engineering principles.
+See [FOUNDATION.md](FOUNDATION.md) for the architecture, CalVer versioning (`YYYY.MM.DD`), and engineering principles.
 
 ## Workspace Layout
 
 | Path | Purpose |
 |---|---|
-| `crates/quire-core` | Pure-Rust domain model, literary/physical structure, text cleanup, Typst 0.15 typesetting, diagnostics, vector folio imposition, calibration sheets, portable `.quire` archives, and privacy-safe trace ring buffer (`wasm32`-clean). |
+| `crates/quire-core` | Pure-Rust domain model, literary/physical structure, text cleanup, Typst 0.15 typesetting, diagnostics, pure-Rust vector Folio/Quarto/Octavo imposition, calibration sheets, portable `.quire` archives, and privacy-safe trace ring buffer (`wasm32`-clean). |
 | `crates/quire-import-epub` | Format-specific EPUB 2/3 adapter implementing `quire_core::importer::Importer`. |
 | `crates/quire-wasm` | Thin `wasm-bindgen` adapter wrapping `QuireSession` for browser workers. |
 | `crates/quire-cli` | Native binary (`quire`) embedding the Studio UI, hosting CLI commands, stdio MCP, Streamable HTTP LAN MCP, Local Bookshelf, and the local craft asset library. |
-| `web/` | Thin Ribbon & Canvas Studio Web UI (React + Vite + `Q*` primitive facade over `@ui-sdk/react`, pure CSS design tokens, i18n-ready, dual WASM/Native `QuireClient`). |
+| `web/` | Static zero-JS landing page (`/`), Thin Ribbon & Canvas Studio Web UI (`/studio`), and Download page (`/download`) built with React + Vite + `@ui-sdk/react` and dual WASM/Native `QuireClient`. |
+
+## Prerequisites (Building from Source)
+
+- **Rust stable** with the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`)
+- **`wasm-bindgen-cli`** matching the `wasm-bindgen` version in `Cargo.lock`
+- **`binaryen` (`wasm-opt`)** (optional, recommended to shrink the `.wasm` artifact)
+- **Node.js 22+** and **pnpm 10+**
 
 ## Building & Testing
 
@@ -63,7 +70,7 @@ quire serve --lan --port 7420 --token <secret> --verbose
 
 # Print ready-to-paste Claude Code (--scope user) and JSON MCP setup snippets
 quire mcp-config
-quire mcp-config --lan --port 7420
+quire mcp-config --lan --port 7420 --token <secret>
 
 # Run local stdio MCP server (no background daemon)
 quire mcp [--verbose]
@@ -76,3 +83,14 @@ quire stress path/to/book.epub --chapters 1..20 --out-dir ./out
 ```
 
 Set `QUIRE_LOG=debug` (or pass `--verbose`) to mirror privacy-safe structured trace events to `stderr`, or call the `get_traces` MCP tool for a zero-book-text diagnostic bundle.
+
+### First-Run Notes for Unsigned Desktop Binaries
+
+Release binaries are currently community-built without paid code-signing certificates:
+
+- **macOS:** On first launch, right-click `Quire.app` and choose **Open** (or allow it under **System Settings → Privacy & Security**).
+- **Windows:** If SmartScreen prompts on `quire.exe`, click **More info → Run anyway** (you can verify the SHA-256 checksum from `SHA256SUMS.txt` first).
+
+## License
+
+Quire is released under the [MIT License](LICENSE).

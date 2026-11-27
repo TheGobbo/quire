@@ -18,12 +18,23 @@ extern "C" {
     fn console_error(s: &str);
 }
 
+#[wasm_bindgen(inline_js = "
+export function record_last_panic(msg) {
+  globalThis.__quireLastPanic = msg;
+}
+")]
+extern "C" {
+    fn record_last_panic(msg: &str);
+}
+
 static PANIC_HOOK_INIT: Once = Once::new();
 
 fn install_panic_hook() {
     PANIC_HOOK_INIT.call_once(|| {
         std::panic::set_hook(Box::new(|info| {
-            console_error(&format!("[quire-wasm panic] {info}"));
+            let msg = format!("{info}");
+            record_last_panic(&msg);
+            console_error(&format!("[quire-wasm panic] {msg}"));
         }));
     });
 }

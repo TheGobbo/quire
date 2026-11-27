@@ -1,7 +1,6 @@
 # Quire — Goal & Objectives
 
 **Target URL:** `https://quire.magician.party` (static deployment on Cloudflare Pages, zero backend VMs)
-**Project Root:** `/home/exati/Sandbox/quire`
 
 ## Goal
 

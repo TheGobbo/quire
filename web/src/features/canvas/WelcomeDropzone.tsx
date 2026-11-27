@@ -11,7 +11,6 @@ export function WelcomeDropzone() {
     runtime,
     recoveredDraft,
     bookshelf,
-    importPdf,
     importDroppedFile,
     loadArchive,
     restoreDraft,
@@ -109,6 +108,8 @@ export function WelcomeDropzone() {
             ref={epubInputRef}
             type="file"
             accept=".epub,application/epub+zip"
+            tabIndex={-1}
+            aria-label={t('file.importEpub')}
             className="q-sr-only"
             data-testid="input-import-epub"
             onChange={(e) => {
@@ -120,11 +121,12 @@ export function WelcomeDropzone() {
             ref={pdfInputRef}
             type="file"
             accept=".pdf,application/pdf"
+            tabIndex={-1}
+            aria-label={t('file.importPdf')}
             className="q-sr-only"
             data-testid="input-import-pdf"
             onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void importPdf(f);
+              handleDropFile(e.target.files?.[0]);
               e.target.value = '';
             }}
           />
@@ -132,6 +134,8 @@ export function WelcomeDropzone() {
             ref={archiveInputRef}
             type="file"
             accept=".quire,application/octet-stream"
+            tabIndex={-1}
+            aria-label={t('file.openArchive')}
             className="q-sr-only"
             data-testid="input-open-archive"
             onChange={(e) => {

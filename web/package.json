@@ -1,6 +1,7 @@
 {
   "name": "quire-web",
   "private": true,
+  "license": "MIT",
   "version": "2026.11.25",
   "type": "module",
   "scripts": {

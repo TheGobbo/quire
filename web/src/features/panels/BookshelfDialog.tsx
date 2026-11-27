@@ -6,6 +6,15 @@ import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput } from '@/ui';
 
+function formatCheckpointLabel(raw: string): string {
+  const base = raw.replace(/\.quire$/i, '');
+  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-(.+))?$/.exec(base);
+  if (!m) return base;
+  const [, y, mo, d, h, mi, , tag] = m;
+  const stamp = `${y}-${mo}-${d} ${h}:${mi}`;
+  return tag ? `${tag} (${stamp})` : stamp;
+}
+
 export function BookshelfDialog() {
   const { t, formatDate, formatNumber } = useI18n();
   const {
@@ -179,9 +188,10 @@ export function BookshelfDialog() {
                           key={cp}
                           variant="ghost"
                           size="xs"
+                          title={cp}
                           onClick={() => void openFromBookshelf(entry.project_id, cp)}
                         >
-                          {t('bookshelf.restoreCheckpoint')} {cp}
+                          {t('bookshelf.restoreCheckpoint')}: {formatCheckpointLabel(cp)}
                         </QButton>
                       ))}
                     </div>

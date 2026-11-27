@@ -28,11 +28,22 @@ function quireSwPrecachePlugin(): Plugin {
         .filter((name) => !name.endsWith('.map'))
         .sort()
         .map((name) => `/assets/${name}`);
-      const buildHash = crypto
-        .createHash('sha256')
-        .update(assetFiles.join('\n'))
-        .digest('hex')
-        .slice(0, 10);
+      const hasher = crypto.createHash('sha256');
+      const walkHash = (relDir: string) => {
+        const abs = path.join(distDir, relDir);
+        if (!fs.existsSync(abs)) return;
+        for (const entry of fs.readdirSync(abs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+          const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) {
+            walkHash(rel);
+          } else if (entry.isFile() && rel !== 'sw.js' && !rel.endsWith('.map')) {
+            hasher.update(rel);
+            hasher.update(fs.readFileSync(path.join(distDir, rel)));
+          }
+        }
+      };
+      walkHash('');
+      const buildHash = hasher.digest('hex').slice(0, 10);
 
       let sw = fs.readFileSync(swPath, 'utf8');
       sw = sw.replace(

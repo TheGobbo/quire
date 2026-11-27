@@ -5,9 +5,12 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: pages-deploy
+  cancel-in-progress: true
+
 permissions:
   contents: read
-  deployments: write
 
 jobs:
   build-and-deploy:
@@ -21,8 +24,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install wasm-bindgen-cli matching Cargo.lock
+      - name: Install binaryen (wasm-opt) and wasm-bindgen-cli matching Cargo.lock
         run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq binaryen
           WBG_VER=$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/, "", $3); print $3; exit}' Cargo.lock)
           cargo install --locked wasm-bindgen-cli --version "$WBG_VER"
 
@@ -42,11 +46,39 @@ jobs:
 
       - name: Build WASM + Studio PWA
         working-directory: web
+        env:
+          VITE_GITHUB_REPO_URL: https://github.com/${{ github.repository }}
         run: |
           pnpm build:wasm
           pnpm typecheck
           pnpm lint
           pnpm build
+
+      - name: Verify Cloudflare Pages bundle constraints
+        run: |
+          test -f web/dist/404.html
+          test -f web/dist/_redirects
+          ! grep -qE '^/studio[[:space:]]+/studio\.html' web/dist/_redirects
+          ! grep -qE '[[:space:]]404[[:space:]]*$' web/dist/_redirects
+          MAX_BYTES=$((25 * 1024 * 1024))
+          for f in $(find web/dist -type f); do
+            sz=$(stat -c%s "$f")
+            if [ "$sz" -ge "$MAX_BYTES" ]; then
+              echo "Error: $f ($sz bytes) exceeds Cloudflare Pages 25 MiB asset limit" >&2
+              exit 1
+            fi
+          done
+
+      - name: Check Cloudflare deploy secrets
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "Error: CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets are required to deploy." >&2
+            exit 1
+          fi
 
       - name: Deploy to Cloudflare Pages
         if: ${{ env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != '' }}

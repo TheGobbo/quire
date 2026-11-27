@@ -25,15 +25,98 @@ import { Ribbon } from '@/features/ribbon/Ribbon';
 import { I18nProvider, useI18n } from '@/i18n';
 import { StudioProvider, useStudio } from '@/state/studioStore';
 import { ThemeProvider } from '@/theme/ThemeProvider';
-import { HoverTipLayer, QButton, QInput, QSplitHandle, QSplitPane, QSplitPanel, QToastStack } from '@/ui';
+import { HoverTipLayer, QButton, QDialog, QInput, QSplitHandle, QSplitPane, QSplitPanel, QToastStack } from '@/ui';
+import { X } from '@/ui/icons';
 
-/** Center canvas column: oversize guidance, the active view, side-by-side edit tools, and busy card. */
+function MissingGlyphBanner() {
+  const { t } = useI18n();
+  const { diagnostics, isPdfProject, setAssetsOpen } = useStudio();
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  if (isPdfProject) return null;
+  const glyphWarnings = (diagnostics?.warnings ?? []).filter((w) =>
+    /no glyph in loaded fonts/i.test(w),
+  );
+  if (glyphWarnings.length === 0) return null;
+  const key = glyphWarnings.join('|');
+  if (dismissedKey === key) return null;
+  return (
+    <div
+      className={`${styles.banner} ${styles.bannerWarn} ${styles.inlineBanner}`}
+      data-testid="missing-glyph-banner"
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <strong>{t('glyphBanner.title')}</strong>
+        <span style={{ fontSize: 'var(--q-text-xs)' }}>{t('glyphBanner.body')}</span>
+      </div>
+      <div className={styles.ribbonRow}>
+        <QButton
+          variant="primary"
+          size="xs"
+          testId="btn-missing-glyph-add-font"
+          onClick={() => setAssetsOpen(true)}
+        >
+          {t('glyphBanner.addFont')}
+        </QButton>
+        <QButton
+          variant="ghost"
+          size="xs"
+          icon={<X size={13} />}
+          ariaLabel={t('oversize.dismiss')}
+          onClick={() => setDismissedKey(key)}
+        />
+      </div>
+    </div>
+  );
+}
+
+function ReplaceBookConfirmDialog() {
+  const { t } = useI18n();
+  const { pendingReplace, confirmPendingReplace, cancelPendingReplace } = useStudio();
+  return (
+    <QDialog
+      open={Boolean(pendingReplace)}
+      onOpenChange={(open) => {
+        if (!open) cancelPendingReplace();
+      }}
+      title={t('replace.confirmTitle')}
+      size="sm"
+      testId="replace-book-confirm"
+      footer={
+        <>
+          <QButton variant="secondary" size="sm" onClick={cancelPendingReplace}>
+            {t('common.cancel')}
+          </QButton>
+          <QButton
+            variant="danger"
+            size="sm"
+            testId="confirm-replace-book"
+            onClick={() => void confirmPendingReplace()}
+          >
+            {t('replace.confirmAction')}
+          </QButton>
+        </>
+      }
+    >
+      {pendingReplace && (
+        <p style={{ margin: 0, fontSize: 'var(--q-text-sm)', color: 'var(--q-ink-secondary)' }}>
+          {t('replace.confirmBody', {
+            title: pendingReplace.title,
+            incoming: pendingReplace.incomingName,
+          })}
+        </p>
+      )}
+    </QDialog>
+  );
+}
+
+/** Center canvas column: oversize guidance, missing-glyph banner, the active view, side-by-side edit tools, and busy card. */
 function CanvasArea() {
   const { canvasView, isPdfProject } = useStudio();
   return (
     <div className={styles.canvasRow}>
       <div className={styles.canvasColumn} data-testid="canvas-area">
         {canvasView !== 'edit' && <OversizeGuidance />}
+        {canvasView !== 'edit' && <MissingGlyphBanner />}
         {canvasView === 'edit' && !isPdfProject ? (
           <TextEditView />
         ) : canvasView === 'imposed' ? (
@@ -73,6 +156,7 @@ function StudioShell() {
     dismissToast,
     importDroppedFile,
     submitAuthToken,
+    retryConnect,
   } = useStudio();
 
   const [windowDragOver, setWindowDragOver] = useState(false);
@@ -180,6 +264,9 @@ function StudioShell() {
         <div className={styles.welcomeWrap}>
           <div className={`${styles.banner} ${styles.bannerWarn}`}>
             <span>Failed to initialize Quire engine: {initError}</span>
+            <QButton variant="primary" size="sm" testId="btn-retry-init" onClick={retryConnect}>
+              {t('common.refresh')}
+            </QButton>
           </div>
         </div>
       </div>
@@ -247,11 +334,11 @@ function StudioShell() {
                 autoSaveId="quire-main-split-v2"
                 className={styles.mainSplit}
               >
-                <QSplitPanel id="left-nav" defaultSize="260px" minSize="200px" maxSize="420px">
+                <QSplitPanel id="left-nav" defaultSize="260px" minSize="160px" maxSize="420px">
                   <LeftPane />
                 </QSplitPanel>
                 <QSplitHandle orientation="horizontal" ariaLabel="Resize navigation pane" />
-                <QSplitPanel id="center-canvas" minSize="380px">
+                <QSplitPanel id="center-canvas" minSize="200px">
                   <CanvasArea />
                 </QSplitPanel>
               </QSplitPane>
@@ -295,6 +382,7 @@ function StudioShell() {
       <CommandPalette />
       <ExportPreflightDialog />
       <TutorialConfirmDialog />
+      <ReplaceBookConfirmDialog />
       <GuidedTour />
       <SpotlightLayer />
       <HoverTipLayer />

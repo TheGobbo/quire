@@ -1,21 +1,31 @@
 const CACHE_NAME = /* __QUIRE_CACHE_NAME__ */ 'quire-pwa-v2026.11.25';
 const PRECACHE_URLS = [
   '/',
-  '/index.html',
   '/studio',
-  '/studio.html',
+  '/download',
   '/favicon.svg',
   '/manifest.webmanifest',
   '/fonts/LiberationSerif-Regular.ttf',
   '/fonts/LiberationSerif-Italic.ttf',
   '/fonts/LiberationSerif-Bold.ttf',
   '/fonts/LiberationSerif-BoldItalic.ttf',
+  '/samples/little-gingerbread-man.epub',
+  '/samples/little-gingerbread-man-cover.jpg',
   /* __QUIRE_PRECACHE_ASSETS__ */
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS).catch(() => {})),
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.allSettled(
+        PRECACHE_URLS.map(async (url) => {
+          const resp = await fetch(url, { cache: 'reload' });
+          if (resp.ok && !resp.redirected) {
+            await cache.put(url, resp);
+          }
+        }),
+      ),
+    ),
   );
   self.skipWaiting();
 });
@@ -44,15 +54,19 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Immutable Vite assets & bundled fonts: cache-first, never poisoning with HTML fallbacks.
-  if (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/fonts/')) {
+  // Static Vite assets, bundled fonts, and tutorial samples: cache-first, never poisoning with HTML.
+  if (
+    url.pathname.startsWith('/assets/') ||
+    url.pathname.startsWith('/fonts/') ||
+    url.pathname.startsWith('/samples/')
+  ) {
     event.respondWith(
       caches.match(request).then(
         (cached) =>
           cached ||
           fetch(request).then((resp) => {
             const ct = (resp.headers.get('content-type') || '').toLowerCase();
-            if (resp.ok && !ct.includes('text/html')) {
+            if (resp.ok && !resp.redirected && !ct.includes('text/html')) {
               const copy = resp.clone();
               caches.open(CACHE_NAME).then((c) => c.put(request, copy));
             }
@@ -63,22 +77,44 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation / app shell: network-first with cached fallback for offline PWA use.
+  // Document navigations: network-first, falling back to non-redirected cached `/` or `/studio`.
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      fetch(request)
+        .then((resp) => {
+          if (resp.ok && !resp.redirected) {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(url.pathname, copy));
+          }
+          return resp;
+        })
+        .catch(async () => {
+          const isAppRoute =
+            url.pathname === '/studio' ||
+            url.pathname.startsWith('/studio/') ||
+            url.pathname === '/download' ||
+            url.pathname.startsWith('/download/');
+          const fallback = isAppRoute ? '/studio' : '/';
+          const exact = await caches.match(url.pathname);
+          if (exact && !exact.redirected) return exact;
+          const fb = await caches.match(fallback);
+          if (fb && !fb.redirected) return fb;
+          return self.Response.error();
+        }),
+    );
+    return;
+  }
+
+  // Other same-origin GETs (icons, manifest, screenshots): network-first, cache fallback without HTML.
   event.respondWith(
     fetch(request)
       .then((resp) => {
-        if (resp.ok) {
+        if (resp.ok && !resp.redirected) {
           const copy = resp.clone();
           caches.open(CACHE_NAME).then((c) => c.put(request, copy));
         }
         return resp;
       })
-      .catch(() => {
-        const fallback =
-          url.pathname.startsWith('/studio') || url.pathname.startsWith('/download')
-            ? '/studio.html'
-            : '/index.html';
-        return caches.match(request).then((m) => m || caches.match(fallback));
-      }),
+      .catch(async () => (await caches.match(request)) ?? self.Response.error()),
   );
 });

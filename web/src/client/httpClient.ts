@@ -61,6 +61,20 @@ function isRecoverableTool(name: string, args: Record<string, unknown>): boolean
   return false;
 }
 
+function extractHttpErrorMessage(raw: string, fallback: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  try {
+    const parsed = JSON.parse(trimmed) as { error?: unknown };
+    if (typeof parsed?.error === 'string' && parsed.error.trim()) {
+      return parsed.error.trim();
+    }
+  } catch {
+    // Plain-text response body.
+  }
+  return trimmed;
+}
+
 export class LocalHttpQuireClient implements QuireClient {
   private sessionId: string | null = null;
   private memoryProfile: MemoryProfile = 'balanced';
@@ -190,7 +204,8 @@ export class LocalHttpQuireClient implements QuireClient {
       if (resp.status === 404 && /session/i.test(errText) && method !== 'initialize') {
         return { sessionExpired: true };
       }
-      throw new Error(`HTTP ${resp.status}: ${errText || resp.statusText}`);
+      const detail = extractHttpErrorMessage(errText, resp.statusText);
+      throw new Error(`HTTP ${resp.status}: ${detail}`);
     }
     const data = (await resp.json()) as JsonRpcResponse;
     if (data.error) {
@@ -234,8 +249,9 @@ export class LocalHttpQuireClient implements QuireClient {
       body,
     });
     if (!resp.ok) {
-      const msg = await resp.text().catch(() => resp.statusText);
-      throw new Error(`Upload failed (${resp.status}): ${msg}`);
+      const raw = await resp.text().catch(() => resp.statusText);
+      const detail = extractHttpErrorMessage(raw, resp.statusText);
+      throw new Error(`Upload failed (${resp.status}): ${detail}`);
     }
     const json = (await resp.json()) as { upload_id: string };
     return json.upload_id;

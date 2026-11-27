@@ -547,10 +547,34 @@ fn pdf_import_qa_regressions_cover_utf8_dangling_refs_trimbox_annots_pdfdoc_deep
         ("книга1", "книга1"),
         ("x.bin", "x"),
         ("Dr. Jekyll.pdf", "Dr. Jekyll"),
+        ("Report v1.2", "Report v1.2"),
+        ("Notes.final", "Notes.final"),
     ] {
         let inspected = inspect_pdf(&no_title_pdf, Some(fname)).expect("inspect non-ASCII name");
         assert_eq!(inspected.title, expected);
     }
+
+    // P2-1: Dangling reference to u32::MAX must be nullified before allocation (never panic on object ID overflow).
+    let mut u32max_doc = Document::load_mem(&no_title_pdf).unwrap();
+    let u32_pages: Vec<ObjectId> = u32max_doc.get_pages().into_values().collect();
+    if let Ok(p1) = u32max_doc.get_dictionary_mut(u32_pages[0]) {
+        p1.set("Resources", Object::Reference((u32::MAX, 0)));
+    }
+    let mut u32max_bytes = Vec::new();
+    u32max_doc.save_to(&mut u32max_bytes).unwrap();
+    let mut s_u32 = QuireSession::new();
+    s_u32
+        .import_pdf(Some("u32max.pdf"), u32max_bytes)
+        .expect("import pdf with u32::MAX dangling ref");
+    let imposed_u32 = s_u32
+        .impose_volume(1)
+        .expect("impose pdf with u32::MAX dangling ref must not overflow");
+    let parsed_u32 = Document::load_mem(&imposed_u32.pdf_bytes).unwrap();
+    assert!(
+        parsed_u32.max_id < 10_000,
+        "renumbered PDF must have compact object IDs, got {}",
+        parsed_u32.max_id
+    );
 
     // P1-1: Dangling /Contents reference must render blank (never collide with Page 1 form) + warn.
     let mut dangling_doc = Document::load_mem(&no_title_pdf).unwrap();
