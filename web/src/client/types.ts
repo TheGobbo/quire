@@ -106,6 +106,13 @@ export interface LayoutSpec {
   folio_position: FolioPosition;
   scene_break_glyph: string;
   scene_break_asset?: string | null;
+  scene_break_height_mm?: number;
+  title_page_asset?: string | null;
+  divider_page_assets?: Record<string, string>;
+  include_end_page?: boolean;
+  end_page_title?: string | null;
+  end_page_subtitle?: string | null;
+  end_page_asset?: string | null;
   drop_cap: DropCapStyle;
   chapter_overrides: Record<string, ChapterOverride>;
   keep_with_next_blocks?: Record<string, number[]>;
@@ -117,6 +124,7 @@ export interface ImpositionSpec {
   format?: ImpositionFormat;
   sheets_per_signature: number;
   balance_signatures: boolean;
+  uniform_signatures?: boolean;
   custom_signatures?: number[] | null;
   flip_edge: FlipEdge;
   duplex_mode?: DuplexMode;
@@ -346,6 +354,16 @@ export interface TypographyPatch {
   toc?: Partial<TocConfig>;
   scene_break_glyph?: string;
   scene_break_asset?: string | null;
+  scene_break_height_mm?: number;
+  title?: string;
+  subtitle?: string | null;
+  author_line?: string | null;
+  title_page_asset?: string | null;
+  divider_page_assets?: Record<string, string | null>;
+  include_end_page?: boolean;
+  end_page_title?: string | null;
+  end_page_subtitle?: string | null;
+  end_page_asset?: string | null;
   drop_cap?: DropCapStyle;
   clear_chapter_overrides?: boolean;
   chapter_overrides?: Record<string, Partial<ChapterOverride> | null>;
@@ -358,6 +376,7 @@ export interface ImpositionPatch {
   format?: ImpositionFormat;
   sheets_per_signature?: number;
   balance_signatures?: boolean;
+  uniform_signatures?: boolean;
   custom_signatures?: number[] | null;
   flip_edge?: FlipEdge;
   duplex_mode?: DuplexMode;
@@ -407,11 +426,21 @@ export interface WidowOrphanIssue {
   snippet: string;
 }
 
+export type SpecialPageKind = 'title_page' | 'divider_page' | 'end_page';
+
+export interface SpecialPageMarker {
+  kind: SpecialPageKind;
+  page: number;
+  node_id?: number;
+  title: string;
+}
+
 export interface BookDiagnostics {
   total_pages: number;
   blank_verso_pages: number[];
   estimated_spine_mm: number;
   chapters: ChapterMetrics[];
+  special_pages?: SpecialPageMarker[];
   short_trailing_pages: ShortTrailingPage[];
   widows_and_orphans: WidowOrphanIssue[];
   image_warnings: ImageDiagnostic[];
@@ -481,6 +510,7 @@ export interface LocalAssetListing {
   fonts: string[];
   initials: string[];
   ornaments: string[];
+  pages: string[];
   loaded_font_families: string[];
 }
 
@@ -561,7 +591,7 @@ export interface QuireClient {
 
   inspectImages(volumeId: number): Promise<ImageDiagnostic[]>;
   configureImage(assetId: string, patch: ImageSpecPatch): Promise<void>;
-  getAssetBytes(assetId: string, category?: 'initials' | 'ornaments'): Promise<AssetBinary>;
+  getAssetBytes(assetId: string, category?: 'initials' | 'ornaments' | 'pages'): Promise<AssetBinary>;
   getCompiledPdf?(volumeId: number): Promise<Uint8Array>;
   setMemoryProfile?(profile: MemoryProfile): Promise<void>;
   setMaxCompilePagesOverride?(maxPages: number | null): Promise<void>;
@@ -598,14 +628,22 @@ export interface QuireClient {
   listFontFamilies(): Promise<string[]>;
   registerUserFont(filename: string, bytes: Uint8Array, overwrite?: boolean): Promise<string[]>;
   registerCraftAsset(
-    category: 'initials' | 'ornaments',
+    category: 'initials' | 'ornaments' | 'pages',
     assetId: string,
     filename: string,
     bytes: Uint8Array,
     overwrite?: boolean,
   ): Promise<void>;
   listLocalAssets(): Promise<LocalAssetListing>;
-  removeLocalAsset?(category: 'fonts' | 'initials' | 'ornaments', assetId: string): Promise<boolean>;
+  removeLocalAsset?(
+    category: 'fonts' | 'initials' | 'ornaments' | 'pages',
+    assetId: string,
+  ): Promise<boolean>;
+
+  saveCustomThemeCss?(
+    cssText: string,
+  ): Promise<{ custom_theme_css_present: boolean; custom_theme_css_path?: string }>;
+  deleteCustomThemeCss?(): Promise<boolean>;
 
   listBookshelf?(): Promise<BookshelfEntry[]>;
   saveToBookshelf?(projectId?: string, label?: string): Promise<BookshelfEntry>;

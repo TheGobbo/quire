@@ -4,7 +4,7 @@ import { humanizeWarningText } from '@/client/humanizeError';
 import type { BlankPlacement, SignaturePlan } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
-import { QBadge, QButton, QDialog, QNumberInput, QSegmentedControl, QSelect } from '@/ui';
+import { QBadge, QButton, QDialog, QNumberInput, QSegmentedControl, QSelect, QSwitch } from '@/ui';
 import styles from '@/components/studio.module.css';
 import { STAGE_PAD, fitScale, useElementSize, useFitZoom, usePageTurnKeys } from './canvasHooks';
 import { CanvasPill, PillDivider, ZoomControls } from './CanvasPill';
@@ -111,12 +111,13 @@ export function ImposedSheetView() {
     setRibbonTab,
     imposeOptionsOpen,
     setImposeOptionsOpen,
+    signaturesDialogOpen,
+    setSignaturesDialogOpen,
     pulseSpotlight,
   } = useStudio();
   const oversize = useOversizeInfo() !== null;
   const autoRequested = useRef(false);
   const [dismissedScaleKey, setDismissedScaleKey] = useState<string | null>(null);
-  const [signaturesDialogOpen, setSignaturesDialogOpen] = useState(false);
   const [zipExporting, setZipExporting] = useState(false);
   const zoomState = useFitZoom();
   const [stageRef, stage] = useElementSize();
@@ -176,7 +177,15 @@ export function ImposedSheetView() {
   );
   usePageTurnKeys(Boolean(doc) && numPages > 0, 'ltr', goPrev, goNext);
 
-  const plan = imposedOutput?.plan ?? diagnostics?.signature_plan ?? null;
+  const activeVolEst = structure?.volumes.find(
+    (v) => v.volume_id === (volumeSettings?.volume_id ?? 1),
+  );
+  const plan = signaturesDialogOpen
+    ? (diagnostics?.signature_plan ??
+      activeVolEst?.estimated_signature_plan ??
+      imposedOutput?.plan ??
+      null)
+    : (imposedOutput?.plan ?? diagnostics?.signature_plan ?? null);
   const totalSourcePages =
     diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? plan?.logical_pages ?? 0;
   const sourcePages = useMemo(
@@ -509,9 +518,26 @@ export function ImposedSheetView() {
 
               {imp && (
                 <div className={styles.formRow}>
+                  <QSwitch
+                    label="Uniform signatures"
+                    title="Pad the final signature with blank sheets so every signature has the exact same sheet count (e.g. 30 × 4 instead of 29 × 4 + 1 × 3)."
+                    checked={Boolean(imp.uniform_signatures)}
+                    disabled={Boolean(imp.custom_signatures?.length)}
+                    testId="sig-dialog-uniform-sigs"
+                    onChange={(uniform_signatures) => void updateImposition({ uniform_signatures })}
+                  />
+                  <QSwitch
+                    label={t('impose.balanceSigs')}
+                    title="Distribute leftover sheets across the final signatures instead of leaving a thin stub."
+                    checked={imp.balance_signatures ?? true}
+                    disabled={Boolean(imp.custom_signatures?.length) || Boolean(imp.uniform_signatures)}
+                    testId="sig-dialog-balance-sigs"
+                    onChange={(balance_signatures) => void updateImposition({ balance_signatures })}
+                  />
                   <QSelect<BlankPlacement>
                     compact
                     ariaLabel="Signatures dialog blank placement"
+                    title={t('tip.blankPlacement')}
                     value={imp.blank_placement ?? 'all_at_back'}
                     minWidth={142}
                     options={[
@@ -525,6 +551,7 @@ export function ImposedSheetView() {
                   />
                   <QNumberInput
                     ariaLabel={t('impose.frontFlyleaves')}
+                    title={t('tip.frontFlyleaves')}
                     value={imp.front_flyleaves ?? 0}
                     min={0}
                     max={8}
@@ -535,6 +562,7 @@ export function ImposedSheetView() {
                   />
                   <QNumberInput
                     ariaLabel={t('impose.backFlyleaves')}
+                    title={t('tip.backFlyleaves')}
                     value={imp.back_flyleaves ?? 0}
                     min={0}
                     max={8}

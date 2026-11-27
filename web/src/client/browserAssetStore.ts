@@ -8,7 +8,7 @@ const DB_NAME = 'quire-browser-assets';
 const DB_VERSION = 1;
 const STORE_NAME = 'assets';
 
-export type BrowserAssetCategory = 'fonts' | 'initials' | 'ornaments';
+export type BrowserAssetCategory = 'fonts' | 'initials' | 'ornaments' | 'pages';
 
 export interface StoredBrowserAsset {
   /** Composite key `${category}:${id}` */

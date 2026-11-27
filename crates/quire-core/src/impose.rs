@@ -646,6 +646,10 @@ pub struct ImpositionSpec {
     pub format: ImpositionFormat,
     pub sheets_per_signature: usize,
     pub balance_signatures: bool,
+    /// Pad the final signature with blank sheets so every signature has the exact same
+    /// `sheets_per_signature` count (e.g. `30 × 4` sheets instead of `29 × 4 + 1 × 3`).
+    #[serde(default)]
+    pub uniform_signatures: bool,
     /// Optional explicit sheets-per-signature schedule (e.g. `[4, 4, 4, 3]`), overriding `sheets_per_signature` + `balance_signatures`.
     #[serde(default)]
     pub custom_signatures: Option<Vec<usize>>,
@@ -831,6 +835,7 @@ impl Default for ImpositionSpec {
             format: ImpositionFormat::Folio,
             sheets_per_signature: 4,
             balance_signatures: true,
+            uniform_signatures: false,
             custom_signatures: None,
             flip_edge: FlipEdge::ShortEdge,
             duplex_mode: DuplexMode::Duplex,
@@ -1100,24 +1105,30 @@ pub fn plan_signatures_for_spec(logical_pages: usize, spec: &ImpositionSpec) -> 
             (v, total)
         }
         _ => {
-            let v = if !spec.balance_signatures {
-                let mut v = Vec::new();
-                let mut rem = min_sheets;
-                while rem > 0 {
-                    let take = rem.min(target);
-                    v.push(take);
-                    rem -= take;
-                }
-                v
-            } else {
+            if spec.uniform_signatures {
                 let num_sigs = min_sheets.div_ceil(target);
-                let base = min_sheets / num_sigs;
-                let extra = min_sheets % num_sigs;
-                (0..num_sigs)
-                    .map(|i| base + usize::from(i < extra))
-                    .collect()
-            };
-            (v, min_sheets)
+                let total = num_sigs * target;
+                (vec![target; num_sigs], total)
+            } else {
+                let v = if !spec.balance_signatures {
+                    let mut v = Vec::new();
+                    let mut rem = min_sheets;
+                    while rem > 0 {
+                        let take = rem.min(target);
+                        v.push(take);
+                        rem -= take;
+                    }
+                    v
+                } else {
+                    let num_sigs = min_sheets.div_ceil(target);
+                    let base = min_sheets / num_sigs;
+                    let extra = min_sheets % num_sigs;
+                    (0..num_sigs)
+                        .map(|i| base + usize::from(i < extra))
+                        .collect()
+                };
+                (v, min_sheets)
+            }
         }
     };
 
@@ -3790,6 +3801,20 @@ mod tests {
         assert_eq!(p.blank_pages, 2);
         assert_eq!(p.pages_per_sheet, 4);
         assert_eq!(p.sheets_per_sig, vec![4, 3, 3, 3]);
+    }
+
+    #[test]
+    fn uniform_signatures_pads_final_gathering_to_exact_sheet_count() {
+        let spec = ImpositionSpec {
+            sheets_per_signature: 4,
+            uniform_signatures: true,
+            ..Default::default()
+        };
+        let p = plan_signatures_for_spec(476, &spec);
+        assert_eq!(p.total_sheets, 120);
+        assert_eq!(p.padded_pages, 480);
+        assert_eq!(p.blank_pages, 4);
+        assert_eq!(p.sheets_per_sig, vec![4; 30]);
     }
 
     #[test]

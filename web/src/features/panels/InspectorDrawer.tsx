@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { humanizeWarningText } from '@/client/humanizeError';
 import type { ChapterOverride, ChapterView, NudgeReport } from '@/client/types';
 import styles from '@/components/studio.module.css';
+import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
 import { useI18n } from '@/i18n';
 import { collectLeafNodes } from '@/state/structureTree';
 import { type InspectorTabId, type RibbonTabId, useStudio } from '@/state/studioStore';
@@ -337,7 +338,10 @@ export function InspectorDrawer() {
     pulseSpotlight,
     nudgeTrailingPages,
     updateTypography,
+    openAutoSplit,
+    toggleNodeExcluded,
   } = useStudio();
+  const oversizeInfo = useOversizeInfo();
 
   const [maxLeadingDelta, setMaxLeadingDelta] = useState(0.35);
   const [maxTrackingEm, setMaxTrackingEm] = useState(0.01);
@@ -446,6 +450,19 @@ export function InspectorDrawer() {
     /exceeds? .*scaled down/i.test(w),
   );
   const rawWarnings = [
+    ...(oversizeInfo
+      ? [
+          `Volume ${activeVolumeId} is very large (~${oversizeInfo.pages.toLocaleString()} est. pages) — split into smaller volumes or raise the compile limit in Settings.`,
+        ]
+      : []),
+    ...(selectedNodeId !== null &&
+    activeVolNodeSet.size > 0 &&
+    !activeVolNodeSet.has(selectedNodeId) &&
+    chapterTitleById.has(selectedNodeId)
+      ? [
+          `"${chapterTitleById.get(selectedNodeId)}" is currently excluded from printed volumes.`,
+        ]
+      : []),
     ...(structure?.import_warnings ?? []),
     ...(structure?.warnings ?? []),
     ...(volumeSettings?.warnings ?? []),
@@ -941,6 +958,9 @@ export function InspectorDrawer() {
           ) : (
             allWarnings.map((msg, idx) => {
               const parsed = parseWarning(msg);
+              const isOversizeWarn = Boolean(oversizeInfo && msg.includes('est. pages)'));
+              const isExcludedWarn =
+                selectedNodeId !== null && msg.includes('is currently excluded from printed volumes');
               const visibleActions = isPdfProject
                 ? parsed.actions.filter(
                     (act) => act.tab !== 'typeset' && act.tab !== 'edit' && act.tab !== 'structure',
@@ -949,8 +969,26 @@ export function InspectorDrawer() {
               return (
                 <div key={idx} className={styles.diagRow}>
                   <span>{parsed.text}</span>
-                  {visibleActions.length > 0 && (
+                  {(visibleActions.length > 0 || isOversizeWarn || isExcludedWarn) && (
                     <div className={styles.ribbonRow}>
+                      {isOversizeWarn && (
+                        <QButton
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => openAutoSplit()}
+                        >
+                          {t('structure.autoSplit')}
+                        </QButton>
+                      )}
+                      {isExcludedWarn && selectedNodeId !== null && (
+                        <QButton
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => void toggleNodeExcluded(selectedNodeId)}
+                        >
+                          {t('canvas.reincludeChapter')}
+                        </QButton>
+                      )}
                       {visibleActions.map((act) => (
                         <QButton
                           key={act.label}

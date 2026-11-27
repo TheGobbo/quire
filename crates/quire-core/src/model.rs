@@ -523,14 +523,14 @@ impl Work {
         walk(&mut self.tree, id)
     }
 
-    /// Returns the literary ancestor trail (e.g. `["Volume 1: Clown"]`) for a node.
-    pub fn ancestor_titles(&self, target: NodeId) -> Vec<String> {
-        fn walk(nodes: &[LiteraryNode], target: NodeId, path: &mut Vec<String>) -> bool {
+    /// Returns the literary ancestor trail as `(NodeId, title)` pairs (e.g. `[(NodeId(42), "Book 1")]`).
+    pub fn ancestor_containers(&self, target: NodeId) -> Vec<(NodeId, String)> {
+        fn walk(nodes: &[LiteraryNode], target: NodeId, path: &mut Vec<(NodeId, String)>) -> bool {
             for node in nodes {
                 if node.id == target {
                     return true;
                 }
-                path.push(node.title.clone());
+                path.push((node.id, node.title.clone()));
                 if walk(&node.children, target, path) {
                     return true;
                 }
@@ -541,6 +541,14 @@ impl Work {
         let mut path = Vec::new();
         walk(&self.tree, target, &mut path);
         path
+    }
+
+    /// Returns the literary ancestor trail (e.g. `["Volume 1: Clown"]`) for a node.
+    pub fn ancestor_titles(&self, target: NodeId) -> Vec<String> {
+        self.ancestor_containers(target)
+            .into_iter()
+            .map(|(_, title)| title)
+            .collect()
     }
 
     pub fn max_node_id(&self) -> u32 {
@@ -790,6 +798,10 @@ fn default_chapter_break_space() -> f64 {
     12.0
 }
 
+fn default_scene_break_height_mm() -> f64 {
+    10.0
+}
+
 /// Deserializes an explicit JSON `null` as `Some(None)` while omitted keys remain `None`,
 /// allowing partial patch structs to distinguish "leave unchanged" from "clear to null".
 pub(crate) fn deserialize_double_option<'de, T, D>(
@@ -926,10 +938,31 @@ pub struct LayoutSpec {
     /// Optional custom fleuron / ornament image asset for scene breaks.
     #[serde(default)]
     pub scene_break_asset: Option<AssetId>,
+    /// Target height in mm for custom scene-break ornament images (default `10.0`, range `4.0..=35.0`).
+    #[serde(default = "default_scene_break_height_mm")]
+    pub scene_break_height_mm: f64,
+    /// Optional external full-page artwork replacing the auto-generated typographic Title page.
+    #[serde(default)]
+    pub title_page_asset: Option<AssetId>,
+    /// Optional external full-page artwork replacing specific Book/Part/Volume half-title divider pages.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub divider_page_assets: BTreeMap<NodeId, AssetId>,
+    /// Append a closing / End-of-Volume page after the final chapter (default `false`).
+    #[serde(default)]
+    pub include_end_page: bool,
+    /// Optional heading for the End-of-Volume page (defaults to `End of <subtitle>` or `End of <title>`).
+    #[serde(default)]
+    pub end_page_title: Option<String>,
+    /// Optional secondary line / colophon note for the End-of-Volume page.
+    #[serde(default)]
+    pub end_page_subtitle: Option<String>,
+    /// Optional external full-page artwork replacing the typographic End-of-Volume page.
+    #[serde(default)]
+    pub end_page_asset: Option<AssetId>,
     pub drop_cap: DropCapStyle,
     pub chapter_overrides: BTreeMap<NodeId, ChapterOverride>,
-    /// Per-block indices wrapped in Typst `block(sticky: true)` to keep a paragraph attached
-    /// to the following block (manual widow/orphan fine-tuning without mutating text).
+    /// Per-block indices wrapped in Typst `block(sticky: true)` to keep a paragraph, heading,
+    /// or scene break attached to the following block (manual widow/orphan fine-tuning).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub keep_with_next_blocks: BTreeMap<NodeId, BTreeSet<usize>>,
 }
@@ -1013,6 +1046,20 @@ impl LayoutSpec {
         }
         validate_text_field(&self.font_family, "font_family", 160)?;
         validate_text_field(&self.scene_break_glyph, "scene_break_glyph", 64)?;
+        if !self.scene_break_height_mm.is_finite()
+            || !(4.0..=35.0).contains(&self.scene_break_height_mm)
+        {
+            return Err(format!(
+                "scene_break_height_mm must be between 4 and 35 mm (got {})",
+                self.scene_break_height_mm
+            ));
+        }
+        if let Some(ref end_t) = self.end_page_title {
+            validate_text_field(end_t, "end_page_title", 300)?;
+        }
+        if let Some(ref end_sub) = self.end_page_subtitle {
+            validate_text_field(end_sub, "end_page_subtitle", 500)?;
+        }
         let asset_exists = |aid: &AssetId| -> bool {
             work_assets.is_some_and(|s| s.get(aid).is_some())
                 || custom_assets.is_some_and(|s| s.get(aid).is_some())
@@ -1025,6 +1072,28 @@ impl LayoutSpec {
                 "scene_break_asset '{}' not found in project",
                 aid.0
             ));
+        }
+        if let Some(ref aid) = self.title_page_asset
+            && (work_assets.is_some() || custom_assets.is_some())
+            && !asset_exists(aid)
+        {
+            return Err(format!("title_page_asset '{}' not found in project", aid.0));
+        }
+        if let Some(ref aid) = self.end_page_asset
+            && (work_assets.is_some() || custom_assets.is_some())
+            && !asset_exists(aid)
+        {
+            return Err(format!("end_page_asset '{}' not found in project", aid.0));
+        }
+        if work_assets.is_some() || custom_assets.is_some() {
+            for (nid, aid) in &self.divider_page_assets {
+                if !asset_exists(aid) {
+                    return Err(format!(
+                        "divider_page_assets[{}] asset '{}' not found in project",
+                        nid.0, aid.0
+                    ));
+                }
+            }
         }
         match &self.drop_cap {
             DropCapStyle::None => {}
@@ -1128,6 +1197,13 @@ impl Default for LayoutSpec {
             folio_position: FolioPosition::BottomCenter,
             scene_break_glyph: "* * *".to_string(),
             scene_break_asset: None,
+            scene_break_height_mm: default_scene_break_height_mm(),
+            title_page_asset: None,
+            divider_page_assets: BTreeMap::new(),
+            include_end_page: false,
+            end_page_title: None,
+            end_page_subtitle: None,
+            end_page_asset: None,
             drop_cap: DropCapStyle::None,
             chapter_overrides: BTreeMap::new(),
             keep_with_next_blocks: BTreeMap::new(),
@@ -1388,6 +1464,15 @@ impl Project {
             if let Some(ref aid) = vol.layout.scene_break_asset {
                 refs.insert(aid.clone());
             }
+            if let Some(ref aid) = vol.layout.title_page_asset {
+                refs.insert(aid.clone());
+            }
+            if let Some(ref aid) = vol.layout.end_page_asset {
+                refs.insert(aid.clone());
+            }
+            for aid in vol.layout.divider_page_assets.values() {
+                refs.insert(aid.clone());
+            }
             if let DropCapStyle::WoodcutImages {
                 assets_by_letter, ..
             } = &vol.layout.drop_cap
@@ -1515,6 +1600,14 @@ impl Project {
                 if self.work.find_node(nid).is_none() {
                     return Err(format!(
                         "volume {} chapter_overrides references unknown node_id {}",
+                        vol.id, nid.0
+                    ));
+                }
+            }
+            for &nid in vol.layout.divider_page_assets.keys() {
+                if self.work.find_node(nid).is_none() {
+                    return Err(format!(
+                        "volume {} divider_page_assets references unknown node_id {}",
                         vol.id, nid.0
                     ));
                 }

@@ -894,6 +894,7 @@
   padding-block: 3px;
   padding-inline: 44px 128px;
   border-radius: var(--q-radius-sm);
+  scroll-margin-top: 64px;
   transition: background-color 120ms ease;
 }
 
@@ -1224,21 +1225,30 @@
 .optField {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
 }
 
 .optLabel {
   font-size: var(--q-text-sm);
-  font-weight: 500;
-  color: var(--q-ink-secondary);
+  font-weight: 550;
+  color: var(--q-ink-primary);
   white-space: nowrap;
 }
 
+.optSectionTitle {
+  font-size: 0.7rem;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--q-ink-secondary);
+  margin: 0 0 2px;
+}
+
 .optHint {
-  font-size: 0.72rem;
-  color: var(--q-ink-muted);
-  line-height: 1.3;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  line-height: 1.35;
 }
 
 .optHintError {

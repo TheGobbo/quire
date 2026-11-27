@@ -11,7 +11,10 @@ use serde_json::json;
 
 use quire_core::model::{AssetId, QUIRE_VERSION};
 
-use crate::assets::{custom_theme_css_path, read_custom_theme_css_from};
+use crate::assets::{
+    MAX_CUSTOM_THEME_CSS_BYTES, custom_theme_css_path, delete_custom_theme_css_at,
+    read_custom_theme_css_from, write_custom_theme_css_to,
+};
 use crate::embedded_ui;
 use crate::files::{FileStore, MAX_FILE_BYTES, generate_opaque_token};
 use crate::mcp::{HttpContext, McpServer};
@@ -320,9 +323,7 @@ pub fn run_http_server(opts: HttpServerOptions) -> Result<(), String> {
             "  (Loopback only; pass --lan to allow connections from other devices on your LAN.)"
         );
     }
-    eprintln!(
-        "  Add to Claude Code: claude mcp add --scope user --transport http quire {display_url}"
-    );
+    eprintln!("  Add to Codex:       codex mcp add quire --url {display_url}");
     eprintln!(
         "  Full client snippets: quire mcp-config{} --port {actual_port}",
         if lan_enabled { " --lan" } else { "" }
@@ -661,6 +662,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
     let max_body_bytes = match (method, path) {
         ("POST", "/api/upload") => MAX_FILE_BYTES,
         ("POST", "/mcp") => MAX_MCP_BODY_BYTES,
+        ("POST", "/api/theme.css") => MAX_CUSTOM_THEME_CSS_BYTES,
         ("POST", "/api/memory-profile") => 4 * 1024,
         ("POST", "/api/compile-limit") => 4 * 1024,
         ("POST", "/api/test-print") => 4 * 1024,
@@ -692,7 +694,12 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
             body.resize(len, 0);
             reader.read_exact(&mut body).map_err(|e| e.to_string())?;
         }
-    } else if len > 0 && matches!((method, path), ("GET" | "HEAD", _) | ("DELETE", "/mcp")) {
+    } else if len > 0
+        && matches!(
+            (method, path),
+            ("GET" | "HEAD", _) | ("DELETE", "/mcp" | "/api/theme.css")
+        )
+    {
         return write_json(
             &mut stream,
             "413 Payload Too Large",
@@ -824,6 +831,69 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
                 Err(e) => write_json(
                     &mut stream,
                     "413 Payload Too Large",
+                    &json!({ "error": e }),
+                    None,
+                    cors_origin,
+                ),
+            }
+        }
+        ("POST", "/api/theme.css") => {
+            if endpoints.lan_enabled {
+                return write_json(
+                    &mut stream,
+                    "403 Forbidden",
+                    &json!({ "error": "custom theme CSS editing is disabled in --lan mode" }),
+                    None,
+                    cors_origin,
+                );
+            }
+            let theme_path = state.resolve_theme_css_path();
+            match write_custom_theme_css_to(&theme_path, &body) {
+                Ok(()) => write_json(
+                    &mut stream,
+                    "200 OK",
+                    &json!({
+                        "custom_theme_css_present": true,
+                        "custom_theme_css_path": theme_path.display().to_string(),
+                        "bytes": body.len(),
+                    }),
+                    None,
+                    cors_origin,
+                ),
+                Err(e) => write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({ "error": e }),
+                    None,
+                    cors_origin,
+                ),
+            }
+        }
+        ("DELETE", "/api/theme.css") => {
+            if endpoints.lan_enabled {
+                return write_json(
+                    &mut stream,
+                    "403 Forbidden",
+                    &json!({ "error": "custom theme CSS editing is disabled in --lan mode" }),
+                    None,
+                    cors_origin,
+                );
+            }
+            let theme_path = state.resolve_theme_css_path();
+            match delete_custom_theme_css_at(&theme_path) {
+                Ok(removed) => write_json(
+                    &mut stream,
+                    "200 OK",
+                    &json!({
+                        "removed": removed,
+                        "custom_theme_css_present": false,
+                    }),
+                    None,
+                    cors_origin,
+                ),
+                Err(e) => write_json(
+                    &mut stream,
+                    "500 Internal Server Error",
                     &json!({ "error": e }),
                     None,
                     cors_origin,
@@ -2233,6 +2303,35 @@ mod tests {
         assert!(has_theme.contains("Content-Type: text/css; charset=utf-8"));
         assert!(has_theme.contains("--q-accent: #123456"));
 
+        // 2b. Loopback POST / DELETE /api/theme.css update and remove theme.css cleanly.
+        let new_css = ":root { --q-accent: #abcdef; }\n";
+        let post_theme = send_raw_http(
+            &state,
+            &format!(
+                "POST /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/css\r\nContent-Length: {}\r\n\r\n{new_css}",
+                new_css.len()
+            ),
+        );
+        assert!(post_theme.starts_with("HTTP/1.1 200 OK"));
+        assert!(post_theme.contains("\"custom_theme_css_present\":true"));
+        let updated_theme = send_raw_http(
+            &state,
+            "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(updated_theme.contains("--q-accent: #abcdef"));
+
+        let del_theme = send_raw_http(
+            &state,
+            "DELETE /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(del_theme.starts_with("HTTP/1.1 200 OK"));
+        assert!(del_theme.contains("\"removed\":true"));
+        let cleared_theme = send_raw_http(
+            &state,
+            "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(cleared_theme.starts_with("HTTP/1.1 204 No Content"));
+
         // 3. Session-scoped GET /api/asset serves imported and custom assets with exact MIME.
         let mut work_assets = AssetStore::default();
         let svg_bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"/>"#;
@@ -2324,6 +2423,16 @@ mod tests {
         );
         assert!(lan_info.contains("\"can_shutdown\":false"));
         assert!(lan_info.contains("\"custom_theme_css_path\":null"));
+        let lan_theme_post = send_raw_http(
+            &lan_state,
+            "POST /api/theme.css HTTP/1.1\r\nHost: 192.168.1.10:7420\r\nContent-Length: 4\r\n\r\nbody",
+        );
+        assert!(lan_theme_post.starts_with("HTTP/1.1 403 Forbidden"));
+        let lan_theme_del = send_raw_http(
+            &lan_state,
+            "DELETE /api/theme.css HTTP/1.1\r\nHost: 192.168.1.10:7420\r\n\r\n",
+        );
+        assert!(lan_theme_del.starts_with("HTTP/1.1 403 Forbidden"));
 
         // 5b. Token-protected /api/info returns 401 with auth_required marker so the UI prompts
         //     for the Bearer token instead of silently falling back to Browser WASM mode.

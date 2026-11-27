@@ -1,5 +1,5 @@
 import { Play, RotateCcw, SlidersHorizontal, Sparkles } from '@/ui/icons';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type {
   BookDiagnostics,
   ChapterHeadingStyle,
@@ -38,7 +38,11 @@ const TRIM_PRESETS = [
   { id: 'royal', label: 'Royal (156 × 234 mm)', w: 156, h: 234 },
 ] as const;
 
-type PreviewTab = 'spread' | 'toc';
+type PreviewTab = 'chapter' | 'body' | 'toc';
+
+function hasBookContainers(nodes: NodeSummary[]): boolean {
+  return nodes.some((n) => n.children.length > 0);
+}
 
 function collectRealTocEntries(
   nodes: NodeSummary[],
@@ -51,15 +55,26 @@ function collectRealTocEntries(
   for (const node of nodes) {
     if (out.length >= 8) break;
     if (level <= maxDepth) {
-      const compiled = diagnostics?.chapters.find((c) => c.node_id === node.id);
-      const pageNum = compiled ? compiled.start_page : estPage.n;
+      const isContainer = node.children.length > 0;
+      const compiled = isContainer
+        ? diagnostics?.special_pages?.find(
+            (p) => p.kind === 'divider_page' && p.node_id === node.id,
+          )
+        : diagnostics?.chapters.find((c) => c.node_id === node.id);
+      const pageNum = compiled
+        ? 'start_page' in compiled
+          ? compiled.start_page
+          : compiled.page
+        : estPage.n;
       out.push({
         label: node.title || `Section ${node.id}`,
         page: String(pageNum),
         level,
       });
       if (!compiled) {
-        estPage.n += Math.max(2, Math.ceil((node.word_count || 250) / 260));
+        estPage.n += isContainer
+          ? 2
+          : Math.max(2, Math.ceil((node.word_count || 250) / 260));
       }
     }
     if (node.children.length > 0 && level < maxDepth) {
@@ -113,11 +128,72 @@ function BookOptionsPreview({
   onModeChange: (next: PreviewTab) => void;
 }) {
   const { t } = useI18n();
+  const { client } = useStudio();
+  const [ornamentEntry, setOrnamentEntry] = useState<{ id: string; url: string } | null>(null);
+  const [titleArtEntry, setTitleArtEntry] = useState<{ id: string; url: string } | null>(null);
+
+  useEffect(() => {
+    const assetId = layout.scene_break_asset;
+    if (!client || !assetId) return;
+    let cancelled = false;
+    let objUrl: string | null = null;
+    client
+      .getAssetBytes(assetId, 'ornaments')
+      .then((bin) => {
+        if (cancelled) return;
+        objUrl = URL.createObjectURL(new Blob([bin.bytes as BlobPart], { type: bin.mime }));
+        setOrnamentEntry({ id: assetId, url: objUrl });
+      })
+      .catch(() => {
+        if (!cancelled) setOrnamentEntry(null);
+      });
+    return () => {
+      cancelled = true;
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    };
+  }, [client, layout.scene_break_asset]);
+
+  useEffect(() => {
+    const assetId = layout.title_page_asset;
+    if (!client || !assetId) return;
+    let cancelled = false;
+    let objUrl: string | null = null;
+    client
+      .getAssetBytes(assetId, 'pages')
+      .then((bin) => {
+        if (cancelled) return;
+        objUrl = URL.createObjectURL(new Blob([bin.bytes as BlobPart], { type: bin.mime }));
+        setTitleArtEntry({ id: assetId, url: objUrl });
+      })
+      .catch(() => {
+        if (!cancelled) setTitleArtEntry(null);
+      });
+    return () => {
+      cancelled = true;
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    };
+  }, [client, layout.title_page_asset]);
+
+  const ornamentUrl =
+    layout.scene_break_asset && ornamentEntry?.id === layout.scene_break_asset
+      ? ornamentEntry.url
+      : null;
+  const titleArtUrl =
+    layout.title_page_asset && titleArtEntry?.id === layout.title_page_asset
+      ? titleArtEntry.url
+      : null;
+
   const isPageRtl = layout.page_direction === 'rtl';
   const isTextRtl = layout.text_direction === 'rtl';
   const showVersoBlank = layout.chapter_start === 'recto';
   const showPrevTail = layout.chapter_start === 'same_page';
   const chapterOnLeft = isPageRtl ? true : !showVersoBlank && !showPrevTail;
+
+  const ornamentHeightMm = layout.scene_break_height_mm ?? 10;
+  const ornamentSvgH = Math.max(
+    8,
+    Math.min(48, (ornamentHeightMm / Math.max(80, layout.trim_height_mm)) * 244),
+  );
 
   const headingAlign =
     layout.chapter_heading_style === 'left'
@@ -144,22 +220,85 @@ function BookOptionsPreview({
   const ACCENT = '#9c3626';
   const RULE = '#d8cfc2';
 
+  const authorHeader = truncateEllipsis(
+    structure?.authors?.[0] || structure?.title || 'Author Name',
+    22,
+  );
+  const chapterHeader = truncateEllipsis(structure?.title || 'Chapter I', 22);
+
+  const renderSceneBreak = (pageX: number, centerY: number) => {
+    if (layout.scene_break_asset) {
+      if (ornamentUrl) {
+        return (
+          <image
+            href={ornamentUrl}
+            x={pageX + 24}
+            y={centerY - ornamentSvgH / 2}
+            width={120}
+            height={ornamentSvgH}
+            preserveAspectRatio="xMidYMid meet"
+            data-testid="book-preview-ornament-img"
+          />
+        );
+      }
+      return (
+        <text
+          x={pageX + 84}
+          y={centerY + 3}
+          textAnchor="middle"
+          fontSize={9.5}
+          fill={ACCENT}
+          fontFamily="Georgia, serif"
+        >
+          ✦ {truncateEllipsis(layout.scene_break_asset, 14)} ✦
+        </text>
+      );
+    }
+    return (
+      <text
+        x={pageX + 84}
+        y={centerY + 4}
+        textAnchor="middle"
+        fontSize={12}
+        fill={ACCENT}
+        fontFamily="Georgia, serif"
+      >
+        {layout.scene_break_glyph.trim() || '* * *'}
+      </text>
+    );
+  };
+
   const renderSpreadPage = (
     side: 'left' | 'right',
     pageNum: number,
     hasChapter: boolean,
     isBlank: boolean,
+    showBodyBreak = false,
   ) => {
     const x = side === 'left' ? 14 : 196;
     const isOuterLeft = side === 'left';
+    const isEven = pageNum % 2 === 0;
+    const isTopOuter = layout.folio_position === 'top_outer';
     const folioX =
       layout.folio_position === 'bottom_center'
         ? x + 84
         : isOuterLeft
           ? x + 22
           : x + 146;
-    const folioY = layout.folio_position === 'top_outer' ? 30 : 244;
-    const headerX = x + 84;
+    const folioY = isTopOuter && !hasChapter ? 30 : 244;
+    const headerAlign: 'start' | 'end' = isOuterLeft ? 'start' : 'end';
+    const headerTextX = isTopOuter
+      ? isOuterLeft
+        ? x + 146
+        : x + 22
+      : isOuterLeft
+        ? x + 20
+        : x + 148;
+    const headerAnchor: 'start' | 'end' = isTopOuter
+      ? isOuterLeft
+        ? 'end'
+        : 'start'
+      : headerAlign;
     const titleY = showPrevTail ? 64 + breakOffset : 48 + topOffset;
     const bodyY = titleY + (layout.chapter_heading_style === 'ornamental' ? 24 : 16);
     const hasDropCap = layout.drop_cap.mode !== 'none';
@@ -175,7 +314,7 @@ function BookOptionsPreview({
         : 'Georgia, serif';
 
     return (
-      <g key={side}>
+      <g key={`${side}-${pageNum}`}>
         <rect
           x={x}
           y={10}
@@ -201,24 +340,24 @@ function BookOptionsPreview({
         ) : (
           <>
             {layout.running_headers && !hasChapter && (
-              <>
+              <g data-testid={`book-preview-running-header-${side}`}>
                 <text
-                  x={headerX}
+                  x={headerTextX}
                   y={30}
-                  textAnchor="middle"
-                  fontSize={8.5}
+                  textAnchor={headerAnchor}
+                  fontSize={8.2}
+                  fontStyle="italic"
                   fill={INK_SUB}
-                  letterSpacing="0.1em"
                   fontFamily="Georgia, serif"
                 >
-                  CHAPTER I
+                  {isEven ? authorHeader : chapterHeader}
                 </text>
                 <line x1={x + 20} y1={36} x2={x + 148} y2={36} stroke={RULE} strokeWidth={0.8} />
-              </>
+              </g>
             )}
 
             <text
-              x={folioX}
+              x={isTopOuter && hasChapter ? x + 84 : folioX}
               y={folioY}
               textAnchor="middle"
               fontSize={10}
@@ -334,26 +473,63 @@ function BookOptionsPreview({
                   </g>
                 )}
 
-                {bodyY + 60 < 214 && (
+                {bodyY + 62 + ornamentSvgH / 2 < 224 && (
                   <>
-                    <text
-                      x={x + 84}
-                      y={bodyY + 62}
-                      textAnchor="middle"
-                      fontSize={layout.scene_break_asset ? 10 : 12}
-                      fill={ACCENT}
-                      fontFamily="Georgia, serif"
-                    >
-                      {layout.scene_break_asset
-                        ? `✦ ${truncateEllipsis(layout.scene_break_asset, 14)} ✦`
-                        : layout.scene_break_glyph.trim() || '* * *'}
-                    </text>
+                    {renderSceneBreak(x, bodyY + 62)}
                     <g fill={INK_SUB} opacity={0.74}>
-                      <rect x={x + 20} y={bodyY + 72} width={128} height={3.8} rx={1.5} />
-                      <rect x={x + 20} y={bodyY + 82} width={116} height={3.8} rx={1.5} />
+                      {bodyY + 68 + ornamentSvgH / 2 < 222 && (
+                        <rect
+                          x={x + 20}
+                          y={bodyY + 68 + ornamentSvgH / 2}
+                          width={128}
+                          height={3.8}
+                          rx={1.5}
+                        />
+                      )}
+                      {bodyY + 78 + ornamentSvgH / 2 < 226 && (
+                        <rect
+                          x={x + 20}
+                          y={bodyY + 78 + ornamentSvgH / 2}
+                          width={116}
+                          height={3.8}
+                          rx={1.5}
+                        />
+                      )}
                     </g>
                   </>
                 )}
+              </>
+            ) : showBodyBreak ? (
+              <>
+                <g fill={INK_SUB} opacity={0.78}>
+                  {[0, 1, 2, 3].map((row) => (
+                    <rect
+                      key={row}
+                      x={x + (row === 0 ? 30 : 20)}
+                      y={52 + row * 11}
+                      width={row === 0 ? 118 : row === 3 ? 92 : 128}
+                      height={3.8}
+                      rx={1.5}
+                    />
+                  ))}
+                </g>
+                {renderSceneBreak(x, 128)}
+                <g fill={INK_SUB} opacity={0.78}>
+                  {[0, 1, 2, 3].map((row) => {
+                    const y = Math.max(146, 134 + ornamentSvgH / 2) + row * 11;
+                    if (y > 224) return null;
+                    return (
+                      <rect
+                        key={row}
+                        x={x + 20}
+                        y={y}
+                        width={row === 3 ? 86 : 128}
+                        height={3.8}
+                        rx={1.5}
+                      />
+                    );
+                  })}
+                </g>
               </>
             ) : (
               <g fill={INK_SUB} opacity={0.76}>
@@ -395,41 +571,52 @@ function BookOptionsPreview({
       <g>
         <rect x={titlePageX} y={10} width={168} height={244} rx={3} fill={PAPER} stroke={PAPER_STROKE} strokeWidth={1.2} />
         {layout.include_title_page ? (
-          <>
-            {titleLines.map((line, i) => (
+          titleArtUrl ? (
+            <image
+              href={titleArtUrl}
+              x={titlePageX + 2}
+              y={12}
+              width={164}
+              height={240}
+              preserveAspectRatio="xMidYMid meet"
+            />
+          ) : (
+            <>
+              {titleLines.map((line, i) => (
+                <text
+                  key={i}
+                  x={titlePageX + 84}
+                  y={titleStartY + i * 16}
+                  textAnchor="middle"
+                  fontSize={11.5}
+                  fontWeight={700}
+                  fill={INK}
+                  fontFamily="Georgia, serif"
+                >
+                  {line}
+                </text>
+              ))}
+              <line
+                x1={titlePageX + 54}
+                y1={titleStartY + titleLines.length * 16 + 2}
+                x2={titlePageX + 114}
+                y2={titleStartY + titleLines.length * 16 + 2}
+                stroke={RULE}
+                strokeWidth={1}
+              />
               <text
-                key={i}
                 x={titlePageX + 84}
-                y={titleStartY + i * 16}
+                y={titleStartY + titleLines.length * 16 + 18}
                 textAnchor="middle"
-                fontSize={11.5}
-                fontWeight={700}
-                fill={INK}
+                fontSize={9}
+                fill={INK_SUB}
+                fontStyle="italic"
                 fontFamily="Georgia, serif"
               >
-                {line}
+                Title Page
               </text>
-            ))}
-            <line
-              x1={titlePageX + 54}
-              y1={titleStartY + titleLines.length * 16 + 2}
-              x2={titlePageX + 114}
-              y2={titleStartY + titleLines.length * 16 + 2}
-              stroke={RULE}
-              strokeWidth={1}
-            />
-            <text
-              x={titlePageX + 84}
-              y={titleStartY + titleLines.length * 16 + 18}
-              textAnchor="middle"
-              fontSize={9}
-              fill={INK_SUB}
-              fontStyle="italic"
-              fontFamily="Georgia, serif"
-            >
-              Title Page
-            </text>
-          </>
+            </>
+          )
         ) : (
           <text
             x={titlePageX + 84}
@@ -520,6 +707,8 @@ function BookOptionsPreview({
 
   const leftPageNum = isPageRtl ? 3 : 2;
   const rightPageNum = isPageRtl ? 2 : 3;
+  const bodyLeftNum = isPageRtl ? 5 : 4;
+  const bodyRightNum = isPageRtl ? 4 : 5;
   const leftIsBlank = showVersoBlank && !isPageRtl;
   const rightIsBlank = showVersoBlank && isPageRtl;
 
@@ -533,8 +722,9 @@ function BookOptionsPreview({
           testId="book-options-preview-mode"
           onChange={onModeChange}
           options={[
-            { value: 'spread', label: 'Chapter Spread', testId: 'book-preview-spread' },
-            { value: 'toc', label: 'Contents (TOC)', testId: 'book-preview-toc' },
+            { value: 'chapter', label: 'Chapter', testId: 'book-preview-chapter' },
+            { value: 'body', label: 'Body Spread', testId: 'book-preview-body' },
+            { value: 'toc', label: 'TOC', testId: 'book-preview-toc' },
           ]}
         />
       </div>
@@ -548,6 +738,12 @@ function BookOptionsPreview({
         >
           {mode === 'toc' ? (
             renderTocPreview()
+          ) : mode === 'body' ? (
+            <>
+              {renderSpreadPage('left', bodyLeftNum, false, false, false)}
+              {renderSpreadPage('right', bodyRightNum, false, false, true)}
+              <line x1={189} y1={10} x2={189} y2={254} stroke="#8f8578" strokeWidth={1.4} />
+            </>
           ) : (
             <>
               {renderSpreadPage('left', leftPageNum, chapterOnLeft && !leftIsBlank, leftIsBlank)}
@@ -565,10 +761,12 @@ function BookOptionsPreview({
             ? ` · Text: ${layout.text_direction.toUpperCase()}`
             : ''}
         </QBadge>
+        {layout.running_headers && <QBadge tone="neutral">Headers on</QBadge>}
         {layout.include_title_page && <QBadge tone="accent">{t('typeset.titlePage')}</QBadge>}
+        {layout.include_end_page && <QBadge tone="accent">End page</QBadge>}
         {toc.enabled && (
           <QBadge tone="accent">
-            TOC · {toc.style} · depth {toc.depth}
+            TOC · {toc.style} · L{toc.depth}
           </QBadge>
         )}
         {layout.drop_cap.mode !== 'none' && (
@@ -594,12 +792,14 @@ export function TypesetTab() {
     bookOptionsOpen,
     setBookOptionsOpen,
     setAssetsOpen,
+    setPageDesignTarget,
     updateTypography,
     compileActiveVolume,
   } = useStudio();
   const oversize = useOversizeInfo() !== null;
   const [customTrimForced, setCustomTrimForced] = useState(false);
-  const [previewMode, setPreviewMode] = useState<PreviewTab>('spread');
+  const [previewMode, setPreviewMode] = useState<PreviewTab>('chapter');
+  const bookHasGroups = Boolean(structure && hasBookContainers(structure.tree));
 
   const layout = volumeSettings?.layout;
   const toc = volumeSettings?.toc;
@@ -904,12 +1104,19 @@ export function TypesetTab() {
                   folio_position: 'bottom_center',
                   scene_break_glyph: '* * *',
                   scene_break_asset: null,
+                  scene_break_height_mm: 10,
                   chapter_top_space_mm: 14,
                   chapter_break_space_mm: 12,
                   drop_cap: { mode: 'none' },
                   running_headers: true,
                   include_title_page: true,
-                  toc: { enabled: false, title: 'Contents', style: 'classic', depth: 1 },
+                  include_end_page: false,
+                  toc: {
+                    enabled: false,
+                    title: 'Contents',
+                    style: 'classic',
+                    depth: bookHasGroups ? 2 : 1,
+                  },
                 })
               }
             >
@@ -929,8 +1136,9 @@ export function TypesetTab() {
         {layout && toc && (
           <div className={styles.bookOptLayout}>
             <div className={styles.bookOptControls}>
-              <div className={styles.formGrid}>
-                <div className={styles.optField}>
+              <div>
+                <div className={styles.optSectionTitle}>Page & Chapter Layout</div>
+                <div className={styles.formGrid}>
                   <QSelect<ChapterStart>
                     label={t('typeset.chapterStart')}
                     title={t('bookOpt.chapterStartHint')}
@@ -942,21 +1150,18 @@ export function TypesetTab() {
                       { value: 'same_page', label: t('typeset.chapterStartSame') },
                     ]}
                     onChange={(chapter_start) => {
-                      setPreviewMode('spread');
+                      setPreviewMode('chapter');
                       void updateTypography({ chapter_start });
                     }}
                   />
-                  <span className={styles.optHint}>{t('bookOpt.chapterStartHint')}</span>
-                </div>
 
-                <div className={styles.optField}>
                   <QSelect<ChapterHeadingStyle>
                     label={t('typeset.headingStyle')}
                     title={t('bookOpt.headingHint')}
                     value={layout.chapter_heading_style}
                     testId="select-heading-style"
                     onChange={(chapter_heading_style) => {
-                      setPreviewMode('spread');
+                      setPreviewMode('chapter');
                       void updateTypography({ chapter_heading_style });
                     }}
                     options={[
@@ -965,10 +1170,7 @@ export function TypesetTab() {
                       { value: 'ornamental', label: t('typeset.headingOrnamental') },
                     ]}
                   />
-                  <span className={styles.optHint}>{t('bookOpt.headingHint')}</span>
-                </div>
 
-                <div className={styles.optField}>
                   <QSelect<PageDirection>
                     label={t('typeset.direction')}
                     title={t('bookOpt.directionHint')}
@@ -982,10 +1184,7 @@ export function TypesetTab() {
                       void updateTypography({ page_direction });
                     }}
                   />
-                  <span className={styles.optHint}>{t('bookOpt.directionHint')}</span>
-                </div>
 
-                <div className={styles.optField}>
                   <QSelect<TextDirection>
                     label={t('typeset.textDirection')}
                     title={t('bookOpt.textDirHint')}
@@ -999,10 +1198,7 @@ export function TypesetTab() {
                       void updateTypography({ text_direction });
                     }}
                   />
-                  <span className={styles.optHint}>{t('bookOpt.textDirHint')}</span>
-                </div>
 
-                <div className={styles.optField}>
                   <QSelect<FolioPosition>
                     label={t('typeset.folioPosition')}
                     title={t('bookOpt.folioHint')}
@@ -1014,27 +1210,11 @@ export function TypesetTab() {
                       { value: 'top_outer', label: t('typeset.folioTopOuter') },
                     ]}
                     onChange={(folio_position) => {
-                      setPreviewMode('spread');
+                      setPreviewMode('body');
                       void updateTypography({ folio_position });
                     }}
                   />
-                  <span className={styles.optHint}>{t('bookOpt.folioHint')}</span>
-                </div>
 
-                <div className={styles.optField}>
-                  <QInput
-                    label={t('typeset.sceneBreak')}
-                    title={t('bookOpt.sceneBreakHint')}
-                    value={layout.scene_break_glyph}
-                    onChange={(scene_break_glyph) => {
-                      setPreviewMode('spread');
-                      void updateTypography({ scene_break_glyph }, false);
-                    }}
-                  />
-                  <span className={styles.optHint}>{t('bookOpt.sceneBreakHint')}</span>
-                </div>
-
-                <div className={styles.optField}>
                   <QNumberInput
                     label={t('typeset.chapterTopSpace')}
                     title={t('bookOpt.chapterTopSpaceHint')}
@@ -1045,90 +1225,83 @@ export function TypesetTab() {
                     unit="mm"
                     testId="input-chapter-top-space"
                     onChange={(chapter_top_space_mm) => {
-                      setPreviewMode('spread');
+                      setPreviewMode('chapter');
                       void updateTypography({ chapter_top_space_mm });
                     }}
                   />
-                  <span className={styles.optHint}>{t('bookOpt.chapterTopSpaceHint')}</span>
-                </div>
 
-                <div className={styles.optField}>
-                  <QNumberInput
-                    label={t('typeset.chapterBreakSpace')}
-                    title={t('bookOpt.chapterBreakSpaceHint')}
-                    value={layout.chapter_break_space_mm}
-                    min={0}
-                    max={60}
-                    step={2}
-                    unit="mm"
-                    testId="input-chapter-break-space"
-                    onChange={(chapter_break_space_mm) => {
-                      setPreviewMode('spread');
-                      void updateTypography({ chapter_break_space_mm });
-                    }}
-                  />
-                  <span className={styles.optHint}>{t('bookOpt.chapterBreakSpaceHint')}</span>
+                  {layout.chapter_start === 'same_page' && (
+                    <QNumberInput
+                      label={t('typeset.chapterBreakSpace')}
+                      title={t('bookOpt.chapterBreakSpaceHint')}
+                      value={layout.chapter_break_space_mm}
+                      min={0}
+                      max={60}
+                      step={2}
+                      unit="mm"
+                      testId="input-chapter-break-space"
+                      onChange={(chapter_break_space_mm) => {
+                        setPreviewMode('chapter');
+                        void updateTypography({ chapter_break_space_mm });
+                      }}
+                    />
+                  )}
                 </div>
               </div>
 
               <div className={styles.bookOptSection}>
-                <div className={styles.formGrid}>
-                  <div className={styles.optField}>
-                    <QSelect<'none' | 'typographic' | 'woodcut'>
-                      label={t('typeset.dropCap')}
-                      title={t('bookOpt.dropCapHint')}
-                      testId="select-drop-cap"
-                      value={
-                        layout.drop_cap.mode === 'woodcut_images'
-                          ? 'woodcut'
-                          : layout.drop_cap.mode === 'typographic'
-                            ? 'typographic'
-                            : 'none'
-                      }
-                      onChange={(mode) => {
-                        setPreviewMode('spread');
-                        if (mode === 'woodcut') {
-                          const byLetter: Record<string, string> = {};
-                          for (const id of localAssets?.initials ?? []) {
-                            const match = /(?:^|[-_])([a-zA-Z])$/.exec(id) ?? /^([a-zA-Z])/.exec(id);
-                            if (match) byLetter[match[1].toUpperCase()] = id;
-                          }
-                          void updateTypography({
-                            drop_cap: {
-                              mode: 'woodcut_images',
-                              assets_by_letter: byLetter,
-                              lines: 3,
-                              gap_mm: 2.0,
-                            },
-                          });
-                          return;
+                <div className={styles.optSectionTitle}>Drop Caps & Scene Breaks</div>
+                <div className={styles.formGrid} style={{ alignItems: 'flex-start' }}>
+                  <QSelect<'none' | 'typographic' | 'woodcut'>
+                    label={t('typeset.dropCap')}
+                    title={t('bookOpt.dropCapHint')}
+                    testId="select-drop-cap"
+                    value={
+                      layout.drop_cap.mode === 'woodcut_images'
+                        ? 'woodcut'
+                        : layout.drop_cap.mode === 'typographic'
+                          ? 'typographic'
+                          : 'none'
+                    }
+                    onChange={(mode) => {
+                      setPreviewMode('chapter');
+                      if (mode === 'woodcut') {
+                        const byLetter: Record<string, string> = {};
+                        for (const id of localAssets?.initials ?? []) {
+                          const match = /(?:^|[-_])([a-zA-Z])$/.exec(id) ?? /^([a-zA-Z])/.exec(id);
+                          if (match) byLetter[match[1].toUpperCase()] = id;
                         }
                         void updateTypography({
-                          drop_cap:
-                            mode === 'typographic'
-                              ? { mode: 'typographic', lines: 3, gap_mm: 2.0 }
-                              : { mode: 'none' },
+                          drop_cap: {
+                            mode: 'woodcut_images',
+                            assets_by_letter: byLetter,
+                            lines: 3,
+                            gap_mm: 2.0,
+                          },
                         });
-                      }}
-                      options={[
-                        { value: 'none', label: t('typeset.dropCapNone') },
-                        { value: 'typographic', label: t('typeset.dropCapTypographic') },
-                        ...((localAssets?.initials.length ?? 0) > 0
-                          ? [{ value: 'woodcut' as const, label: t('typeset.dropCapWoodcut') }]
-                          : []),
-                      ]}
-                    />
-                    <span className={styles.optHint}>
-                      {layout.drop_cap.mode === 'none'
-                        ? t('bookOpt.dropCapHint')
-                        : `Enlarged ${layout.drop_cap.lines}-line initial letter on chapter openings`}
-                    </span>
-                  </div>
+                        return;
+                      }
+                      void updateTypography({
+                        drop_cap:
+                          mode === 'typographic'
+                            ? { mode: 'typographic', lines: 3, gap_mm: 2.0 }
+                            : { mode: 'none' },
+                      });
+                    }}
+                    options={[
+                      { value: 'none', label: t('typeset.dropCapNone') },
+                      { value: 'typographic', label: t('typeset.dropCapTypographic') },
+                      ...((localAssets?.initials.length ?? 0) > 0
+                        ? [{ value: 'woodcut' as const, label: t('typeset.dropCapWoodcut') }]
+                        : []),
+                    ]}
+                  />
 
                   {layout.drop_cap.mode !== 'none' && (
-                    <div className={styles.formRow} style={{ alignItems: 'flex-end' }}>
+                    <div className={styles.formRow} style={{ alignItems: 'flex-start' }}>
                       <QNumberInput
                         label="Lines"
+                        title="Number of body text lines spanned by the drop cap (2–5)"
                         value={layout.drop_cap.lines}
                         min={2}
                         max={5}
@@ -1136,7 +1309,7 @@ export function TypesetTab() {
                         width={46}
                         testId="input-drop-cap-lines"
                         onChange={(lines) => {
-                          setPreviewMode('spread');
+                          setPreviewMode('chapter');
                           if (layout.drop_cap.mode === 'none') return;
                           void updateTypography({
                             drop_cap: { ...layout.drop_cap, lines },
@@ -1145,6 +1318,7 @@ export function TypesetTab() {
                       />
                       <QNumberInput
                         label="Gap"
+                        title="Horizontal spacing between the drop cap and adjacent body text"
                         value={layout.drop_cap.gap_mm}
                         min={0}
                         max={8}
@@ -1153,7 +1327,7 @@ export function TypesetTab() {
                         width={52}
                         testId="input-drop-cap-gap"
                         onChange={(gap_mm) => {
-                          setPreviewMode('spread');
+                          setPreviewMode('chapter');
                           if (layout.drop_cap.mode === 'none') return;
                           void updateTypography({
                             drop_cap: { ...layout.drop_cap, gap_mm },
@@ -1167,6 +1341,7 @@ export function TypesetTab() {
                 {layout.drop_cap.mode === 'typographic' && (
                   <QSelect
                     label="Drop cap font"
+                    title="Optional display font for typographic drop caps"
                     value={layout.drop_cap.font_family ?? '__body__'}
                     onChange={(val) => {
                       if (layout.drop_cap.mode !== 'typographic') return;
@@ -1184,23 +1359,53 @@ export function TypesetTab() {
                   />
                 )}
 
-                {localAssets && localAssets.ornaments.length > 0 && (
-                  <QSelect
-                    label="Scene-break ornament asset"
-                    title={t('bookOpt.ornamentHint')}
-                    value={layout.scene_break_asset ?? '__none__'}
-                    onChange={(val) => {
-                      setPreviewMode('spread');
-                      void updateTypography({
-                        scene_break_asset: val === '__none__' ? null : val,
-                      });
-                    }}
-                    options={[
-                      { value: '__none__', label: t('common.none') },
-                      ...localAssets.ornaments.map((id) => ({ value: id, label: id })),
-                    ]}
-                  />
-                )}
+                <div className={styles.formGrid} style={{ alignItems: 'flex-start' }}>
+                  {localAssets && localAssets.ornaments.length > 0 && (
+                    <QSelect
+                      label="Scene-break ornament"
+                      title={t('bookOpt.ornamentHint')}
+                      testId="select-scene-break-ornament"
+                      value={layout.scene_break_asset ?? '__none__'}
+                      onChange={(val) => {
+                        setPreviewMode('body');
+                        void updateTypography({
+                          scene_break_asset: val === '__none__' ? null : val,
+                        });
+                      }}
+                      options={[
+                        { value: '__none__', label: 'Text glyph (* * *)' },
+                        ...localAssets.ornaments.map((id) => ({ value: id, label: id })),
+                      ]}
+                    />
+                  )}
+
+                  {layout.scene_break_asset ? (
+                    <QNumberInput
+                      label="Ornament height"
+                      title="Printed height of the scene-break ornament image in mm (4–35 mm; default 10 mm)"
+                      value={layout.scene_break_height_mm ?? 10}
+                      min={4}
+                      max={35}
+                      step={1}
+                      unit="mm"
+                      testId="input-scene-break-height"
+                      onChange={(scene_break_height_mm) => {
+                        setPreviewMode('body');
+                        void updateTypography({ scene_break_height_mm });
+                      }}
+                    />
+                  ) : (
+                    <QInput
+                      label={t('typeset.sceneBreak')}
+                      title={t('bookOpt.sceneBreakHint')}
+                      value={layout.scene_break_glyph}
+                      onChange={(scene_break_glyph) => {
+                        setPreviewMode('body');
+                        void updateTypography({ scene_break_glyph }, false);
+                      }}
+                    />
+                  )}
+                </div>
 
                 <div className={styles.bookOptAssetsBanner}>
                   <span>{t('bookOpt.customAssetsBanner')}</span>
@@ -1220,6 +1425,7 @@ export function TypesetTab() {
               </div>
 
               <div className={styles.bookOptSection}>
+                <div className={styles.optSectionTitle}>Running Chrome, Front & Back Pages</div>
                 <div className={styles.formRow}>
                   <QSwitch
                     label={t('typeset.runningHeaders')}
@@ -1227,7 +1433,7 @@ export function TypesetTab() {
                     checked={layout.running_headers}
                     testId="switch-headers"
                     onChange={(running_headers) => {
-                      setPreviewMode('spread');
+                      setPreviewMode('body');
                       void updateTypography({ running_headers });
                     }}
                   />
@@ -1247,10 +1453,39 @@ export function TypesetTab() {
                     checked={toc.enabled}
                     testId="switch-toc-enabled"
                     onChange={(enabled) => {
-                      setPreviewMode(enabled ? 'toc' : 'spread');
-                      void updateTypography({ toc: { enabled } });
+                      setPreviewMode(enabled ? 'toc' : 'chapter');
+                      const nextToc: Partial<TocConfig> = { enabled };
+                      if (enabled && bookHasGroups && toc.depth === 1) {
+                        nextToc.depth = 2;
+                      }
+                      void updateTypography({ toc: nextToc });
                     }}
                   />
+                  <QSwitch
+                    label="End-of-Volume page"
+                    title="Append a closing page on a fresh recto page after the last chapter (e.g. End of Book 1)"
+                    checked={Boolean(layout.include_end_page)}
+                    testId="switch-end-page"
+                    onChange={(include_end_page) => {
+                      void updateTypography({ include_end_page });
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <QButton
+                    variant="secondary"
+                    size="xs"
+                    icon={<Sparkles size={12} />}
+                    title="Edit text or attach external full-page artwork (PNG, JPEG, SVG) for Title, Book Divider, or End-of-Volume pages"
+                    testId="book-options-customize-pages"
+                    onClick={() => {
+                      setBookOptionsOpen(false);
+                      setPageDesignTarget({ kind: 'title_page' });
+                    }}
+                  >
+                    Customize Title, Divider & End Pages…
+                  </QButton>
                 </div>
 
                 {toc.enabled && (
@@ -1280,18 +1515,28 @@ export function TypesetTab() {
                         { value: 'compact', label: 'Compact' },
                       ]}
                     />
-                    <QNumberInput
+                    <QSelect<string>
                       label={t('typeset.tocDepth')}
-                      title="Heading hierarchy levels included"
-                      value={toc.depth}
-                      min={1}
-                      max={3}
-                      step={1}
-                      testId="input-toc-depth"
-                      onChange={(depth) => {
+                      title="Heading hierarchy levels listed in the Table of Contents (Level 1 entries print bold when depth ≥ 2 in grouped books)"
+                      value={String(toc.depth)}
+                      testId="select-toc-depth"
+                      onChange={(val) => {
                         setPreviewMode('toc');
-                        void updateTypography({ toc: { depth } });
+                        void updateTypography({ toc: { depth: Number(val) } });
                       }}
+                      options={
+                        bookHasGroups
+                          ? [
+                              { value: '1', label: '1 — Books / Parts only' },
+                              { value: '2', label: '2 — Books & Chapters (recommended)' },
+                              { value: '3', label: '3 — Books, Chapters & Subsections' },
+                            ]
+                          : [
+                              { value: '1', label: '1 — Chapters' },
+                              { value: '2', label: '2 — Chapters & Subsections' },
+                              { value: '3', label: '3 — All headings (up to L3)' },
+                            ]
+                      }
                     />
                   </div>
                 )}

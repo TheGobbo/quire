@@ -609,7 +609,12 @@ pub fn estimate_volume_metrics(
         2.0
     } else {
         0.0
-    } + if vol.toc.enabled { 2.0 } else { 0.0 };
+    } + if vol.toc.enabled { 2.0 } else { 0.0 }
+        + if vol.layout.include_end_page {
+            2.0
+        } else {
+            0.0
+        };
     let est_pages = (est_body_pages + front).round().max(4.0) as usize;
     (words, est_pages, containers, expanded)
 }

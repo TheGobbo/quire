@@ -58,12 +58,11 @@ export function QButton({
 
   const isDisabled = disabled || busy;
 
-  return (
+  const btn = (
     <Button
       type={type}
       disabled={isDisabled}
       aria-busy={busy ? true : undefined}
-      title={isDisabled ? title : undefined}
       data-q-tip={!isDisabled && title ? title : undefined}
       aria-label={ariaLabel}
       aria-pressed={active ? true : undefined}
@@ -83,4 +82,13 @@ export function QButton({
       )}
     </Button>
   );
+
+  if (isDisabled && title) {
+    return (
+      <span style={{ display: 'inline-flex' }} data-q-tip={title}>
+        {btn}
+      </span>
+    );
+  }
+  return btn;
 }

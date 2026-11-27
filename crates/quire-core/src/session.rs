@@ -40,7 +40,7 @@ use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::{
     ChapterPreview, CompiledBook, FontRegistry, MemoryProfile, PreviewFormat,
     compile_book_with_library_limits, evict_typst_cache, is_short_figure_caption, new_library,
-    preview_chapter_window_with_profile,
+    preview_chapter_window_with_profile, preview_divider_page_with_profile,
 };
 
 /// Single-volume compile guardrails to prevent runaway OOM when a user accidentally
@@ -169,6 +169,27 @@ pub struct TypographyPatch {
     pub scene_break_glyph: Option<String>,
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
     pub scene_break_asset: Option<Option<AssetId>>,
+    pub scene_break_height_mm: Option<f64>,
+    /// Optional volume metadata updates (applied to the PhysicalBook's title page & headers).
+    pub title: Option<String>,
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    pub subtitle: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    pub author_line: Option<Option<String>>,
+    /// Full-page custom artwork replacing the auto-generated Title page (`null` clears).
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    pub title_page_asset: Option<Option<AssetId>>,
+    /// Map of container `NodeId` -> full-page custom divider artwork (`null` clears that divider).
+    #[serde(default)]
+    pub divider_page_assets: BTreeMap<NodeId, Option<AssetId>>,
+    /// Toggle optional End-of-Volume / Colophon closing page.
+    pub include_end_page: Option<bool>,
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    pub end_page_title: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    pub end_page_subtitle: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    pub end_page_asset: Option<Option<AssetId>>,
     pub drop_cap: Option<DropCapStyle>,
     /// Clears all existing `chapter_overrides` before applying any new entries below.
     #[serde(default)]
@@ -209,6 +230,7 @@ pub struct ImpositionPatch {
     pub format: Option<ImpositionFormat>,
     pub sheets_per_signature: Option<usize>,
     pub balance_signatures: Option<bool>,
+    pub uniform_signatures: Option<bool>,
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
     pub custom_signatures: Option<Option<Vec<usize>>>,
     pub flip_edge: Option<FlipEdge>,
@@ -1084,6 +1106,9 @@ impl QuireSession {
             let project = self.project_mut()?;
             let restored = ungroup_literary_node(&mut project.work, container_id)
                 .map_err(SessionError::InvalidInput)?;
+            for vol in &mut project.volumes {
+                vol.layout.divider_page_assets.remove(&container_id);
+            }
             self.compiled_cache.clear();
             Ok(restored)
         })();
@@ -1650,8 +1675,48 @@ impl QuireSession {
                     .volume(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
 
+                let mut next_title = vol.title.clone();
+                let mut next_subtitle = vol.subtitle.clone();
+                let mut next_author_line = vol.author_line.clone();
                 let mut next_layout = vol.layout.clone();
                 let mut next_toc = vol.toc.clone();
+
+                if let Some(v) = patch.title {
+                    let trimmed = v.trim().to_string();
+                    if trimmed.is_empty() || trimmed.chars().count() > 300 {
+                        return Err(SessionError::InvalidInput(
+                            "volume title must be between 1 and 300 characters".into(),
+                        ));
+                    }
+                    if trimmed.chars().any(|c| c.is_control()) {
+                        return Err(SessionError::InvalidInput(
+                            "volume title must not contain control characters".into(),
+                        ));
+                    }
+                    next_title = trimmed;
+                }
+                if let Some(v) = patch.subtitle {
+                    let cleaned = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                    if let Some(ref s) = cleaned
+                        && (s.chars().count() > 500 || s.chars().any(|c| c.is_control()))
+                    {
+                        return Err(SessionError::InvalidInput(
+                            "volume subtitle must be <= 500 non-control characters".into(),
+                        ));
+                    }
+                    next_subtitle = cleaned;
+                }
+                if let Some(v) = patch.author_line {
+                    let cleaned = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                    if let Some(ref s) = cleaned
+                        && (s.chars().count() > 300 || s.chars().any(|c| c.is_control()))
+                    {
+                        return Err(SessionError::InvalidInput(
+                            "volume author_line must be <= 300 non-control characters".into(),
+                        ));
+                    }
+                    next_author_line = cleaned;
+                }
 
                 if let Some(v) = patch.trim_width_mm {
                     next_layout.trim_width_mm = v;
@@ -1742,6 +1807,39 @@ impl QuireSession {
                 if let Some(v) = patch.scene_break_asset {
                     next_layout.scene_break_asset = v;
                 }
+                if let Some(v) = patch.scene_break_height_mm {
+                    next_layout.scene_break_height_mm = v;
+                }
+                if let Some(v) = patch.title_page_asset {
+                    next_layout.title_page_asset = v;
+                }
+                for (nid, maybe_asset) in patch.divider_page_assets {
+                    if project.work.find_node(nid).is_none() {
+                        return Err(SessionError::NodeNotFound(nid.0));
+                    }
+                    match maybe_asset {
+                        Some(aid) => {
+                            next_layout.divider_page_assets.insert(nid, aid);
+                        }
+                        None => {
+                            next_layout.divider_page_assets.remove(&nid);
+                        }
+                    }
+                }
+                if let Some(v) = patch.include_end_page {
+                    next_layout.include_end_page = v;
+                }
+                if let Some(v) = patch.end_page_title {
+                    next_layout.end_page_title =
+                        v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                }
+                if let Some(v) = patch.end_page_subtitle {
+                    next_layout.end_page_subtitle =
+                        v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                }
+                if let Some(v) = patch.end_page_asset {
+                    next_layout.end_page_asset = v;
+                }
                 if let Some(mut v) = patch.drop_cap {
                     v.normalize_keys();
                     if let DropCapStyle::Typographic {
@@ -1811,9 +1909,12 @@ impl QuireSession {
                                         node.blocks.len()
                                     )));
                                 };
-                                if !matches!(blk, Block::Paragraph(_)) {
+                                if !matches!(
+                                    blk,
+                                    Block::Paragraph(_) | Block::Heading { .. } | Block::SceneBreak
+                                ) {
                                     return Err(SessionError::InvalidInput(format!(
-                                        "keep_with_next block index {idx} on node {} must be a paragraph",
+                                        "keep_with_next block index {idx} on node {} must be a paragraph, heading, or scene break",
                                         nid.0
                                     )));
                                 }
@@ -1838,10 +1939,19 @@ impl QuireSession {
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
                 let imp_dir_sync = patch.page_direction.is_some()
                     && vol_mut.imposition.page_direction != next_layout.page_direction;
-                if vol_mut.layout != next_layout || vol_mut.toc != next_toc || imp_dir_sync {
+                if vol_mut.title != next_title
+                    || vol_mut.subtitle != next_subtitle
+                    || vol_mut.author_line != next_author_line
+                    || vol_mut.layout != next_layout
+                    || vol_mut.toc != next_toc
+                    || imp_dir_sync
+                {
                     if patch.page_direction.is_some() {
                         vol_mut.imposition.page_direction = next_layout.page_direction;
                     }
+                    vol_mut.title = next_title;
+                    vol_mut.subtitle = next_subtitle;
+                    vol_mut.author_line = next_author_line;
                     vol_mut.layout = next_layout;
                     vol_mut.toc = next_toc;
                     changed = true;
@@ -1909,6 +2019,9 @@ impl QuireSession {
                 }
                 if let Some(v) = patch.balance_signatures {
                     next_imp.balance_signatures = v;
+                }
+                if let Some(v) = patch.uniform_signatures {
+                    next_imp.uniform_signatures = v;
                 }
                 if let Some(v) = patch.custom_signatures {
                     next_imp.custom_signatures = v;
@@ -2326,6 +2439,34 @@ impl QuireSession {
                 .work
                 .expand_node_ids(&vol.node_ids)
                 .map_err(SessionError::InvalidInput)?;
+            if let Some(id) = node_id
+                && let Some(raw_node) = project.work.find_node(id)
+                && !raw_node.children.is_empty()
+                && raw_node.blocks.is_empty()
+            {
+                let expanded = project
+                    .work
+                    .expand_node_ids(&[id])
+                    .map_err(SessionError::InvalidInput)?;
+                if !allow_unassigned && !expanded.iter().any(|leaf| vol_expanded.contains(leaf)) {
+                    return Err(SessionError::InvalidInput(format!(
+                        "node {} is not assigned to physical volume {volume_id}",
+                        id.0
+                    )));
+                }
+                let preview = preview_divider_page_with_profile(
+                    &project.work,
+                    vol,
+                    raw_node,
+                    &self.fonts,
+                    &self.library,
+                    &project.custom_assets,
+                    &project.image_overrides,
+                    format,
+                    self.memory_profile,
+                )?;
+                return Ok(preview);
+            }
             let target_id = match node_id {
                 Some(id) => {
                     let expanded = project
@@ -2682,6 +2823,7 @@ impl QuireSession {
             let mut test_imp = imp_spec.clone();
             test_imp.sheets_per_signature = 1;
             test_imp.balance_signatures = false;
+            test_imp.uniform_signatures = false;
             test_imp.custom_signatures = None;
             test_imp.front_flyleaves = 0;
             test_imp.back_flyleaves = 0;

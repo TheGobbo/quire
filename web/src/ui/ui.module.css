@@ -215,8 +215,8 @@
 
 .fieldLabel {
   font-size: var(--q-text-sm);
-  color: var(--q-ink-secondary);
-  font-weight: 500;
+  color: var(--q-ink-primary);
+  font-weight: 550;
   white-space: nowrap;
 }
 

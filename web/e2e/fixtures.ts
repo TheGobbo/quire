@@ -162,6 +162,8 @@ export function buildSampleEpub(opts?: {
   rtl?: boolean;
   chapters?: number;
   paragraphsPerChapter?: number;
+  includeBoilerplate?: boolean;
+  includeSceneBreaks?: boolean;
 }): Buffer {
   const title = opts?.title ?? (opts?.rtl ? 'The Right-Bound Codex' : 'The Bindery Chronicles');
   const author = opts?.author ?? 'Clara Vellum';
@@ -194,6 +196,26 @@ export function buildSampleEpub(opts?: {
     { name: 'OEBPS/plate.png', data: png },
   ];
 
+  if (opts?.includeBoilerplate) {
+    manifestItems.push(`<item id="toc-html" href="toc.xhtml" media-type="application/xhtml+xml"/>`);
+    spineItems.push(`<itemref idref="toc-html"/>`);
+    entries.push({
+      name: 'OEBPS/toc.xhtml',
+      data: Buffer.from(
+        `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${lang}" dir="${ppd}">
+<head><title>Table of Contents</title></head>
+<body>
+  <h1>Table of Contents</h1>
+  <p>Chapter 1: Folio 1</p>
+  <p>Chapter 2: Folio 2</p>
+</body>
+</html>`,
+        'utf8',
+      ),
+    });
+  }
+
   for (let i = 0; i < chapterCount; i++) {
     const id = `ch${i + 1}`;
     const href = `chap${i + 1}.xhtml`;
@@ -206,17 +228,39 @@ export function buildSampleEpub(opts?: {
            <figure><img src="plate.png" alt="Bindery emblem"/><figcaption>Fig. 1: Bindery Crest</figcaption></figure>`
         : '';
 
+    const sceneBreakHtml = opts?.includeSceneBreaks && i === 0 ? `<hr/>\n` : '';
+
     const xhtml = `<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${lang}" dir="${ppd}">
 <head><title>Chapter ${i + 1}: Folio ${i + 1}</title></head>
 <body>
   <h1>Chapter ${i + 1}: Folio ${i + 1}</h1>
   ${intro}
-  ${paragraphBlock(i, paras)}
+  ${paragraphBlock(i, Math.min(2, paras))}
+  ${sceneBreakHtml}${paras > 2 ? paragraphBlock(i, paras - 2) : ''}
 </body>
 </html>`;
 
     entries.push({ name: `OEBPS/${href}`, data: Buffer.from(xhtml, 'utf8') });
+  }
+
+  if (opts?.includeBoilerplate) {
+    manifestItems.push(`<item id="gutenberg" href="gutenberg.xhtml" media-type="application/xhtml+xml"/>`);
+    spineItems.push(`<itemref idref="gutenberg"/>`);
+    entries.push({
+      name: 'OEBPS/gutenberg.xhtml',
+      data: Buffer.from(
+        `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${lang}" dir="${ppd}">
+<head><title>Project Gutenberg License</title></head>
+<body>
+  <h1>Project Gutenberg License</h1>
+  <p>This ebook is for the use of anyone anywhere in the United States and most other parts of the world at no cost.</p>
+</body>
+</html>`,
+        'utf8',
+      ),
+    });
   }
 
   const opf = `<?xml version="1.0" encoding="UTF-8"?>

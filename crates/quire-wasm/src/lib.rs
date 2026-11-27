@@ -717,6 +717,7 @@ pub fn compile_and_impose_epub(
                     format: Some(imp.format),
                     sheets_per_signature: Some(imp.sheets_per_signature),
                     balance_signatures: Some(imp.balance_signatures),
+                    uniform_signatures: Some(imp.uniform_signatures),
                     custom_signatures: Some(imp.custom_signatures),
                     flip_edge: Some(imp.flip_edge),
                     duplex_mode: Some(imp.duplex_mode),

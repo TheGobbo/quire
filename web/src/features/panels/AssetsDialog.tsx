@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
-import { QBadge, QButton, QDialog, QInput, QSelect, QSeparator } from '@/ui';
+import { QBadge, QButton, QDialog, QInput, QNumberInput, QSelect, QSeparator } from '@/ui';
 
 const INITIAL_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 
@@ -497,6 +497,22 @@ export function AssetsDialog() {
                         <code>{id}</code>
                       </div>
                       <div className={styles.ribbonRow}>
+                        {structure && isUsed && (
+                          <QNumberInput
+                            ariaLabel="Ornament height in mm"
+                            title="Printed height of this scene-break ornament (4–35 mm)"
+                            value={volumeSettings?.layout.scene_break_height_mm ?? 10}
+                            min={4}
+                            max={35}
+                            step={1}
+                            unit="mm"
+                            width={46}
+                            testId={`assets-ornament-height-${id}`}
+                            onChange={(scene_break_height_mm) =>
+                              void updateTypography({ scene_break_height_mm })
+                            }
+                          />
+                        )}
                         {structure && (
                           <QButton
                             variant={isUsed ? 'primary' : 'secondary'}

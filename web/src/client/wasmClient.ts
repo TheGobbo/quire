@@ -310,7 +310,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('configureImage', [assetId, patch]);
   }
 
-  getAssetBytes(assetId: string, category?: 'initials' | 'ornaments'): Promise<AssetBinary> {
+  getAssetBytes(assetId: string, category?: 'initials' | 'ornaments' | 'pages'): Promise<AssetBinary> {
     return this.call('getAssetBytes', [assetId, category]);
   }
 
@@ -417,7 +417,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   async registerCraftAsset(
-    category: 'initials' | 'ornaments',
+    category: 'initials' | 'ornaments' | 'pages',
     assetId: string,
     filename: string,
     bytes: Uint8Array,
@@ -438,7 +438,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   async removeLocalAsset(
-    category: 'fonts' | 'initials' | 'ornaments',
+    category: 'fonts' | 'initials' | 'ornaments' | 'pages',
     assetId: string,
   ): Promise<boolean> {
     if (category === 'fonts') {

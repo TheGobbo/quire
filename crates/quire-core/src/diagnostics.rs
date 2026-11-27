@@ -57,12 +57,32 @@ pub struct WidowOrphanIssue {
     pub snippet: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpecialPageKind {
+    TitlePage,
+    DividerPage,
+    EndPage,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpecialPageMarker {
+    pub kind: SpecialPageKind,
+    pub page: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<NodeId>,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookDiagnostics {
     pub total_pages: usize,
     pub blank_verso_pages: Vec<usize>,
     pub estimated_spine_mm: f64,
     pub chapters: Vec<ChapterMetrics>,
+    /// Auto-generated / customizable book chrome pages (Title page, Book/Part dividers, End page).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub special_pages: Vec<SpecialPageMarker>,
     /// Multi-page chapters whose final page has 1..=4 trailing lines.
     pub short_trailing_pages: Vec<ShortTrailingPage>,
     /// Genuine single-line widows and orphans verified across page boundaries.
@@ -103,6 +123,7 @@ pub fn analyze_document(
     let mut ends: HashMap<NodeId, PagedPosition> = HashMap::new();
     let mut order: Vec<NodeId> = Vec::new();
     let mut chapter_start_pages = std::collections::HashSet::new();
+    let mut special_pages: Vec<SpecialPageMarker> = Vec::new();
 
     for content in &markers {
         let Some(meta) = content.to_packed::<MetadataElem>() else {
@@ -125,22 +146,53 @@ pub fn analyze_document(
             Value::Int(n) => u32::try_from(*n).ok().map(NodeId),
             _ => None,
         });
-        if let (Some(kind), Some(node_id)) = (kind, id) {
-            match kind {
-                "chapter-start" => {
+        let title_opt = dict.get("title").ok().and_then(|v| match v {
+            Value::Str(s) => Some(s.as_str().to_string()),
+            _ => None,
+        });
+        match kind {
+            Some("chapter-start") => {
+                if let Some(node_id) = id {
                     if !starts.contains_key(&node_id) {
                         order.push(node_id);
                     }
                     chapter_start_pages.insert(pos.page.get());
                     starts.insert(node_id, pos);
                 }
-                "chapter-end" => {
+            }
+            Some("chapter-end") => {
+                if let Some(node_id) = id {
                     ends.insert(node_id, pos);
                 }
-                _ => {}
             }
+            Some("title-page") => {
+                special_pages.push(SpecialPageMarker {
+                    kind: SpecialPageKind::TitlePage,
+                    page: pos.page.get(),
+                    node_id: None,
+                    title: book.title.clone(),
+                });
+            }
+            Some("divider-page") => {
+                special_pages.push(SpecialPageMarker {
+                    kind: SpecialPageKind::DividerPage,
+                    page: pos.page.get(),
+                    node_id: id,
+                    title: title_opt.unwrap_or_else(|| "Section Divider".to_string()),
+                });
+            }
+            Some("end-page") => {
+                special_pages.push(SpecialPageMarker {
+                    kind: SpecialPageKind::EndPage,
+                    page: pos.page.get(),
+                    node_id: None,
+                    title: title_opt.unwrap_or_else(|| "End of Volume".to_string()),
+                });
+            }
+            _ => {}
         }
     }
+    special_pages.sort_by_key(|m| m.page);
 
     let mut blank_verso_pages = Vec::new();
     for (idx, page) in document.pages().iter().enumerate() {
@@ -324,6 +376,7 @@ pub fn analyze_document(
         blank_verso_pages,
         estimated_spine_mm,
         chapters,
+        special_pages,
         short_trailing_pages,
         widows_and_orphans,
         image_warnings,
@@ -403,6 +456,7 @@ pub fn analyze_pdf_document(
         blank_verso_pages: Vec::new(),
         estimated_spine_mm,
         chapters: Vec::new(),
+        special_pages: Vec::new(),
         short_trailing_pages: Vec::new(),
         widows_and_orphans: Vec::new(),
         image_warnings: Vec::new(),

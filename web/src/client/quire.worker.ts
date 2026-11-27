@@ -27,9 +27,11 @@ const registeredUserFontNames = new Set<string>();
 const registeredCustomAssets: {
   initials: Map<string, { mime: string; bytes: Uint8Array }>;
   ornaments: Map<string, { mime: string; bytes: Uint8Array }>;
+  pages: Map<string, { mime: string; bytes: Uint8Array }>;
 } = {
   initials: new Map(),
   ornaments: new Map(),
+  pages: new Map(),
 };
 
 function requireSession(): WasmQuireSession {
@@ -41,7 +43,11 @@ function requireSession(): WasmQuireSession {
 
 function replayCustomAssetsIntoProject(s: WasmQuireSession): void {
   if (!s.has_project()) return;
-  for (const map of [registeredCustomAssets.initials, registeredCustomAssets.ornaments]) {
+  for (const map of [
+    registeredCustomAssets.initials,
+    registeredCustomAssets.ornaments,
+    registeredCustomAssets.pages,
+  ]) {
     for (const [assetId, entry] of map.entries()) {
       try {
         s.ensure_custom_asset(assetId, entry.mime, entry.bytes);
@@ -98,7 +104,7 @@ async function handleCall(
   switch (method) {
     case 'hydrateBrowserAssets': {
       const items = args[0] as Array<{
-        category: 'fonts' | 'initials' | 'ornaments';
+        category: 'fonts' | 'initials' | 'ornaments' | 'pages';
         id: string;
         mime: string;
         bytes: Uint8Array;
@@ -274,7 +280,7 @@ async function handleCall(
       return { value: s.toggle_node_excluded(nodeId) };
     }
     case 'getAssetBytes': {
-      const [assetId, category] = args as [string, ('initials' | 'ornaments')?];
+      const [assetId, category] = args as [string, ('initials' | 'ornaments' | 'pages')?];
       if (s.has_project()) {
         try {
           const mime = s.get_asset_mime(assetId);
@@ -289,8 +295,11 @@ async function handleCall(
           ? registeredCustomAssets.initials.get(assetId)
           : category === 'ornaments'
             ? registeredCustomAssets.ornaments.get(assetId)
-            : (registeredCustomAssets.initials.get(assetId) ??
-              registeredCustomAssets.ornaments.get(assetId));
+            : category === 'pages'
+              ? registeredCustomAssets.pages.get(assetId)
+              : (registeredCustomAssets.initials.get(assetId) ??
+                registeredCustomAssets.ornaments.get(assetId) ??
+                registeredCustomAssets.pages.get(assetId));
       if (!entry) {
         throw new Error(`Asset '${assetId}' not found`);
       }
@@ -429,7 +438,7 @@ async function handleCall(
     }
     case 'registerCraftAsset': {
       const [category, assetId, mime, bytes, overwrite = true] = args as [
-        'initials' | 'ornaments',
+        'initials' | 'ornaments' | 'pages',
         string,
         string,
         Uint8Array,
@@ -449,7 +458,7 @@ async function handleCall(
       return { value: undefined };
     }
     case 'removeLocalAsset': {
-      const [category, assetId] = args as ['fonts' | 'initials' | 'ornaments', string];
+      const [category, assetId] = args as ['fonts' | 'initials' | 'ornaments' | 'pages', string];
       if (category === 'fonts') {
         return { value: registeredUserFontNames.delete(assetId) };
       }
@@ -461,8 +470,9 @@ async function handleCall(
       const sessionCustomIds: string[] = s.has_project() ? JSON.parse(s.custom_asset_ids()) : [];
       const initials = new Set(registeredCustomAssets.initials.keys());
       const ornaments = new Set(registeredCustomAssets.ornaments.keys());
+      const pages = new Set(registeredCustomAssets.pages.keys());
       for (const cid of sessionCustomIds) {
-        if (!initials.has(cid) && !ornaments.has(cid)) {
+        if (!initials.has(cid) && !ornaments.has(cid) && !pages.has(cid)) {
           ornaments.add(cid);
         }
       }
@@ -471,6 +481,7 @@ async function handleCall(
           fonts: Array.from(registeredUserFontNames).sort(),
           initials: Array.from(initials).sort(),
           ornaments: Array.from(ornaments).sort(),
+          pages: Array.from(pages).sort(),
           loaded_font_families: JSON.parse(s.font_families()),
         },
       };

@@ -862,6 +862,148 @@ pub fn preview_chapter_window_with_profile(
     })
 }
 
+/// Fast single-page preview of a literary container's printed half-title divider page
+/// (Book / Part / Volume), honoring custom `divider_page_assets` when configured.
+#[allow(clippy::too_many_arguments)]
+pub fn preview_divider_page_with_profile(
+    work: &Work,
+    book: &PhysicalBook,
+    container: &LiteraryNode,
+    fonts: &FontRegistry,
+    library: &LazyHash<Library>,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    format: PreviewFormat,
+    memory_profile: MemoryProfile,
+) -> Result<ChapterPreview, TypesetError> {
+    if fonts.face_count() == 0 {
+        return Err(TypesetError::NoFonts);
+    }
+    let mut preview_layout = book.layout.clone();
+    preview_layout.include_title_page = false;
+    preview_layout.include_end_page = false;
+    let preview_book = PhysicalBook {
+        id: book.id,
+        title: book.title.clone(),
+        subtitle: book.subtitle.clone(),
+        author_line: book.author_line.clone(),
+        node_ids: vec![container.id],
+        toc: Default::default(),
+        layout: preview_layout,
+        imposition: book.imposition.clone(),
+        paper_caliper_mm: book.paper_caliper_mm,
+    };
+
+    let mut needed = HashSet::new();
+    if let Some(aid) = preview_book.layout.divider_page_assets.get(&container.id) {
+        needed.insert(aid.clone());
+    }
+    let (virtual_files, prepared_assets, bad_assets) =
+        prepare_virtual_assets(&work.assets, extra_assets, image_overrides, Some(&needed));
+
+    let depth = (work.ancestor_containers(container.id).len() + 1).min(2);
+    let mut markup = generate_typst_source_with_options(
+        work,
+        &preview_book,
+        &[],
+        &prepared_assets,
+        image_overrides,
+        false,
+        Some(fonts),
+    );
+    emit_divider_page(
+        &mut markup,
+        container.id,
+        &container.title,
+        depth,
+        false,
+        &preview_book.layout,
+        &prepared_assets,
+    );
+
+    let world = QuireWorld::new(library, markup, fonts, virtual_files);
+    let warned = typst::compile::<PagedDocument>(&world);
+    let mut warnings = Vec::new();
+    if let Some(aid) = preview_book.layout.divider_page_assets.get(&container.id)
+        && let Some(reason) = bad_assets.get(aid)
+    {
+        warnings.push(format!(
+            "unreadable divider_page_asset '{}' ({reason}); fell back to typographic divider",
+            aid.0
+        ));
+    }
+    let mut seen_typst_warnings = HashSet::new();
+    for w in warned.warnings {
+        let msg = w.message.to_string();
+        if seen_typst_warnings.insert(msg.clone()) {
+            warnings.push(msg);
+        }
+    }
+    let document = match warned.output {
+        Ok(doc) => doc,
+        Err(errs) => {
+            evict_typst_cache();
+            let joined = errs
+                .into_iter()
+                .map(|e| e.message.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Err(TypesetError::Compile(joined));
+        }
+    };
+
+    let res = match format {
+        PreviewFormat::Svg => {
+            let opts = SvgOptions::default();
+            let pages: Vec<String> = document
+                .pages()
+                .iter()
+                .take(1)
+                .map(|page| typst_svg::svg(page, &opts))
+                .collect();
+            let count = pages.len();
+            Ok((pages, None, count))
+        }
+        PreviewFormat::Pdf => {
+            let pdf_options = PdfOptions {
+                ident: Smart::Auto,
+                creator: Smart::Custom(Some(format!("Quire {}", crate::model::QUIRE_VERSION))),
+                page_ranges: Some(PageRanges::new(vec![
+                    NonZeroUsize::new(1)..=NonZeroUsize::new(1),
+                ])),
+                tagged: false,
+                ..PdfOptions::default()
+            };
+            typst_pdf::pdf(&document, &pdf_options)
+                .map(|bytes| (Vec::new(), Some(bytes), 1))
+                .map_err(|errs| {
+                    let joined = errs
+                        .into_iter()
+                        .map(|e| e.message.to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    TypesetError::PdfExport(joined)
+                })
+        }
+    };
+    drop(document);
+    memory_profile.evict_typst_cache();
+    let (svgs, pdf_bytes, rendered_pages) = res?;
+
+    Ok(ChapterPreview {
+        node_id: container.id,
+        title: container.title.clone(),
+        format,
+        page_offset: 0,
+        total_chapter_pages: rendered_pages.max(1),
+        rendered_pages,
+        truncated: false,
+        svgs,
+        pdf_bytes,
+        warnings,
+    })
+}
+
 /// Full compilation entrypoint applying per-image print overrides (grayscale, levels, plate placement).
 pub fn compile_book_with_images(
     work: &Work,
@@ -1213,6 +1355,34 @@ fn collect_content_warnings(
             sb_id.0
         ));
     }
+    if layout.include_title_page
+        && let Some(ref tp_id) = layout.title_page_asset
+        && let Some(reason) = bad_assets.get(tp_id)
+    {
+        out.push(format!(
+            "unreadable title_page_asset '{}' ({reason}); fell back to typographic title page",
+            tp_id.0
+        ));
+    }
+    if layout.include_end_page
+        && let Some(ref ep_id) = layout.end_page_asset
+        && let Some(reason) = bad_assets.get(ep_id)
+    {
+        out.push(format!(
+            "unreadable end_page_asset '{}' ({reason}); fell back to typographic end page",
+            ep_id.0
+        ));
+    }
+    if emit_dividers {
+        for (nid, aid) in &layout.divider_page_assets {
+            if let Some(reason) = bad_assets.get(aid) {
+                out.push(format!(
+                    "unreadable divider_page_asset '{}' for node {} ({reason}); fell back to typographic divider",
+                    aid.0, nid.0
+                ));
+            }
+        }
+    }
     if let DropCapStyle::WoodcutImages {
         ref assets_by_letter,
         ..
@@ -1428,6 +1598,13 @@ fn collect_content_warnings(
                 if seen_dividers.insert(anc.clone()) {
                     scan.scan_str(&anc, false);
                 }
+            }
+        }
+        if layout.include_end_page && layout.end_page_asset.is_none() {
+            let (end_title, end_sub) = resolve_end_page_lines(book);
+            scan.scan_str(&end_title, false);
+            if let Some(ref sub) = end_sub {
+                scan.scan_str(sub, false);
             }
         }
     }
@@ -1842,11 +2019,24 @@ fn generate_typst_source_with_options(
     par(first-line-indent: 0pt, justify: {justify})[#rest-items.join([ ])]
   }}
 }})
+
+// Full-page custom artwork helper (centers image edge-to-edge on trim box without overflowing).
+#let quire-full-page-art(path, extra: none) = block(width: 100%, height: 100%, breakable: false)[
+  #if extra != none {{ place(top + left)[#extra] }}
+  #context {{
+    let even = calc.even(here().page())
+    let left-m = if {rtl_pages} {{ if even {{ {mi}mm }} else {{ {mo}mm }} }} else {{ if even {{ {mo}mm }} else {{ {mi}mm }} }}
+    place(top + left, dx: -left-m, dy: -{mt}mm, box(width: {w}mm, height: {h}mm)[
+      #align(center + horizon)[#image(path, width: 100%, height: 100%, fit: "contain")]
+    ])
+  }}
+]
 "#,
         title = escape_typst_string(&book.title),
         w = l.trim_width_mm,
         h = l.trim_height_mm,
         binding = binding_str,
+        rtl_pages = l.page_direction == PageDirection::Rtl,
         mi = l.margin_inner_mm,
         mo = l.margin_outer_mm,
         mt = l.margin_top_mm,
@@ -1868,9 +2058,19 @@ fn generate_typst_source_with_options(
     );
 
     if l.include_title_page {
-        let _ = writeln!(
-            out,
-            r#"#align(center + horizon)[
+        if let Some(ref tp_id) = l.title_page_asset
+            && let Some(pa) = prepared_assets.get(tp_id)
+        {
+            let _ = writeln!(
+                out,
+                "#metadata(true) <quire-plate>\n#metadata((kind: \"title-page\")) <quire-marker>\n#quire-full-page-art(\"{}\")\n",
+                escape_typst_string(&pa.vpath),
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                r#"#metadata((kind: "title-page")) <quire-marker>
+#align(center + horizon)[
   #set text(hyphenate: false)
   #set par(justify: false, first-line-indent: 0pt)
   #text(size: 20pt)[{title}]
@@ -1879,30 +2079,31 @@ fn generate_typst_source_with_options(
   #text(size: 11pt, style: "italic")[{author}]
 ]
 "#,
-            title = escape_typst_markup(&book.title),
-            subtitle = book
-                .subtitle
-                .as_deref()
-                .map(|s| format!("#v(4mm)\n  #text(size: 12pt)[{}]", escape_typst_markup(s)))
-                .unwrap_or_default(),
-            author = escape_typst_markup(header_left),
-        );
+                title = escape_typst_markup(&book.title),
+                subtitle = book
+                    .subtitle
+                    .as_deref()
+                    .map(|s| format!("#v(4mm)\n  #text(size: 12pt)[{}]", escape_typst_markup(s)))
+                    .unwrap_or_default(),
+                author = escape_typst_markup(header_left),
+            );
+        }
     }
 
     if book.toc.enabled {
         emit_recto_break(&mut out);
         out.push_str("#metadata(true) <quire-toc-start>\n");
         out.push_str("#metadata(true) <quire-chapter-top>\n");
-        emit_toc(&mut out, &book.toc);
+        emit_toc(&mut out, &book.toc, max_container_depth > 0);
         out.push_str("#metadata(true) <quire-toc-end>\n");
     }
 
-    let mut active_ancestors: Vec<String> = Vec::new();
+    let mut active_ancestors: Vec<(NodeId, String)> = Vec::new();
     let mut emitted_any_body = l.include_title_page || book.toc.enabled;
 
     for (idx, node) in nodes.iter().enumerate() {
-        let ancestors: Vec<String> = if emit_dividers {
-            work.ancestor_titles(node.id)
+        let ancestors: Vec<(NodeId, String)> = if emit_dividers {
+            work.ancestor_containers(node.id)
                 .into_iter()
                 .take(max_container_depth)
                 .collect()
@@ -1914,22 +2115,20 @@ fn generate_typst_source_with_options(
         let mut common = 0usize;
         while common < active_ancestors.len()
             && common < ancestors.len()
-            && active_ancestors[common] == ancestors[common]
+            && active_ancestors[common].0 == ancestors[common].0
         {
             common += 1;
         }
         let mut just_emitted_divider = false;
-        for (lvl_idx, title) in ancestors.iter().enumerate().skip(common) {
-            if emitted_any_body {
-                emit_recto_break(&mut out);
-            }
-            out.push_str("#metadata(true) <quire-divider-page>\n");
-            out.push_str("#metadata(true) <quire-chapter-top>\n");
-            let heading_lvl = lvl_idx + 1;
-            let _ = writeln!(
-                out,
-                "#heading(level: {heading_lvl})[{}] <quire-part-heading>\n",
-                escape_typst_markup(title)
+        for (lvl_idx, (anc_id, title)) in ancestors.iter().enumerate().skip(common) {
+            emit_divider_page(
+                &mut out,
+                *anc_id,
+                title,
+                lvl_idx + 1,
+                emitted_any_body,
+                l,
+                prepared_assets,
             );
             emitted_any_body = true;
             just_emitted_divider = true;
@@ -1954,7 +2153,129 @@ fn generate_typst_source_with_options(
         emitted_any_body = true;
     }
 
+    if emit_dividers && l.include_end_page {
+        emit_end_page(&mut out, book, emitted_any_body, prepared_assets);
+    }
+
     out
+}
+
+fn resolve_end_page_lines(book: &PhysicalBook) -> (String, Option<String>) {
+    let custom_title = book
+        .layout
+        .end_page_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let custom_sub = book
+        .layout
+        .end_page_subtitle
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    if let Some(t) = custom_title {
+        (t, custom_sub)
+    } else if let Some(sub) = book
+        .subtitle
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        (
+            format!("End of {sub}"),
+            custom_sub.or_else(|| Some(book.title.clone())),
+        )
+    } else {
+        (format!("End of {}", book.title), custom_sub)
+    }
+}
+
+fn emit_divider_page(
+    out: &mut String,
+    node_id: NodeId,
+    title: &str,
+    heading_lvl: usize,
+    after_preceding_content: bool,
+    layout: &LayoutSpec,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
+) {
+    if after_preceding_content {
+        emit_recto_break(out);
+    }
+    out.push_str("#metadata(true) <quire-divider-page>\n");
+    out.push_str("#metadata(true) <quire-chapter-top>\n");
+    let _ = writeln!(
+        out,
+        "#metadata((kind: \"divider-page\", id: {}, title: \"{}\")) <quire-marker>",
+        node_id.0,
+        escape_typst_string(title),
+    );
+    if let Some(aid) = layout.divider_page_assets.get(&node_id)
+        && let Some(pa) = prepared_assets.get(aid)
+    {
+        let _ = writeln!(
+            out,
+            "#quire-full-page-art(\"{}\", extra: hide[#heading(level: {heading_lvl}, outlined: true)[{}] <quire-part-heading-hidden>])\n",
+            escape_typst_string(&pa.vpath),
+            escape_typst_markup(title),
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "#heading(level: {heading_lvl})[{}] <quire-part-heading>\n",
+            escape_typst_markup(title)
+        );
+    }
+}
+
+fn emit_end_page(
+    out: &mut String,
+    book: &PhysicalBook,
+    after_preceding_content: bool,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
+) {
+    if after_preceding_content {
+        emit_recto_break(out);
+    }
+    let (end_title, end_sub) = resolve_end_page_lines(book);
+    out.push_str("#metadata(true) <quire-divider-page>\n");
+    out.push_str("#metadata(true) <quire-chapter-top>\n");
+    let _ = writeln!(
+        out,
+        "#metadata((kind: \"end-page\", title: \"{}\")) <quire-marker>",
+        escape_typst_string(&end_title),
+    );
+    if let Some(ref aid) = book.layout.end_page_asset
+        && let Some(pa) = prepared_assets.get(aid)
+    {
+        let _ = writeln!(
+            out,
+            "#quire-full-page-art(\"{}\")\n",
+            escape_typst_string(&pa.vpath),
+        );
+    } else {
+        let sub_markup = end_sub
+            .as_deref()
+            .map(|s| format!("#v(4mm)\n    #text(size: 11pt)[{}]", escape_typst_markup(s)))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            r#"#block(width: 100%, height: 100%, breakable: false)[
+  #align(center + horizon)[
+    #set text(hyphenate: false)
+    #set par(justify: false, first-line-indent: 0pt)
+    #text(size: 16pt, style: "italic", tracking: 0.04em)[{title}]
+    {sub_markup}
+    #v(5mm)
+    #line(length: 28mm, stroke: 0.45pt)
+  ]
+]
+"#,
+            title = escape_typst_markup(&end_title),
+        );
+    }
 }
 
 fn emit_recto_break(out: &mut String) {
@@ -1963,26 +2284,31 @@ fn emit_recto_break(out: &mut String) {
     out.push_str("#metadata(\"end\") <quire-bg>\n");
 }
 
-fn emit_toc(out: &mut String, toc: &crate::model::TocConfig) {
+fn emit_toc(out: &mut String, toc: &crate::model::TocConfig, has_containers: bool) {
     let title = escape_typst_markup(&toc.title);
     let depth = toc.depth.clamp(1, 3);
+    let bold_l1 = if has_containers && depth >= 2 {
+        "  #show outline.entry.where(level: 1): set text(weight: \"bold\")\n"
+    } else {
+        ""
+    };
     match toc.style {
         TocStyle::Classic => {
             let _ = writeln!(
                 out,
-                "#[\n  #set par(first-line-indent: 0pt, justify: false)\n  #outline(title: [{title}], depth: {depth}, indent: 1.2em)\n]\n"
+                "#[\n  #set par(first-line-indent: 0pt, justify: false)\n{bold_l1}  #outline(title: [{title}], depth: {depth}, indent: 1.2em)\n]\n"
             );
         }
         TocStyle::Clean => {
             let _ = writeln!(
                 out,
-                "#[\n  #set par(first-line-indent: 0pt, justify: false)\n  #show outline.entry: it => link(it.element.location(), it.indented(it.prefix(), it.body() + h(1fr) + it.page()))\n  #outline(title: [{title}], depth: {depth}, indent: 1.2em)\n]\n"
+                "#[\n  #set par(first-line-indent: 0pt, justify: false)\n{bold_l1}  #show outline.entry: it => link(it.element.location(), it.indented(it.prefix(), it.body() + h(1fr) + it.page()))\n  #outline(title: [{title}], depth: {depth}, indent: 1.2em)\n]\n"
             );
         }
         TocStyle::Compact => {
             let _ = writeln!(
                 out,
-                "#[\n  #set text(size: 8.8pt)\n  #set par(first-line-indent: 0pt, justify: false, leading: 2.2pt, spacing: 2.4pt)\n  #outline(title: [{title}], depth: {depth}, indent: 0.9em)\n]\n"
+                "#[\n  #set text(size: 8.8pt)\n  #set par(first-line-indent: 0pt, justify: false, leading: 2.2pt, spacing: 2.4pt)\n{bold_l1}  #outline(title: [{title}], depth: {depth}, indent: 0.9em)\n]\n"
             );
         }
     }
@@ -2346,7 +2672,9 @@ fn build_heading_rules(l: &LayoutSpec) -> String {
 
     let mut rules = format!(
         r#"#show heading.where(outlined: true): it => {{
-  if it.has("label") and it.label == <quire-part-heading> {{
+  if it.has("label") and it.label == <quire-part-heading-hidden> {{
+    box(width: 0pt, height: 0pt)[]
+  }} else if it.has("label") and it.label == <quire-part-heading> {{
     let sz = if it.level == 1 {{ 18pt }} else {{ 16pt }}
     block(width: 100%, height: 100%, breakable: false)[
       #align(center + horizon)[
@@ -2577,14 +2905,7 @@ fn emit_chapter(
                 suppress_next_indent = true;
             }
             Block::SceneBreak => {
-                emit_block(
-                    out,
-                    block,
-                    chapter_level,
-                    layout,
-                    prepared_assets,
-                    image_overrides,
-                );
+                emit_scene_break(out, layout, prepared_assets, keep_with_next);
                 suppress_next_indent = true;
             }
             _ => {
@@ -3023,30 +3344,7 @@ fn emit_block(
             );
         }
         Block::SceneBreak => {
-            // Lock scene-break vertical rhythm to an exact multiple of `leading_pt` so
-            // body lines following the break stay aligned to the facing page's baseline grid.
-            let lead = layout.leading_pt;
-            let gap = (layout.leading_pt - layout.font_size_pt).max(0.0);
-            if let Some(orn_id) = &layout.scene_break_asset
-                && let Some(pa) = prepared_assets.get(orn_id)
-            {
-                let _ = writeln!(
-                    out,
-                    "#block(breakable: false, width: 100%, height: {lead:.3}pt, above: {:.3}pt, below: {:.3}pt)[#align(center + horizon)[#image(\"{}\", height: {:.2}pt)]]\n",
-                    lead + gap,
-                    lead + gap,
-                    escape_typst_string(&pa.vpath),
-                    (lead * 0.9).max(8.0)
-                );
-            } else {
-                let _ = writeln!(
-                    out,
-                    "#block(breakable: false, width: 100%, height: {lead:.3}pt, above: {:.3}pt, below: {:.3}pt)[#set par(first-line-indent: 0pt, justify: false)\n#align(center + horizon)[{}]]\n",
-                    lead + gap,
-                    lead + gap,
-                    escape_typst_markup(&layout.scene_break_glyph)
-                );
-            }
+            emit_scene_break(out, layout, prepared_assets, false);
         }
         Block::BlockQuote(blocks) => {
             if layout.text_direction == TextDirection::Rtl {
@@ -3131,6 +3429,36 @@ fn emit_block(
                 prepared_assets,
             );
         }
+    }
+}
+
+fn emit_scene_break(
+    out: &mut String,
+    layout: &LayoutSpec,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
+    sticky: bool,
+) {
+    // Lock scene-break vertical rhythm to an exact multiple of `leading_pt` so
+    // body lines following the break stay aligned to the facing page's baseline grid.
+    let lead = layout.leading_pt.max(4.0);
+    let gap = (layout.leading_pt - layout.font_size_pt).max(0.0);
+    let pad = lead + gap;
+    if let Some(orn_id) = &layout.scene_break_asset
+        && let Some(pa) = prepared_assets.get(orn_id)
+    {
+        let height_pt = layout.scene_break_height_mm.clamp(4.0, 35.0) * (72.0 / 25.4);
+        let slot_h = (height_pt / lead).ceil().max(1.0) * lead;
+        let _ = writeln!(
+            out,
+            "#block(breakable: false, sticky: {sticky}, width: 100%, height: {slot_h:.3}pt, above: {pad:.3}pt, below: {pad:.3}pt)[#align(center + horizon)[#image(\"{}\", width: 100%, height: {height_pt:.2}pt, fit: \"contain\")]]\n",
+            escape_typst_string(&pa.vpath),
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "#block(breakable: false, sticky: {sticky}, width: 100%, height: {lead:.3}pt, above: {pad:.3}pt, below: {pad:.3}pt)[#set par(first-line-indent: 0pt, justify: false)\n#align(center + horizon)[{}]]\n",
+            escape_typst_markup(&layout.scene_break_glyph)
+        );
     }
 }
 

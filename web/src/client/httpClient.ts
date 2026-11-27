@@ -449,7 +449,7 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async getAssetBytes(
     assetId: string,
-    category?: 'initials' | 'ornaments',
+    category?: 'initials' | 'ornaments' | 'pages',
   ): Promise<AssetBinary> {
     const catQuery = category ? `&category=${encodeURIComponent(category)}` : '';
     const resp = await fetch(
@@ -659,7 +659,7 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async registerCraftAsset(
-    category: 'initials' | 'ornaments',
+    category: 'initials' | 'ornaments' | 'pages',
     assetId: string,
     filename: string,
     bytes: Uint8Array,
@@ -677,19 +677,20 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async listLocalAssets(): Promise<LocalAssetListing> {
     const res = await this.callTool<{
-      library: { fonts: string[]; initials: string[]; ornaments: string[] };
+      library: { fonts: string[]; initials: string[]; ornaments: string[]; pages?: string[] };
       loaded_font_families: string[];
     }>('local_assets', { action: 'list' });
     return {
       fonts: res.library.fonts ?? [],
       initials: res.library.initials ?? [],
       ornaments: res.library.ornaments ?? [],
+      pages: res.library.pages ?? [],
       loaded_font_families: res.loaded_font_families ?? [],
     };
   }
 
   async removeLocalAsset(
-    category: 'fonts' | 'initials' | 'ornaments',
+    category: 'fonts' | 'initials' | 'ornaments' | 'pages',
     assetId: string,
   ): Promise<boolean> {
     const res = await this.callTool<{ removed: boolean }>('local_assets', {
@@ -698,6 +699,49 @@ export class LocalHttpQuireClient implements QuireClient {
       asset_id: assetId,
     });
     return res.removed;
+  }
+
+  async saveCustomThemeCss(
+    cssText: string,
+  ): Promise<{ custom_theme_css_present: boolean; custom_theme_css_path?: string }> {
+    const resp = await fetch(`${this.baseUrl}/api/theme.css`, {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'text/css; charset=utf-8' }),
+      body: cssText,
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      error?: string;
+      custom_theme_css_present?: boolean;
+      custom_theme_css_path?: string;
+    };
+    if (!resp.ok) {
+      throw new Error(data.error ?? `Failed to save theme.css (${resp.status})`);
+    }
+    this.info = {
+      ...this.info,
+      customThemeCssPresent: true,
+      customThemeCssPath: data.custom_theme_css_path ?? this.info.customThemeCssPath,
+    };
+    return {
+      custom_theme_css_present: Boolean(data.custom_theme_css_present ?? true),
+      custom_theme_css_path: data.custom_theme_css_path,
+    };
+  }
+
+  async deleteCustomThemeCss(): Promise<boolean> {
+    const resp = await fetch(`${this.baseUrl}/api/theme.css`, {
+      method: 'DELETE',
+      headers: this.headers(),
+    });
+    const data = (await resp.json().catch(() => ({}))) as { error?: string; removed?: boolean };
+    if (!resp.ok) {
+      throw new Error(data.error ?? `Failed to reset theme.css (${resp.status})`);
+    }
+    this.info = {
+      ...this.info,
+      customThemeCssPresent: false,
+    };
+    return Boolean(data.removed);
   }
 
   async listBookshelf(): Promise<BookshelfEntry[]> {

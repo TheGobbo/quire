@@ -16,6 +16,7 @@ import { EditToolPanel } from '@/features/panels/EditToolPanel';
 import { ExportPreflightDialog } from '@/features/panels/ExportPreflightDialog';
 import { ImagesDialog } from '@/features/panels/ImagesDialog';
 import { InspectorDrawer } from '@/features/panels/InspectorDrawer';
+import { PageDesignDialog } from '@/features/panels/PageDesignDialog';
 import { SettingsDialog } from '@/features/panels/SettingsDialog';
 import { SplitDialogs } from '@/features/panels/SplitDialogs';
 import { SpotlightLayer } from '@/features/panels/SpotlightLayer';
@@ -393,6 +394,7 @@ function StudioShell() {
       )}
 
       <ImagesDialog />
+      <PageDesignDialog />
       <BookshelfDialog />
       <AssetsDialog />
       <SettingsDialog />

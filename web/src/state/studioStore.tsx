@@ -162,6 +162,11 @@ export interface ExportPreflightState {
   kind: 'reading' | 'imposed';
 }
 
+export type PageDesignTarget =
+  | { kind: 'title_page' }
+  | { kind: 'divider_page'; nodeId: number; title: string }
+  | { kind: 'end_page' };
+
 export type CompileState = 'idle' | 'compiling' | 'imposing' | 'ready' | 'error';
 
 export interface StudioState {
@@ -187,6 +192,8 @@ export interface StudioState {
   imagesModalOpen: boolean;
   bookOptionsOpen: boolean;
   imposeOptionsOpen: boolean;
+  signaturesDialogOpen: boolean;
+  pageDesignTarget: PageDesignTarget | null;
   rightToolPanel: RightToolPanel;
   commandPaletteOpen: boolean;
   spotlight: SpotlightTarget | null;
@@ -275,6 +282,8 @@ export interface StudioActions {
   setImagesModalOpen: (open: boolean, focusAssetId?: string | null) => void;
   setBookOptionsOpen: (open: boolean) => void;
   setImposeOptionsOpen: (open: boolean) => void;
+  setSignaturesDialogOpen: (open: boolean) => void;
+  setPageDesignTarget: (target: PageDesignTarget | null) => void;
   setRightToolPanel: (panel: RightToolPanel) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   pulseSpotlight: (selector: string, label?: string) => void;
@@ -388,17 +397,22 @@ export interface StudioActions {
   refreshAssets: () => Promise<void>;
   registerUserFont: (file: File, overwrite?: boolean) => Promise<void>;
   registerCraftAsset: (
-    category: 'initials' | 'ornaments',
+    category: 'initials' | 'ornaments' | 'pages',
     assetId: string,
     file: File,
     overwrite?: boolean,
   ) => Promise<void>;
   registerCraftAssetsBatch: (
-    category: 'initials' | 'ornaments',
+    category: 'initials' | 'ornaments' | 'pages',
     items: Array<{ assetId: string; file: File }>,
     overwrite?: boolean,
   ) => Promise<string[]>;
-  removeLocalAsset: (category: 'fonts' | 'initials' | 'ornaments', assetId: string) => Promise<void>;
+  removeLocalAsset: (
+    category: 'fonts' | 'initials' | 'ornaments' | 'pages',
+    assetId: string,
+  ) => Promise<void>;
+  saveCustomThemeCss: (cssText: string) => Promise<boolean>;
+  deleteCustomThemeCss: () => Promise<boolean>;
 
   refreshBookshelf: () => Promise<void>;
   saveToBookshelf: (projectId?: string, label?: string) => Promise<void>;
@@ -495,8 +509,234 @@ function imposedFilenameSuffix(
   return `${parts.join('-')}.pdf`;
 }
 
+const STRUCTURE_AFFECTING_TYPO_KEYS = new Set<keyof TypographyPatch>([
+  'trim_width_mm',
+  'trim_height_mm',
+  'margin_inner_mm',
+  'margin_outer_mm',
+  'margin_top_mm',
+  'margin_bottom_mm',
+  'font_family',
+  'font_size_pt',
+  'leading_pt',
+  'indent_em',
+  'text_direction',
+  'page_direction',
+  'chapter_start',
+  'chapter_break_space_mm',
+  'chapter_top_space_mm',
+  'include_title_page',
+  'include_end_page',
+  'include_toc',
+  'toc',
+  'title',
+  'subtitle',
+  'author_line',
+  'clear_chapter_overrides',
+  'chapter_overrides',
+  'keep_with_next_blocks',
+]);
+
+function typographyNeedsStructureInspect(patch: TypographyPatch): boolean {
+  return (Object.keys(patch) as Array<keyof TypographyPatch>).some(
+    (k) => patch[k] !== undefined && STRUCTURE_AFFECTING_TYPO_KEYS.has(k),
+  );
+}
+
+function mergeTypographyPatch(base: TypographyPatch, incoming: TypographyPatch): TypographyPatch {
+  const merged: TypographyPatch = { ...base, ...incoming };
+  if (base.toc || incoming.toc) {
+    merged.toc = { ...(base.toc ?? {}), ...(incoming.toc ?? {}) };
+  }
+  if (base.chapter_overrides || incoming.chapter_overrides) {
+    merged.chapter_overrides = {
+      ...(base.chapter_overrides ?? {}),
+      ...(incoming.chapter_overrides ?? {}),
+    };
+  }
+  if (base.keep_with_next_blocks || incoming.keep_with_next_blocks) {
+    merged.keep_with_next_blocks = {
+      ...(base.keep_with_next_blocks ?? {}),
+      ...(incoming.keep_with_next_blocks ?? {}),
+    };
+  }
+  if (base.divider_page_assets || incoming.divider_page_assets) {
+    merged.divider_page_assets = {
+      ...(base.divider_page_assets ?? {}),
+      ...(incoming.divider_page_assets ?? {}),
+    };
+  }
+  return merged;
+}
+
+function applyOptimisticTypography(
+  cur: VolumeSettingsView,
+  patch: TypographyPatch,
+): VolumeSettingsView {
+  const nextLayout = { ...cur.layout };
+  const nextToc = { ...cur.toc };
+  const nextImp = { ...cur.imposition };
+  let nextTitle = cur.title;
+  let nextSubtitle = cur.subtitle;
+  let nextAuthor = cur.author_line;
+
+  if (patch.title !== undefined && patch.title.trim()) nextTitle = patch.title.trim();
+  if (patch.subtitle !== undefined) nextSubtitle = patch.subtitle?.trim() || null;
+  if (patch.author_line !== undefined) nextAuthor = patch.author_line?.trim() || null;
+
+  if (patch.trim_width_mm !== undefined) nextLayout.trim_width_mm = patch.trim_width_mm;
+  if (patch.trim_height_mm !== undefined) nextLayout.trim_height_mm = patch.trim_height_mm;
+  if (patch.margin_inner_mm !== undefined) nextLayout.margin_inner_mm = patch.margin_inner_mm;
+  if (patch.margin_outer_mm !== undefined) nextLayout.margin_outer_mm = patch.margin_outer_mm;
+  if (patch.margin_top_mm !== undefined) nextLayout.margin_top_mm = patch.margin_top_mm;
+  if (patch.margin_bottom_mm !== undefined) nextLayout.margin_bottom_mm = patch.margin_bottom_mm;
+  if (patch.font_family !== undefined) nextLayout.font_family = patch.font_family;
+  if (patch.font_size_pt !== undefined) nextLayout.font_size_pt = patch.font_size_pt;
+  if (patch.leading_pt !== undefined) nextLayout.leading_pt = patch.leading_pt;
+  if (patch.indent_em !== undefined) nextLayout.indent_em = patch.indent_em;
+  if (patch.text_direction !== undefined) nextLayout.text_direction = patch.text_direction;
+  if (patch.page_direction !== undefined) {
+    nextLayout.page_direction = patch.page_direction;
+    nextImp.page_direction = patch.page_direction;
+  }
+  if (patch.chapter_start !== undefined) nextLayout.chapter_start = patch.chapter_start;
+  if (patch.chapter_break_space_mm !== undefined) {
+    nextLayout.chapter_break_space_mm = patch.chapter_break_space_mm;
+  }
+  if (patch.chapter_top_space_mm !== undefined) {
+    nextLayout.chapter_top_space_mm = patch.chapter_top_space_mm;
+  }
+  if (patch.chapter_heading_style !== undefined) {
+    nextLayout.chapter_heading_style = patch.chapter_heading_style;
+  }
+  if (patch.include_title_page !== undefined) {
+    nextLayout.include_title_page = patch.include_title_page;
+  }
+  if (patch.justify !== undefined) nextLayout.justify = patch.justify;
+  if (patch.hyphenate !== undefined) nextLayout.hyphenate = patch.hyphenate;
+  if (patch.widow_orphan_control !== undefined) {
+    nextLayout.widow_orphan_control = patch.widow_orphan_control;
+  }
+  if (patch.running_headers !== undefined) nextLayout.running_headers = patch.running_headers;
+  if (patch.folio_position !== undefined) nextLayout.folio_position = patch.folio_position;
+  if (patch.include_toc !== undefined) nextToc.enabled = patch.include_toc;
+  if (patch.toc) {
+    if (patch.toc.enabled !== undefined) nextToc.enabled = patch.toc.enabled;
+    if (patch.toc.title !== undefined) nextToc.title = patch.toc.title;
+    if (patch.toc.style !== undefined) nextToc.style = patch.toc.style;
+    if (patch.toc.depth !== undefined) nextToc.depth = patch.toc.depth;
+  }
+  if (patch.scene_break_glyph !== undefined) nextLayout.scene_break_glyph = patch.scene_break_glyph;
+  if (patch.scene_break_asset !== undefined) nextLayout.scene_break_asset = patch.scene_break_asset;
+  if (patch.scene_break_height_mm !== undefined) {
+    nextLayout.scene_break_height_mm = patch.scene_break_height_mm;
+  }
+  if (patch.title_page_asset !== undefined) nextLayout.title_page_asset = patch.title_page_asset;
+  if (patch.divider_page_assets) {
+    const nextDivs = { ...(nextLayout.divider_page_assets ?? {}) };
+    for (const [k, v] of Object.entries(patch.divider_page_assets)) {
+      if (v === null) delete nextDivs[k];
+      else nextDivs[k] = v;
+    }
+    nextLayout.divider_page_assets = nextDivs;
+  }
+  if (patch.include_end_page !== undefined) nextLayout.include_end_page = patch.include_end_page;
+  if (patch.end_page_title !== undefined) nextLayout.end_page_title = patch.end_page_title;
+  if (patch.end_page_subtitle !== undefined) nextLayout.end_page_subtitle = patch.end_page_subtitle;
+  if (patch.end_page_asset !== undefined) nextLayout.end_page_asset = patch.end_page_asset;
+  if (patch.drop_cap !== undefined) nextLayout.drop_cap = patch.drop_cap;
+  if (patch.keep_with_next_blocks) {
+    const nextKwn = { ...(nextLayout.keep_with_next_blocks ?? {}) };
+    for (const [k, v] of Object.entries(patch.keep_with_next_blocks)) {
+      if (!v || v.length === 0) delete nextKwn[k];
+      else nextKwn[k] = v;
+    }
+    nextLayout.keep_with_next_blocks = nextKwn;
+  }
+
+  return {
+    ...cur,
+    title: nextTitle,
+    subtitle: nextSubtitle,
+    author_line: nextAuthor,
+    toc: nextToc,
+    layout: nextLayout,
+    imposition: nextImp,
+  };
+}
+
+function mergeImpositionPatch(base: ImpositionPatch, incoming: ImpositionPatch): ImpositionPatch {
+  const merged: ImpositionPatch = { ...base, ...incoming };
+  if (base.sewing_marks || incoming.sewing_marks) {
+    merged.sewing_marks = { ...(base.sewing_marks ?? {}), ...(incoming.sewing_marks ?? {}) };
+  }
+  return merged;
+}
+
+function applyOptimisticImposition(
+  cur: VolumeSettingsView,
+  patch: ImpositionPatch,
+): VolumeSettingsView {
+  const nextImp = { ...cur.imposition };
+  const nextLayout = { ...cur.layout };
+  let nextCaliper = cur.paper_caliper_mm;
+
+  if (patch.sheet_width_mm !== undefined) nextImp.sheet_width_mm = patch.sheet_width_mm;
+  if (patch.sheet_height_mm !== undefined) nextImp.sheet_height_mm = patch.sheet_height_mm;
+  if (patch.format !== undefined) nextImp.format = patch.format;
+  if (patch.sheets_per_signature !== undefined) {
+    nextImp.sheets_per_signature = patch.sheets_per_signature;
+  }
+  if (patch.balance_signatures !== undefined) nextImp.balance_signatures = patch.balance_signatures;
+  if (patch.uniform_signatures !== undefined) nextImp.uniform_signatures = patch.uniform_signatures;
+  if (patch.custom_signatures !== undefined) nextImp.custom_signatures = patch.custom_signatures;
+  if (patch.flip_edge !== undefined) nextImp.flip_edge = patch.flip_edge;
+  if (patch.duplex_mode !== undefined) nextImp.duplex_mode = patch.duplex_mode;
+  if (patch.reverse_manual_backs !== undefined) {
+    nextImp.reverse_manual_backs = patch.reverse_manual_backs;
+  }
+  if (patch.creep_mm !== undefined) nextImp.creep_mm = patch.creep_mm;
+  if (patch.back_offset_x_mm !== undefined) nextImp.back_offset_x_mm = patch.back_offset_x_mm;
+  if (patch.back_offset_y_mm !== undefined) nextImp.back_offset_y_mm = patch.back_offset_y_mm;
+  if (patch.sheet_margin_mm !== undefined) nextImp.sheet_margin_mm = patch.sheet_margin_mm;
+  if (patch.scaling_mode !== undefined) nextImp.scaling_mode = patch.scaling_mode;
+  if (patch.page_positioning !== undefined) nextImp.page_positioning = patch.page_positioning;
+  if (patch.fold_marks !== undefined) nextImp.fold_marks = patch.fold_marks;
+  if (patch.trim_marks !== undefined) nextImp.trim_marks = patch.trim_marks;
+  if (patch.collation_marks !== undefined) nextImp.collation_marks = patch.collation_marks;
+  if (patch.spine_bounds_marks !== undefined) nextImp.spine_bounds_marks = patch.spine_bounds_marks;
+  if (patch.mark_tone !== undefined) nextImp.mark_tone = patch.mark_tone;
+  if (patch.mark_line_style !== undefined) nextImp.mark_line_style = patch.mark_line_style;
+  if (patch.sewing_marks) {
+    nextImp.sewing_marks = {
+      mode: nextImp.sewing_marks?.mode ?? 'none',
+      stations: nextImp.sewing_marks?.stations ?? 5,
+      margin_mm: nextImp.sewing_marks?.margin_mm ?? 15,
+      tape_width_mm: nextImp.sewing_marks?.tape_width_mm ?? 0,
+      style: nextImp.sewing_marks?.style ?? 'crosshair',
+      ...patch.sewing_marks,
+    };
+  }
+  if (patch.page_direction !== undefined) {
+    nextImp.page_direction = patch.page_direction;
+    nextLayout.page_direction = patch.page_direction;
+  }
+  if (patch.blank_placement !== undefined) nextImp.blank_placement = patch.blank_placement;
+  if (patch.front_flyleaves !== undefined) nextImp.front_flyleaves = patch.front_flyleaves;
+  if (patch.back_flyleaves !== undefined) nextImp.back_flyleaves = patch.back_flyleaves;
+  if (patch.page_range !== undefined) nextImp.page_range = patch.page_range;
+  if (patch.paper_caliper_mm !== undefined) nextCaliper = patch.paper_caliper_mm;
+
+  return {
+    ...cur,
+    layout: nextLayout,
+    imposition: nextImp,
+    paper_caliper_mm: nextCaliper,
+  };
+}
+
 export function StudioProvider({ children }: { children: React.ReactNode }) {
-  const { attachNativeThemeCss } = useTheme();
+  const { attachNativeThemeCss, reloadNativeThemeCss } = useTheme();
   const { t } = useI18n();
   const clientRef = useRef<QuireClient | null>(null);
   const toastSeq = useRef(1);
@@ -504,6 +744,16 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const imposeTimerRef = useRef<number | null>(null);
   const imposeSeqRef = useRef(0);
   const previewReqSeqRef = useRef(0);
+  const previewDebounceTimerRef = useRef<number | null>(null);
+  const previewInFlightRef = useRef(false);
+  const previewFollowUpRef = useRef<{ volId: number; nodeId: number | null } | null>(null);
+  const typoPendingPatchRef = useRef<TypographyPatch | null>(null);
+  const typoPendingPreviewRef = useRef(false);
+  const typoInFlightRef = useRef(false);
+  const typoWaitersRef = useRef<Array<() => void>>([]);
+  const impPendingPatchRef = useRef<ImpositionPatch | null>(null);
+  const impInFlightRef = useRef(false);
+  const impWaitersRef = useRef<Array<() => void>>([]);
   const importSeqRef = useRef(0);
   const importQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const pendingReplaceRef = useRef<(() => Promise<void>) | null>(null);
@@ -514,6 +764,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const isPdfRef = useRef(false);
   const bookOptionsOpenRef = useRef(false);
   const imposeOptionsOpenRef = useRef(false);
+  const signaturesDialogOpenRef = useRef(false);
+  const pageDesignTargetRef = useRef<PageDesignTarget | null>(null);
   const imagesModalOpenRef = useRef(false);
   const pendingPreviewRefreshRef = useRef(false);
   const pendingReimposeRef = useRef(false);
@@ -549,6 +801,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [imagesModalOpen, setImagesModalOpenState] = useState(false);
   const [bookOptionsOpen, setBookOptionsOpenState] = useState(false);
   const [imposeOptionsOpen, setImposeOptionsOpenState] = useState(false);
+  const [signaturesDialogOpen, setSignaturesDialogOpenState] = useState(false);
+  const [pageDesignTarget, setPageDesignTargetState] = useState<PageDesignTarget | null>(null);
   const [rightToolPanel, setRightToolPanel] = useState<RightToolPanel>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [spotlight, setSpotlight] = useState<SpotlightTarget | null>(null);
@@ -1190,6 +1444,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener('pagehide', onPageHide);
       if (draftTimerRef.current !== null) window.clearTimeout(draftTimerRef.current);
       if (imposeTimerRef.current !== null) window.clearTimeout(imposeTimerRef.current);
+      if (previewDebounceTimerRef.current !== null) {
+        window.clearTimeout(previewDebounceTimerRef.current);
+      }
       if (spotlightTimerRef.current !== null) window.clearTimeout(spotlightTimerRef.current);
       void clientRef.current?.dispose();
     };
@@ -1569,31 +1826,37 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       const targetView: CanvasViewMode = switchToEdit ? 'edit' : canvasView;
       const compiled = Boolean(compiledPdfBytes && diagnostics);
 
-      // Resolve leaf node for container items so jumping to a Part/Volume lands on its first chapter.
+      // Resolve leaf node for container items (used for Text View & volume membership), while
+      // letting Spread View preview/jump straight to the container's printed half-title divider!
       const summary = structure ? findNodeSummary(structure.tree, nodeId) : null;
-      const leafId =
-        summary && summary.children.length > 0
-          ? (collectLeafIds(summary.children)[0] ?? nodeId)
-          : nodeId;
+      const isContainer = Boolean(summary && summary.children.length > 0);
+      const leafId = isContainer ? (collectLeafIds(summary!.children)[0] ?? nodeId) : nodeId;
+      const dividerMarker = isContainer
+        ? diagnostics?.special_pages?.find(
+            (p) => p.kind === 'divider_page' && p.node_id === nodeId,
+          )
+        : undefined;
       const chapterMetric = diagnostics?.chapters.find((c) => c.node_id === leafId);
+      const targetPage = dividerMarker?.page ?? chapterMetric?.start_page;
 
-      if (targetView === 'spread' && compiled && chapterMetric) {
-        setActiveSpreadPage(chapterMetric.start_page);
+      if (targetView === 'spread' && compiled && targetPage !== undefined) {
+        setActiveSpreadPage(targetPage);
       } else if (targetView === 'imposed') {
-        if (chapterMetric && imposedOutput?.plan) {
+        if (targetPage !== undefined && imposedOutput?.plan) {
           const duplexMode = volumeSettings?.imposition.duplex_mode ?? 'duplex';
           const reverseBacks = volumeSettings?.imposition.reverse_manual_backs ?? true;
-          const loc = sheetLocationForPage(imposedOutput.plan, chapterMetric.start_page);
+          const loc = sheetLocationForPage(imposedOutput.plan, targetPage);
           const sheetIdx = sheetIndexForPage(
             imposedOutput.plan,
-            chapterMetric.start_page,
+            targetPage,
             duplexMode,
             reverseBacks,
           );
+          const labelTitle = dividerMarker?.title ?? chapterMetric?.title ?? summary?.title ?? '';
           if (sheetIdx !== null && loc) {
             setActiveSheetIndex(sheetIdx);
             const side = loc.side === 'back' ? t('canvas.sheetBack') : t('canvas.sheetFront');
-            pushToast('neutral', `${chapterMetric.title} · p. ${chapterMetric.start_page} (Sheet ${loc.sheetNum}, ${side})`);
+            pushToast('neutral', `${labelTitle} · p. ${targetPage} (Sheet ${loc.sheetNum}, ${side})`);
           } else if (loc && (duplexMode === 'fronts_only' || duplexMode === 'backs_only')) {
             const printedSide = duplexMode === 'fronts_only' ? 'front' : 'back';
             const fallbackIdx = encodeOutputSide(
@@ -1610,16 +1873,16 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
               duplexMode === 'fronts_only' ? t('impose.duplexFronts') : t('impose.duplexBacks');
             pushToast(
               'neutral',
-              `${chapterMetric.title} · p. ${chapterMetric.start_page} is on ${omittedLabel} (omitted in ${modeLabel}) — showing Sheet ${loc.sheetNum} ${shownLabel}`,
+              `${labelTitle} · p. ${targetPage} is on ${omittedLabel} (omitted in ${modeLabel}) — showing Sheet ${loc.sheetNum} ${shownLabel}`,
             );
           } else if (volumeSettings?.imposition.page_range) {
             pushToast(
               'neutral',
-              `${chapterMetric.title} · p. ${chapterMetric.start_page} is outside the active page range (${volumeSettings.imposition.page_range})`,
+              `${labelTitle} · p. ${targetPage} is outside the active page range (${volumeSettings.imposition.page_range})`,
             );
           }
         } else {
-          // Not compiled/imposed yet: switch to Spread so the chapter is visibly shown.
+          // Not compiled/imposed yet: switch to Spread so the chapter/divider is visibly shown.
           setCanvasView('spread');
         }
       }
@@ -1630,8 +1893,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       }
       const isExcludedLeaf = assignedIds.size > 0 && !assignedIds.has(leafId);
 
+      const previewTargetId = isContainer ? nodeId : leafId;
       const previewIt =
-        (targetView === 'spread' || (targetView === 'imposed' && !chapterMetric)) &&
+        (targetView === 'spread' || (targetView === 'imposed' && targetPage === undefined)) &&
         (!compiled || isExcludedLeaf);
       await withBusy(previewIt ? t('busy.preview') : t('busy.openChapter'), async () => {
         await runAction(async (client) => {
@@ -1643,7 +1907,13 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         const gen = projectGenRef.current;
         try {
           const previewPages = MEMORY_PROFILE_LIMITS[memoryProfileRef.current].previewPages;
-          const prev = await client.previewChapterSvg(activeVolumeId, leafId, previewPages, 0, true);
+          const prev = await client.previewChapterSvg(
+            activeVolumeId,
+            previewTargetId,
+            isContainer ? 1 : previewPages,
+            0,
+            true,
+          );
           if (reqSeq === previewReqSeqRef.current && gen === projectGenRef.current) {
             setChapterPreview(prev);
             setPreviewSpreadPage((prev.page_offset ?? 0) + 1);
@@ -1710,8 +1980,87 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     });
   }, [activeChapter, runAction]);
 
+  const refreshQuickPreview = useCallback(async (volId: number, nodeId: number | null) => {
+    const client = clientRef.current;
+    if (!client || isPdfRef.current) return;
+    if (previewDebounceTimerRef.current !== null) {
+      window.clearTimeout(previewDebounceTimerRef.current);
+      previewDebounceTimerRef.current = null;
+    }
+    if (previewInFlightRef.current) {
+      previewFollowUpRef.current = { volId, nodeId };
+      return;
+    }
+    previewInFlightRef.current = true;
+    let nextReq: { volId: number; nodeId: number | null } | null = { volId, nodeId };
+    try {
+      while (nextReq) {
+        const current = nextReq;
+        nextReq = null;
+        const reqSeq = ++previewReqSeqRef.current;
+        const gen = projectGenRef.current;
+        try {
+          const previewPages = MEMORY_PROFILE_LIMITS[memoryProfileRef.current].previewPages;
+          const prev = await client.previewChapterSvg(
+            current.volId,
+            current.nodeId ?? undefined,
+            previewPages,
+            0,
+            true,
+          );
+          if (reqSeq === previewReqSeqRef.current && gen === projectGenRef.current) {
+            setChapterPreview(prev);
+            const start = (prev.page_offset ?? 0) + 1;
+            const end = start + Math.max(1, prev.svgs?.length ?? prev.rendered_pages ?? 1) - 1;
+            setPreviewSpreadPage((cur) => Math.max(start, Math.min(cur, end)));
+          }
+        } catch {
+          // Keep settings applied even if selected node cannot preview yet.
+        }
+        if (previewFollowUpRef.current) {
+          nextReq = previewFollowUpRef.current;
+          previewFollowUpRef.current = null;
+        }
+      }
+    } finally {
+      previewInFlightRef.current = false;
+    }
+  }, []);
+
+  const setPageDesignTarget = useCallback(
+    (target: PageDesignTarget | null) => {
+      const wasOpen = pageDesignTargetRef.current !== null;
+      pageDesignTargetRef.current = target;
+      setPageDesignTargetState(target);
+      if (wasOpen && target === null && pendingPreviewRefreshRef.current) {
+        pendingPreviewRefreshRef.current = false;
+        void refreshQuickPreview(activeVolumeIdRef.current, selectedNodeIdRef.current);
+      }
+    },
+    [refreshQuickPreview],
+  );
+
   const jumpToPageChapter = useCallback(
     async (pageNumber: number) => {
+      const special = diagnostics?.special_pages?.find((sp) => sp.page === pageNumber);
+      if (special) {
+        if (special.kind === 'title_page') {
+          setPageDesignTarget({ kind: 'title_page' });
+          return;
+        }
+        if (special.kind === 'divider_page' && special.node_id !== undefined) {
+          setPageDesignTarget({
+            kind: 'divider_page',
+            nodeId: special.node_id,
+            title: special.title,
+          });
+          return;
+        }
+        if (special.kind === 'end_page') {
+          setPageDesignTarget({ kind: 'end_page' });
+          return;
+        }
+      }
       const match = diagnostics?.chapters.find(
         (c) => pageNumber >= c.start_page && pageNumber <= c.end_page,
       );
@@ -1719,26 +2068,21 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         await selectNode(match.node_id, true);
       }
     },
-    [diagnostics, selectNode],
+    [diagnostics, selectNode, setPageDesignTarget],
   );
 
-  const refreshQuickPreview = useCallback(async (volId: number, nodeId: number | null) => {
-    const client = clientRef.current;
-    if (!client || isPdfRef.current) return;
-    const reqSeq = ++previewReqSeqRef.current;
-    const gen = projectGenRef.current;
-    try {
-      const previewPages = MEMORY_PROFILE_LIMITS[memoryProfileRef.current].previewPages;
-      const prev = await client.previewChapterSvg(volId, nodeId ?? undefined, previewPages, 0, true);
-      if (reqSeq !== previewReqSeqRef.current || gen !== projectGenRef.current) return;
-      setChapterPreview(prev);
-      const start = (prev.page_offset ?? 0) + 1;
-      const end = start + Math.max(1, prev.svgs?.length ?? prev.rendered_pages ?? 1) - 1;
-      setPreviewSpreadPage((cur) => Math.max(start, Math.min(cur, end)));
-    } catch {
-      // Keep settings applied even if selected node cannot preview yet.
-    }
-  }, []);
+  const scheduleQuickPreview = useCallback(
+    (volId: number, nodeId: number | null, delayMs = 140) => {
+      if (previewDebounceTimerRef.current !== null) {
+        window.clearTimeout(previewDebounceTimerRef.current);
+      }
+      previewDebounceTimerRef.current = window.setTimeout(() => {
+        previewDebounceTimerRef.current = null;
+        void refreshQuickPreview(volId, nodeId);
+      }, delayMs);
+    },
+    [refreshQuickPreview],
+  );
 
   const loadPreviewWindow = useCallback(
     async (pageOffset: number, opts?: { maxPages?: number; targetSpreadPage?: number }) => {
@@ -1846,7 +2190,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     (open: boolean) => {
       imposeOptionsOpenRef.current = open;
       setImposeOptionsOpenState(open);
-      if (!open) {
+      if (!open && !signaturesDialogOpenRef.current) {
         if (pendingPreviewRefreshRef.current) {
           pendingPreviewRefreshRef.current = false;
           void refreshQuickPreview(activeVolumeIdRef.current, selectedNodeIdRef.current);
@@ -1863,82 +2207,203 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     [refreshQuickPreview, scheduleAutoImpose],
   );
 
+  const setSignaturesDialogOpen = useCallback(
+    (open: boolean) => {
+      signaturesDialogOpenRef.current = open;
+      setSignaturesDialogOpenState(open);
+      if (!open && !imposeOptionsOpenRef.current) {
+        if (pendingReimposeRef.current) {
+          pendingReimposeRef.current = false;
+          if (canvasViewRef.current === 'imposed' || imposedOutputRef.current !== null) {
+            const caliper = volumeSettingsRef.current?.paper_caliper_mm ?? 0.105;
+            scheduleAutoImpose(activeVolumeIdRef.current, caliper, 0);
+          }
+        }
+      }
+    },
+    [scheduleAutoImpose],
+  );
+
   const updateTypography = useCallback(
     async (patch: TypographyPatch, autoPreview = true) => {
-      await runAction(async (client) => {
-        const updated = await client.setTypography(activeVolumeId, patch);
-        setVolumeSettings(updated);
-        const report = await client.inspectStructure(0, treeLimit);
-        setStructure(report);
-        markUnsaved();
-        scheduleDraftSnapshot(report.title, report.asset_bytes);
-        if (bookOptionsOpenRef.current) {
-          // Keep the background canvas calm while editing inside Book Options; flush once on close.
-          pendingPreviewRefreshRef.current = true;
-          await invalidateCompiled(false, activeVolumeId, selectedNodeId);
-        } else {
-          await invalidateCompiled(autoPreview, activeVolumeId, selectedNodeId);
+      // 1. Apply immediate optimistic UI update so rapid toggles & steppers never lag or snap back.
+      setVolumeSettings((cur) => (cur ? applyOptimisticTypography(cur, patch) : cur));
+
+      // 2. Coalesce rapid successive patches (latest-wins) into a single-flight engine queue.
+      typoPendingPatchRef.current = typoPendingPatchRef.current
+        ? mergeTypographyPatch(typoPendingPatchRef.current, patch)
+        : patch;
+      if (autoPreview) {
+        typoPendingPreviewRef.current = true;
+      }
+
+      if (typoInFlightRef.current) {
+        return new Promise<void>((resolve) => {
+          typoWaitersRef.current.push(resolve);
+        });
+      }
+
+      typoInFlightRef.current = true;
+      const startGen = projectGenRef.current;
+      try {
+        while (typoPendingPatchRef.current !== null) {
+          if (projectGenRef.current !== startGen) {
+            typoPendingPatchRef.current = null;
+            typoPendingPreviewRef.current = false;
+            break;
+          }
+          const nextPatch = typoPendingPatchRef.current;
+          typoPendingPatchRef.current = null;
+          const wantPreview = typoPendingPreviewRef.current;
+          typoPendingPreviewRef.current = false;
+          const volId = activeVolumeIdRef.current;
+
+          await runAction(async (client) => {
+            const updated = await client.setTypography(volId, nextPatch);
+            if (projectGenRef.current !== startGen) return;
+
+            // Keep optimistic UI smooth if newer clicks already arrived while this RPC was in flight.
+            if (typoPendingPatchRef.current === null) {
+              setVolumeSettings(updated);
+            }
+            const needsInspect =
+              typoPendingPatchRef.current === null &&
+              (typographyNeedsStructureInspect(nextPatch) ||
+                (structureRef.current?.undo_depth ?? 0) === 0);
+            if (needsInspect) {
+              const report = await client.inspectStructure(0, treeLimit);
+              if (projectGenRef.current !== startGen) return;
+              setStructure(report);
+              scheduleDraftSnapshot(report.title, report.asset_bytes);
+            } else if (structureRef.current) {
+              const curStruct = structureRef.current;
+              setStructure({
+                ...curStruct,
+                undo_depth: curStruct.undo_depth + 1,
+                redo_depth: 0,
+              });
+              scheduleDraftSnapshot(curStruct.title, curStruct.asset_bytes);
+            }
+            markUnsaved();
+
+            setCompileState('idle');
+            setDiagnostics(null);
+            setCompiledPdfBytes(null);
+            setImposedOutput(null);
+
+            if (bookOptionsOpenRef.current || pageDesignTargetRef.current !== null) {
+              // Keep the background canvas calm while editing inside Book Options / Page Design; flush once on close.
+              pendingPreviewRefreshRef.current = true;
+            } else if (wantPreview && typoPendingPatchRef.current === null) {
+              scheduleQuickPreview(volId, selectedNodeIdRef.current, 140);
+            }
+          });
         }
-      });
+      } finally {
+        typoInFlightRef.current = false;
+        const waiters = typoWaitersRef.current.splice(0);
+        for (const w of waiters) w();
+      }
     },
-    [activeVolumeId, selectedNodeId, treeLimit, runAction, markUnsaved, scheduleDraftSnapshot, invalidateCompiled],
+    [treeLimit, runAction, markUnsaved, scheduleDraftSnapshot, scheduleQuickPreview],
   );
 
   const updateImposition = useCallback(
     async (patch: ImpositionPatch) => {
-      await runAction(async (client) => {
-        const updated = await client.setImposition(activeVolumeId, patch);
-        setVolumeSettings(updated);
-        const report = await client.inspectStructure(0, treeLimit);
-        setStructure(report);
-        markUnsaved();
-        scheduleDraftSnapshot(report.title, report.asset_bytes);
+      // 1. Immediate optimistic UI state so switches & steppers feel instant.
+      setVolumeSettings((cur) => (cur ? applyOptimisticImposition(cur, patch) : cur));
 
-        if (patch.page_direction !== undefined && report.source_kind !== 'pdf') {
-          if (imposeOptionsOpenRef.current) {
-            pendingPreviewRefreshRef.current = true;
-            await invalidateCompiled(false, activeVolumeId, selectedNodeId);
-          } else {
-            await invalidateCompiled(true, activeVolumeId, selectedNodeId);
+      // 2. Coalesce rapid patches into a single-flight engine queue.
+      impPendingPatchRef.current = impPendingPatchRef.current
+        ? mergeImpositionPatch(impPendingPatchRef.current, patch)
+        : patch;
+
+      if (impInFlightRef.current) {
+        return new Promise<void>((resolve) => {
+          impWaitersRef.current.push(resolve);
+        });
+      }
+
+      impInFlightRef.current = true;
+      const startGen = projectGenRef.current;
+      try {
+        while (impPendingPatchRef.current !== null) {
+          if (projectGenRef.current !== startGen) {
+            impPendingPatchRef.current = null;
+            break;
           }
-          return;
-        }
+          const nextPatch = impPendingPatchRef.current;
+          impPendingPatchRef.current = null;
+          const volId = activeVolumeIdRef.current;
 
-        const shouldAutoImpose =
-          canvasViewRef.current === 'imposed' || imposedOutputRef.current !== null;
-        if (!shouldAutoImpose) {
-          setImposedOutput(null);
-          // Sync StatusBar signature plan & spine estimate immediately when already compiled.
-          const estVol = report.volumes.find((v) => v.volume_id === activeVolumeId);
-          if (estVol) {
-            setDiagnostics((prev) => {
-              if (!prev) return prev;
-              const estPlan = estVol.estimated_signature_plan;
-              const nextSpine =
-                Math.round(((estPlan.padded_pages / 2) * updated.paper_caliper_mm) * 10) / 10;
-              return {
-                ...prev,
-                signature_plan: estPlan,
-                estimated_spine_mm: nextSpine,
-              };
-            });
-          }
-          return;
-        }
+          await runAction(async (client) => {
+            const updated = await client.setImposition(volId, nextPatch);
+            if (projectGenRef.current !== startGen) return;
 
-        if (imposeOptionsOpenRef.current) {
-          // Keep the background sheet calm while tweaking options in the dialog; re-impose once on close.
-          pendingReimposeRef.current = true;
-          return;
-        }
+            if (impPendingPatchRef.current === null) {
+              setVolumeSettings(updated);
+            }
+            const report = await client.inspectStructure(0, treeLimit);
+            if (projectGenRef.current !== startGen) return;
+            setStructure(report);
+            markUnsaved();
+            scheduleDraftSnapshot(report.title, report.asset_bytes);
 
-        // Coalesce rapid clicks/steppers and re-impose in place without wiping the sheet stage.
-        scheduleAutoImpose(activeVolumeId, updated.paper_caliper_mm, 160);
-      });
+            const modalDeferred =
+              imposeOptionsOpenRef.current || signaturesDialogOpenRef.current;
+
+            if (nextPatch.page_direction !== undefined && report.source_kind !== 'pdf') {
+              if (modalDeferred) {
+                pendingPreviewRefreshRef.current = true;
+                await invalidateCompiled(false, volId, selectedNodeIdRef.current);
+              } else {
+                await invalidateCompiled(true, volId, selectedNodeIdRef.current);
+              }
+              return;
+            }
+
+            // Always keep diagnostics signature_plan synced so Signatures Map Dialog updates live
+            // without triggering a background PDF re-impose flicker.
+            const estVol = report.volumes.find((v) => v.volume_id === volId);
+            if (estVol) {
+              setDiagnostics((prev) => {
+                if (!prev) return prev;
+                const estPlan = estVol.estimated_signature_plan;
+                const nextSpine =
+                  Math.round(((estPlan.padded_pages / 2) * updated.paper_caliper_mm) * 10) / 10;
+                return {
+                  ...prev,
+                  signature_plan: estPlan,
+                  estimated_spine_mm: nextSpine,
+                };
+              });
+            }
+
+            const shouldAutoImpose =
+              canvasViewRef.current === 'imposed' || imposedOutputRef.current !== null;
+            if (!shouldAutoImpose) {
+              setImposedOutput(null);
+              return;
+            }
+
+            if (modalDeferred) {
+              // Keep the background sheet calm while tweaking options in Impose Options or Signatures Map; re-impose once on close.
+              pendingReimposeRef.current = true;
+              return;
+            }
+
+            if (impPendingPatchRef.current === null) {
+              scheduleAutoImpose(volId, updated.paper_caliper_mm, 160);
+            }
+          });
+        }
+      } finally {
+        impInFlightRef.current = false;
+        const waiters = impWaitersRef.current.splice(0);
+        for (const w of waiters) w();
+      }
     },
     [
-      activeVolumeId,
-      selectedNodeId,
       treeLimit,
       runAction,
       markUnsaved,
@@ -2513,7 +2978,12 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   );
 
   const registerCraftAsset = useCallback(
-    async (category: 'initials' | 'ornaments', assetId: string, file: File, overwrite = true) => {
+    async (
+      category: 'initials' | 'ornaments' | 'pages',
+      assetId: string,
+      file: File,
+      overwrite = true,
+    ) => {
       await runAction(async (client) => {
         const bytes = new Uint8Array(await file.arrayBuffer());
         await client.registerCraftAsset(category, assetId, file.name, bytes, overwrite);
@@ -2529,7 +2999,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
 
   const registerCraftAssetsBatch = useCallback(
     async (
-      category: 'initials' | 'ornaments',
+      category: 'initials' | 'ornaments' | 'pages',
       items: Array<{ assetId: string; file: File }>,
       overwrite = true,
     ): Promise<string[]> => {
@@ -2567,7 +3037,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   );
 
   const removeLocalAsset = useCallback(
-    async (category: 'fonts' | 'initials' | 'ornaments', assetId: string) => {
+    async (category: 'fonts' | 'initials' | 'ornaments' | 'pages', assetId: string) => {
       await runAction(async (client) => {
         if (!client.removeLocalAsset) return;
         await client.removeLocalAsset(category, assetId);
@@ -2577,6 +3047,41 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     },
     [runAction, pushToast],
   );
+
+  const saveCustomThemeCss = useCallback(
+    async (cssText: string): Promise<boolean> => {
+      const res = await runAction(async (client) => {
+        if (!client.saveCustomThemeCss) return false;
+        const info = await client.saveCustomThemeCss(cssText);
+        setRuntime((prev) =>
+          prev
+            ? {
+                ...prev,
+                customThemeCssPresent: info.custom_theme_css_present,
+                customThemeCssPath: info.custom_theme_css_path ?? prev.customThemeCssPath,
+              }
+            : prev,
+        );
+        reloadNativeThemeCss();
+        pushToast('ok', 'Applied custom theme.css');
+        return true;
+      });
+      return res === true;
+    },
+    [runAction, reloadNativeThemeCss, pushToast],
+  );
+
+  const deleteCustomThemeCss = useCallback(async (): Promise<boolean> => {
+    const res = await runAction(async (client) => {
+      if (!client.deleteCustomThemeCss) return false;
+      await client.deleteCustomThemeCss();
+      setRuntime((prev) => (prev ? { ...prev, customThemeCssPresent: false } : prev));
+      reloadNativeThemeCss();
+      pushToast('neutral', 'Reset custom theme.css to defaults');
+      return true;
+    });
+    return res === true;
+  }, [runAction, reloadNativeThemeCss, pushToast]);
 
   const refreshBookshelf = useCallback(async () => {
     await runAction(async (client) => {
@@ -2938,6 +3443,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       imagesModalOpen,
       bookOptionsOpen,
       imposeOptionsOpen,
+      signaturesDialogOpen,
+      pageDesignTarget,
       rightToolPanel,
       commandPaletteOpen,
       spotlight,
@@ -3003,6 +3510,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       setImagesModalOpen,
       setBookOptionsOpen,
       setImposeOptionsOpen,
+      setSignaturesDialogOpen,
+      setPageDesignTarget,
       setRightToolPanel,
       setCommandPaletteOpen,
       pulseSpotlight,
@@ -3075,6 +3584,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       registerCraftAsset,
       registerCraftAssetsBatch,
       removeLocalAsset,
+      saveCustomThemeCss,
+      deleteCustomThemeCss,
       refreshBookshelf,
       saveToBookshelf,
       openFromBookshelf,
@@ -3105,6 +3616,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       imagesModalOpen,
       bookOptionsOpen,
       imposeOptionsOpen,
+      signaturesDialogOpen,
+      pageDesignTarget,
       rightToolPanel,
       commandPaletteOpen,
       spotlight,
@@ -3171,6 +3684,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       setImagesModalOpen,
       setBookOptionsOpen,
       setImposeOptionsOpen,
+      setSignaturesDialogOpen,
+      setPageDesignTarget,
       pulseSpotlight,
       clearSpotlight,
       requestExportPdf,
@@ -3223,6 +3738,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       registerCraftAsset,
       registerCraftAssetsBatch,
       removeLocalAsset,
+      saveCustomThemeCss,
+      deleteCustomThemeCss,
       refreshBookshelf,
       saveToBookshelf,
       openFromBookshelf,

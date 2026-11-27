@@ -179,6 +179,35 @@ fn run_mcp_config(args: &[String]) -> Result<(), String> {
             .join("\n")
     };
 
+    let codex_toml = if let Some(ref tok) = token {
+        format!(
+            "[mcp_servers.quire]\nurl = \"{http_url}\"\nhttp_headers = {{ Authorization = \"Bearer {tok}\" }}"
+        )
+    } else {
+        format!("[mcp_servers.quire]\nurl = \"{http_url}\"")
+    };
+    let antigravity_json = serde_json::to_string_pretty(&if let Some(ref tok) = token {
+        serde_json::json!({
+            "mcpServers": {
+                "quire": {
+                    "serverUrl": http_url,
+                    "headers": {
+                        "Authorization": format!("Bearer {tok}")
+                    }
+                }
+            }
+        })
+    } else {
+        serde_json::json!({
+            "mcpServers": {
+                "quire": {
+                    "serverUrl": http_url
+                }
+            }
+        })
+    })
+    .map_err(|e| e.to_string())?;
+
     println!("=== Quire v{QUIRE_VERSION} MCP Client Setup ===\n");
     let token_flag = token
         .as_deref()
@@ -188,7 +217,18 @@ fn run_mcp_config(args: &[String]) -> Result<(), String> {
         "1) Streamable HTTP (run `quire serve{} --port {port}{token_flag}` first):",
         if lan { " --lan" } else { "" }
     );
-    println!("   Claude Code CLI (available in all projects via --scope user):");
+    println!("   Codex CLI (recommended):");
+    if token.is_some() {
+        println!("     # Add to ~/.codex/config.toml:");
+        println!("{}", indent_json(&codex_toml));
+    } else {
+        println!("     codex mcp add quire --url {http_url}");
+        println!("     # Or add to ~/.codex/config.toml:");
+        println!("{}", indent_json(&codex_toml));
+    }
+    println!("\n   Antigravity (~/.gemini/antigravity/mcp_config.json):");
+    println!("{}", indent_json(&antigravity_json));
+    println!("\n   Claude Code CLI (available in all projects via --scope user):");
     if let Some(ref tok) = token {
         println!(
             "     claude mcp add --scope user --transport http --header \"Authorization: Bearer {tok}\" quire {http_url}"
@@ -197,7 +237,7 @@ fn run_mcp_config(args: &[String]) -> Result<(), String> {
         println!("     claude mcp add --scope user --transport http quire {http_url}");
     }
     println!("     # Remove later: claude mcp remove --scope user quire\n");
-    println!("   JSON config (Claude Desktop / Cursor / T3 Code / generic MCP client):");
+    println!("   Generic JSON (Claude Desktop / Cursor / T3 Code / generic MCP client):");
     println!("{}", indent_json(&http_json));
     println!("\n   LAN file upload helper (returns `upload_id` for `import_source`):");
     if let Some(ref tok) = token {
@@ -209,10 +249,12 @@ fn run_mcp_config(args: &[String]) -> Result<(), String> {
     }
 
     println!("2) Local stdio (no background server needed):");
+    println!("   Codex CLI:");
+    println!("     codex mcp add quire -- \"{exe}\" mcp\n");
     println!("   Claude Code CLI (available in all projects via --scope user):");
     println!("     claude mcp add --scope user quire -- \"{exe}\" mcp");
     println!("     # Remove later: claude mcp remove --scope user quire\n");
-    println!("   JSON config:");
+    println!("   Generic JSON:");
     println!("{}", indent_json(&stdio_json));
     Ok(())
 }

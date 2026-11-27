@@ -1,11 +1,13 @@
-import { Check, Image as ImageIcon, Link2, Trash2 } from '@/ui/icons';
-import { useEffect, useRef, useState } from 'react';
+import { Check, Image as ImageIcon, Link2, Sparkles, Trash2 } from '@/ui/icons';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
+import { findNodeSummary } from '@/state/structureTree';
 import { useStudio } from '@/state/studioStore';
 import { QButton, QCheckbox, QTextarea, scrollElementIntoContainer } from '@/ui';
 import styles from '@/components/studio.module.css';
 
 const EDITABLE_KINDS = new Set(['paragraph', 'heading']);
+const KEEP_WITH_NEXT_KINDS = new Set(['paragraph', 'heading', 'scene_break']);
 
 function parseImageBlockText(text: string): { assetId: string | null; caption: string | null } {
   const m = /^\[Image:\s*([^\]]+)\](?:\s*(?:—|-)\s*(.*)|\s*\(alt:\s*(.*)\))?$/s.exec(text.trim());
@@ -19,18 +21,27 @@ function parseImageBlockText(text: string): { assetId: string | null; caption: s
 export function TextEditView() {
   const { t, formatNumber } = useI18n();
   const {
+    structure,
+    selectedNodeId,
     activeChapter,
     volumeSettings,
     focusedBlock,
     textDrafts,
     setTextDraft,
     setImagesModalOpen,
+    setPageDesignTarget,
     editBlock,
     deleteBlock,
     deleteBlocks,
     toggleKeepWithNext,
     loadMoreBlocks,
   } = useStudio();
+
+  const selectedContainer = useMemo(() => {
+    if (!structure || selectedNodeId === null) return null;
+    const node = findNodeSummary(structure.tree, selectedNodeId);
+    return node && node.children.length > 0 ? node : null;
+  }, [structure, selectedNodeId]);
 
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(new Set());
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -85,6 +96,28 @@ export function TextEditView() {
       data-testid="text-edit-view"
     >
       <div className={styles.editorContainer}>
+        {selectedContainer && (
+          <div className={`${styles.banner} ${styles.inlineBanner}`} style={{ marginBottom: 10 }}>
+            <span>
+              <strong>{selectedContainer.title}</strong> prints as a half-title divider page (showing
+              its first chapter below).
+            </span>
+            <QButton
+              variant="secondary"
+              size="xs"
+              icon={<Sparkles size={12} />}
+              onClick={() =>
+                setPageDesignTarget({
+                  kind: 'divider_page',
+                  nodeId: selectedContainer.id,
+                  title: selectedContainer.title,
+                })
+              }
+            >
+              Customize Divider…
+            </QButton>
+          </div>
+        )}
         <div className={styles.editorHeader}>
           <h2 className={styles.editorTitle} title={activeChapter.title}>
             {activeChapter.title}
@@ -171,7 +204,7 @@ export function TextEditView() {
                       {t('common.save')}
                     </QButton>
                   )}
-                  {block.kind === 'paragraph' && (
+                  {KEEP_WITH_NEXT_KINDS.has(block.kind) && (
                     <QButton
                       variant={keepWithNextSet.has(block.index) ? 'secondary' : 'ghost'}
                       size="xs"

@@ -18,6 +18,7 @@ pub struct LocalAssetListing {
     pub fonts: Vec<String>,
     pub initials: Vec<String>,
     pub ornaments: Vec<String>,
+    pub pages: Vec<String>,
 }
 
 /// Maximum size for an optional Local Native user-supplied `theme.css` override (256 KiB).
@@ -84,6 +85,46 @@ pub(crate) fn read_custom_theme_css_from(path: &Path) -> Result<Option<Vec<u8>>,
     Ok(Some(bytes))
 }
 
+/// Writes a user-supplied `theme.css` override (UTF-8, capped at `MAX_CUSTOM_THEME_CSS_BYTES`,
+/// refusing symlinks).
+pub(crate) fn write_custom_theme_css_to(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() > MAX_CUSTOM_THEME_CSS_BYTES {
+        return Err(format!(
+            "custom theme.css exceeds maximum size of {} bytes",
+            MAX_CUSTOM_THEME_CSS_BYTES
+        ));
+    }
+    std::str::from_utf8(bytes)
+        .map_err(|_| "custom theme.css must be valid UTF-8 text".to_string())?;
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && !meta.file_type().is_file()
+    {
+        return Err("refusing to overwrite non-regular file at theme.css path".into());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create theme directory: {e}"))?;
+    }
+    let tmp = path.with_extension("css.tmp");
+    fs::write(&tmp, bytes).map_err(|e| format!("write theme.css: {e}"))?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("commit theme.css: {e}")
+    })
+}
+
+/// Removes a custom `theme.css` override if present (refusing symlinks).
+pub(crate) fn delete_custom_theme_css_at(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => {
+            fs::remove_file(path).map_err(|e| format!("remove custom theme CSS: {e}"))?;
+            Ok(true)
+        }
+        Ok(_) => Err("refusing to remove non-regular file at theme.css path".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("stat custom theme CSS: {e}")),
+    }
+}
+
 /// Persistent local asset library root (`$QUIRE_DATA_DIR/assets`, `$XDG_DATA_HOME/quire/assets`,
 /// or `~/.local/share/quire/assets`).
 pub fn local_asset_root() -> PathBuf {
@@ -117,7 +158,7 @@ pub fn load_local_craft_assets(session: &mut QuireSession) -> usize {
 
 pub(crate) fn load_local_craft_assets_from(root: &Path, session: &mut QuireSession) -> usize {
     let mut loaded = 0usize;
-    for category in ["initials", "ornaments"] {
+    for category in ["initials", "ornaments", "pages"] {
         let dir = root.join(category);
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
@@ -379,6 +420,7 @@ pub fn list_local_assets() -> LocalAssetListing {
         fonts: list_dir_names(&root.join("fonts")),
         initials: list_dir_stems(&root.join("initials")),
         ornaments: list_dir_stems(&root.join("ornaments")),
+        pages: list_dir_stems(&root.join("pages")),
     }
 }
 
@@ -534,13 +576,13 @@ pub(crate) fn install_local_craft_asset_bytes_in(
     bytes: Vec<u8>,
     overwrite: bool,
 ) -> Result<String, String> {
-    if !matches!(category, "initials" | "ornaments") {
-        return Err("category must be 'initials' or 'ornaments'".into());
+    if !matches!(category, "initials" | "ornaments" | "pages") {
+        return Err("category must be 'initials', 'ornaments', or 'pages'".into());
     }
     validate_asset_id(asset_id)?;
     if asset_id.contains('.') {
         return Err(
-            "asset_id for initials/ornaments should be an identifier without a file extension (e.g. 'fleuron', not 'fleuron.png')"
+            "asset_id for initials/ornaments/pages should be an identifier without a file extension (e.g. 'fleuron', not 'fleuron.png')"
                 .into(),
         );
     }
@@ -599,7 +641,8 @@ pub(crate) fn read_local_craft_asset_from(
     let categories: &[&str] = match category {
         Some("initials") => &["initials"],
         Some("ornaments") => &["ornaments"],
-        None => &["initials", "ornaments"],
+        Some("pages") => &["pages"],
+        None => &["initials", "ornaments", "pages"],
         _ => return None,
     };
     for &cat in categories {
@@ -623,8 +666,8 @@ pub(crate) fn remove_local_asset_in(
     category: &str,
     name_or_id: &str,
 ) -> Result<bool, String> {
-    if !matches!(category, "fonts" | "initials" | "ornaments") {
-        return Err("category must be 'fonts', 'initials', or 'ornaments'".into());
+    if !matches!(category, "fonts" | "initials" | "ornaments" | "pages") {
+        return Err("category must be 'fonts', 'initials', 'ornaments', or 'pages'".into());
     }
     validate_asset_id(name_or_id)?;
     let dir = root.join(category);

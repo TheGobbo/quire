@@ -9,6 +9,7 @@ interface ThemeContextValue {
   setPreference: (pref: ThemePreference) => void;
   toggle: () => void;
   attachNativeThemeCss: (enabled: boolean, authToken?: string) => void;
+  reloadNativeThemeCss: () => void;
 }
 
 const STORAGE_KEY = 'quire.theme';
@@ -41,7 +42,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [nativeCssConfig, setNativeCssConfig] = useState<{
     enabled: boolean;
     authToken?: string;
-  }>({ enabled: false });
+    rev: number;
+  }>({ enabled: false, rev: 0 });
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -65,14 +67,16 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     }
     if (nativeCssConfig.authToken) {
       let cancelled = false;
-      fetch('/api/theme.css', {
+      fetch(`/api/theme.css?v=${nativeCssConfig.rev}`, {
         headers: { Authorization: `Bearer ${nativeCssConfig.authToken}` },
+        cache: 'no-store',
       })
         .then(async (resp) => {
-          if (cancelled || resp.status !== 200) return;
+          if (cancelled) return;
+          document.getElementById(NATIVE_THEME_LINK_ID)?.remove();
+          if (resp.status !== 200) return;
           const css = await resp.text();
           if (cancelled || !css.trim()) return;
-          document.getElementById(NATIVE_THEME_LINK_ID)?.remove();
           const style = document.createElement('style');
           style.id = NATIVE_THEME_LINK_ID;
           style.textContent = css;
@@ -85,13 +89,12 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         cancelled = true;
       };
     }
-    if (!existing) {
-      const link = document.createElement('link');
-      link.id = NATIVE_THEME_LINK_ID;
-      link.rel = 'stylesheet';
-      link.href = '/api/theme.css';
-      document.head.appendChild(link);
-    }
+    existing?.remove();
+    const link = document.createElement('link');
+    link.id = NATIVE_THEME_LINK_ID;
+    link.rel = 'stylesheet';
+    link.href = nativeCssConfig.rev > 0 ? `/api/theme.css?v=${nativeCssConfig.rev}` : '/api/theme.css';
+    document.head.appendChild(link);
   }, [nativeCssConfig]);
 
   const setPreference = useCallback((pref: ThemePreference) => {
@@ -108,12 +111,16 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, [resolved, setPreference]);
 
   const attachNativeThemeCss = useCallback((enabled: boolean, authToken?: string) => {
-    setNativeCssConfig({ enabled, authToken });
+    setNativeCssConfig((prev) => ({ enabled, authToken, rev: prev.rev + 1 }));
+  }, []);
+
+  const reloadNativeThemeCss = useCallback(() => {
+    setNativeCssConfig((prev) => ({ ...prev, enabled: true, rev: prev.rev + 1 }));
   }, []);
 
   const value = useMemo<ThemeContextValue>(
-    () => ({ preference, resolved, setPreference, toggle, attachNativeThemeCss }),
-    [preference, resolved, setPreference, toggle, attachNativeThemeCss],
+    () => ({ preference, resolved, setPreference, toggle, attachNativeThemeCss, reloadNativeThemeCss }),
+    [preference, resolved, setPreference, toggle, attachNativeThemeCss, reloadNativeThemeCss],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

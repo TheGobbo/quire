@@ -2007,3 +2007,245 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
     );
     assert_ne!(g_early.svgs[0], g_late.svgs[0]);
 }
+
+#[test]
+fn custom_pages_ornament_height_toc_bold_and_scene_break_sticky() {
+    let svg_art = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 180"><rect width="120" height="180" fill="#222"/><circle cx="60" cy="90" r="30" fill="#eee"/></svg>"##;
+    let svg_orn = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 20"><circle cx="30" cy="10" r="8" fill="#111"/></svg>"##;
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Mother of Learning".into(),
+            authors: vec!["nobody103".into()],
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(10),
+            kind: NodeKind::Book,
+            title: "Book 1".into(),
+            blocks: Vec::new(),
+            children: vec![
+                LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "Good Morning Brother".into(),
+                    blocks: vec![
+                        Block::Paragraph(vec![Inline::Text(
+                            "Zorian woke up early to the sound of shouting down the hall.".into(),
+                        )]),
+                        Block::SceneBreak,
+                        Block::Heading {
+                            level: 2,
+                            content: vec![Inline::Text("Afternoon".into())],
+                        },
+                        Block::Paragraph(vec![Inline::Text(
+                            "The academy train departed promptly at noon.".into(),
+                        )]),
+                    ],
+                    children: Vec::new(),
+                },
+                LiteraryNode {
+                    id: NodeId(2),
+                    kind: NodeKind::Chapter,
+                    title: "Cyoria".into(),
+                    blocks: vec![Block::Paragraph(vec![Inline::Text(
+                        "The grand city stretched across the river valley.".into(),
+                    )])],
+                    children: Vec::new(),
+                },
+            ],
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+
+    let mut session = common::make_session(work, true).unwrap();
+    session
+        .add_custom_asset("hat-orn", "image/svg+xml", svg_orn.to_vec())
+        .unwrap();
+    session
+        .add_custom_asset("title-art", "image/svg+xml", svg_art.to_vec())
+        .unwrap();
+    session
+        .add_custom_asset("divider-art", "image/svg+xml", svg_art.to_vec())
+        .unwrap();
+    session
+        .add_custom_asset("end-art", "image/svg+xml", svg_art.to_vec())
+        .unwrap();
+
+    // 1. Reject out-of-range scene_break_height_mm.
+    assert!(
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    scene_break_height_mm: Some(2.0),
+                    ..Default::default()
+                },
+            )
+            .is_err()
+    );
+
+    // 2. Allow keep_with_next on SceneBreak (index 1) and Heading (index 2) as well as Paragraph.
+    let mut kwn = BTreeMap::new();
+    kwn.insert(NodeId(1), Some(vec![0, 1, 2]));
+    let mut div_assets = BTreeMap::new();
+    div_assets.insert(NodeId(10), Some(AssetId("divider-art".into())));
+    let view = session
+        .set_typography(
+            1,
+            TypographyPatch {
+                subtitle: Some(Some("Book 1".into())),
+                scene_break_asset: Some(Some(AssetId("hat-orn".into()))),
+                scene_break_height_mm: Some(16.0),
+                include_end_page: Some(true),
+                toc: Some(quire_core::session::TocPatch {
+                    enabled: Some(true),
+                    depth: Some(2),
+                    ..Default::default()
+                }),
+                keep_with_next_blocks: kwn,
+                ..Default::default()
+            },
+        )
+        .expect(
+            "set typography with ornament height, sticky scene break, end page, and TOC depth 2",
+        );
+    assert!((view.layout.scene_break_height_mm - 16.0).abs() < 1e-6);
+    assert!(view.layout.include_end_page);
+    assert_eq!(view.subtitle.as_deref(), Some("Book 1"));
+
+    // 3. Direct container half-title divider preview works without compiling the whole book!
+    let div_prev = session
+        .preview_chapter_window(1, Some(NodeId(10)), 4, 0, false, PreviewFormat::Svg)
+        .expect("direct container divider preview");
+    assert_eq!(div_prev.node_id, NodeId(10));
+    assert_eq!(div_prev.title, "Book 1");
+    assert_eq!(div_prev.rendered_pages, 1);
+    assert_eq!(div_prev.svgs.len(), 1);
+
+    // 4. Verify Typst source has bold TOC L1, custom scene_break_height_mm (~45.35pt), sticky scene break, and default End of Book 1.
+    let proj = session.project().unwrap();
+    let vol = proj.volume(1).unwrap();
+    let nodes: Vec<&LiteraryNode> = proj
+        .work
+        .expand_node_ids(&vol.node_ids)
+        .unwrap()
+        .into_iter()
+        .filter_map(|id| proj.work.find_node(id))
+        .collect();
+    let mut prepared = std::collections::HashMap::new();
+    prepared.insert(
+        AssetId("hat-orn".into()),
+        quire_core::typeset::PreparedAsset {
+            vpath: "/assets/hat.svg".into(),
+            width_px: None,
+            height_px: None,
+        },
+    );
+    let typst_src = quire_core::typeset::generate_typst_source(
+        &proj.work,
+        vol,
+        &nodes,
+        &prepared,
+        &BTreeMap::new(),
+    );
+    assert!(
+        typst_src.contains("#show outline.entry.where(level: 1): set text(weight: \"bold\")"),
+        "TOC level 1 must be bold when containers exist and depth >= 2"
+    );
+    assert!(
+        typst_src.contains("sticky: true") && typst_src.contains("height: 45.35pt"),
+        "SceneBreak must honor keep_with_next sticky: true and 16mm (~45.35pt) height"
+    );
+    assert!(
+        typst_src.contains("End of Book 1"),
+        "End-of-Volume page must default to 'End of <subtitle>'"
+    );
+
+    // 5. Full compile reports special_pages markers (title_page, divider_page, end_page).
+    let diag = session
+        .compile_and_inspect(1)
+        .expect("compile with special pages");
+    assert!(
+        diag.special_pages
+            .iter()
+            .any(|p| p.kind == quire_core::diagnostics::SpecialPageKind::TitlePage),
+        "special_pages must include TitlePage: {:?}",
+        diag.special_pages
+    );
+    assert!(
+        diag.special_pages.iter().any(|p| {
+            p.kind == quire_core::diagnostics::SpecialPageKind::DividerPage
+                && p.node_id == Some(NodeId(10))
+        }),
+        "special_pages must include DividerPage for Book 1: {:?}",
+        diag.special_pages
+    );
+    assert!(
+        diag.special_pages
+            .iter()
+            .any(|p| p.kind == quire_core::diagnostics::SpecialPageKind::EndPage),
+        "special_pages must include EndPage: {:?}",
+        diag.special_pages
+    );
+
+    // 6. Attach custom full-page artwork for Title, Divider, and End pages; compile + archive round-trip!
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                title_page_asset: Some(Some(AssetId("title-art".into()))),
+                divider_page_assets: div_assets,
+                end_page_asset: Some(Some(AssetId("end-art".into()))),
+                ..Default::default()
+            },
+        )
+        .expect("attach custom full-page artworks");
+    let diag_art = session
+        .compile_and_inspect(1)
+        .expect("compile with full-page custom artworks");
+    assert_eq!(diag_art.special_pages.len(), 3);
+
+    // Previewing the container divider with custom artwork renders 1 clean page.
+    let div_art_prev = session
+        .preview_chapter_window(1, Some(NodeId(10)), 4, 0, false, PreviewFormat::Svg)
+        .expect("custom artwork divider preview");
+    assert_eq!(div_art_prev.rendered_pages, 1);
+
+    // Export .quire archive -> must embed all 4 custom assets and reload cleanly.
+    let archive = session.export_project_archive().expect("export archive");
+    let mut reloaded = quire_core::session::QuireSession::new();
+    if let Some(fb) = common::load_test_font_bytes() {
+        reloaded.add_font_bytes(fb);
+    }
+    reloaded
+        .load_project_archive(&archive)
+        .expect("reload archive with custom page artworks");
+    let reloaded_view = reloaded.get_volume_settings(1).unwrap();
+    assert_eq!(
+        reloaded_view.layout.title_page_asset,
+        Some(AssetId("title-art".into()))
+    );
+    assert_eq!(
+        reloaded_view.layout.divider_page_assets.get(&NodeId(10)),
+        Some(&AssetId("divider-art".into()))
+    );
+    assert_eq!(
+        reloaded_view.layout.end_page_asset,
+        Some(AssetId("end-art".into()))
+    );
+
+    // Ungrouping the container cleans up divider_page_assets so validation stays clean.
+    reloaded
+        .ungroup_literary(NodeId(10))
+        .expect("ungroup Book 1");
+    assert!(
+        reloaded
+            .get_volume_settings(1)
+            .unwrap()
+            .layout
+            .divider_page_assets
+            .is_empty()
+    );
+}

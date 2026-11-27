@@ -1,5 +1,5 @@
-import { Check, Copy, Download, ExternalLink, RefreshCw, Trash2 } from '@/ui/icons';
-import { useEffect, useState } from 'react';
+import { Check, Copy, Download, ExternalLink, RefreshCw, Trash2, Upload } from '@/ui/icons';
+import { useEffect, useRef, useState } from 'react';
 import { buildDiagnosticReport } from '@/client/diagnosticReport';
 import type { MemoryProfile } from '@/client/types';
 import {
@@ -14,6 +14,30 @@ import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { type ThemePreference, useTheme } from '@/theme/ThemeProvider';
 import { QBadge, QButton, QDialog, QSegmentedControl, QSelect, QSeparator, scrollElementIntoContainer } from '@/ui';
+
+type McpProviderId = 'codex' | 'antigravity' | 'claude' | 'json';
+
+const STARTER_THEME_CSS = `/* Quire Custom Theme Starter
+ * Override any Studio design token below for light (:root) or dark ([data-theme="dark"]).
+ */
+:root {
+  /* Accent & interactive ink */
+  --q-accent: #9c3626;
+  --q-accent-fill: #9c3626;
+  --q-accent-fill-hover: #7f2a1d;
+
+  /* Surfaces */
+  /* --q-bg-canvas: #f3efe7; */
+  /* --q-bg-workbench: #eae4d9; */
+  /* --q-bg-surface: #fbf9f4; */
+}
+
+[data-theme="dark"] {
+  --q-accent: #e07a5f;
+  --q-accent-fill: #c95f44;
+  --q-accent-fill-hover: #d87156;
+}
+`;
 
 export function SettingsDialog() {
   const { t, tp, formatDate, locale, locales, setLocale } = useI18n();
@@ -34,9 +58,14 @@ export function SettingsDialog() {
     setMemoryProfile,
     maxCompilePagesOverride,
     setMaxCompilePagesOverride,
+    saveCustomThemeCss,
+    deleteCustomThemeCss,
   } = useStudio();
 
   const issuesUrl = githubIssuesUrl();
+  const themeFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [mcpProvider, setMcpProvider] = useState<McpProviderId>('codex');
+  const [themeBusy, setThemeBusy] = useState(false);
 
   const [checking, setChecking] = useState(false);
   const [updateState, setUpdateState] = useState<
@@ -48,8 +77,22 @@ export function SettingsDialog() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const isNative = runtime?.mode === 'local_native';
+  const canEditThemeCss = Boolean(isNative && runtime?.capabilities.canShutdown);
   const currentVersion = runtime?.version ?? '2026.11.25';
   const mcpUrl = runtime?.localMcpUrl ?? 'http://127.0.0.1:7420/mcp';
+  const codexCmd = `codex mcp add quire --url ${mcpUrl}`;
+  const codexToml = `[mcp_servers.quire]\nurl = "${mcpUrl}"`;
+  const antigravityJson = JSON.stringify(
+    {
+      mcpServers: {
+        quire: {
+          serverUrl: mcpUrl,
+        },
+      },
+    },
+    null,
+    2,
+  );
   const claudeCmd = `claude mcp add --transport http quire ${mcpUrl}`;
   const mcpJsonSnippet = JSON.stringify(
     {
@@ -62,6 +105,36 @@ export function SettingsDialog() {
     null,
     2,
   );
+
+  const handleDownloadThemeTemplate = () => {
+    const url = URL.createObjectURL(new Blob([STARTER_THEME_CSS], { type: 'text/css' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'theme.css';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  };
+
+  const handleUploadThemeCss = async (file: File) => {
+    setThemeBusy(true);
+    try {
+      const text = await file.text();
+      await saveCustomThemeCss(text);
+    } finally {
+      setThemeBusy(false);
+    }
+  };
+
+  const handleResetThemeCss = async () => {
+    setThemeBusy(true);
+    try {
+      await deleteCustomThemeCss();
+    } finally {
+      setThemeBusy(false);
+    }
+  };
 
   const copyText = async (key: string, text: string) => {
     try {
@@ -194,17 +267,19 @@ export function SettingsDialog() {
         <section className={styles.formGrid}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.appearance')}</strong>
-            <QSegmentedControl<ThemePreference>
-              value={preference}
-              ariaLabel={t('settings.appearance')}
-              testId="settings-theme-control"
-              options={[
-                { value: 'light', label: t('settings.themeLight') },
-                { value: 'dark', label: t('settings.themeDark') },
-                { value: 'system', label: t('settings.themeSystem') },
-              ]}
-              onChange={setPreference}
-            />
+            <div>
+              <QSegmentedControl<ThemePreference>
+                value={preference}
+                ariaLabel={t('settings.appearance')}
+                testId="settings-theme-control"
+                options={[
+                  { value: 'light', label: t('settings.themeLight') },
+                  { value: 'dark', label: t('settings.themeDark') },
+                  { value: 'system', label: t('settings.themeSystem') },
+                ]}
+                onChange={setPreference}
+              />
+            </div>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -290,16 +365,78 @@ export function SettingsDialog() {
         {isNative && (
           <>
             <QSeparator />
-            <section style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.customTheme')}</strong>
-              <span style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>
-                {runtime.customThemeCssPresent
-                  ? t('settings.customThemePresent', {
-                      path: runtime.customThemeCssPath ?? 'theme.css',
-                    })
-                  : t('settings.customThemeHint', {
-                      path: runtime.customThemeCssPath ?? '~/.local/share/quire/theme.css',
-                    })}
+            <section
+              style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+              data-testid="settings-custom-theme"
+            >
+              <div className={styles.blockCardHeader}>
+                <div className={styles.ribbonRow}>
+                  <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.customTheme')}</strong>
+                  <QBadge tone={runtime.customThemeCssPresent ? 'ok' : 'neutral'}>
+                    {runtime.customThemeCssPresent ? 'Active' : 'Default'}
+                  </QBadge>
+                </div>
+                {canEditThemeCss && (
+                  <div className={styles.ribbonRow}>
+                    <input
+                      ref={themeFileInputRef}
+                      type="file"
+                      accept=".css,text/css"
+                      style={{ display: 'none' }}
+                      data-testid="settings-theme-file-input"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleUploadThemeCss(f);
+                        e.currentTarget.value = '';
+                      }}
+                    />
+                    <QButton
+                      variant="secondary"
+                      size="xs"
+                      icon={<Upload size={12} />}
+                      busy={themeBusy}
+                      title="Upload a local theme.css file to override Quire Studio colors immediately"
+                      testId="settings-upload-theme-css"
+                      onClick={() => themeFileInputRef.current?.click()}
+                    >
+                      Upload theme.css
+                    </QButton>
+                    <QButton
+                      variant="ghost"
+                      size="xs"
+                      icon={<Download size={12} />}
+                      title="Download a starter theme.css template listing Quire's CSS variables"
+                      testId="settings-download-theme-template"
+                      onClick={handleDownloadThemeTemplate}
+                    >
+                      Starter template
+                    </QButton>
+                    {runtime.customThemeCssPresent && (
+                      <QButton
+                        variant="ghost"
+                        size="xs"
+                        icon={<Trash2 size={12} />}
+                        disabled={themeBusy}
+                        title="Delete custom theme.css and restore Quire's built-in palette"
+                        testId="settings-reset-theme-css"
+                        onClick={() => void handleResetThemeCss()}
+                      >
+                        Reset
+                      </QButton>
+                    )}
+                  </div>
+                )}
+              </div>
+              <span className={styles.optHint}>
+                {canEditThemeCss
+                  ? runtime.customThemeCssPresent
+                    ? t('settings.customThemePresent', {
+                        path: runtime.customThemeCssPath ?? 'theme.css',
+                      })
+                    : t('settings.customThemeHint', {
+                        path: runtime.customThemeCssPath ?? '~/.local/share/quire/theme.css',
+                      })
+                  : 'Custom theme CSS editing is local-only and disabled while serving over --lan.'}
               </span>
             </section>
           </>
@@ -309,12 +446,15 @@ export function SettingsDialog() {
         {isNative && (
           <>
             <QSeparator />
-            <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <section
+              style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+              data-testid="settings-mcp-section"
+            >
               <div className={styles.blockCardHeader}>
                 <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.mcpTitle')}</strong>
                 <div className={styles.ribbonRow}>
                   <QButton
-                    variant="primary"
+                    variant="ghost"
                     size="xs"
                     testId="settings-copy-mcp-url"
                     icon={copiedKey === 'url' ? <Check size={12} /> : <Copy size={12} />}
@@ -323,22 +463,78 @@ export function SettingsDialog() {
                     {t('settings.copyMcpUrl')}
                   </QButton>
                   <QButton
-                    variant="secondary"
+                    variant="primary"
                     size="xs"
-                    testId="settings-copy-claude-cmd"
-                    icon={copiedKey === 'claude' ? <Check size={12} /> : <Copy size={12} />}
-                    onClick={() => void copyText('claude', claudeCmd)}
+                    testId="settings-copy-mcp-snippet"
+                    icon={copiedKey === mcpProvider ? <Check size={12} /> : <Copy size={12} />}
+                    onClick={() => {
+                      const snippet =
+                        mcpProvider === 'codex'
+                          ? codexCmd
+                          : mcpProvider === 'antigravity'
+                            ? antigravityJson
+                            : mcpProvider === 'claude'
+                              ? claudeCmd
+                              : mcpJsonSnippet;
+                      void copyText(mcpProvider, snippet);
+                    }}
                   >
-                    {t('settings.copyClaudeCmd')}
+                    {mcpProvider === 'codex'
+                      ? 'Copy Codex CLI'
+                      : mcpProvider === 'claude'
+                        ? t('settings.copyClaudeCmd')
+                        : 'Copy config'}
                   </QButton>
                 </div>
               </div>
-              <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
-                {mcpUrl}
-                {'\n'}
-                {claudeCmd}
-              </pre>
-              <pre className={styles.codeBlock}>{mcpJsonSnippet}</pre>
+
+              <div>
+                <QSegmentedControl<McpProviderId>
+                  value={mcpProvider}
+                  ariaLabel="MCP Client Provider"
+                  testId="settings-mcp-provider"
+                  onChange={setMcpProvider}
+                  options={[
+                    { value: 'codex', label: 'Codex', testId: 'mcp-provider-codex' },
+                    { value: 'antigravity', label: 'Antigravity', testId: 'mcp-provider-antigravity' },
+                    { value: 'claude', label: 'Claude Code', testId: 'mcp-provider-claude' },
+                    { value: 'json', label: 'Generic JSON', testId: 'mcp-provider-json' },
+                  ]}
+                />
+              </div>
+
+              {mcpProvider === 'codex' && (
+                <>
+                  <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
+                    {codexCmd}
+                  </pre>
+                  <span className={styles.optHint}>Or add to ~/.codex/config.toml:</span>
+                  <pre className={styles.codeBlock}>{codexToml}</pre>
+                </>
+              )}
+
+              {mcpProvider === 'antigravity' && (
+                <>
+                  <span className={styles.optHint}>
+                    Add to ~/.gemini/antigravity/mcp_config.json:
+                  </span>
+                  <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
+                    {antigravityJson}
+                  </pre>
+                </>
+              )}
+
+              {mcpProvider === 'claude' && (
+                <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
+                  {claudeCmd}
+                </pre>
+              )}
+
+              {mcpProvider === 'json' && (
+                <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
+                  {mcpJsonSnippet}
+                </pre>
+              )}
             </section>
           </>
         )}

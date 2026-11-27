@@ -81,7 +81,16 @@ export function StructureTab() {
   }, [activeSiblingGroup, groupSelectedIds]);
 
   const isSelectedContainer = Boolean(selectedNode && selectedNode.children.length > 0);
-  const boilerplateCount = structure?.boilerplate_candidates.length ?? 0;
+  const boilerplateCount = useMemo(() => {
+    const candidates = structure?.boilerplate_candidates ?? [];
+    if (candidates.length === 0) return 0;
+    const assigned = new Set<number>();
+    for (const v of structure?.volumes ?? []) {
+      for (const nid of v.node_ids ?? []) assigned.add(nid);
+    }
+    if (assigned.size === 0) return candidates.length;
+    return candidates.filter((c) => assigned.has(c.node_id)).length;
+  }, [structure]);
 
   const openRenameModal = () => {
     if (!selectedNode) return;

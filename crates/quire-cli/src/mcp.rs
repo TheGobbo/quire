@@ -1061,7 +1061,8 @@ impl McpServer {
                             json!({
                                 "fonts": listing.fonts,
                                 "initials": listing.initials,
-                                "ornaments": listing.ornaments
+                                "ornaments": listing.ornaments,
+                                "pages": listing.pages
                             })
                         } else {
                             serde_json::to_value(listing).map_err(|e| e.to_string())?
@@ -1171,7 +1172,7 @@ impl McpServer {
                         let removed = remove_local_asset(category, asset_id)?;
                         if removed && category == "fonts" {
                             let _ = reload_session_fonts(&mut self.session);
-                        } else if matches!(category, "initials" | "ornaments") {
+                        } else if matches!(category, "initials" | "ornaments" | "pages") {
                             let _ = self
                                 .session
                                 .remove_custom_asset(&AssetId(asset_id.to_string()));
@@ -1783,6 +1784,20 @@ fn tool_definitions() -> Value {
                             },
                             "scene_break_glyph": { "type": "string" },
                             "scene_break_asset": { "type": ["string", "null"] },
+                            "scene_break_height_mm": { "type": "number", "description": "Height in mm for custom scene-break ornament image (4..=35; default 10)" },
+                            "title": { "type": "string", "description": "Physical volume title printed on the Title page and running headers" },
+                            "subtitle": { "type": ["string", "null"], "description": "Physical volume subtitle printed on the Title page (null clears)" },
+                            "author_line": { "type": ["string", "null"], "description": "Physical volume author line printed on the Title page and running headers (null clears)" },
+                            "title_page_asset": { "type": ["string", "null"], "description": "Optional full-page custom artwork asset_id replacing the auto-generated Title page (null clears)" },
+                            "divider_page_assets": {
+                                "type": "object",
+                                "description": "Map of literary container node_id (string) -> custom artwork asset_id replacing its printed half-title divider page (null clears)",
+                                "additionalProperties": { "type": ["string", "null"] }
+                            },
+                            "include_end_page": { "type": "boolean", "default": false, "description": "Append a closing / End-of-Volume page on a recto page after the final chapter" },
+                            "end_page_title": { "type": ["string", "null"], "description": "Optional heading for the End-of-Volume page (null resets to default)" },
+                            "end_page_subtitle": { "type": ["string", "null"], "description": "Optional subtitle/colophon line for the End-of-Volume page (null clears)" },
+                            "end_page_asset": { "type": ["string", "null"], "description": "Optional full-page custom artwork asset_id replacing the typographic End-of-Volume page (null clears)" },
                             "drop_cap": {
                                 "type": "object",
                                 "description": "Tagged by `mode`: {mode:'none'}, {mode:'typographic', lines?:3, font_family?:null}, or {mode:'woodcut_images', assets_by_letter:{'A':'asset-id'}, lines?:3, gap_mm?:2.0}",
@@ -1811,7 +1826,7 @@ fn tool_definitions() -> Value {
                             },
                             "keep_with_next_blocks": {
                                 "type": "object",
-                                "description": "Map of node_id (string) -> array of 0-based paragraph block indices kept attached to the next block (null or [] clears)",
+                                "description": "Map of node_id (string) -> array of 0-based paragraph, heading, or scene-break block indices kept attached to the next block (null or [] clears)",
                                 "additionalProperties": {
                                     "type": ["array", "null"],
                                     "items": { "type": "integer", "minimum": 0 }
@@ -1838,6 +1853,7 @@ fn tool_definitions() -> Value {
                             "format": { "type": "string", "enum": ["folio", "quarto", "octavo"], "description": "Folding layout: folio (2-up, 4 pp/sheet), quarto (4-up, 8 pp/sheet), or octavo (8-up, 16 pp/sheet)" },
                             "sheets_per_signature": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Folded sheets per signature (default: 4)" },
                             "balance_signatures": { "type": "boolean", "default": true },
+                            "uniform_signatures": { "type": "boolean", "default": false, "description": "Pad the final signature with blank sheets so all signatures share the exact same sheet count" },
                             "custom_signatures": { "type": ["array", "null"], "minItems": 1, "items": { "type": "integer", "minimum": 1, "maximum": 64 }, "description": "Explicit non-empty sheets-per-signature list (e.g. [4, 4, 3]); pass null to return to automatic signatures. If the sum is smaller than needed, the last signature size repeats with a warning; if larger, extra blank sheets are added with a warning." },
                             "flip_edge": { "type": "string", "enum": ["short_edge", "long_edge"] },
                             "duplex_mode": { "type": "string", "enum": ["duplex", "manual_duplex", "fronts_only", "backs_only"], "description": "Duplex interleaving or single-sided manual duplex output order" },
@@ -1979,13 +1995,13 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "local_assets",
-            "description": "List, install, or remove persistent local fonts, woodcut initials, and ornaments in the local Quire asset library. Saved initials and ornaments load automatically into new projects by `asset_id`. Over HTTP use `upload_id` or `base64_data` (+ `filename`); host `path` is stdio-only.",
+            "description": "List, install, or remove persistent local fonts, woodcut initials, ornaments, and custom full-page artwork in the local Quire asset library. Saved initials, ornaments, and pages load automatically into new projects by `asset_id`. Over HTTP use `upload_id` or `base64_data` (+ `filename`); host `path` is stdio-only.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                     "action": { "type": "string", "enum": ["list", "register_font", "register_asset", "remove"], "default": "list" },
-                    "category": { "type": "string", "enum": ["fonts", "initials", "ornaments"] },
+                    "category": { "type": "string", "enum": ["fonts", "initials", "ornaments", "pages"] },
                     "asset_id": { "type": "string" },
                     "overwrite": { "type": "boolean", "default": false, "description": "Allow replacing an existing asset with the same id/filename" },
                     "path": { "type": "string", "description": "Local path (stdio mode only; disabled over HTTP)" },

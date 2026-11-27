@@ -5,7 +5,7 @@ CARGO_PROFILE_FLAG := $(if $(filter 1 true yes,$(DEV)),,--release)
 BIN := target/$(if $(filter 1 true yes,$(DEV)),debug,release)/quire
 ARGS ?=
 
-.PHONY: help install wasm front back native build all serve serve-lan dev-web check check-rust check-web e2e e2e-record report
+.PHONY: help install wasm front back native build all serve serve-lan serve-web dev-web check check-rust check-web e2e e2e-record report
 
 help: ## Show available build, serve, and test targets
 	@awk 'BEGIN {FS = ":.*##"; printf "\n\033[1mQuire Makefile\033[0m\n\n"} \
@@ -43,6 +43,9 @@ serve: ## Launch native quire server on loopback (DEV=1 for debug, ARGS="..." fo
 
 serve-lan: ## Launch native quire server on LAN (ARGS="--token ..." supported)
 	./$(BIN) serve --lan $(ARGS)
+
+serve-web: front ## Serve the Browser WASM web bundle (landing page, /studio, /download) on port 4173
+	cd web && pnpm preview --host 0.0.0.0 --port 4173
 
 dev-web: web/node_modules ## Run Vite dev server for Studio frontend
 	cd web && pnpm dev

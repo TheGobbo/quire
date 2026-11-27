@@ -23,6 +23,7 @@ import {
   QDialog,
   QInput,
   QNumberInput,
+  QSegmentedControl,
   QSelect,
   QSwitch,
   QToolbar,
@@ -131,7 +132,16 @@ function validatePageRangeDraft(
   return { normalized: trimmed, error: null };
 }
 
-function ImpositionSchematic({ imp }: { imp: ImpositionSpec }) {
+type ImposePreviewMode = 'front' | 'back' | 'folding';
+
+function ImpositionSchematic({
+  imp,
+  totalSheetsEst,
+}: {
+  imp: ImpositionSpec;
+  totalSheetsEst: number;
+}) {
+  const [viewMode, setViewMode] = useState<ImposePreviewMode>('front');
   const format = imp.format ?? 'folio';
   const isRtl = imp.page_direction === 'rtl';
   const isPortrait = imp.sheet_height_mm > imp.sheet_width_mm;
@@ -150,30 +160,67 @@ function ImpositionSchematic({ imp }: { imp: ImpositionSpec }) {
 
   const cols = format === 'octavo' ? 4 : 2;
   const rows = format === 'folio' ? 1 : 2;
+  const pagesPerSheet = format === 'octavo' ? 16 : format === 'quarto' ? 8 : 4;
 
-  // Front-side 1-based page labels for a 1-sheet signature (matches engine 3D folding matrices).
+  // Front & Back 1-based page labels for a 1-sheet signature (matches engine 3D folding matrices).
   const cells: Array<{ col: number; row: number; label: string; rot180: boolean }> = [];
+  const showingBack = viewMode === 'back';
+  const backFlipRot180 =
+    showingBack &&
+    ((!isPortrait && imp.flip_edge === 'long_edge') ||
+      (isPortrait && imp.flip_edge === 'short_edge'));
+
   if (format === 'folio') {
-    const labels = isRtl ? ['1', '4'] : ['4', '1'];
+    const labels = showingBack
+      ? isRtl
+        ? ['3', '2']
+        : ['2', '3']
+      : isRtl
+        ? ['1', '4']
+        : ['4', '1'];
     cells.push(
-      { col: 0, row: 0, label: labels[0], rot180: false },
-      { col: 1, row: 0, label: labels[1], rot180: false },
+      { col: 0, row: 0, label: labels[0], rot180: backFlipRot180 },
+      { col: 1, row: 0, label: labels[1], rot180: backFlipRot180 },
     );
   } else if (format === 'quarto') {
-    const bot = isRtl ? ['1', '8'] : ['8', '1'];
-    const top = isRtl ? ['4', '5'] : ['5', '4'];
+    const bot = showingBack
+      ? isRtl
+        ? ['7', '2']
+        : ['2', '7']
+      : isRtl
+        ? ['1', '8']
+        : ['8', '1'];
+    const top = showingBack
+      ? isRtl
+        ? ['6', '3']
+        : ['3', '6']
+      : isRtl
+        ? ['4', '5']
+        : ['5', '4'];
     cells.push(
-      { col: 0, row: 0, label: bot[0], rot180: false },
-      { col: 1, row: 0, label: bot[1], rot180: false },
-      { col: 0, row: 1, label: top[0], rot180: true },
-      { col: 1, row: 1, label: top[1], rot180: true },
+      { col: 0, row: 0, label: bot[0], rot180: backFlipRot180 },
+      { col: 1, row: 0, label: bot[1], rot180: backFlipRot180 },
+      { col: 0, row: 1, label: top[0], rot180: !backFlipRot180 },
+      { col: 1, row: 1, label: top[1], rot180: !backFlipRot180 },
     );
   } else {
-    const bot = isRtl ? ['1', '16', '13', '4'] : ['4', '13', '16', '1'];
-    const top = isRtl ? ['8', '9', '12', '5'] : ['5', '12', '9', '8'];
+    const bot = showingBack
+      ? isRtl
+        ? ['15', '2', '3', '14']
+        : ['2', '15', '14', '3']
+      : isRtl
+        ? ['1', '16', '13', '4']
+        : ['4', '13', '16', '1'];
+    const top = showingBack
+      ? isRtl
+        ? ['10', '7', '6', '11']
+        : ['7', '10', '11', '6']
+      : isRtl
+        ? ['8', '9', '12', '5']
+        : ['5', '12', '9', '8'];
     for (let c = 0; c < 4; c++) {
-      cells.push({ col: c, row: 0, label: bot[c], rot180: false });
-      cells.push({ col: c, row: 1, label: top[c], rot180: true });
+      cells.push({ col: c, row: 0, label: bot[c], rot180: backFlipRot180 });
+      cells.push({ col: c, row: 1, label: top[c], rot180: !backFlipRot180 });
     }
   }
 
@@ -240,22 +287,116 @@ function ImpositionSchematic({ imp }: { imp: ImpositionSpec }) {
         ? 'Octavo 8-up · 16 pp/sh'
         : 'Folio 2-up · 4 pp/sh';
 
+  const estSigs = imp.custom_signatures?.length
+    ? imp.custom_signatures.length
+    : Math.max(1, Math.ceil(totalSheetsEst / Math.max(1, imp.sheets_per_signature)));
+  const shownSigCount = Math.min(6, estSigs);
+  const layersPerSig = Math.min(5, Math.max(1, imp.sheets_per_signature));
+
   return (
     <div className={styles.bookOptPreviewPane} data-testid="impose-options-preview">
       <div className={styles.bookOptPreviewHeader}>
-        <span className={styles.bookOptPreviewLabel}>Example 1-sheet front</span>
-        <QBadge tone="neutral">
+        <span className={styles.bookOptPreviewLabel}>
           {imp.sheet_width_mm.toFixed(0)} × {imp.sheet_height_mm.toFixed(0)} mm (
           {isPortrait ? 'Portrait' : 'Landscape'})
-        </QBadge>
+        </span>
+        <QSegmentedControl<ImposePreviewMode>
+          ariaLabel="Imposition preview view"
+          value={viewMode}
+          testId="impose-preview-mode"
+          onChange={setViewMode}
+          options={[
+            { value: 'front', label: 'Front', testId: 'impose-preview-front' },
+            { value: 'back', label: 'Back', testId: 'impose-preview-back' },
+            { value: 'folding', label: 'Signatures', testId: 'impose-preview-folding' },
+          ]}
+        />
       </div>
 
       <div className={styles.bookOptPreviewStage}>
+        {viewMode === 'folding' ? (
+          <svg
+            viewBox="0 0 378 256"
+            className={styles.bookOptSvgLarge}
+            role="img"
+            aria-label={`Signature folding stack preview (${estSigs} signatures)`}
+          >
+            {/* Visual stack of folded signatures viewed from the head edge */}
+            <text
+              x={189}
+              y={26}
+              textAnchor="middle"
+              fontSize={11.5}
+              fontWeight={650}
+              fill="var(--q-ink-primary, #f0ece4)"
+            >
+              {estSigs === 1
+                ? `Single Booklet · ${totalSheetsEst} nested ${totalSheetsEst === 1 ? 'sheet' : 'sheets'}`
+                : `${estSigs} Signatures · ${imp.sheets_per_signature} ${imp.sheets_per_signature === 1 ? 'sheet' : 'sheets'}/sig (${imp.sheets_per_signature * pagesPerSheet} pp/sig)`}
+            </text>
+            <text
+              x={189}
+              y={44}
+              textAnchor="middle"
+              fontSize={9.5}
+              fill="var(--q-ink-secondary, #b8b0a4)"
+            >
+              {imp.balance_signatures ? 'Balanced gatherings' : 'Uniform gatherings'} ·{' '}
+              {formatLabel} · {totalSheetsEst} total sheets
+            </text>
+
+            {/* Draw up to 6 folded V-shaped signatures stacked horizontally */}
+            {Array.from({ length: shownSigCount }, (_, sIdx) => {
+              const totalBlockW = shownSigCount * 42 + (shownSigCount - 1) * 8;
+              const baseX = (378 - totalBlockW) / 2 + sIdx * 50;
+              return (
+                <g key={sIdx}>
+                  {Array.from({ length: layersPerSig }, (_, lIdx) => {
+                    const inset = lIdx * 3.5;
+                    return (
+                      <path
+                        key={lIdx}
+                        d={`M ${baseX + inset} 76 L ${baseX + 21} ${194 - inset * 1.4} L ${baseX + 42 - inset} 76`}
+                        fill="none"
+                        stroke={lIdx === 0 ? '#d8c9b4' : '#9c8f7d'}
+                        strokeWidth={lIdx === 0 ? 2 : 1.25}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    );
+                  })}
+                  <text
+                    x={baseX + 21}
+                    y={214}
+                    textAnchor="middle"
+                    fontSize={9}
+                    fontWeight={600}
+                    fill="var(--q-ink-secondary, #b8b0a4)"
+                  >
+                    S{sIdx + 1}
+                  </text>
+                </g>
+              );
+            })}
+
+            {estSigs > shownSigCount && (
+              <text
+                x={189}
+                y={236}
+                textAnchor="middle"
+                fontSize={9.5}
+                fill="var(--q-ink-secondary, #b8b0a4)"
+              >
+                + {estSigs - shownSigCount} more signatures along the spine
+              </text>
+            )}
+          </svg>
+        ) : (
         <svg
           viewBox="0 0 378 256"
           className={styles.bookOptSvgLarge}
           role="img"
-          aria-label={`Imposition fold schematic (${formatLabel})`}
+          aria-label={`Imposition fold schematic (${formatLabel}, ${viewMode})`}
         >
           {/* Physical sheet */}
           <rect
@@ -455,6 +596,7 @@ function ImpositionSchematic({ imp }: { imp: ImpositionSpec }) {
             </g>
           )}
         </svg>
+        )}
       </div>
 
       <div className={styles.bookOptChips}>
@@ -499,12 +641,13 @@ function CustomSigsField({
   const parsed = parseCustomSigDraft(draft);
 
   return (
-    <div className={styles.optField}>
+    <div className={styles.optField} data-q-tip={t('impose.customSigsHint')}>
       <label className={styles.optLabel}>{t('impose.customSigs')}</label>
       <div className={styles.ribbonRow}>
         <QInput
           value={draft}
           placeholder="e.g. 4, 4, 3"
+          title={t('impose.customSigsHint')}
           ariaLabel={t('impose.customSigs')}
           testId="input-custom-signatures"
           onChange={setDraft}
@@ -532,13 +675,15 @@ function CustomSigsField({
           </QButton>
         )}
       </div>
-      <span
-        className={`${styles.optHint} ${parsed.error ? styles.optHintError : ''}`}
-        role={parsed.error ? 'alert' : undefined}
-        data-testid={parsed.error ? 'custom-sigs-error' : undefined}
-      >
-        {parsed.error ?? t('impose.customSigsHint')}
-      </span>
+      {parsed.error && (
+        <span
+          className={`${styles.optHint} ${styles.optHintError}`}
+          role="alert"
+          data-testid="custom-sigs-error"
+        >
+          {parsed.error}
+        </span>
+      )}
     </div>
   );
 }
@@ -557,12 +702,13 @@ function PageRangeField({
   const parsed = validatePageRangeDraft(draft, compiledTotalPages);
 
   return (
-    <div className={styles.optField}>
+    <div className={styles.optField} data-q-tip={t('impose.pageRangeHint')}>
       <label className={styles.optLabel}>{t('impose.pageRange')}</label>
       <div className={styles.ribbonRow}>
         <QInput
           value={draft}
           placeholder="All pages (e.g. 1-16)"
+          title={t('impose.pageRangeHint')}
           ariaLabel={t('impose.pageRange')}
           testId="input-page-range"
           onChange={setDraft}
@@ -590,16 +736,20 @@ function PageRangeField({
           </QButton>
         )}
       </div>
-      <span
-        className={`${styles.optHint} ${parsed.error ? styles.optHintError : ''}`}
-        role={parsed.error ? 'alert' : undefined}
-        data-testid={parsed.error ? 'page-range-error' : undefined}
-      >
-        {parsed.error ?? t('impose.pageRangeHint')}
-      </span>
+      {parsed.error && (
+        <span
+          className={`${styles.optHint} ${styles.optHintError}`}
+          role="alert"
+          data-testid="page-range-error"
+        >
+          {parsed.error}
+        </span>
+      )}
     </div>
   );
 }
+
+type SigPresetId = 'standard' | 'booklet' | 'perfect' | 'custom';
 
 function ImposeOptionsBody({
   imp,
@@ -632,24 +782,35 @@ function ImposeOptionsBody({
   const isPortrait = imp.sheet_height_mm > imp.sheet_width_mm;
 
   const hasCustom = Boolean(imp.custom_signatures && imp.custom_signatures.length > 0);
+  const bookletUnsupported = totalSheetsEst > 64;
   const isBooklet =
     !hasCustom &&
+    !bookletUnsupported &&
     totalSheetsEst > 1 &&
     imp.sheets_per_signature >= totalSheetsEst &&
     !imp.balance_signatures;
   const isStandard =
     !hasCustom && imp.sheets_per_signature === 4 && imp.balance_signatures && !isBooklet;
   const isPerfect = !hasCustom && imp.sheets_per_signature === 1 && !isBooklet;
+  const activePreset: SigPresetId = isStandard
+    ? 'standard'
+    : isBooklet
+      ? 'booklet'
+      : isPerfect
+        ? 'perfect'
+        : 'custom';
 
   return (
     <div className={styles.bookOptLayout}>
       <div className={styles.bookOptControls}>
         {/* Section 1: Folding, Signatures & Page Range */}
-        <div className={styles.formGrid}>
-          <div className={styles.optField}>
+        <div>
+          <div className={styles.optSectionTitle}>Folding & Signatures</div>
+          <div className={styles.formGrid}>
             <QSelect<ImpositionFormat>
               label={t('impose.format')}
               ariaLabel={t('impose.format')}
+              title={t('impose.formatHint')}
               value={format}
               testId="impose-opt-format"
               options={[
@@ -659,67 +820,76 @@ function ImposeOptionsBody({
               ]}
               onChange={(nextFormat) => onPatch({ format: nextFormat })}
             />
-            <span className={styles.optHint}>{t('impose.formatHint')}</span>
-          </div>
 
-          <div className={styles.optField}>
-            <label className={styles.optLabel}>{t('impose.sigPresets')}</label>
-            <div className={styles.presetChipRow}>
-              <QButton
-                variant={isStandard ? 'primary' : 'secondary'}
-                size="xs"
-                testId="preset-sig-standard"
-                onClick={() => {
+            <QSelect<SigPresetId>
+              label={t('impose.sigPresets')}
+              ariaLabel={t('impose.sigPresets')}
+              title={
+                bookletUnsupported
+                  ? `${t('impose.sigPresetsHint')} Single Booklet requires ≤ 64 sheets (this book has ${totalSheetsEst} sheets).`
+                  : t('impose.sigPresetsHint')
+              }
+              value={activePreset}
+              testId="select-sig-preset"
+              options={[
+                { value: 'standard', label: `${t('impose.presetStandard')} (4-sheet balanced)` },
+                {
+                  value: 'booklet',
+                  label: bookletUnsupported
+                    ? `${t('impose.presetBooklet')} (> 64 sheet limit)`
+                    : `${t('impose.presetBooklet')} (1 nested sig)`,
+                  disabled: bookletUnsupported,
+                },
+                { value: 'perfect', label: `${t('impose.presetPerfect')} (1 sheet/sig)` },
+                ...(activePreset === 'custom' ? [{ value: 'custom' as const, label: 'Custom' }] : []),
+              ]}
+              onChange={(preset) => {
+                if (preset === 'standard') {
                   setCustomResetNonce((n) => n + 1);
-                  onPatch({ custom_signatures: null, sheets_per_signature: 4, balance_signatures: true });
-                }}
-              >
-                {t('impose.presetStandard')}
-              </QButton>
-              <QButton
-                variant={isBooklet ? 'primary' : 'secondary'}
-                size="xs"
-                testId="preset-sig-booklet"
-                onClick={() => {
+                  onPatch({
+                    custom_signatures: null,
+                    sheets_per_signature: 4,
+                    balance_signatures: true,
+                    uniform_signatures: false,
+                  });
+                } else if (preset === 'booklet' && !bookletUnsupported) {
                   const all = Math.min(64, Math.max(1, totalSheetsEst));
                   setCustomResetNonce((n) => n + 1);
-                  onPatch({ custom_signatures: null, sheets_per_signature: all, balance_signatures: false });
-                }}
-              >
-                {t('impose.presetBooklet')}
-              </QButton>
-              <QButton
-                variant={isPerfect ? 'primary' : 'secondary'}
-                size="xs"
-                testId="preset-sig-perfect"
-                onClick={() => {
+                  onPatch({
+                    custom_signatures: null,
+                    sheets_per_signature: all,
+                    balance_signatures: false,
+                    uniform_signatures: false,
+                  });
+                } else if (preset === 'perfect') {
                   setCustomResetNonce((n) => n + 1);
-                  onPatch({ custom_signatures: null, sheets_per_signature: 1, balance_signatures: false });
-                }}
-              >
-                {t('impose.presetPerfect')}
-              </QButton>
-            </div>
-            <span className={styles.optHint}>{t('impose.sigPresetsHint')}</span>
-          </div>
+                  onPatch({
+                    custom_signatures: null,
+                    sheets_per_signature: 1,
+                    balance_signatures: false,
+                    uniform_signatures: false,
+                  });
+                }
+              }}
+            />
 
-          <CustomSigsField
-            key={`${imp.custom_signatures?.join(',') ?? ''}:${customResetNonce}:${resetNonce}`}
-            savedValue={imp.custom_signatures}
-            onPatch={onPatch}
-          />
+            <CustomSigsField
+              key={`${imp.custom_signatures?.join(',') ?? ''}:${customResetNonce}:${resetNonce}`}
+              savedValue={imp.custom_signatures}
+              onPatch={onPatch}
+            />
 
-          <PageRangeField
-            key={`${imp.page_range ?? ''}:${resetNonce}`}
-            savedValue={imp.page_range}
-            compiledTotalPages={compiledTotalPages}
-            onPatch={onPatch}
-          />
+            <PageRangeField
+              key={`${imp.page_range ?? ''}:${resetNonce}`}
+              savedValue={imp.page_range}
+              compiledTotalPages={compiledTotalPages}
+              onPatch={onPatch}
+            />
 
-          <div className={styles.optField}>
             <QSelect<PageDirection>
               label={t('impose.bindingDirection')}
               ariaLabel={t('impose.bindingDirection')}
+              title={t('impose.bindingDirectionHint')}
               value={imp.page_direction ?? 'ltr'}
               testId="select-impose-page-direction"
               options={[
@@ -728,7 +898,6 @@ function ImposeOptionsBody({
               ]}
               onChange={(page_direction) => onPatch({ page_direction })}
             />
-            <span className={styles.optHint}>{t('impose.bindingDirectionHint')}</span>
           </div>
         </div>
 
@@ -748,78 +917,72 @@ function ImposeOptionsBody({
 
         {/* Section 2: Printer Mode, Scaling & Margins */}
         <div className={styles.bookOptSection}>
+          <div className={styles.optSectionTitle}>Printer & Sheet Layout</div>
           <div className={styles.formGrid}>
-            <div className={styles.optField}>
-              <QSelect<DuplexMode>
-                label={t('impose.duplexMode')}
-                ariaLabel={t('impose.duplexMode')}
-                value={duplexMode}
-                testId="select-duplex-mode"
-                options={[
-                  { value: 'duplex', label: t('impose.duplexAuto') },
-                  { value: 'manual_duplex', label: t('impose.duplexManual') },
-                  { value: 'fronts_only', label: t('impose.duplexFronts') },
-                  { value: 'backs_only', label: t('impose.duplexBacks') },
-                ]}
-                onChange={(duplex_mode) => onPatch({ duplex_mode })}
-              />
-              <span className={styles.optHint}>
-                {isPortrait
+            <QSelect<DuplexMode>
+              label={t('impose.duplexMode')}
+              ariaLabel={t('impose.duplexMode')}
+              title={
+                isPortrait
                   ? 'Portrait sheet: Long edge flips horizontally like a book'
-                  : 'Landscape sheet: Short edge flips horizontally like a book'}
-              </span>
-            </div>
+                  : 'Landscape sheet: Short edge flips horizontally like a book'
+              }
+              value={duplexMode}
+              testId="select-duplex-mode"
+              options={[
+                { value: 'duplex', label: t('impose.duplexAuto') },
+                { value: 'manual_duplex', label: t('impose.duplexManual') },
+                { value: 'fronts_only', label: t('impose.duplexFronts') },
+                { value: 'backs_only', label: t('impose.duplexBacks') },
+              ]}
+              onChange={(duplex_mode) => onPatch({ duplex_mode })}
+            />
 
-            <div className={styles.optField}>
-              <QSelect<ScalingMode>
-                label={t('impose.scalingMode')}
-                ariaLabel={t('impose.scalingMode')}
-                value={scalingMode}
-                testId="select-scaling-mode"
-                options={[
-                  { value: 'original', label: t('impose.scalingOriginal') },
-                  { value: 'fit', label: t('impose.scalingFit') },
-                ]}
-                onChange={(scaling_mode) => onPatch({ scaling_mode })}
-              />
-              <span className={styles.optHint}>{t('impose.scalingHint')}</span>
-            </div>
+            <QSelect<ScalingMode>
+              label={t('impose.scalingMode')}
+              ariaLabel={t('impose.scalingMode')}
+              title={t('impose.scalingHint')}
+              value={scalingMode}
+              testId="select-scaling-mode"
+              options={[
+                { value: 'original', label: t('impose.scalingOriginal') },
+                { value: 'fit', label: t('impose.scalingFit') },
+              ]}
+              onChange={(scaling_mode) => onPatch({ scaling_mode })}
+            />
 
-            <div className={styles.optField}>
-              <QSelect<PagePositioning>
-                label={t('impose.pagePositioning')}
-                ariaLabel={t('impose.pagePositioning')}
-                value={positioning}
-                testId="select-page-positioning"
-                options={[
-                  { value: 'spine_aligned', label: t('impose.posSpine') },
-                  { value: 'centered', label: t('impose.posCentered') },
-                ]}
-                onChange={(page_positioning) => onPatch({ page_positioning })}
-              />
-              <span className={styles.optHint}>{t('impose.posHint')}</span>
-            </div>
+            <QSelect<PagePositioning>
+              label={t('impose.pagePositioning')}
+              ariaLabel={t('impose.pagePositioning')}
+              title={t('impose.posHint')}
+              value={positioning}
+              testId="select-page-positioning"
+              options={[
+                { value: 'spine_aligned', label: t('impose.posSpine') },
+                { value: 'centered', label: t('impose.posCentered') },
+              ]}
+              onChange={(page_positioning) => onPatch({ page_positioning })}
+            />
 
-            <div className={styles.optField}>
-              <QNumberInput
-                label={t('impose.sheetMargin')}
-                ariaLabel={t('impose.sheetMargin')}
-                value={imp.sheet_margin_mm ?? 0}
-                min={0}
-                max={40}
-                step={0.5}
-                unit="mm"
-                testId="input-sheet-margin"
-                onChange={(sheet_margin_mm) => onPatch({ sheet_margin_mm })}
-              />
-              <span className={styles.optHint}>{t('impose.sheetMarginHint')}</span>
-            </div>
+            <QNumberInput
+              label={t('impose.sheetMargin')}
+              ariaLabel={t('impose.sheetMargin')}
+              title={t('impose.sheetMarginHint')}
+              value={imp.sheet_margin_mm ?? 0}
+              min={0}
+              max={40}
+              step={0.5}
+              unit="mm"
+              testId="input-sheet-margin"
+              onChange={(sheet_margin_mm) => onPatch({ sheet_margin_mm })}
+            />
           </div>
 
           {(duplexMode === 'manual_duplex' || duplexMode === 'backs_only') && (
             <div className={styles.ribbonRow}>
               <QSwitch
                 label={t('impose.reverseManualBacks')}
+                title="Reverse back-side sheet order when manually feeding the printed stack back into your printer"
                 checked={imp.reverse_manual_backs ?? true}
                 testId="switch-reverse-manual-backs"
                 onChange={(reverse_manual_backs) => onPatch({ reverse_manual_backs })}
@@ -830,133 +993,121 @@ function ImposeOptionsBody({
 
         {/* Section 3: Mark Appearance, Sewing Marks & Spine Bounds */}
         <div className={styles.bookOptSection}>
+          <div className={styles.optSectionTitle}>Bindery & Sewing Marks</div>
           <div className={styles.formGrid}>
-            <div className={styles.optField}>
-              <QSelect<MarkTone>
-                label={t('impose.markTone')}
-                ariaLabel={t('impose.markTone')}
-                value={imp.mark_tone ?? 'black'}
-                testId="select-mark-tone"
-                options={[
-                  { value: 'black', label: t('impose.markToneBlack') },
-                  { value: 'dark_gray', label: t('impose.markToneDarkGray') },
-                  { value: 'light_gray', label: t('impose.markToneLightGray') },
-                ]}
-                onChange={(mark_tone) => onPatch({ mark_tone })}
-              />
-            </div>
+            <QSelect<MarkTone>
+              label={t('impose.markTone')}
+              ariaLabel={t('impose.markTone')}
+              title={t('impose.markAppearanceHint')}
+              value={imp.mark_tone ?? 'black'}
+              testId="select-mark-tone"
+              options={[
+                { value: 'black', label: t('impose.markToneBlack') },
+                { value: 'dark_gray', label: t('impose.markToneDarkGray') },
+                { value: 'light_gray', label: t('impose.markToneLightGray') },
+              ]}
+              onChange={(mark_tone) => onPatch({ mark_tone })}
+            />
 
-            <div className={styles.optField}>
-              <QSelect<MarkLineStyle>
-                label={t('impose.markLineStyle')}
-                ariaLabel={t('impose.markLineStyle')}
-                value={imp.mark_line_style ?? 'solid'}
-                testId="select-mark-line-style"
-                options={[
-                  { value: 'solid', label: t('impose.markLineSolid') },
-                  { value: 'dashed', label: t('impose.markLineDashed') },
-                  { value: 'dotted', label: t('impose.markLineDotted') },
-                ]}
-                onChange={(mark_line_style) => onPatch({ mark_line_style })}
-              />
-            </div>
-          </div>
-          <span className={styles.optHint}>{t('impose.markAppearanceHint')}</span>
+            <QSelect<MarkLineStyle>
+              label={t('impose.markLineStyle')}
+              ariaLabel={t('impose.markLineStyle')}
+              title={t('impose.markAppearanceHint')}
+              value={imp.mark_line_style ?? 'solid'}
+              testId="select-mark-line-style"
+              options={[
+                { value: 'solid', label: t('impose.markLineSolid') },
+                { value: 'dashed', label: t('impose.markLineDashed') },
+                { value: 'dotted', label: t('impose.markLineDotted') },
+              ]}
+              onChange={(mark_line_style) => onPatch({ mark_line_style })}
+            />
 
-          <div className={styles.formGrid}>
-            <div className={styles.optField}>
-              <QSelect<SewingMarksMode>
-                label={t('impose.sewingMarks')}
-                ariaLabel={t('impose.sewingMarks')}
-                value={sewing.mode}
-                testId="select-sewing-mode"
-                options={[
-                  { value: 'none', label: t('impose.sewingNone') },
-                  { value: 'spine_outside', label: t('impose.sewingOutside') },
-                  { value: 'signature_center', label: t('impose.sewingCenter') },
-                  { value: 'all_folios', label: t('impose.sewingAll') },
-                ]}
-                onChange={(mode) => onPatch({ sewing_marks: { mode } })}
-              />
-              <span className={styles.optHint}>{t('impose.sewingHint')}</span>
-            </div>
+            <QSelect<SewingMarksMode>
+              label={t('impose.sewingMarks')}
+              ariaLabel={t('impose.sewingMarks')}
+              title={t('impose.sewingHint')}
+              value={sewing.mode}
+              testId="select-sewing-mode"
+              options={[
+                { value: 'none', label: t('impose.sewingNone') },
+                { value: 'spine_outside', label: t('impose.sewingOutside') },
+                { value: 'signature_center', label: t('impose.sewingCenter') },
+                { value: 'all_folios', label: t('impose.sewingAll') },
+              ]}
+              onChange={(mode) => onPatch({ sewing_marks: { mode } })}
+            />
 
-            <div className={styles.optField}>
+            <div className={styles.optField} data-q-tip={t('impose.spineBoundsHint')}>
               <label className={styles.optLabel}>{t('impose.spineBounds')}</label>
-              <div style={{ paddingBlockStart: 4 }}>
+              <div style={{ paddingBlockStart: 5 }}>
                 <QSwitch
                   label={t('impose.spineBoundsLabel')}
+                  title={t('impose.spineBoundsHint')}
                   checked={imp.spine_bounds_marks ?? false}
                   testId="switch-spine-bounds"
                   onChange={(spine_bounds_marks) => onPatch({ spine_bounds_marks })}
                 />
               </div>
-              <span className={styles.optHint}>{t('impose.spineBoundsHint')}</span>
             </div>
           </div>
 
           {sewing.mode !== 'none' && (
-            <>
-              <div className={styles.formGrid3}>
-                <div className={styles.optField}>
-                  <QNumberInput
-                    label={t('impose.sewingStations')}
-                    ariaLabel={t('impose.sewingStations')}
-                    value={sewing.stations}
-                    min={2}
-                    max={12}
-                    step={1}
-                    testId="input-sewing-stations"
-                    onChange={(stations) => onPatch({ sewing_marks: { stations } })}
-                  />
-                </div>
-                <div className={styles.optField}>
-                  <QNumberInput
-                    label={t('impose.sewingMargin')}
-                    ariaLabel={t('impose.sewingMargin')}
-                    value={sewing.margin_mm}
-                    min={2}
-                    max={60}
-                    step={1}
-                    unit="mm"
-                    testId="input-sewing-margin"
-                    onChange={(margin_mm) => onPatch({ sewing_marks: { margin_mm } })}
-                  />
-                </div>
-                <div className={styles.optField}>
-                  <QNumberInput
-                    label={t('impose.sewingTape')}
-                    ariaLabel={t('impose.sewingTape')}
-                    value={sewing.tape_width_mm}
-                    min={0}
-                    max={25}
-                    step={0.5}
-                    unit="mm"
-                    testId="input-sewing-tape"
-                    onChange={(tape_width_mm) => onPatch({ sewing_marks: { tape_width_mm } })}
-                  />
-                </div>
-              </div>
-              <div className={styles.optField}>
-                <QSelect<SewingMarkStyle>
-                  label={t('impose.sewingStyle')}
-                  ariaLabel={t('impose.sewingStyle')}
-                  value={sewing.style ?? 'crosshair'}
-                  testId="select-sewing-style"
-                  options={[
-                    { value: 'crosshair', label: t('impose.sewingStyleCrosshair') },
-                    { value: 'tick', label: t('impose.sewingStyleTick') },
-                    { value: 'micro_dot', label: t('impose.sewingStyleMicroDot') },
-                  ]}
-                  onChange={(style) => onPatch({ sewing_marks: { style } })}
-                />
-              </div>
-            </>
+            <div className={styles.formGrid}>
+              <QNumberInput
+                label={t('impose.sewingStations')}
+                ariaLabel={t('impose.sewingStations')}
+                title="Total piercing holes along the spine including top and bottom kettle stitches"
+                value={sewing.stations}
+                min={2}
+                max={12}
+                step={1}
+                testId="input-sewing-stations"
+                onChange={(stations) => onPatch({ sewing_marks: { stations } })}
+              />
+              <QNumberInput
+                label={t('impose.sewingMargin')}
+                ariaLabel={t('impose.sewingMargin')}
+                title="Distance from head and tail edges to the outer kettle stitch holes"
+                value={sewing.margin_mm}
+                min={2}
+                max={60}
+                step={1}
+                unit="mm"
+                testId="input-sewing-margin"
+                onChange={(margin_mm) => onPatch({ sewing_marks: { margin_mm } })}
+              />
+              <QNumberInput
+                label={t('impose.sewingTape')}
+                ariaLabel={t('impose.sewingTape')}
+                title="Paired piercing mark width for sewing over linen tapes (0 mm for single cord/kettle holes)"
+                value={sewing.tape_width_mm}
+                min={0}
+                max={25}
+                step={0.5}
+                unit="mm"
+                testId="input-sewing-tape"
+                onChange={(tape_width_mm) => onPatch({ sewing_marks: { tape_width_mm } })}
+              />
+              <QSelect<SewingMarkStyle>
+                label={t('impose.sewingStyle')}
+                ariaLabel={t('impose.sewingStyle')}
+                title="Visual style of piercing guides printed along the fold"
+                value={sewing.style ?? 'crosshair'}
+                testId="select-sewing-style"
+                options={[
+                  { value: 'crosshair', label: t('impose.sewingStyleCrosshair') },
+                  { value: 'tick', label: t('impose.sewingStyleTick') },
+                  { value: 'micro_dot', label: t('impose.sewingStyleMicroDot') },
+                ]}
+                onChange={(style) => onPatch({ sewing_marks: { style } })}
+              />
+            </div>
           )}
         </div>
       </div>
 
-      <ImpositionSchematic imp={imp} />
+      <ImpositionSchematic imp={imp} totalSheetsEst={totalSheetsEst} />
     </div>
   );
 }
@@ -1143,7 +1294,11 @@ export function ImpositionTab() {
                 label={t('impose.balanceSigs')}
                 title={t('tip.balanceSigs')}
                 checked={imp?.balance_signatures ?? true}
-                disabled={disabled || Boolean(imp?.custom_signatures?.length)}
+                disabled={
+                  disabled ||
+                  Boolean(imp?.custom_signatures?.length) ||
+                  Boolean(imp?.uniform_signatures)
+                }
                 testId="switch-balance-sigs"
                 onChange={(balance_signatures) => void updateImposition({ balance_signatures })}
               />
@@ -1376,6 +1531,7 @@ export function ImpositionTab() {
                     format: 'folio',
                     sheets_per_signature: 4,
                     balance_signatures: true,
+                    uniform_signatures: false,
                     custom_signatures: null,
                     page_range: null,
                     page_direction: 'ltr',

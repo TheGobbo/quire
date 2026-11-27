@@ -1,9 +1,10 @@
-import { ChevronLeft, ChevronRight, Play, Printer } from '@/ui/icons';
+import { ChevronLeft, ChevronRight, Play, Printer, Sparkles, X } from '@/ui/icons';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
 import type { PageDirection } from '@/client/types';
 import { useI18n } from '@/i18n';
+import { collectLeafIds, findNodeSummary } from '@/state/structureTree';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QSegmentedControl } from '@/ui';
 import styles from '@/components/studio.module.css';
@@ -346,7 +347,13 @@ export function SpreadView() {
     for (const v of structure.volumes) {
       for (const nid of v.node_ids ?? []) assigned.add(nid);
     }
-    return assigned.size > 0 && !assigned.has(selectedNodeId);
+    if (assigned.size === 0) return false;
+    const summary = findNodeSummary(structure.tree, selectedNodeId);
+    if (summary && summary.children.length > 0) {
+      const leaves = collectLeafIds(summary.children);
+      return leaves.length > 0 && !leaves.some((id) => assigned.has(id));
+    }
+    return !assigned.has(selectedNodeId);
   }, [isPdfProject, structure, selectedNodeId]);
 
   if (error) {
@@ -377,6 +384,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
     activeSpreadPage,
     setActiveSpreadPage,
     jumpToPageChapter,
+    setPageDesignTarget,
   } = useStudio();
   const [testPrintOpen, setTestPrintOpen] = useState(false);
   const zoomState = useFitZoom();
@@ -391,6 +399,13 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
   const showsBlankVerso = [spread?.leftPage, spread?.rightPage].some(
     (p) => p !== null && p !== undefined && blankVersoSet.has(p),
   );
+  const visibleSpecialPage = useMemo(() => {
+    const specials = diagnostics?.special_pages ?? [];
+    if (specials.length === 0 || !spread) return null;
+    return (
+      specials.find((sp) => sp.page === spread.leftPage || sp.page === spread.rightPage) ?? null
+    );
+  }, [diagnostics?.special_pages, spread]);
 
   const goPrev = useCallback(() => {
     const target = prevSpreadStart(activeSpreadPage, numPages);
@@ -448,6 +463,36 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
           fitWidth
         />
         <PillDivider />
+        {!isPdfProject && visibleSpecialPage && (
+          <>
+            <QButton
+              variant="secondary"
+              size="xs"
+              icon={<Sparkles size={12} />}
+              title="Customize this generated page's text or attach external full-page artwork"
+              testId="btn-customize-special-page"
+              onClick={() => {
+                if (visibleSpecialPage.kind === 'title_page') {
+                  setPageDesignTarget({ kind: 'title_page' });
+                } else if (
+                  visibleSpecialPage.kind === 'divider_page' &&
+                  visibleSpecialPage.node_id !== undefined
+                ) {
+                  setPageDesignTarget({
+                    kind: 'divider_page',
+                    nodeId: visibleSpecialPage.node_id,
+                    title: visibleSpecialPage.title,
+                  });
+                } else if (visibleSpecialPage.kind === 'end_page') {
+                  setPageDesignTarget({ kind: 'end_page' });
+                }
+              }}
+            >
+              Customize Page…
+            </QButton>
+            <PillDivider />
+          </>
+        )}
         <QButton
           variant="ghost"
           size="xs"
@@ -477,6 +522,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
 function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
   const { t } = useI18n();
   const {
+    structure,
     volumeSettings,
     selectedNodeId,
     chapterPreview,
@@ -486,9 +532,24 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     loadPreviewWindow,
     compileActiveVolume,
     toggleNodeExcluded,
+    setPageDesignTarget,
     memoryProfile,
   } = useStudio();
   const [testPrintOpen, setTestPrintOpen] = useState(false);
+  const [dismissedExcludedNodeId, setDismissedExcludedNodeId] = useState<number | null>(null);
+  const selectedSummary = useMemo(
+    () => (structure && selectedNodeId !== null ? findNodeSummary(structure.tree, selectedNodeId) : null),
+    [structure, selectedNodeId],
+  );
+  const isContainerDividerPreview = Boolean(
+    selectedSummary &&
+      selectedSummary.children.length > 0 &&
+      chapterPreview?.node_id === selectedSummary.id,
+  );
+  const firstChildLeafId = useMemo(
+    () => (selectedSummary && selectedSummary.children.length > 0 ? collectLeafIds(selectedSummary.children)[0] : undefined),
+    [selectedSummary],
+  );
   const zoomState = useFitZoom();
   const svgs = useMemo(() => chapterPreview?.svgs ?? [], [chapterPreview?.svgs]);
   const numPages = svgs.length;
@@ -587,7 +648,10 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     : [clampedAbsPage];
 
   const showExcludedBanner =
-    isExcluded && chapterPreview !== null && chapterPreview.node_id === selectedNodeId;
+    isExcluded &&
+    chapterPreview !== null &&
+    chapterPreview.node_id === selectedNodeId &&
+    dismissedExcludedNodeId !== chapterPreview.node_id;
 
   return (
     <div className={styles.stageMeasure} ref={measureRef}>
@@ -597,14 +661,61 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           data-testid="excluded-chapter-banner"
         >
           <span>{t('canvas.excludedBanner', { title: chapterPreview.title })}</span>
-          <QButton
-            variant="secondary"
-            size="xs"
-            testId="btn-reinclude-chapter"
-            onClick={() => void toggleNodeExcluded(chapterPreview.node_id)}
-          >
-            {t('canvas.reincludeChapter')}
-          </QButton>
+          <div className={styles.ribbonRow}>
+            <QButton
+              variant="secondary"
+              size="xs"
+              testId="btn-reinclude-chapter"
+              onClick={() => void toggleNodeExcluded(chapterPreview.node_id)}
+            >
+              {t('canvas.reincludeChapter')}
+            </QButton>
+            <QButton
+              variant="ghost"
+              size="xs"
+              icon={<X size={13} />}
+              ariaLabel={t('oversize.dismiss')}
+              testId="btn-dismiss-excluded-banner"
+              onClick={() => setDismissedExcludedNodeId(chapterPreview.node_id)}
+            />
+          </div>
+        </div>
+      )}
+      {isContainerDividerPreview && selectedSummary && (
+        <div
+          className={`${styles.banner} ${styles.inlineBanner}`}
+          data-testid="divider-preview-banner"
+        >
+          <span>
+            <strong>{selectedSummary.title}</strong> · Printed Half-Title Divider Page
+          </span>
+          <div className={styles.ribbonRow}>
+            <QButton
+              variant="secondary"
+              size="xs"
+              icon={<Sparkles size={12} />}
+              testId="btn-customize-divider-page"
+              onClick={() =>
+                setPageDesignTarget({
+                  kind: 'divider_page',
+                  nodeId: selectedSummary.id,
+                  title: selectedSummary.title,
+                })
+              }
+            >
+              Customize Page…
+            </QButton>
+            {firstChildLeafId !== undefined && (
+              <QButton
+                variant="ghost"
+                size="xs"
+                testId="btn-divider-open-first-chapter"
+                onClick={() => void selectNode(firstChildLeafId, false)}
+              >
+                First Chapter
+              </QButton>
+            )}
+          </div>
         </div>
       )}
       {numPages > 0 ? (
@@ -618,7 +729,16 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           scale={scale}
           isPageLoaded={isLoaded}
           onPageDoubleClick={
-            chapterPreview ? () => void selectNode(chapterPreview.node_id, true) : undefined
+            isContainerDividerPreview && selectedSummary
+              ? () =>
+                  setPageDesignTarget({
+                    kind: 'divider_page',
+                    nodeId: selectedSummary.id,
+                    title: selectedSummary.title,
+                  })
+              : chapterPreview
+                ? () => void selectNode(chapterPreview.node_id, true)
+                : undefined
           }
           renderEmptySlot={
             showEndCard
