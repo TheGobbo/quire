@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { buildOversizeEpub, buildSampleEpub, loadGrandChronicleEpub } from './fixtures';
 import { importEpubFromWelcome, openStudio } from './helpers';
 
@@ -77,10 +77,24 @@ test.describe('Pass 2 — Sliding Preview, Exclusion, Keep-with-Next, Auto-Split
     await expect(page.getByTestId('excluded-chapter-banner')).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId('svg-preview-stage')).toBeVisible();
 
-    // 1-click Re-include restores it cleanly
-    await page.getByTestId('btn-reinclude-chapter').click();
+    // In Fit the spread refits below the in-flow banner: the page stays clear of the pager pill.
+    const pageBottom = async () => {
+      const boxes = await page
+        .locator('[data-testid^="preview-svg-page-"]')
+        .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().bottom));
+      return Math.max(...boxes);
+    };
+    await expect(page.getByTestId('btn-zoom-fit')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('[data-testid^="preview-svg-page-"]').first()).toBeVisible();
+    const pillTop = (await page.getByTestId('preview-toolbar').boundingBox())!.y;
+    await expect.poll(pageBottom).toBeLessThanOrEqual(pillTop);
+
+    // Re-include restores it cleanly, and a double-click does not exclude it again.
+    await page.getByTestId('btn-reinclude-chapter').dblclick();
     await expect(page.getByTestId(`excluded-badge-${secondNodeId}`)).toHaveCount(0);
     await expect(page.getByTestId('excluded-chapter-banner')).toHaveCount(0);
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-busy', '');
+    await expect(page.getByTestId(`excluded-badge-${secondNodeId}`)).toHaveCount(0);
 
     // 2. Per-block Keep-with-Next toggle in Text View + Undo/Redo round-trip
     await page.getByTestId('view-mode-edit').click();
@@ -94,7 +108,7 @@ test.describe('Pass 2 — Sliding Preview, Exclusion, Keep-with-Next, Auto-Split
     await expect(studio).toHaveAttribute('data-quire-last-toast', /removed keep with next/i);
   });
 
-  test('auto-split adds inline Volume boundaries in Chapters view and supports optional Literary Book grouping', async ({
+  test('auto-split shows one Physical Book folder per volume, and a second auto-split rebuilds the folders to match', async ({
     page,
   }) => {
     await openStudio(page, { width: 1280, height: 800 });
@@ -105,25 +119,44 @@ test.describe('Pass 2 — Sliding Preview, Exclusion, Keep-with-Next, Auto-Split
       'The Grand Bindery Chronicle',
     );
 
-    // Pass A: Auto-split WITHOUT Literary Book grouping -> Volume dividers appear inline in Chapters
-    await page.getByTestId('ribbon-tab-structure').click();
-    await page.getByTestId('ribbon-auto-split').click();
-    await expect(page.getByTestId('auto-split-dialog')).toBeVisible();
-    await page.getByTestId('auto-split-target-pages').fill('160');
-    await page.getByTestId('confirm-auto-split').click();
-    await expect(page.getByTestId('tree-vol-divider-1')).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByTestId('tree-vol-divider-2')).toBeVisible();
+    const telemetry = page.getByTestId('status-telemetry');
+    const folders = page.locator(
+      '[data-testid^="book-folder-"]:not([data-testid^="book-folder-toggle-"])',
+    );
+    const autoSplit = async (targetPages: string) => {
+      await page.getByTestId('ribbon-auto-split').click();
+      await expect(page.getByTestId('auto-split-dialog')).toBeVisible();
+      await page.getByTestId('auto-split-target-pages').fill(targetPages);
+      await page.getByTestId('confirm-auto-split').click();
+      await expect(page.getByTestId('auto-split-dialog')).toBeHidden({ timeout: 20_000 });
+    };
+    const expectFoldersMatchVolumes = async (moreThan: number) => {
+      await expect
+        .poll(async () => Number(await telemetry.getAttribute('data-quire-status-volumes')), {
+          timeout: 20_000,
+        })
+        .toBeGreaterThan(moreThan);
+      const volumes = Number(await telemetry.getAttribute('data-quire-status-volumes'));
+      await expect(folders).toHaveCount(volumes);
+      for (let n = 1; n <= volumes; n++) {
+        await expect(page.getByTestId(`book-folder-${n}`)).toContainText(`Book ${n}`);
+      }
+      return volumes;
+    };
 
-    // Pass B: Auto-split WITH Literary Book grouping -> both Volume dividers AND Book containers exist
-    await page.getByTestId('ribbon-auto-split').click();
-    await page.getByTestId('auto-split-target-pages').fill('160');
-    await page.getByTestId('auto-split-group-books').click();
-    await page.getByTestId('confirm-auto-split').click();
-    await expect(page.getByTestId('tree-vol-divider-1')).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByTestId('tree-vol-divider-2')).toBeVisible();
+    // Pass A: one folder per physical book, each listing only its own chapters
+    await page.getByTestId('ribbon-tab-structure').click();
+    await autoSplit('160');
+    const firstPass = await expectFoldersMatchVolumes(1);
+    expect(firstPass).toBeGreaterThanOrEqual(2);
     await expect(
-      page.locator('[data-testid^="tree-node-"]').filter({ hasText: /\bBook 1\b/ }).first(),
+      page.getByTestId('book-tree-1').locator('[data-testid^="tree-node-"]').first(),
     ).toBeVisible();
+
+    // Pass B: a smaller target re-splits the whole book; the folders follow the new volumes
+    await autoSplit('100');
+    const secondPass = await expectFoldersMatchVolumes(firstPass);
+    await expect(page.getByTestId(`book-folder-${secondPass + 1}`)).toHaveCount(0);
   });
 
   test('red paths: corrupt upload rejection preserves active project, and oversize compile guard enforces limit unless overridden in Settings', async ({
@@ -181,7 +214,7 @@ test.describe('Pass 2 — Sliding Preview, Exclusion, Keep-with-Next, Auto-Split
     await expect(page.getByTestId('project-title')).toHaveText('Oversize Stress Test', { timeout: 30_000 });
     await expect(page.getByTestId('oversize-guidance')).toBeVisible({ timeout: 20_000 });
 
-    // Clicking "Raise limit in Settings" opens Settings; selecting Unlimited shows explicit warning & clears Oversize block
+    // Clicking "Raise limit" opens Settings; selecting Unlimited shows explicit warning & clears Oversize block
     await page.getByTestId('oversize-open-settings').click();
     await expect(page.getByTestId('settings-dialog')).toBeVisible();
     await page.getByTestId('settings-compile-limit').click();

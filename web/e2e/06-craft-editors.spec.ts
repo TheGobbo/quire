@@ -1,8 +1,15 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { buildSampleEpub, buildSamplePng } from './fixtures';
+import { importEpubFromWelcome, openStudio } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({ chapters: 4, paragraphsPerChapter: 4 });
 const SAMPLE_PNG = buildSamplePng(48, 48);
+// Every paragraph holds "straight quotes", a -- dash and a ... ellipsis.
+const MANY_CHAPTERS_EPUB = buildSampleEpub({
+  title: 'Two Hundred Thirty Chapters',
+  chapters: 230,
+  paragraphsPerChapter: 2,
+});
 
 test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (Dual Runtime)', () => {
   test('bulk A–Z initials with overwrite confirmation, per-chapter overrides, and visual node pickers', async ({
@@ -183,5 +190,62 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await page.getByTestId('left-tab-physical').click();
     await expect(page.getByTestId('volume-card-1')).toBeVisible();
     await expect(page.getByTestId('volume-card-2')).toBeVisible();
+  });
+
+  test('Smart Typography and Find & Replace group a 230-chapter book by chapter with per-rule counts', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 860 });
+    await importEpubFromWelcome(page, 'many.epub', MANY_CHAPTERS_EPUB, 'Two Hundred Thirty Chapters');
+    const totalOf = async (panel: ReturnType<typeof page.getByTestId>) =>
+      Number(((await panel.getByTestId('edit-totals').innerText()).match(/[\d,]+/)?.[0] ?? '0').replace(/,/g, ''));
+    const groupToggles = (panel: ReturnType<typeof page.getByTestId>) =>
+      panel.locator('[data-testid^="edit-group-"][aria-expanded]');
+
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-smart-typography').click();
+    const smart = page.getByTestId('smart-typography-dialog');
+    await expect(smart).toBeVisible();
+    await expect(smart.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 30_000 });
+
+    // One checkbox per rule that has changes, each with its count.
+    for (const rule of ['ellipsis', 'dashes', 'double_quotes'] as const) {
+      const box = smart.getByTestId(`smart-rule-${rule}`);
+      await expect(box).toBeChecked();
+      await expect(box.locator('xpath=ancestor::div[1]')).toContainText(/\d+/);
+    }
+    const allRules = await totalOf(smart);
+    expect(allRules).toBeGreaterThan(2_000);
+
+    // Every chapter has its own group; the last one opens and loads its cards.
+    expect(await groupToggles(smart).count()).toBeGreaterThanOrEqual(230);
+    const lastGroup = groupToggles(smart).last();
+    await lastGroup.scrollIntoViewIfNeeded();
+    await expect(lastGroup).toContainText('Chapter 230');
+    await expect(lastGroup).toHaveAttribute('aria-expanded', 'false');
+    await lastGroup.click();
+    await expect(lastGroup).toHaveAttribute('aria-expanded', 'true');
+    const lastNodeId = (await lastGroup.getAttribute('data-testid'))!.replace('edit-group-', '');
+    await expect(smart.locator(`[data-testid^="diff-card-${lastNodeId}-"]`).first()).toBeVisible({
+      timeout: 30_000,
+    });
+
+    // Unticking a rule lowers the total; ticking it again restores it.
+    await smart.getByTestId('smart-rule-double_quotes').click();
+    await expect(smart.getByTestId('smart-rule-double_quotes')).not.toBeChecked();
+    await expect.poll(() => totalOf(smart), { timeout: 30_000 }).toBeLessThan(allRules);
+    await expect.poll(() => totalOf(smart), { timeout: 30_000 }).toBeGreaterThan(0);
+    await smart.getByTestId('smart-rule-double_quotes').click();
+    await expect.poll(() => totalOf(smart), { timeout: 30_000 }).toBe(allRules);
+
+    // Find & Replace groups its matches the same way.
+    await page.getByTestId('ribbon-find-replace').click();
+    const find = page.getByTestId('find-replace-dialog');
+    await expect(find).toBeVisible();
+    await find.getByTestId('input-find-text').fill('craftsperson');
+    await expect.poll(() => totalOf(find), { timeout: 30_000 }).toBe(460);
+    expect(await groupToggles(find).count()).toBe(230);
+    await expect(groupToggles(find).last()).toContainText('Chapter 230');
+    await expect(groupToggles(find).last()).toContainText('2 changes');
   });
 });

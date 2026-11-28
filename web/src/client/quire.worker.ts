@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 import initWasm, { WasmQuireSession, quire_version } from '../wasm-pkg/quire_wasm.js';
+import type { ReplaceTextOptions, SmartTypographyOptions } from './types';
 
 interface WorkerRequest {
   id: number;
@@ -22,6 +23,11 @@ const DEFAULT_BROWSER_FONTS = [
 ];
 
 let session: WasmQuireSession | null = null;
+
+/** Scope ids as the engine's JSON argument; none means the whole book. */
+function scopeJson(ids: number[] | undefined): string | undefined {
+  return ids && ids.length > 0 ? JSON.stringify(ids) : undefined;
+}
 let cachedDefaultFonts: Uint8Array[] = [];
 const registeredUserFontNames = new Set<string>();
 const registeredCustomAssets: {
@@ -212,42 +218,33 @@ async function handleCall(
       return { value: s.delete_blocks(nodeId, JSON.stringify(indices)) };
     }
     case 'replaceText': {
-      const [opts] = args as [
-        {
-          scopeNodeIds?: number[];
-          find: string;
-          replace: string;
-          caseSensitive: boolean;
-          dryRun: boolean;
-          includeTitles: boolean;
-        },
-      ];
+      const [opts] = args as [ReplaceTextOptions];
+      const extra =
+        opts.wholeWord || opts.samples
+          ? JSON.stringify({ whole_word: Boolean(opts.wholeWord), samples: opts.samples })
+          : undefined;
       return {
         value: JSON.parse(
           s.replace_text(
-            opts.scopeNodeIds && opts.scopeNodeIds.length > 0
-              ? JSON.stringify(opts.scopeNodeIds)
-              : undefined,
+            scopeJson(opts.scopeNodeIds),
             opts.find,
             opts.replace,
             opts.caseSensitive,
             opts.dryRun,
             opts.includeTitles,
+            extra,
           ),
         ),
       };
     }
     case 'applySmartTypography': {
-      const [opts] = args as [{ scopeNodeIds?: number[]; dryRun: boolean }];
+      const [opts] = args as [SmartTypographyOptions];
+      const extra =
+        opts.rules || opts.samples
+          ? JSON.stringify({ rules: opts.rules, samples: opts.samples })
+          : undefined;
       return {
-        value: JSON.parse(
-          s.apply_smart_typography(
-            opts.scopeNodeIds && opts.scopeNodeIds.length > 0
-              ? JSON.stringify(opts.scopeNodeIds)
-              : undefined,
-            opts.dryRun,
-          ),
-        ),
+        value: JSON.parse(s.apply_smart_typography(scopeJson(opts.scopeNodeIds), opts.dryRun, extra)),
       };
     }
     case 'undo': {

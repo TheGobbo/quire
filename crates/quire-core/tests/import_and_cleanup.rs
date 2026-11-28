@@ -1,6 +1,8 @@
 mod common;
 
-use quire_core::edit::detect_boilerplate;
+use quire_core::edit::{
+    ReplaceOptions, SampleWindow, SmartRule, SmartTypographyOptions, detect_boilerplate,
+};
 use quire_core::error::SessionError;
 use quire_core::model::{
     AssetId, AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Work, WorkMetadata,
@@ -130,6 +132,180 @@ fn smart_typography_dry_run_idempotency_and_container_scope() {
         .expect("second pass");
     assert_eq!(second.titles_modified, 0);
     assert_eq!(second.blocks_modified, 0);
+}
+
+fn many_chapter_work(chapters: u32, paragraphs: usize) -> Work {
+    Work {
+        tree: (1..=chapters)
+            .map(|c| LiteraryNode {
+                id: NodeId(c),
+                kind: NodeKind::Chapter,
+                title: format!("Chapter {c}"),
+                blocks: (0..paragraphs)
+                    .map(|p| {
+                        Block::Paragraph(vec![Inline::Text(format!(
+                            "Para {p} -- \"one\" and 'two'... then the theme of the day."
+                        ))])
+                    })
+                    .collect(),
+                children: Vec::new(),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn smart_typography_reports_rules_nodes_and_pages_samples_by_chapter() {
+    let mut session = common::make_session(many_chapter_work(30, 25), false).unwrap();
+
+    // Defaults keep today's shape: the first 20 samples of the book.
+    let all = session.apply_smart_typography(None, true).unwrap();
+    assert_eq!(all.blocks_modified, 750);
+    // Per paragraph: one dash, two double quotes, two single quotes, one ellipsis.
+    assert_eq!(all.substitutions, 750 * 6);
+    assert_eq!(all.by_rule.get(&SmartRule::Dashes), Some(&750));
+    assert_eq!(all.by_rule.get(&SmartRule::DoubleQuotes), Some(&1500));
+    assert_eq!(all.by_rule.get(&SmartRule::SingleQuotes), Some(&1500));
+    assert_eq!(all.by_rule.get(&SmartRule::Ellipsis), Some(&750));
+    assert_eq!(all.by_rule.values().sum::<usize>(), all.substitutions);
+    assert_eq!(all.by_node.len(), 30);
+    assert!(all.by_node.windows(2).all(|w| w[0].node_id < w[1].node_id));
+    assert!(
+        all.by_node
+            .iter()
+            .all(|n| n.blocks == 25 && n.substitutions == 150)
+    );
+    assert_eq!(all.samples.len(), 20);
+    assert_eq!(all.samples_total, 750);
+    let first = &all.samples[0];
+    assert_eq!(first.count, 6);
+    assert_eq!(
+        first.rules,
+        vec![
+            SmartRule::Ellipsis,
+            SmartRule::Dashes,
+            SmartRule::DoubleQuotes,
+            SmartRule::SingleQuotes
+        ]
+    );
+    assert_eq!(
+        first.segments.iter().filter(|s| s.after.is_some()).count(),
+        6
+    );
+
+    // A late chapter's second page.
+    let page = session
+        .apply_smart_typography_with(
+            None,
+            true,
+            &SmartTypographyOptions {
+                rules: None,
+                samples: SampleWindow {
+                    node_id: Some(NodeId(29)),
+                    offset: 20,
+                    limit: 20,
+                },
+            },
+        )
+        .unwrap();
+    assert_eq!(page.samples_total, 25);
+    assert_eq!(page.samples.len(), 5);
+    assert!(page.samples.iter().all(|s| s.node_id == NodeId(29)));
+    assert_eq!(page.samples[0].block_index, Some(20));
+
+    // A rules filter counts and applies only those rules; the rest follow in a second pass.
+    let dashes_only = SmartTypographyOptions {
+        rules: Some(vec![SmartRule::Dashes]),
+        ..Default::default()
+    };
+    let dry = session
+        .apply_smart_typography_with(Some(&[NodeId(3)]), true, &dashes_only)
+        .unwrap();
+    assert_eq!(dry.substitutions, 25);
+    assert_eq!(dry.by_rule.len(), 1);
+    assert_eq!(dry.samples[0].rules, vec![SmartRule::Dashes]);
+    session
+        .apply_smart_typography_with(Some(&[NodeId(3)]), false, &dashes_only)
+        .unwrap();
+    let text = session.read_chapter(NodeId(3), 0, 1).unwrap().blocks[0]
+        .text
+        .clone();
+    assert_eq!(
+        text,
+        "Para 0 — \"one\" and 'two'... then the theme of the day."
+    );
+    let rest = session
+        .apply_smart_typography(Some(&[NodeId(3)]), true)
+        .unwrap();
+    assert_eq!(rest.substitutions, 25 * 5);
+    assert!(!rest.by_rule.contains_key(&SmartRule::Dashes));
+    session
+        .apply_smart_typography(Some(&[NodeId(3)]), false)
+        .unwrap();
+    let text = session.read_chapter(NodeId(3), 0, 1).unwrap().blocks[0]
+        .text
+        .clone();
+    let fresh = session.read_chapter(NodeId(4), 0, 1).unwrap().blocks[0]
+        .text
+        .clone();
+    assert_eq!(text, quire_core::edit::smarten_text(&fresh));
+}
+
+#[test]
+fn replace_reports_per_node_counts_whole_words_and_pages() {
+    let mut session = common::make_session(many_chapter_work(30, 25), false).unwrap();
+    let opts = |whole_word: bool, samples: SampleWindow| ReplaceOptions {
+        case_sensitive: true,
+        include_titles: false,
+        whole_word,
+        samples,
+    };
+
+    let sub = session
+        .replace_text_with(
+            None,
+            "the",
+            "a",
+            &opts(false, SampleWindow::default()),
+            true,
+        )
+        .unwrap();
+    // "then", "the", "theme", "the" in every paragraph.
+    assert_eq!(sub.replacements, 750 * 4);
+    assert_eq!(sub.by_node.len(), 30);
+    assert!(sub.by_node.iter().all(|n| n.count == 100));
+    assert_eq!(sub.samples[0].count, 4);
+
+    let window = SampleWindow {
+        node_id: Some(NodeId(30)),
+        offset: 0,
+        limit: 10,
+    };
+    let whole = session
+        .replace_text_with(None, "the", "a", &opts(true, window), true)
+        .unwrap();
+    assert_eq!(whole.replacements, 750 * 2);
+    assert_eq!(whole.samples_total, 25);
+    assert_eq!(whole.samples.len(), 10);
+    assert!(
+        whole
+            .samples
+            .iter()
+            .all(|s| s.node_id == NodeId(30) && s.count == 2)
+    );
+    assert_eq!(
+        whole.samples[0].after,
+        "Para 0 -- \"one\" and 'two'... then a theme of a day."
+    );
+
+    session
+        .replace_text_with(Some(&[NodeId(30)]), "the", "a", &opts(true, window), false)
+        .unwrap();
+    assert_eq!(
+        session.read_chapter(NodeId(30), 0, 1).unwrap().blocks[0].text,
+        "Para 0 -- \"one\" and 'two'... then a theme of a day."
+    );
 }
 
 #[test]

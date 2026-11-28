@@ -1,4 +1,14 @@
-import { BookMarked, Download, FileDown, FileText, FolderOpen, GraduationCap, Palette, Save, Upload } from '@/ui/icons';
+import {
+  BookMarked,
+  FileDown,
+  FileText,
+  FolderOpen,
+  GraduationCap,
+  Palette,
+  Save,
+  Upload,
+  X,
+} from '@/ui/icons';
 import { useRef } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
@@ -7,7 +17,6 @@ import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 export function FileTab() {
   const { t } = useI18n();
   const {
-    runtime,
     structure,
     isPdfProject,
     importDroppedFile,
@@ -15,9 +24,9 @@ export function FileTab() {
     exportArchive,
     setBookshelfOpen,
     setAssetsOpen,
-    setRoute,
     requestExportPdf,
     requestTutorial,
+    requestCloseProject,
     busyLabel,
   } = useStudio();
   const epubRef = useRef<HTMLInputElement | null>(null);
@@ -70,7 +79,7 @@ export function FileTab() {
         }}
       />
 
-      <QToolbarGroup label={t('file.group.project')}>
+      <QToolbarGroup label={t('file.group.open')}>
         <QButton
           variant="ribbon"
           icon={<Upload size={17} />}
@@ -100,6 +109,21 @@ export function FileTab() {
         </QButton>
         <QButton
           variant="ribbon"
+          icon={<GraduationCap size={17} />}
+          title={t('tip.tutorial')}
+          disabled={Boolean(busyLabel)}
+          testId="ribbon-tutorial-book"
+          onClick={requestTutorial}
+        >
+          {t('file.tutorialBook')}
+        </QButton>
+      </QToolbarGroup>
+
+      <QToolbarSeparator />
+
+      <QToolbarGroup label={t('file.group.book')} disabled={!hasProject}>
+        <QButton
+          variant="ribbon"
           icon={<Save size={17} />}
           title={t('tip.exportArchive')}
           disabled={!hasProject}
@@ -110,20 +134,6 @@ export function FileTab() {
         </QButton>
         <QButton
           variant="ribbon"
-          icon={<BookMarked size={17} />}
-          title={t('tip.bookshelf')}
-          testId="ribbon-open-bookshelf"
-          onClick={() => setBookshelfOpen(true)}
-        >
-          {t('file.bookshelfOpen')}
-        </QButton>
-      </QToolbarGroup>
-
-      <QToolbarSeparator />
-
-      <QToolbarGroup label={t('file.group.export')}>
-        <QButton
-          variant="ribbon"
           icon={<FileDown size={17} />}
           title={isPdfProject ? t('tip.readingPdfDisabledPdf') : t('tip.readingPdf')}
           disabled={!hasProject || isPdfProject}
@@ -132,11 +142,30 @@ export function FileTab() {
         >
           {t('file.exportReadingPdf')}
         </QButton>
+        <QButton
+          variant="ribbon"
+          icon={<X size={17} />}
+          title={t('topbar.closeBookHome')}
+          disabled={!hasProject}
+          testId="ribbon-close-book"
+          onClick={requestCloseProject}
+        >
+          {t('file.closeBook')}
+        </QButton>
       </QToolbarGroup>
 
       <QToolbarSeparator />
 
-      <QToolbarGroup label={t('file.group.assets')}>
+      <QToolbarGroup label={t('file.group.library')}>
+        <QButton
+          variant="ribbon"
+          icon={<BookMarked size={17} />}
+          title={t('tip.bookshelf')}
+          testId="ribbon-open-bookshelf"
+          onClick={() => setBookshelfOpen(true)}
+        >
+          {t('file.bookshelfOpen')}
+        </QButton>
         <QButton
           variant="ribbon"
           icon={<Palette size={17} />}
@@ -146,32 +175,6 @@ export function FileTab() {
         >
           {t('file.manageAssets')}
         </QButton>
-      </QToolbarGroup>
-
-      <QToolbarSeparator />
-
-      <QToolbarGroup label={t('file.group.help')}>
-        <QButton
-          variant="ribbon"
-          icon={<GraduationCap size={17} />}
-          title={t('tip.tutorial')}
-          disabled={Boolean(busyLabel)}
-          testId="ribbon-tutorial-book"
-          onClick={requestTutorial}
-        >
-          {t('file.tutorialBook')}
-        </QButton>
-        {runtime?.mode !== 'local_native' && (
-          <QButton
-            variant="ribbon"
-            icon={<Download size={17} />}
-            title={t('tip.downloadNative')}
-            testId="ribbon-download-native"
-            onClick={() => setRoute('download')}
-          >
-            {t('file.downloadNative')}
-          </QButton>
-        )}
       </QToolbarGroup>
     </QToolbar>
   );

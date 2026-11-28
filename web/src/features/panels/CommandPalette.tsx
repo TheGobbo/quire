@@ -34,6 +34,7 @@ export function CommandPalette() {
     setCanvasView,
     setBookOptionsOpen,
     setImposeOptionsOpen,
+    setSignaturesDialogOpen,
     setRightToolPanel,
     setImagesModalOpen,
     setAssetsOpen,
@@ -94,6 +95,10 @@ export function CommandPalette() {
     const goImposeOpt = (selector: string, label: string) => {
       setRibbonTab('impose');
       setImposeOptionsOpen(true);
+      window.setTimeout(() => pulseSpotlight(selector, label), 120);
+    };
+    const goSigMap = (selector: string, label: string) => {
+      setSignaturesDialogOpen(true);
       window.setTimeout(() => pulseSpotlight(selector, label), 120);
     };
 
@@ -239,13 +244,22 @@ export function CommandPalette() {
         },
       },
       {
+        id: 'rotate-sheet',
+        label: 'Rotate sheet / paper orientation',
+        group: 'Impose',
+        hint: 'Swap sheet width and height (portrait / landscape) beside the paper size preset',
+        keywords: 'rotate 90 landscape portrait orientation paper size sheet a4 letter a3',
+        requiresBook: true,
+        run: () => goTab('impose', '[data-testid="btn-rotate-sheet"]', 'Rotate sheet'),
+      },
+      {
         id: 'signatures',
         label: 'Sheets per signature & balancing',
         group: 'Impose',
         hint: 'Set signature size (sheets/sig) and avoid thin final signatures',
-        keywords: 'signatures sheets per sig balance',
+        keywords: 'signatures sheets per sig balance zip per signature files',
         requiresBook: true,
-        run: () => goTab('impose', '[data-testid="input-sheets-per-sig"]', 'Sheets per signature'),
+        run: () => goImposeOpt('[data-testid="input-sheets-per-sig"]', 'Sheets per signature'),
       },
       {
         id: 'blanks-flyleaves',
@@ -254,7 +268,7 @@ export function CommandPalette() {
         hint: 'Organize printer blanks (front, split, back) and add front/back endleaf flyleaves',
         keywords: 'blank pages placement split front back flyleaf flyleaves endleaves padding',
         requiresBook: true,
-        run: () => goTab('impose', '[data-testid="select-blank-placement"]', 'Blank pages & flyleaves'),
+        run: () => goSigMap('[data-testid="sig-map-blank-placement"]', 'Blank pages & flyleaves'),
       },
       {
         id: 'duplex-creep',
@@ -263,14 +277,14 @@ export function CommandPalette() {
         hint: 'Short/long edge flip, fold creep compensation, Back X/Y shift',
         keywords: 'duplex flip short long edge creep offset alignment caliper paper thickness',
         requiresBook: true,
-        run: () => goTab('impose', '[data-testid="select-flip-edge"]', 'Duplex flip & creep'),
+        run: () => goImposeOpt('[data-testid="select-flip-edge"]', 'Duplex flip & creep'),
       },
       {
         id: 'marks',
         label: 'Bindery marks (Fold, Trim, Collation)',
         group: 'Impose',
         hint: 'Toggle printed fold ticks, corner trim guides, and spine marks',
-        keywords: 'fold marks trim marks collation marks bindery cut guides',
+        keywords: 'fold marks trim marks collation marks bindery crop cut guides',
         requiresBook: true,
         run: () => goTab('impose', '[data-testid="switch-trim-marks"]', 'Bindery marks'),
       },
@@ -320,6 +334,15 @@ export function CommandPalette() {
         run: () => goImposeOpt('[data-testid="select-scaling-mode"]', 'Page scaling'),
       },
       {
+        id: 'source-rotation',
+        label: 'Rotate source pages (PDF)',
+        group: 'Impose',
+        hint: 'Turn imported PDF pages 90° before placing them, e.g. landscape pages on portrait cells',
+        keywords: 'rotate source pages 90 calendar landscape top binding pdf',
+        requiresBook: true,
+        run: () => goImposeOpt('[data-testid="select-source-rotation"]', 'Source rotation'),
+      },
+      {
         id: 'page-range',
         label: 'Source page range (test print / reprint)',
         group: 'Impose',
@@ -332,7 +355,7 @@ export function CommandPalette() {
         id: 'calibration',
         label: 'Download Calibration Sheet',
         group: 'Impose',
-        hint: 'Print A4 test sheet to measure front/back duplex offset',
+        hint: 'Download a test sheet PDF to measure front/back duplex offset',
         keywords: 'calibration sheet printer test alignment ruler',
         run: () => void downloadCalibrationSheet(),
       },
@@ -521,6 +544,7 @@ export function CommandPalette() {
     setRibbonTab,
     setBookOptionsOpen,
     setImposeOptionsOpen,
+    setSignaturesDialogOpen,
     setRightToolPanel,
     setImagesModalOpen,
     setCanvasView,

@@ -1,6 +1,6 @@
-import { FolderPlus, FolderMinus, Pencil, Scissors, Split } from '@/ui/icons';
-import { useMemo, useState } from 'react';
-import type { NodeKind } from '@/client/types';
+import { BookMarked, EyeOff, FolderPlus, FolderMinus, Pencil, Scissors, Split } from '@/ui/icons';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import type { NodeKind, NodeSummary } from '@/client/types';
 import {
   collectLeafIds,
   collectSiblingGroups,
@@ -11,6 +11,7 @@ import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import {
   QBadge,
+  QBadgedIcon,
   QButton,
   QCheckbox,
   QDialog,
@@ -19,15 +20,40 @@ import {
   QToolbar,
   QToolbarGroup,
   QToolbarSeparator,
+  QWindowedList,
 } from '@/ui';
 import styles from '@/components/studio.module.css';
 
+/**
+ * One run at a time for a ribbon or dialog command: a rapid double click must not nest twice,
+ * toggle twice or run twice. `pending` disables the control while the command is in flight.
+ */
+function useInFlight() {
+  const runningRef = useRef(false);
+  const [pending, setPending] = useState(false);
+  const run = async (command: () => Promise<unknown>) => {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    setPending(true);
+    try {
+      await command();
+    } finally {
+      runningRef.current = false;
+      setPending(false);
+    }
+  };
+  return [pending, run] as const;
+}
+
+/** One member row in the Group Nodes picker: a 28px row plus its 2px gap. */
+const GROUP_ROW_HEIGHT = 30;
+
 export function StructureTab() {
-  const { t, tp, formatNumber } = useI18n();
+  const { t, tp } = useI18n();
   const {
     structure,
     selectedNodeId,
-    setPhysicalSplits,
+    splitVolumeAtNode,
     openAutoSplit,
     setExplicitSplitsOpen,
     organizeGroup,
@@ -48,6 +74,12 @@ export function StructureTab() {
   const [renameKind, setRenameKind] = useState<NodeKind>('chapter');
   const [renameIncluded, setRenameIncluded] = useState(true);
   const [renameInitialIncluded, setRenameInitialIncluded] = useState(true);
+
+  const [splitPending, runSplit] = useInFlight();
+  const [groupPending, runGroup] = useInFlight();
+  const [renamePending, runRename] = useInFlight();
+  const [ungroupPending, runUngroup] = useInFlight();
+  const [excludePending, runExclude] = useInFlight();
 
   const hasProject = Boolean(structure);
   const selectedNode = useMemo(
@@ -80,6 +112,20 @@ export function StructureTab() {
     return { positions, minPos, maxPos, isContiguous, orderedIds, rangeIds };
   }, [activeSiblingGroup, groupSelectedIds]);
 
+  const groupSelectedSet = useMemo(() => new Set(groupSelectedIds), [groupSelectedIds]);
+  const groupFirstSelectedIndex = Math.max(0, groupSelectionInfo.minPos);
+  const toggleGroupMember = useCallback(
+    (id: number, checked: boolean) =>
+      setGroupSelectedIds((prev) =>
+        checked
+          ? prev.includes(id)
+            ? prev
+            : [...prev, id]
+          : prev.filter((x) => x !== id),
+      ),
+    [],
+  );
+
   const isSelectedContainer = Boolean(selectedNode && selectedNode.children.length > 0);
   const boilerplateCount = useMemo(() => {
     const candidates = structure?.boilerplate_candidates ?? [];
@@ -106,30 +152,22 @@ export function StructureTab() {
     setRenameOpen(true);
   };
 
-  const handleSplitAtSelected = async () => {
-    if (!structure || selectedNodeId === null) return;
-    const allLeaves = collectLeafIds(structure.tree);
-    const boilerplate = new Set(structure.boilerplate_candidates.map((b) => b.node_id));
-    const usable = allLeaves.filter((id) => !boilerplate.has(id));
-    const idx = usable.indexOf(selectedNodeId);
-    if (idx <= 0) return;
-    const firstPart = usable.slice(0, idx);
-    const secondPart = usable.slice(idx);
-    await setPhysicalSplits([
-      {
-        title: structure.title,
-        subtitle: 'Part 1',
-        author_line: structure.authors[0],
-        node_ids: firstPart,
-      },
-      {
-        title: structure.title,
-        subtitle: 'Part 2',
-        author_line: structure.authors[0],
-        node_ids: secondPart,
-      },
-    ]);
-  };
+  // Mirrors the store's splitVolumeAtNode: a container splits at its first printed chapter, and
+  // a chapter that already opens its book has nothing to split.
+  const canSplitHere = useMemo(() => {
+    if (!structure || selectedNodeId === null || structure.source_kind === 'pdf') return false;
+    const inVolume = (id: number) => structure.volumes.some((v) => (v.node_ids ?? []).includes(id));
+    let leafId: number | undefined = selectedNodeId;
+    if (!inVolume(selectedNodeId)) {
+      const summary = findNodeSummary(structure.tree, selectedNodeId);
+      // Outside the loaded tree window: let the store load the full tree and decide.
+      if (!summary) return structure.tree_truncated;
+      leafId = collectLeafIds([summary]).find(inVolume);
+    }
+    if (leafId === undefined) return false;
+    const at = leafId;
+    return structure.volumes.some((v) => (v.node_ids ?? []).indexOf(at) > 0);
+  }, [structure, selectedNodeId]);
 
   return (
     <>
@@ -156,14 +194,46 @@ export function StructureTab() {
             {t('structure.editSplits')}
           </QButton>
           <QButton
-            variant="secondary"
-            size="xs"
+            variant="ribbon"
+            icon={<BookMarked size={17} />}
             title={t('tip.splitHere')}
-            disabled={!hasProject || selectedNodeId === null}
+            disabled={!canSplitHere}
+            busy={splitPending}
             testId="ribbon-split-here"
-            onClick={handleSplitAtSelected}
+            onClick={() => {
+              if (selectedNodeId !== null) void runSplit(() => splitVolumeAtNode(selectedNodeId));
+            }}
           >
             {t('structure.splitAtCurrent')}
+          </QButton>
+          {/* Always present, so the ribbon never reflows when the last candidate is excluded. */}
+          <QButton
+            variant="ribbon"
+            icon={
+              <QBadgedIcon
+                icon={<EyeOff size={17} />}
+                count={boilerplateCount}
+                testId="boilerplate-count-badge"
+              />
+            }
+            title={
+              boilerplateCount > 0
+                ? t('tip.excludeBoilerplate', {
+                    candidates: tp('structure.boilerplateCount', boilerplateCount),
+                  })
+                : t('tip.excludeBoilerplateNone')
+            }
+            ariaLabel={
+              boilerplateCount > 0
+                ? `${t('structure.excludeBoilerplate')} (${tp('structure.boilerplateCount', boilerplateCount)})`
+                : undefined
+            }
+            disabled={boilerplateCount === 0}
+            busy={excludePending}
+            testId="ribbon-exclude-boilerplate"
+            onClick={() => void runExclude(excludeBoilerplate)}
+          >
+            {t('structure.excludeBoilerplate')}
           </QButton>
         </QToolbarGroup>
 
@@ -191,9 +261,10 @@ export function StructureTab() {
             icon={<FolderMinus size={17} />}
             title={t('tip.ungroupNode')}
             disabled={!isSelectedContainer}
+            busy={ungroupPending}
             testId="ribbon-ungroup-node"
             onClick={() => {
-              if (selectedNodeId !== null) void ungroupLiterary(selectedNodeId);
+              if (selectedNodeId !== null) void runUngroup(() => ungroupLiterary(selectedNodeId));
             }}
           >
             {t('structure.ungroupSelected')}
@@ -208,20 +279,6 @@ export function StructureTab() {
           >
             {t('structure.renameNode')}
           </QButton>
-          {boilerplateCount > 0 && (
-            <QButton
-              variant="secondary"
-              size="xs"
-              title="Exclude detected boilerplate sections from printed volumes"
-              testId="ribbon-exclude-boilerplate"
-              onClick={() => void excludeBoilerplate()}
-            >
-              <QBadge tone="warn" testId="boilerplate-count-badge">
-                {tp('structure.boilerplateCount', boilerplateCount)}
-              </QBadge>
-              <span>Exclude</span>
-            </QButton>
-          )}
         </QToolbarGroup>
       </QToolbar>
 
@@ -239,13 +296,16 @@ export function StructureTab() {
             <QButton
               variant="primary"
               disabled={!groupTitle.trim() || !groupSelectionInfo.isContiguous}
+              busy={groupPending}
               testId="confirm-group-nodes"
-              onClick={async () => {
-                if (groupSelectionInfo.isContiguous && groupTitle.trim()) {
-                  await organizeGroup(groupKind, groupTitle.trim(), groupSelectionInfo.orderedIds);
-                  setGroupOpen(false);
-                }
-              }}
+              onClick={() =>
+                runGroup(async () => {
+                  if (groupSelectionInfo.isContiguous && groupTitle.trim()) {
+                    await organizeGroup(groupKind, groupTitle.trim(), groupSelectionInfo.orderedIds);
+                    setGroupOpen(false);
+                  }
+                })
+              }
             >
               {t('common.apply')}
             </QButton>
@@ -259,9 +319,9 @@ export function StructureTab() {
             testId="group-kind-select"
             onChange={setGroupKind}
             options={[
-              { value: 'volume', label: 'Volume' },
-              { value: 'part', label: 'Part' },
-              { value: 'book', label: 'Book' },
+              { value: 'volume', label: t('structure.kind.volume') },
+              { value: 'part', label: t('structure.kind.part') },
+              { value: 'book', label: t('structure.kind.book') },
             ]}
           />
           <QInput
@@ -292,60 +352,40 @@ export function StructureTab() {
           <div className={styles.nodePickerHead}>
             <span className={styles.optLabel}>{t('structure.groupMembers')}</span>
             <QBadge tone={groupSelectionInfo.isContiguous ? 'accent' : 'neutral'}>
-              {groupSelectionInfo.orderedIds.length} selected
+              {t('structure.groupSelectedCount', { count: groupSelectionInfo.orderedIds.length })}
             </QBadge>
           </div>
 
           {groupSelectionInfo.positions.length > 1 && !groupSelectionInfo.isContiguous && (
             <div className={styles.nodePickerAlert} role="alert" data-testid="group-gap-warning">
-              <span>Grouped nodes must be contiguous in reading order.</span>
+              <span>{t('structure.groupContiguous')}</span>
               <QButton
                 variant="secondary"
                 size="xs"
                 testId="btn-fill-group-range"
                 onClick={() => setGroupSelectedIds(groupSelectionInfo.rangeIds)}
               >
-                Fill range ({groupSelectionInfo.rangeIds.length} nodes)
+                {t('structure.groupFillRange')}
               </QButton>
             </div>
           )}
 
-          <div className={styles.nodePickerList} data-testid="group-node-picker">
-            {(activeSiblingGroup?.children ?? []).map((child) => {
-              const checked = groupSelectedIds.includes(child.id);
-              return (
-                <div
-                  key={child.id}
-                  className={`${styles.nodePickerRow} ${checked ? styles.nodePickerRowActive : ''}`}
-                >
-                  <div className={styles.nodePickerMain}>
-                    <QCheckbox
-                      label={child.title}
-                      checked={checked}
-                      testId={`group-member-${child.id}`}
-                      onChange={(nextChecked) => {
-                        setGroupSelectedIds((prev) =>
-                          nextChecked
-                            ? prev.includes(child.id)
-                              ? prev
-                              : [...prev, child.id]
-                            : prev.filter((id) => id !== child.id),
-                        );
-                      }}
-                    />
-                  </div>
-                  <div className={styles.nodePickerMeta}>
-                    <QBadge tone="neutral">{child.kind.replace('_', ' ')}</QBadge>
-                    <span>
-                      {child.children.length > 0
-                        ? `${child.children.length} items`
-                        : `${formatNumber(child.word_count)} w`}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          <QWindowedList
+            key={activeSiblingGroup?.parentId ?? 'root'}
+            items={activeSiblingGroup?.children ?? []}
+            rowHeight={GROUP_ROW_HEIGHT}
+            initialIndex={groupFirstSelectedIndex}
+            className={styles.nodePickerList}
+            testId="group-node-picker"
+            itemKey={(child) => child.id}
+            renderItem={(child) => (
+              <GroupMemberRow
+                node={child}
+                checked={groupSelectedSet.has(child.id)}
+                onToggle={toggleGroupMember}
+              />
+            )}
+          />
         </div>
       </QDialog>
 
@@ -362,16 +402,18 @@ export function StructureTab() {
             </QButton>
             <QButton
               variant="primary"
+              busy={renamePending}
               testId="confirm-rename-node"
-              onClick={async () => {
-                if (selectedNodeId !== null) {
+              onClick={() =>
+                runRename(async () => {
+                  if (selectedNodeId === null) return;
                   await updateNode(selectedNodeId, renameTitle.trim() || undefined, renameKind);
                   if (!isSelectedContainer && renameIncluded !== renameInitialIncluded) {
                     await toggleNodeExcluded(selectedNodeId);
                   }
                   setRenameOpen(false);
-                }
-              }}
+                })
+              }
             >
               {t('common.save')}
             </QButton>
@@ -390,12 +432,12 @@ export function StructureTab() {
           testId="rename-node-kind"
           onChange={setRenameKind}
           options={[
-            { value: 'front_matter', label: 'Front Matter' },
-            { value: 'part', label: 'Part' },
-            { value: 'volume', label: 'Volume' },
-            { value: 'book', label: 'Book' },
-            { value: 'chapter', label: 'Chapter' },
-            { value: 'back_matter', label: 'Back Matter' },
+            { value: 'front_matter', label: t('structure.kind.front_matter') },
+            { value: 'part', label: t('structure.kind.part') },
+            { value: 'volume', label: t('structure.kind.volume') },
+            { value: 'book', label: t('structure.kind.book') },
+            { value: 'chapter', label: t('structure.kind.chapter') },
+            { value: 'back_matter', label: t('structure.kind.back_matter') },
           ]}
         />
         {!isSelectedContainer && (
@@ -410,3 +452,37 @@ export function StructureTab() {
     </>
   );
 }
+
+const GroupMemberRow = memo(function GroupMemberRow({
+  node,
+  checked,
+  onToggle,
+}: {
+  node: NodeSummary;
+  checked: boolean;
+  onToggle: (id: number, checked: boolean) => void;
+}) {
+  const { t, formatNumber } = useI18n();
+  return (
+    <div
+      className={`${styles.nodePickerRow} ${styles.nodePickerRowFixed} ${checked ? styles.nodePickerRowActive : ''}`}
+    >
+      <div className={styles.nodePickerMain}>
+        <QCheckbox
+          label={node.title}
+          checked={checked}
+          testId={`group-member-${node.id}`}
+          onChange={(next) => onToggle(node.id, next)}
+        />
+      </div>
+      <div className={styles.nodePickerMeta}>
+        <QBadge tone="neutral">{t(`structure.kind.${node.kind}`)}</QBadge>
+        <span>
+          {node.children.length > 0
+            ? t('structure.groupItemsCount', { count: node.children.length })
+            : t('structure.wordsShort', { words: formatNumber(node.word_count) })}
+        </span>
+      </div>
+    </div>
+  );
+});

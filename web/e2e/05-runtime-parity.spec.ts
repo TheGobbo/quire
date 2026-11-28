@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
 
 const SAMPLE_EPUB = buildSampleEpub({
@@ -29,7 +29,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     // Set trim width to 180 mm (> half of 297 mm A4 landscape = 148.5 mm) so imposer must scale down.
     await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('select-trim-preset').click();
-    await page.getByRole('option', { name: 'Custom mm' }).click();
+    await page.getByRole('option', { name: 'Custom (mm)' }).click();
     const widthInput = page.getByTestId('input-trim-width');
     await widthInput.fill('180');
     await widthInput.press('Enter');

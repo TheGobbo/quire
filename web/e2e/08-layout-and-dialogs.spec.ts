@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
 import { expectShellPinned, importEpubFromWelcome, openStudio, readDownloadBuffer } from './helpers';
 
@@ -144,30 +144,37 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     await bookOptDialog.getByRole('button', { name: 'Close' }).click();
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    // 3. Returning from Impose to Typeset clears Signature Map & edits stay in fast preview (no surprise full recompile)
+    // 3. Returning from Impose to Typeset leaves the Sheets view & edits stay in fast preview (no surprise full recompile)
     // Auto-split first so Vol 1 is quick (~100 pp) for fast compile/impose toggle verification
     await page.getByTestId('ribbon-tab-structure').click();
     await page.getByTestId('ribbon-auto-split').click();
     await page.getByTestId('auto-split-target-pages').fill('80');
     await page.getByTestId('confirm-auto-split').click();
     await expect(page.getByTestId('auto-split-dialog')).toBeHidden();
+    // The dialog closes before the split runs; the split ends by resetting compiled output, so
+    // wait for it to finish before compiling.
+    await expect(studio).toHaveAttribute('data-quire-last-toast', /Auto-split into/, {
+      timeout: 30_000,
+    });
+    await expect(studio).toHaveAttribute('data-quire-busy', '');
 
     await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('ribbon-compile-book').click();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 60_000 });
     await page.getByTestId('ribbon-tab-impose').click();
     await page.getByTestId('ribbon-impose-view').click();
-    await expect(page.getByTestId('signature-plan-strip')).toBeVisible({ timeout: 40_000 });
+    await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
 
     await page.getByTestId('ribbon-tab-typeset').click();
     await expect(studio).toHaveAttribute('data-quire-canvas-view', 'spread');
-    await expect(page.getByTestId('signature-plan-strip')).toHaveCount(0);
+    await expect(page.getByTestId('imposed-sheet-stage')).toHaveCount(0);
 
     await page.getByTestId('switch-justify').click();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'idle');
     await page.waitForTimeout(350);
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'idle');
-    await expect(page.getByTestId('signature-plan-strip')).toHaveCount(0);
+    await expect(studio).toHaveAttribute('data-quire-canvas-view', 'spread');
+    await expect(page.getByTestId('imposed-sheet-stage')).toHaveCount(0);
   });
 
   test('unsaved-work red paths: beforeunload arms on edits, Cancel preserves book, Save .quire First exports archive, Replace proceeds', async ({

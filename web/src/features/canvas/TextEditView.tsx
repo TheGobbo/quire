@@ -7,7 +7,9 @@ import { QButton, QCheckbox, QTextarea, scrollElementIntoContainer } from '@/ui'
 import styles from '@/components/studio.module.css';
 
 const EDITABLE_KINDS = new Set(['paragraph', 'heading']);
-const KEEP_WITH_NEXT_KINDS = new Set(['paragraph', 'heading', 'scene_break']);
+// Headings are left out: the engine already keeps every subheading with the text below it.
+const KEEP_WITH_NEXT_KINDS = new Set(['paragraph', 'scene_break', 'image']);
+const EMPTY_SELECTION: ReadonlySet<number> = new Set();
 
 function parseImageBlockText(text: string): { assetId: string | null; caption: string | null } {
   const m = /^\[Image:\s*([^\]]+)\](?:\s*(?:—|-)\s*(.*)|\s*\(alt:\s*(.*)\))?$/s.exec(text.trim());
@@ -16,6 +18,18 @@ function parseImageBlockText(text: string): { assetId: string | null; caption: s
     assetId: m[1].trim() || null,
     caption: (m[2] ?? m[3] ?? '').trim() || null,
   };
+}
+
+/** Renders a translated template with its one `{slot}` placeholder filled by bold text. */
+function withStrong(template: string, slot: string, strong: string) {
+  const [before, after = ''] = template.split(`{${slot}}`);
+  return (
+    <>
+      {before}
+      <strong>{strong}</strong>
+      {after}
+    </>
+  );
 }
 
 export function TextEditView() {
@@ -35,6 +49,7 @@ export function TextEditView() {
     deleteBlocks,
     toggleKeepWithNext,
     loadMoreBlocks,
+    images,
   } = useStudio();
 
   const selectedContainer = useMemo(() => {
@@ -43,7 +58,30 @@ export function TextEditView() {
     return node && node.children.length > 0 ? node : null;
   }, [structure, selectedNodeId]);
 
-  const [selectedIndices, setSelectedIndices] = useState<Set<number>>(new Set());
+  // Block selection belongs to one chapter: switching chapters drops it, so a bulk delete can
+  // never act on indices picked in another chapter.
+  const [selection, setSelection] = useState<{ nodeId: number | null; indices: Set<number> }>(
+    () => ({ nodeId: null, indices: new Set() }),
+  );
+  const chapterNodeId = activeChapter?.node_id ?? null;
+  const selectedIndices = selection.nodeId === chapterNodeId ? selection.indices : EMPTY_SELECTION;
+  const clearSelection = () => setSelection({ nodeId: null, indices: new Set() });
+  // One delete at a time: block indices shift after a delete, so a second click that lands before
+  // the re-render would remove the paragraph that moved into place. The ref closes that window;
+  // the state disables the buttons.
+  const [deleting, setDeleting] = useState(false);
+  const deletingRef = useRef(false);
+  const runDelete = async (remove: () => Promise<unknown>) => {
+    if (deletingRef.current) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    try {
+      await remove();
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
+    }
+  };
   const stageRef = useRef<HTMLDivElement | null>(null);
   const textDraftsRef = useRef(textDrafts);
   useEffect(() => {
@@ -76,16 +114,17 @@ export function TextEditView() {
   }
 
   const bookDir = volumeSettings?.layout.text_direction ?? 'ltr';
+  const placementByAsset = new Map(images.map((img) => [img.asset_id, img.placement]));
   const keepWithNextSet = new Set(
     volumeSettings?.layout.keep_with_next_blocks?.[String(activeChapter.node_id)] ?? [],
   );
 
-  const toggleSelect = (idx: number, checked: boolean) => {
-    setSelectedIndices((prev) => {
-      const next = new Set(prev);
+  const toggleSelect = (nodeId: number, idx: number, checked: boolean) => {
+    setSelection((prev) => {
+      const next = new Set(prev.nodeId === nodeId ? prev.indices : []);
       if (checked) next.add(idx);
       else next.delete(idx);
-      return next;
+      return { nodeId, indices: next };
     });
   };
 
@@ -98,10 +137,7 @@ export function TextEditView() {
       <div className={styles.editorContainer}>
         {selectedContainer && (
           <div className={`${styles.banner} ${styles.inlineBanner}`} style={{ marginBottom: 10 }}>
-            <span>
-              <strong>{selectedContainer.title}</strong> prints as a half-title divider page (showing
-              its first chapter below).
-            </span>
+            <span>{withStrong(t('edit.dividerBanner'), 'title', selectedContainer.title)}</span>
             <QButton
               variant="secondary"
               size="xs"
@@ -114,7 +150,7 @@ export function TextEditView() {
                 })
               }
             >
-              Customize Divider…
+              {t('edit.customizeDivider')}
             </QButton>
           </div>
         )}
@@ -123,8 +159,11 @@ export function TextEditView() {
             {activeChapter.title}
           </h2>
           <span className={styles.editorMeta}>
-            #{activeChapter.node_id} · {activeChapter.kind} ·{' '}
-            {formatNumber(activeChapter.word_count, 0)} words
+            {t('edit.chapterMeta', {
+              id: activeChapter.node_id,
+              kind: activeChapter.kind,
+              words: formatNumber(activeChapter.word_count, 0),
+            })}
           </span>
 
           {selectedIndices.size > 0 && (
@@ -132,11 +171,14 @@ export function TextEditView() {
               variant="danger"
               size="xs"
               icon={<Trash2 size={13} />}
+              disabled={deleting}
               testId="btn-delete-selected-blocks"
-              onClick={async () => {
-                await deleteBlocks(activeChapter.node_id, Array.from(selectedIndices));
-                setSelectedIndices(new Set());
-              }}
+              onClick={() =>
+                void runDelete(async () => {
+                  await deleteBlocks(activeChapter.node_id, Array.from(selectedIndices));
+                  clearSelection();
+                })
+              }
             >
               {t('edit.deleteSelectedBlocks')} ({selectedIndices.size})
             </QButton>
@@ -150,6 +192,18 @@ export function TextEditView() {
             const draftValue = textDrafts[draftKey] ?? block.text;
             const isDirty = draftValue !== block.text;
             const hasRemoveMe = draftValue.includes('REMOVE ME');
+            const parsedImage = block.kind === 'image' ? parseImageBlockText(block.text) : null;
+            const imagePlacement = parsedImage?.assetId
+              ? (placementByAsset.get(parsedImage.assetId) ?? 'inline')
+              : 'inline';
+            // Keep with next acts only on an image in the text flow.
+            const keepWithNextBlockedTip =
+              imagePlacement === 'full_page_plate'
+                ? t('edit.keepWithNextPlateTip')
+                : imagePlacement === 'hidden'
+                  ? t('edit.keepWithNextHiddenTip')
+                  : null;
+            const keptWithNext = keepWithNextSet.has(block.index) && keepWithNextBlockedTip === null;
             const isFocused =
               focusedBlock !== null &&
               focusedBlock.nodeId === activeChapter.node_id &&
@@ -170,7 +224,7 @@ export function TextEditView() {
                 className={`${styles.msBlock} ${isDirty ? styles.msBlockDirty : ''} ${
                   hasRemoveMe ? styles.msBlockMarker : ''
                 } ${isFocused ? styles.msBlockFocused : ''} ${
-                  keepWithNextSet.has(block.index) ? styles.msBlockKeepWithNext : ''
+                  keptWithNext ? styles.msBlockKeepWithNext : ''
                 } ${
                   selectedIndices.has(block.index) ? styles.msBlockSelected : ''
                 }`}
@@ -184,10 +238,10 @@ export function TextEditView() {
               >
                 <div className={styles.msGutter}>
                   <QCheckbox
-                    label={`Select block ${block.index}`}
+                    label={t('edit.selectBlockAria', { index: block.index })}
                     hideLabel
                     checked={selectedIndices.has(block.index)}
-                    onChange={(c) => toggleSelect(block.index, c)}
+                    onChange={(c) => toggleSelect(activeChapter.node_id, block.index, c)}
                   />
                 </div>
                 <div className={styles.msTools}>
@@ -196,7 +250,7 @@ export function TextEditView() {
                       variant="primary"
                       size="xs"
                       icon={<Check size={13} />}
-                      ariaLabel={`Save block ${block.index}`}
+                      ariaLabel={t('edit.saveBlockAria', { index: block.index })}
                       title={`${t('edit.saveBlock')} (Ctrl+S)`}
                       testId={`save-block-${activeChapter.node_id}-${block.index}`}
                       onClick={commitDraft}
@@ -206,15 +260,17 @@ export function TextEditView() {
                   )}
                   {KEEP_WITH_NEXT_KINDS.has(block.kind) && (
                     <QButton
-                      variant={keepWithNextSet.has(block.index) ? 'secondary' : 'ghost'}
+                      variant={keptWithNext ? 'secondary' : 'ghost'}
                       size="xs"
                       icon={<Link2 size={13} />}
                       ariaLabel={t('edit.keepWithNextAria', { index: block.index })}
                       title={
-                        keepWithNextSet.has(block.index)
+                        keepWithNextBlockedTip ??
+                        (keptWithNext
                           ? t('edit.keepWithNextOnTip')
-                          : t('edit.keepWithNextOffTip')
+                          : t('edit.keepWithNextOffTip'))
                       }
+                      disabled={keepWithNextBlockedTip !== null}
                       testId={`keep-with-next-${activeChapter.node_id}-${block.index}`}
                       onClick={() => void toggleKeepWithNext(activeChapter.node_id, block.index)}
                     />
@@ -223,48 +279,55 @@ export function TextEditView() {
                     variant="ghost"
                     size="xs"
                     icon={<Trash2 size={13} />}
-                    ariaLabel={`Delete block ${block.index}`}
+                    ariaLabel={t('edit.deleteBlockAria', { index: block.index })}
                     title={t('common.delete')}
+                    disabled={deleting}
                     testId={`delete-block-${activeChapter.node_id}-${block.index}`}
-                    onClick={() => void deleteBlock(activeChapter.node_id, block.index)}
+                    onClick={() =>
+                      void runDelete(async () => {
+                        await deleteBlock(activeChapter.node_id, block.index);
+                        // Later indices shifted down by one, so a kept selection would be wrong.
+                        clearSelection();
+                      })
+                    }
                   />
                 </div>
                 {hasRemoveMe && (
                   <div className={styles.msMarkerTag}>
-                    Delete <strong>REMOVE ME</strong> then click Save
+                    {withStrong(t('edit.removeMeHint'), 'marker', 'REMOVE ME')}
                   </div>
                 )}
-                {block.kind === 'image' ? (() => {
-                  const parsed = parseImageBlockText(block.text);
-                  return (
-                    <div className={styles.msImageCard} data-testid={`image-block-card-${activeChapter.node_id}-${block.index}`}>
-                      <div className={styles.msImageCardHead}>
-                        <div className={styles.msFigureLabel}>
-                          <ImageIcon size={15} aria-hidden="true" />
-                          <span>{parsed.assetId ?? t('edit.figureBlock')}</span>
-                        </div>
-                        <QButton
-                          variant="secondary"
-                          size="xs"
-                          testId={`open-image-block-${activeChapter.node_id}-${block.index}`}
-                          onClick={() => setImagesModalOpen(true, parsed.assetId)}
-                        >
-                          {t('images.openGallery')}…
-                        </QButton>
+                {parsedImage ? (
+                  <div
+                    className={styles.msImageCard}
+                    data-testid={`image-block-card-${activeChapter.node_id}-${block.index}`}
+                  >
+                    <div className={styles.msImageCardHead}>
+                      <div className={styles.msFigureLabel}>
+                        <ImageIcon size={15} aria-hidden="true" />
+                        <span>{parsedImage.assetId ?? t('edit.figureBlock')}</span>
                       </div>
-                      {parsed.caption && (
-                        <div className={styles.msImageCaption} dir={bookDir}>
-                          {parsed.caption}
-                        </div>
-                      )}
+                      <QButton
+                        variant="secondary"
+                        size="xs"
+                        testId={`open-image-block-${activeChapter.node_id}-${block.index}`}
+                        onClick={() => setImagesModalOpen(true, parsedImage.assetId)}
+                      >
+                        {t('images.openGallery')}
+                      </QButton>
                     </div>
-                  );
-                })() : isEditable ? (
+                    {parsedImage.caption && (
+                      <div className={styles.msImageCaption} dir={bookDir}>
+                        {parsedImage.caption}
+                      </div>
+                    )}
+                  </div>
+                ) : isEditable ? (
                   <QTextarea
                     value={draftValue}
                     rows={Math.min(7, Math.max(2, Math.ceil(draftValue.length / 95)))}
                     dir={bookDir}
-                    ariaLabel={`Block ${block.index} (${block.kind})`}
+                    ariaLabel={t('edit.blockEditorAria', { index: block.index, kind: block.kind })}
                     testId={`block-editor-${activeChapter.node_id}-${block.index}`}
                     onChange={(next) => setTextDraft(draftKey, next === block.text ? null : next)}
                   />

@@ -33,6 +33,7 @@ export function QInput({
     <div
       className={`${styles.field} ${className ?? ''}`}
       data-q-slot="input-field"
+      data-disabled={disabled ? '' : undefined}
       data-q-tip={title ?? undefined}
     >
       {label && (
@@ -82,7 +83,11 @@ export function QTextarea({
 }: QTextareaProps) {
   const id = useId();
   return (
-    <div className={`${styles.field} ${className ?? ''}`} data-q-slot="textarea-field">
+    <div
+      className={`${styles.field} ${className ?? ''}`}
+      data-q-slot="textarea-field"
+      data-disabled={disabled ? '' : undefined}
+    >
       {label && (
         <label htmlFor={id} className={styles.fieldLabel}>
           {label}

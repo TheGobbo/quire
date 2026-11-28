@@ -228,6 +228,14 @@ export const RotateCcw = makeIcon(
     <path d="M3 3v5h5" />
   </>,
 );
+/** A portrait sheet with an arrow turning it a quarter: swap the sheet's width and height. */
+export const RotateSheet = makeIcon(
+  <>
+    <rect x="4" y="8" width="10" height="13" rx="1.5" />
+    <path d="M8 4a10 10 0 0 1 10 9" />
+    <path d="m15 10.5 3 3 3-3" />
+  </>,
+);
 export const Replace = makeIcon(
   <>
     <path d="M14 4a2 2 0 0 1 2-2" />

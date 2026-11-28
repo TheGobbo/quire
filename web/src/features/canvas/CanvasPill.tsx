@@ -1,6 +1,7 @@
-import { Maximize, MoveHorizontal, ZoomIn, ZoomOut } from '@/ui/icons';
+import { Maximize, MoveHorizontal, Ruler, ZoomIn, ZoomOut } from '@/ui/icons';
 import type { ReactNode } from 'react';
 import { useI18n } from '@/i18n';
+import { useStudio } from '@/state/studioStore';
 import { QButton } from '@/ui';
 import styles from '@/components/studio.module.css';
 import { type FitZoomState, PX_PER_PT } from './canvasHooks';
@@ -29,6 +30,29 @@ export function CanvasPill({
 
 export function PillDivider() {
   return <span className={styles.pillDivider} aria-hidden="true" />;
+}
+
+/**
+ * Shows or hides the non-printing guides (`.npGuide`, `.npGuideLine`) on the Sheets canvas and in
+ * the Impose options preview; persisted by the store.
+ */
+export function GuidesToggle() {
+  const { t } = useI18n();
+  const { showPrintGuides, setShowPrintGuides } = useStudio();
+  return (
+    <QButton
+      variant="ghost"
+      size="xs"
+      icon={<Ruler />}
+      title={t('canvas.guidesTip')}
+      active={showPrintGuides}
+      pressed={showPrintGuides}
+      testId="toggle-print-guides"
+      onClick={() => setShowPrintGuides(!showPrintGuides)}
+    >
+      {t('canvas.guides')}
+    </QButton>
+  );
 }
 
 /**
@@ -81,6 +105,7 @@ export function ZoomControls({
         ariaLabel={fitLabel}
         title={fitLabel}
         active={zoomState.mode === 'spread'}
+        pressed={zoomState.mode === 'spread'}
         testId="btn-zoom-fit"
         onClick={zoomState.zoomFit}
       />
@@ -92,6 +117,7 @@ export function ZoomControls({
           ariaLabel={t('canvas.zoomFitWidth')}
           title={t('canvas.zoomFitWidth')}
           active={zoomState.mode === 'width'}
+          pressed={zoomState.mode === 'width'}
           testId="btn-zoom-width"
           onClick={zoomState.zoomWidth}
         />

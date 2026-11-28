@@ -24,7 +24,8 @@ import styles from './studio.module.css';
  */
 export function TopBarStart({ bare = false }: { bare?: boolean }) {
   const { t } = useI18n();
-  const { structure, leftPaneOpen, setLeftPaneOpen, undo, redo } = useStudio();
+  const { structure, leftPaneOpen, setLeftPaneOpen, undo, redo, requestCloseProject } =
+    useStudio();
 
   // Keyboard shortcuts: Ctrl/Cmd+Z for Undo, Ctrl/Cmd+Shift+Z or Ctrl+Y for Redo.
   useEffect(() => {
@@ -52,6 +53,19 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
 
   return (
     <div className={`${styles.topGroup} ${styles.topGroupStart}`}>
+      {!bare && structure && (
+        <QButton
+          variant="ghost"
+          size="xs"
+          className={styles.brandButton}
+          ariaLabel={`${t('app.name')}: ${t('topbar.closeBookHome')}`}
+          title={t('topbar.closeBookHome')}
+          testId="btn-close-book-home"
+          onClick={requestCloseProject}
+        >
+          {t('app.name')}
+        </QButton>
+      )}
       {!bare && (
         <QButton
           variant="ghost"
@@ -61,6 +75,7 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
           title={t('tip.leftPane')}
           testId="toggle-left-pane"
           active={leftPaneOpen && Boolean(structure)}
+          pressed={leftPaneOpen && Boolean(structure)}
           disabled={!structure}
           onClick={() => setLeftPaneOpen(!leftPaneOpen)}
         />
@@ -116,23 +131,16 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
     structure,
     isPdfProject,
     canvasView,
-    setCanvasView,
+    switchCanvasView,
     setSettingsOpen,
     setCommandPaletteOpen,
     shutdownLocalServer,
     busyLabel,
-    setRibbonTab,
   } = useStudio();
   const [quitOpen, setQuitOpen] = useState(false);
 
+  // Workflow order, matching the ribbon tabs they pair with (Edit, Typeset, Impose).
   const viewOptions = [
-    {
-      value: 'spread' as const,
-      label: t('topbar.viewSpread'),
-      icon: <BookOpen size={13} />,
-      title: t('tip.viewSpread'),
-      testId: 'view-mode-spread',
-    },
     ...(isPdfProject
       ? []
       : [
@@ -144,6 +152,13 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
             testId: 'view-mode-edit',
           },
         ]),
+    {
+      value: 'spread' as const,
+      label: t('topbar.viewSpread'),
+      icon: <BookOpen size={13} />,
+      title: t('tip.viewSpread'),
+      testId: 'view-mode-spread',
+    },
     {
       value: 'imposed' as const,
       label: t('topbar.viewImposed'),
@@ -162,12 +177,9 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
             value={canvasView}
             testId="canvas-view-switch"
             collapseLabels
-            onChange={(view) => {
-              setCanvasView(view);
-              // Word-style contextual ribbon: bring the matching command tab forward.
-              if (view === 'edit') setRibbonTab('edit');
-              else if (view === 'imposed') setRibbonTab('impose');
-            }}
+            // The store keeps view and ribbon tab coupled (Text -> Edit, Sheets -> Impose,
+            // Spread leaves Impose for Typeset).
+            onChange={switchCanvasView}
             options={viewOptions}
           />
         )}

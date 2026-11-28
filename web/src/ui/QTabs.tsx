@@ -72,6 +72,10 @@ export function QTabsTab({
   onClick?: (clickCount: number) => void;
   onDoubleClick?: () => void;
 }) {
+  const parts = React.Children.toArray(children);
+  const boldLabel = parts.every((p) => typeof p === 'string' || typeof p === 'number')
+    ? parts.join('')
+    : null;
   return (
     <TabsTab
       value={value}
@@ -83,7 +87,14 @@ export function QTabsTab({
       onClick={onClick ? (event) => onClick(event.detail) : undefined}
       onDoubleClick={onDoubleClick ? () => onDoubleClick() : undefined}
     >
-      {children}
+      {boldLabel === null ? (
+        children
+      ) : (
+        // The selected tab is bold; reserving the bold width keeps the tab row still on every switch.
+        <span className={styles.tabsTabLabel} data-label={boldLabel}>
+          {children}
+        </span>
+      )}
     </TabsTab>
   );
 }

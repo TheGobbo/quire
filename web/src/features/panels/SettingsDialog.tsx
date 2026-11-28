@@ -78,6 +78,10 @@ export function SettingsDialog() {
 
   const isNative = runtime?.mode === 'local_native';
   const canEditThemeCss = Boolean(isNative && runtime?.capabilities.canShutdown);
+  // Served over --lan, only the host machine may raise the compile limit; the select then
+  // shows the server default, which is the limit in force.
+  const compileLimitLocked = isNative && !runtime?.capabilities.canOverrideCompileLimit;
+  const effectiveCompileLimit = compileLimitLocked ? null : maxCompilePagesOverride;
   const currentVersion = runtime?.version ?? '2026.11.25';
   const mcpUrl = runtime?.localMcpUrl ?? 'http://127.0.0.1:7420/mcp';
   const codexCmd = `codex mcp add quire --url ${mcpUrl}`;
@@ -327,7 +331,9 @@ export function SettingsDialog() {
             <QSelect<string>
               label={t('settings.compileLimitTitle')}
               ariaLabel={t('settings.compileLimitTitle')}
-              value={maxCompilePagesOverride === null ? 'default' : String(maxCompilePagesOverride)}
+              value={effectiveCompileLimit === null ? 'default' : String(effectiveCompileLimit)}
+              disabled={compileLimitLocked}
+              title={compileLimitLocked ? t('settings.compileLimitLanRestricted') : undefined}
               testId="settings-compile-limit"
               options={[
                 {
@@ -346,7 +352,7 @@ export function SettingsDialog() {
                 else void setMaxCompilePagesOverride(Number(val));
               }}
             />
-            {maxCompilePagesOverride !== null && (
+            {effectiveCompileLimit !== null && (
               <div
                 className={`${styles.banner} ${styles.bannerWarn}`}
                 data-testid="settings-compile-limit-warning"
@@ -395,7 +401,7 @@ export function SettingsDialog() {
                       size="xs"
                       icon={<Upload size={12} />}
                       busy={themeBusy}
-                      title="Upload a local theme.css file to override Quire Studio colors immediately"
+                      title={t('settings.themeUploadTip')}
                       testId="settings-upload-theme-css"
                       onClick={() => themeFileInputRef.current?.click()}
                     >
@@ -405,7 +411,7 @@ export function SettingsDialog() {
                       variant="ghost"
                       size="xs"
                       icon={<Download size={12} />}
-                      title="Download a starter theme.css template listing Quire's CSS variables"
+                      title={t('settings.themeTemplateTip')}
                       testId="settings-download-theme-template"
                       onClick={handleDownloadThemeTemplate}
                     >
@@ -417,7 +423,7 @@ export function SettingsDialog() {
                         size="xs"
                         icon={<Trash2 size={12} />}
                         disabled={themeBusy}
-                        title="Delete custom theme.css and restore Quire's built-in palette"
+                        title={t('settings.themeResetTip')}
                         testId="settings-reset-theme-css"
                         onClick={() => void handleResetThemeCss()}
                       >
@@ -436,7 +442,7 @@ export function SettingsDialog() {
                     : t('settings.customThemeHint', {
                         path: runtime.customThemeCssPath ?? '~/.local/share/quire/theme.css',
                       })
-                  : 'Custom theme CSS editing is local-only and disabled while serving over --lan.'}
+                  : t('settings.customThemeLanRestricted')}
               </span>
             </section>
           </>

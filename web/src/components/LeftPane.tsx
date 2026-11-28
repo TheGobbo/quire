@@ -1,16 +1,250 @@
-import { Book, Eye, EyeOff, FileText, FolderTree, Layers } from '@/ui/icons';
-import { Fragment, useMemo, useState } from 'react';
-import type { NodeSummary } from '@/client/types';
+import { Book, ChevronRight, Eye, EyeOff, FileText, FolderTree, Layers } from '@/ui/icons';
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/types';
 import {
   encodeOutputSide,
   formatPageRuns,
   resolveSelectedPages,
 } from '@/features/canvas/spreadMath';
 import { useI18n } from '@/i18n';
-import { findAncestorIds } from '@/state/structureTree';
+import { collectLeafIds, findAncestorIds, isBareBookNumber } from '@/state/structureTree';
 import { type LeftPaneTab, useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './studio.module.css';
+
+/** All Book folders start open up to this many books; beyond it only the active book does. */
+const BOOK_FOLDERS_OPEN_LIMIT = 6;
+
+/** One row of a Book folder: a literary node as it appears inside that physical book. */
+interface ShelfNode {
+  node: NodeSummary;
+  /** Tree value, unique across every folder (continued containers get a per-book key). */
+  key: string;
+  /** A container that already began in an earlier book. */
+  cont: boolean;
+  /** Words of this node printed in this book (a split container counts only its share). */
+  words: number;
+  children: ShelfNode[];
+}
+
+interface BookShelf {
+  vol: VolumeEstimate;
+  roots: ShelfNode[];
+  /** Container keys in this folder, so its tree only reports its own expansion. */
+  containerKeys: string[];
+  /** Printed nodes not present in the loaded tree window yet. */
+  missing: number;
+}
+
+interface ShelfLocation {
+  /** `null` for the Excluded section. */
+  volId: number | null;
+  trail: string[];
+  key: string;
+}
+
+interface Shelves {
+  books: BookShelf[];
+  excluded: Array<{ node: NodeSummary; key: string }>;
+  locate: Map<number, ShelfLocation>;
+  /** Folder rows by tree value, so a click on a continued container knows which book it is in. */
+  byKey: Map<string, { sn: ShelfNode; volId: number }>;
+}
+
+/**
+ * Derives the Physical Book folders purely from `volumes[].node_ids` over the literary tree.
+ * The tree is never changed: sidebar folders are a view, not printed dividers.
+ */
+function buildShelves(tree: NodeSummary[], volumes: VolumeEstimate[]): Shelves {
+  const byId = new Map<number, { node: NodeSummary; parent: number | null }>();
+  const index = (nodes: NodeSummary[], parent: number | null) => {
+    for (const n of nodes) {
+      byId.set(n.id, { node: n, parent });
+      index(n.children, n.id);
+    }
+  };
+  index(tree, null);
+  const chainOf = (id: number): number[] => {
+    const out: number[] = [];
+    let cur: number | null = id;
+    while (cur !== null) {
+      const entry = byId.get(cur);
+      if (!entry) break;
+      out.unshift(cur);
+      cur = entry.parent;
+    }
+    return out;
+  };
+
+  const seenContainers = new Set<number>();
+  const assigned = new Set<number>();
+  const locate = new Map<number, ShelfLocation>();
+  const byKey: Shelves['byKey'] = new Map();
+  const books = volumes.map((vol): BookShelf => {
+    const roots: ShelfNode[] = [];
+    const local = new Map<number, ShelfNode>();
+    const containerKeys: string[] = [];
+    const inBook = new Set(vol.node_ids ?? []);
+    // A container's words minus those of its chapters printed in other books (or excluded).
+    const wordsInBook = (node: NodeSummary) =>
+      node.children.length === 0
+        ? node.word_count
+        : node.word_count -
+          collectLeafIds(node.children)
+            .filter((id) => !inBook.has(id))
+            .map((id) => byId.get(id)?.node)
+            .reduce((sum, n) => sum + (n && n.children.length === 0 ? n.word_count : 0), 0);
+    let missing = 0;
+    for (const nid of vol.node_ids ?? []) {
+      assigned.add(nid);
+      if (!byId.has(nid)) {
+        missing++;
+        continue;
+      }
+      let siblings = roots;
+      const trail: string[] = [];
+      for (const id of chainOf(nid)) {
+        let sn = local.get(id);
+        if (!sn) {
+          const node = byId.get(id)!.node;
+          const isContainer = node.children.length > 0;
+          const cont = isContainer && seenContainers.has(id);
+          if (isContainer) seenContainers.add(id);
+          sn = {
+            node,
+            key: cont ? `${id}~${vol.volume_id}` : String(id),
+            cont,
+            words: wordsInBook(node),
+            children: [],
+          };
+          local.set(id, sn);
+          byKey.set(sn.key, { sn, volId: vol.volume_id });
+          siblings.push(sn);
+          if (isContainer) containerKeys.push(sn.key);
+          if (!locate.has(id)) locate.set(id, { volId: vol.volume_id, trail: [...trail], key: sn.key });
+        }
+        trail.push(sn.key);
+        siblings = sn.children;
+      }
+    }
+    return { vol, roots, containerKeys, missing };
+  });
+
+  const excluded: Shelves['excluded'] = [];
+  if (assigned.size > 0) {
+    for (const id of collectLeafIds(tree)) {
+      if (assigned.has(id)) continue;
+      const node = byId.get(id)!.node;
+      const key = locate.has(id) ? `${id}~x` : String(id);
+      excluded.push({ node, key });
+      if (!locate.has(id)) locate.set(id, { volId: null, trail: [], key });
+    }
+  }
+  return { books, excluded, locate, byKey };
+}
+
+/** The first chapter of a folder row, as printed in that folder's book. */
+function firstShelfLeaf(sn: ShelfNode): number {
+  return sn.children.length === 0 ? sn.node.id : firstShelfLeaf(sn.children[0]);
+}
+
+/** `tree-node-{id}` for a node's first appearance; continued and excluded copies get their own id. */
+function rowTestId(node: NodeSummary, key: string): string {
+  if (key === String(node.id)) return `tree-node-${node.id}`;
+  const suffix = key.slice(key.indexOf('~') + 1);
+  return suffix === 'x' ? `tree-node-${node.id}-excluded` : `tree-node-${node.id}-cont-${suffix}`;
+}
+
+/**
+ * The printed subtitle only when it says more than the folder's own "Book N". A bare numbering
+ * ("Book 2", "Vol 2") adds nothing, and after a later split it can even disagree with the order.
+ */
+function folderSubtitle(vol: VolumeEstimate): string | null {
+  const sub = vol.subtitle?.trim();
+  if (!sub || isBareBookNumber(sub)) return null;
+  return sub;
+}
+
+type BookFolders = ReturnType<typeof useBookFolders>;
+
+/**
+ * Folder and tree expansion for the Chapters tab. It lives in LeftPane, which stays mounted, so
+ * a visit to the Books tab keeps it; a new project or a new split starts it over.
+ */
+function useBookFolders(structure: StructureReport | null) {
+  const { activeVolumeId, selectedNodeId, lastGroupedNode, projectGen } = useStudio();
+  const tree = structure?.tree;
+  const volumes = structure?.volumes;
+  const shelves = useMemo(
+    () => (tree && volumes && volumes.length > 1 ? buildShelves(tree, volumes) : null),
+    [tree, volumes],
+  );
+
+  const [expandedIds, setExpandedIds] = useState<string[]>([]);
+  const [bookOpen, setBookOpen] = useState<Record<number, boolean>>({});
+  const [excludedOpen, setExcludedOpen] = useState(false);
+  const [prevRevealKey, setPrevRevealKey] = useState('');
+  const [prevGroupedToken, setPrevGroupedToken] = useState<number>(0);
+
+  // A new split reuses volume ids for different chapters, so folder overrides restart with it.
+  const layoutKey = `${projectGen}|${(volumes ?? []).map((v) => `${v.volume_id}:${v.first_node ?? ''}`).join(',')}`;
+  const [prevLayoutKey, setPrevLayoutKey] = useState(layoutKey);
+  const [prevGen, setPrevGen] = useState(projectGen);
+  const overrides = layoutKey === prevLayoutKey ? bookOpen : {};
+  if (layoutKey !== prevLayoutKey) {
+    setPrevLayoutKey(layoutKey);
+    setBookOpen({});
+  }
+  if (projectGen !== prevGen) {
+    setPrevGen(projectGen);
+    setExpandedIds([]);
+    setExcludedOpen(false);
+    setPrevRevealKey('');
+    setPrevGroupedToken(0);
+  }
+  const isBookOpen = (volId: number) =>
+    overrides[volId] ??
+    ((volumes?.length ?? 0) <= BOOK_FOLDERS_OPEN_LIMIT || volId === activeVolumeId);
+
+  const revealKey = `${selectedNodeId ?? ''}:${structure?.total_nodes ?? 0}:${layoutKey}:${structure?.tree_truncated ?? false}`;
+  const groupedToken = lastGroupedNode?.token ?? 0;
+  if (structure && projectGen === prevGen && (revealKey !== prevRevealKey || groupedToken !== prevGroupedToken)) {
+    const isFreshGroup = groupedToken !== prevGroupedToken && lastGroupedNode !== null;
+    if (revealKey !== prevRevealKey) setPrevRevealKey(revealKey);
+    if (groupedToken !== prevGroupedToken) setPrevGroupedToken(groupedToken);
+    const toExpand = new Set(expandedIds);
+    const targets: Array<{ id: number; self: boolean }> = [];
+    if (selectedNodeId !== null) targets.push({ id: selectedNodeId, self: false });
+    // Expand a newly grouped container ONCE when created so user collapse sticks afterward.
+    if (isFreshGroup) targets.push({ id: lastGroupedNode.id, self: true });
+    let openBook: number | null = null;
+    let openExcluded = false;
+    for (const target of targets) {
+      if (shelves) {
+        const loc = shelves.locate.get(target.id);
+        if (!loc) continue;
+        for (const k of loc.trail) toExpand.add(k);
+        if (target.self) toExpand.add(loc.key);
+        if (loc.volId === null) openExcluded = true;
+        else openBook = loc.volId;
+      } else {
+        for (const anc of findAncestorIds(structure.tree, target.id)) toExpand.add(String(anc));
+        if (target.self) toExpand.add(String(target.id));
+      }
+    }
+    if (toExpand.size !== expandedIds.length) setExpandedIds(Array.from(toExpand));
+    if (openBook !== null && !isBookOpen(openBook)) {
+      const volId = openBook;
+      setBookOpen((prev) => ({ ...prev, [volId]: true }));
+    }
+    if (openExcluded && !excludedOpen) setExcludedOpen(true);
+  }
+
+  const toggleBook = (volId: number, open: boolean) =>
+    setBookOpen((prev) => ({ ...prev, [volId]: open }));
+
+  return { shelves, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen };
+}
 
 export function LeftPane() {
   const { t, tp, formatNumber } = useI18n();
@@ -23,185 +257,13 @@ export function LeftPane() {
     canvasView,
     leftPaneTab,
     activeVolumeId,
-    selectedNodeId,
-    lastGroupedNode,
+    projectGen,
     setLeftPaneTab,
     setActiveSpreadPage,
     setActiveSheetIndex,
-    selectNode,
     selectVolume,
-    toggleNodeExcluded,
-    loadMoreTreeNodes,
   } = useStudio();
-
-  const [expandedIds, setExpandedIds] = useState<string[]>([]);
-  const [prevRevealKey, setPrevRevealKey] = useState('');
-  const [prevGroupedToken, setPrevGroupedToken] = useState<number>(0);
-  const revealKey = `${selectedNodeId ?? ''}:${structure?.total_nodes ?? 0}`;
-  const groupedToken = lastGroupedNode?.token ?? 0;
-  if (revealKey !== prevRevealKey || groupedToken !== prevGroupedToken) {
-    const isFreshGroup = groupedToken !== prevGroupedToken && lastGroupedNode !== null;
-    if (revealKey !== prevRevealKey) setPrevRevealKey(revealKey);
-    if (groupedToken !== prevGroupedToken) setPrevGroupedToken(groupedToken);
-    if (structure) {
-      const toExpand = new Set(expandedIds);
-      for (const anc of findAncestorIds(structure.tree, selectedNodeId)) {
-        toExpand.add(String(anc));
-      }
-      // Expand a newly grouped container ONCE when created so user collapse sticks afterward.
-      if (isFreshGroup) {
-        for (const anc of findAncestorIds(structure.tree, lastGroupedNode.id)) {
-          toExpand.add(String(anc));
-        }
-        toExpand.add(String(lastGroupedNode.id));
-      }
-      if (toExpand.size !== expandedIds.length) {
-        setExpandedIds(Array.from(toExpand));
-      }
-    }
-  }
-
-  const boilerplateIds = useMemo(
-    () => new Set((structure?.boilerplate_candidates ?? []).map((b) => b.node_id)),
-    [structure?.boilerplate_candidates],
-  );
-
-  const assignedNodeIds = useMemo(() => {
-    const set = new Set<number>();
-    for (const v of structure?.volumes ?? []) {
-      for (const nid of v.node_ids ?? []) set.add(nid);
-    }
-    return set;
-  }, [structure?.volumes]);
-
-  // Map each volume's boundary onto the outermost tree node whose first leaf starts that volume
-  // so inline volume headers stay visible even when Literary Book containers are collapsed.
-  const volumeStartByNode = useMemo(() => {
-    const firstLeafOf = (node: NodeSummary): number | null => {
-      if (node.children.length === 0) return node.id;
-      for (const ch of node.children) {
-        const found = firstLeafOf(ch);
-        if (found !== null) return found;
-      }
-      return null;
-    };
-    const byFirstLeaf = new Map<number, { id: number; label: string }>();
-    for (const v of structure?.volumes ?? []) {
-      if (v.first_node !== null && v.first_node !== undefined) {
-        byFirstLeaf.set(v.first_node, {
-          id: v.volume_id,
-          label: v.subtitle?.trim() ? `Vol ${v.volume_id} · ${v.subtitle}` : `Vol ${v.volume_id}`,
-        });
-      }
-    }
-    const map = new Map<number, { id: number; label: string }>();
-    const claimed = new Set<number>();
-    const walk = (nodes: NodeSummary[]) => {
-      for (const n of nodes) {
-        const leaf = firstLeafOf(n);
-        if (leaf !== null && byFirstLeaf.has(leaf) && !claimed.has(leaf)) {
-          map.set(n.id, byFirstLeaf.get(leaf)!);
-          claimed.add(leaf);
-        }
-        if (n.children.length > 0) walk(n.children);
-      }
-    };
-    walk(structure?.tree ?? []);
-    return map;
-  }, [structure?.tree, structure?.volumes]);
-
-  const multiVol = (structure?.volumes.length ?? 0) > 1;
-
-  const renderNodes = (nodes: NodeSummary[]) =>
-    nodes.map((node) => {
-      const isContainer = node.children.length > 0;
-      const isBoilerplate = boilerplateIds.has(node.id);
-      const isExcluded = !isContainer && assignedNodeIds.size > 0 && !assignedNodeIds.has(node.id);
-      const volStart = volumeStartByNode.get(node.id);
-      return (
-        <Fragment key={node.id}>
-          {volStart && multiVol && (
-            <button
-              type="button"
-              className={`${styles.treeVolumeDivider} ${
-                volStart.id === activeVolumeId ? styles.treeVolumeDividerActive : ''
-              }`}
-              data-testid={`tree-vol-divider-${volStart.id}`}
-              onClick={() => void selectVolume(volStart.id)}
-            >
-              <Book size={11} aria-hidden="true" />
-              <span>{volStart.label}</span>
-            </button>
-          )}
-          <QTreeItem
-            value={String(node.id)}
-            label={node.title}
-            active={selectedNodeId === node.id}
-            testId={`tree-node-${node.id}`}
-            leading={
-              isContainer ? (
-                <FolderTree size={13} aria-hidden="true" />
-              ) : (
-                <span style={isExcluded ? { opacity: 0.45, display: 'inline-flex' } : { display: 'inline-flex' }}>
-                  <FileText size={13} aria-hidden="true" />
-                </span>
-              )
-            }
-            trailing={
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                {isExcluded && (
-                  <>
-                    <span className="q-sr-only"> · </span>
-                    <QBadge tone="neutral" testId={`excluded-badge-${node.id}`}>
-                      {t('pane.excludedTag')}
-                    </QBadge>
-                  </>
-                )}
-                {isBoilerplate && !isExcluded && (
-                  <>
-                    <span className="q-sr-only"> · </span>
-                    <QBadge tone="warn">{t('pane.boilerplateTag')}</QBadge>
-                  </>
-                )}
-                <span className="q-sr-only"> · </span>
-                <span className={styles.nodeMeta} style={isExcluded ? { opacity: 0.5 } : undefined}>
-                  {formatNumber(node.word_count, 0)}
-                </span>
-                {!isContainer && (
-                  <button
-                    type="button"
-                    className={`${styles.treeExcludeBtn} ${isExcluded ? styles.treeExcludeBtnActive : ''}`}
-                    aria-label={
-                      isExcluded
-                        ? t('pane.includeChapterAria', { title: node.title })
-                        : t('pane.excludeChapterAria', { title: node.title })
-                    }
-                    title={isExcluded ? t('pane.includeChapterTip') : t('pane.excludeChapterTip')}
-                    data-testid={`toggle-exclude-${node.id}`}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        void toggleNodeExcluded(node.id);
-                      }
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void toggleNodeExcluded(node.id);
-                    }}
-                  >
-                    {isExcluded ? <EyeOff size={12} aria-hidden="true" /> : <Eye size={12} aria-hidden="true" />}
-                  </button>
-                )}
-              </span>
-            }
-          >
-            {isContainer ? renderNodes(node.children) : undefined}
-          </QTreeItem>
-        </Fragment>
-      );
-    });
+  const folders = useBookFolders(structure);
 
   const pdfSigPlan =
     imposedOutput?.plan ??
@@ -373,10 +435,10 @@ export function LeftPane() {
   }
 
   return (
-    <aside className={styles.leftPane} aria-label="Book navigation" data-testid="left-pane">
+    <aside className={styles.leftPane} aria-label={t('pane.navAria')} data-testid="left-pane">
       <div className={styles.leftPaneHeader}>
         <QSegmentedControl<LeftPaneTab>
-          ariaLabel="Navigation mode"
+          ariaLabel={t('pane.navModeAria')}
           value={leftPaneTab}
           onChange={setLeftPaneTab}
           testId="left-pane-switch"
@@ -393,38 +455,7 @@ export function LeftPane() {
             {t('status.noProject')}
           </div>
         ) : leftPaneTab === 'literary' ? (
-          <>
-            <QTree
-              ariaLabel={t('pane.literary')}
-              value={selectedNodeId !== null ? String(selectedNodeId) : null}
-              expanded={expandedIds}
-              onExpandedChange={setExpandedIds}
-              testId="literary-tree"
-              onChange={() => {
-                // Handled by onActivate so clicking the already-selected chapter also navigates.
-              }}
-              onActivate={(val) => {
-                if (val) void selectNode(Number(val));
-              }}
-            >
-              {renderNodes(structure.tree)}
-            </QTree>
-            {structure.tree_truncated && (
-              <div style={{ padding: 8 }}>
-                <QButton
-                  variant="secondary"
-                  size="xs"
-                  testId="btn-load-more-nodes"
-                  onClick={loadMoreTreeNodes}
-                >
-                  {t('pane.loadMore', {
-                    shown: structure.tree.length,
-                    total: structure.total_nodes,
-                  })}
-                </QButton>
-              </div>
-            )}
-          </>
+          <ChaptersView key={projectGen} structure={structure} folders={folders} />
         ) : (
           <div className={styles.volumeList} data-testid="physical-books-list">
             {structure.volumes.map((vol) => (
@@ -467,3 +498,430 @@ export function LeftPane() {
     </aside>
   );
 }
+
+/**
+ * Chapters tab. A single physical book shows the literary tree as is; several books show one
+ * collapsible folder per book, derived from `structure.volumes`, plus an Excluded section.
+ * Folder expansion comes from LeftPane (`useBookFolders`) so it outlives a trip to the Books tab.
+ */
+function ChaptersView({ structure, folders }: { structure: StructureReport; folders: BookFolders }) {
+  const { t, formatNumber } = useI18n();
+  const {
+    activeVolumeId,
+    selectedNodeId,
+    selectNode,
+    selectVolume,
+    toggleNodeExcluded,
+    loadMoreTreeNodes,
+    loadAllTreeNodes,
+  } = useStudio();
+  const { shelves, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen } =
+    folders;
+
+  // Folders need every printed chapter's metadata, or books past the tree window render empty.
+  // A failed load says so and offers a retry instead of a "Loading" note that never ends.
+  const needsFullTree = shelves !== null && structure.tree_truncated;
+  const [fullTreeFailed, setFullTreeFailed] = useState(false);
+  const loadFullTree = useCallback(
+    () =>
+      void loadAllTreeNodes().then((report) => {
+        if (report === null) setFullTreeFailed(true);
+      }),
+    [loadAllTreeNodes],
+  );
+  useEffect(() => {
+    if (needsFullTree) loadFullTree();
+  }, [needsFullTree, loadFullTree]);
+
+  const [pendingExclude, setPendingExclude] = useState<number[]>([]);
+  const pendingExcludeRef = useRef(new Set<number>());
+
+  const boilerplateIds = useMemo(
+    () => new Set(structure.boilerplate_candidates.map((b) => b.node_id)),
+    [structure.boilerplate_candidates],
+  );
+  const assignedNodeIds = useMemo(() => {
+    const set = new Set<number>();
+    for (const v of structure.volumes) {
+      for (const nid of v.node_ids ?? []) set.add(nid);
+    }
+    return set;
+  }, [structure.volumes]);
+
+  // One toggle per chapter at a time: a double click must not exclude and re-include.
+  const toggleExcluded = useCallback(
+    async (nodeId: number) => {
+      if (pendingExcludeRef.current.has(nodeId)) return;
+      pendingExcludeRef.current.add(nodeId);
+      setPendingExclude(Array.from(pendingExcludeRef.current));
+      try {
+        await toggleNodeExcluded(nodeId);
+      } finally {
+        pendingExcludeRef.current.delete(nodeId);
+        setPendingExclude(Array.from(pendingExcludeRef.current));
+      }
+    },
+    [toggleNodeExcluded],
+  );
+
+  const renderRow = (
+    node: NodeSummary,
+    opts: {
+      key: string;
+      excluded: boolean;
+      badge: boolean;
+      cont?: boolean;
+      words?: number;
+      children?: ReactNode;
+    },
+  ) => (
+    <ChapterRow
+      key={opts.key}
+      node={node}
+      rowKey={opts.key}
+      excluded={opts.excluded}
+      badge={opts.badge}
+      cont={opts.cont ?? false}
+      words={opts.words ?? node.word_count}
+      active={selectedNodeId === node.id && !opts.cont}
+      boilerplate={boilerplateIds.has(node.id)}
+      pending={pendingExclude.includes(node.id)}
+      onToggleExclude={toggleExcluded}
+    >
+      {opts.children}
+    </ChapterRow>
+  );
+
+  const renderTreeNodes = (nodes: NodeSummary[]): ReactNode[] =>
+    nodes.map((node) =>
+      renderRow(node, {
+        key: String(node.id),
+        excluded:
+          node.children.length === 0 && assignedNodeIds.size > 0 && !assignedNodeIds.has(node.id),
+        badge: true,
+        children: node.children.length > 0 ? renderTreeNodes(node.children) : undefined,
+      }),
+    );
+
+  const renderShelfNodes = (nodes: ShelfNode[]): ReactNode[] =>
+    nodes.map((sn) =>
+      renderRow(sn.node, {
+        key: sn.key,
+        excluded: false,
+        badge: false,
+        cont: sn.cont,
+        words: sn.words,
+        children: sn.children.length > 0 ? renderShelfNodes(sn.children) : undefined,
+      }),
+    );
+
+  const selectedValue = selectedNodeId !== null ? String(selectedNodeId) : null;
+  // Only the folder that shows the selection gets it: a tree whose value does not change does
+  // not re-render its rows, so a click re-renders one or two folders instead of all of them.
+  const selectedVolId =
+    selectedNodeId !== null ? shelves?.locate.get(selectedNodeId)?.volId : undefined;
+  const openRow = async (val: string) => {
+    // A "(cont.)" row ("<id>~<volId>") opens the container's first chapter in the book it sits in.
+    const row = shelves?.byKey.get(val);
+    if (row?.sn.cont) {
+      if (row.volId !== activeVolumeId) await selectVolume(row.volId);
+      void selectNode(firstShelfLeaf(row.sn));
+      return;
+    }
+    const id = Number.parseInt(val, 10);
+    if (Number.isFinite(id)) void selectNode(id);
+  };
+  const activateRow = (val: string) => void openRow(val);
+
+  if (!shelves) {
+    return (
+      <>
+        <QTree
+          ariaLabel={t('pane.literary')}
+          value={selectedValue}
+          expanded={expandedIds}
+          onExpandedChange={setExpandedIds}
+          testId="literary-tree"
+          onChange={() => {
+            // Handled by onActivate so clicking the already-selected chapter also navigates.
+          }}
+          onActivate={activateRow}
+        >
+          {renderTreeNodes(structure.tree)}
+        </QTree>
+        {structure.tree_truncated && (
+          <div className={styles.treeLoadMore}>
+            <QButton
+              variant="secondary"
+              size="xs"
+              testId="btn-load-more-nodes"
+              onClick={loadMoreTreeNodes}
+            >
+              {t('pane.loadMore', {
+                shown: structure.tree.length,
+                total: structure.total_nodes,
+              })}
+            </QButton>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <div className={styles.bookFolders} data-testid="literary-tree">
+      {shelves.books.map(({ vol, roots, containerKeys, missing }) => {
+        const id = vol.volume_id;
+        const open = isBookOpen(id);
+        const active = id === activeVolumeId;
+        const label = t('pane.volBadge', { id });
+        const subtitle = folderSubtitle(vol);
+        const titleId = `book-folder-title-${id}`;
+        const panelId = `book-folder-panel-${id}`;
+        const own = new Set(containerKeys);
+        return (
+          <div key={id} role="group" aria-labelledby={titleId} className={styles.bookFolder}>
+            <div
+              className={`${styles.bookFolderHead} ${active ? styles.bookFolderHeadActive : ''}`}
+              data-testid={`book-folder-${id}`}
+            >
+              <button
+                type="button"
+                className={styles.bookFolderChevron}
+                aria-expanded={open}
+                aria-controls={panelId}
+                aria-label={t('pane.bookFolderToggle', { label })}
+                data-testid={`book-folder-toggle-${id}`}
+                onClick={() => toggleBook(id, !open)}
+              >
+                <ChevronRight size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                id={titleId}
+                className={styles.bookFolderSelect}
+                aria-current={active ? 'true' : undefined}
+                data-testid={`tree-vol-divider-${id}`}
+                onClick={() => void selectVolume(id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowRight' && !open) {
+                    e.preventDefault();
+                    toggleBook(id, true);
+                  } else if (e.key === 'ArrowLeft' && open) {
+                    e.preventDefault();
+                    toggleBook(id, false);
+                  }
+                }}
+              >
+                <Book size={13} aria-hidden="true" />
+                <span className={styles.bookFolderTitle}>
+                  {label}
+                  {subtitle && <span className={styles.bookFolderSub}> · {subtitle}</span>}
+                </span>
+                <span className="q-sr-only"> · </span>
+                <span className={styles.nodeMeta}>
+                  {t('pane.estPages', { pages: formatNumber(vol.estimated_pages, 0) })}
+                </span>
+              </button>
+            </div>
+            <div id={panelId} className={styles.bookFolderBody} hidden={!open}>
+              {open && roots.length > 0 && (
+                <QTree
+                  ariaLabel={t('pane.bookChaptersAria', { label })}
+                  value={selectedVolId === id ? selectedValue : null}
+                  expanded={expandedIds}
+                  onExpandedChange={(next) =>
+                    setExpandedIds((prev) => [
+                      ...prev.filter((k) => !own.has(k)),
+                      ...next.filter((k) => own.has(k)),
+                    ])
+                  }
+                  testId={`book-tree-${id}`}
+                  onChange={() => {
+                    // Handled by onActivate so clicking the already-selected chapter also navigates.
+                  }}
+                  onActivate={activateRow}
+                >
+                  {renderShelfNodes(roots)}
+                </QTree>
+              )}
+              {open && missing > 0 && (
+                <div className={styles.bookFolderNote} role="status">
+                  {fullTreeFailed ? (
+                    <>
+                      {t('pane.loadChaptersFailed')}{' '}
+                      <QButton
+                        variant="secondary"
+                        size="xs"
+                        testId={`btn-retry-chapters-${id}`}
+                        onClick={() => {
+                          setFullTreeFailed(false);
+                          loadFullTree();
+                        }}
+                      >
+                        {t('pane.retryLoadChapters')}
+                      </QButton>
+                    </>
+                  ) : (
+                    t('pane.loadingChapters')
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })}
+
+      {shelves.excluded.length > 0 && (
+        <div role="group" aria-labelledby="excluded-section-title" className={styles.bookFolder}>
+          <div className={styles.bookFolderHead} data-testid="excluded-section">
+            <button
+              type="button"
+              id="excluded-section-title"
+              className={styles.bookFolderSelect}
+              aria-expanded={excludedOpen}
+              aria-controls="excluded-section-panel"
+              data-testid="excluded-section-toggle"
+              onClick={() => setExcludedOpen((v) => !v)}
+            >
+              <span className={styles.bookFolderChevronIcon} aria-hidden="true">
+                <ChevronRight size={13} />
+              </span>
+              <EyeOff size={13} aria-hidden="true" />
+              <span className={styles.bookFolderTitle}>
+                {t('pane.excludedSection', { count: shelves.excluded.length })}
+              </span>
+            </button>
+          </div>
+          <div id="excluded-section-panel" className={styles.bookFolderBody} hidden={!excludedOpen}>
+            {excludedOpen && (
+              <QTree
+                ariaLabel={t('pane.excludedSection', { count: shelves.excluded.length })}
+                value={selectedVolId === null ? selectedValue : null}
+                testId="excluded-tree"
+                onChange={() => {
+                  // Handled by onActivate so clicking the already-selected chapter also navigates.
+                }}
+                onActivate={activateRow}
+              >
+                {shelves.excluded.map(({ node, key }) =>
+                  renderRow(node, { key, excluded: true, badge: false }),
+                )}
+              </QTree>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface ChapterRowProps {
+  node: NodeSummary;
+  /** Tree value, unique across every folder. */
+  rowKey: string;
+  excluded: boolean;
+  /** Show the "Excluded" badge (the single-book tree; folders list exclusions apart). */
+  badge: boolean;
+  cont: boolean;
+  words: number;
+  active: boolean;
+  boilerplate: boolean;
+  pending: boolean;
+  onToggleExclude: (nodeId: number) => Promise<void>;
+  children?: ReactNode;
+}
+
+/**
+ * One chapter or container row. Memoised on plain props, so selecting a chapter re-renders the
+ * two rows whose `active` flips, not every row of every open folder.
+ */
+const ChapterRow = memo(function ChapterRow({
+  node,
+  rowKey,
+  excluded,
+  badge,
+  cont,
+  words,
+  active,
+  boilerplate,
+  pending,
+  onToggleExclude,
+  children,
+}: ChapterRowProps) {
+  const { t, formatNumber } = useI18n();
+  const isContainer = node.children.length > 0;
+  return (
+    <QTreeItem
+      value={rowKey}
+      label={node.title}
+      active={active}
+      testId={rowTestId(node, rowKey)}
+      leading={
+        isContainer ? (
+          <FolderTree size={13} aria-hidden="true" />
+        ) : (
+          <span className={`${styles.treeLeafIcon} ${excluded ? styles.treeLeafIconExcluded : ''}`}>
+            <FileText size={13} aria-hidden="true" />
+          </span>
+        )
+      }
+      trailing={
+        <span className={styles.treeTrailing}>
+          {cont && <span className={styles.treeContTag}>{t('pane.continuedTag')}</span>}
+          {excluded && badge && (
+            <span className={styles.treeExcludedTag}>
+              <span className="q-sr-only"> · </span>
+              <QBadge tone="neutral" testId={`excluded-badge-${node.id}`}>
+                {t('pane.excludedTag')}
+              </QBadge>
+            </span>
+          )}
+          {boilerplate && !excluded && (
+            <>
+              <span className="q-sr-only"> · </span>
+              <QBadge tone="warn">{t('pane.boilerplateTag')}</QBadge>
+            </>
+          )}
+          <span className="q-sr-only"> · </span>
+          <span
+            className={`${styles.nodeMeta} ${styles.treeWords} ${excluded ? styles.nodeMetaExcluded : ''}`}
+          >
+            {formatNumber(words, 0)}
+          </span>
+          {!isContainer && (
+            <button
+              type="button"
+              className={`${styles.treeExcludeBtn} ${excluded ? styles.treeExcludeBtnActive : ''}`}
+              aria-label={
+                excluded
+                  ? t('pane.includeChapterAria', { title: node.title })
+                  : t('pane.excludeChapterAria', { title: node.title })
+              }
+              aria-busy={pending ? true : undefined}
+              disabled={pending}
+              data-q-tip={excluded ? t('pane.includeChapterTip') : t('pane.excludeChapterTip')}
+              data-testid={`toggle-exclude-${node.id}`}
+              onPointerDown={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void onToggleExclude(node.id);
+                }
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                void onToggleExclude(node.id);
+              }}
+            >
+              {excluded ? <EyeOff size={12} aria-hidden="true" /> : <Eye size={12} aria-hidden="true" />}
+            </button>
+          )}
+        </span>
+      }
+    >
+      {children}
+    </QTreeItem>
+  );
+});

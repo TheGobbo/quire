@@ -52,8 +52,8 @@ textarea {
 
 /* Subtle custom scrollbars */
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
@@ -79,7 +79,8 @@ textarea {
   *,
   *::before,
   *::after {
-    animation-duration: 2.4s !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0ms !important;
   }
 }

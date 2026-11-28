@@ -22,13 +22,13 @@
   flex-shrink: 0;
 }
 
-.btn:active:not(:disabled) {
+.btn:active:not(:disabled):not([aria-disabled='true']) {
   transform: translateY(0.5px);
 }
 
 .btn:disabled,
 .btn[aria-disabled='true'] {
-  opacity: 0.48;
+  opacity: var(--q-disabled-opacity);
   cursor: not-allowed;
 }
 
@@ -71,7 +71,7 @@
   border-color: var(--q-accent-fill);
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.18) inset, var(--q-shadow-sm);
 }
-.btn-primary:hover:not(:disabled) {
+.btn-primary:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--q-accent-fill-hover);
   border-color: var(--q-accent-fill-hover);
 }
@@ -82,7 +82,7 @@
   border-color: var(--q-border-strong);
   box-shadow: var(--q-shadow-sm);
 }
-.btn-secondary:hover:not(:disabled) {
+.btn-secondary:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--q-bg-hover);
 }
 
@@ -90,7 +90,7 @@
   background: transparent;
   color: var(--q-ink-primary);
 }
-.btn-ghost:hover:not(:disabled) {
+.btn-ghost:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--q-bg-hover);
 }
 
@@ -99,30 +99,31 @@
   color: var(--q-danger);
   border-color: transparent;
 }
-.btn-danger:hover:not(:disabled) {
+.btn-danger:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--q-danger);
   color: var(--q-ink-on-accent);
 }
 
+/* Large ribbon command: fills the ribbon body and centres icon over a one-line label, so every
+   command in every tab has its icon on one row and its label on one baseline. The label sets the
+   width: never wrapped, clamped or truncated. */
 .btn-ribbon {
   flex-direction: column;
-  justify-content: flex-start;
+  justify-content: center;
   align-self: stretch;
+  flex-shrink: 0;
   gap: 4px;
-  min-width: 56px;
-  max-width: 88px;
-  min-height: 60px;
-  padding-block: 5px 3px;
-  padding-inline: 6px;
+  min-width: 52px;
+  padding-block: 4px;
+  padding-inline: var(--q-ribbon-cmd-pad, 6px);
   background: transparent;
   color: var(--q-ink-primary);
   font-size: var(--q-text-sm);
   font-weight: 500;
   line-height: 1.15;
-  white-space: normal;
+  white-space: nowrap;
   text-align: center;
 }
-/* Ribbon labels: at most two lines, like Word's large commands. */
 /* Labels that fold away on narrower windows (the button keeps its aria-label). */
 @media (max-width: 1365px) {
   .collapsibleLabel {
@@ -131,10 +132,8 @@
 }
 
 .ribbonLabel {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
+  display: block;
+  white-space: nowrap;
 }
 .btn-ribbon svg {
   width: 20px;
@@ -142,7 +141,8 @@
   color: var(--q-accent);
   stroke-width: 1.75;
 }
-.btn-ribbon:disabled svg {
+.btn-ribbon:disabled svg,
+.btn-ribbon[aria-disabled='true'] svg {
   color: var(--q-ink-muted);
 }
 .btn-ribbon.btn-primary {
@@ -152,7 +152,7 @@
 .btn-ribbon.btn-primary svg {
   color: currentColor;
 }
-.btn-ribbon.btn-primary:hover:not(:disabled) {
+.btn-ribbon.btn-primary:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--q-accent-fill-hover);
 }
 
@@ -178,7 +178,7 @@
   height: 18px;
   margin: 1px;
 }
-.btn-ribbon:hover:not(:disabled) {
+.btn-ribbon:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--q-bg-hover);
 }
 
@@ -220,6 +220,11 @@
   white-space: nowrap;
 }
 
+.field[data-disabled] .fieldLabel {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+}
+
 .input,
 .textarea {
   background: var(--q-bg-input);
@@ -231,6 +236,14 @@
   padding-inline: 9px;
   min-height: 30px;
   width: 100%;
+}
+
+.input:disabled,
+.textarea:disabled {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+  background: var(--q-bg-surface-subtle);
+  border-color: var(--q-border-subtle);
 }
 
 .input:focus,
@@ -280,21 +293,23 @@
   font-size: var(--q-text-sm);
   font-variant-numeric: tabular-nums;
   text-align: end;
+  /* Full height, but baseline-aligned so the unit beside it sits on the same baseline. */
+  align-self: baseline;
+  height: 100%;
 }
 .numControl:focus {
   outline: none;
 }
 
 .numUnit {
-  display: inline-flex;
-  align-items: center;
+  /* On the number's baseline (see .numControl), whatever the two font sizes. */
+  align-self: baseline;
   padding-inline-end: 5px;
   font-size: var(--q-text-xs);
   color: var(--q-ink-secondary);
   user-select: none;
   min-width: 24px;
   white-space: nowrap;
-  justify-content: flex-start;
 }
 
 /* Word-style spinner: stacked ▴ / ▾ keeps number fields narrow in dense ribbon rows. */
@@ -324,19 +339,27 @@
   color: var(--q-ink-primary);
 }
 .numStepBtn:disabled {
-  opacity: 0.4;
   cursor: not-allowed;
+}
+.numRoot:not([data-disabled]):not(:has(input:disabled)) .numStepBtn:disabled {
+  opacity: var(--q-disabled-opacity);
 }
 
 .numRoot[data-disabled],
 .numRoot:has(input:disabled) {
-  opacity: 0.48;
+  opacity: var(--q-disabled-opacity);
   cursor: not-allowed;
 }
 
 .numRoot[data-disabled] .numControl,
 .numControl:disabled {
   cursor: not-allowed;
+}
+
+.numRoot[data-disabled] .numStepBtn:hover,
+.numRoot:has(input:disabled) .numStepBtn:hover {
+  background: var(--q-bg-surface-subtle);
+  color: var(--q-ink-secondary);
 }
 
 /* Select */
@@ -358,13 +381,27 @@
   text-align: start;
 }
 
-.selectTrigger:hover:not(:disabled) {
+.selectTrigger:hover:not(:disabled):not([data-disabled]) {
   background: var(--q-bg-surface-subtle);
+}
+
+.selectTrigger:focus-visible {
+  border-color: var(--q-border-focus);
+  box-shadow: 0 0 0 2px var(--q-accent-subtle);
+  outline: none;
+}
+
+.selectTrigger:disabled,
+.selectTrigger[data-disabled] {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+  background: var(--q-bg-surface-subtle);
+  border-color: var(--q-border-subtle);
 }
 
 .selectTriggerSm {
   min-height: 28px;
-  font-size: var(--q-text-md);
+  font-size: var(--q-text-sm);
   padding-block: 2px;
   padding-inline: 8px;
 }
@@ -373,6 +410,25 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* fitOptions: every option label shares the value's grid cell, invisible, so the trigger is as
+   wide as the widest option whichever one is selected. */
+.selectSizer {
+  display: inline-grid;
+  justify-items: start;
+  min-width: 0;
+}
+.selectSizer > * {
+  grid-area: 1 / 1;
+}
+.selectSizerItem {
+  visibility: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.selectSizerItem::after {
+  content: attr(data-label);
 }
 
 .selectContent {
@@ -401,8 +457,8 @@
   user-select: none;
 }
 
-.selectItem[data-highlighted],
-.selectItem:hover {
+.selectItem[data-highlighted]:not([data-disabled]),
+.selectItem:hover:not([data-disabled]) {
   background: var(--q-bg-hover);
 }
 
@@ -413,7 +469,7 @@
 }
 
 .selectItem[data-disabled] {
-  opacity: 0.45;
+  opacity: var(--q-disabled-opacity);
   cursor: not-allowed;
 }
 
@@ -425,20 +481,33 @@
   gap: 7px;
   min-height: 18px;
   cursor: pointer;
-  font-size: var(--q-text-md);
+  font-size: var(--q-text-sm);
   line-height: 18px;
   color: var(--q-ink-primary);
   user-select: none;
 }
 
+/* Warn bar in the gutter before the row, so the row keeps its size and alignment. */
+.switchRow[data-warn]::before {
+  content: '';
+  position: absolute;
+  inset-block: 2px;
+  inset-inline-start: -5px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--q-warn);
+}
+
 .switchRow[data-disabled],
 .checkboxRow[data-disabled] {
-  opacity: 0.48;
+  opacity: var(--q-disabled-opacity);
   cursor: not-allowed;
 }
 
 .switchRow[data-disabled] .switchRoot,
-.switchRoot[data-disabled] {
+.switchRoot[data-disabled],
+.checkboxRow[data-disabled] .checkboxRoot,
+.checkboxRoot[data-disabled] {
   cursor: not-allowed;
 }
 
@@ -473,6 +542,9 @@
 
 .switchRoot[data-checked] .switchThumb {
   transform: translateX(12px);
+}
+.switchRoot[data-checked]:dir(rtl) .switchThumb {
+  transform: translateX(-12px);
 }
 
 /* Checkbox */
@@ -559,6 +631,24 @@
   cursor: grabbing;
 }
 
+.sliderThumb:focus-visible,
+.sliderThumb:has(:focus-visible) {
+  box-shadow: 0 0 0 3px var(--q-accent-subtle);
+  border-color: var(--q-border-focus);
+  outline: none;
+}
+
+.sliderRoot[data-disabled] {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.sliderRoot[data-disabled] .sliderControl,
+.sliderRoot[data-disabled] .sliderThumb {
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
 /* Segmented Control */
 .segRoot {
   display: inline-flex;
@@ -568,6 +658,10 @@
   border-radius: var(--q-radius-sm);
   padding: 1px;
   gap: 2px;
+}
+
+.segRoot[data-disabled] {
+  cursor: not-allowed;
 }
 
 .segItem {
@@ -587,8 +681,15 @@
   transition: background-color 120ms ease, color 120ms ease;
 }
 
-.segItem:hover:not(:disabled) {
+.segItem:hover:not(:disabled):not([data-disabled]):not([aria-disabled='true']) {
   color: var(--q-ink-primary);
+}
+
+.segItem:disabled,
+.segItem[data-disabled],
+.segItem[aria-disabled='true'] {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
 }
 
 .segItem svg {
@@ -641,14 +742,15 @@
   user-select: none;
 }
 
-.tabsTab:hover:not([disabled]):not([aria-disabled='true']) {
+.tabsTab:hover:not([disabled]):not([aria-disabled='true']):not([data-disabled]) {
   color: var(--q-ink-primary);
   background: var(--q-bg-hover);
 }
 
 .tabsTab[disabled],
-.tabsTab[aria-disabled='true'] {
-  opacity: 0.42;
+.tabsTab[aria-disabled='true'],
+.tabsTab[data-disabled] {
+  opacity: var(--q-disabled-opacity);
   cursor: not-allowed;
 }
 
@@ -656,6 +758,22 @@
 .tabsTab[aria-selected='true'] {
   color: var(--q-accent);
   font-weight: 600;
+}
+
+/* A zero-height bold copy under the label sets its width, so a tab is as wide selected as not. */
+.tabsTabLabel {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+}
+.tabsTabLabel::after {
+  content: attr(data-label);
+  font-weight: 600;
+  visibility: hidden;
+  height: 0;
+  overflow: hidden;
+  user-select: none;
+  pointer-events: none;
 }
 
 /* Underline indicator sitting on the hairline below the tab row. */
@@ -674,14 +792,20 @@
   min-height: 0;
 }
 
-/* Toolbar / Ribbon Groups */
+/* Toolbar / Ribbon Groups. One grammar for every tab (see QToolbar.tsx): groups are as tall as
+   the panel, so bodies, command icons and group labels line up across tabs; only separators
+   space groups apart, with the same clear space on both sides. */
 .toolbar {
+  --q-ribbon-sep-space: 10px;
+  /* A plain command's ink sits this far inside its box; blocks at a group's edge get the same
+     inset, so every separator has the same visible clear space. */
+  --q-ribbon-cmd-pad: 6px;
   position: relative;
   display: flex;
   align-items: stretch;
-  gap: 2px;
+  gap: 0;
   padding-block: 5px 3px;
-  padding-inline: 4px;
+  padding-inline: 8px;
   background: var(--q-bg-ribbon);
   overflow-x: auto;
   overflow-y: hidden;
@@ -693,56 +817,127 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding-inline: 4px;
+  padding-inline: 0;
   gap: 2px;
   flex-shrink: 0;
 }
 
-.toolbarGroupPinned {
-  position: sticky;
-  inset-inline-end: -4px;
-  z-index: 2;
-  background: var(--q-bg-ribbon);
-  padding-inline: 8px 6px;
-  box-shadow: -8px 0 12px -6px rgba(0, 0, 0, 0.25);
+.toolbarGroup[data-disabled] {
+  cursor: not-allowed;
 }
 
-/* Compact ribbon controls on narrower viewports (e.g. 1024px) so all groups fit onscreen without clipping or horizontal scroll. */
+.toolbarGroup[data-disabled] .toolbarGroupLabel {
+  opacity: var(--q-disabled-opacity);
+}
+
+/* The output group stays at the trailing edge when the ribbon scrolls; its shadow masks the
+   commands that slide under it without touching the separator's clear space. */
+.toolbarGroupPinned {
+  position: sticky;
+  inset-inline-end: 0;
+  z-index: 2;
+  background: var(--q-bg-ribbon);
+  box-shadow: -6px 0 0 var(--q-bg-ribbon);
+}
+
+/* Commands, field blocks and switch stacks sit centred in the one body height. */
+.toolbarGroupBody {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-height: 0;
+}
+
+/* One field grid: every ribbon number field has one width whatever its unit (a fixed unit slot
+   that fits the widest unit), and an icon button in a field row is as tall as the fields. */
+.toolbar .numControl {
+  flex: none;
+  width: 40px;
+}
+.toolbar .numUnit {
+  flex: none;
+  width: 24px;
+  min-width: 0;
+}
+.toolbar .btn-xs.btn-iconOnly {
+  min-height: 28px;
+}
+
+/* A field block or switch stack before a command: its ragged text edge needs more air than the
+   body gap, or the last switch label runs into the command label. */
+.toolbarGroupBody > :not(.btn-ribbon) + .btn-ribbon {
+  margin-inline-start: 10px;
+}
+
+.toolbarGroupBody > :first-child:not([data-q-variant='ribbon']) {
+  margin-inline-start: var(--q-ribbon-cmd-pad);
+}
+
+.toolbarGroupBody > :last-child:not([data-q-variant='ribbon']) {
+  margin-inline-end: var(--q-ribbon-cmd-pad);
+}
+
+/* A block whose trailing control is a bare icon button already has that inset in the button's
+   own padding (Impose > Sheet: the rotate button). */
+.toolbarGroupBody > :last-child:has(.btn-ghost.btn-iconOnly:last-child) {
+  margin-inline-end: 0;
+}
+
+.toolbarGroupLabel {
+  font-size: var(--q-text-xs);
+  line-height: 14px;
+  height: 14px;
+  color: var(--q-ink-muted);
+  text-align: center;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.toolbarSeparator {
+  width: 1px;
+  align-self: stretch;
+  margin-block: 2px 6px;
+  margin-inline: var(--q-ribbon-sep-space);
+  background: var(--q-border-subtle);
+  flex-shrink: 0;
+}
+
+/* Compact ribbon (e.g. 1024px): tighter spacing, type and field widths so every tab still fits
+   with one-line labels. A tab that cannot fit scrolls with its output group pinned; it never wraps. */
 @media (max-width: 1180px) {
   .toolbar {
-    gap: 1px;
-    padding-inline: 2px;
-  }
-  .toolbarGroup {
-    padding-inline: 2px;
+    --q-ribbon-sep-space: 8px;
+    --q-ribbon-cmd-pad: 4px;
+    padding-inline: 6px;
   }
   .toolbarGroupBody {
     gap: 4px;
   }
-  .toolbarGroupPinned {
-    position: static;
-    box-shadow: none;
-    padding-inline: 2px;
+  .toolbarGroupBody > :not(.btn-ribbon) + .btn-ribbon {
+    margin-inline-start: 6px;
   }
   .toolbar .btn-ribbon {
-    min-width: 46px;
-    max-width: 68px;
-    padding-inline: 3px;
+    min-width: 44px;
     font-size: var(--q-text-xs);
   }
   .toolbar .numControl {
     min-width: 24px;
-    width: 30px !important;
+    width: 33px;
     padding-inline: 3px 2px;
     font-size: var(--q-text-xs);
   }
   .toolbar .numUnit {
-    min-width: 14px;
+    width: 17px;
     padding-inline-end: 3px;
     font-size: 0.66rem;
   }
   .toolbar .numStepBtn {
     width: 13px;
+  }
+  .toolbar .btn-xs.btn-iconOnly {
+    min-width: 0;
+    padding-inline: var(--q-ribbon-cmd-pad);
   }
   .toolbar .selectTriggerSm {
     min-width: 0 !important;
@@ -765,32 +960,9 @@
   .toolbar .switchRoot[data-checked] .switchThumb {
     transform: translateX(10px);
   }
-}
-
-.toolbarGroupBody {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1;
-  min-height: 0;
-}
-
-.toolbarGroupLabel {
-  font-size: var(--q-text-xs);
-  line-height: 14px;
-  height: 14px;
-  color: var(--q-ink-muted);
-  text-align: center;
-  white-space: nowrap;
-  user-select: none;
-}
-
-.toolbarSeparator {
-  width: 1px;
-  align-self: stretch;
-  margin-block: 2px 6px;
-  background: var(--q-border-subtle);
-  flex-shrink: 0;
+  .toolbar .switchRoot[data-checked]:dir(rtl) .switchThumb {
+    transform: translateX(-10px);
+  }
 }
 
 /* Dialog */
@@ -1119,6 +1291,32 @@
 .badge-danger {
   background: var(--q-danger-subtle);
   color: var(--q-danger);
+}
+
+/* Ribbon command count (QBadgedIcon): a small warn pill on the icon's top-end corner. */
+.badgedIcon {
+  position: relative;
+  display: inline-flex;
+}
+
+.iconCountBadge {
+  position: absolute;
+  inset-block-start: -5px;
+  inset-inline-end: -9px;
+  min-width: 15px;
+  height: 15px;
+  padding-inline: 4px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  border: 1px solid var(--q-warn-border);
+  background: var(--q-warn-surface);
+  box-shadow: 0 0 0 1.5px var(--q-bg-ribbon);
+  color: var(--q-warn);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 13px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .separator {

@@ -1,0 +1,874 @@
+import { useId } from 'react';
+import type { ImpositionFormat, ImpositionSpec } from '@/client/types';
+import { useI18n } from '@/i18n';
+import { QSegmentedControl, QSwitch } from '@/ui';
+import styles from '@/components/studio.module.css';
+import { SignatureDiagram3D } from './SignatureDiagram3D';
+import {
+  backNeeds180,
+  buildSheetModel,
+  markDash,
+  markInk,
+  pagesPerSheet,
+  spineFoldLayers,
+  type MarkBox,
+  type MarkLine,
+  type SheetModel,
+} from './imposeModel';
+
+export type ImposePreviewTab = 'signatures' | 'sheet' | 'duplex';
+export type ImposePreviewSide = 'front' | 'back';
+export type ImposePreviewSheet = 'outer' | 'inner';
+
+/* Paper stays cream in both themes, so anything drawn ON paper uses fixed inks that read on cream. */
+const PAPER = 'var(--q-bg-paper, #fffdf8)';
+const PAPER_RULE = '#b9ae9c';
+const PAGE_FILL = '#f2ece0';
+const PAGE_RULE = '#d6cab8';
+const PAGE_INK = '#2a241d';
+const PAGE_INK_2 = '#9c8f7d';
+const BENCH_INK = 'var(--q-ink-primary, #221d18)';
+const BENCH_INK_2 = 'var(--q-ink-secondary, #574e44)';
+const BENCH_INK_3 = 'var(--q-ink-muted, #786e62)';
+const BENCH_ACCENT = 'var(--q-accent, #8f2f22)';
+
+const FORMAT_LABEL_KEY = {
+  folio: 'impose.preview.formatFolio',
+  quarto: 'impose.preview.formatQuarto',
+  octavo: 'impose.preview.formatOctavo',
+} as const satisfies Record<ImpositionFormat, string>;
+
+export interface ImposePreviewProps {
+  imp: ImpositionSpec;
+  tab: ImposePreviewTab;
+  onTabChange: (tab: ImposePreviewTab) => void;
+  side: ImposePreviewSide;
+  onSideChange: (side: ImposePreviewSide) => void;
+  sheetPick: ImposePreviewSheet;
+  onSheetPickChange: (sheet: ImposePreviewSheet) => void;
+  /** Sheets per signature, as the engine will plan them for the current settings. */
+  sheetsPerSig: number[];
+  /** Source page size in mm, or null when unknown. */
+  sourcePage: { w: number; h: number } | null;
+  /** Source pages are typeset upright (EPUB); `source_rotation` does not apply. */
+  uprightSource: boolean;
+  /** 1-based source page for a 1-based page of the first signature (null for a blank). */
+  sourcePageOf?: (sigPage: number) => number | null;
+  caliperMm: number;
+  showGuides: boolean;
+  onShowGuidesChange: (show: boolean) => void;
+}
+
+export function ImposePreview(props: ImposePreviewProps) {
+  const { t, tp } = useI18n();
+  const { imp, tab, onTabChange, side, sheetPick, sheetsPerSig, sourcePage, uprightSource, sourcePageOf } = props;
+  const format = imp.format ?? 'folio';
+  const numSigs = Math.max(1, sheetsPerSig.length);
+  const firstSigSheets = Math.max(1, sheetsPerSig[0] ?? imp.sheets_per_signature);
+  const maxSheets = Math.max(1, ...sheetsPerSig);
+  const totalSheets = sheetsPerSig.reduce((a, b) => a + b, 0) || firstSigSheets;
+  const pickInner = sheetPick === 'inner' && firstSigSheets > 1;
+  const sheetInSig = pickInner ? firstSigSheets - 1 : 0;
+  const isPortrait = imp.sheet_height_mm > imp.sheet_width_mm;
+
+  const model = buildSheetModel(imp, {
+    isBack: side === 'back',
+    sheetInSig,
+    sheetsInSig: firstSigSheets,
+    maxSheetsInSig: maxSheets,
+    sigIndex: 0,
+    numSigs,
+    sourcePage,
+    uprightSource,
+    sourcePageOf,
+  });
+  // The trim rule depends only on page placement, which both sides share.
+
+  const formatLabel = t(FORMAT_LABEL_KEY[format]);
+
+  const sewing = imp.sewing_marks;
+  const sewingOn = Boolean(sewing && sewing.mode !== 'none');
+  const gatheringMode = imp.custom_signatures?.length
+    ? 'custom'
+    : imp.uniform_signatures
+      ? 'uniform'
+      : (imp.balance_signatures ?? true)
+        ? 'balanced'
+        : 'fixed';
+
+  return (
+    <div className={styles.bookOptPreviewPane} data-testid="impose-options-preview">
+      <div className={styles.bookOptPreviewHeader}>
+        <QSegmentedControl<ImposePreviewTab>
+          ariaLabel={t('impose.preview.tabsLabel')}
+          value={tab}
+          testId="impose-preview-mode"
+          onChange={onTabChange}
+          options={[
+            { value: 'signatures', label: t('impose.preview.tabSignatures'), testId: 'impose-preview-folding' },
+            { value: 'sheet', label: t('impose.preview.tabSheet'), testId: 'impose-preview-sheet' },
+            { value: 'duplex', label: t('impose.preview.tabDuplex'), testId: 'impose-preview-duplex' },
+          ]}
+        />
+        {tab !== 'signatures' && (
+          <QSwitch
+            label={t('impose.preview.guides')}
+            title={t('impose.preview.guidesHint')}
+            checked={props.showGuides}
+            testId="toggle-print-guides-dialog"
+            onChange={props.onShowGuidesChange}
+          />
+        )}
+      </div>
+
+      {tab === 'sheet' && (
+        <div className={styles.bookOptPreviewSubbar}>
+          <QSegmentedControl<ImposePreviewSide>
+            ariaLabel={t('impose.preview.sideLabel')}
+            value={side}
+            testId="impose-preview-side"
+            onChange={props.onSideChange}
+            options={[
+              { value: 'front', label: t('impose.preview.front'), testId: 'impose-preview-front' },
+              { value: 'back', label: t('impose.preview.back'), testId: 'impose-preview-back' },
+            ]}
+          />
+          {firstSigSheets > 1 && (
+            <QSegmentedControl<ImposePreviewSheet>
+              ariaLabel={t('impose.preview.sheetLabel')}
+              value={sheetPick}
+              testId="impose-preview-sheet-pick"
+              onChange={props.onSheetPickChange}
+              options={[
+                { value: 'outer', label: t('impose.preview.outerSheet'), testId: 'impose-preview-sheet-outer' },
+                { value: 'inner', label: t('impose.preview.innerSheet'), testId: 'impose-preview-sheet-inner' },
+              ]}
+            />
+          )}
+        </div>
+      )}
+
+      <div className={styles.bookOptPreviewStage}>
+        {tab === 'sheet' && (
+          <SheetFace
+            imp={imp}
+            model={model}
+            showGuides={props.showGuides}
+            ariaLabel={t('impose.preview.sheetAria', {
+              format: formatLabel,
+              side: side === 'back' ? t('impose.preview.back') : t('impose.preview.front'),
+            })}
+          />
+        )}
+        {tab === 'duplex' && (
+          <DuplexCreepFigure
+            imp={imp}
+            sheetsPerSig={sheetsPerSig}
+            maxSheets={maxSheets}
+            caliperMm={props.caliperMm}
+            showGuides={props.showGuides}
+            sourcePage={sourcePage}
+            uprightSource={uprightSource}
+          />
+        )}
+        {tab === 'signatures' && (
+          <SignatureDiagram3D
+            sigCount={numSigs}
+            sheetsPerSig={imp.sheets_per_signature}
+            sheetsPerSigList={sheetsPerSig}
+            totalSheets={totalSheets}
+            format={format}
+            pagesPerSheet={pagesPerSheet(format)}
+            gatheringMode={gatheringMode}
+            sewingEnabled={sewingOn}
+            sewingStations={sewing?.stations}
+            collationMarks={imp.collation_marks}
+            creepMm={imp.creep_mm}
+            className={styles.bookOptSvgPlain}
+          />
+        )}
+      </div>
+
+      {tab === 'sheet' && (
+        <div
+          className={styles.bookOptCaption}
+          data-testid="impose-preview-caption"
+          data-q-tip={
+            side === 'back' && model.rotate180
+              ? `${t('impose.preview.sheetCaptionTip')} ${t('impose.preview.flipRotatedLine')}`
+              : t('impose.preview.sheetCaptionTip')
+          }
+        >
+          {t('impose.preview.sheetCaption', {
+            w: imp.sheet_width_mm.toFixed(0),
+            h: imp.sheet_height_mm.toFixed(0),
+            orientation: isPortrait ? t('impose.preview.portrait') : t('impose.preview.landscape'),
+            sheet: sheetInSig + 1,
+            sheets: firstSigSheets,
+          })}
+        </div>
+      )}
+
+      <div className={styles.bookOptChips}>
+        <span className={styles.bookOptChip}>{formatLabel}</span>
+        <span className={styles.bookOptChip}>
+          {imp.page_direction === 'rtl' ? t('impose.preview.rtl') : t('impose.preview.ltr')}
+        </span>
+        <span className={styles.bookOptChip}>
+          {tp('impose.preview.sigChip', numSigs, { sheets: tp('impose.preview.sheetCount', totalSheets) })}
+        </span>
+        {imp.custom_signatures && imp.custom_signatures.length > 0 && (
+          <span className={styles.bookOptChip}>
+            {t('impose.preview.customChip', { list: imp.custom_signatures.join(', ') })}
+          </span>
+        )}
+        {imp.page_range && (
+          <span className={styles.bookOptChip}>{t('impose.preview.rangeChip', { range: imp.page_range })}</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ─────────────────────────────── Front / Back ─────────────────────────────── */
+
+const SHEET_VIEW_W = 378;
+const SHEET_VIEW_H = 256;
+
+function SheetFace({
+  imp,
+  model,
+  showGuides,
+  ariaLabel,
+}: {
+  imp: ImpositionSpec;
+  model: SheetModel;
+  showGuides: boolean;
+  ariaLabel: string;
+}) {
+  const clipId = `${useId().replace(/[^a-zA-Z0-9_-]/g, '')}-sheet`;
+  const W = model.sheetW;
+  const H = model.sheetH;
+  const s = Math.min(340 / W, 232 / H);
+  const ox = (SHEET_VIEW_W - W * s) / 2;
+  const oy = (SHEET_VIEW_H - H * s) / 2;
+
+  // Sheet (paper) coordinates → SVG.
+  const px = (x: number) => ox + x * s;
+  const py = (y: number) => oy + (H - y) * s;
+  // Printed content passes through the side's PDF transform first (180° turn and back offset).
+  const cx = (x: number) => (model.rotate180 ? W - model.offX - x : x + model.offX);
+  const cy = (y: number) => (model.rotate180 ? H - model.offY - y : y + model.offY);
+  const box = (b: MarkBox) => {
+    const xa = px(cx(b.x));
+    const xb = px(cx(b.x + b.w));
+    const ya = py(cy(b.y));
+    const yb = py(cy(b.y + b.h));
+    return { x: Math.min(xa, xb), y: Math.min(ya, yb), w: Math.abs(xb - xa), h: Math.abs(yb - ya) };
+  };
+
+  const ink = markInk(imp.mark_tone ?? 'black');
+  const dash = markDash(imp.mark_line_style ?? 'solid');
+  const strokeOf = (l: MarkLine) => Math.max(0.9, l.widthPt * 3);
+  const lines = (list: MarkLine[]) =>
+    list.map((l, i) => (
+      <line
+        key={i}
+        x1={px(cx(l.x1))}
+        y1={py(cy(l.y1))}
+        x2={px(cx(l.x2))}
+        y2={py(cy(l.y2))}
+        stroke={ink}
+        strokeWidth={strokeOf(l)}
+        strokeDasharray={l.styled ? dash : undefined}
+      />
+    ));
+  // Dots stay true to position; size is lifted to a visible minimum.
+  const dots = (list: MarkBox[], min: number) =>
+    list.map((d, i) => {
+      const r = box(d);
+      const w = Math.max(min, r.w);
+      const h = Math.max(min, r.h);
+      return <rect key={i} x={r.x + r.w / 2 - w / 2} y={r.y + r.h / 2 - h / 2} width={w} height={h} fill={ink} />;
+    });
+
+  const { marks } = model;
+  const labelSize = model.cols === 4 ? 11 : 14;
+
+  return (
+    <svg
+      viewBox={`0 0 ${SHEET_VIEW_W} ${SHEET_VIEW_H}`}
+      className={styles.bookOptSvgPlain}
+      role="img"
+      aria-label={ariaLabel}
+    >
+      <defs>
+        <clipPath id={clipId}>
+          <rect x={px(0)} y={py(H)} width={W * s} height={H * s} />
+        </clipPath>
+      </defs>
+      <rect x={px(0)} y={py(H)} width={W * s} height={H * s} rx={2} fill={PAPER} stroke={PAPER_RULE} strokeWidth={1.1} />
+
+      <g clipPath={`url(#${clipId})`}>
+        {model.cells.map((c) => {
+          if (c.w <= 0 || c.h <= 0) return null;
+          const r = box(c);
+          const mx = r.x + r.w / 2;
+          const my = r.y + r.h / 2;
+          // The page's own frame: a quarter turn swaps its width and height on the sheet.
+          const pw = c.quarterTurn === 0 ? r.w : r.h;
+          const ph = c.quarterTurn === 0 ? r.h : r.w;
+          // SVG y runs down, so a positive angle turns clockwise as seen on the sheet.
+          const angle = (c.quarterTurn * 90 + (c.rotate180 !== model.rotate180 ? 180 : 0) + 360) % 360;
+          return (
+            <g key={`${c.col}-${c.row}`}>
+              <rect x={r.x} y={r.y} width={r.w} height={r.h} fill={PAGE_FILL} stroke={PAGE_RULE} strokeWidth={0.8} />
+              <g transform={angle ? `rotate(${angle} ${mx} ${my})` : undefined} data-turn={angle}>
+                {/* Head rule: shows which way up the page is printed. */}
+                <line
+                  x1={mx - pw * 0.22}
+                  y1={my - ph * 0.3}
+                  x2={mx + pw * 0.22}
+                  y2={my - ph * 0.3}
+                  stroke={PAGE_INK_2}
+                  strokeWidth={1.1}
+                />
+                <text
+                  x={mx}
+                  y={my}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  fontSize={labelSize}
+                  fontWeight={700}
+                  fill={PAGE_INK}
+                  fontFamily="var(--q-font-ui), system-ui, sans-serif"
+                  style={{ fontVariantNumeric: 'lining-nums tabular-nums' }}
+                >
+                  {c.label}
+                </text>
+                {angle !== 0 && (
+                  // Baseline rule, the printer's convention: a turned 6 must not read as 9.
+                  <line
+                    x1={mx - String(c.label).length * labelSize * 0.3}
+                    y1={my + labelSize * 0.62}
+                    x2={mx + String(c.label).length * labelSize * 0.3}
+                    y2={my + labelSize * 0.62}
+                    stroke={PAGE_INK}
+                    strokeWidth={1.2}
+                    data-testid="impose-preview-turned-baseline"
+                  />
+                )}
+              </g>
+            </g>
+          );
+        })}
+
+        {(marks.fold.length > 0 || marks.spineBounds.length > 0) && (
+          <g data-testid="schematic-printed-fold-marks">
+            {lines(marks.fold)}
+            {lines(marks.spineBounds)}
+          </g>
+        )}
+        {marks.trim.length > 0 && <g data-testid="schematic-trim-marks">{lines(marks.trim)}</g>}
+        {marks.collation.length > 0 && (
+          <g data-testid="schematic-collation-mark">
+            {marks.collation.map((b, i) => {
+              const r = box(b);
+              return <rect key={i} x={r.x} y={r.y} width={Math.max(1.4, r.w)} height={Math.max(1.2, r.h)} fill={ink} />;
+            })}
+          </g>
+        )}
+        {(marks.sewingLines.length > 0 || marks.sewingDots.length > 0) && (
+          <g data-testid="schematic-sewing-marks">
+            {lines(marks.sewingLines)}
+            {dots(marks.sewingDots, 2)}
+          </g>
+        )}
+      </g>
+
+      {/* Non-printing guides: where the paper folds and the printer's safe margin. */}
+      {showGuides && (
+        <g data-testid="schematic-guides" aria-hidden="true">
+          {model.margin > 0 && (
+            <rect
+              className={styles.npGuide}
+              x={px(model.margin)}
+              y={py(H - model.margin)}
+              width={(W - 2 * model.margin) * s}
+              height={(H - 2 * model.margin) * s}
+            />
+          )}
+          {model.verticalFolds.map((fx) => (
+            <line key={fx} className={styles.npGuide} x1={px(fx)} y1={py(H) - 6} x2={px(fx)} y2={py(0) + 6} />
+          ))}
+          {model.headFoldY !== null && (
+            <line
+              className={styles.npGuide}
+              x1={px(0) - 6}
+              y1={py(model.headFoldY)}
+              x2={px(W) + 6}
+              y2={py(model.headFoldY)}
+            />
+          )}
+        </g>
+      )}
+    </svg>
+  );
+}
+
+/* ─────────────────────────────── Duplex & Creep ─────────────────────────────── */
+
+const DUPLEX_VIEW_W = 378;
+const DUPLEX_VIEW_H = 314;
+
+function DuplexCreepFigure({
+  imp,
+  sheetsPerSig,
+  maxSheets,
+  caliperMm,
+  showGuides,
+  sourcePage,
+  uprightSource,
+}: {
+  imp: ImpositionSpec;
+  sheetsPerSig: number[];
+  maxSheets: number;
+  caliperMm: number;
+  showGuides: boolean;
+  sourcePage: { w: number; h: number } | null;
+  uprightSource: boolean;
+}) {
+  const { t } = useI18n();
+  return (
+    <svg
+      viewBox={`0 0 ${DUPLEX_VIEW_W} ${DUPLEX_VIEW_H}`}
+      className={styles.bookOptSvgPlain}
+      role="img"
+      aria-label={t('impose.preview.duplexAria')}
+      style={{ fontVariantNumeric: 'tabular-nums' }}
+      fontFamily="var(--q-font-ui), system-ui, sans-serif"
+    >
+      <FlipPanel imp={imp} x={6} y={4} />
+      <RegistrationPanel imp={imp} x={196} y={4} sourcePage={sourcePage} uprightSource={uprightSource} />
+      <FeedOrderPanel imp={imp} sheetsPerSig={sheetsPerSig} y={110} />
+      <CreepPanel
+        imp={imp}
+        maxSheets={maxSheets}
+        caliperMm={caliperMm}
+        showGuides={showGuides}
+        y={168}
+      />
+    </svg>
+  );
+}
+
+/** Transparent hit area so a panel's hover tip answers anywhere over it, not only on its strokes. */
+function TipArea({ x, y, w, h }: { x: number; y: number; w: number; h: number }) {
+  return <rect x={x} y={y} width={w} height={h} fill="transparent" />;
+}
+
+function PanelTitle({ x, y, children }: { x: number; y: number; children: string }) {
+  return (
+    <text x={x} y={y} fontSize={9} fontWeight={650} fill={BENCH_INK}>
+      {children}
+    </text>
+  );
+}
+
+function FlipPanel({ imp, x, y }: { imp: ImpositionSpec; x: number; y: number }) {
+  const { t } = useI18n();
+  const portrait = imp.sheet_height_mm > imp.sheet_width_mm;
+  const aspect = imp.sheet_width_mm / Math.max(1, imp.sheet_height_mm);
+  const w = portrait ? 40 * aspect : 58;
+  const h = portrait ? 40 : 58 / aspect;
+  const rotated = backNeeds180(imp);
+  // The flip axis runs along the edge the printer turns the sheet on. A vertical axis is a book
+  // turn; a horizontal one is a calendar turn.
+  const longEdge = imp.flip_edge === 'long_edge';
+  const axisVertical = longEdge ? portrait : !portrait;
+  const fx = x + 14;
+  const fy = y + 22 + (48 - h) / 2;
+  const bx = x + 106;
+  const glyph = (gx: number, gy: number, label: string, turned: boolean) => (
+    <g transform={turned ? `rotate(180 ${gx + w / 2} ${gy + h / 2})` : undefined}>
+      <line x1={gx + w * 0.3} y1={gy + h * 0.22} x2={gx + w * 0.7} y2={gy + h * 0.22} stroke={PAGE_INK_2} strokeWidth={1.1} />
+      <text
+        x={gx + w / 2}
+        y={gy + h / 2 + 1}
+        textAnchor="middle"
+        dominantBaseline="central"
+        fontSize={15}
+        fontWeight={700}
+        fill={PAGE_INK}
+      >
+        {label}
+      </text>
+    </g>
+  );
+  return (
+    <g
+      data-testid="impose-preview-flip"
+      data-q-tip={rotated ? t('impose.preview.flipRotatedLine') : t('impose.preview.flipUprightLine')}
+    >
+      <TipArea x={x} y={y} w={184} h={88} />
+      <PanelTitle x={x} y={y + 10}>
+        {t('impose.preview.flipTitle')}
+      </PanelTitle>
+      <rect x={fx} y={fy} width={w} height={h} rx={1.5} fill={PAPER} stroke={PAPER_RULE} />
+      {glyph(fx, fy, '1', false)}
+      {axisVertical ? (
+        <line x1={fx} y1={fy - 4} x2={fx} y2={fy + h + 4} stroke={BENCH_ACCENT} strokeWidth={2.2} strokeLinecap="round" />
+      ) : (
+        <line x1={fx - 4} y1={fy} x2={fx + w + 4} y2={fy} stroke={BENCH_ACCENT} strokeWidth={2.2} strokeLinecap="round" />
+      )}
+      <path
+        d={`M ${fx + w + 6} ${fy + h / 2 - 8} Q ${(fx + w + bx) / 2} ${fy + h / 2 - 22} ${bx - 6} ${fy + h / 2 - 8}`}
+        fill="none"
+        stroke={BENCH_INK_2}
+        strokeWidth={1.1}
+      />
+      <path
+        d={`M ${bx - 11} ${fy + h / 2 - 11} L ${bx - 6} ${fy + h / 2 - 8} L ${bx - 11} ${fy + h / 2 - 4}`}
+        fill="none"
+        stroke={BENCH_INK_2}
+        strokeWidth={1.1}
+      />
+      <rect x={bx} y={fy} width={w} height={h} rx={1.5} fill={PAPER} stroke={PAPER_RULE} />
+      {glyph(bx, fy, '2', rotated)}
+      <text x={fx + w / 2} y={y + 82} textAnchor="middle" fontSize={7.6} fill={BENCH_INK_3}>
+        {t('impose.preview.flipFront')}
+      </text>
+      <text x={bx + w / 2} y={y + 82} textAnchor="middle" fontSize={7.6} fill={BENCH_INK_3}>
+        {t('impose.preview.flipPdfBack')}
+      </text>
+    </g>
+  );
+}
+
+function RegistrationPanel({
+  imp,
+  x,
+  y,
+  sourcePage,
+  uprightSource,
+}: {
+  imp: ImpositionSpec;
+  x: number;
+  y: number;
+  sourcePage: { w: number; h: number } | null;
+  uprightSource: boolean;
+}) {
+  const { t } = useI18n();
+  const W = imp.sheet_width_mm;
+  const H = imp.sheet_height_mm;
+  const s = Math.min(150 / W, 62 / H);
+  const sw = W * s;
+  const sh = H * s;
+  const ox = x + (176 - sw) / 2;
+  const oy = y + 18 + (62 - sh) / 2;
+  const dx = imp.back_offset_x_mm ?? 0;
+  const dy = imp.back_offset_y_mm ?? 0;
+  const maxAbs = Math.max(Math.abs(dx), Math.abs(dy));
+  // Real offsets are fractions of a millimetre; exaggerate so the shift is visible, and say so.
+  const k = maxAbs > 0 ? Math.min(40, Math.max(1, Math.round(7 / (maxAbs * s)))) : 1;
+  const front = buildSheetModel(imp, {
+    isBack: false,
+    sheetInSig: 0,
+    sheetsInSig: 1,
+    maxSheetsInSig: 1,
+    sigIndex: 0,
+    numSigs: 1,
+    sourcePage,
+    uprightSource,
+  });
+  const frames = front.cells.filter((c) => c.w > 0 && c.h > 0);
+  const fx = (v: number) => ox + v * s;
+  const fy = (v: number) => oy + (H - v) * s;
+  return (
+    <g data-testid="impose-preview-registration" data-q-tip={t('impose.preview.offsetLegend')}>
+      <TipArea x={x} y={y} w={176} h={100} />
+      <PanelTitle x={x} y={y + 10}>
+        {t('impose.preview.registrationTitle')}
+      </PanelTitle>
+      <rect x={ox} y={oy} width={sw} height={sh} rx={1.5} fill={PAPER} stroke={PAPER_RULE} />
+      {frames.map((c) => (
+        <rect
+          key={`f-${c.col}-${c.row}`}
+          x={fx(c.x)}
+          y={fy(c.y + c.h)}
+          width={c.w * s}
+          height={c.h * s}
+          fill="none"
+          stroke={PAGE_INK_2}
+          strokeWidth={0.9}
+        />
+      ))}
+      {maxAbs > 0 &&
+        frames.map((c) => (
+          <rect
+            key={`b-${c.col}-${c.row}`}
+            x={fx(c.x) + dx * s * k}
+            y={fy(c.y + c.h) - dy * s * k}
+            width={c.w * s}
+            height={c.h * s}
+            fill={BENCH_ACCENT}
+            fillOpacity={0.08}
+            stroke={BENCH_ACCENT}
+            strokeWidth={1}
+            strokeDasharray="3 2"
+          />
+        ))}
+      {maxAbs > 0 && k > 1 && (
+        <text x={x} y={y + 96} fontSize={8} fill={BENCH_INK_3}>
+          {t('impose.preview.offsetScale', { k })}
+        </text>
+      )}
+    </g>
+  );
+}
+
+type FeedToken = { kind: 'front' | 'back' | 'gap'; n: number };
+
+function feedOrder(imp: ImpositionSpec, totalSheets: number): FeedToken[] {
+  const mode = imp.duplex_mode ?? 'duplex';
+  const reverse = imp.reverse_manual_backs ?? true;
+  const run = (kind: 'front' | 'back', descending: boolean): FeedToken[] => {
+    const ns = Array.from({ length: totalSheets }, (_, i) => i + 1);
+    if (descending) ns.reverse();
+    if (ns.length <= 4) return ns.map((n) => ({ kind, n }));
+    return [
+      { kind, n: ns[0] },
+      { kind, n: ns[1] },
+      { kind: 'gap', n: 0 },
+      { kind, n: ns[ns.length - 1] },
+    ];
+  };
+  if (mode === 'fronts_only') return run('front', false);
+  if (mode === 'backs_only') return run('back', reverse);
+  if (mode === 'manual_duplex') return [...run('front', false), { kind: 'gap', n: -1 }, ...run('back', reverse)];
+  const out: FeedToken[] = [];
+  for (let i = 1; i <= Math.min(totalSheets, 3); i++) {
+    out.push({ kind: 'front', n: i }, { kind: 'back', n: i });
+  }
+  if (totalSheets > 3) out.push({ kind: 'gap', n: 0 });
+  return out;
+}
+
+function FeedOrderPanel({ imp, sheetsPerSig, y }: { imp: ImpositionSpec; sheetsPerSig: number[]; y: number }) {
+  const { t } = useI18n();
+  const total = Math.max(1, sheetsPerSig.reduce((a, b) => a + b, 0));
+  const tokens = feedOrder(imp, total);
+  const mode = imp.duplex_mode ?? 'duplex';
+  const caption =
+    mode === 'manual_duplex'
+      ? (imp.reverse_manual_backs ?? true)
+        ? t('impose.preview.feedManualReversed')
+        : t('impose.preview.feedManual')
+      : mode === 'fronts_only'
+        ? t('impose.preview.feedFronts')
+        : mode === 'backs_only'
+          ? (imp.reverse_manual_backs ?? true)
+            ? t('impose.preview.feedBacksReversed')
+            : t('impose.preview.feedBacks')
+          : t('impose.preview.feedDuplex');
+  const tw = 26;
+  const gapW = 14;
+  const xs = tokens.reduce<number[]>(
+    (acc, _tok, i) => [...acc, i === 0 ? 6 : acc[i - 1] + (tokens[i - 1].kind === 'gap' ? gapW : tw + 4)],
+    [],
+  );
+  return (
+    <g data-testid="impose-preview-feed-order" data-q-tip={caption}>
+      <TipArea x={0} y={y - 6} w={DUPLEX_VIEW_W} h={42} />
+      <PanelTitle x={6} y={y + 4}>
+        {t('impose.preview.feedTitle')}
+      </PanelTitle>
+      {tokens.map((tok, i) => {
+        if (tok.kind === 'gap') {
+          const gx = xs[i];
+          return tok.n === -1 ? (
+            <line key={i} x1={gx + gapW / 2} y1={y + 12} x2={gx + gapW / 2} y2={y + 30} stroke={BENCH_INK_3} strokeWidth={1} />
+          ) : (
+            <text key={i} x={gx + gapW / 2} y={y + 24} textAnchor="middle" fontSize={9} fill={BENCH_INK_3}>
+              …
+            </text>
+          );
+        }
+        const gx = xs[i];
+        return (
+          <g key={i}>
+            <rect
+              x={gx}
+              y={y + 12}
+              width={tw}
+              height={18}
+              rx={2}
+              fill={PAPER}
+              stroke={tok.kind === 'back' ? BENCH_ACCENT : PAPER_RULE}
+              strokeWidth={tok.kind === 'back' ? 1.2 : 1}
+            />
+            <text x={gx + tw / 2} y={y + 24.5} textAnchor="middle" fontSize={8.4} fontWeight={650} fill={PAGE_INK}>
+              {tok.kind === 'front'
+                ? t('impose.preview.frontToken', { n: tok.n })
+                : t('impose.preview.backToken', { n: tok.n })}
+            </text>
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
+/** Bifolia drawn in the creep cross-section; whole sheets are sampled to stay under it. */
+const MAX_CREEP_BIFOLIA = 8;
+
+function CreepPanel({
+  imp,
+  maxSheets,
+  caliperMm,
+  showGuides,
+  y,
+}: {
+  imp: ImpositionSpec;
+  maxSheets: number;
+  caliperMm: number;
+  showGuides: boolean;
+  y: number;
+}) {
+  const { t } = useI18n();
+  const format = imp.format ?? 'folio';
+  const k = Math.max(1, maxSheets);
+  // A folded quarto sheet is 2 nested bifolia, an octavo sheet 4. The engine shifts whole printed
+  // sheets (`creep_step_pt * sheet_in_sig`), so bifolia inside one sheet all move together.
+  const perSheet = spineFoldLayers(format);
+  const bifolia = k * perSheet;
+  const creep = imp.creep_mm ?? 0;
+  const step = k > 1 ? creep / (k - 1) : 0;
+  const nDraw = Math.min(k, Math.max(1, Math.floor(MAX_CREEP_BIFOLIA / perSheet)));
+  const sheetIdxs = Array.from({ length: nDraw }, (_, j) =>
+    nDraw > 1 ? Math.round((j * (k - 1)) / (nDraw - 1)) : 0,
+  );
+
+  const cy = y + 62;
+  const spineX = 58;
+  const g = Math.min(8, 40 / bifolia);
+  const halfLen = 296;
+  // Each bifolium wraps the layers inside it, so its fore-edge sits one bend (π·g/2) further out.
+  // That push-out stands for one caliper, which fixes the drawing's mm → px scale.
+  const pushPx = (Math.PI * g) / 2;
+  const caliper = Math.max(0.01, caliperMm);
+  const pxPerMm = pushPx / caliper;
+  // Along the paper from the fold; past the largest bend (π·40/2) so blocks sit on the flat leaf.
+  const blockStart = 72;
+  const blockLen = 160;
+  const blockOff = Math.min(1.1, g * 0.4);
+  const blockW = Math.min(1.6, g * 0.55);
+
+  const leaves = sheetIdxs.flatMap((sheet) =>
+    Array.from({ length: perSheet }, (_, m) => {
+      const j = sheet * perSheet + m;
+      const r = (bifolia - j) * g;
+      const bend = (Math.PI * r) / 2;
+      const end = spineX + halfLen - bend;
+      const shift = Math.min(70, step * sheet * pxPerMm);
+      const b0 = spineX + blockStart - bend - shift;
+      return { key: j, outerOfSheet: m === 0, r, end, b0, b1: b0 + blockLen };
+    }),
+  );
+  const outer = leaves[0];
+  const drawn = k > 1 || perSheet > 1;
+  const fmt = (mm: number) => mm.toFixed(2);
+
+  // What the engine compensates: whole sheets. What it cannot: bifolia folded inside one sheet,
+  // which the hover tip names. With one sheet per signature there is nothing to shift.
+  const line = !drawn
+    ? null
+    : k > 1 && creep > 0
+      ? t('impose.preview.creepLine', { total: creep.toFixed(2), step: step.toFixed(3) })
+      : t('impose.preview.creepNone', { drift: fmt(caliper * ((k > 1 ? bifolia : perSheet) - 1)) });
+  const nestedTip =
+    perSheet > 1 ? t('impose.preview.creepNestedNote', { drift: fmt(caliper * (perSheet - 1)) }) : undefined;
+
+  return (
+    <g
+      data-testid="impose-preview-creep"
+      data-bifolia-per-sheet={perSheet}
+      data-drawn-bifolia={leaves.length}
+      data-q-tip={nestedTip}
+    >
+      {nestedTip && <TipArea x={0} y={y - 6} w={DUPLEX_VIEW_W} h={144} />}
+      <PanelTitle x={6} y={y + 4}>
+        {t('impose.preview.creepTitle')}
+      </PanelTitle>
+      <text x={DUPLEX_VIEW_W - 6} y={y + 4} textAnchor="end" fontSize={7.6} fill={BENCH_INK_3}>
+        {t('impose.preview.creepExaggerated')}
+      </text>
+      {!drawn ? (
+        <text x={6} y={cy} fontSize={8.4} fill={BENCH_INK_2}>
+          {t('impose.preview.creepSingleSheet')}
+        </text>
+      ) : (
+        <>
+          <text x={spineX - outer.r} y={cy + outer.r + 14} fontSize={7.6} fill={BENCH_INK_3}>
+            {t('impose.preview.spine')}
+          </text>
+          <text x={outer.end} y={cy + outer.r + 14} textAnchor="middle" fontSize={7.6} fill={BENCH_INK_3}>
+            {t('impose.preview.foreEdge')}
+          </text>
+          {leaves.map((l) => (
+            <g key={l.key}>
+              {/* A printed sheet's outer bifolium carries its outline; bifolia folded inside it are lighter. */}
+              <path
+                d={`M ${l.end} ${cy - l.r} L ${spineX} ${cy - l.r} A ${l.r} ${l.r} 0 0 0 ${spineX} ${cy + l.r} L ${l.end} ${cy + l.r}`}
+                fill="none"
+                stroke={l.outerOfSheet ? BENCH_INK_2 : BENCH_INK_3}
+                strokeWidth={l.outerOfSheet ? 0.9 : 0.6}
+              />
+              {/* Printed text block on each leaf: creep pulls inner sheets toward the spine. */}
+              <line
+                x1={l.b0}
+                y1={cy - l.r - blockOff}
+                x2={l.b1}
+                y2={cy - l.r - blockOff}
+                stroke={BENCH_ACCENT}
+                strokeWidth={blockW}
+              />
+              <line
+                x1={l.b0}
+                y1={cy + l.r + blockOff}
+                x2={l.b1}
+                y2={cy + l.r + blockOff}
+                stroke={BENCH_ACCENT}
+                strokeWidth={blockW}
+              />
+            </g>
+          ))}
+          {/* Where the outer sheet's text block ends: inner blocks line up with it at the ideal creep. */}
+          <line
+            x1={outer.b1}
+            y1={cy - outer.r - 6}
+            x2={outer.b1}
+            y2={cy + outer.r + 6}
+            stroke={BENCH_INK_3}
+            strokeWidth={0.8}
+            strokeDasharray="1.5 2"
+          />
+          {showGuides && (
+            <line
+              className={`${styles.npGuide} ${styles.npGuideBench}`}
+              x1={outer.end}
+              y1={cy - outer.r - 8}
+              x2={outer.end}
+              y2={cy + outer.r + 8}
+            />
+          )}
+        </>
+      )}
+      {line && (
+        <text x={6} y={y + 131} fontSize={8} fill={BENCH_INK_2}>
+          {line}
+        </text>
+      )}
+    </g>
+  );
+}

@@ -47,6 +47,10 @@ interface SpreadBookProps {
   renderEmptySlot?: (side: 'left' | 'right', width: number, height: number) => ReactNode;
   /** Double-clicking a page opens its chapter in Text view. */
   onPageDoubleClick?: (page: number) => void;
+  /** Receives the scroll box the spread is fitted to (it shrinks when a banner sits above it). */
+  measureRef?: (el: HTMLElement | null) => void;
+  /** Quiet note laid over a page that prints empty (e.g. an intentional blank verso). Not printed. */
+  captionFor?: (page: number) => string | null;
 }
 
 /** Facing-page book spread fitted to the canvas. Page 1 sits alone beside an empty spacer. */
@@ -62,9 +66,18 @@ function SpreadBook({
   renderPage,
   renderEmptySlot,
   onPageDoubleClick,
+  captionFor,
+  measureRef,
 }: SpreadBookProps) {
   const { t } = useI18n();
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const setStageEl = useCallback(
+    (el: HTMLDivElement | null) => {
+      stageRef.current = el;
+      measureRef?.(el);
+    },
+    [measureRef],
+  );
   const spread = spreadFor(page, numPages, dir);
   const pw = Math.round(pageSizePt.width * scale);
   const ph = Math.round(pageSizePt.height * scale);
@@ -91,6 +104,7 @@ function SpreadBook({
       if (custom) return custom;
       return <div className={styles.pageSpacer} style={{ width: pw, height: ph }} aria-hidden="true" />;
     }
+    const caption = captionFor?.(p) ?? null;
     return (
       <div
         className={`${styles.paperSlot} ${side === 'left' ? styles.paperSlotLeft : styles.paperSlotRight} ${
@@ -98,16 +112,21 @@ function SpreadBook({
         }`}
         style={{ width: pw, height: ph }}
         data-testid={pageTestId(p)}
-        title={onPageDoubleClick ? t('canvas.editChapterFromPage') : undefined}
+        data-q-tip={onPageDoubleClick ? t('canvas.editChapterFromPage') : undefined}
         onDoubleClick={onPageDoubleClick ? () => onPageDoubleClick(p) : undefined}
       >
         {scale > 0 && renderPage(p, scale)}
+        {caption && (
+          <span className={styles.pageCaption} data-testid={`page-caption-${p}`}>
+            {caption}
+          </span>
+        )}
       </div>
     );
   };
 
   return (
-    <div className={styles.spreadStage} data-testid={testId} ref={stageRef}>
+    <div className={styles.spreadStage} data-testid={testId} ref={setStageEl}>
       {spread && scale > 0 && (
         <div className={styles.spreadBook}>
           <div
@@ -153,7 +172,7 @@ function SpreadIndicator({
     <span
       className={styles.pageIndicator}
       data-testid="spread-indicator"
-      title={t('canvas.spreadOf', {
+      data-q-tip={t('canvas.spreadOf', {
         index: spreadIndex(page, numPages),
         count: spreadCount(numPages),
       })}
@@ -396,9 +415,6 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
     [diagnostics?.blank_verso_pages],
   );
   const spread = spreadFor(activeSpreadPage, numPages, dir);
-  const showsBlankVerso = [spread?.leftPage, spread?.rightPage].some(
-    (p) => p !== null && p !== undefined && blankVersoSet.has(p),
-  );
   const visibleSpecialPage = useMemo(() => {
     const specials = diagnostics?.special_pages ?? [];
     if (specials.length === 0 || !spread) return null;
@@ -418,9 +434,10 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
   usePageTurnKeys(true, dir, goPrev, goNext);
 
   return (
-    <div className={styles.stageMeasure} ref={measureRef}>
+    <div className={styles.stageMeasure}>
       <SpreadBook
         testId="spread-stage"
+        measureRef={measureRef}
         pageTestId={(p) => `spread-page-${p}`}
         numPages={numPages}
         page={activeSpreadPage}
@@ -428,6 +445,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
         pageSizePt={pageSize}
         scale={scale}
         onPageDoubleClick={isPdfProject ? undefined : (p) => void jumpToPageChapter(p)}
+        captionFor={(p) => (blankVersoSet.has(p) ? t('canvas.blankVerso') : null)}
         renderPage={(p, s) => (
           <PdfPageCanvas
             doc={doc}
@@ -453,7 +471,6 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
           onPrev={goPrev}
           onNext={goNext}
         />
-        {showsBlankVerso && <QBadge tone="warn">{t('canvas.blankVerso')}</QBadge>}
         <PillDivider />
         <ZoomControls
           zoomState={zoomState}
@@ -469,7 +486,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
               variant="secondary"
               size="xs"
               icon={<Sparkles size={12} />}
-              title="Customize this generated page's text or attach external full-page artwork"
+              title={t('canvas.customizePageTip')}
               testId="btn-customize-special-page"
               onClick={() => {
                 if (visibleSpecialPage.kind === 'title_page') {
@@ -488,7 +505,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
                 }
               }}
             >
-              Customize Page…
+              {t('canvas.customizePage')}
             </QButton>
             <PillDivider />
           </>
@@ -654,7 +671,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     dismissedExcludedNodeId !== chapterPreview.node_id;
 
   return (
-    <div className={styles.stageMeasure} ref={measureRef}>
+    <div className={styles.stageMeasure}>
       {showExcludedBanner && chapterPreview && (
         <div
           className={`${styles.banner} ${styles.bannerWarn} ${styles.inlineBanner}`}
@@ -687,7 +704,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           data-testid="divider-preview-banner"
         >
           <span>
-            <strong>{selectedSummary.title}</strong> · Printed Half-Title Divider Page
+            <strong>{selectedSummary.title}</strong> · {t('canvas.dividerPreview')}
           </span>
           <div className={styles.ribbonRow}>
             <QButton
@@ -703,7 +720,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
                 })
               }
             >
-              Customize Page…
+              {t('canvas.customizePage')}
             </QButton>
             {firstChildLeafId !== undefined && (
               <QButton
@@ -712,7 +729,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
                 testId="btn-divider-open-first-chapter"
                 onClick={() => void selectNode(firstChildLeafId, false)}
               >
-                First Chapter
+                {t('canvas.dividerFirstChapter')}
               </QButton>
             )}
           </div>
@@ -721,6 +738,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
       {numPages > 0 ? (
         <SpreadBook
           testId="svg-preview-stage"
+          measureRef={measureRef}
           pageTestId={(p) => `preview-svg-page-${p}`}
           numPages={totalChapterPages}
           page={clampedAbsPage}
@@ -856,7 +874,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
             testId="pill-preview-next-window"
             onClick={loadNextWindow}
           >
-            +{nextBatch} pp
+            {t('canvas.previewNextWindowShort', { count: nextBatch })}
           </QButton>
         )}
         <PillDivider />

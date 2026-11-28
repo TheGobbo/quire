@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { buildSampleEpub, buildSamplePdf } from './fixtures';
 
 const SAMPLE_EPUB = buildSampleEpub({
@@ -21,6 +21,14 @@ const OVERSIZE_PDF = buildSamplePdf({
   widthMm: 220,
   heightMm: 290,
   title: 'Oversize Folio Plate',
+});
+
+// Landscape A5 pages lie across the portrait cells of A4 Folio and shrink to 70.71%.
+const LANDSCAPE_PDF = buildSamplePdf({
+  pages: 8,
+  widthMm: 210,
+  heightMm: 148,
+  title: 'Landscape Calendar',
 });
 
 const NO_TITLE_PDF_32 = (() => {
@@ -57,10 +65,12 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(studio).toHaveAttribute('data-quire-pages', '16');
     await expect(studio).toHaveAttribute('data-quire-sheets', '4');
 
-    // Lands straight on Imposed Sheets with signature plan rendered
+    // Lands straight on Imposed Sheets; the Status Bar carries the signature plan figures
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId('signature-plan-strip')).toContainText('Text (16)');
-    await expect(page.getByTestId('signature-plan-strip')).toContainText('4 sheets');
+    const telemetry = page.getByTestId('status-telemetry');
+    await expect(telemetry).toHaveAttribute('data-quire-status-pages', '16');
+    await expect(telemetry).toHaveAttribute('data-quire-status-sheets', '4');
+    await expect(page.getByTestId('status-bar')).toContainText('4 sheets');
 
     // 2. Verify EPUB-only tabs, Text view mode, and Reading PDF export are gated cleanly
     await expect(page.getByTestId('ribbon-tab-structure')).toBeDisabled();
@@ -111,21 +121,21 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     // 5. Switch to Sheets, change to Quarto (2 sheets), and verify Undo/Redo
     await page.getByTestId('view-mode-imposed').click();
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible();
-    await page.getByTestId('ribbon-impose-options').click();
-    await page.getByTestId('impose-opt-format').click();
+    const formatSelect = page.getByTestId('select-impose-format');
+    await formatSelect.click();
     await page.getByRole('option', { name: /Quarto/ }).click();
-    await page.getByTestId('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
-    await expect(page.getByTestId('signature-plan-strip')).toContainText('Quarto · 8 pp/sh');
+    await expect(formatSelect).toContainText('Quarto');
     await expect(studio).toHaveAttribute('data-quire-sheets', '2');
+    await expect(telemetry).toHaveAttribute('data-quire-status-sheets', '2');
 
     await page.getByTestId('btn-undo').click();
     await expect(studio).toHaveAttribute('data-quire-sheets', '4');
-    await expect(page.getByTestId('signature-plan-strip')).not.toContainText('Quarto · 8 pp/sh');
-    await expect(page.getByTestId('signature-plan-strip')).toContainText('4 sheets');
+    await expect(formatSelect).not.toContainText('Quarto');
+    await expect(telemetry).toHaveAttribute('data-quire-status-sheets', '4');
 
     await page.getByTestId('btn-redo').click();
     await expect(studio).toHaveAttribute('data-quire-sheets', '2');
-    await expect(page.getByTestId('signature-plan-strip')).toContainText('Quarto · 8 pp/sh');
+    await expect(formatSelect).toContainText('Quarto');
 
     // 6. Command Palette hides EPUB-only commands while exposing Binding direction & Impose actions
     await page.keyboard.press('Control+k');
@@ -291,5 +301,65 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(studio).toHaveAttribute('data-quire-source-kind', 'epub');
     await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
     await expect(page.getByTestId('ribbon-tab-typeset')).toBeEnabled();
+  });
+
+  test('source rotation is off for an EPUB and says why on hover', async ({
+    page,
+  }) => {
+    await page.goto('/studio');
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+
+    // EPUB pages are typeset upright: the select is off and says why on hover.
+    await page.getByTestId('input-import-epub').setInputFiles({
+      name: 'crossmode.epub',
+      mimeType: 'application/epub+zip',
+      buffer: SAMPLE_EPUB,
+    });
+    await expect(page.getByTestId('project-title')).toHaveText('Crossmode Test Book');
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('ribbon-impose-options').click();
+    const epubDialog = page.getByTestId('impose-options-dialog');
+    await expect(epubDialog).toBeVisible();
+    const epubRotation = epubDialog.getByTestId('select-source-rotation');
+    await expect(epubRotation).toBeDisabled();
+    await expect(epubRotation.locator('xpath=ancestor::*[@data-q-tip][1]')).toHaveAttribute(
+      'data-q-tip',
+      'PDF imports only',
+    );
+  });
+
+  test('turning a landscape PDF 90° from the scale-down banner prints it 1:1', async ({ page }) => {
+    await page.goto('/studio');
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+
+    // A landscape PDF on portrait cells: one banner, in the Sheets view, offers the turn.
+    await page.getByTestId('input-import-pdf').setInputFiles({
+      name: 'landscape.pdf',
+      mimeType: 'application/pdf',
+      buffer: LANDSCAPE_PDF,
+    });
+    await expect(page.getByTestId('project-title')).toHaveText('Landscape Calendar');
+    await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
+    const warnBanner = page.getByTestId('imposed-warnings-banner');
+    await expect(warnBanner).toBeVisible();
+    await expect(warnBanner).toContainText(/70\.71%/);
+    await expect(warnBanner).toContainText('Turned 90°, pages print at 100%.');
+    await expect(page.getByTestId('source-turn-guidance')).toHaveCount(0);
+
+    await page.getByTestId('ribbon-impose-options').click();
+    const pdfDialog = page.getByTestId('impose-options-dialog');
+    await expect(pdfDialog.getByTestId('select-source-rotation')).toBeEnabled();
+    await expect(pdfDialog.getByTestId('select-source-rotation')).toContainText('None');
+    await page.keyboard.press('Escape');
+    await expect(pdfDialog).toBeHidden();
+
+    await warnBanner.getByTestId('btn-rotate-source-pages').click();
+    await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
+    await expect(warnBanner).toBeHidden({ timeout: 30_000 });
+    await expect(page.getByTestId('source-turn-guidance')).toHaveCount(0);
+    await page.getByTestId('ribbon-impose-options').click();
+    await expect(
+      page.getByTestId('impose-options-dialog').getByTestId('select-source-rotation'),
+    ).toContainText('90° clockwise');
   });
 });

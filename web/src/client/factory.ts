@@ -19,6 +19,8 @@ interface ProbeInfo {
   version?: string;
   auth_required?: boolean;
   can_shutdown?: boolean;
+  can_override_compile_limit?: boolean;
+  lan_enabled?: boolean;
   custom_theme_css_present?: boolean;
   custom_theme_css_path?: string | null;
   local_mcp_url?: string;
@@ -92,6 +94,8 @@ export async function createQuireClient(explicitToken?: string): Promise<QuireCl
               mode: data.mode,
               version: data.version ?? '2026.11.25',
               can_shutdown: data.can_shutdown,
+              can_override_compile_limit: data.can_override_compile_limit,
+              lan_enabled: data.lan_enabled,
               custom_theme_css_present: data.custom_theme_css_present,
               custom_theme_css_path: data.custom_theme_css_path,
               local_mcp_url: data.local_mcp_url,

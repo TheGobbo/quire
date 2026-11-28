@@ -32,6 +32,21 @@ export function collectLeafIds(nodes: NodeSummary[], out: number[] = []): number
   return out;
 }
 
+/**
+ * True for a volume subtitle that is only a sequence number ("Book 2", "Vol. 2", "Volume 2", "Part 2"),
+ * as auto-split writes it. Such a subtitle carries no meaning beyond the book's position.
+ */
+export function isBareBookNumber(subtitle: string | null | undefined): boolean {
+  return /^(book|vol\.?|volume|part)\s*\d+$/i.test(subtitle?.trim() ?? '');
+}
+
+/** `id` itself when it is a leaf, else the first content-bearing leaf beneath it (`null` if unknown). */
+export function firstLeafIdOf(nodes: NodeSummary[], id: number): number | null {
+  const node = findNodeSummary(nodes, id);
+  if (!node) return null;
+  return collectLeafIds([node])[0] ?? null;
+}
+
 /** Content-bearing (leaf) nodes with container breadcrumbs in reading order. */
 export function collectLeafNodes(
   nodes: NodeSummary[],

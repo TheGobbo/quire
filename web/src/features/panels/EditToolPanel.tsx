@@ -1,534 +1,416 @@
 import { RefreshCw, Replace, Sparkles, X } from '@/ui/icons';
-import { useEffect, useMemo, useState } from 'react';
-import type { ReplaceReport, TypographyCleanReport, TypographyDiffSample } from '@/client/types';
-import { findNodeSummary } from '@/state/structureTree';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import type {
+  ReplaceReport,
+  ReplaceTextOptions,
+  SmartRule,
+  SmartTypographyOptions,
+  TypographyCleanReport,
+} from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QCheckbox, QInput } from '@/ui';
 import styles from '@/components/studio.module.css';
+import {
+  EditResultGroups,
+  GROUP_PAGE_SIZE,
+  type GroupRow,
+  type LoadGroupPage,
+} from './EditResultGroups';
 
-interface DiffSeg {
-  kind: 'same' | 'change';
-  before: string;
-  after: string;
-}
+/** Every Smart Typography rule, in the order the engine reports them. */
+const SMART_RULES: readonly SmartRule[] = [
+  'ellipsis',
+  'dashes',
+  'double_quotes',
+  'single_quotes',
+  'primes',
+  'hebrew',
+  'spaces',
+];
 
-/**
- * Splits a snippet into whole-word / whitespace / punctuation tokens so:
- * - Multi-word replacements ("gingerbread man" -> "cookie boy") diff cleanly as whole words.
- * - Arabic / Hebrew / Indic scripts never break mid-word or break letter joining.
- * - Multi-character punctuation (`--`, `---`, `...`) stays atomic alongside quotes (`"`, `'`).
- */
-const TOKEN_RE = /[\p{L}\p{M}\p{N}]+|\s+|---|--|\.\.\.|./gu;
-
-function tokenize(text: string): string[] {
-  return text.match(TOKEN_RE) ?? [];
-}
-
-/**
- * Backend diff snippets are fixed-width windows around the first change (`...text...`).
- * When a replacement changes length (e.g. `--` -> `—` or `gingerbread` -> `cookie`), the
- * snippet's outer ellipsis edges can include 1–2 extra/fewer characters. Aligning the outer
- * boundary prevents phantom `∅ -> d` chips at snippet edges.
- */
-function alignWindowEdges(before: string, after: string): [string, string] {
-  let b = before;
-  let a = after;
-  // Strip outer `...` markers before tokenizing; re-checking partial edge fragments if truncated.
-  const bLead = b.startsWith('...') || b.startsWith('…');
-  const aLead = a.startsWith('...') || a.startsWith('…');
-  const bTrail = b.endsWith('...') || b.endsWith('…');
-  const aTrail = a.endsWith('...') || a.endsWith('…');
-
-  const stripLead = (s: string) => s.replace(/^(?:\.\.\.|…)/, '');
-  const stripTrail = (s: string) => s.replace(/(?:\.\.\.|…)$/, '');
-
-  if (bLead && aLead) {
-    b = stripLead(b);
-    a = stripLead(a);
-    // Align to first shared space if the leading cut shifted by a couple characters.
-    if (b.slice(0, 6) !== a.slice(0, 6)) {
-      const bSpace = b.indexOf(' ');
-      const aSpace = a.indexOf(' ');
-      if (bSpace > 0 && bSpace < 16 && aSpace > 0 && aSpace < 16) {
-        const bRest = b.slice(bSpace + 1);
-        const aRest = a.slice(aSpace + 1);
-        if (bRest.slice(0, 8) === aRest.slice(0, 8)) {
-          b = `…${bRest}`;
-          a = `…${aRest}`;
-        }
-      }
-    }
-  }
-  if (bTrail && aTrail) {
-    b = stripTrail(b);
-    a = stripTrail(a);
-    if (b.slice(-6) !== a.slice(-6)) {
-      const bSpace = b.lastIndexOf(' ');
-      const aSpace = a.lastIndexOf(' ');
-      if (bSpace > b.length - 16 && aSpace > a.length - 16 && bSpace > 0 && aSpace > 0) {
-        const bRest = b.slice(0, bSpace);
-        const aRest = a.slice(0, aSpace);
-        if (bRest.slice(-8) === aRest.slice(-8)) {
-          b = `${bRest}…`;
-          a = `${aRest}…`;
-        }
-      }
-    }
-  }
-  return [b, a];
-}
-
-function isBoundaryFragment(before: string, after: string): boolean {
-  const b = before.trim();
-  const a = after.trim();
-  if (!b || !a) return true;
-  if (a.startsWith(b) || b.startsWith(a) || a.endsWith(b) || b.endsWith(a)) return true;
-  return false;
-}
-
-function computeTokenDiff(rawBefore: string, rawAfter: string): DiffSeg[] {
-  const leadEllipsis =
-    (rawBefore.startsWith('...') || rawBefore.startsWith('…')) &&
-    (rawAfter.startsWith('...') || rawAfter.startsWith('…'));
-  const trailEllipsis =
-    (rawBefore.endsWith('...') || rawBefore.endsWith('…')) &&
-    (rawAfter.endsWith('...') || rawAfter.endsWith('…'));
-
-  const [before, after] = alignWindowEdges(rawBefore, rawAfter);
-  const a = tokenize(before);
-  const b = tokenize(after);
-
-  const m = a.length;
-  const n = b.length;
-  const dp = new Uint16Array((m + 1) * (n + 1));
-  const stride = n + 1;
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      dp[i * stride + j] =
-        a[i] === b[j]
-          ? dp[(i + 1) * stride + (j + 1)] + 1
-          : Math.max(dp[(i + 1) * stride + j], dp[i * stride + (j + 1)]);
-    }
-  }
-
-  const rawSegs: DiffSeg[] = [];
-  let i = 0;
-  let j = 0;
-  const push = (kind: 'same' | 'change', tB: string, tA: string) => {
-    const prev = rawSegs[rawSegs.length - 1];
-    if (prev && prev.kind === kind) {
-      prev.before += tB;
-      prev.after += tA;
-    } else {
-      rawSegs.push({ kind, before: tB, after: tA });
-    }
-  };
-
-  while (i < m && j < n) {
-    if (a[i] === b[j]) {
-      push('same', a[i], b[j]);
-      i++;
-      j++;
-    } else if (dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)]) {
-      push('change', a[i], '');
-      i++;
-    } else {
-      push('change', '', b[j]);
-      j++;
-    }
-  }
-  while (i < m) push('change', a[i++], '');
-  while (j < n) push('change', '', b[j++]);
-
-  // Merge adjacent changes separated ONLY by whitespace so "gingerbread man" -> "cookie boy"
-  // renders as one cohesive change instead of two fragmented chips.
-  const merged: DiffSeg[] = [];
-  for (let k = 0; k < rawSegs.length; k++) {
-    const seg = rawSegs[k];
-    const prev = merged[merged.length - 1];
-    const next = rawSegs[k + 1];
-    if (
-      seg.kind === 'same' &&
-      /^\s+$/.test(seg.before) &&
-      prev?.kind === 'change' &&
-      next?.kind === 'change'
-    ) {
-      prev.before += seg.before + next.before;
-      prev.after += seg.after + next.after;
-      k++;
-    } else {
-      merged.push({ ...seg });
-    }
-  }
-
-  // Strip asymmetric excerpt-edge cut-offs (e.g. `afra -> afraid he`, `يوم -> يو`, `∅ -> face`)
-  // caused when a length-changing replacement shifts where the fixed-width `...` snippet cuts off.
-  const countChanges = () => merged.filter((s) => s.kind === 'change').length;
-  if (
-    trailEllipsis &&
-    countChanges() > 1 &&
-    merged.length > 0 &&
-    merged[merged.length - 1].kind === 'change' &&
-    isBoundaryFragment(merged[merged.length - 1].before, merged[merged.length - 1].after)
-  ) {
-    merged.pop();
-    merged.push({ kind: 'same', before: '…', after: '…' });
-  }
-  if (
-    leadEllipsis &&
-    countChanges() > 1 &&
-    merged.length > 0 &&
-    merged[0].kind === 'change' &&
-    isBoundaryFragment(merged[0].before, merged[0].after)
-  ) {
-    merged.shift();
-    merged.unshift({ kind: 'same', before: '…', after: '…' });
-  }
-  return merged;
-}
-
-function summarizeChanges(segs: DiffSeg[]): Array<{ pair: string; count: number }> {
-  const counts = new Map<string, number>();
-  for (const s of segs) {
-    if (s.kind !== 'change') continue;
-    const b = s.before.trim();
-    const a = s.after.trim();
-    if (!b && !a) continue;
-    const label = `${b || '∅'} → ${a || '∅'}`;
-    counts.set(label, (counts.get(label) ?? 0) + 1);
-  }
-  return Array.from(counts.entries())
-    .slice(0, 4)
-    .map(([pair, count]) => ({ pair, count }));
-}
-
-function DiffCard({
-  sample,
-  chapterTitle,
-  pageRange,
-  dir,
-  onJump,
-}: {
-  sample: TypographyDiffSample;
-  chapterTitle: string;
-  pageRange: string | null;
-  dir: 'ltr' | 'rtl';
-  onJump: () => void;
-}) {
-  const segs = useMemo(
-    () => computeTokenDiff(sample.before, sample.after),
-    [sample.before, sample.after],
-  );
-  const badges = useMemo(() => summarizeChanges(segs), [segs]);
-
-  return (
-    <button
-      type="button"
-      className={styles.diffCardBtn}
-      data-testid={`diff-card-${sample.node_id}-${sample.block_index ?? 'title'}`}
-      data-q-tip="Jump to this paragraph in Text view"
-      onClick={onJump}
-    >
-      <div className={styles.diffCardHead}>
-        <span className={styles.diffLoc} title={chapterTitle}>
-          {chapterTitle}
-          {sample.block_index !== null && sample.block_index !== undefined
-            ? ` · ¶ ${sample.block_index + 1}`
-            : ' · Title'}
-        </span>
-        {pageRange && <span className={styles.diffPage}>{pageRange}</span>}
-      </div>
-
-      {badges.length > 0 && (
-        <div className={styles.diffChangeChips}>
-          {badges.map((b) => (
-            <span key={b.pair} className={styles.diffGlyphChip}>
-              {b.pair}
-              {b.count > 1 ? ` ×${b.count}` : ''}
-            </span>
-          ))}
-        </div>
-      )}
-
-      <div className={styles.diffRows}>
-        <div className={styles.diffRowBefore}>
-          <span className={styles.diffRowTag}>Now</span>
-          <span className={styles.diffRowText} dir={dir}>
-            {segs.map((seg, i) =>
-              seg.kind === 'same' ? (
-                <span key={i}>{seg.before}</span>
-              ) : seg.before ? (
-                <mark key={i} className={styles.diffMarkDel}>
-                  {seg.before}
-                </mark>
-              ) : null,
-            )}
-          </span>
-        </div>
-        <div className={styles.diffRowAfter}>
-          <span className={styles.diffRowTag}>New</span>
-          <span className={styles.diffRowText} dir={dir}>
-            {segs.map((seg, i) =>
-              seg.kind === 'same' ? (
-                <span key={i}>{seg.after}</span>
-              ) : seg.after ? (
-                <mark key={i} className={styles.diffMarkIns}>
-                  {seg.after}
-                </mark>
-              ) : null,
-            )}
-          </span>
-        </div>
-      </div>
-    </button>
-  );
-}
+/** What each rule does, shown as a hover tip. */
+const RULE_EXAMPLES: Record<SmartRule, string> = {
+  ellipsis: '... → …',
+  dashes: '-- → —',
+  double_quotes: '"a" → “a”',
+  single_quotes: "'a' → ‘a’ · it's → it’s",
+  primes: `5'11" → 5′11″`,
+  hebrew: 'צה"ל → צה״ל',
+  spaces: 'a␣␣b → a␣b',
+};
 
 /**
  * Side-by-side docked right panel for Smart Typography and Find & Replace.
- * Keyed by active book identity so Find/Replace inputs and diff previews reset cleanly across books.
+ * Keyed by active book identity so inputs and previews reset cleanly across books.
  */
 export function EditToolPanel() {
   const { rightToolPanel, structure } = useStudio();
   if (!rightToolPanel || !structure) return null;
   const bookKey = `${structure.title}:${structure.total_nodes}`;
-  return <EditToolPanelInner key={bookKey} />;
+  return rightToolPanel === 'smart' ? (
+    <SmartTypographyPanel key={bookKey} />
+  ) : (
+    <FindReplacePanel key={bookKey} />
+  );
 }
 
-function EditToolPanelInner() {
-  const { t, tp } = useI18n();
-  const {
-    rightToolPanel,
-    setRightToolPanel,
-    structure,
-    diagnostics,
-    volumeSettings,
-    selectedNodeId,
-    jumpToBlock,
-    replaceText,
-    applySmartTypography,
-  } = useStudio();
+/** Shared panel state: the apply guard, open chapter groups, Escape to close. */
+function usePanelShell() {
+  const { setRightToolPanel, selectedNodeId } = useStudio();
+  // A real (non-dry-run) apply is in flight. The ref blocks a second click that lands before
+  // React re-renders the disabled button; the state drives the disabled look.
+  const [applying, setApplying] = useState(false);
+  const applyingRef = useRef(false);
+  const runApply = useCallback(async (apply: () => Promise<unknown>) => {
+    if (applyingRef.current) return false;
+    applyingRef.current = true;
+    setApplying(true);
+    try {
+      await apply();
+    } finally {
+      applyingRef.current = false;
+      setApplying(false);
+    }
+    return true;
+  }, []);
 
-  const [findStr, setFindStr] = useState('');
-  const [replaceStr, setReplaceStr] = useState('');
-  const [caseSensitive, setCaseSensitive] = useState(true);
-  const [includeTitles, setIncludeTitles] = useState(false);
-  const [findScopeCurrent, setFindScopeCurrent] = useState(false);
-  const [replacePreview, setReplacePreview] = useState<ReplaceReport | null>(null);
+  // The chapter being edited starts open; every other group starts collapsed.
+  const [openNodes, setOpenNodes] = useState<ReadonlySet<number>>(
+    () => new Set(selectedNodeId !== null ? [selectedNodeId] : []),
+  );
+  const toggleNode = useCallback((nodeId: number) => {
+    setOpenNodes((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(nodeId)) next.add(nodeId);
+      return next;
+    });
+  }, []);
 
-  const [smartScopeCurrent, setSmartScopeCurrent] = useState(false);
-  const [smartPreview, setSmartPreview] = useState<TypographyCleanReport | null>(null);
-  const [scanning, setScanning] = useState(false);
-
-  // Auto-run Smart Typography dry-run on open and whenever chapter scope changes.
   useEffect(() => {
-    if (rightToolPanel !== 'smart' || !structure) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRightToolPanel(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [setRightToolPanel]);
+
+  return { applying, runApply, openNodes, toggleNode };
+}
+
+function PanelHeader({ icon, title, closeLabel }: { icon: ReactNode; title: string; closeLabel: string }) {
+  const { setRightToolPanel } = useStudio();
+  return (
+    <div className={styles.rightPanelHeader}>
+      <div className={styles.ribbonRow}>
+        {icon}
+        <strong>{title}</strong>
+      </div>
+      <QButton
+        variant="ghost"
+        size="xs"
+        icon={<X size={14} />}
+        ariaLabel={closeLabel}
+        onClick={() => setRightToolPanel(null)}
+      />
+    </div>
+  );
+}
+
+function Totals({
+  scanning,
+  paragraphs,
+  changes,
+}: {
+  scanning: boolean;
+  paragraphs: number | null;
+  changes: number;
+}) {
+  const { t, tp } = useI18n();
+  if (paragraphs === null) {
+    return <div className={styles.rightPanelSummary}>{scanning ? t('common.loading') : null}</div>;
+  }
+  return (
+    <div className={styles.rightPanelSummary} aria-busy={scanning} data-testid="edit-totals">
+      {changes === 0 ? (
+        <span>{t('edit.noChanges')}</span>
+      ) : (
+        <>
+          <QBadge tone="accent">{tp('edit.matchesSummary', changes)}</QBadge>{' '}
+          <span>{tp('edit.paragraphsCount', paragraphs)}</span>
+        </>
+      )}
+    </div>
+  );
+}
+
+interface SmartScan {
+  /** The query this report answers; chapter pages are fetched with the same one. */
+  query: Omit<SmartTypographyOptions, 'dryRun' | 'samples'>;
+  report: TypographyCleanReport;
+}
+
+function SmartTypographyPanel() {
+  const { t } = useI18n();
+  const { setRightToolPanel, structure, volumeSettings, selectedNodeId, applySmartTypography } =
+    useStudio();
+  const { applying, runApply, openNodes, toggleNode } = usePanelShell();
+
+  const [scopeCurrent, setScopeCurrent] = useState(false);
+  const [disabledRules, setDisabledRules] = useState<readonly SmartRule[]>([]);
+  const [scan, setScan] = useState<SmartScan | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [rescan, setRescan] = useState(0);
+  // Last known count per rule for this scope, so an unticked rule still shows what it would do.
+  const [ruleCounts, setRuleCounts] = useState<{ scope: string; counts: Partial<Record<SmartRule, number>> }>({
+    scope: '',
+    counts: {},
+  });
+
+  // Only a chapter-scoped scan follows the selection; a whole-book scan ignores it.
+  const scopeNode = scopeCurrent ? selectedNodeId : null;
+  const rulesKey = disabledRules.join(',');
+
+  useEffect(() => {
+    if (!structure) return;
     let cancelled = false;
+    const off = rulesKey ? (rulesKey.split(',') as SmartRule[]) : [];
+    const query: SmartScan['query'] = {
+      scopeNodeIds: scopeNode !== null ? [scopeNode] : undefined,
+      rules: off.length > 0 ? SMART_RULES.filter((r) => !off.includes(r)) : undefined,
+    };
+    const scopeKey = `${scopeNode ?? 'book'}`;
     const id = window.setTimeout(() => {
       setScanning(true);
-      void applySmartTypography({
-        scopeNodeIds: smartScopeCurrent && selectedNodeId !== null ? [selectedNodeId] : undefined,
-        dryRun: true,
-      }).then((res) => {
-        if (!cancelled) {
-          setSmartPreview(res);
-          setScanning(false);
-        }
+      void applySmartTypography({ ...query, dryRun: true, samples: { limit: 0 } }).then((report) => {
+        if (cancelled) return;
+        setScanning(false);
+        if (!report) return;
+        setScan({ query, report });
+        setRuleCounts((prev) => {
+          const counts = prev.scope === scopeKey ? { ...prev.counts } : {};
+          for (const r of SMART_RULES) {
+            if (!off.includes(r)) counts[r] = report.by_rule?.[r] ?? 0;
+          }
+          return { scope: scopeKey, counts };
+        });
       });
     }, 0);
     return () => {
       cancelled = true;
       window.clearTimeout(id);
     };
-  }, [rightToolPanel, structure, smartScopeCurrent, selectedNodeId, applySmartTypography]);
+  }, [structure, scopeNode, rulesKey, rescan, applySmartTypography]);
 
-  // Auto-run Find & Replace dry-run (debounced) as query/options change.
+  const loadPage: LoadGroupPage = useCallback(
+    (nodeId, offset) =>
+      scan
+        ? applySmartTypography({
+            ...scan.query,
+            scopeNodeIds: [nodeId],
+            dryRun: true,
+            samples: { node_id: nodeId, offset, limit: GROUP_PAGE_SIZE },
+          })
+        : Promise.resolve(null),
+    [scan, applySmartTypography],
+  );
+
+  const report = scan?.report ?? null;
+  const changes = report?.substitutions ?? 0;
+  const rows: GroupRow[] = (report?.by_node ?? []).map((n) => ({
+    nodeId: n.node_id,
+    title: n.title,
+    count: n.substitutions,
+  }));
+  const counts = ruleCounts.counts;
+  const shownRules = SMART_RULES.filter(
+    (r) => disabledRules.includes(r) || (counts[r] ?? 0) > 0,
+  );
+  const bookDir = volumeSettings?.layout.text_direction ?? 'ltr';
+
+  // A chapter apply keeps the panel open on fresh counts, so the next chapter is one click away.
+  const applyTo = (scopeNodeIds: number[] | undefined, closeAfter: boolean) =>
+    void runApply(() =>
+      applySmartTypography({ scopeNodeIds, rules: scan?.query.rules, dryRun: false }),
+    ).then((ran) => {
+      if (!ran) return;
+      if (closeAfter) setRightToolPanel(null);
+      else setRescan((n) => n + 1);
+    });
+
+  return (
+    <aside
+      className={styles.rightToolPanel}
+      aria-label={t('edit.smartTypography')}
+      data-testid="smart-typography-dialog"
+    >
+      <PanelHeader
+        icon={<Sparkles size={15} aria-hidden="true" />}
+        title={t('edit.smartTypography')}
+        closeLabel={`${t('common.close')}: ${t('edit.smartTypography')}`}
+      />
+
+      <div className={styles.rightPanelControls}>
+        <div className={styles.blockCardHeader}>
+          <QCheckbox
+            label={t('edit.scopeCurrentChapter')}
+            checked={scopeCurrent}
+            disabled={selectedNodeId === null}
+            testId="smart-scope-current"
+            onChange={setScopeCurrent}
+          />
+          <QButton
+            variant="ghost"
+            size="xs"
+            icon={<RefreshCw size={12} />}
+            ariaLabel={t('edit.dryRun')}
+            title={t('edit.dryRun')}
+            testId="btn-smart-dry-run"
+            onClick={() => setRescan((n) => n + 1)}
+          />
+        </div>
+        {shownRules.length > 0 && (
+          <div className={styles.editRuleList}>
+            {shownRules.map((rule) => (
+              <div key={rule} className={styles.editRuleRow}>
+                <QCheckbox
+                  label={t(`edit.rule.${rule}`)}
+                  title={RULE_EXAMPLES[rule]}
+                  checked={!disabledRules.includes(rule)}
+                  testId={`smart-rule-${rule}`}
+                  onChange={(on) =>
+                    setDisabledRules((prev) =>
+                      on ? prev.filter((r) => r !== rule) : SMART_RULES.filter((r) => r === rule || prev.includes(r)),
+                    )
+                  }
+                />
+                {counts[rule] !== undefined && (
+                  <span className={styles.editRuleCount}>{counts[rule]}</span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        <Totals
+          scanning={scanning}
+          paragraphs={report ? report.samples_total ?? report.blocks_modified + report.titles_modified : null}
+          changes={changes}
+        />
+      </div>
+
+      <div className={styles.rightPanelList}>
+        <EditResultGroups
+          rows={rows}
+          openNodes={openNodes}
+          onToggle={toggleNode}
+          loadPage={loadPage}
+          onApply={(nodeId) => applyTo([nodeId], false)}
+          applying={applying}
+          dir={bookDir}
+        />
+      </div>
+
+      <div className={styles.rightPanelFooter}>
+        <QButton
+          variant="secondary"
+          size="sm"
+          onClick={() => setRightToolPanel(null)}
+        >
+          {t('common.close')}
+        </QButton>
+        <QButton
+          variant="primary"
+          size="sm"
+          disabled={changes === 0 || applying}
+          title={changes === 0 ? t('edit.noChanges') : undefined}
+          testId="btn-smart-apply"
+          onClick={() => applyTo(scan?.query.scopeNodeIds, scan?.query.scopeNodeIds === undefined)}
+        >
+          {t('edit.applySmart')}
+        </QButton>
+      </div>
+    </aside>
+  );
+}
+
+interface FindScan {
+  query: Omit<ReplaceTextOptions, 'dryRun' | 'samples'>;
+  report: ReplaceReport;
+}
+
+function FindReplacePanel() {
+  const { t } = useI18n();
+  const { setRightToolPanel, structure, volumeSettings, selectedNodeId, replaceText } = useStudio();
+  const { applying, runApply, openNodes, toggleNode } = usePanelShell();
+
+  const [findStr, setFindStr] = useState('');
+  const [replaceStr, setReplaceStr] = useState('');
+  const [caseSensitive, setCaseSensitive] = useState(true);
+  const [wholeWord, setWholeWord] = useState(false);
+  const [includeTitles, setIncludeTitles] = useState(false);
+  const [scopeCurrent, setScopeCurrent] = useState(false);
+  const [scan, setScan] = useState<FindScan | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [rescan, setRescan] = useState(0);
+
+  const scopeNode = scopeCurrent ? selectedNodeId : null;
+
+  // Debounced dry run as the query or options change.
   useEffect(() => {
-    if (rightToolPanel !== 'find' || !structure) return;
+    if (!structure) return;
+    let cancelled = false;
     if (!findStr) {
-      const clearId = window.setTimeout(() => setReplacePreview(null), 0);
+      const clearId = window.setTimeout(() => setScan(null), 0);
       return () => window.clearTimeout(clearId);
     }
-    let cancelled = false;
+    const query: FindScan['query'] = {
+      scopeNodeIds: scopeNode !== null ? [scopeNode] : undefined,
+      find: findStr,
+      replace: replaceStr,
+      caseSensitive,
+      wholeWord,
+      includeTitles,
+    };
     const id = window.setTimeout(() => {
       setScanning(true);
-      void replaceText({
-        scopeNodeIds: findScopeCurrent && selectedNodeId !== null ? [selectedNodeId] : undefined,
-        find: findStr,
-        replace: replaceStr,
-        caseSensitive,
-        dryRun: true,
-        includeTitles,
-      }).then((res) => {
-        if (!cancelled) {
-          setReplacePreview(res);
-          setScanning(false);
-        }
+      void replaceText({ ...query, dryRun: true, samples: { limit: 0 } }).then((report) => {
+        if (cancelled) return;
+        setScanning(false);
+        if (report) setScan({ query, report });
       });
     }, 180);
     return () => {
       cancelled = true;
       window.clearTimeout(id);
     };
-  }, [
-    rightToolPanel,
-    structure,
-    findStr,
-    replaceStr,
-    caseSensitive,
-    includeTitles,
-    findScopeCurrent,
-    selectedNodeId,
-    replaceText,
-  ]);
+  }, [structure, findStr, replaceStr, caseSensitive, wholeWord, includeTitles, scopeNode, rescan, replaceText]);
 
-  useEffect(() => {
-    if (!rightToolPanel) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setRightToolPanel(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [rightToolPanel, setRightToolPanel]);
+  const loadPage: LoadGroupPage = useCallback(
+    (nodeId, offset) =>
+      scan
+        ? replaceText({
+            ...scan.query,
+            scopeNodeIds: [nodeId],
+            dryRun: true,
+            samples: { node_id: nodeId, offset, limit: GROUP_PAGE_SIZE },
+          })
+        : Promise.resolve(null),
+    [scan, replaceText],
+  );
 
-  if (!rightToolPanel || !structure) return null;
-
+  const report = scan?.report ?? null;
+  const changes = report?.replacements ?? 0;
+  const rows: GroupRow[] = (report?.by_node ?? []).map((n) => ({ nodeId: n.node_id, title: n.title, count: n.count }));
   const bookDir = volumeSettings?.layout.text_direction ?? 'ltr';
 
-  const describeNode = (nodeId: number) => {
-    const node = findNodeSummary(structure.tree, nodeId);
-    const title = node?.title ?? `Chapter #${nodeId}`;
-    const metric = diagnostics?.chapters.find((c) => c.node_id === nodeId);
-    const pageRange = metric
-      ? metric.start_page === metric.end_page
-        ? `p. ${metric.start_page}`
-        : `pp. ${metric.start_page}–${metric.end_page}`
-      : null;
-    return { title, pageRange };
+  const applyTo = (scopeNodeIds: number[] | undefined, closeAfter: boolean) => {
+    if (!scan) return;
+    void runApply(() => replaceText({ ...scan.query, scopeNodeIds, dryRun: false })).then((ran) => {
+      if (!ran) return;
+      if (closeAfter) setRightToolPanel(null);
+      else setRescan((n) => n + 1);
+    });
   };
-
-  if (rightToolPanel === 'smart') {
-    const totalChanges =
-      (smartPreview?.blocks_modified ?? 0) + (smartPreview?.titles_modified ?? 0);
-
-    return (
-      <aside
-        className={styles.rightToolPanel}
-        aria-label={t('edit.smartTypography')}
-        data-testid="smart-typography-dialog"
-      >
-        <div className={styles.rightPanelHeader}>
-          <div className={styles.ribbonRow}>
-            <Sparkles size={15} aria-hidden="true" />
-            <strong>{t('edit.smartTypography')}</strong>
-          </div>
-          <QButton
-            variant="ghost"
-            size="xs"
-            icon={<X size={14} />}
-            ariaLabel="Close Smart Typography"
-            onClick={() => setRightToolPanel(null)}
-          />
-        </div>
-
-        <div className={styles.rightPanelControls}>
-          <div className={styles.blockCardHeader}>
-            <QCheckbox
-              label={t('edit.scopeCurrentChapter')}
-              checked={smartScopeCurrent}
-              disabled={selectedNodeId === null}
-              testId="smart-scope-current"
-              onChange={setSmartScopeCurrent}
-            />
-            <QButton
-              variant="ghost"
-              size="xs"
-              icon={<RefreshCw size={12} />}
-              ariaLabel={t('edit.dryRun')}
-              title={t('edit.dryRun')}
-              testId="btn-smart-dry-run"
-              onClick={async () => {
-                setScanning(true);
-                const res = await applySmartTypography({
-                  scopeNodeIds:
-                    smartScopeCurrent && selectedNodeId !== null ? [selectedNodeId] : undefined,
-                  dryRun: true,
-                });
-                setSmartPreview(res);
-                setScanning(false);
-              }}
-            />
-          </div>
-          <div className={styles.rightPanelSummary}>
-            {scanning ? (
-              <span>{t('common.loading')}</span>
-            ) : smartPreview ? (
-              totalChanges === 0 ? (
-                <span>{t('edit.noChanges')}</span>
-              ) : (
-                <>
-                  <QBadge tone="accent">{tp('edit.matchesSummary', totalChanges)}</QBadge>
-                  <span className={styles.diffHintClick}>{t('edit.clickToJump')}</span>
-                </>
-              )
-            ) : null}
-          </div>
-        </div>
-
-        <div className={styles.rightPanelList}>
-          {smartPreview && smartPreview.samples.length > 0 && (
-            <div className={styles.diffListFull}>
-              {smartPreview.samples.map((s, idx) => {
-                const { title, pageRange } = describeNode(s.node_id);
-                return (
-                  <DiffCard
-                    key={`${s.node_id}-${s.block_index ?? 't'}-${idx}`}
-                    sample={s}
-                    chapterTitle={title}
-                    pageRange={pageRange}
-                    dir={bookDir}
-                    onJump={() => void jumpToBlock(s.node_id, s.block_index ?? 0)}
-                  />
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        <div className={styles.rightPanelFooter}>
-          <QButton
-            variant="secondary"
-            size="sm"
-            ariaLabel="Close Smart Typography"
-            onClick={() => setRightToolPanel(null)}
-          >
-            {t('common.close')}
-          </QButton>
-          <QButton
-            variant="primary"
-            size="sm"
-            disabled={totalChanges === 0}
-            testId="btn-smart-apply"
-            onClick={async () => {
-              await applySmartTypography({
-                scopeNodeIds:
-                  smartScopeCurrent && selectedNodeId !== null ? [selectedNodeId] : undefined,
-                dryRun: false,
-              });
-              setRightToolPanel(null);
-            }}
-          >
-            {t('edit.applySmart')}
-          </QButton>
-        </div>
-      </aside>
-    );
-  }
-
-  const totalMatches = replacePreview?.replacements ?? 0;
 
   return (
     <aside
@@ -536,27 +418,14 @@ function EditToolPanelInner() {
       aria-label={t('edit.findReplace')}
       data-testid="find-replace-dialog"
     >
-      <div className={styles.rightPanelHeader}>
-        <div className={styles.ribbonRow}>
-          <Replace size={15} aria-hidden="true" />
-          <strong>{t('edit.findReplace')}</strong>
-        </div>
-        <QButton
-          variant="ghost"
-          size="xs"
-          icon={<X size={14} />}
-          ariaLabel="Close Find & Replace"
-          onClick={() => setRightToolPanel(null)}
-        />
-      </div>
+      <PanelHeader
+        icon={<Replace size={15} aria-hidden="true" />}
+        title={t('edit.findReplace')}
+        closeLabel={`${t('common.close')}: ${t('edit.findReplace')}`}
+      />
 
       <div className={styles.rightPanelControls}>
-        <QInput
-          label={t('edit.findLabel')}
-          value={findStr}
-          testId="input-find-text"
-          onChange={setFindStr}
-        />
+        <QInput label={t('edit.findLabel')} value={findStr} testId="input-find-text" onChange={setFindStr} />
         <QInput
           label={t('edit.replaceLabel')}
           value={replaceStr}
@@ -564,38 +433,23 @@ function EditToolPanelInner() {
           onChange={setReplaceStr}
         />
         <div className={styles.formRow}>
+          <QCheckbox label={t('edit.caseSensitive')} checked={caseSensitive} onChange={setCaseSensitive} />
           <QCheckbox
-            label={t('edit.caseSensitive')}
-            checked={caseSensitive}
-            onChange={setCaseSensitive}
+            label={t('edit.wholeWord')}
+            checked={wholeWord}
+            testId="find-whole-word"
+            onChange={setWholeWord}
           />
-          <QCheckbox
-            label={t('edit.includeTitles')}
-            checked={includeTitles}
-            onChange={setIncludeTitles}
-          />
+          <QCheckbox label={t('edit.includeTitles')} checked={includeTitles} onChange={setIncludeTitles} />
           <QCheckbox
             label={t('edit.scopeCurrentChapter')}
-            checked={findScopeCurrent}
+            checked={scopeCurrent}
             disabled={selectedNodeId === null}
-            onChange={setFindScopeCurrent}
+            onChange={setScopeCurrent}
           />
         </div>
         <div className={styles.blockCardHeader}>
-          <div className={styles.rightPanelSummary}>
-            {scanning ? (
-              <span>{t('common.loading')}</span>
-            ) : replacePreview ? (
-              totalMatches === 0 ? (
-                <span>{t('edit.noChanges')}</span>
-              ) : (
-                <>
-                  <QBadge tone="accent">{tp('edit.matchesSummary', totalMatches)}</QBadge>
-                  <span className={styles.diffHintClick}>{t('edit.clickToJump')}</span>
-                </>
-              )
-            ) : null}
-          </div>
+          <Totals scanning={scanning} paragraphs={report ? report.samples_total ?? 0 : null} changes={changes} />
           <QButton
             variant="ghost"
             size="xs"
@@ -604,73 +458,36 @@ function EditToolPanelInner() {
             ariaLabel={t('edit.dryRun')}
             title={t('edit.dryRun')}
             testId="btn-replace-dry-run"
-            onClick={async () => {
-              if (!findStr) return;
-              setScanning(true);
-              const res = await replaceText({
-                scopeNodeIds:
-                  findScopeCurrent && selectedNodeId !== null ? [selectedNodeId] : undefined,
-                find: findStr,
-                replace: replaceStr,
-                caseSensitive,
-                dryRun: true,
-                includeTitles,
-              });
-              setReplacePreview(res);
-              setScanning(false);
-            }}
+            onClick={() => setRescan((n) => n + 1)}
           />
         </div>
       </div>
 
       <div className={styles.rightPanelList}>
-        {replacePreview && replacePreview.samples.length > 0 && (
-          <div className={styles.diffListFull}>
-            {replacePreview.samples.map((s, idx) => {
-              const { title, pageRange } = describeNode(s.node_id);
-              return (
-                <DiffCard
-                  key={`${s.node_id}-${s.block_index ?? 't'}-${idx}`}
-                  sample={s}
-                  chapterTitle={title}
-                  pageRange={pageRange}
-                  dir={bookDir}
-                  onJump={() => void jumpToBlock(s.node_id, s.block_index ?? 0)}
-                />
-              );
-            })}
-          </div>
+        {scan && (
+          <EditResultGroups
+            rows={rows}
+            openNodes={openNodes}
+            onToggle={toggleNode}
+            loadPage={loadPage}
+            onApply={(nodeId) => applyTo([nodeId], false)}
+            applying={applying}
+            dir={bookDir}
+          />
         )}
       </div>
 
       <div className={styles.rightPanelFooter}>
-        <QButton
-          variant="secondary"
-          size="sm"
-          ariaLabel="Close Find & Replace"
-          onClick={() => setRightToolPanel(null)}
-        >
+        <QButton variant="secondary" size="sm" onClick={() => setRightToolPanel(null)}>
           {t('common.close')}
         </QButton>
         <QButton
           variant="primary"
           size="sm"
-          disabled={!findStr || totalMatches === 0}
+          disabled={!findStr || changes === 0 || applying}
+          title={findStr && changes === 0 ? t('edit.noChanges') : undefined}
           testId="btn-replace-apply"
-          onClick={async () => {
-            if (!findStr) return;
-            await replaceText({
-              scopeNodeIds:
-                findScopeCurrent && selectedNodeId !== null ? [selectedNodeId] : undefined,
-              find: findStr,
-              replace: replaceStr,
-              caseSensitive,
-              dryRun: false,
-              includeTitles,
-            });
-            setReplacePreview(null);
-            setRightToolPanel(null);
-          }}
+          onClick={() => applyTo(scan?.query.scopeNodeIds, scan?.query.scopeNodeIds === undefined)}
         >
           {t('edit.applyReplace')}
         </QButton>

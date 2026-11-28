@@ -19,14 +19,17 @@ export interface QSwitchProps {
   disabled?: boolean;
   title?: string;
   testId?: string;
+  /** Mark the row with a warn bar (the tip says why); takes no layout space. */
+  warn?: boolean;
 }
 
-export function QSwitch({ label, checked, onChange, disabled = false, title, testId }: QSwitchProps) {
+export function QSwitch({ label, checked, onChange, disabled = false, title, testId, warn = false }: QSwitchProps) {
   return (
     <label
       className={styles.switchRow}
       data-q-slot="switch"
       data-disabled={disabled ? '' : undefined}
+      data-warn={warn ? '' : undefined}
       data-q-tip={title ?? undefined}
     >
       <Switch
@@ -163,6 +166,7 @@ export interface QSegmentedControlProps<T extends string = string> {
   onChange: (value: T) => void;
   options: readonly QSegmentedOption<T>[];
   ariaLabel: string;
+  disabled?: boolean;
   testId?: string;
   /** Show icons only below 1366px wide; each option keeps its label as the accessible name. */
   collapseLabels?: boolean;
@@ -173,12 +177,14 @@ export function QSegmentedControl<T extends string = string>({
   onChange,
   options,
   ariaLabel,
+  disabled = false,
   testId,
   collapseLabels = false,
 }: QSegmentedControlProps<T>) {
   return (
     <SegmentedControl<T>
       value={value}
+      disabled={disabled}
       aria-label={ariaLabel}
       data-testid={testId}
       data-q-slot="segmented-control"
@@ -193,7 +199,7 @@ export function QSegmentedControl<T extends string = string>({
         <SegmentedControlItem
           key={opt.value}
           value={opt.value}
-          disabled={opt.disabled}
+          disabled={disabled || opt.disabled}
           data-testid={opt.testId}
           aria-label={collapseLabels ? opt.label : undefined}
           data-q-tip={opt.title ?? (collapseLabels ? opt.label : undefined)}

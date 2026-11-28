@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 
@@ -543,6 +543,7 @@ pub fn measure_sample_pages_with_library(
         &BTreeMap::new(),
         true,
         Some(fonts),
+        &BTreeSet::new(),
     );
     let world = QuireWorld::new(library, markup, fonts, HashMap::new());
     let document = typst::compile::<PagedDocument>(&world)
@@ -753,6 +754,7 @@ pub fn preview_chapter_window_with_profile(
         image_overrides,
         false,
         Some(fonts),
+        &BTreeSet::new(),
     );
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
@@ -910,6 +912,7 @@ pub fn preview_divider_page_with_profile(
         image_overrides,
         false,
         Some(fonts),
+        &BTreeSet::new(),
     );
     emit_divider_page(
         &mut markup,
@@ -919,6 +922,7 @@ pub fn preview_divider_page_with_profile(
         false,
         &preview_book.layout,
         &prepared_assets,
+        "",
     );
 
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
@@ -1069,11 +1073,14 @@ pub fn compile_book_with_library_profile(
         imposition,
         memory_profile,
         None,
+        &BTreeSet::new(),
     )
 }
 
 /// Full compilation entrypoint allowing an explicit actual-page ceiling override
 /// (`Some(0)` = unlimited; `Some(n)` = cap at `n` pages; `None` = profile default).
+/// `continued_containers` lists literary containers this book continues from an earlier
+/// volume (see `Project::containers_continued_in`); their divider pages are not repeated.
 #[allow(clippy::too_many_arguments)]
 pub fn compile_book_with_library_limits(
     work: &Work,
@@ -1085,6 +1092,7 @@ pub fn compile_book_with_library_limits(
     imposition: &ImpositionSpec,
     memory_profile: MemoryProfile,
     max_actual_pages_override: Option<usize>,
+    continued_containers: &BTreeSet<NodeId>,
 ) -> Result<CompiledBook, TypesetError> {
     let (document, diagnostics, warnings) = compile_document_with_library_limits(
         work,
@@ -1096,6 +1104,7 @@ pub fn compile_book_with_library_limits(
         imposition,
         memory_profile,
         max_actual_pages_override,
+        continued_containers,
     )?;
 
     let pdf_options = PdfOptions {
@@ -1169,6 +1178,7 @@ pub fn compile_document_with_library_profile(
         imposition,
         memory_profile,
         None,
+        &BTreeSet::new(),
     )
 }
 
@@ -1183,6 +1193,7 @@ pub fn compile_document_with_library_limits(
     imposition: &ImpositionSpec,
     memory_profile: MemoryProfile,
     max_actual_pages_override: Option<usize>,
+    continued_containers: &BTreeSet<NodeId>,
 ) -> Result<(PagedDocument, BookDiagnostics, Vec<String>), TypesetError> {
     if fonts.face_count() == 0 {
         return Err(TypesetError::NoFonts);
@@ -1211,6 +1222,7 @@ pub fn compile_document_with_library_limits(
         image_overrides,
         true,
         Some(fonts),
+        continued_containers,
     );
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
@@ -1818,9 +1830,11 @@ pub fn generate_typst_source(
         image_overrides,
         true,
         None,
+        &BTreeSet::new(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn generate_typst_source_with_options(
     work: &Work,
     book: &PhysicalBook,
@@ -1829,6 +1843,7 @@ fn generate_typst_source_with_options(
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     emit_dividers: bool,
     fonts: Option<&FontRegistry>,
+    continued_containers: &BTreeSet<NodeId>,
 ) -> String {
     let l = &book.layout;
     let mut out = String::with_capacity(64 * 1024);
@@ -2120,7 +2135,20 @@ fn generate_typst_source_with_options(
             common += 1;
         }
         let mut just_emitted_divider = false;
+        // A container continued from an earlier physical book gets no second divider page, only
+        // an invisible outline entry so the TOC keeps its Volume > Chapter nesting. The entry
+        // goes onto the next page this loop opens, so its TOC page number is not the TOC's own.
+        let mut continued_headings = String::new();
         for (lvl_idx, (anc_id, title)) in ancestors.iter().enumerate().skip(common) {
+            if continued_containers.contains(anc_id) {
+                let _ = writeln!(
+                    continued_headings,
+                    "#place(hide[#heading(level: {}, outlined: true)[{}] <quire-part-heading-hidden>])",
+                    lvl_idx + 1,
+                    escape_typst_markup(title),
+                );
+                continue;
+            }
             emit_divider_page(
                 &mut out,
                 *anc_id,
@@ -2129,6 +2157,7 @@ fn generate_typst_source_with_options(
                 emitted_any_body,
                 l,
                 prepared_assets,
+                &std::mem::take(&mut continued_headings),
             );
             emitted_any_body = true;
             just_emitted_divider = true;
@@ -2149,6 +2178,7 @@ fn generate_typst_source_with_options(
             l,
             prepared_assets,
             image_overrides,
+            &continued_headings,
         );
         emitted_any_body = true;
     }
@@ -2192,6 +2222,9 @@ fn resolve_end_page_lines(book: &PhysicalBook) -> (String, Option<String>) {
     }
 }
 
+/// `page_prelude` is out-of-flow markup placed on the divider page (outline entries of
+/// containers continued from an earlier physical book).
+#[allow(clippy::too_many_arguments)]
 fn emit_divider_page(
     out: &mut String,
     node_id: NodeId,
@@ -2200,12 +2233,14 @@ fn emit_divider_page(
     after_preceding_content: bool,
     layout: &LayoutSpec,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
+    page_prelude: &str,
 ) {
     if after_preceding_content {
         emit_recto_break(out);
     }
     out.push_str("#metadata(true) <quire-divider-page>\n");
     out.push_str("#metadata(true) <quire-chapter-top>\n");
+    out.push_str(page_prelude);
     let _ = writeln!(
         out,
         "#metadata((kind: \"divider-page\", id: {}, title: \"{}\")) <quire-marker>",
@@ -2714,6 +2749,8 @@ fn build_heading_rules(l: &LayoutSpec) -> String {
     rules
 }
 
+/// `page_prelude` is out-of-flow markup placed where the chapter opens (outline entries of
+/// containers continued from an earlier physical book).
 #[allow(clippy::too_many_arguments)]
 fn emit_chapter(
     out: &mut String,
@@ -2724,6 +2761,7 @@ fn emit_chapter(
     layout: &LayoutSpec,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    page_prelude: &str,
 ) {
     let starts_fresh_page = match layout.chapter_start {
         ChapterStart::Recto => {
@@ -2758,6 +2796,8 @@ fn emit_chapter(
             }
         }
     };
+
+    out.push_str(page_prelude);
 
     let override_cfg = layout.chapter_overrides.get(&node.id);
     let has_override = override_cfg
@@ -2862,6 +2902,10 @@ fn emit_chapter(
                 None
             };
             let consumed_caption = following_caption.is_some();
+            // A consumed caption prints inside the image block, so a keep-with-next flag set on
+            // the caption paragraph belongs to that block too.
+            let sticky = keep_with_next
+                || (consumed_caption && kwn_set.is_some_and(|s| s.contains(&(bi + 1))));
             emit_image_block(
                 out,
                 asset_id,
@@ -2871,6 +2915,7 @@ fn emit_chapter(
                 &spec,
                 layout,
                 prepared_assets,
+                sticky,
             );
             suppress_next_indent = false;
             bi += if consumed_caption { 2 } else { 1 };
@@ -3232,10 +3277,14 @@ fn emit_image_block(
     spec: &ImageSpec,
     layout: &LayoutSpec,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
+    sticky: bool,
 ) {
     if spec.placement == ImagePlacement::Hidden {
         return;
     }
+    // Keep-with-next only means something for an image in the text flow: a full-page plate
+    // sits between its own page breaks.
+    let sticky = sticky && spec.placement == ImagePlacement::Inline;
     let body_w_mm =
         (layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm).max(20.0);
     let body_h_mm =
@@ -3276,7 +3325,7 @@ fn emit_image_block(
                     .unwrap_or_else(|| "auto".to_string());
                 let _ = writeln!(
                     out,
-                    "#block(breakable: false, width: 100%, above: 3mm, below: 3mm)[#align(center)[\n  #box(height: auto)[#image(\"{}\", width: {:.2}mm, height: {h_expr}, fit: \"contain\")]",
+                    "#block(breakable: false, sticky: {sticky}, width: 100%, above: 3mm, below: 3mm)[#align(center)[\n  #box(height: auto)[#image(\"{}\", width: {:.2}mm, height: {h_expr}, fit: \"contain\")]",
                     escape_typst_string(&pa.vpath),
                     target_w_mm
                 );
@@ -3315,7 +3364,7 @@ fn emit_image_block(
         };
         let _ = writeln!(
             out,
-            "#block(breakable: false, width: 100%, above: 2.5mm, below: 2.5mm, inset: 2.5mm, stroke: 0.4pt + luma(160))[#align(center)[#text(size: 8.5pt, style: \"italic\")[{}]]]\n",
+            "#block(breakable: false, sticky: {sticky}, width: 100%, above: 2.5mm, below: 2.5mm, inset: 2.5mm, stroke: 0.4pt + luma(160))[#align(center)[#text(size: 8.5pt, style: \"italic\")[{}]]]\n",
             escape_typst_markup(&label)
         );
     }
@@ -3427,6 +3476,7 @@ fn emit_block(
                 &spec,
                 layout,
                 prepared_assets,
+                false,
             );
         }
     }

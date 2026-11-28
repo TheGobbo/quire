@@ -265,10 +265,11 @@ fn physical_splits_expand_containers_preserve_settings_and_reject_overlaps() {
     );
 
     // Auto-split with respect_containers=true keeps Volume I and Volume II unsplit across boundaries
-    // and interpolates {n}, {total}, and {volume}.
+    // and interpolates {n}, {total}, and {volume}. The subset split above printed only chapters
+    // 1-2, so the whole book is named explicitly.
     let auto = session
         .auto_split_volumes(
-            None,
+            Some(vec![v1, v2]),
             60,
             Some("Saga"),
             Some("{volume} — Book {n} of {total}"),
@@ -683,4 +684,226 @@ fn imposition_plan_warnings_consistent_across_set_compile_impose_and_memory_prof
             ..
         }
     ));
+}
+
+#[test]
+fn physical_splits_carry_settings_by_shared_chapters_not_position() {
+    let mut session = common::make_session(make_flat_work(6, 400), false).unwrap();
+    let split = |title: &str, ids: &[u32]| PhysicalSplitSpec {
+        title: title.into(),
+        subtitle: None,
+        author_line: None,
+        node_ids: ids.iter().copied().map(NodeId).collect(),
+        include_toc: None,
+        toc: None,
+    };
+    session
+        .set_physical_splits(vec![
+            split("Book 1", &[1, 2, 3]),
+            split("Book 2", &[4, 5, 6]),
+        ])
+        .unwrap();
+    for (vid, size, margin, caliper) in [(1, 10.0, 15.0, 0.08), (2, 13.5, 22.0, 0.12)] {
+        session
+            .set_typography(
+                vid,
+                TypographyPatch {
+                    font_size_pt: Some(size),
+                    margin_inner_mm: Some(margin),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        session
+            .set_imposition(
+                vid,
+                ImpositionPatch {
+                    paper_caliper_mm: Some(caliper),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    let assert_book2_settings = |session: &QuireSession, vid: u32| {
+        let s = session.get_volume_settings(vid).unwrap();
+        assert!(
+            (s.layout.font_size_pt - 13.5).abs() < 1e-6,
+            "{}",
+            s.layout.font_size_pt
+        );
+        assert!((s.layout.margin_inner_mm - 22.0).abs() < 1e-6);
+        assert!((s.paper_caliper_mm - 0.12).abs() < 1e-9);
+    };
+
+    // Deleting Book 1 leaves Book 2 as the only book; it keeps its own settings.
+    session
+        .set_physical_splits(vec![split("Book 2", &[4, 5, 6])])
+        .unwrap();
+    assert_book2_settings(&session, 1);
+
+    // Splitting that book in two: both halves inherit from it.
+    session
+        .set_physical_splits(vec![split("Book 2a", &[4, 5]), split("Book 2b", &[6])])
+        .unwrap();
+    assert_book2_settings(&session, 1);
+    assert_book2_settings(&session, 2);
+
+    // A new book with no shared chapters falls back to the volume at its position.
+    session
+        .set_physical_splits(vec![split("Front", &[1, 2]), split("Back", &[4, 5, 6])])
+        .unwrap();
+    assert_book2_settings(&session, 1);
+    assert_book2_settings(&session, 2);
+}
+
+#[test]
+fn auto_split_without_node_ids_keeps_manual_chapter_exclusions() {
+    let mut session = common::make_session(make_flat_work(8, 4000), false).unwrap();
+    assert!(session.toggle_node_excluded(NodeId(3)).unwrap());
+    let printed = |session: &QuireSession| -> Vec<NodeId> {
+        session
+            .project()
+            .unwrap()
+            .volumes
+            .iter()
+            .flat_map(|v| v.node_ids.iter().copied())
+            .collect()
+    };
+    let expected: Vec<NodeId> = [1, 2, 4, 5, 6, 7, 8].into_iter().map(NodeId).collect();
+    assert_eq!(printed(&session), expected);
+
+    for _ in 0..2 {
+        let vols = session
+            .auto_split_volumes(None, 40, None, None, false)
+            .unwrap();
+        assert!(vols.len() >= 2, "expected a multi-book split");
+        assert_eq!(
+            printed(&session),
+            expected,
+            "re-running auto-split must not pull excluded chapter 3 back in"
+        );
+    }
+}
+
+#[test]
+fn set_imposition_reports_the_compiled_plan_not_the_word_count_estimate() {
+    use quire_core::impose::plan_signatures_for_document;
+
+    let Some(mut sess) = common::make_session(make_flat_work(6, 400), true) else {
+        return;
+    };
+    // Before a compile there is no compiled plan to report; callers use the estimate.
+    let before = sess
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                fold_marks: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(before.compiled_signature_plan.is_none());
+    assert!(before.compiled_spine_mm.is_none());
+
+    let compiled = sess.compile_and_inspect(1).unwrap();
+    let updated = sess
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                sheets_per_signature: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let plan = updated
+        .compiled_signature_plan
+        .clone()
+        .expect("a compiled volume reports its replanned signatures");
+    assert_eq!(plan.logical_pages, compiled.total_pages);
+    assert_eq!(
+        plan,
+        plan_signatures_for_document(compiled.total_pages, &updated.imposition)
+    );
+    assert!(updated.compiled_spine_mm.is_some_and(|mm| mm > 0.0));
+}
+
+#[test]
+fn set_imposition_refreshes_compiled_imposition_warnings() {
+    let Some(mut sess) = common::make_session(make_flat_work(6, 400), true) else {
+        return;
+    };
+    let compiled = sess.compile_and_inspect(1).unwrap();
+    assert!(compiled.total_pages >= 4, "fixture must span several pages");
+    let has = |warnings: &[String], prefix: &str| warnings.iter().any(|w| w.starts_with(prefix));
+
+    // One 1-sheet signature cannot hold the book: the engine pads with trailing signatures.
+    let short = sess
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                custom_signatures: Some(Some(vec![1])),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let warnings = short
+        .compiled_warnings
+        .expect("a compiled volume reports its compiled warnings");
+    assert!(has(&warnings, "custom_signatures sums to "), "{warnings:?}");
+
+    // Fixing the schedule clears its warning; a duplicating page range raises its own.
+    let dup = sess
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                custom_signatures: Some(None),
+                page_range: Some(Some("1-2,2".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let warnings = dup.compiled_warnings.unwrap();
+    assert!(
+        !has(&warnings, "custom_signatures sums to "),
+        "{warnings:?}"
+    );
+    assert!(has(&warnings, "page_range selects "), "{warnings:?}");
+
+    let fixed = sess
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                page_range: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let warnings = fixed.compiled_warnings.unwrap();
+    assert!(!has(&warnings, "page_range selects "), "{warnings:?}");
+    // The view matches what a fresh compile reports for the same settings.
+    assert_eq!(warnings, sess.compile_and_inspect(1).unwrap().warnings);
+}
+
+/// EPUB pages are typeset upright: a stored `source_rotation` is kept but never turns them.
+#[test]
+fn source_rotation_is_ignored_for_typeset_epub_volumes() {
+    use quire_core::impose::SourceRotation;
+
+    let Some(mut sess) = common::make_session(make_flat_work(2, 300), true) else {
+        return;
+    };
+    let upright = sess.impose_volume(1).unwrap();
+    let settings = sess
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                source_rotation: Some(SourceRotation::Cw90),
+                ..Default::default()
+            },
+        )
+        .expect("an EPUB project accepts the stored value");
+    assert_eq!(settings.imposition.source_rotation, SourceRotation::Cw90);
+    let imposed = sess.impose_volume(1).unwrap();
+    assert_eq!(imposed.scale_factor, upright.scale_factor);
+    assert_eq!(imposed.pdf_bytes.len(), upright.pdf_bytes.len());
 }

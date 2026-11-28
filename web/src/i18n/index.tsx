@@ -34,6 +34,20 @@ export function interpolate(template: string, params?: TemplateParams): string {
   });
 }
 
+// Building an Intl.NumberFormat costs far more than formatting with one, and long chapter lists
+// format thousands of numbers per render: keep one formatter per locale and fraction setting.
+const numberFormats = new Map<string, Intl.NumberFormat>();
+
+function numberFormat(locale: string, maxFractionDigits: number): Intl.NumberFormat {
+  const key = `${locale}|${maxFractionDigits}`;
+  let fmt = numberFormats.get(key);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat(locale, { maximumFractionDigits: maxFractionDigits });
+    numberFormats.set(key, fmt);
+  }
+  return fmt;
+}
+
 export interface I18nContextValue {
   locale: string;
   dir: 'ltr' | 'rtl';
@@ -113,8 +127,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   );
 
   const formatNumber = useCallback(
-    (value: number, maxFractionDigits = 1) =>
-      new Intl.NumberFormat(locale, { maximumFractionDigits: maxFractionDigits }).format(value),
+    (value: number, maxFractionDigits = 1) => numberFormat(locale, maxFractionDigits).format(value),
     [locale],
   );
 

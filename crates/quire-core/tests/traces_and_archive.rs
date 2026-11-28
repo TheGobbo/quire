@@ -380,3 +380,93 @@ fn archive_embeds_only_referenced_user_fonts_and_assets_and_rejects_unsafe_paths
         "unexpected error: {path_err}"
     );
 }
+
+#[test]
+fn archive_embedded_fonts_are_evicted_when_another_project_replaces_the_book() {
+    let Some(font_bytes) = common::load_test_font_bytes() else {
+        return;
+    };
+    let one_chapter_work = |title: &str| Work {
+        metadata: WorkMetadata {
+            title: title.into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![Block::Paragraph(vec![Inline::Text("Body text.".into())])],
+            children: Vec::new(),
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    struct WorkImporter(Work);
+    impl Importer for WorkImporter {
+        fn format_id(&self) -> &'static str {
+            "mock"
+        }
+        fn can_import(&self, _: &str, _: &[u8]) -> bool {
+            true
+        }
+        fn import(&self, _: &[u8]) -> Result<Work, ImportError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    // Book A embeds a user font that its typography references.
+    let mut author = QuireSession::new();
+    author.add_user_font_bytes("BookAFace.ttf", font_bytes);
+    let book_a_family = author.font_families()[0].clone();
+    let book_a_plain = export_project_archive(&Project::from_work(one_chapter_work("A"))).unwrap();
+    author.load_project_archive(&book_a_plain).unwrap();
+    author
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some(book_a_family.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let book_a = author.export_project_archive().unwrap();
+    let book_b = export_project_archive(&Project::from_work(one_chapter_work("B"))).unwrap();
+    let has_book_a_font = |s: &QuireSession| {
+        s.font_families()
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case(&book_a_family))
+    };
+
+    let mut session = QuireSession::new();
+    session.load_project_archive(&book_a).unwrap();
+    assert!(has_book_a_font(&session), "Book A's embedded font loads");
+
+    // Loading another archive evicts Book A's font, and Book B's export doesn't carry it.
+    session.load_project_archive(&book_b).unwrap();
+    assert!(
+        !has_book_a_font(&session),
+        "Book A's embedded font must not leak into Book B"
+    );
+    let book_b_export = session.export_project_archive().unwrap();
+    assert!(
+        import_project_archive(&book_b_export)
+            .unwrap()
+            .custom_fonts
+            .is_empty()
+    );
+
+    // Importing a source file evicts it as well.
+    session.load_project_archive(&book_a).unwrap();
+    assert!(has_book_a_font(&session));
+    session
+        .import_source(&WorkImporter(one_chapter_work("C")), b"")
+        .unwrap();
+    assert!(!has_book_a_font(&session));
+
+    // A font in the user's own library is not evicted on project change.
+    let mut library_session = QuireSession::new();
+    library_session.add_user_font_bytes("Library.ttf", common::load_test_font_bytes().unwrap());
+    library_session.load_project_archive(&book_a).unwrap();
+    library_session.load_project_archive(&book_b).unwrap();
+    assert!(has_book_a_font(&library_session));
+}

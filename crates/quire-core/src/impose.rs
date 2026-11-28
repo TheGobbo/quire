@@ -636,6 +636,66 @@ pub enum BlankPlacement {
     AllAtFront,
 }
 
+/// Quarter turn applied to every imported source PDF page before it is scaled and placed in its
+/// sheet cell (for example a landscape calendar or top-bound pad on a portrait cell).
+///
+/// The turn is composed after the page's own `/Rotate` (the page is first shown as a PDF viewer
+/// shows it) and before the automatic 180° turns for head-to-head rows and back sides.
+///
+/// Odd and even refer to the 1-based page number in the source PDF, not to the position inside
+/// `page_range`: `page_range` only selects pages and never renumbers them, so a test print of
+/// pages `5-8` turns each page the same way as the full book.
+///
+/// Applies to PDF sources only. EPUB-typeset pages are always typeset upright and the session
+/// ignores this value for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceRotation {
+    /// Place pages as they are (default).
+    #[default]
+    None,
+    /// Turn every page 90° clockwise.
+    Cw90,
+    /// Turn every page 90° counter-clockwise.
+    Ccw90,
+    /// Turn odd pages 90° clockwise and even pages 90° counter-clockwise.
+    OddCwEvenCcw,
+    /// Turn odd pages 90° counter-clockwise and even pages 90° clockwise.
+    OddCcwEvenCw,
+}
+
+impl SourceRotation {
+    /// Quarter turns (`1` = 90° clockwise, `-1` = 90° counter-clockwise, `0` = none) for a
+    /// 1-based source PDF page number.
+    pub fn quarter_turns_for_page(self, source_page_1based: usize) -> i8 {
+        let odd = source_page_1based % 2 == 1;
+        match self {
+            Self::None => 0,
+            Self::Cw90 => 1,
+            Self::Ccw90 => -1,
+            Self::OddCwEvenCcw => {
+                if odd {
+                    1
+                } else {
+                    -1
+                }
+            }
+            Self::OddCcwEvenCw => {
+                if odd {
+                    -1
+                } else {
+                    1
+                }
+            }
+        }
+    }
+
+    /// Whether every page is turned a quarter, so its width and height swap on the sheet.
+    pub fn swaps_dimensions(self) -> bool {
+        self != Self::None
+    }
+}
+
 /// Physical imposition specification (defaults to A4 duplex → A5 folio 16-page signatures).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImpositionSpec {
@@ -704,9 +764,21 @@ pub struct ImpositionSpec {
     /// Optional 1-based source page range filter for test prints or reprints (e.g. `"1-16"` or `"1-8, 25-32"`).
     #[serde(default)]
     pub page_range: Option<String>,
+    /// Quarter turn applied to imported PDF source pages before placement (ignored for EPUB).
+    #[serde(default)]
+    pub source_rotation: SourceRotation,
 }
 
 impl ImpositionSpec {
+    /// Size of a source page as it lands on the sheet after `source_rotation`.
+    pub fn placed_source_dims<T: Copy>(&self, width: T, height: T) -> (T, T) {
+        if self.source_rotation.swaps_dimensions() {
+            (height, width)
+        } else {
+            (width, height)
+        }
+    }
+
     /// Returns `(avail_w_mm, avail_h_mm)` printable space for a single imposed page cell.
     pub fn cell_available_mm(&self) -> (f64, f64) {
         let (cols, rows) = self.format.grid_dims();
@@ -858,6 +930,7 @@ impl Default for ImpositionSpec {
             front_flyleaves: 0,
             back_flyleaves: 0,
             page_range: None,
+            source_rotation: SourceRotation::None,
         }
     }
 }
@@ -1787,6 +1860,18 @@ pub fn impose_loaded_pdf_with_options(
 
     let back_rotate_180 = spec.back_needs_180_rotation();
 
+    // Marks on a side with no page (a fully blank sheet side) still follow the trimmed page,
+    // so sewing stations and trim ticks line up with every other signature.
+    let (ref_placed_w, ref_placed_h) =
+        forms_by_source
+            .values()
+            .next()
+            .map_or((avail_w, avail_h), |f| {
+                let (fw, fh) = spec.placed_source_dims(f.width_pt, f.height_pt);
+                let scale = compute_placement_scale(fw, fh, avail_w, avail_h, spec.scaling_mode);
+                (fw * scale, fh * scale)
+            });
+
     for side in &sides {
         let mut xobjects = Dictionary::new();
         let mut ops = String::with_capacity(512);
@@ -1819,8 +1904,8 @@ pub fn impose_loaded_pdf_with_options(
             let _ = writeln!(ops, "1 0 0 1 {:.4} {:.4} cm", off_x, off_y);
         }
 
-        let mut placed_w = avail_w;
-        let mut placed_h = avail_h;
+        let mut placed_w = ref_placed_w;
+        let mut placed_h = ref_placed_h;
 
         for (cell_idx, cell) in side.cells.iter().enumerate() {
             let Some(logical_idx) = cell.page else {
@@ -1841,23 +1926,19 @@ pub fn impose_loaded_pdf_with_options(
             };
             xobjects.set(xobj_name.as_bytes(), Object::Reference(f.xobj_id));
 
-            let scale = compute_placement_scale(
-                f.width_pt,
-                f.height_pt,
-                avail_w,
-                avail_h,
-                spec.scaling_mode,
-            );
+            let turns = spec.source_rotation.quarter_turns_for_page(src_idx + 1);
+            let (src_w, src_h) = spec.placed_source_dims(f.width_pt, f.height_pt);
+            let scale = compute_placement_scale(src_w, src_h, avail_w, avail_h, spec.scaling_mode);
             if scale < min_scale {
                 min_scale = scale;
-                scaled_src_dims = Some((f.width_pt / MM_TO_PT, f.height_pt / MM_TO_PT));
+                scaled_src_dims = Some((src_w / MM_TO_PT, src_h / MM_TO_PT));
             }
             if reported_scale.is_none() || scale < reported_scale.unwrap_or(f64::INFINITY) {
                 reported_scale = Some(scale);
             }
 
-            let w = f.width_pt * scale;
-            let h = f.height_pt * scale;
+            let w = src_w * scale;
+            let h = src_h * scale;
             placed_w = w;
             placed_h = h;
 
@@ -1906,7 +1987,24 @@ pub fn impose_loaded_pdf_with_options(
                 cell_h
             };
 
-            if cell.rotate_180 {
+            if turns != 0 {
+                let [a, b, c, d, tx, ty] =
+                    placement_matrix(turns, f.width_pt, f.height_pt, scale, cell.rotate_180, w, h);
+                let _ = writeln!(
+                    ops,
+                    "q {:.4} {:.4} {:.4} {:.4} re W n {:.6} {:.6} {:.6} {:.6} {:.4} {:.4} cm /{xobj_name} Do Q",
+                    clip_x,
+                    clip_y,
+                    cell_w,
+                    cell_h,
+                    a,
+                    b,
+                    c,
+                    d,
+                    px0 + tx,
+                    py0 + ty
+                );
+            } else if cell.rotate_180 {
                 let _ = writeln!(
                     ops,
                     "q {:.4} {:.4} {:.4} {:.4} re W n {:.6} 0 0 {:.6} {:.4} {:.4} cm /{xobj_name} Do Q",
@@ -2630,6 +2728,39 @@ fn pdf_escape_literal(s: &str) -> String {
         }
     }
     out
+}
+
+/// Matrix that places a `form_w × form_h` source Form XObject into a `placed_w × placed_h` box at
+/// the origin: a quarter turn (`turns`: `1` clockwise, `-1` counter-clockwise), then `scale`, then
+/// the cell's optional 180° head-to-head turn. The caller adds the box origin to the translation.
+fn placement_matrix(
+    turns: i8,
+    form_w: f64,
+    form_h: f64,
+    scale: f64,
+    rotate_180: bool,
+    placed_w: f64,
+    placed_h: f64,
+) -> [f64; 6] {
+    // Quarter turn into a box of the swapped size (form units).
+    let turn: [f64; 6] = match turns {
+        1 => [0.0, -1.0, 1.0, 0.0, 0.0, form_w],
+        -1 => [0.0, 1.0, -1.0, 0.0, form_h, 0.0],
+        _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    };
+    let scaled = turn.map(|v| v * scale);
+    if rotate_180 {
+        [
+            -scaled[0],
+            -scaled[1],
+            -scaled[2],
+            -scaled[3],
+            placed_w - scaled[4],
+            placed_h - scaled[5],
+        ]
+    } else {
+        scaled
+    }
 }
 
 fn compute_placement_scale(

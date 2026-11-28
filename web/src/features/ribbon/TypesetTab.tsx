@@ -14,7 +14,6 @@ import type {
   TocStyle,
 } from '@/client/types';
 import { useI18n } from '@/i18n';
-import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
 import { useStudio } from '@/state/studioStore';
 import {
   QBadge,
@@ -788,7 +787,7 @@ export function TypesetTab() {
     localAssets,
     compileState,
     diagnostics,
-    tourStep,
+    busyLabel,
     bookOptionsOpen,
     setBookOptionsOpen,
     setAssetsOpen,
@@ -796,7 +795,6 @@ export function TypesetTab() {
     updateTypography,
     compileActiveVolume,
   } = useStudio();
-  const oversize = useOversizeInfo() !== null;
   const [customTrimForced, setCustomTrimForced] = useState(false);
   const [previewMode, setPreviewMode] = useState<PreviewTab>('chapter');
   const bookHasGroups = Boolean(structure && hasBookContainers(structure.tree));
@@ -813,14 +811,15 @@ export function TypesetTab() {
     ]),
   ).sort();
 
-  const matchedTrimPreset =
-    TRIM_PRESETS.find(
-      (p) =>
-        layout &&
-        Math.abs(p.w - layout.trim_width_mm) < 0.6 &&
-        Math.abs(p.h - layout.trim_height_mm) < 0.6,
-    )?.id ?? 'custom';
-  const currentTrimPreset = customTrimForced ? 'custom' : matchedTrimPreset;
+  const matchedTrimPreset = !layout
+    ? 'a5'
+    : (TRIM_PRESETS.find(
+        (p) =>
+          Math.abs(p.w - layout.trim_width_mm) < 0.6 &&
+          Math.abs(p.h - layout.trim_height_mm) < 0.6,
+      )?.id ?? 'custom');
+  // Unloaded layout always reads as A5, so the idle ribbon never shows Custom W/H inputs.
+  const currentTrimPreset = customTrimForced && layout ? 'custom' : matchedTrimPreset;
 
   return (
     <>
@@ -834,10 +833,10 @@ export function TypesetTab() {
               value={currentTrimPreset}
               disabled={disabled}
               testId="select-trim-preset"
-              minWidth={136}
+              fitOptions
               options={[
                 ...TRIM_PRESETS.map((p) => ({ value: p.id, label: p.label })),
-                { value: 'custom', label: 'Custom mm' },
+                { value: 'custom', label: t('common.customMm') },
               ]}
               onChange={(id) => {
                 if (id === 'custom') {
@@ -861,7 +860,6 @@ export function TypesetTab() {
                   max={500}
                   step={1}
                   unit="W"
-                  width={40}
                   disabled={disabled}
                   testId="input-trim-width"
                   onChange={(v) => void updateTypography({ trim_width_mm: v })}
@@ -874,7 +872,6 @@ export function TypesetTab() {
                   max={600}
                   step={1}
                   unit="H"
-                  width={40}
                   disabled={disabled}
                   testId="input-trim-height"
                   onChange={(v) => void updateTypography({ trim_height_mm: v })}
@@ -893,7 +890,6 @@ export function TypesetTab() {
                 max={60}
                 step={0.5}
                 unit="In"
-                width={36}
                 disabled={disabled}
                 testId="input-margin-inner"
                 onChange={(v) => void updateTypography({ margin_inner_mm: v })}
@@ -906,7 +902,6 @@ export function TypesetTab() {
                 max={60}
                 step={0.5}
                 unit="Out"
-                width={36}
                 disabled={disabled}
                 testId="input-margin-outer"
                 onChange={(v) => void updateTypography({ margin_outer_mm: v })}
@@ -921,7 +916,6 @@ export function TypesetTab() {
                 max={60}
                 step={0.5}
                 unit="Top"
-                width={36}
                 disabled={disabled}
                 testId="input-margin-top"
                 onChange={(v) => void updateTypography({ margin_top_mm: v })}
@@ -934,7 +928,6 @@ export function TypesetTab() {
                 max={60}
                 step={0.5}
                 unit="Bot"
-                width={36}
                 disabled={disabled}
                 testId="input-margin-bottom"
                 onChange={(v) => void updateTypography({ margin_bottom_mm: v })}
@@ -967,7 +960,6 @@ export function TypesetTab() {
                 max={24}
                 step={0.5}
                 unit="pt"
-                width={36}
                 disabled={disabled}
                 testId="input-font-size"
                 onChange={(font_size_pt) => {
@@ -996,7 +988,6 @@ export function TypesetTab() {
                 max={36}
                 step={0.5}
                 unit="ld"
-                width={36}
                 disabled={disabled}
                 testId="input-leading"
                 onChange={(leading_pt) => void updateTypography({ leading_pt })}
@@ -1009,7 +1000,6 @@ export function TypesetTab() {
                 max={5}
                 step={0.2}
                 unit="em"
-                width={34}
                 disabled={disabled}
                 testId="input-indent"
                 onChange={(indent_em) => void updateTypography({ indent_em })}
@@ -1047,11 +1037,6 @@ export function TypesetTab() {
               onChange={(widow_orphan_control) => void updateTypography({ widow_orphan_control })}
             />
           </div>
-        </QToolbarGroup>
-
-        <QToolbarSeparator />
-
-        <QToolbarGroup label={t('typeset.group.book')} disabled={disabled}>
           <QButton
             variant="ribbon"
             icon={<SlidersHorizontal size={17} />}
@@ -1068,10 +1053,10 @@ export function TypesetTab() {
 
         <QToolbarGroup label={t('typeset.group.compile')} disabled={disabled} pinned>
           <QButton
-            variant={diagnostics || tourStep !== null || oversize ? 'ribbon' : 'ribbonPrimary'}
+            variant="ribbonPrimary"
             icon={<Play size={15} />}
             title={t('tip.compileBook')}
-            disabled={disabled}
+            disabled={disabled || busyLabel !== null}
             busy={compileState === 'compiling'}
             testId="ribbon-compile-book"
             onClick={compileActiveVolume}
@@ -1301,7 +1286,7 @@ export function TypesetTab() {
                     <div className={styles.formRow} style={{ alignItems: 'flex-start' }}>
                       <QNumberInput
                         label="Lines"
-                        title="Number of body text lines spanned by the drop cap (2–5)"
+                        title={t('bookOpt.dropCapLinesHint')}
                         value={layout.drop_cap.lines}
                         min={2}
                         max={5}
@@ -1318,7 +1303,7 @@ export function TypesetTab() {
                       />
                       <QNumberInput
                         label="Gap"
-                        title="Horizontal spacing between the drop cap and adjacent body text"
+                        title={t('bookOpt.dropCapGapHint')}
                         value={layout.drop_cap.gap_mm}
                         min={0}
                         max={8}
@@ -1341,7 +1326,7 @@ export function TypesetTab() {
                 {layout.drop_cap.mode === 'typographic' && (
                   <QSelect
                     label="Drop cap font"
-                    title="Optional display font for typographic drop caps"
+                    title={t('bookOpt.dropCapFontHint')}
                     value={layout.drop_cap.font_family ?? '__body__'}
                     onChange={(val) => {
                       if (layout.drop_cap.mode !== 'typographic') return;
@@ -1382,7 +1367,7 @@ export function TypesetTab() {
                   {layout.scene_break_asset ? (
                     <QNumberInput
                       label="Ornament height"
-                      title="Printed height of the scene-break ornament image in mm (4–35 mm; default 10 mm)"
+                      title={t('bookOpt.ornamentHeightHint')}
                       value={layout.scene_break_height_mm ?? 10}
                       min={4}
                       max={35}
@@ -1463,7 +1448,7 @@ export function TypesetTab() {
                   />
                   <QSwitch
                     label="End-of-Volume page"
-                    title="Append a closing page on a fresh recto page after the last chapter (e.g. End of Book 1)"
+                    title={t('bookOpt.endPageHint')}
                     checked={Boolean(layout.include_end_page)}
                     testId="switch-end-page"
                     onChange={(include_end_page) => {
@@ -1477,14 +1462,14 @@ export function TypesetTab() {
                     variant="secondary"
                     size="xs"
                     icon={<Sparkles size={12} />}
-                    title="Edit text or attach external full-page artwork (PNG, JPEG, SVG) for Title, Book Divider, or End-of-Volume pages"
+                    title={t('bookOpt.customPagesHint')}
                     testId="book-options-customize-pages"
                     onClick={() => {
                       setBookOptionsOpen(false);
                       setPageDesignTarget({ kind: 'title_page' });
                     }}
                   >
-                    Customize Title, Divider & End Pages…
+                    {t('bookOpt.customizePages')}
                   </QButton>
                 </div>
 
@@ -1492,7 +1477,7 @@ export function TypesetTab() {
                   <div className={styles.formGrid}>
                     <QInput
                       label={t('typeset.tocTitle')}
-                      title="Heading printed above Table of Contents"
+                      title={t('bookOpt.tocTitleHint')}
                       value={toc.title}
                       testId="input-toc-title"
                       onChange={(title) => {
@@ -1502,7 +1487,7 @@ export function TypesetTab() {
                     />
                     <QSelect<TocStyle>
                       label={t('typeset.tocStyle')}
-                      title="Visual style of Table of Contents entries"
+                      title={t('bookOpt.tocStyleHint')}
                       value={toc.style}
                       testId="select-toc-style"
                       onChange={(style) => {
@@ -1517,7 +1502,7 @@ export function TypesetTab() {
                     />
                     <QSelect<string>
                       label={t('typeset.tocDepth')}
-                      title="Heading hierarchy levels listed in the Table of Contents (Level 1 entries print bold when depth ≥ 2 in grouped books)"
+                      title={t('bookOpt.tocDepthHint')}
                       value={String(toc.depth)}
                       testId="select-toc-depth"
                       onChange={(val) => {

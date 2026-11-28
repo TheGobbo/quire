@@ -25,7 +25,7 @@ const TABS: { id: RibbonTabId; label: MessageKey }[] = [
  */
 export function Ribbon() {
   const { t } = useI18n();
-  const { ribbonTab, ribbonCollapsed, isPdfProject, setRibbonTab, setRibbonCollapsed } =
+  const { structure, ribbonTab, ribbonCollapsed, isPdfProject, setRibbonTab, setRibbonCollapsed } =
     useStudio();
   // True when the first click of the current gesture expanded the ribbon, so the double-click
   // that completes the same gesture must not fold it again.
@@ -46,23 +46,32 @@ export function Ribbon() {
         <TopBarStart />
         <QTabsList ariaLabel="Ribbon tabs">
           {TABS.map((tab) => {
+            // Without a book only File has anything to act on.
+            const noBook = !structure && tab.id !== 'file';
             const pdfDisabled =
               isPdfProject &&
               (tab.id === 'structure' || tab.id === 'edit' || tab.id === 'typeset');
+            const disabled = noBook || pdfDisabled;
             return (
               <QTabsTab
                 key={tab.id}
                 value={tab.id}
-                disabled={pdfDisabled}
+                disabled={disabled}
                 testId={`ribbon-tab-${tab.id}`}
-                title={pdfDisabled ? t('ribbon.pdfOnlyEpub') : t('ribbon.toggleHint')}
+                title={
+                  noBook
+                    ? undefined
+                    : pdfDisabled
+                      ? t('ribbon.pdfOnlyEpub')
+                      : t('ribbon.toggleHint')
+                }
                 onClick={(clickCount) => {
-                  if (pdfDisabled || clickCount > 1) return;
+                  if (disabled || clickCount > 1) return;
                   gestureExpanded.current = ribbonCollapsed;
                   if (ribbonCollapsed) setRibbonCollapsed(false);
                 }}
                 onDoubleClick={() => {
-                  if (pdfDisabled) return;
+                  if (disabled) return;
                   if (gestureExpanded.current) {
                     gestureExpanded.current = false;
                     return;
@@ -99,7 +108,7 @@ export function Ribbon() {
           type="button"
           className={styles.ribbonCollapse}
           aria-label={t('ribbon.collapse')}
-          title={t('ribbon.collapse')}
+          data-q-tip={t('ribbon.collapse')}
           data-testid="ribbon-collapse"
           onClick={() => setRibbonCollapsed(true)}
         >

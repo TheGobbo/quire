@@ -39,7 +39,7 @@ export function QNumberInput({
   width,
 }: QNumberInputProps) {
   const id = useId();
-  const tipText = title ?? ariaLabel ?? label;
+  const tipText = title ?? undefined;
   return (
     <NumberInput
       value={value}

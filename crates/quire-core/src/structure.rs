@@ -221,11 +221,48 @@ pub fn update_node_metadata(
     Ok(changed)
 }
 
+/// Picks the existing volume whose settings the new book at `new_idx` inherits: the one sharing
+/// the most chapters with it, so deleting or reordering books never moves one book's settings
+/// onto another. Both halves of a split volume inherit from it. Ties go to a matching title and
+/// subtitle, then to the nearer position. With no shared chapters, the volume at the same
+/// position is used; the caller falls back to the first volume when there is none.
+fn inherited_volume_index(
+    prev_volumes: &[PhysicalBook],
+    prev_leaves: &[HashSet<NodeId>],
+    new_idx: usize,
+    title: &str,
+    subtitle: Option<&str>,
+    new_leaves: &[NodeId],
+) -> Option<usize> {
+    let name_score = |v: &PhysicalBook| {
+        let title_eq = v.title == title;
+        u8::from(title_eq) * 2 + u8::from(title_eq && v.subtitle.as_deref() == subtitle)
+    };
+    let overlap_best = prev_leaves
+        .iter()
+        .enumerate()
+        .map(|(i, leaves)| {
+            let overlap = new_leaves.iter().filter(|id| leaves.contains(id)).count();
+            (i, overlap)
+        })
+        .filter(|&(_, overlap)| overlap > 0)
+        .max_by_key(|&(i, overlap)| {
+            (
+                overlap,
+                name_score(&prev_volumes[i]),
+                std::cmp::Reverse(i.abs_diff(new_idx)),
+            )
+        })
+        .map(|(i, _)| i);
+    overlap_best.or_else(|| (new_idx < prev_volumes.len()).then_some(new_idx))
+}
+
 /// Replaces the project's physical book partition while:
 /// - expanding any container (`Volume`/`Part`/`Book`) IDs into their constituent content nodes,
 /// - rejecting empty titles, duplicate/overlapping node IDs, and out-of-reading-order splits,
 /// - warning when non-boilerplate chapters are omitted from all physical books,
-/// - preserving each existing volume's layout, imposition, TOC, and caliper settings by index.
+/// - carrying layout, imposition, TOC, and caliper settings over from the existing volume each
+///   new book shares the most chapters with (see `inherited_volume_index`).
 pub fn set_physical_splits(
     project: &mut Project,
     specs: Vec<PhysicalSplitSpec>,
@@ -243,6 +280,17 @@ pub fn set_physical_splits(
         .collect();
 
     let prev_volumes = &project.volumes;
+    let prev_leaves: Vec<HashSet<NodeId>> = prev_volumes
+        .iter()
+        .map(|v| {
+            project
+                .work
+                .expand_node_ids(&v.node_ids)
+                .unwrap_or_else(|_| v.node_ids.clone())
+                .into_iter()
+                .collect()
+        })
+        .collect();
     let fallback_layout = prev_volumes
         .first()
         .map(|v| v.layout.clone())
@@ -325,7 +373,15 @@ pub fn set_physical_splits(
             prev_book_last_pos = Some(last_p);
         }
 
-        let prev = prev_volumes.get(idx);
+        let prev = inherited_volume_index(
+            prev_volumes,
+            &prev_leaves,
+            idx,
+            &spec.title,
+            spec.subtitle.as_deref(),
+            &expanded_ids,
+        )
+        .map(|i| &prev_volumes[i]);
         let mut toc = match spec.toc {
             Some(explicit_toc) => {
                 explicit_toc.validate()?;

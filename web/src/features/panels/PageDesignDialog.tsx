@@ -2,6 +2,7 @@ import { BookOpen, Image as ImageIcon, Trash2, Upload } from '@/ui/icons';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeSummary } from '@/client/types';
 import styles from '@/components/studio.module.css';
+import { useI18n } from '@/i18n';
 import { type PageDesignTarget, useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput, QSelect, QSeparator, QSwitch } from '@/ui';
 
@@ -288,6 +289,7 @@ function PageDesignTextForm({
 }
 
 export function PageDesignDialog() {
+  const { t } = useI18n();
   const {
     structure,
     volumeSettings,
@@ -520,7 +522,7 @@ export function PageDesignDialog() {
                 testId="page-design-upload-artwork"
                 onClick={() => fileInputRef.current?.click()}
               >
-                Import artwork…
+                {t('pageDesign.importArtwork')}
               </QButton>
               {currentAssetId && (
                 <QButton

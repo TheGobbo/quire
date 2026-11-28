@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 
 test.describe('Studio Shell, Theme & Explicit Updates', () => {
   test('boots with zero background phone-home, toggles theme, checks CalVer updates, and renders /download', async ({

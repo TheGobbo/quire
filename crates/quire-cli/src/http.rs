@@ -363,8 +363,8 @@ pub fn run_http_server(opts: HttpServerOptions) -> Result<(), String> {
     }
 
     while !shutdown.load(Ordering::Relaxed) {
-        let mut stream = match listener.accept() {
-            Ok((s, _)) => s,
+        let (mut stream, peer) = match listener.accept() {
+            Ok(accepted) => accepted,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(8));
                 continue;
@@ -394,7 +394,7 @@ pub fn run_http_server(opts: HttpServerOptions) -> Result<(), String> {
             let _guard = ConnGuard {
                 state: Arc::clone(&st),
             };
-            let _ = handle_connection(stream, &st);
+            let _ = handle_connection(stream, peer.ip(), &st);
         });
     }
 
@@ -416,7 +416,17 @@ pub fn detect_lan_ipv4() -> Option<IpAddr> {
     (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
 }
 
-fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result<(), String> {
+/// True when the TCP peer is this machine (127.0.0.0/8, `::1`, or IPv4-mapped loopback on a
+/// dual-stack socket). Based on the socket peer address, never on client-supplied headers.
+fn is_loopback_peer(peer_ip: IpAddr) -> bool {
+    peer_ip.to_canonical().is_loopback()
+}
+
+fn handle_connection(
+    mut stream: TcpStream,
+    peer_ip: IpAddr,
+    state: &Arc<HttpAppState>,
+) -> Result<(), String> {
     let header_deadline = Instant::now() + HEADER_READ_DEADLINE;
     let _ = stream.set_read_timeout(Some(HEADER_READ_DEADLINE));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
@@ -565,6 +575,9 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
         .set_read_timeout(Some(Duration::from_secs(30)));
 
     let endpoints = &state.endpoints;
+    // Host-only controls stay available to the machine running `quire serve --lan`, but not to
+    // other devices on the LAN.
+    let can_override_compile_limit = !endpoints.lan_enabled || is_loopback_peer(peer_ip);
     // Validate Host header to prevent DNS rebinding against loopback servers and malformed Host values.
     if let Some(h) = host_header.as_deref() {
         match validate_host_header(h, endpoints) {
@@ -779,6 +792,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
                 "version": QUIRE_VERSION,
                 "ui_embedded": embedded_ui::has_ui(),
                 "can_shutdown": !endpoints.lan_enabled,
+                "can_override_compile_limit": can_override_compile_limit,
                 "custom_theme_css_present": theme_present,
                 "custom_theme_css_path": (!endpoints.lan_enabled).then(|| theme_path.display().to_string()),
                 "bind_addr": endpoints.bind_addr,
@@ -1036,11 +1050,11 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) -> Result
             )
         }
         ("POST", "/api/compile-limit") => {
-            if endpoints.lan_enabled {
+            if !can_override_compile_limit {
                 return write_json(
                     &mut stream,
                     "403 Forbidden",
-                    &json!({ "error": "compile-limit override is disabled in --lan mode" }),
+                    &json!({ "error": "Compile-limit override is restricted to the host machine in --lan mode." }),
                     None,
                     cors_origin,
                 );
@@ -2243,12 +2257,22 @@ mod tests {
     }
 
     fn send_raw_http(state: &Arc<HttpAppState>, raw_req: &str) -> String {
+        send_raw_http_from(state, None, raw_req)
+    }
+
+    /// Sends `raw_req` over a real loopback socket. `peer_override` substitutes the peer IP the
+    /// handler sees, so tests can exercise how the server treats remote LAN clients.
+    fn send_raw_http_from(
+        state: &Arc<HttpAppState>,
+        peer_override: Option<IpAddr>,
+        raw_req: &str,
+    ) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let st = Arc::clone(state);
         let srv_handle = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            handle_connection(stream, &st).unwrap();
+            let (stream, peer) = listener.accept().unwrap();
+            handle_connection(stream, peer_override.unwrap_or(peer.ip()), &st).unwrap();
         });
         let mut client = TcpStream::connect(addr).unwrap();
         client.write_all(raw_req.as_bytes()).unwrap();
@@ -2473,6 +2497,106 @@ mod tests {
         assert!(!prefers_json_over_html(None));
 
         let _ = fs::remove_file(&tmp_theme);
+    }
+
+    fn test_endpoints(lan_enabled: bool) -> ServerEndpoints {
+        if lan_enabled {
+            ServerEndpoints {
+                bind_addr: "0.0.0.0:7420".into(),
+                port: 7420,
+                lan_enabled: true,
+                lan_host: Some("192.168.1.10".into()),
+                auth_token: None,
+                local_mcp_url: "http://127.0.0.1:7420/mcp".into(),
+                lan_mcp_url: Some("http://192.168.1.10:7420/mcp".into()),
+            }
+        } else {
+            ServerEndpoints {
+                bind_addr: "127.0.0.1:7420".into(),
+                port: 7420,
+                lan_enabled: false,
+                lan_host: None,
+                auth_token: None,
+                local_mcp_url: "http://127.0.0.1:7420/mcp".into(),
+                lan_mcp_url: None,
+            }
+        }
+    }
+
+    #[test]
+    fn compile_limit_override_is_host_only_in_lan_mode() {
+        let remote_peer: IpAddr = "192.168.1.42".parse().unwrap();
+        let mapped_loopback: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
+        assert!(is_loopback_peer(mapped_loopback));
+        assert!(!is_loopback_peer(remote_peer));
+
+        let post_limit = |state: &Arc<HttpAppState>, peer: Option<IpAddr>, host: &str| {
+            let (sid, _) = state.create_session().ok().unwrap();
+            let body = r#"{"max_pages":1200}"#;
+            send_raw_http_from(
+                state,
+                peer,
+                &format!(
+                    "POST /api/compile-limit HTTP/1.1\r\nHost: {host}\r\nMcp-Session-Id: {sid}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                ),
+            )
+        };
+        let get_info = |state: &Arc<HttpAppState>, peer: Option<IpAddr>, host: &str| {
+            send_raw_http_from(
+                state,
+                peer,
+                &format!("GET /api/info HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+            )
+        };
+
+        // (a) Loopback-only server: override allowed.
+        let loop_state = Arc::new(
+            HttpAppState::new(
+                test_endpoints(false),
+                false,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap(),
+        );
+        let loop_ok = post_limit(&loop_state, None, "127.0.0.1:7420");
+        assert!(loop_ok.starts_with("HTTP/1.1 200 OK"), "{loop_ok}");
+        assert!(loop_ok.contains("\"max_pages\":1200"));
+        let loop_info = get_info(&loop_state, None, "127.0.0.1:7420");
+        assert!(loop_info.contains("\"can_override_compile_limit\":true"));
+
+        let lan_state = Arc::new(
+            HttpAppState::new(
+                test_endpoints(true),
+                false,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap(),
+        );
+
+        // (b) --lan server, request from the host machine itself: override allowed.
+        let lan_local_ok = post_limit(&lan_state, None, "127.0.0.1:7420");
+        assert!(
+            lan_local_ok.starts_with("HTTP/1.1 200 OK"),
+            "{lan_local_ok}"
+        );
+        let lan_local_info = get_info(&lan_state, None, "127.0.0.1:7420");
+        assert!(lan_local_info.contains("\"lan_enabled\":true"));
+        assert!(lan_local_info.contains("\"can_override_compile_limit\":true"));
+
+        // (c) --lan server, request from another LAN device: 403, and /api/info says so.
+        let lan_remote = post_limit(&lan_state, Some(remote_peer), "192.168.1.10:7420");
+        assert!(
+            lan_remote.starts_with("HTTP/1.1 403 Forbidden"),
+            "{lan_remote}"
+        );
+        assert!(
+            lan_remote.contains(
+                "Compile-limit override is restricted to the host machine in --lan mode."
+            )
+        );
+        let lan_remote_info = get_info(&lan_state, Some(remote_peer), "192.168.1.10:7420");
+        assert!(lan_remote_info.contains("\"can_override_compile_limit\":false"));
     }
 
     #[test]

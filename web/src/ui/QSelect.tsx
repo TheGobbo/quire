@@ -29,6 +29,8 @@ export interface QSelectProps<T extends string = string> {
   title?: string;
   testId?: string;
   minWidth?: number;
+  /** Reserve the widest option's width, so picking a different option never reflows the row. */
+  fitOptions?: boolean;
 }
 
 export function QSelect<T extends string = string>({
@@ -43,6 +45,7 @@ export function QSelect<T extends string = string>({
   title,
   testId,
   minWidth,
+  fitOptions = false,
 }: QSelectProps<T>) {
   const items = options.map((opt) => ({
     value: opt.value,
@@ -51,7 +54,12 @@ export function QSelect<T extends string = string>({
   }));
 
   return (
-    <div className={styles.field} data-q-slot="select" data-q-tip={title ?? undefined}>
+    <div
+      className={styles.field}
+      data-q-slot="select"
+      data-disabled={disabled ? '' : undefined}
+      data-q-tip={title ?? undefined}
+    >
       <Select<T>
         value={value}
         items={items}
@@ -69,7 +77,17 @@ export function QSelect<T extends string = string>({
           className={`${styles.selectTrigger} ${compact ? styles.selectTriggerSm : ''}`}
           style={minWidth ? { minWidth } : undefined}
         >
-          <SelectValue placeholder={placeholder} className={styles.selectValue} />
+          {fitOptions ? (
+            <span className={styles.selectSizer}>
+              <SelectValue placeholder={placeholder} className={styles.selectValue} />
+              {/* Drawn from an attribute, so the reserved labels stay out of the trigger's text. */}
+              {options.map((opt) => (
+                <span key={opt.value} className={styles.selectSizerItem} data-label={opt.label} aria-hidden="true" />
+              ))}
+            </span>
+          ) : (
+            <SelectValue placeholder={placeholder} className={styles.selectValue} />
+          )}
           <ChevronDown size={13} aria-hidden="true" />
         </SelectTrigger>
         <SelectContent className={styles.selectContent} sideOffset={4}>

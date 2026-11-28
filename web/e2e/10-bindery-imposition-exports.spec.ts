@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
 import {
   expectValidPdfBuffer,
@@ -101,12 +101,11 @@ test.describe('Pass 3 — Bindery Marks, Test Print, Signatures Map Dialog & Bat
     );
 
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId('signature-plan-strip')).toBeVisible();
 
-    // Top bar stays compact (single row without inline 10-sig scrollbar) and opens dedicated XL dialog
-    await expect(page.getByTestId('sig-pill-1')).toHaveCount(0);
-    await expect(page.getByTestId('btn-open-signatures-dialog')).toContainText('Signatures (10)');
-    await page.getByTestId('btn-open-signatures-dialog').click();
+    // The Sheets view carries no signature strip; the Status Bar "N sigs" opens the XL Signatures Map
+    await expect(page.getByTestId('imposed-toolbar')).toBeVisible();
+    await expect(page.getByTestId('status-open-signatures-map')).toContainText('10 sigs');
+    await page.getByTestId('status-open-signatures-map').click();
 
     const sigDialog = page.getByTestId('signatures-dialog');
     await expect(sigDialog).toBeVisible();
@@ -141,8 +140,8 @@ test.describe('Pass 3 — Bindery Marks, Test Print, Signatures Map Dialog & Bat
     await page.getByTestId('input-page-range').fill('10-25');
     await page.getByTestId('btn-apply-page-range').click();
     await page.getByTestId('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
-    await expect(page.getByTestId('signature-plan-strip')).toContainText('Text (16)', { timeout: 20_000 });
-    await page.getByTestId('btn-open-signatures-dialog').click();
+    await page.getByTestId('ribbon-signatures-map').click();
+    await expect(page.getByTestId('sig-dialog-legend')).toContainText('Text (16)', { timeout: 20_000 });
     await expect(page.getByTestId('sig-dialog-row-1')).toContainText(/10–25/);
     await page.getByTestId('signatures-dialog').getByRole('button', { name: 'Close' }).click();
 
@@ -156,5 +155,50 @@ test.describe('Pass 3 — Bindery Marks, Test Print, Signatures Map Dialog & Bat
       page.getByTestId('btn-test-print-single').click(),
     ]);
     expectValidPdfBuffer(await readDownloadBuffer(pdfTestDl), 300);
+  });
+
+  test('Signatures and Duplex & Creep previews draw every nested bifolium of a quarto or octavo sheet', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1280, height: 800 });
+    await importPdfFromWelcome(page, 'ten-signatures.pdf', BIG_PDF_160, 'Ten Signature Compendium');
+    await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
+    await page.getByTestId('ribbon-tab-impose').click();
+
+    const dialog = page.getByTestId('impose-options-dialog');
+    // Fold lives on the ribbon, sheets per signature in Impose & Sewing Options.
+    const setFormat = async (name: RegExp, sheetsPerSig: string) => {
+      await page.getByTestId('select-impose-format').click();
+      await page.getByRole('option', { name }).click();
+      await expect(page.getByTestId('select-impose-format')).toContainText(name);
+      await page.getByTestId('ribbon-impose-options').click();
+      await expect(dialog).toBeVisible();
+      const sheets = page.getByTestId('input-sheets-per-sig');
+      await sheets.fill(sheetsPerSig);
+      await sheets.press('Enter');
+      await expect(sheets).toHaveValue(sheetsPerSig);
+    };
+    const gathering = page.getByTestId('impose-options-preview').locator('svg[data-drawn-bifolia]');
+    const creep = page.getByTestId('impose-preview-creep');
+
+    // Octavo, one sheet per signature: one printed sheet folds into 4 nested bifolia.
+    await setFormat(/Octavo/, '1');
+    await page.getByTestId('impose-preview-folding').click();
+    await expect(gathering).toHaveAttribute('data-bifolia-per-sheet', '4');
+    await expect(gathering).toHaveAttribute('data-drawn-sheets', '1');
+    await expect(gathering).toHaveAttribute('data-drawn-bifolia', '4');
+    await page.getByTestId('impose-preview-duplex').click();
+    await expect(creep).toHaveAttribute('data-bifolia-per-sheet', '4');
+    await expect(creep).toHaveAttribute('data-drawn-bifolia', '4');
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await expect(dialog).toBeHidden();
+
+    // Quarto, two sheets per signature: 2 sheets x 2 bifolia.
+    await setFormat(/Quarto/, '2');
+    await page.getByTestId('impose-preview-folding').click();
+    await expect(gathering).toHaveAttribute('data-bifolia-per-sheet', '2');
+    await expect(gathering).toHaveAttribute('data-drawn-sheets', '2');
+    await expect(gathering).toHaveAttribute('data-drawn-bifolia', '4');
+    await dialog.getByRole('button', { name: 'Close' }).click();
   });
 });

@@ -21,6 +21,8 @@ import type {
   QuireClient,
   RedoReport,
   ReplaceReport,
+  ReplaceTextOptions,
+  SmartTypographyOptions,
   RuntimeInfo,
   StructureReport,
   TypographyCleanReport,
@@ -74,6 +76,8 @@ export class WasmWorkerQuireClient implements QuireClient {
       customThemeCss: false,
       canShutdown: false,
       draftRecovery: true,
+      canOverrideCompileLimit: true,
+      lanEnabled: false,
     },
   };
 
@@ -276,21 +280,11 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('deleteBlocks', [nodeId, blockIndices]);
   }
 
-  replaceText(opts: {
-    scopeNodeIds?: number[];
-    find: string;
-    replace: string;
-    caseSensitive: boolean;
-    dryRun: boolean;
-    includeTitles: boolean;
-  }): Promise<ReplaceReport> {
+  replaceText(opts: ReplaceTextOptions): Promise<ReplaceReport> {
     return this.call('replaceText', [opts]);
   }
 
-  applySmartTypography(opts: {
-    scopeNodeIds?: number[];
-    dryRun: boolean;
-  }): Promise<TypographyCleanReport> {
+  applySmartTypography(opts: SmartTypographyOptions): Promise<TypographyCleanReport> {
     return this.call('applySmartTypography', [opts]);
   }
 

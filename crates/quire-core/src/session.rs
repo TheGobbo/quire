@@ -10,9 +10,9 @@ use zip::{CompressionMethod, ZipWriter};
 use crate::archive::{export_project_archive_with_stores, import_project_archive};
 use crate::diagnostics::{BookDiagnostics, analyze_pdf_document};
 use crate::edit::{
-    BoilerplateCandidate, ChapterView, EditBlockResult, ReplaceReport, TypographyCleanReport,
-    apply_smart_typography, delete_block, delete_blocks, detect_boilerplate, edit_block_text,
-    read_chapter, replace_text,
+    BoilerplateCandidate, ChapterView, EditBlockResult, ReplaceOptions, ReplaceReport,
+    SampleWindow, SmartTypographyOptions, TypographyCleanReport, apply_smart_typography,
+    delete_block, delete_blocks, detect_boilerplate, edit_block_text, read_chapter, replace_text,
 };
 use crate::error::SessionError;
 use crate::images::{ImageDiagnostic, inspect_image_with_caption, validate_image_bytes};
@@ -20,9 +20,9 @@ use crate::importer::Importer;
 use crate::impose::{
     BlankPlacement, DuplexMode, FlipEdge, ImposedResult, ImpositionFormat, ImpositionSpec,
     MarkLineStyle, MarkTone, PagePositioning, ScalingMode, SewingMarkStyle, SewingMarksMode,
-    extract_pdf_pages, generate_calibration_sheet_pdf, impose_loaded_pdf_with_options,
-    impose_pdf_with_options, imposition_plan_warnings, inspect_pdf, load_pdf_for_imposition,
-    parse_page_range, plan_signatures_for_document, sheet_size_slug,
+    SignaturePlan, SourceRotation, extract_pdf_pages, generate_calibration_sheet_pdf,
+    impose_loaded_pdf_with_options, impose_pdf_with_options, imposition_plan_warnings, inspect_pdf,
+    load_pdf_for_imposition, parse_page_range, plan_signatures_for_document, sheet_size_slug,
 };
 use crate::model::{
     AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition,
@@ -108,6 +108,19 @@ pub struct VolumeSettingsView {
     pub paper_caliper_mm: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Signature plan of the compiled book under the current imposition, from the compiled page
+    /// count. A PDF project always has one (its source page count is exact); an EPUB volume has
+    /// `None` until it is compiled, and callers then fall back to the estimate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compiled_signature_plan: Option<SignaturePlan>,
+    /// Spine thickness for `compiled_signature_plan` at the current paper caliper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compiled_spine_mm: Option<f64>,
+    /// The compiled book's diagnostics warnings with the imposition-dependent ones (page range,
+    /// custom signatures) refreshed for the current imposition. Same presence rule as
+    /// `compiled_signature_plan`; callers replace their compiled warnings with this list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compiled_warnings: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -257,6 +270,8 @@ pub struct ImpositionPatch {
     pub back_flyleaves: Option<usize>,
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
     pub page_range: Option<Option<String>>,
+    /// Quarter turn for imported PDF source pages (ignored for EPUB projects).
+    pub source_rotation: Option<SourceRotation>,
     pub paper_caliper_mm: Option<f64>,
 }
 
@@ -315,8 +330,15 @@ struct UserFontEntry {
 /// Zero duplicated domain logic across presentation layers.
 pub struct QuireSession {
     project: Option<Project>,
+    /// Every face Typst can use: `base_fonts` followed by `archive_fonts` of the active project.
     fonts: FontRegistry,
+    /// System, bundled, and user-library faces. These survive project replacement.
+    base_fonts: FontRegistry,
+    /// User-library fonts (host font folder or uploads). Embedded on export when referenced.
     user_fonts: BTreeMap<String, UserFontEntry>,
+    /// Fonts embedded in the active `.quire` archive that the user library does not already
+    /// hold. Evicted when another project replaces the active one.
+    archive_fonts: BTreeMap<String, UserFontEntry>,
     library: LazyHash<Library>,
     compiled_cache: BTreeMap<u32, CompiledBook>,
     memory_profile: MemoryProfile,
@@ -348,7 +370,9 @@ impl QuireSession {
         Self {
             project: None,
             fonts: FontRegistry::new(),
+            base_fonts: FontRegistry::new(),
             user_fonts: BTreeMap::new(),
+            archive_fonts: BTreeMap::new(),
             library: new_library(),
             compiled_cache: BTreeMap::new(),
             memory_profile: MemoryProfile::Balanced,
@@ -507,7 +531,9 @@ impl QuireSession {
     /// Registers a system or bundled fallback font (never embedded inside `.quire` archives).
     pub fn add_font_bytes(&mut self, bytes: Vec<u8>) -> usize {
         self.compiled_cache.clear();
-        let added = self.fonts.add_font_bytes(bytes);
+        let mut parsed = FontRegistry::new();
+        let added = parsed.add_font_bytes(bytes);
+        self.add_base_fonts(&parsed);
         if added > 0 {
             self.traces.record_ok(
                 "add_font_bytes",
@@ -522,7 +548,7 @@ impl QuireSession {
     /// (zero extra font buffer allocation across concurrent HTTP sessions; never embedded in `.quire`).
     pub fn add_shared_fonts(&mut self, shared: &FontRegistry) -> usize {
         self.compiled_cache.clear();
-        let added = self.fonts.extend_from(shared);
+        let added = self.add_base_fonts(shared);
         if added > 0 {
             self.traces.record_ok(
                 "add_shared_fonts",
@@ -535,10 +561,91 @@ impl QuireSession {
 
     /// Clears all loaded fonts (both user and shared system fonts) and invalidates compiled caches,
     /// allowing the host to reload the current font library cleanly after removing a user font.
+    /// Fonts embedded in the active project's archive stay registered.
     pub fn clear_fonts(&mut self) {
         self.compiled_cache.clear();
         self.user_fonts.clear();
-        self.fonts = FontRegistry::new();
+        self.base_fonts = FontRegistry::new();
+        self.rebuild_fonts();
+    }
+
+    /// Appends faces to the persistent base set and to the active registry. Shares the
+    /// `Arc`-backed font buffers, so no font bytes are copied.
+    fn add_base_fonts(&mut self, parsed: &FontRegistry) -> usize {
+        self.base_fonts.extend_from(parsed);
+        self.fonts.extend_from(parsed)
+    }
+
+    /// Rebuilds the active registry from the base set plus the active archive's fonts.
+    fn rebuild_fonts(&mut self) {
+        let mut fonts = self.base_fonts.clone();
+        for entry in self.archive_fonts.values() {
+            fonts.add_font_bytes(entry.bytes.clone());
+        }
+        self.fonts = fonts;
+    }
+
+    /// Each volume's containers continued from an earlier volume, keyed by volume id.
+    fn continuation_snapshot(project: &Project) -> Vec<(u32, BTreeSet<NodeId>)> {
+        project
+            .volumes
+            .iter()
+            .map(|v| (v.id, project.containers_continued_in(v.id)))
+            .collect()
+    }
+
+    /// Drops cached compiles of volumes whose continued containers differ from `before`.
+    fn evict_changed_continuations(&mut self, before: &[(u32, BTreeSet<NodeId>)]) {
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        for (vid, continued) in before {
+            if project.containers_continued_in(*vid) != *continued {
+                self.compiled_cache.remove(vid);
+            }
+        }
+    }
+
+    /// Makes `project` the active project. Fonts embedded in the previous archive are evicted,
+    /// and `embedded_fonts` (from the new archive, if any) are registered in their place.
+    fn replace_project(&mut self, project: Project, embedded_fonts: AssetStore) {
+        self.project = Some(project);
+        self.compiled_cache.clear();
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        if self.archive_fonts.is_empty() && embedded_fonts.items.is_empty() {
+            return;
+        }
+        self.archive_fonts.clear();
+        for (id, font_asset) in embedded_fonts.items {
+            // A font the user library already holds is used from there.
+            if self
+                .user_fonts
+                .values()
+                .any(|e| e.bytes == font_asset.bytes)
+                || self
+                    .archive_fonts
+                    .values()
+                    .any(|e| e.bytes == font_asset.bytes)
+            {
+                continue;
+            }
+            let mut probe = FontRegistry::new();
+            let (face_count, families_lower) =
+                probe.add_font_bytes_with_families(font_asset.bytes.clone());
+            if face_count > 0 {
+                self.archive_fonts.insert(
+                    id.0,
+                    UserFontEntry {
+                        mime: font_asset.mime,
+                        face_count,
+                        families_lower,
+                        bytes: font_asset.bytes,
+                    },
+                );
+            }
+        }
+        self.rebuild_fonts();
     }
 
     /// Registers a user-supplied font file (`.ttf`/`.otf`/`.ttc`). When exporting a `.quire`
@@ -569,8 +676,16 @@ impl QuireSession {
             return face_count;
         }
         self.compiled_cache.clear();
-        let (added, families_lower) = self.fonts.add_font_bytes_with_families(bytes.clone());
+        let mut parsed = FontRegistry::new();
+        let (added, families_lower) = parsed.add_font_bytes_with_families(bytes.clone());
+        self.add_base_fonts(&parsed);
         if added > 0 {
+            // The library now owns this font; drop the archive copy so its faces aren't doubled.
+            let archive_len = self.archive_fonts.len();
+            self.archive_fonts.retain(|_, e| e.bytes != bytes);
+            if self.archive_fonts.len() != archive_len {
+                self.rebuild_fonts();
+            }
             let mime = guess_font_mime(&name).to_string();
             self.user_fonts.insert(
                 name,
@@ -798,10 +913,7 @@ impl QuireSession {
         let input_bytes = bytes.len();
         let res = (|| {
             let work = importer.import(bytes)?;
-            self.project = Some(Project::from_work(work));
-            self.compiled_cache.clear();
-            self.undo_stack.clear();
-            self.redo_stack.clear();
+            self.replace_project(Project::from_work(work), AssetStore::default());
             self.inspect_structure(0, 40)
         })();
         self.record_result("import_source", &sw, res, |r| {
@@ -822,17 +934,15 @@ impl QuireSession {
         let input_bytes = bytes.len();
         let res = (|| {
             let inspected = inspect_pdf(&bytes, filename).map_err(SessionError::PdfImport)?;
-            self.project = Some(Project::from_pdf(
+            let project = Project::from_pdf(
                 inspected.title,
                 inspected.authors,
                 inspected.page_direction,
                 inspected.warnings,
                 inspected.info,
                 bytes,
-            ));
-            self.compiled_cache.clear();
-            self.undo_stack.clear();
-            self.redo_stack.clear();
+            );
+            self.replace_project(project, AssetStore::default());
             self.inspect_structure(0, 40)
         })();
         self.record_result("import_pdf", &sw, res, |r| {
@@ -869,14 +979,8 @@ impl QuireSession {
                 }
             }
             project.validate().map_err(SessionError::InvalidInput)?;
-            let archived_fonts = std::mem::take(&mut project.custom_fonts.items);
-            self.project = Some(project);
-            for (id, font_asset) in archived_fonts {
-                let _ = self.add_user_font_bytes(id.0, font_asset.bytes);
-            }
-            self.compiled_cache.clear();
-            self.undo_stack.clear();
-            self.redo_stack.clear();
+            let embedded_fonts = std::mem::take(&mut project.custom_fonts);
+            self.replace_project(project, embedded_fonts);
             self.inspect_structure(0, 40)
         })();
         self.record_result("load_project_archive", &sw, res, |r| {
@@ -907,7 +1011,7 @@ impl QuireSession {
 
             let ref_families = project.referenced_font_families();
             let mut embedded_fonts = AssetStore::default();
-            for (fname, entry) in &self.user_fonts {
+            for (fname, entry) in self.user_fonts.iter().chain(&self.archive_fonts) {
                 if entry
                     .families_lower
                     .iter()
@@ -1042,11 +1146,11 @@ impl QuireSession {
             .filter_map(|&id| project.work.find_node(id))
             .filter(|n| n.kind == NodeKind::Chapter)
             .count();
+        let compiled = self.compiled_cache.get(&volume_id);
         let page_basis = if let Some(ref pdf_info) = project.pdf_source {
             pdf_info.page_count
         } else {
-            self.compiled_cache
-                .get(&volume_id)
+            compiled
                 .map(|c| c.diagnostics.total_pages)
                 .unwrap_or_else(|| estimate_volume_metrics(&project.work, vol, 1.0).1)
         };
@@ -1056,6 +1160,29 @@ impl QuireSession {
         {
             warnings.push(w);
         }
+        // A PDF source is its own compiled book: its page count is exact, so its diagnostics are
+        // known without a compile (the same ones `compile_and_inspect` reports for it).
+        let (compiled_signature_plan, compiled_spine_mm, compiled_warnings) =
+            match project.pdf_source {
+                Some(ref pdf_info) => {
+                    let diag = analyze_pdf_document(
+                        pdf_info,
+                        vol,
+                        &vol.imposition,
+                        &project.work.import_warnings,
+                    );
+                    (
+                        Some(diag.signature_plan),
+                        Some(diag.estimated_spine_mm),
+                        Some(diag.warnings),
+                    )
+                }
+                None => (
+                    compiled.map(|c| c.diagnostics.signature_plan.clone()),
+                    compiled.map(|c| c.diagnostics.estimated_spine_mm),
+                    compiled.map(|c| c.diagnostics.warnings.clone()),
+                ),
+            };
         Ok(VolumeSettingsView {
             volume_id: vol.id,
             title: vol.title.clone(),
@@ -1068,6 +1195,9 @@ impl QuireSession {
             imposition: vol.imposition.clone(),
             paper_caliper_mm: vol.paper_caliper_mm,
             warnings,
+            compiled_signature_plan,
+            compiled_spine_mm,
+            compiled_warnings,
         })
     }
 
@@ -1227,6 +1357,7 @@ impl QuireSession {
                     .map_err(SessionError::InvalidInput)?;
                 vol_leaves.push(expanded);
             }
+            let continued_before = Self::continuation_snapshot(project);
 
             let owner_idx = vol_leaves.iter().position(|ids| ids.contains(&node_id));
             let now_excluded = if let Some(v_idx) = owner_idx {
@@ -1278,6 +1409,8 @@ impl QuireSession {
                 self.compiled_cache.remove(&vid);
                 false
             };
+            // Moving a chapter can change which volume opens a Volume/Part in a neighbour.
+            self.evict_changed_continuations(&continued_before);
 
             Ok(now_excluded)
         })();
@@ -1297,6 +1430,8 @@ impl QuireSession {
 
     /// Auto-splits into balanced physical books targeting `target_pages` each using
     /// the layout-aware page estimator (zero sample-compile overhead or giant-chapter OOM risk).
+    /// With `node_ids: None`, splits the chapters the volumes print now, so manual exclusions and
+    /// re-inclusions survive a re-split; the default chapter set is used only when none are.
     pub fn auto_split_volumes(
         &mut self,
         node_ids: Option<Vec<NodeId>>,
@@ -1312,7 +1447,14 @@ impl QuireSession {
             self.require_editable_work("auto_split_volumes")?;
             let project = self.project_mut()?;
             let before_vols = project.volumes.clone();
-            let raw_ids = node_ids.unwrap_or_else(|| project.work.default_book_node_ids());
+            let raw_ids = node_ids.unwrap_or_else(|| {
+                let included = project.included_leaf_ids();
+                if included.is_empty() {
+                    project.work.default_book_node_ids()
+                } else {
+                    included
+                }
+            });
             let ids = project
                 .work
                 .expand_node_ids(&raw_ids)
@@ -1457,6 +1599,24 @@ impl QuireSession {
         dry_run: bool,
         include_titles: bool,
     ) -> Result<ReplaceReport, SessionError> {
+        let opts = ReplaceOptions {
+            case_sensitive,
+            include_titles,
+            whole_word: false,
+            samples: SampleWindow::default(),
+        };
+        self.replace_text_with(scope, find, replace, &opts, dry_run)
+    }
+
+    /// Find & Replace with every option: whole-word matching and a sample window.
+    pub fn replace_text_with(
+        &mut self,
+        scope: Option<&[NodeId]>,
+        find: &str,
+        replace: &str,
+        opts: &ReplaceOptions,
+        dry_run: bool,
+    ) -> Result<ReplaceReport, SessionError> {
         let sw = Stopwatch::start();
         let snap = if dry_run {
             None
@@ -1466,24 +1626,18 @@ impl QuireSession {
         let res = (|| {
             self.require_editable_work("replace_text")?;
             let project = self.project_mut()?;
-            if case_sensitive && find == replace {
+            if opts.case_sensitive && find == replace {
                 return Ok(ReplaceReport {
                     dry_run,
                     replacements: 0,
                     affected_nodes: Vec::new(),
+                    by_node: Vec::new(),
+                    samples_total: 0,
                     samples: Vec::new(),
                 });
             }
-            let report = replace_text(
-                &mut project.work,
-                scope,
-                find,
-                replace,
-                case_sensitive,
-                dry_run,
-                include_titles,
-            )
-            .map_err(SessionError::InvalidInput)?;
+            let report = replace_text(&mut project.work, scope, find, replace, opts, dry_run)
+                .map_err(SessionError::InvalidInput)?;
             if !dry_run && report.replacements > 0 {
                 self.compiled_cache.clear();
             }
@@ -1510,6 +1664,16 @@ impl QuireSession {
         scope: Option<&[NodeId]>,
         dry_run: bool,
     ) -> Result<TypographyCleanReport, SessionError> {
+        self.apply_smart_typography_with(scope, dry_run, &SmartTypographyOptions::default())
+    }
+
+    /// Smart Typography with every option: a rules filter and a sample window.
+    pub fn apply_smart_typography_with(
+        &mut self,
+        scope: Option<&[NodeId]>,
+        dry_run: bool,
+        opts: &SmartTypographyOptions,
+    ) -> Result<TypographyCleanReport, SessionError> {
         let sw = Stopwatch::start();
         let snap = if dry_run {
             None
@@ -1519,7 +1683,7 @@ impl QuireSession {
         let res = (|| {
             self.require_editable_work("apply_smart_typography")?;
             let project = self.project_mut()?;
-            let report = apply_smart_typography(&mut project.work, scope, dry_run)
+            let report = apply_smart_typography(&mut project.work, scope, dry_run, opts)
                 .map_err(SessionError::InvalidInput)?;
             if !dry_run && (report.blocks_modified > 0 || report.titles_modified > 0) {
                 self.compiled_cache.clear();
@@ -1535,8 +1699,8 @@ impl QuireSession {
         }
         self.record_result("apply_smart_typography", &sw, res, |r| {
             format!(
-                "dry_run={dry_run} titles={} blocks={}",
-                r.titles_modified, r.blocks_modified
+                "dry_run={dry_run} titles={} blocks={} substitutions={}",
+                r.titles_modified, r.blocks_modified, r.substitutions
             )
         })
     }
@@ -1911,10 +2075,13 @@ impl QuireSession {
                                 };
                                 if !matches!(
                                     blk,
-                                    Block::Paragraph(_) | Block::Heading { .. } | Block::SceneBreak
+                                    Block::Paragraph(_)
+                                        | Block::Heading { .. }
+                                        | Block::SceneBreak
+                                        | Block::Image { .. }
                                 ) {
                                     return Err(SessionError::InvalidInput(format!(
-                                        "keep_with_next block index {idx} on node {} must be a paragraph, heading, or scene break",
+                                        "keep_with_next block index {idx} on node {} must be a paragraph, heading, scene break, or image",
                                         nid.0
                                     )));
                                 }
@@ -2105,6 +2272,9 @@ impl QuireSession {
                         let t = s.trim().to_string();
                         (!t.is_empty()).then_some(t)
                     });
+                }
+                if let Some(v) = patch.source_rotation {
+                    next_imp.source_rotation = v;
                 }
                 if let Some(v) = patch.paper_caliper_mm {
                     if !v.is_finite() || !(0.04..=0.4).contains(&v) {
@@ -2300,6 +2470,7 @@ impl QuireSession {
                     &candidate_vol.imposition,
                     self.memory_profile,
                     max_actual_pages_override,
+                    &project.containers_continued_in(volume_id),
                 )?
             };
 
@@ -2439,35 +2610,50 @@ impl QuireSession {
                 .work
                 .expand_node_ids(&vol.node_ids)
                 .map_err(SessionError::InvalidInput)?;
-            if let Some(id) = node_id
-                && let Some(raw_node) = project.work.find_node(id)
-                && !raw_node.children.is_empty()
-                && raw_node.blocks.is_empty()
-            {
+            let container = node_id.and_then(|id| {
+                project
+                    .work
+                    .find_node(id)
+                    .filter(|n| !n.children.is_empty() && n.blocks.is_empty())
+                    .map(|n| (id, n))
+            });
+            // A container continued from an earlier book prints no divider here (compile
+            // suppresses it), so its first chapter in this book is previewed instead.
+            let mut continued_leaf = None;
+            if let Some((id, raw_node)) = container {
                 let expanded = project
                     .work
                     .expand_node_ids(&[id])
                     .map_err(SessionError::InvalidInput)?;
-                if !allow_unassigned && !expanded.iter().any(|leaf| vol_expanded.contains(leaf)) {
-                    return Err(SessionError::InvalidInput(format!(
-                        "node {} is not assigned to physical volume {volume_id}",
-                        id.0
-                    )));
+                if project.containers_continued_in(volume_id).contains(&id) {
+                    continued_leaf = expanded
+                        .iter()
+                        .copied()
+                        .find(|leaf| vol_expanded.contains(leaf));
                 }
-                let preview = preview_divider_page_with_profile(
-                    &project.work,
-                    vol,
-                    raw_node,
-                    &self.fonts,
-                    &self.library,
-                    &project.custom_assets,
-                    &project.image_overrides,
-                    format,
-                    self.memory_profile,
-                )?;
-                return Ok(preview);
+                if continued_leaf.is_none() {
+                    if !allow_unassigned && !expanded.iter().any(|leaf| vol_expanded.contains(leaf))
+                    {
+                        return Err(SessionError::InvalidInput(format!(
+                            "node {} is not assigned to physical volume {volume_id}",
+                            id.0
+                        )));
+                    }
+                    let preview = preview_divider_page_with_profile(
+                        &project.work,
+                        vol,
+                        raw_node,
+                        &self.fonts,
+                        &self.library,
+                        &project.custom_assets,
+                        &project.image_overrides,
+                        format,
+                        self.memory_profile,
+                    )?;
+                    return Ok(preview);
+                }
             }
-            let target_id = match node_id {
+            let target_id = match continued_leaf.or(node_id) {
                 Some(id) => {
                     let expanded = project
                         .work
@@ -2573,6 +2759,7 @@ impl QuireSession {
                 &vol.imposition,
                 self.memory_profile,
                 max_actual_pages_override,
+                &project.containers_continued_in(volume_id),
             )?;
 
             let unassigned = unassigned_non_boilerplate_nodes(project);
@@ -2650,7 +2837,10 @@ impl QuireSession {
                     .project()?
                     .volume(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                (vol.imposition.clone(), vol.layout.margin_inner_mm)
+                (
+                    engine_imposition(&vol.imposition, false),
+                    vol.layout.margin_inner_mm,
+                )
             };
             imp_spec.validate().map_err(SessionError::InvalidInput)?;
             let raw_pdf = &self
@@ -2725,7 +2915,7 @@ impl QuireSession {
                     .volume(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
                 let slug = ascii_slug(&vol.title);
-                (vol.imposition.clone(), slug)
+                (engine_imposition(&vol.imposition, is_pdf), slug)
             };
             imp_spec.validate().map_err(SessionError::InvalidInput)?;
 
@@ -2816,7 +3006,7 @@ impl QuireSession {
                 let vol = project
                     .volume(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                vol.imposition.clone()
+                engine_imposition(&vol.imposition, is_pdf)
             };
             imp_spec.validate().map_err(SessionError::InvalidInput)?;
 
@@ -2900,6 +3090,16 @@ impl QuireSession {
             )
         })
     }
+}
+
+/// The imposition spec handed to the engine. `source_rotation` turns imported PDF pages only;
+/// EPUB pages are typeset upright, so their value is ignored rather than rejected.
+fn engine_imposition(spec: &ImpositionSpec, is_pdf: bool) -> ImpositionSpec {
+    let mut spec = spec.clone();
+    if !is_pdf {
+        spec.source_rotation = SourceRotation::None;
+    }
+    spec
 }
 
 fn ascii_slug(raw: &str) -> String {

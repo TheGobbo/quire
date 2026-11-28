@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use quire_core::edit::{ReplaceOptions, SmartTypographyOptions};
 use quire_core::error::{SessionError, format_error_chain};
 use quire_core::importer::Importer;
 use quire_core::impose::is_pdf_bytes;
@@ -36,7 +37,7 @@ Recommended workflow:
 1. Import a book with `import_source` (.epub for full typesetting, or .pdf for direct signature imposition — stdio: local `path` or `base64_data`; HTTP: `upload_id` from `POST /api/upload` or `base64_data` + `filename`), or resume a saved book from the local `bookshelf` (`list`/`open`).
 2. Inspect structure & boilerplate with `inspect_structure` and `get_volume_settings`. Note: for imported PDFs (`source_kind: 'pdf'`), skip steps 3–6 and configure imposition directly with `set_imposition`, `compile_book`, and `impose_pdf`.
 3. Optionally group/ungroup chapters into literary containers (`organize_literary`: `group`, `ungroup`, `update`) and split into bindable physical books (`set_physical_splits` — `explicit` expands container IDs and enforces reading order; `auto` uses layout-aware page estimates and supports `respect_containers: true`).
-4. Clean text (`edit_text`: `edit_block`, `delete_block`, `delete_blocks`, `replace` with `dry_run`/`include_titles`, or `smart_typography` with `dry_run: true`) and check image print DPI (`inspect_images`, `configure_image` partial patches). Revert or reapply edits anytime with `undo` / `redo`.
+4. Clean text (`edit_text`: `edit_block`, `delete_block`, `delete_blocks`, `replace` with `dry_run`/`include_titles`/`whole_word`, or `smart_typography` with `dry_run: true` and optional `rules`; page samples per chapter with `samples`) and check image print DPI (`inspect_images`, `configure_image` partial patches). Revert or reapply edits anytime with `undo` / `redo`.
 5. Customize craft typography (`set_typography`: `text_direction` = ltr|rtl, `page_direction` = ltr|rtl for left/right-bound books, `chapter_start` = recto|next_page|same_page, `toc`, `chapter_heading_style`, `folio_position`, margins, fonts, `drop_cap`, `clear_chapter_overrides`) and imposition (`set_imposition`: `page_direction`, creep, flip_edge, marks, calibration offsets).
 6. For instant before/after typography checks, use `preview_chapter` (compiles only 1 chapter, 1..=20 pages as vector SVG or compact PDF) before compiling the full volume.
 7. Compile & diagnose (`compile_book`) for exact pages, spine thickness, blank versos, short 1-4 line trailing pages, layout/glyph/gutter warnings, and signature fit. Use `nudge_trailing_pages` (supports `dry_run: true`) to pull back short trailing pages cleanly.
@@ -500,34 +501,40 @@ impl McpServer {
                                 "case_sensitive",
                                 "dry_run",
                                 "include_titles",
+                                "whole_word",
+                                "samples",
                             ],
                         )?;
                         let scope: Option<Vec<NodeId>> = opt_field(args, "scope_node_ids")?;
                         let find = req_str(args, "find")?;
                         let replace = req_str(args, "replace")?;
-                        let case_sensitive = opt_bool(args, "case_sensitive", true)?;
+                        let opts = ReplaceOptions {
+                            case_sensitive: opt_bool(args, "case_sensitive", true)?,
+                            include_titles: opt_bool(args, "include_titles", false)?,
+                            whole_word: opt_bool(args, "whole_word", false)?,
+                            samples: opt_field(args, "samples")?.unwrap_or_default(),
+                        };
                         let dry_run = opt_bool(args, "dry_run", false)?;
-                        let include_titles = opt_bool(args, "include_titles", false)?;
                         let report = self
                             .session
-                            .replace_text(
-                                scope.as_deref(),
-                                find,
-                                replace,
-                                case_sensitive,
-                                dry_run,
-                                include_titles,
-                            )
+                            .replace_text_with(scope.as_deref(), find, replace, &opts, dry_run)
                             .map_err(err_str)?;
                         serde_json::to_value(report).map_err(|e| e.to_string())
                     }
                     "smart_typography" => {
-                        reject_unknown_keys(args, &["action", "scope_node_ids", "dry_run"])?;
+                        reject_unknown_keys(
+                            args,
+                            &["action", "scope_node_ids", "dry_run", "rules", "samples"],
+                        )?;
                         let scope: Option<Vec<NodeId>> = opt_field(args, "scope_node_ids")?;
                         let dry_run = opt_bool(args, "dry_run", false)?;
+                        let opts = SmartTypographyOptions {
+                            rules: opt_field(args, "rules")?,
+                            samples: opt_field(args, "samples")?.unwrap_or_default(),
+                        };
                         let report = self
                             .session
-                            .apply_smart_typography(scope.as_deref(), dry_run)
+                            .apply_smart_typography_with(scope.as_deref(), dry_run, &opts)
                             .map_err(err_str)?;
                         serde_json::to_value(report).map_err(|e| e.to_string())
                     }
@@ -1642,7 +1649,7 @@ fn tool_definitions() -> Value {
                             "required": ["title", "node_ids"]
                         }
                     },
-                    "node_ids": { "type": "array", "items": { "type": "integer" }, "description": "Optional list of node or container IDs to split (mode='auto' only; for mode='explicit', pass splits: [{ title, node_ids }])" },
+                    "node_ids": { "type": "array", "items": { "type": "integer" }, "description": "Optional list of node or container IDs to split (mode='auto' only; omitted = the chapters currently printed in any volume, so manual exclusions are kept; for mode='explicit', pass splits: [{ title, node_ids }])" },
                     "target_pages": { "type": "integer", "minimum": 24, "maximum": 1200, "default": 300 },
                     "title_prefix": { "type": "string", "description": "Base title for generated volumes in mode='auto' (defaults to book title; volume numbering is formatted via subtitle_pattern)" },
                     "subtitle_pattern": { "type": "string", "default": "Book {n}", "description": "Supports {n}, {total}, and {volume} placeholders" },
@@ -1666,7 +1673,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "edit_text",
-            "description": "Edit a block, delete one or multiple boilerplate blocks (`delete_block`/`delete_blocks`), run find/replace (`dry_run` + `include_titles`), or run craft smart-typography cleanup (returns before/after diff samples and supports `dry_run: true`).",
+            "description": "Edit a block, delete one or multiple boilerplate blocks (`delete_block`/`delete_blocks`), run find/replace (`dry_run`, `include_titles`, `whole_word`), or run craft smart-typography cleanup (`dry_run: true` previews; `rules` limits the pass to some rules). Reports carry true totals (`replacements`, or `substitutions` plus `by_rule`), `by_node` counts in reading order, and `samples`: changed blocks with every change in context (`segments`, `count`, `rules`). Page samples per chapter with `samples: { node_id, offset, limit }`; `samples_total` is how many the window selects from.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1680,7 +1687,23 @@ fn tool_definitions() -> Value {
                     "find": { "type": "string" },
                     "replace": { "type": "string" },
                     "case_sensitive": { "type": "boolean", "default": true },
+                    "whole_word": { "type": "boolean", "default": false, "description": "`replace` only where the find text does not continue a word (letters, digits, `_`) on either edge" },
                     "include_titles": { "type": "boolean", "default": false, "description": "Also apply `replace` to chapter/node titles" },
+                    "rules": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": ["ellipsis", "dashes", "double_quotes", "single_quotes", "primes", "hebrew", "spaces"] },
+                        "description": "`smart_typography` rules to run (omit for all): ellipsis `...`→`…`; dashes `--`→`—`; double_quotes `\"`/`''`→language quotes; single_quotes `'`→`‘’`, elisions, contractions; primes `12\"`→`12″`, `5'`→`5′`; hebrew gershayim/geresh; spaces collapse runs. Any subset is idempotent and later subsets complete the same result."
+                    },
+                    "samples": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "Which changed items to return as samples (default: first 20 of the scope)",
+                        "properties": {
+                            "node_id": { "type": "integer", "description": "Only this node's items" },
+                            "offset": { "type": "integer", "minimum": 0, "default": 0 },
+                            "limit": { "type": "integer", "minimum": 0, "maximum": 200, "default": 20 }
+                        }
+                    },
                     "dry_run": { "type": "boolean", "default": false, "description": "Preview `replace` or `smart_typography` diffs without modifying text" }
                 },
                 "required": ["action"]
@@ -1826,7 +1849,7 @@ fn tool_definitions() -> Value {
                             },
                             "keep_with_next_blocks": {
                                 "type": "object",
-                                "description": "Map of node_id (string) -> array of 0-based paragraph, heading, or scene-break block indices kept attached to the next block (null or [] clears)",
+                                "description": "Map of node_id (string) -> array of 0-based paragraph, heading, scene-break, or image block indices kept attached to the next block (null or [] clears)",
                                 "additionalProperties": {
                                     "type": ["array", "null"],
                                     "items": { "type": "integer", "minimum": 0 }
@@ -1887,6 +1910,7 @@ fn tool_definitions() -> Value {
                             "front_flyleaves": { "type": "integer", "minimum": 0, "maximum": 8, "description": "Extra blank endleaves (1 leaf = 2 pages) before the first page" },
                             "back_flyleaves": { "type": "integer", "minimum": 0, "maximum": 8, "description": "Extra blank endleaves (1 leaf = 2 pages) after the last page" },
                             "page_range": { "type": ["string", "null"], "description": "Optional 1-based source page range filter (e.g. '1-16' or '1-8, 25-32'); pass null for all pages" },
+                            "source_rotation": { "type": "string", "enum": ["none", "cw90", "ccw90", "odd_cw_even_ccw", "odd_ccw_even_cw"], "description": "Quarter turn applied to every imported PDF page before placement (default: none). cw90 / ccw90 turn all pages; odd_cw_even_ccw / odd_ccw_even_cw turn odd and even source page numbers opposite ways (page_range does not renumber). Use it to print a landscape PDF 1:1 on a portrait cell (calendars, top-bound pads). Ignored for EPUB projects." },
                             "paper_caliper_mm": { "type": "number", "minimum": 0.04, "maximum": 0.4, "description": "Single leaf thickness in mm (80gsm default: 0.105)" }
                         }
                     }

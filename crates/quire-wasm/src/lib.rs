@@ -2,6 +2,7 @@ use std::sync::Once;
 
 use wasm_bindgen::prelude::*;
 
+use quire_core::edit::{ReplaceOptions, SampleWindow, SmartTypographyOptions};
 use quire_core::error::{SessionError, format_error_chain};
 use quire_core::images::validate_image_bytes;
 use quire_core::importer::Importer;
@@ -41,6 +42,22 @@ fn install_panic_hook() {
 
 fn session_err(err: SessionError) -> JsValue {
     JsValue::from_str(&format_error_chain(&err))
+}
+
+fn parse_scope(scope_node_ids_json: Option<String>) -> Result<Option<Vec<NodeId>>, JsValue> {
+    scope_node_ids_json
+        .map(|raw| serde_json::from_str(&raw).map_err(|e| JsValue::from_str(&e.to_string())))
+        .transpose()
+}
+
+/// Optional JSON options; absent means every default.
+fn parse_options<T: serde::de::DeserializeOwned + Default>(
+    options_json: Option<String>,
+) -> Result<T, JsValue> {
+    match options_json {
+        Some(raw) => serde_json::from_str(&raw).map_err(|e| JsValue::from_str(&e.to_string())),
+        None => Ok(T::default()),
+    }
 }
 
 #[wasm_bindgen]
@@ -377,6 +394,8 @@ impl WasmQuireSession {
             .map_err(session_err)
     }
 
+    /// `options_json` (optional): `{ "whole_word": bool, "samples": { node_id, offset, limit } }`.
+    #[allow(clippy::too_many_arguments)]
     pub fn replace_text(
         &mut self,
         scope_node_ids_json: Option<String>,
@@ -385,41 +404,43 @@ impl WasmQuireSession {
         case_sensitive: bool,
         dry_run: bool,
         include_titles: bool,
+        options_json: Option<String>,
     ) -> Result<String, JsValue> {
-        let scope: Option<Vec<NodeId>> = match scope_node_ids_json {
-            Some(ref raw) => {
-                Some(serde_json::from_str(raw).map_err(|e| JsValue::from_str(&e.to_string()))?)
-            }
-            None => None,
+        #[derive(serde::Deserialize, Default)]
+        #[serde(deny_unknown_fields)]
+        struct Extra {
+            #[serde(default)]
+            whole_word: bool,
+            #[serde(default)]
+            samples: SampleWindow,
+        }
+        let scope = parse_scope(scope_node_ids_json)?;
+        let extra: Extra = parse_options(options_json)?;
+        let opts = ReplaceOptions {
+            case_sensitive,
+            include_titles,
+            whole_word: extra.whole_word,
+            samples: extra.samples,
         };
         let report = self
             .inner
-            .replace_text(
-                scope.as_deref(),
-                find,
-                replace,
-                case_sensitive,
-                dry_run,
-                include_titles,
-            )
+            .replace_text_with(scope.as_deref(), find, replace, &opts, dry_run)
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    /// `options_json` (optional): `{ "rules": ["dashes", ...], "samples": { node_id, offset, limit } }`.
     pub fn apply_smart_typography(
         &mut self,
         scope_node_ids_json: Option<String>,
         dry_run: bool,
+        options_json: Option<String>,
     ) -> Result<String, JsValue> {
-        let scope: Option<Vec<NodeId>> = match scope_node_ids_json {
-            Some(ref raw) => {
-                Some(serde_json::from_str(raw).map_err(|e| JsValue::from_str(&e.to_string()))?)
-            }
-            None => None,
-        };
+        let scope = parse_scope(scope_node_ids_json)?;
+        let opts: SmartTypographyOptions = parse_options(options_json)?;
         let report = self
             .inner
-            .apply_smart_typography(scope.as_deref(), dry_run)
+            .apply_smart_typography_with(scope.as_deref(), dry_run, &opts)
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -746,6 +767,7 @@ pub fn compile_and_impose_epub(
                     front_flyleaves: Some(imp.front_flyleaves),
                     back_flyleaves: Some(imp.back_flyleaves),
                     page_range: Some(imp.page_range),
+                    source_rotation: Some(imp.source_rotation),
                     paper_caliper_mm: None,
                 },
             )

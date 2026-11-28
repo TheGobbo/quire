@@ -1,0 +1,909 @@
+import { RotateCcw } from '@/ui/icons';
+import { useState } from 'react';
+import { humanizeWarningText } from '@/client/humanizeError';
+import type {
+  DuplexMode,
+  FlipEdge,
+  ImpositionPatch,
+  ImpositionSpec,
+  MarkLineStyle,
+  MarkTone,
+  PageDirection,
+  PagePositioning,
+  ScalingMode,
+  SewingMarkStyle,
+  SewingMarksMode,
+  SourceRotation,
+} from '@/client/types';
+import { type I18nContextValue, useI18n } from '@/i18n';
+import { useStudio } from '@/state/studioStore';
+import { QButton, QDialog, QInput, QNumberInput, QSelect, QSwitch } from '@/ui';
+import styles from '@/components/studio.module.css';
+import {
+  ImposePreview,
+  type ImposePreviewSheet,
+  type ImposePreviewSide,
+  type ImposePreviewTab,
+} from './ImposePreview';
+import { resolveSelectedPages } from '@/features/canvas/spreadMath';
+import { buildSheetModel, suggestedCreepMm, TRIM_MIN_MARGIN_MM } from './imposeModel';
+import { useImposePlan } from './useImposePlan';
+
+type Translate = I18nContextValue['t'];
+
+function parseCustomSigDraft(
+  raw: string,
+  t: Translate,
+): { list: number[] | null; error: string | null } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { list: null, error: null };
+  const parts = trimmed.split(/[\s,]+/).filter(Boolean);
+  const out: number[] = [];
+  for (const p of parts) {
+    if (!/^\d+$/.test(p)) {
+      return { list: null, error: t('impose.customSigsError.invalid', { value: p }) };
+    }
+    const n = Number(p);
+    if (n < 1 || n > 64) {
+      return { list: null, error: t('impose.customSigsError.outOfRange', { n }) };
+    }
+    out.push(n);
+  }
+  return { list: out.length > 0 ? out : null, error: null };
+}
+
+function validatePageRangeDraft(
+  raw: string,
+  maxPages: number | null,
+  t: Translate,
+): { normalized: string | null; error: string | null } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { normalized: null, error: null };
+
+  const segments = trimmed.split(',');
+  for (const rawSeg of segments) {
+    const seg = rawSeg.trim();
+    if (!seg) {
+      return { normalized: null, error: t('impose.pageRangeError.empty') };
+    }
+    if (seg.includes('-')) {
+      const bounds = seg.split('-');
+      if (bounds.length !== 2) {
+        return { normalized: null, error: t('impose.pageRangeError.invalidRange', { seg }) };
+      }
+      const startStr = bounds[0].trim();
+      const endStr = bounds[1].trim();
+      if (!/^\d+$/.test(startStr)) {
+        return { normalized: null, error: t('impose.pageRangeError.invalidStart', { seg }) };
+      }
+      const start = Number(startStr);
+      if (start < 1) {
+        return { normalized: null, error: t('impose.pageRangeError.startAtOne') };
+      }
+      if (endStr === '') {
+        if (maxPages !== null && start > maxPages) {
+          return {
+            normalized: null,
+            error: t('impose.pageRangeError.exceeds', { page: start, total: maxPages }),
+          };
+        }
+        continue;
+      }
+      if (!/^\d+$/.test(endStr)) {
+        return { normalized: null, error: t('impose.pageRangeError.invalidEnd', { seg }) };
+      }
+      const end = Number(endStr);
+      if (end < start) {
+        return { normalized: null, error: t('impose.pageRangeError.reversed', { seg }) };
+      }
+      if (maxPages !== null && end > maxPages) {
+        return {
+          normalized: null,
+          error: t('impose.pageRangeError.exceeds', { page: end, total: maxPages }),
+        };
+      }
+    } else {
+      if (!/^\d+$/.test(seg)) {
+        return { normalized: null, error: t('impose.pageRangeError.invalidPage', { seg }) };
+      }
+      const n = Number(seg);
+      if (n < 1) {
+        return { normalized: null, error: t('impose.pageRangeError.startAtOne') };
+      }
+      if (maxPages !== null && n > maxPages) {
+        return {
+          normalized: null,
+          error: t('impose.pageRangeError.exceeds', { page: n, total: maxPages }),
+        };
+      }
+    }
+  }
+  return { normalized: trimmed, error: null };
+}
+
+type Patch = (patch: ImpositionPatch) => void;
+
+function CustomSigsField({ savedValue, onPatch }: { savedValue: number[] | null | undefined; onPatch: Patch }) {
+  const { t } = useI18n();
+  const [draft, setDraft] = useState(savedValue?.join(', ') ?? '');
+  const parsed = parseCustomSigDraft(draft, t);
+
+  return (
+    <div className={styles.optField}>
+      <label className={styles.optLabel}>{t('impose.customSigs')}</label>
+      <div className={styles.ribbonRow}>
+        <QInput
+          value={draft}
+          placeholder={t('impose.customSigsPlaceholder')}
+          title={t('impose.customSigsHint')}
+          ariaLabel={t('impose.customSigs')}
+          testId="input-custom-signatures"
+          onChange={setDraft}
+        />
+        <QButton
+          variant="secondary"
+          size="xs"
+          disabled={Boolean(parsed.error)}
+          testId="btn-apply-custom-sigs"
+          onClick={() => onPatch({ custom_signatures: parsed.list })}
+        >
+          {t('common.apply')}
+        </QButton>
+        {savedValue && savedValue.length > 0 && (
+          <QButton
+            variant="ghost"
+            size="xs"
+            testId="btn-clear-custom-sigs"
+            onClick={() => {
+              setDraft('');
+              onPatch({ custom_signatures: null });
+            }}
+          >
+            {t('common.reset')}
+          </QButton>
+        )}
+      </div>
+      {parsed.error && (
+        <span className={`${styles.optHint} ${styles.optHintError}`} role="alert" data-testid="custom-sigs-error">
+          {parsed.error}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function PageRangeField({
+  savedValue,
+  compiledTotalPages,
+  onPatch,
+}: {
+  savedValue: string | null | undefined;
+  compiledTotalPages: number | null;
+  onPatch: Patch;
+}) {
+  const { t } = useI18n();
+  const [draft, setDraft] = useState(savedValue ?? '');
+  const parsed = validatePageRangeDraft(draft, compiledTotalPages, t);
+
+  return (
+    <div className={styles.optField}>
+      <label className={styles.optLabel}>{t('impose.pageRange')}</label>
+      <div className={styles.ribbonRow}>
+        <QInput
+          value={draft}
+          placeholder={t('impose.pageRangePlaceholder')}
+          title={t('impose.pageRangeHint')}
+          ariaLabel={t('impose.pageRange')}
+          testId="input-page-range"
+          onChange={setDraft}
+        />
+        <QButton
+          variant="secondary"
+          size="xs"
+          disabled={Boolean(parsed.error)}
+          testId="btn-apply-page-range"
+          onClick={() => onPatch({ page_range: parsed.normalized })}
+        >
+          {t('common.apply')}
+        </QButton>
+        {savedValue && (
+          <QButton
+            variant="ghost"
+            size="xs"
+            testId="btn-clear-page-range"
+            onClick={() => {
+              setDraft('');
+              onPatch({ page_range: null });
+            }}
+          >
+            {t('common.reset')}
+          </QButton>
+        )}
+      </div>
+      {parsed.error && (
+        <span className={`${styles.optHint} ${styles.optHintError}`} role="alert" data-testid="page-range-error">
+          {parsed.error}
+        </span>
+      )}
+    </div>
+  );
+}
+
+type SigPresetId = 'standard' | 'booklet' | 'perfect' | 'custom';
+
+const DEFAULT_SEWING = {
+  mode: 'none' as SewingMarksMode,
+  stations: 5,
+  margin_mm: 15,
+  tape_width_mm: 0,
+  style: 'crosshair' as SewingMarkStyle,
+};
+
+interface BodyProps {
+  imp: ImpositionSpec;
+  sheetsPerSig: number[];
+  sourcePage: { w: number; h: number } | null;
+  /** EPUB pages are typeset upright; source rotation is for PDF imports only. */
+  uprightSource: boolean;
+  sourcePageOf?: (sigPage: number) => number | null;
+  caliperMm: number;
+  compiledTotalPages: number | null;
+  planWarnings: string[];
+  resetNonce: number;
+  onPatch: Patch;
+}
+
+function ImposeOptionsBody({
+  imp,
+  sheetsPerSig,
+  sourcePage,
+  uprightSource,
+  sourcePageOf,
+  caliperMm,
+  compiledTotalPages,
+  planWarnings,
+  resetNonce,
+  onPatch,
+}: BodyProps) {
+  const { t } = useI18n();
+  const { showPrintGuides, setShowPrintGuides } = useStudio();
+  const [customResetNonce, setCustomResetNonce] = useState(0);
+  // Front / Back shows most settings at once, so the dialog opens on it.
+  const [tab, setTab] = useState<ImposePreviewTab>('sheet');
+  const [side, setSide] = useState<ImposePreviewSide>('front');
+  const [sheetPick, setSheetPick] = useState<ImposePreviewSheet>('outer');
+
+  /** Editing a setting brings forward the preview that shows its effect. */
+  const focus = (next: ImposePreviewTab, nextSide?: ImposePreviewSide, nextSheet?: ImposePreviewSheet) => {
+    setTab(next);
+    if (nextSide) setSide(nextSide);
+    if (nextSheet) setSheetPick(nextSheet);
+  };
+
+  const format = imp.format ?? 'folio';
+  const duplexMode = imp.duplex_mode ?? 'duplex';
+  const sewing = { ...DEFAULT_SEWING, ...imp.sewing_marks };
+  const totalSheets = sheetsPerSig.reduce((a, b) => a + b, 0) || 1;
+  const maxSheets = Math.max(1, ...sheetsPerSig);
+
+  /** Where each sewing mode prints: the side and sheet the preview should show. */
+  const focusSewing = (mode: SewingMarksMode) => {
+    if (mode === 'signature_center') focus('sheet', format === 'folio' ? 'back' : 'front', 'inner');
+    else focus('sheet', 'front', 'outer');
+  };
+
+  const trimModel = buildSheetModel(
+    { ...imp, trim_marks: true },
+    {
+      isBack: false,
+      sheetInSig: 0,
+      sheetsInSig: 1,
+      maxSheetsInSig: 1,
+      sigIndex: 0,
+      numSigs: 1,
+      sourcePage,
+      uprightSource,
+    },
+  );
+  const trimWouldBeSkipped = trimModel.trimSuppressed;
+
+  const suggestedCreep = suggestedCreepMm(caliperMm, maxSheets, format);
+  const showCreepHint = maxSheets > 1 && Math.abs(suggestedCreep - (imp.creep_mm ?? 0)) >= 0.025;
+
+  const hasCustom = Boolean(imp.custom_signatures && imp.custom_signatures.length > 0);
+  const bookletUnsupported = totalSheets > 64;
+  const isBooklet =
+    !hasCustom &&
+    !bookletUnsupported &&
+    totalSheets > 1 &&
+    imp.sheets_per_signature >= totalSheets;
+  // Presets set the gathering size only; Uniform and Balance belong to the Signatures Map.
+  const isStandard = !hasCustom && imp.sheets_per_signature === 4 && !isBooklet;
+  const isPerfect = !hasCustom && imp.sheets_per_signature === 1 && !isBooklet;
+  const activePreset: SigPresetId = isStandard
+    ? 'standard'
+    : isBooklet
+      ? 'booklet'
+      : isPerfect
+        ? 'perfect'
+        : 'custom';
+
+  const applyPreset = (preset: SigPresetId) => {
+    focus('signatures');
+    const base = { custom_signatures: null };
+    if (preset === 'standard') {
+      setCustomResetNonce((n) => n + 1);
+      onPatch({ ...base, sheets_per_signature: 4 });
+    } else if (preset === 'booklet' && !bookletUnsupported) {
+      setCustomResetNonce((n) => n + 1);
+      onPatch({ ...base, sheets_per_signature: Math.min(64, Math.max(1, totalSheets)) });
+    } else if (preset === 'perfect') {
+      setCustomResetNonce((n) => n + 1);
+      onPatch({ ...base, sheets_per_signature: 1 });
+    }
+  };
+
+  return (
+    <div className={styles.bookOptLayout}>
+      <div className={styles.bookOptControls}>
+        {planWarnings.length > 0 && (
+          <div
+            className={`${styles.banner} ${styles.bannerWarn} ${styles.bookOptWarnings}`}
+            data-testid="impose-options-warnings"
+          >
+            {planWarnings.map((w, idx) => (
+              <span key={idx}>{humanizeWarningText(w)}</span>
+            ))}
+          </div>
+        )}
+
+        {/* Signatures → Signatures preview */}
+        <div>
+          <div className={styles.optSectionTitle}>{t('impose.section.signatures')}</div>
+          <div className={styles.formGrid}>
+            <QSelect<SigPresetId>
+              label={t('impose.sigPresets')}
+              ariaLabel={t('impose.sigPresets')}
+              title={
+                bookletUnsupported
+                  ? t('impose.sigPresetsBookletLimit', { sheets: totalSheets })
+                  : t('impose.sigPresetsHint')
+              }
+              value={activePreset}
+              testId="select-sig-preset"
+              options={[
+                { value: 'standard', label: t('impose.presetStandard') },
+                {
+                  value: 'booklet',
+                  label: t('impose.presetBooklet'),
+                  disabled: bookletUnsupported,
+                },
+                { value: 'perfect', label: t('impose.presetPerfect') },
+                ...(activePreset === 'custom' ? [{ value: 'custom' as const, label: t('impose.presetCustom') }] : []),
+              ]}
+              onChange={applyPreset}
+            />
+            {/* The same gathering size the presets set: editing it shows the preset it matches. */}
+            <QNumberInput
+              label={t('impose.sheetsPerSig')}
+              title={hasCustom ? t('tip.sheetsPerSigCustom') : t('tip.sheetsPerSig')}
+              value={imp.sheets_per_signature}
+              min={1}
+              max={64}
+              step={1}
+              disabled={hasCustom}
+              testId="input-sheets-per-sig"
+              onChange={(sheets_per_signature) => {
+                focus('signatures');
+                onPatch({ sheets_per_signature });
+              }}
+            />
+            <CustomSigsField
+              key={`${imp.custom_signatures?.join(',') ?? ''}:${customResetNonce}:${resetNonce}`}
+              savedValue={imp.custom_signatures}
+              onPatch={(patch) => {
+                focus('signatures');
+                onPatch(patch);
+              }}
+            />
+            <PageRangeField
+              key={`${imp.page_range ?? ''}:${resetNonce}`}
+              savedValue={imp.page_range}
+              compiledTotalPages={compiledTotalPages}
+              onPatch={(patch) => {
+                focus('signatures');
+                onPatch(patch);
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Sheet layout → Front / Back preview */}
+        <div className={styles.bookOptSection}>
+          <div className={styles.optSectionTitle}>{t('impose.section.layout')}</div>
+          <div className={styles.formGrid}>
+            <QSelect<PageDirection>
+              label={t('impose.bindingDirection')}
+              ariaLabel={t('impose.bindingDirection')}
+              title={t('impose.bindingDirectionHint')}
+              value={imp.page_direction ?? 'ltr'}
+              testId="select-impose-page-direction"
+              options={[
+                { value: 'ltr', label: t('typeset.dirLtr') },
+                { value: 'rtl', label: t('typeset.dirRtl') },
+              ]}
+              onChange={(page_direction) => {
+                focus('sheet');
+                onPatch({ page_direction });
+              }}
+            />
+            <QNumberInput
+              label={t('impose.sheetMargin')}
+              ariaLabel={t('impose.sheetMargin')}
+              title={t('impose.sheetMarginHint')}
+              value={imp.sheet_margin_mm ?? 0}
+              min={0}
+              max={40}
+              step={0.5}
+              unit="mm"
+              testId="input-sheet-margin"
+              onChange={(sheet_margin_mm) => {
+                focus('sheet');
+                onPatch({ sheet_margin_mm });
+              }}
+            />
+            <QSelect<SourceRotation>
+              label={t('impose.sourceRotation')}
+              ariaLabel={t('impose.sourceRotation')}
+              title={uprightSource ? t('impose.sourceRotationPdfOnly') : undefined}
+              value={uprightSource ? 'none' : (imp.source_rotation ?? 'none')}
+              disabled={uprightSource}
+              testId="select-source-rotation"
+              options={[
+                { value: 'none', label: t('impose.rotNone') },
+                { value: 'cw90', label: t('impose.rotCw') },
+                { value: 'ccw90', label: t('impose.rotCcw') },
+                { value: 'odd_cw_even_ccw', label: t('impose.rotOddCw') },
+                { value: 'odd_ccw_even_cw', label: t('impose.rotOddCcw') },
+              ]}
+              onChange={(source_rotation) => {
+                focus('sheet');
+                onPatch({ source_rotation });
+              }}
+            />
+            <QSelect<ScalingMode>
+              label={t('impose.scalingMode')}
+              ariaLabel={t('impose.scalingMode')}
+              title={t('impose.scalingHint')}
+              value={imp.scaling_mode ?? 'original'}
+              testId="select-scaling-mode"
+              options={[
+                { value: 'original', label: t('impose.scalingOriginal') },
+                { value: 'fit', label: t('impose.scalingFit') },
+              ]}
+              onChange={(scaling_mode) => {
+                focus('sheet');
+                onPatch({ scaling_mode });
+              }}
+            />
+            <QSelect<PagePositioning>
+              label={t('impose.pagePositioning')}
+              ariaLabel={t('impose.pagePositioning')}
+              title={t('impose.posHint')}
+              value={imp.page_positioning ?? 'spine_aligned'}
+              testId="select-page-positioning"
+              options={[
+                { value: 'spine_aligned', label: t('impose.posSpine') },
+                { value: 'centered', label: t('impose.posCentered') },
+              ]}
+              onChange={(page_positioning) => {
+                focus('sheet');
+                onPatch({ page_positioning });
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Duplex & creep → Duplex & Creep preview */}
+        <div className={styles.bookOptSection}>
+          <div className={styles.optSectionTitle}>{t('impose.section.duplex')}</div>
+          <div className={styles.formGrid}>
+            <QSelect<DuplexMode>
+              label={t('impose.duplexMode')}
+              ariaLabel={t('impose.duplexMode')}
+              title={t('impose.duplexModeHint')}
+              value={duplexMode}
+              testId="select-duplex-mode"
+              options={[
+                { value: 'duplex', label: t('impose.duplexAuto') },
+                { value: 'manual_duplex', label: t('impose.duplexManual') },
+                { value: 'fronts_only', label: t('impose.duplexFronts') },
+                { value: 'backs_only', label: t('impose.duplexBacks') },
+              ]}
+              onChange={(duplex_mode) => {
+                focus('duplex');
+                onPatch({ duplex_mode });
+              }}
+            />
+            <QSelect<FlipEdge>
+              label={t('impose.flipEdge')}
+              ariaLabel={t('impose.flipEdge')}
+              title={t('tip.flipEdge')}
+              value={imp.flip_edge ?? 'short_edge'}
+              testId="select-flip-edge"
+              options={[
+                { value: 'short_edge', label: t('impose.flipShort') },
+                { value: 'long_edge', label: t('impose.flipLong') },
+              ]}
+              onChange={(flip_edge) => {
+                focus('duplex', 'back');
+                onPatch({ flip_edge });
+              }}
+            />
+          </div>
+          {(duplexMode === 'manual_duplex' || duplexMode === 'backs_only') && (
+            <QSwitch
+              label={t('impose.reverseManualBacks')}
+              title={t('impose.reverseManualBacksHint')}
+              checked={imp.reverse_manual_backs ?? true}
+              testId="switch-reverse-manual-backs"
+              onChange={(reverse_manual_backs) => {
+                focus('duplex');
+                onPatch({ reverse_manual_backs });
+              }}
+            />
+          )}
+          <div className={styles.formGrid}>
+            <QNumberInput
+              label={t('impose.offsetX')}
+              ariaLabel={t('impose.offsetX')}
+              title={t('tip.offsetX')}
+              value={imp.back_offset_x_mm ?? 0}
+              min={-25}
+              max={25}
+              step={0.25}
+              unit="mm"
+              testId="input-offset-x"
+              onChange={(back_offset_x_mm) => {
+                focus('duplex', 'back');
+                onPatch({ back_offset_x_mm });
+              }}
+            />
+            <QNumberInput
+              label={t('impose.offsetY')}
+              ariaLabel={t('impose.offsetY')}
+              title={t('tip.offsetY')}
+              value={imp.back_offset_y_mm ?? 0}
+              min={-25}
+              max={25}
+              step={0.25}
+              unit="mm"
+              testId="input-offset-y"
+              onChange={(back_offset_y_mm) => {
+                focus('duplex', 'back');
+                onPatch({ back_offset_y_mm });
+              }}
+            />
+            <QNumberInput
+              label={t('impose.creep')}
+              ariaLabel={t('impose.creep')}
+              title={t('tip.creep')}
+              value={imp.creep_mm ?? 0}
+              min={0}
+              max={15}
+              step={0.05}
+              unit="mm"
+              testId="input-creep-mm"
+              onChange={(creep_mm) => {
+                focus('duplex', undefined, 'inner');
+                onPatch({ creep_mm });
+              }}
+            />
+            <QNumberInput
+              label={t('impose.caliper')}
+              ariaLabel={t('impose.caliper')}
+              title={t('tip.caliper')}
+              value={caliperMm}
+              min={0.04}
+              max={0.4}
+              step={0.005}
+              unit="mm"
+              testId="input-caliper"
+              onChange={(paper_caliper_mm) => {
+                focus('duplex');
+                onPatch({ paper_caliper_mm });
+              }}
+            />
+          </div>
+          {showCreepHint && (
+            <div className={styles.bookOptSuggest} data-testid="creep-suggestion">
+              <span className={styles.optHint}>
+                {t('impose.creepSuggested', { mm: suggestedCreep.toFixed(2) })}
+              </span>
+              <QButton
+                variant="ghost"
+                size="xs"
+                testId="btn-apply-suggested-creep"
+                onClick={() => {
+                  focus('duplex', undefined, 'inner');
+                  onPatch({ creep_mm: suggestedCreep });
+                }}
+              >
+                {t('common.apply')}
+              </QButton>
+            </div>
+          )}
+        </div>
+
+        {/* Printed marks → Front / Back preview */}
+        <div className={styles.bookOptSection}>
+          <div className={styles.optSectionTitle}>{t('impose.section.marks')}</div>
+          <div className={styles.bookOptSwitchGrid}>
+            <QSwitch
+              label={t('impose.spineBoundsLabel')}
+              title={t('impose.spineBoundsHint')}
+              checked={imp.spine_bounds_marks ?? false}
+              testId="switch-spine-bounds"
+              onChange={(spine_bounds_marks) => {
+                focus('sheet', 'front', 'outer');
+                onPatch({ spine_bounds_marks });
+              }}
+            />
+          </div>
+          {imp.trim_marks && trimWouldBeSkipped && (
+            <span
+              className={`${styles.optHint} ${styles.bookOptNote}`}
+              role="note"
+              data-testid="trim-marks-suppressed-note"
+              data-q-tip={t('impose.trimSuppressed', {
+                gap: trimModel.trimClearanceMm.toFixed(1),
+                min: TRIM_MIN_MARGIN_MM,
+              })}
+            >
+              {t('impose.trimSuppressedShort')}
+            </span>
+          )}
+          <div className={styles.formGrid}>
+            <QSelect<MarkTone>
+              label={t('impose.markTone')}
+              ariaLabel={t('impose.markTone')}
+              title={t('impose.markToneHint')}
+              value={imp.mark_tone ?? 'black'}
+              testId="select-mark-tone"
+              options={[
+                { value: 'black', label: t('impose.markToneBlack') },
+                { value: 'dark_gray', label: t('impose.markToneDarkGray') },
+                { value: 'light_gray', label: t('impose.markToneLightGray') },
+              ]}
+              onChange={(mark_tone) => {
+                focus('sheet');
+                onPatch({ mark_tone });
+              }}
+            />
+            <QSelect<MarkLineStyle>
+              label={t('impose.markLineStyle')}
+              ariaLabel={t('impose.markLineStyle')}
+              title={t('impose.markLineStyleHelp')}
+              value={imp.mark_line_style ?? 'solid'}
+              testId="select-mark-line-style"
+              options={[
+                { value: 'solid', label: t('impose.markLineSolid') },
+                { value: 'dashed', label: t('impose.markLineDashed') },
+                { value: 'dotted', label: t('impose.markLineDotted') },
+              ]}
+              onChange={(mark_line_style) => {
+                focus('sheet');
+                onPatch({ mark_line_style });
+              }}
+            />
+          </div>
+          <div className={styles.formGrid}>
+            <QSelect<SewingMarksMode>
+              label={t('impose.sewingMarks')}
+              ariaLabel={t('impose.sewingMarks')}
+              title={t('impose.sewingHint')}
+              value={sewing.mode}
+              testId="select-sewing-mode"
+              options={[
+                { value: 'none', label: t('impose.sewingNone') },
+                { value: 'spine_outside', label: t('impose.sewingOutside') },
+                { value: 'signature_center', label: t('impose.sewingCenter') },
+                { value: 'all_folios', label: t('impose.sewingAll') },
+              ]}
+              onChange={(mode) => {
+                focusSewing(mode);
+                onPatch({ sewing_marks: { mode } });
+              }}
+            />
+            {sewing.mode !== 'none' && (
+              <QSelect<SewingMarkStyle>
+                label={t('impose.sewingStyle')}
+                ariaLabel={t('impose.sewingStyle')}
+                title={t('impose.sewingStyleHint')}
+                value={sewing.style ?? 'crosshair'}
+                testId="select-sewing-style"
+                options={[
+                  { value: 'crosshair', label: t('impose.sewingStyleCrosshair') },
+                  { value: 'tick', label: t('impose.sewingStyleTick') },
+                  { value: 'micro_dot', label: t('impose.sewingStyleMicroDot') },
+                ]}
+                onChange={(style) => {
+                  focusSewing(sewing.mode);
+                  onPatch({ sewing_marks: { style } });
+                }}
+              />
+            )}
+          </div>
+          {sewing.mode !== 'none' && (
+            <div className={styles.formGrid3}>
+              <QNumberInput
+                label={t('impose.sewingStations')}
+                ariaLabel={t('impose.sewingStations')}
+                title={t('impose.sewingStationsHint')}
+                value={sewing.stations}
+                min={2}
+                max={12}
+                step={1}
+                testId="input-sewing-stations"
+                onChange={(stations) => {
+                  focusSewing(sewing.mode);
+                  onPatch({ sewing_marks: { stations } });
+                }}
+              />
+              <QNumberInput
+                label={t('impose.sewingMargin')}
+                ariaLabel={t('impose.sewingMargin')}
+                title={t('impose.sewingMarginHint')}
+                value={sewing.margin_mm}
+                min={2}
+                max={60}
+                step={1}
+                unit="mm"
+                testId="input-sewing-margin"
+                onChange={(margin_mm) => {
+                  focusSewing(sewing.mode);
+                  onPatch({ sewing_marks: { margin_mm } });
+                }}
+              />
+              <QNumberInput
+                label={t('impose.sewingTape')}
+                ariaLabel={t('impose.sewingTape')}
+                title={t('impose.sewingTapeHint')}
+                value={sewing.tape_width_mm}
+                min={0}
+                max={25}
+                step={0.5}
+                unit="mm"
+                testId="input-sewing-tape"
+                onChange={(tape_width_mm) => {
+                  focusSewing(sewing.mode);
+                  onPatch({ sewing_marks: { tape_width_mm } });
+                }}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+
+      <ImposePreview
+        imp={imp}
+        tab={tab}
+        onTabChange={setTab}
+        side={side}
+        onSideChange={setSide}
+        sheetPick={sheetPick}
+        onSheetPickChange={setSheetPick}
+        sheetsPerSig={sheetsPerSig}
+        sourcePage={sourcePage}
+        uprightSource={uprightSource}
+        sourcePageOf={sourcePageOf}
+        caliperMm={caliperMm}
+        showGuides={showPrintGuides}
+        onShowGuidesChange={setShowPrintGuides}
+      />
+    </div>
+  );
+}
+
+/**
+ * Settings the footer's Reset Defaults restores (the `ImpositionSpec::default` values). Only the
+ * values this dialog shows: sheet size, format and fold/trim/collation marks live on the Impose
+ * ribbon and keep their values.
+ */
+const IMPOSE_DIALOG_DEFAULTS: ImpositionPatch = {
+  sheets_per_signature: 4,
+  custom_signatures: null,
+  page_range: null,
+  page_direction: 'ltr',
+  duplex_mode: 'duplex',
+  reverse_manual_backs: true,
+  flip_edge: 'short_edge',
+  back_offset_x_mm: 0,
+  back_offset_y_mm: 0,
+  creep_mm: 0,
+  scaling_mode: 'original',
+  page_positioning: 'spine_aligned',
+  sheet_margin_mm: 0,
+  source_rotation: 'none',
+  spine_bounds_marks: false,
+  mark_tone: 'black',
+  mark_line_style: 'solid',
+  sewing_marks: { ...DEFAULT_SEWING },
+};
+
+export function ImposeOptionsDialog() {
+  const { t } = useI18n();
+  const {
+    structure,
+    activeVolumeId,
+    volumeSettings,
+    diagnostics,
+    imposeOptionsOpen,
+    setImposeOptionsOpen,
+    updateImposition,
+  } = useStudio();
+  const [resetNonce, setResetNonce] = useState(0);
+  const plan = useImposePlan();
+
+  const imp = volumeSettings?.imposition;
+  if (!imp) return null;
+
+  const pdf = structure?.source_kind === 'pdf' ? structure.pdf_source : null;
+  const layout = volumeSettings?.layout;
+  const sourcePage = pdf
+    ? { w: pdf.page_width_mm, h: pdf.page_height_mm }
+    : layout
+      ? { w: layout.trim_width_mm, h: layout.trim_height_mm }
+      : null;
+  // The preview draws the first signature: its leading flyleaves and blanks come before page 1
+  // of the selection, and `page_range` picks the source pages without renumbering them.
+  const compiledPlan = volumeSettings.compiled_signature_plan;
+  const selectedPages = pdf ? resolveSelectedPages(imp.page_range, pdf.page_count) : null;
+  const leadingPages = (compiledPlan?.front_flyleaf_pages ?? 0) + (compiledPlan?.leading_blank_pages ?? 0);
+  const sourcePageOf = selectedPages
+    ? (sigPage: number) => selectedPages[sigPage - 1 - leadingPages] ?? null
+    : undefined;
+
+  return (
+    <QDialog
+      open={imposeOptionsOpen}
+      onOpenChange={setImposeOptionsOpen}
+      title={t('impose.optionsTitle')}
+      size="xl"
+      testId="impose-options-dialog"
+      footer={
+        <div className={styles.dialogFooterSpread}>
+          <QButton
+            variant="ghost"
+            size="sm"
+            icon={<RotateCcw size={13} />}
+            testId="impose-options-reset"
+            onClick={() => {
+              setResetNonce((n) => n + 1);
+              void updateImposition(IMPOSE_DIALOG_DEFAULTS);
+            }}
+          >
+            {t('impose.resetDefaults')}
+          </QButton>
+          <QButton variant="primary" size="sm" onClick={() => setImposeOptionsOpen(false)}>
+            {t('common.close')}
+          </QButton>
+        </div>
+      }
+    >
+      <ImposeOptionsBody
+        key={activeVolumeId}
+        imp={imp}
+        sheetsPerSig={plan.sheetsPerSig}
+        sourcePage={sourcePage}
+        uprightSource={!pdf}
+        sourcePageOf={sourcePageOf}
+        caliperMm={volumeSettings?.paper_caliper_mm ?? 0.105}
+        compiledTotalPages={diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? null}
+        planWarnings={volumeSettings?.warnings ?? []}
+        resetNonce={resetNonce}
+        onPatch={(patch) => void updateImposition(patch)}
+      />
+    </QDialog>
+  );
+}

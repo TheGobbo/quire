@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -31,9 +31,118 @@ pub struct ChapterView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReplaceReport {
     pub dry_run: bool,
+    /// Every match in scope (titles included when asked), not only the sampled ones.
     pub replacements: usize,
     pub affected_nodes: Vec<NodeId>,
+    /// Matches per node, in reading order.
+    #[serde(default)]
+    pub by_node: Vec<NodeMatchCount>,
+    /// Changed items (titles and blocks) the sample window selects from.
+    #[serde(default)]
+    pub samples_total: usize,
     pub samples: Vec<TypographyDiffSample>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeMatchCount {
+    pub node_id: NodeId,
+    /// The title as it reads before this run.
+    pub title: String,
+    pub count: usize,
+}
+
+/// One rule of the smart-typography pass. Each substitution belongs to exactly one rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SmartRule {
+    /// Exact `...` → `…` (4+ dot leaders stay).
+    Ellipsis,
+    /// `--` / `---` → `—`.
+    Dashes,
+    /// `"` and doubled `''` → the language's double quotes.
+    DoubleQuotes,
+    /// `'` → `‘` `’`, leading elisions (`’tis`), stray curly quotes in contractions.
+    SingleQuotes,
+    /// `"` / `'` after a digit → `″` / `′`.
+    Primes,
+    /// Hebrew gershayim (`״`) and geresh (`׳`).
+    Hebrew,
+    /// Runs of spaces collapse to one.
+    Spaces,
+}
+
+impl SmartRule {
+    pub const ALL: [SmartRule; 7] = [
+        SmartRule::Ellipsis,
+        SmartRule::Dashes,
+        SmartRule::DoubleQuotes,
+        SmartRule::SingleQuotes,
+        SmartRule::Primes,
+        SmartRule::Hebrew,
+        SmartRule::Spaces,
+    ];
+
+    fn bit(self) -> u8 {
+        1 << (self as u8)
+    }
+}
+
+/// Which changed items a report carries as samples: optionally one node's only, skipping
+/// `offset` and keeping at most `limit` (capped at [`MAX_SAMPLE_LIMIT`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SampleWindow {
+    #[serde(default)]
+    pub node_id: Option<NodeId>,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default = "default_sample_limit")]
+    pub limit: usize,
+}
+
+pub const MAX_SAMPLE_LIMIT: usize = 200;
+
+fn default_sample_limit() -> usize {
+    20
+}
+
+impl Default for SampleWindow {
+    fn default() -> Self {
+        Self {
+            node_id: None,
+            offset: 0,
+            limit: default_sample_limit(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmartTypographyOptions {
+    /// Rules to run; `None` runs every rule.
+    #[serde(default)]
+    pub rules: Option<Vec<SmartRule>>,
+    #[serde(default)]
+    pub samples: SampleWindow,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplaceOptions {
+    pub case_sensitive: bool,
+    pub include_titles: bool,
+    /// Match only where the find text is not glued to a letter or digit on a word edge.
+    pub whole_word: bool,
+    pub samples: SampleWindow,
+}
+
+/// A run of a sample's text: unchanged when `after` is `None`, else `text` becomes `after`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffSegment {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<SmartRule>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,6 +152,15 @@ pub struct TypographyDiffSample {
     pub block_index: Option<usize>,
     pub before: String,
     pub after: String,
+    /// Substitutions (smart typography) or matches (replace) in the whole block.
+    #[serde(default)]
+    pub count: usize,
+    /// Smart-typography rules that change this block.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<SmartRule>,
+    /// Every change in the block with word-aligned context; `before`/`after` are this flattened.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<DiffSegment>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,7 +168,29 @@ pub struct TypographyCleanReport {
     pub dry_run: bool,
     pub blocks_modified: usize,
     pub titles_modified: usize,
+    /// Every substitution the run makes (or would make), titles included.
+    #[serde(default)]
+    pub substitutions: usize,
+    /// Substitutions per rule that ran.
+    #[serde(default)]
+    pub by_rule: BTreeMap<SmartRule, usize>,
+    /// Changed nodes in reading order.
+    #[serde(default)]
+    pub by_node: Vec<NodeTypographyCount>,
+    /// Changed items (titles and blocks) the sample window selects from.
+    #[serde(default)]
+    pub samples_total: usize,
     pub samples: Vec<TypographyDiffSample>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeTypographyCount {
+    pub node_id: NodeId,
+    /// The title as it reads before this run.
+    pub title: String,
+    /// Blocks changed (the title is not counted here).
+    pub blocks: usize,
+    pub substitutions: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -437,18 +577,185 @@ pub fn delete_blocks(
     Ok(unique.len())
 }
 
+/// Picks which changed items become samples, counting every changed item it is offered.
+struct SampleCursor {
+    window: SampleWindow,
+    /// Changed items seen so far that pass the node filter.
+    seen: usize,
+}
+
+impl SampleCursor {
+    fn new(window: SampleWindow) -> Self {
+        Self {
+            window: SampleWindow {
+                limit: window.limit.min(MAX_SAMPLE_LIMIT),
+                ..window
+            },
+            seen: 0,
+        }
+    }
+
+    /// Whether the next changed item of `node_id` falls inside the window.
+    fn wants(&self, node_id: NodeId) -> bool {
+        self.window.node_id.is_none_or(|n| n == node_id)
+            && self.seen >= self.window.offset
+            && self.seen < self.window.offset.saturating_add(self.window.limit)
+    }
+
+    /// Counts one changed item of `node_id`.
+    fn count(&mut self, node_id: NodeId) {
+        if self.window.node_id.is_none_or(|n| n == node_id) {
+            self.seen += 1;
+        }
+    }
+}
+
+fn sample_from_segments(
+    node_id: NodeId,
+    block_index: Option<usize>,
+    count: usize,
+    rules: Vec<SmartRule>,
+    segments: Vec<DiffSegment>,
+) -> TypographyDiffSample {
+    let segments = compact_segments(segments, SAMPLE_CONTEXT_CHARS);
+    let mut before = String::new();
+    let mut after = String::new();
+    for s in &segments {
+        before.push_str(&s.text);
+        after.push_str(s.after.as_deref().unwrap_or(&s.text));
+    }
+    TypographyDiffSample {
+        node_id,
+        block_index,
+        before,
+        after,
+        count,
+        rules,
+        segments,
+    }
+}
+
+/// Characters of unchanged text kept on each side of a change in a sample.
+const SAMPLE_CONTEXT_CHARS: usize = 48;
+
+/// Keeps every change and trims the unchanged runs around them to about `context` characters,
+/// cut on word boundaries and marked with `…`, so a sample never starts or ends mid-word.
+fn compact_segments(segments: Vec<DiffSegment>, context: usize) -> Vec<DiffSegment> {
+    let first_change = segments.iter().position(|s| s.after.is_some());
+    let last_change = segments.iter().rposition(|s| s.after.is_some());
+    let (Some(first_change), Some(last_change)) = (first_change, last_change) else {
+        return segments;
+    };
+    let same = |text: String| DiffSegment {
+        text,
+        after: None,
+        rule: None,
+    };
+    let mut out = Vec::with_capacity(segments.len());
+    for (i, seg) in segments.into_iter().enumerate() {
+        if seg.after.is_some() {
+            out.push(seg);
+            continue;
+        }
+        let chars: Vec<char> = seg.text.chars().collect();
+        if i < first_change {
+            out.push(same(tail_on_word(&chars, context)));
+        } else if i > last_change {
+            out.push(same(head_on_word(&chars, context)));
+        } else if chars.len() > context * 3 {
+            let head = head_on_word(&chars, context);
+            let tail = tail_on_word(&chars, context);
+            out.push(same(format!(
+                "{} {}",
+                head.trim_end(),
+                tail.trim_start().trim_start_matches('…').trim_start()
+            )));
+        } else {
+            out.push(same(seg.text));
+        }
+    }
+    out
+}
+
+/// The last ~`n` characters of `chars`, starting on a word boundary, prefixed `…` when cut.
+fn tail_on_word(chars: &[char], n: usize) -> String {
+    // Cutting a word or two off a short run hides more than it saves.
+    if chars.len() <= n + n / 2 {
+        return chars.iter().collect();
+    }
+    let mut start = chars.len() - n;
+    // Move forward to the start of the next word, unless the cut already sits on a boundary.
+    if !chars[start - 1].is_whitespace()
+        && let Some(ws) = chars[start..].iter().position(|c| c.is_whitespace())
+    {
+        start += ws + 1;
+    }
+    let mut s = String::from("… ");
+    s.extend(&chars[start.min(chars.len())..]);
+    s
+}
+
+/// The first ~`n` characters of `chars`, ending on a word boundary, suffixed `…` when cut.
+fn head_on_word(chars: &[char], n: usize) -> String {
+    if chars.len() <= n + n / 2 {
+        return chars.iter().collect();
+    }
+    let mut end = n;
+    if !chars[end].is_whitespace()
+        && let Some(ws) = chars[..end].iter().rposition(|c| c.is_whitespace())
+    {
+        end = ws;
+    }
+    let mut s: String = chars[..end].iter().collect();
+    s.push_str(" …");
+    s
+}
+
+/// Splits `text` into unchanged runs and the matches of `find`, each becoming `replace`.
+fn replace_segments(
+    text: &str,
+    find: &str,
+    replace: &str,
+    opts: &ReplaceOptions,
+) -> Vec<DiffSegment> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    for (start, end) in find_match_char_ranges(text, find, opts.case_sensitive, opts.whole_word) {
+        if start > pos {
+            out.push(DiffSegment {
+                text: chars[pos..start].iter().collect(),
+                after: None,
+                rule: None,
+            });
+        }
+        out.push(DiffSegment {
+            text: chars[start..end].iter().collect(),
+            after: Some(replace.to_string()),
+            rule: None,
+        });
+        pos = end;
+    }
+    if pos < chars.len() {
+        out.push(DiffSegment {
+            text: chars[pos..].iter().collect(),
+            after: None,
+            rule: None,
+        });
+    }
+    out
+}
+
 /// Deterministic find-and-replace across either specified nodes (containers automatically expanded)
-/// or the entire work, with full `dry_run` preview support and before/after diff samples.
+/// or the entire work, with full `dry_run` preview support, per-node counts and paged samples.
 pub fn replace_text(
     work: &mut Work,
     scope: Option<&[NodeId]>,
     find: &str,
     replace: &str,
-    case_sensitive: bool,
+    opts: &ReplaceOptions,
     dry_run: bool,
-    include_titles: bool,
 ) -> Result<ReplaceReport, String> {
-    const MAX_SAMPLES: usize = 20;
     if find.is_empty() {
         return Err("find string must not be empty".into());
     }
@@ -462,8 +769,11 @@ pub fn replace_text(
         dry_run,
         replacements: 0,
         affected_nodes: Vec::new(),
+        by_node: Vec::new(),
+        samples_total: 0,
         samples: Vec::new(),
     };
+    let mut cursor = SampleCursor::new(opts.samples);
 
     #[allow(clippy::too_many_arguments)]
     fn walk(
@@ -471,68 +781,69 @@ pub fn replace_text(
         scope: Option<&HashSet<NodeId>>,
         find: &str,
         replace: &str,
-        case_sensitive: bool,
+        opts: &ReplaceOptions,
         dry_run: bool,
-        include_titles: bool,
+        cursor: &mut SampleCursor,
         report: &mut ReplaceReport,
     ) {
         for node in nodes {
             let in_scope = scope.map(|s| s.contains(&node.id)).unwrap_or(true);
             if in_scope {
                 let mut count = 0usize;
-                if include_titles {
-                    let before_t = node.title.clone();
-                    let mut candidate_t = before_t.clone();
-                    let tc = replace_in_string(&mut candidate_t, find, replace, case_sensitive);
+                let mut title_before = None;
+                if opts.include_titles {
+                    let mut candidate = node.title.clone();
+                    let tc = replace_in_string(&mut candidate, find, replace, opts);
                     if tc > 0 {
-                        if report.samples.len() < MAX_SAMPLES {
-                            let (b, a) = excerpt_diff_pair(&before_t, &candidate_t, 140);
-                            report.samples.push(TypographyDiffSample {
-                                node_id: node.id,
-                                block_index: None,
-                                before: b,
-                                after: a,
-                            });
+                        if cursor.wants(node.id) {
+                            let segs = replace_segments(&node.title, find, replace, opts);
+                            report.samples.push(sample_from_segments(
+                                node.id,
+                                None,
+                                tc,
+                                Vec::new(),
+                                segs,
+                            ));
                         }
+                        cursor.count(node.id);
                         if !dry_run {
-                            node.title = candidate_t;
+                            title_before = Some(std::mem::replace(&mut node.title, candidate));
                         }
                         count += tc;
                     }
                 }
                 for (bidx, block) in node.blocks.iter_mut().enumerate() {
-                    let before_text = block.plain_text();
+                    let wants = cursor.wants(node.id);
+                    let before_text = wants.then(|| block.plain_text());
                     let bc = if dry_run {
-                        let mut clone = block.clone();
-                        let c = replace_in_block(&mut clone, find, replace, case_sensitive);
-                        if c > 0 && report.samples.len() < MAX_SAMPLES {
-                            let (b, a) = excerpt_diff_pair(&before_text, &clone.plain_text(), 140);
-                            report.samples.push(TypographyDiffSample {
-                                node_id: node.id,
-                                block_index: Some(bidx),
-                                before: b,
-                                after: a,
-                            });
-                        }
-                        c
+                        replace_in_block(&mut block.clone(), find, replace, opts)
                     } else {
-                        let c = replace_in_block(block, find, replace, case_sensitive);
-                        if c > 0 && report.samples.len() < MAX_SAMPLES {
-                            let (b, a) = excerpt_diff_pair(&before_text, &block.plain_text(), 140);
-                            report.samples.push(TypographyDiffSample {
-                                node_id: node.id,
-                                block_index: Some(bidx),
-                                before: b,
-                                after: a,
-                            });
-                        }
-                        c
+                        replace_in_block(block, find, replace, opts)
                     };
+                    if bc == 0 {
+                        continue;
+                    }
+                    if let Some(text) = before_text {
+                        let segs = replace_segments(&text, find, replace, opts);
+                        report.samples.push(sample_from_segments(
+                            node.id,
+                            Some(bidx),
+                            bc,
+                            Vec::new(),
+                            segs,
+                        ));
+                    }
+                    cursor.count(node.id);
                     count += bc;
                 }
                 if count > 0 {
                     report.replacements += count;
                     report.affected_nodes.push(node.id);
+                    report.by_node.push(NodeMatchCount {
+                        node_id: node.id,
+                        title: title_before.unwrap_or_else(|| node.title.clone()),
+                        count,
+                    });
                 }
             }
             walk(
@@ -540,9 +851,9 @@ pub fn replace_text(
                 scope,
                 find,
                 replace,
-                case_sensitive,
+                opts,
                 dry_run,
-                include_titles,
+                cursor,
                 report,
             );
         }
@@ -553,23 +864,25 @@ pub fn replace_text(
         expanded_scope.as_ref(),
         find,
         replace,
-        case_sensitive,
+        opts,
         dry_run,
-        include_titles,
+        &mut cursor,
         &mut report,
     );
+    report.samples_total = cursor.seen;
 
     Ok(report)
 }
 
 /// Applies (or previews when `dry_run = true`) craft bookbinding smart typography cleanup.
-/// Expands container IDs in `scope` and guarantees strict idempotency.
+/// Expands container IDs in `scope`, runs only `opts.rules` when given, and guarantees strict
+/// idempotency for every subset of rules.
 pub fn apply_smart_typography(
     work: &mut Work,
     scope: Option<&[NodeId]>,
     dry_run: bool,
+    opts: &SmartTypographyOptions,
 ) -> Result<TypographyCleanReport, String> {
-    const MAX_SAMPLES: usize = 20;
     let expanded_scope: Option<HashSet<NodeId>> = match scope {
         Some(ids) => Some(work.expand_node_ids(ids)?.into_iter().collect()),
         None => None,
@@ -579,113 +892,97 @@ pub fn apply_smart_typography(
         dry_run,
         blocks_modified: 0,
         titles_modified: 0,
+        substitutions: 0,
+        by_rule: BTreeMap::new(),
+        by_node: Vec::new(),
+        samples_total: 0,
         samples: Vec::new(),
     };
 
     let lang = work.effective_language().map(str::to_string);
+    let mut pass = SmartPass::new(lang.as_deref(), RuleMask::from_rules(opts.rules.as_deref()));
+    pass.write = !dry_run;
+    let mut cursor = SampleCursor::new(opts.samples);
 
     fn walk(
         nodes: &mut [LiteraryNode],
         scope: Option<&HashSet<NodeId>>,
-        lang: Option<&str>,
-        dry_run: bool,
+        pass: &mut SmartPass,
+        cursor: &mut SampleCursor,
         report: &mut TypographyCleanReport,
     ) {
         for node in nodes {
             let in_scope = scope.map(|s| s.contains(&node.id)).unwrap_or(true);
             if in_scope {
-                let cleaned_title = smarten_text_for_lang(&node.title, lang);
-                if cleaned_title != node.title {
-                    if report.samples.len() < MAX_SAMPLES {
-                        let (b, a) = excerpt_diff_pair(&node.title, &cleaned_title, 140);
-                        report.samples.push(TypographyDiffSample {
-                            node_id: node.id,
-                            block_index: None,
-                            before: b,
-                            after: a,
-                        });
+                let mut node_subs = 0usize;
+                let mut node_blocks = 0usize;
+
+                let title_before = pass.write.then(|| node.title.clone());
+                pass.begin(cursor.wants(node.id));
+                let n = pass.leaf(&mut node.title);
+                if n > 0 {
+                    let (rules, segs) = pass.finish();
+                    if let Some(segs) = segs {
+                        report
+                            .samples
+                            .push(sample_from_segments(node.id, None, n, rules, segs));
                     }
-                    if !dry_run {
-                        node.title = cleaned_title;
-                    }
+                    cursor.count(node.id);
                     report.titles_modified += 1;
+                    node_subs += n;
                 }
+
                 for (bidx, block) in node.blocks.iter_mut().enumerate() {
-                    let before_text = block.plain_text();
-                    let changed = if dry_run {
-                        let mut clone = block.clone();
-                        let ch = smarten_block(&mut clone, lang);
-                        if ch && report.samples.len() < MAX_SAMPLES {
-                            let (b, a) = excerpt_diff_pair(&before_text, &clone.plain_text(), 140);
-                            report.samples.push(TypographyDiffSample {
-                                node_id: node.id,
-                                block_index: Some(bidx),
-                                before: b,
-                                after: a,
-                            });
-                        }
-                        ch
-                    } else {
-                        let ch = smarten_block(block, lang);
-                        if ch && report.samples.len() < MAX_SAMPLES {
-                            let (b, a) = excerpt_diff_pair(&before_text, &block.plain_text(), 140);
-                            report.samples.push(TypographyDiffSample {
-                                node_id: node.id,
-                                block_index: Some(bidx),
-                                before: b,
-                                after: a,
-                            });
-                        }
-                        ch
-                    };
-                    if changed {
-                        report.blocks_modified += 1;
+                    pass.begin(cursor.wants(node.id));
+                    let n = smarten_block(block, pass);
+                    if n == 0 {
+                        continue;
                     }
+                    let (rules, segs) = pass.finish();
+                    if let Some(segs) = segs {
+                        report.samples.push(sample_from_segments(
+                            node.id,
+                            Some(bidx),
+                            n,
+                            rules,
+                            segs,
+                        ));
+                    }
+                    cursor.count(node.id);
+                    node_blocks += 1;
+                    node_subs += n;
+                }
+
+                if node_subs > 0 {
+                    report.blocks_modified += node_blocks;
+                    report.substitutions += node_subs;
+                    report.by_node.push(NodeTypographyCount {
+                        node_id: node.id,
+                        title: title_before.unwrap_or_else(|| node.title.clone()),
+                        blocks: node_blocks,
+                        substitutions: node_subs,
+                    });
                 }
             }
-            walk(&mut node.children, scope, lang, dry_run, report);
+            walk(&mut node.children, scope, pass, cursor, report);
         }
     }
 
     walk(
         &mut work.tree,
         expanded_scope.as_ref(),
-        lang.as_deref(),
-        dry_run,
+        &mut pass,
+        &mut cursor,
         &mut report,
     );
-    Ok(report)
-}
-
-/// Produces a focused window around the first differing character so late-paragraph
-/// changes are immediately visible in dry-run samples.
-fn excerpt_diff_pair(before: &str, after: &str, max_chars: usize) -> (String, String) {
-    let b_chars: Vec<char> = before.chars().collect();
-    let a_chars: Vec<char> = after.chars().collect();
-    if b_chars.len() <= max_chars && a_chars.len() <= max_chars {
-        return (before.to_string(), after.to_string());
+    report.samples_total = cursor.seen;
+    for rule in SmartRule::ALL {
+        let n = pass.by_rule[rule as usize];
+        if n > 0 {
+            report.by_rule.insert(rule, n);
+        }
     }
-    let diff_pos = b_chars
-        .iter()
-        .zip(a_chars.iter())
-        .position(|(x, y)| x != y)
-        .unwrap_or_else(|| b_chars.len().min(a_chars.len()));
-    let lead_context = max_chars / 3;
-    let start = diff_pos.saturating_sub(lead_context);
-
-    let slice_window = |chars: &[char]| -> String {
-        let end = (start + max_chars).min(chars.len());
-        let mut s = String::new();
-        if start > 0 {
-            s.push('…');
-        }
-        s.extend(&chars[start.min(chars.len())..end]);
-        if end < chars.len() {
-            s.push('…');
-        }
-        s
-    };
-    (slice_window(&b_chars), slice_window(&a_chars))
+    Ok(report)
 }
 
 fn is_cover_title(title_low: &str) -> bool {
@@ -829,35 +1126,35 @@ pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
     out
 }
 
-fn replace_in_block(block: &mut Block, find: &str, replace: &str, case_sensitive: bool) -> usize {
+fn replace_in_block(block: &mut Block, find: &str, replace: &str, opts: &ReplaceOptions) -> usize {
     match block {
         Block::Paragraph(inlines)
         | Block::Heading {
             content: inlines, ..
-        } => replace_in_inlines(inlines, find, replace, case_sensitive),
+        } => replace_in_inlines(inlines, find, replace, opts),
         Block::BlockQuote(blocks) => blocks
             .iter_mut()
-            .map(|b| replace_in_block(b, find, replace, case_sensitive))
+            .map(|b| replace_in_block(b, find, replace, opts))
             .sum(),
         Block::List { items, .. } => items
             .iter_mut()
-            .map(|item| replace_in_inlines(item, find, replace, case_sensitive))
+            .map(|item| replace_in_inlines(item, find, replace, opts))
             .sum(),
         Block::Table { headers, rows } => {
             let mut total = 0;
             for cell in headers {
-                total += replace_in_inlines(cell, find, replace, case_sensitive);
+                total += replace_in_inlines(cell, find, replace, opts);
             }
             for row in rows {
                 for cell in row {
-                    total += replace_in_inlines(cell, find, replace, case_sensitive);
+                    total += replace_in_inlines(cell, find, replace, opts);
                 }
             }
             total
         }
         Block::Image {
             caption: Some(c), ..
-        } => replace_in_string(c, find, replace, case_sensitive),
+        } => replace_in_string(c, find, replace, opts),
         _ => 0,
     }
 }
@@ -868,7 +1165,7 @@ fn replace_in_inlines(
     inlines: &mut Vec<Inline>,
     find: &str,
     replace: &str,
-    case_sensitive: bool,
+    opts: &ReplaceOptions,
 ) -> usize {
     if find.is_empty() || inlines.is_empty() {
         return 0;
@@ -881,22 +1178,22 @@ fn replace_in_inlines(
         inlines: &mut [Inline],
         find: &str,
         replace: &str,
-        case_sensitive: bool,
+        opts: &ReplaceOptions,
         hits: &mut usize,
     ) {
         for i in inlines {
             match i {
                 Inline::Footnote(children) => {
-                    *hits += replace_in_inlines(children, find, replace, case_sensitive);
+                    *hits += replace_in_inlines(children, find, replace, opts);
                 }
                 Inline::Emphasis(children) | Inline::Strong(children) => {
-                    replace_footnotes(children, find, replace, case_sensitive, hits);
+                    replace_footnotes(children, find, replace, opts, hits);
                 }
                 _ => {}
             }
         }
     }
-    replace_footnotes(inlines, find, replace, case_sensitive, &mut footnote_hits);
+    replace_footnotes(inlines, find, replace, opts, &mut footnote_hits);
 
     // Flatten non-footnote leaves in reading order while tracking each byte's leaf owner.
     #[derive(Clone, Copy)]
@@ -955,7 +1252,7 @@ fn replace_in_inlines(
     }
 
     collect_leaves(inlines, &mut flat, &mut owners, &mut leaf_count);
-    let ranges = find_match_char_ranges(&flat, find, case_sensitive);
+    let ranges = find_match_char_ranges(&flat, find, opts.case_sensitive, opts.whole_word);
     if ranges.is_empty() {
         return footnote_hits;
     }
@@ -1067,48 +1364,47 @@ fn replace_in_inlines(
 }
 
 /// Returns non-overlapping `(char_start, char_end)` match ranges in `s`, handling Unicode
-/// length-changing case folds safely without ever slicing mid-character.
-fn find_match_char_ranges(s: &str, find: &str, case_sensitive: bool) -> Vec<(usize, usize)> {
+/// length-changing case folds safely without ever slicing mid-character. With `whole_word`, a
+/// match whose edge is a letter or digit must not continue a word on that side.
+fn find_match_char_ranges(
+    s: &str,
+    find: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Vec<(usize, usize)> {
     if find.is_empty() || s.is_empty() {
         return Vec::new();
     }
-    if case_sensitive {
-        let mut byte_to_char: Vec<(usize, usize)> = Vec::new();
-        for (ci, (bi, _)) in s.char_indices().enumerate() {
-            byte_to_char.push((bi, ci));
-        }
-        let total_chars = byte_to_char.len();
-        let to_char_idx = |byte_pos: usize| -> usize {
-            if byte_pos >= s.len() {
-                total_chars
-            } else {
-                byte_to_char
-                    .binary_search_by_key(&byte_pos, |&(b, _)| b)
-                    .map(|idx| byte_to_char[idx].1)
-                    .unwrap_or(total_chars)
-            }
-        };
-        let mut ranges = Vec::new();
-        let mut search_from = 0usize;
-        while let Some(rel) = s[search_from..].find(find) {
-            let bs = search_from + rel;
-            let be = bs + find.len();
-            ranges.push((to_char_idx(bs), to_char_idx(be)));
-            search_from = be;
-        }
-        return ranges;
-    }
+    let chars: Vec<char> = s.chars().collect();
+    let on_word_edges = |start: usize, end: usize| {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let starts_ok = !is_word(chars[start]) || start == 0 || !is_word(chars[start - 1]);
+        let ends_ok = !is_word(chars[end - 1]) || end == chars.len() || !is_word(chars[end]);
+        starts_ok && ends_ok
+    };
 
-    let needle_chars: Vec<char> = find.to_lowercase().chars().collect();
-    if needle_chars.is_empty() {
+    let needle: Vec<char> = if case_sensitive {
+        find.chars().collect()
+    } else {
+        find.to_lowercase().chars().collect()
+    };
+    if needle.is_empty() {
         return Vec::new();
     }
-    let mut folded: Vec<char> = Vec::with_capacity(s.len());
-    let mut orig_char_idx: Vec<usize> = Vec::with_capacity(s.len());
-    let mut is_char_start: Vec<bool> = Vec::with_capacity(s.len());
-    let mut is_char_end: Vec<bool> = Vec::with_capacity(s.len());
-
-    for (ci, ch) in s.chars().enumerate() {
+    // Case-insensitive matching runs on the lowercase fold, which may be longer than the
+    // source; each folded char remembers its source char and whether it starts or ends it.
+    let mut folded: Vec<char> = Vec::with_capacity(chars.len());
+    let mut orig_char_idx: Vec<usize> = Vec::with_capacity(chars.len());
+    let mut is_char_start: Vec<bool> = Vec::with_capacity(chars.len());
+    let mut is_char_end: Vec<bool> = Vec::with_capacity(chars.len());
+    for (ci, &ch) in chars.iter().enumerate() {
+        if case_sensitive {
+            folded.push(ch);
+            orig_char_idx.push(ci);
+            is_char_start.push(true);
+            is_char_end.push(true);
+            continue;
+        }
         let lower: Vec<char> = ch.to_lowercase().collect();
         let last_idx = lower.len().saturating_sub(1);
         for (k, lc) in lower.into_iter().enumerate() {
@@ -1119,172 +1415,520 @@ fn find_match_char_ranges(s: &str, find: &str, case_sensitive: bool) -> Vec<(usi
         }
     }
 
-    let nlen = needle_chars.len();
-    if folded.len() < nlen {
-        return Vec::new();
-    }
+    let nlen = needle.len();
     let mut ranges = Vec::new();
     let mut fi = 0usize;
     while fi + nlen <= folded.len() {
-        if is_char_start[fi]
-            && is_char_end[fi + nlen - 1]
-            && folded[fi..fi + nlen] == needle_chars[..]
-        {
-            ranges.push((orig_char_idx[fi], orig_char_idx[fi + nlen - 1] + 1));
-            fi += nlen;
-        } else {
-            fi += 1;
+        if is_char_start[fi] && is_char_end[fi + nlen - 1] && folded[fi..fi + nlen] == needle[..] {
+            let range = (orig_char_idx[fi], orig_char_idx[fi + nlen - 1] + 1);
+            if !whole_word || on_word_edges(range.0, range.1) {
+                ranges.push(range);
+                fi += nlen;
+                continue;
+            }
         }
+        fi += 1;
     }
     ranges
 }
 
-fn replace_in_string(s: &mut String, find: &str, replace: &str, case_sensitive: bool) -> usize {
-    if case_sensitive {
-        let count = s.matches(find).count();
-        if count > 0 {
-            *s = s.replace(find, replace);
-        }
-        count
-    } else {
-        let needle_chars: Vec<char> = find.to_lowercase().chars().collect();
-        if needle_chars.is_empty() {
-            return 0;
-        }
-        let mut folded: Vec<char> = Vec::with_capacity(s.len());
-        let mut orig_start: Vec<usize> = Vec::with_capacity(s.len());
-        let mut orig_end: Vec<usize> = Vec::with_capacity(s.len());
-        let mut is_char_start: Vec<bool> = Vec::with_capacity(s.len());
-        let mut is_char_end: Vec<bool> = Vec::with_capacity(s.len());
+fn replace_in_string(s: &mut String, find: &str, replace: &str, opts: &ReplaceOptions) -> usize {
+    let ranges = find_match_char_ranges(s, find, opts.case_sensitive, opts.whole_word);
+    if ranges.is_empty() {
+        return 0;
+    }
+    let byte_at: Vec<usize> = s
+        .char_indices()
+        .map(|(b, _)| b)
+        .chain(std::iter::once(s.len()))
+        .collect();
+    let mut out = String::with_capacity(s.len());
+    let mut copy_from = 0usize;
+    for &(start, end) in &ranges {
+        out.push_str(&s[copy_from..byte_at[start]]);
+        out.push_str(replace);
+        copy_from = byte_at[end];
+    }
+    out.push_str(&s[copy_from..]);
+    *s = out;
+    ranges.len()
+}
 
-        for (byte_idx, ch) in s.char_indices() {
-            let ch_end = byte_idx + ch.len_utf8();
-            let lower: Vec<char> = ch.to_lowercase().collect();
-            let last_idx = lower.len().saturating_sub(1);
-            for (k, lc) in lower.into_iter().enumerate() {
-                folded.push(lc);
-                orig_start.push(byte_idx);
-                orig_end.push(ch_end);
-                is_char_start.push(k == 0);
-                is_char_end.push(k == last_idx);
-            }
-        }
+/// The set of rules a pass runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RuleMask(u8);
 
-        let nlen = needle_chars.len();
-        if folded.len() < nlen {
-            return 0;
-        }
+impl RuleMask {
+    const ALL: RuleMask = RuleMask(0x7f);
 
-        let mut out = String::with_capacity(s.len());
-        let mut copy_from = 0usize;
-        let mut fi = 0usize;
-        let mut count = 0usize;
-
-        while fi + nlen <= folded.len() {
-            if is_char_start[fi]
-                && is_char_end[fi + nlen - 1]
-                && folded[fi..fi + nlen] == needle_chars[..]
-            {
-                let match_start = orig_start[fi];
-                let match_end = orig_end[fi + nlen - 1];
-                if match_start >= copy_from {
-                    out.push_str(&s[copy_from..match_start]);
-                    out.push_str(replace);
-                    copy_from = match_end;
-                    count += 1;
-                    fi += nlen;
-                    continue;
-                }
-            }
-            fi += 1;
+    fn from_rules(rules: Option<&[SmartRule]>) -> Self {
+        match rules {
+            None => Self::ALL,
+            Some(list) => RuleMask(list.iter().fold(0, |m, r| m | r.bit())),
         }
+    }
 
-        if count > 0 {
-            out.push_str(&s[copy_from..]);
-            *s = out;
-        }
-        count
+    fn has(self, rule: SmartRule) -> bool {
+        self.0 & rule.bit() != 0
     }
 }
 
-fn smarten_block(block: &mut Block, lang: Option<&str>) -> bool {
+/// One smart-typography walk over text leaves: counts substitutions per rule, writes the result
+/// back when `write` is set, and records the current block's changes when tracing.
+struct SmartPass {
+    open_dq: char,
+    close_dq: char,
+    rules: RuleMask,
+    write: bool,
+    by_rule: [usize; SmartRule::ALL.len()],
+    /// Rules that changed the current block.
+    block_rules: u8,
+    /// The current block's text as unchanged runs and changes, when it may become a sample.
+    trace: Option<Vec<DiffSegment>>,
+}
+
+impl SmartPass {
+    fn new(lang: Option<&str>, rules: RuleMask) -> Self {
+        let (open_dq, close_dq) = quote_pair_for_lang(lang);
+        Self {
+            open_dq,
+            close_dq,
+            rules,
+            write: true,
+            by_rule: [0; SmartRule::ALL.len()],
+            block_rules: 0,
+            trace: None,
+        }
+    }
+
+    /// Starts a new block (or title), tracing its text when it may become a sample.
+    fn begin(&mut self, trace: bool) {
+        self.block_rules = 0;
+        self.trace = trace.then(Vec::new);
+    }
+
+    /// The rules and traced segments of the block started by the last `begin`.
+    fn finish(&mut self) -> (Vec<SmartRule>, Option<Vec<DiffSegment>>) {
+        let rules = SmartRule::ALL
+            .into_iter()
+            .filter(|r| self.block_rules & r.bit() != 0)
+            .collect();
+        (rules, self.trace.take())
+    }
+
+    /// Text shown in a sample but never changed (separators, ruby bases, alt text).
+    fn literal(&mut self, text: &str) {
+        if let Some(trace) = self.trace.as_mut() {
+            push_same(trace, text);
+        }
+    }
+
+    /// Smartens one text leaf in place (when writing) and returns its substitution count.
+    fn leaf(&mut self, s: &mut String) -> usize {
+        let mut out = String::with_capacity(s.len() + 8);
+        let n = self.smarten(s, &mut out);
+        if n > 0 && self.write {
+            *s = out;
+        }
+        n
+    }
+
+    fn record(&mut self, src: &str, emitted: &str, rule: SmartRule) {
+        self.by_rule[rule as usize] += 1;
+        self.block_rules |= rule.bit();
+        if let Some(trace) = self.trace.as_mut() {
+            trace.push(DiffSegment {
+                text: src.to_string(),
+                after: Some(emitted.to_string()),
+                rule: Some(rule),
+            });
+        }
+    }
+
+    /// Runs the language-aware normalizer over `input` into `out`, returning substitutions.
+    ///
+    /// Every decision (quote direction, prime vs quote, collapsed space) is made on the text as
+    /// the full pass would see it, whatever rules are enabled. A disabled rule then only puts the
+    /// source characters back. So a subset never makes a choice that the full pass would not, and
+    /// running subsets one after another lands on the full pass's result.
+    fn smarten(&mut self, input: &str, out: &mut String) -> usize {
+        let mut st = LeafState::default();
+        let mut subs = 0usize;
+        let mut pos = 0usize;
+        while pos < input.len() {
+            // URL spans (`http://...`, `https://...`, `www....`) are copied untouched so dashes,
+            // ellipses, and apostrophes inside links are never corrupted.
+            let (prose_end, url) = match find_next_url_span(input, pos) {
+                Some((start, end)) => (start, Some((start, end))),
+                None => (input.len(), None),
+            };
+            if prose_end > pos {
+                subs += self.prose(&input[pos..prose_end], out, &mut st);
+            }
+            match url {
+                Some((start, end)) => {
+                    let link = &input[start..end];
+                    out.push_str(link);
+                    self.literal(link);
+                    st.last = link.chars().next_back();
+                    pos = end;
+                }
+                None => break,
+            }
+        }
+        subs
+    }
+
+    fn prose(&mut self, input: &str, out: &mut String, st: &mut LeafState) -> usize {
+        let units = pre_pass_units(input);
+        let chars: Vec<char> = units.iter().map(|u| u.ch).collect();
+        let (open_dq, close_dq) = (self.open_dq, self.close_dq);
+        let mut subs = 0usize;
+
+        for (i, unit) in units.iter().enumerate() {
+            let ch = chars[i];
+            let prev = i.checked_sub(1).map(|p| chars[p]);
+            let next = chars.get(i + 1).copied();
+            let rest = &chars[i + 1..];
+
+            let outcome = match ch {
+                // Fix stray curly quote trapped inside an English contraction (e.g. `Person“s` ->
+                // `Person’s`), ONLY when the trailing word is a real contraction suffix (`s`, `t`,
+                // `d`, `m`, `re`, `ve`, `ll`), so malformed titles like `Mysterious”Philosopher”`
+                // stay idempotent instead of degrading.
+                '“' | '”'
+                    if prev.is_some_and(|c| c.is_ascii_alphabetic())
+                        && is_contraction_suffix(rest) =>
+                {
+                    Outcome::Sub(SmartRule::SingleQuotes, '’')
+                }
+                '“' => {
+                    st.double_open = close_dq != '“';
+                    Outcome::Keep
+                }
+                '”' | '»' => {
+                    st.double_open = false;
+                    Outcome::Keep
+                }
+                '«' | '„' => {
+                    st.double_open = true;
+                    Outcome::Keep
+                }
+                '‘' => {
+                    st.single_open = true;
+                    Outcome::Keep
+                }
+                '’' => {
+                    st.single_open = false;
+                    Outcome::Keep
+                }
+                '"' => {
+                    if prev.is_some_and(is_hebrew_letter) && next.is_some_and(is_hebrew_letter) {
+                        // Hebrew acronym gershayim (e.g. צה"ל -> צה״ל).
+                        Outcome::Sub(SmartRule::Hebrew, '\u{05F4}')
+                    } else if !st.double_open
+                        && is_measurement_base(prev)
+                        && !next.is_some_and(char::is_alphanumeric)
+                    {
+                        Outcome::Sub(SmartRule::Primes, '″')
+                    } else {
+                        let next_closes = next.is_none_or(|n| {
+                            n.is_whitespace()
+                                || matches!(
+                                    n,
+                                    '.' | ','
+                                        | ';'
+                                        | ':'
+                                        | '!'
+                                        | '?'
+                                        | ')'
+                                        | ']'
+                                        | '」'
+                                        | '』'
+                                        | '、'
+                                        | '。'
+                                )
+                        });
+                        let open = !next_closes
+                            && prev.is_none_or(|p| {
+                                p.is_whitespace()
+                                    || is_cjk_open_boundary(p)
+                                    || matches!(
+                                        p,
+                                        '(' | '[' | '{' | '—' | '–' | '‘' | ':' | '=' | '/'
+                                    )
+                                    || (!p.is_alphanumeric()
+                                        && !matches!(
+                                            p,
+                                            '.' | ','
+                                                | ';'
+                                                | '!'
+                                                | '?'
+                                                | ')'
+                                                | ']'
+                                                | '}'
+                                                | '’'
+                                                | '”'
+                                        ))
+                            });
+                        st.double_open = open;
+                        Outcome::Sub(
+                            SmartRule::DoubleQuotes,
+                            if open { open_dq } else { close_dq },
+                        )
+                    }
+                }
+                '\'' => {
+                    let is_compound_measurement = is_measurement_base(prev)
+                        && next.is_some_and(|n| n.is_ascii_digit())
+                        && rest
+                            .iter()
+                            .find(|c| !c.is_ascii_digit())
+                            .is_some_and(|&c| matches!(c, '"' | '″'));
+                    if is_measurement_base(prev)
+                        && (!next.is_some_and(char::is_alphanumeric) || is_compound_measurement)
+                    {
+                        Outcome::Sub(SmartRule::Primes, '′')
+                    } else if !st.single_open && prev.is_some_and(is_hebrew_letter) {
+                        // Hebrew abbreviation / letter geresh (e.g. ר' -> ר׳, ג' -> ג׳).
+                        Outcome::Sub(SmartRule::Hebrew, '\u{05F3}')
+                    } else {
+                        let open_pos = prev.is_none_or(|p| {
+                            p.is_whitespace()
+                                || is_cjk_open_boundary(p)
+                                || matches!(p, '(' | '[' | '{' | '—' | '–' | '“' | '«' | '„')
+                        });
+                        if open_pos && is_leading_elision(rest) {
+                            Outcome::Sub(SmartRule::SingleQuotes, '’')
+                        } else if open_pos {
+                            st.single_open = true;
+                            Outcome::Sub(SmartRule::SingleQuotes, '‘')
+                        } else {
+                            st.single_open = false;
+                            Outcome::Sub(SmartRule::SingleQuotes, '’')
+                        }
+                    }
+                }
+                ' ' if st.last == Some(' ') => Outcome::Drop(SmartRule::Spaces),
+                _ => Outcome::Keep,
+            };
+
+            // What the full pass emits, which drives the next decisions.
+            match outcome {
+                Outcome::Sub(_, c) => st.last = Some(c),
+                Outcome::Keep => st.last = Some(ch),
+                Outcome::Drop(_) => {}
+            }
+
+            // What this pass emits: the latest enabled stage, else the source characters.
+            let src = &input[unit.src.clone()];
+            let mut buf = [0u8; 4];
+            let emitted: Option<(&str, SmartRule)> = match outcome {
+                Outcome::Sub(rule, c) if self.rules.has(rule) => {
+                    Some((c.encode_utf8(&mut buf), rule))
+                }
+                Outcome::Drop(rule) if self.rules.has(rule) => Some(("", rule)),
+                _ => match unit.pre {
+                    Some(rule) if self.rules.has(rule) => Some((ch.encode_utf8(&mut buf), rule)),
+                    _ => None,
+                },
+            };
+            match emitted {
+                Some((text, rule)) if text != src => {
+                    out.push_str(text);
+                    self.record(src, text, rule);
+                    subs += 1;
+                }
+                _ => {
+                    out.push_str(src);
+                    if let Some(trace) = self.trace.as_mut() {
+                        push_same(trace, src);
+                    }
+                }
+            }
+        }
+        subs
+    }
+}
+
+#[derive(Default)]
+struct LeafState {
+    double_open: bool,
+    single_open: bool,
+    /// Last character the full pass emitted in this leaf.
+    last: Option<char>,
+}
+
+enum Outcome {
+    Keep,
+    Sub(SmartRule, char),
+    Drop(SmartRule),
+}
+
+/// A character of the text as the character pass sees it, with the source bytes it came from
+/// and the rule of the pre-pass that produced it (`...`, `--`, `---`, `''`).
+struct Unit {
+    src: std::ops::Range<usize>,
+    ch: char,
+    pre: Option<SmartRule>,
+}
+
+fn pre_pass_units(input: &str) -> Vec<Unit> {
+    let cs: Vec<(usize, char)> = input.char_indices().collect();
+    let end_of = |k: usize| cs.get(k).map_or(input.len(), |&(b, _)| b);
+    let mut units = Vec::with_capacity(cs.len());
+    let mut k = 0usize;
+    while k < cs.len() {
+        let (b, c) = cs[k];
+        let at = |o: usize| cs.get(k + o).map(|&(_, c)| c);
+        let (len, ch, pre) = match c {
+            '.' => {
+                let run = cs[k..].iter().take_while(|&&(_, c)| c == '.').count();
+                if run == 3 {
+                    (3, '…', Some(SmartRule::Ellipsis))
+                } else {
+                    // Keep 4+ dot leaders (e.g. Arabic poetry dividers) as plain dots.
+                    for j in 0..run {
+                        units.push(Unit {
+                            src: cs[k + j].0..end_of(k + j + 1),
+                            ch: '.',
+                            pre: None,
+                        });
+                    }
+                    k += run;
+                    continue;
+                }
+            }
+            '-' if at(1) == Some('-') && at(2) == Some('-') => (3, '—', Some(SmartRule::Dashes)),
+            '-' if at(1) == Some('-') => (2, '—', Some(SmartRule::Dashes)),
+            '\'' if at(1) == Some('\'') => (2, '"', Some(SmartRule::DoubleQuotes)),
+            _ => (1, c, None),
+        };
+        units.push(Unit {
+            src: b..end_of(k + len),
+            ch,
+            pre,
+        });
+        k += len;
+    }
+    units
+}
+
+fn push_same(trace: &mut Vec<DiffSegment>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    match trace.last_mut() {
+        Some(last) if last.after.is_none() => last.text.push_str(text),
+        _ => trace.push(DiffSegment {
+            text: text.to_string(),
+            after: None,
+            rule: None,
+        }),
+    }
+}
+
+/// Smartens every text leaf of `block`, visiting them in `Block::plain_text` order so a traced
+/// sample reads like the Text view. Returns the substitution count.
+fn smarten_block(block: &mut Block, pass: &mut SmartPass) -> usize {
     match block {
         Block::Paragraph(inlines)
         | Block::Heading {
             content: inlines, ..
-        } => {
-            let mut changed = false;
-            for i in inlines {
-                changed |= smarten_inline(i, lang);
-            }
-            changed
-        }
+        } => smarten_inlines(inlines, pass),
+        Block::SceneBreak => 0,
         Block::BlockQuote(blocks) => {
-            let mut changed = false;
-            for b in blocks {
-                changed |= smarten_block(b, lang);
-            }
-            changed
-        }
-        Block::List { items, .. } => {
-            let mut changed = false;
-            for item in items {
-                for i in item {
-                    changed |= smarten_inline(i, lang);
+            let mut n = 0;
+            for (idx, b) in blocks.iter_mut().enumerate() {
+                if idx > 0 {
+                    pass.literal("\n");
                 }
+                n += smarten_block(b, pass);
             }
-            changed
+            n
+        }
+        Block::List { ordered, items } => {
+            let mut n = 0;
+            for (idx, item) in items.iter_mut().enumerate() {
+                if idx > 0 {
+                    pass.literal("\n");
+                }
+                if *ordered {
+                    pass.literal(&format!("{}. ", idx + 1));
+                } else {
+                    pass.literal("• ");
+                }
+                n += smarten_inlines(item, pass);
+            }
+            n
         }
         Block::Table { headers, rows } => {
-            let mut changed = false;
-            for cell in headers {
-                for i in cell {
-                    changed |= smarten_inline(i, lang);
-                }
-            }
-            for row in rows {
-                for cell in row {
-                    for i in cell {
-                        changed |= smarten_inline(i, lang);
+            let row_n = |cells: &mut [Vec<Inline>], pass: &mut SmartPass| {
+                let mut n = 0;
+                for (ci, cell) in cells.iter_mut().enumerate() {
+                    if ci > 0 {
+                        pass.literal(" | ");
                     }
+                    n += smarten_inlines(cell, pass);
+                }
+                n
+            };
+            let mut n = 0;
+            if !headers.is_empty() {
+                n += row_n(headers, pass);
+                if !rows.is_empty() {
+                    pass.literal("\n");
                 }
             }
-            changed
+            for (ri, row) in rows.iter_mut().enumerate() {
+                if ri > 0 {
+                    pass.literal("\n");
+                }
+                n += row_n(row, pass);
+            }
+            n
         }
         Block::Image {
-            caption: Some(c), ..
+            asset_id,
+            alt,
+            caption,
         } => {
-            let next = smarten_text_for_lang(c, lang);
-            if next != *c {
-                *c = next;
-                true
+            pass.literal(&format!("[Image: {}]", asset_id.0));
+            if let Some(c) = caption {
+                pass.literal(" — ");
+                pass.leaf(c)
             } else {
-                false
+                if !alt.is_empty() {
+                    pass.literal(&format!(" (alt: {alt})"));
+                }
+                0
             }
         }
-        _ => false,
     }
 }
 
-fn smarten_inline(inline: &mut Inline, lang: Option<&str>) -> bool {
+fn smarten_inlines(inlines: &mut [Inline], pass: &mut SmartPass) -> usize {
+    inlines.iter_mut().map(|i| smarten_inline(i, pass)).sum()
+}
+
+fn smarten_inline(inline: &mut Inline, pass: &mut SmartPass) -> usize {
     match inline {
-        Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
-            let next = smarten_text_for_lang(s, lang);
-            if next != *s {
-                *s = next;
-                true
-            } else {
-                false
-            }
+        Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => pass.leaf(s),
+        Inline::Emphasis(children) | Inline::Strong(children) => smarten_inlines(children, pass),
+        Inline::Footnote(children) => {
+            pass.literal(" [");
+            let n = smarten_inlines(children, pass);
+            pass.literal("]");
+            n
         }
-        Inline::Emphasis(children) | Inline::Strong(children) | Inline::Footnote(children) => {
-            let mut changed = false;
-            for c in children {
-                changed |= smarten_inline(c, lang);
-            }
-            changed
+        Inline::Ruby { base, .. } => {
+            pass.literal(base);
+            0
         }
-        Inline::Ruby { .. } | Inline::LineBreak => false,
+        Inline::LineBreak => {
+            pass.literal(" ");
+            0
+        }
     }
 }
 
@@ -1310,36 +1954,6 @@ fn is_cjk_open_boundary(ch: char) -> bool {
     )
 }
 
-/// Replaces ONLY exact 3-dot runs (`...`) with `…`, leaving 4+ dot decorative separators
-/// (such as 6–8 dot Arabic poetry dividers) untouched instead of turning them into mixed `……..`.
-fn replace_exact_triple_dots(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut dots = 0usize;
-    for ch in input.chars() {
-        if ch == '.' {
-            dots += 1;
-        } else {
-            if dots == 3 {
-                out.push('…');
-            } else {
-                for _ in 0..dots {
-                    out.push('.');
-                }
-            }
-            dots = 0;
-            out.push(ch);
-        }
-    }
-    if dots == 3 {
-        out.push('…');
-    } else {
-        for _ in 0..dots {
-            out.push('.');
-        }
-    }
-    out
-}
-
 /// Craft smart-typography normalizer (default English/Latin quote style).
 /// - Converts `--`/`---` → `—` and exact `...` → `…` (leaving URLs and 4+ dot leaders untouched)
 /// - Converts doubled ASCII apostrophes `''` → `"` before curling
@@ -1355,40 +1969,9 @@ pub fn smarten_text(input: &str) -> String {
 /// Language-aware craft smart-typography normalizer (`«»` for Greek/Arabic/French/Russian,
 /// `„”` for Polish, `„“` for German/Czech/Slovak, `“”` default, Hebrew gershayim/geresh).
 pub fn smarten_text_for_lang(input: &str, lang: Option<&str>) -> String {
-    // Split out URL spans (`http://...`, `https://...`, `www....`) so dashes, ellipses,
-    // and apostrophes inside links are never corrupted.
-    let (open_dq, close_dq) = quote_pair_for_lang(lang);
-    let mut result = String::with_capacity(input.len() + 8);
-    let mut double_quote_open = false;
-    let mut single_quote_open = false;
-    let mut pos = 0usize;
-    while pos < input.len() {
-        if let Some((url_start, url_end)) = find_next_url_span(input, pos) {
-            if url_start > pos {
-                smarten_prose_segment(
-                    &input[pos..url_start],
-                    open_dq,
-                    close_dq,
-                    &mut result,
-                    &mut double_quote_open,
-                    &mut single_quote_open,
-                );
-            }
-            result.push_str(&input[url_start..url_end]);
-            pos = url_end;
-        } else {
-            smarten_prose_segment(
-                &input[pos..],
-                open_dq,
-                close_dq,
-                &mut result,
-                &mut double_quote_open,
-                &mut single_quote_open,
-            );
-            break;
-        }
-    }
-    result
+    let mut out = String::with_capacity(input.len() + 8);
+    SmartPass::new(lang, RuleMask::ALL).smarten(input, &mut out);
+    out
 }
 
 fn find_next_url_span(s: &str, from: usize) -> Option<(usize, usize)> {
@@ -1426,141 +2009,6 @@ fn find_next_url_span(s: &str, from: usize) -> Option<(usize, usize)> {
         }
     }
     (end > start).then_some((start, end))
-}
-
-fn smarten_prose_segment(
-    input: &str,
-    open_dq: char,
-    close_dq: char,
-    out: &mut String,
-    double_quote_open: &mut bool,
-    single_quote_open: &mut bool,
-) {
-    let dotted = replace_exact_triple_dots(input);
-    let s = dotted
-        .replace("---", "—")
-        .replace("--", "—")
-        .replace("''", "\"");
-
-    let chars: Vec<char> = s.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        let prev = i.checked_sub(1).map(|p| chars[p]);
-        let next = chars.get(i + 1).copied();
-
-        match ch {
-            // Fix stray curly quote trapped inside an English contraction (e.g. `Person“s` -> `Person’s`),
-            // ONLY when the trailing word is a real contraction suffix (`s`, `t`, `d`, `m`, `re`, `ve`, `ll`),
-            // so malformed titles like `Mysterious”Philosopher”` stay idempotent instead of degrading.
-            '“' | '”'
-                if prev.is_some_and(|c| c.is_ascii_alphabetic())
-                    && is_contraction_suffix(&chars[i + 1..]) =>
-            {
-                out.push('’');
-            }
-            '“' => {
-                *double_quote_open = close_dq != '“';
-                out.push('“');
-            }
-            '”' => {
-                *double_quote_open = false;
-                out.push('”');
-            }
-            '«' | '„' => {
-                *double_quote_open = true;
-                out.push(ch);
-            }
-            '»' => {
-                *double_quote_open = false;
-                out.push(ch);
-            }
-            '‘' => {
-                *single_quote_open = true;
-                out.push('‘');
-            }
-            '’' => {
-                *single_quote_open = false;
-                out.push('’');
-            }
-            '"' => {
-                if prev.is_some_and(is_hebrew_letter) && next.is_some_and(is_hebrew_letter) {
-                    // Hebrew acronym gershayim (e.g. צה"ל -> צה״ל).
-                    out.push('\u{05F4}');
-                } else if !*double_quote_open
-                    && is_measurement_base(prev)
-                    && !next.is_some_and(char::is_alphanumeric)
-                {
-                    out.push('″');
-                } else {
-                    let next_closes = next.is_none_or(|n| {
-                        n.is_whitespace()
-                            || matches!(
-                                n,
-                                '.' | ','
-                                    | ';'
-                                    | ':'
-                                    | '!'
-                                    | '?'
-                                    | ')'
-                                    | ']'
-                                    | '」'
-                                    | '』'
-                                    | '、'
-                                    | '。'
-                            )
-                    });
-                    let open = !next_closes
-                        && prev.is_none_or(|p| {
-                            p.is_whitespace()
-                                || is_cjk_open_boundary(p)
-                                || matches!(p, '(' | '[' | '{' | '—' | '–' | '‘' | ':' | '=' | '/')
-                                || (!p.is_alphanumeric()
-                                    && !matches!(
-                                        p,
-                                        '.' | ',' | ';' | '!' | '?' | ')' | ']' | '}' | '’' | '”'
-                                    ))
-                        });
-                    *double_quote_open = open;
-                    out.push(if open { open_dq } else { close_dq });
-                }
-            }
-            '\'' => {
-                let is_compound_measurement = is_measurement_base(prev)
-                    && next.is_some_and(|n| n.is_ascii_digit())
-                    && chars[i + 1..]
-                        .iter()
-                        .find(|c| !c.is_ascii_digit())
-                        .is_some_and(|&c| matches!(c, '"' | '″'));
-                if is_measurement_base(prev)
-                    && (!next.is_some_and(char::is_alphanumeric) || is_compound_measurement)
-                {
-                    out.push('′');
-                } else if !*single_quote_open && prev.is_some_and(is_hebrew_letter) {
-                    // Hebrew abbreviation / letter geresh (e.g. ר' -> ר׳, ג' -> ג׳).
-                    out.push('\u{05F3}');
-                } else {
-                    let open_pos = prev.is_none_or(|p| {
-                        p.is_whitespace()
-                            || is_cjk_open_boundary(p)
-                            || matches!(p, '(' | '[' | '{' | '—' | '–' | '“' | '«' | '„')
-                    });
-                    if open_pos && is_leading_elision(&chars[i + 1..]) {
-                        out.push('’');
-                    } else if open_pos {
-                        *single_quote_open = true;
-                        out.push('‘');
-                    } else {
-                        *single_quote_open = false;
-                        out.push('’');
-                    }
-                }
-            }
-            ' ' if out.ends_with(' ') => {}
-            other => out.push(other),
-        }
-        i += 1;
-    }
 }
 
 fn is_measurement_base(prev: Option<char>) -> bool {
@@ -1615,6 +2063,22 @@ fn is_leading_elision(rest: &[char]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn exact() -> ReplaceOptions {
+        ReplaceOptions {
+            case_sensitive: true,
+            include_titles: false,
+            whole_word: false,
+            samples: SampleWindow::default(),
+        }
+    }
+
+    fn folded() -> ReplaceOptions {
+        ReplaceOptions {
+            case_sensitive: false,
+            ..exact()
+        }
+    }
 
     #[test]
     fn smarten_fixes_quotes_measurements_elisions_and_is_idempotent() {
@@ -1674,7 +2138,7 @@ mod tests {
             Inline::Text(", 1512.".into()),
         ]);
         assert_eq!(blk.plain_text(), "White Pigskin.—Basle, 1512.");
-        let n = replace_in_block(&mut blk, "—Basle, 1512", "—BASLE, 1512", true);
+        let n = replace_in_block(&mut blk, "—Basle, 1512", "—BASLE, 1512", &exact());
         assert_eq!(n, 1);
         assert_eq!(blk.plain_text(), "White Pigskin.—BASLE, 1512.");
 
@@ -1685,15 +2149,15 @@ mod tests {
             Inline::Text("OF BOOKS".into()),
         ]);
         assert_eq!(lb_blk.plain_text(), "SERIES  OF BOOKS");
-        assert_eq!(replace_in_block(&mut lb_blk, "  ", " ", true), 1);
+        assert_eq!(replace_in_block(&mut lb_blk, "  ", " ", &exact()), 1);
         assert_eq!(lb_blk.plain_text(), "SERIES OF BOOKS");
     }
 
     #[test]
     fn case_insensitive_replace_never_panics_on_length_changing_unicode() {
         let mut tricky = "İİK hello HELLO".to_string();
-        let _ = replace_in_string(&mut tricky, "i", "X", false);
-        let replaced = replace_in_string(&mut tricky, "hello", "world", false);
+        let _ = replace_in_string(&mut tricky, "i", "X", &folded());
+        let replaced = replace_in_string(&mut tricky, "hello", "world", &folded());
         assert_eq!(replaced, 2);
         assert!(tricky.ends_with("world world"));
     }
@@ -1832,5 +2296,149 @@ mod tests {
             let twice = smarten_text_for_lang(&once, lang);
             assert_eq!(once, twice, "not idempotent for lang={lang:?}: {sample}");
         }
+    }
+
+    fn smarten_with(input: &str, lang: Option<&str>, rules: &[SmartRule]) -> String {
+        let mut out = String::new();
+        SmartPass::new(lang, RuleMask::from_rules(Some(rules))).smarten(input, &mut out);
+        out
+    }
+
+    /// Prose where no two quote marks touch and no quote is glued to a link: here every way of
+    /// splitting the rules into passes must land on the all-rules result. Touching quotes (a
+    /// `'` right after `"`) and a quote glued to a URL are decided from their raw neighbours,
+    /// so a pass that curls one of them first can change how the other reads later.
+    const PROSE: &[(Option<&str>, &str)] = &[
+        (None, "An Ordinary Person“s Daily Life -- \"hello\"..."),
+        (
+            None,
+            "Cut 12\" x 5' 6\" board -- '90s rock 'n' roll, 'tis 'em",
+        ),
+        (None, "''But wait,'' he said..."),
+        (
+            None,
+            "In \"1999\" we cut 12\" boards; he is 5'11\" and ran 1'30\".",
+        ),
+        (None, "She said -- \"it's 'fine' ...\"  really,   truly."),
+        (None, "See https://example.com/a--b/it's...ok -- \"nice\"."),
+        (Some("de"), "Er sagte \"Hallo\" -- und 'ja' ... 5' 6\""),
+        (Some("fr"), "Il a dit \"bonjour\"... -- c'est 'bien'"),
+        (Some("pl"), "Powiedział \"cześć\" -- 'twixt..."),
+        (Some("he"), "צה\"ל ור' יוסף אמרו \"שלום\" -- 12\""),
+        (Some("ja"), "「'き'」、'x' ... --"),
+    ];
+
+    #[test]
+    fn smart_rule_subsets_are_idempotent_and_compose_to_the_all_rules_result() {
+        let all = SmartRule::ALL;
+        for &(lang, sample) in PROSE {
+            let full = smarten_text_for_lang(sample, lang);
+            assert_eq!(
+                smarten_with(sample, lang, &all),
+                full,
+                "explicit all != default"
+            );
+
+            // One rule at a time, forwards and backwards.
+            for order in [all.to_vec(), all.iter().rev().copied().collect()] {
+                let mut text = sample.to_string();
+                for rule in order {
+                    let once = smarten_with(&text, lang, &[rule]);
+                    assert_eq!(
+                        smarten_with(&once, lang, &[rule]),
+                        once,
+                        "{rule:?} not idempotent on {sample:?} ({lang:?})"
+                    );
+                    text = once;
+                }
+                assert_eq!(
+                    text, full,
+                    "rule-by-rule != all rules on {sample:?} ({lang:?})"
+                );
+            }
+
+            // Every two-pass split of the rules, in both orders.
+            for mask in 1u8..0x7f {
+                let a: Vec<SmartRule> = all.into_iter().filter(|r| mask & r.bit() != 0).collect();
+                let b: Vec<SmartRule> = all.into_iter().filter(|r| mask & r.bit() == 0).collect();
+                for (first, second) in [(&a, &b), (&b, &a)] {
+                    let once = smarten_with(sample, lang, first);
+                    assert_eq!(
+                        smarten_with(&once, lang, first),
+                        once,
+                        "{first:?} not idempotent"
+                    );
+                    assert_eq!(
+                        smarten_with(&once, lang, second),
+                        full,
+                        "{first:?} then {second:?} != all rules on {sample:?} ({lang:?})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_disabled_rule_keeps_its_source_text_but_not_its_decisions() {
+        // Quotes off: the mark after 1999 is still read as the closing quote, so it stays `"`.
+        assert_eq!(
+            smarten_with("In \"1999\" we cut 12\" boards", None, &[SmartRule::Primes]),
+            "In \"1999\" we cut 12″ boards"
+        );
+        // Dashes off: the quote after `--` still opens, as it does after `—`.
+        assert_eq!(
+            smarten_with("--'hello'", None, &[SmartRule::SingleQuotes]),
+            "--‘hello’"
+        );
+        // `''` with double quotes off but primes on: `5''` still becomes a prime.
+        assert_eq!(smarten_with("5''", None, &[SmartRule::Primes]), "5″");
+        assert_eq!(smarten_with("a  b -- c", None, &[]), "a  b -- c");
+    }
+
+    #[test]
+    fn whole_word_matching_respects_word_edges_and_unicode() {
+        let ranges = |s: &str, f: &str, cs: bool| find_match_char_ranges(s, f, cs, true);
+        assert_eq!(
+            ranges("cat catalog bobcat cat.", "cat", true),
+            vec![(0, 3), (19, 22)]
+        );
+        assert_eq!(
+            ranges("Café café cafés", "CAFÉ", false),
+            vec![(0, 4), (5, 9)]
+        );
+        // A needle edge that is not a word character needs no boundary on that side.
+        assert_eq!(ranges("a--b", "--", true), vec![(1, 3)]);
+        assert_eq!(ranges("xcat cat", "cat", true), vec![(5, 8)]);
+        let mut s = "the theme of the day".to_string();
+        let opts = ReplaceOptions {
+            whole_word: true,
+            ..exact()
+        };
+        assert_eq!(replace_in_string(&mut s, "the", "a", &opts), 2);
+        assert_eq!(s, "a theme of a day");
+    }
+
+    #[test]
+    fn samples_show_every_change_in_word_aligned_context() {
+        let long = "word ".repeat(40);
+        let text = format!("{long}\"first\" {long}-- last {long}");
+        let mut pass = SmartPass::new(None, RuleMask::ALL);
+        pass.write = false;
+        pass.begin(true);
+        let mut leaf = text.clone();
+        let n = pass.leaf(&mut leaf);
+        assert_eq!(leaf, text, "a dry pass must not write");
+        assert_eq!(n, 3);
+        let (rules, segs) = pass.finish();
+        assert_eq!(rules, vec![SmartRule::Dashes, SmartRule::DoubleQuotes]);
+        let sample = sample_from_segments(NodeId(1), Some(0), n, rules, segs.unwrap());
+        assert!(sample.before.starts_with("… word"), "{}", sample.before);
+        assert!(sample.before.ends_with("word …"), "{}", sample.before);
+        assert!(sample.after.contains("“first”") && sample.after.contains("— last"));
+        assert_eq!(
+            sample.segments.iter().filter(|s| s.after.is_some()).count(),
+            3
+        );
+        assert!(sample.before.chars().count() < text.chars().count() / 2);
     }
 }

@@ -1670,6 +1670,86 @@ impl Project {
         self.volumes.iter().find(|v| v.id == id)
     }
 
+    /// Leaf nodes printed in any physical volume, in reading order.
+    pub fn included_leaf_ids(&self) -> Vec<NodeId> {
+        let included = self.included_leaf_set();
+        self.work
+            .reading_order_nodes()
+            .into_iter()
+            .map(|n| n.id)
+            .filter(|id| included.contains(id))
+            .collect()
+    }
+
+    fn included_leaf_set(&self) -> HashSet<NodeId> {
+        self.volumes
+            .iter()
+            .flat_map(|v| self.volume_leaf_ids(v))
+            .collect()
+    }
+
+    fn volume_leaf_ids(&self, book: &PhysicalBook) -> Vec<NodeId> {
+        self.work
+            .expand_node_ids(&book.node_ids)
+            .unwrap_or_else(|_| book.node_ids.clone())
+    }
+
+    /// Literary containers (Volume / Part / Book) that `volume_id` continues instead of opening.
+    /// A container opens in the volume that holds its first included leaf in reading order. Any
+    /// other volume that holds part of it is a continuation and must not repeat its half-title
+    /// divider page. Leaves excluded from every volume are ignored.
+    pub fn containers_continued_in(&self, volume_id: u32) -> BTreeSet<NodeId> {
+        fn walk(
+            nodes: &[LiteraryNode],
+            included: &HashSet<NodeId>,
+            in_book: &HashSet<NodeId>,
+            path: &mut Vec<NodeId>,
+            first_leaf: &mut BTreeMap<NodeId, NodeId>,
+            touched: &mut BTreeSet<NodeId>,
+        ) {
+            for node in nodes {
+                let is_leaf = !node.blocks.is_empty() || node.children.is_empty();
+                if is_leaf && included.contains(&node.id) {
+                    // A container with its own text is a leaf of itself.
+                    let owner = (!node.children.is_empty()).then_some(node.id);
+                    for &container in path.iter().chain(owner.iter()) {
+                        first_leaf.entry(container).or_insert(node.id);
+                        if in_book.contains(&node.id) {
+                            touched.insert(container);
+                        }
+                    }
+                }
+                path.push(node.id);
+                walk(&node.children, included, in_book, path, first_leaf, touched);
+                path.pop();
+            }
+        }
+
+        let Some(book) = self.volume(volume_id) else {
+            return BTreeSet::new();
+        };
+        let in_book: HashSet<NodeId> = self.volume_leaf_ids(book).into_iter().collect();
+        let included = self.included_leaf_set();
+        let mut first_leaf = BTreeMap::new();
+        let mut touched = BTreeSet::new();
+        walk(
+            &self.work.tree,
+            &included,
+            &in_book,
+            &mut Vec::new(),
+            &mut first_leaf,
+            &mut touched,
+        );
+        touched
+            .into_iter()
+            .filter(|c| {
+                first_leaf
+                    .get(c)
+                    .is_some_and(|leaf| !in_book.contains(leaf))
+            })
+            .collect()
+    }
+
     pub fn volume_mut(&mut self, id: u32) -> Option<&mut PhysicalBook> {
         self.volumes.iter_mut().find(|v| v.id == id)
     }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { LeftPane } from '@/components/LeftPane';
 import { BareTopBar } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
@@ -18,6 +18,7 @@ import { ImagesDialog } from '@/features/panels/ImagesDialog';
 import { InspectorDrawer } from '@/features/panels/InspectorDrawer';
 import { PageDesignDialog } from '@/features/panels/PageDesignDialog';
 import { SettingsDialog } from '@/features/panels/SettingsDialog';
+import { SignaturesMapDialog } from '@/features/panels/SignaturesMapDialog';
 import { SplitDialogs } from '@/features/panels/SplitDialogs';
 import { SpotlightLayer } from '@/features/panels/SpotlightLayer';
 import { GuidedTour, TutorialConfirmDialog } from '@/features/panels/GuidedTour';
@@ -26,7 +27,17 @@ import { Ribbon } from '@/features/ribbon/Ribbon';
 import { I18nProvider, useI18n } from '@/i18n';
 import { StudioProvider, useStudio } from '@/state/studioStore';
 import { ThemeProvider } from '@/theme/ThemeProvider';
-import { HoverTipLayer, QButton, QDialog, QInput, QSplitHandle, QSplitPane, QSplitPanel, QToastStack } from '@/ui';
+import {
+  createSplitController,
+  HoverTipLayer,
+  QButton,
+  QDialog,
+  QInput,
+  QSplitHandle,
+  QSplitPane,
+  QSplitPanel,
+  QToastStack,
+} from '@/ui';
 import { X } from '@/ui/icons';
 
 function MissingGlyphBanner() {
@@ -74,13 +85,14 @@ function ReplaceBookConfirmDialog() {
   const { t } = useI18n();
   const { pendingReplace, confirmPendingReplace, cancelPendingReplace, exportArchive } = useStudio();
   const [saving, setSaving] = useState(false);
+  const closing = pendingReplace?.kind === 'close';
   return (
     <QDialog
       open={Boolean(pendingReplace)}
       onOpenChange={(open) => {
         if (!open && !saving) cancelPendingReplace();
       }}
-      title={t('replace.confirmTitle')}
+      title={closing ? t('close.confirmTitle') : t('replace.confirmTitle')}
       size="sm"
       testId="replace-book-confirm"
       footer={
@@ -92,7 +104,7 @@ function ReplaceBookConfirmDialog() {
             variant="secondary"
             size="sm"
             disabled={saving}
-            testId="save-before-replace-book"
+            testId={closing ? 'save-before-close-book' : 'save-before-replace-book'}
             onClick={async () => {
               setSaving(true);
               try {
@@ -108,20 +120,22 @@ function ReplaceBookConfirmDialog() {
             variant="danger"
             size="sm"
             disabled={saving}
-            testId="confirm-replace-book"
+            testId={closing ? 'confirm-close-book' : 'confirm-replace-book'}
             onClick={() => void confirmPendingReplace()}
           >
-            {t('replace.confirmAction')}
+            {closing ? t('close.confirmAction') : t('replace.confirmAction')}
           </QButton>
         </>
       }
     >
       {pendingReplace && (
         <p style={{ margin: 0, fontSize: 'var(--q-text-sm)', color: 'var(--q-ink-secondary)' }}>
-          {t('replace.confirmBody', {
-            title: pendingReplace.title,
-            incoming: pendingReplace.incomingName,
-          })}
+          {pendingReplace.kind === 'close'
+            ? t('close.confirmBody', { title: pendingReplace.title })
+            : t('replace.confirmBody', {
+                title: pendingReplace.title,
+                incoming: pendingReplace.incomingName ?? '',
+              })}
         </p>
       )}
     </QDialog>
@@ -148,6 +162,54 @@ function CanvasArea() {
       {!isPdfProject && <EditToolPanel />}
     </div>
   );
+}
+
+/**
+ * Keeps a split panel at its pixel width when the window resizes, so the canvas absorbs the
+ * change. The split stores percentages, which would otherwise shrink the panel with the window.
+ * The width follows the user's own drags and key presses on the handle.
+ */
+function usePinnedPanelWidth(panelId: string, active: boolean) {
+  const [controller] = useState(createSplitController);
+  const widthRef = useRef<number | null>(null);
+  // The split's own percentages, against the group's width, after a drag or key press ends.
+  const onLayoutCommit = useCallback(
+    (layout: number[]) => {
+      const group = document.getElementById(panelId)?.parentElement;
+      if (group && layout[0] !== undefined) {
+        widthRef.current = (layout[0] / 100) * group.getBoundingClientRect().width;
+      }
+    },
+    [panelId],
+  );
+  useEffect(() => {
+    const group = active ? document.getElementById(panelId)?.parentElement : null;
+    if (!group) return;
+    let groupWidth = group.getBoundingClientRect().width;
+    let frame = 0;
+    const startWidth = document.getElementById(panelId)?.getBoundingClientRect().width;
+    if (widthRef.current === null && startWidth) widthRef.current = startWidth;
+    const observer = new ResizeObserver(() => {
+      const next = group.getBoundingClientRect().width;
+      if (Math.abs(next - groupWidth) < 0.5) return;
+      groupWidth = next;
+      cancelAnimationFrame(frame);
+      // The split re-measures its space in an animation frame after the resize; pin the panel
+      // in the frame after that, or the pixel size is converted against the old width.
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => {
+          const px = widthRef.current;
+          if (px !== null) controller.resize(panelId, `${Math.round(px)}px`);
+        });
+      });
+    });
+    observer.observe(group);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [active, controller, panelId]);
+  return { controller, onLayoutCommit };
 }
 
 function StudioShell() {
@@ -178,6 +240,7 @@ function StudioShell() {
     retryConnect,
   } = useStudio();
 
+  const navSplit = usePinnedPanelWidth('left-nav', Boolean(structure) && leftPaneOpen);
   const [windowDragOver, setWindowDragOver] = useState(false);
   const [tokenInput, setTokenInput] = useState('');
   const [tokenBusy, setTokenBusy] = useState(false);
@@ -352,6 +415,8 @@ function StudioShell() {
                 orientation="horizontal"
                 autoSaveId="quire-main-split-v2"
                 className={styles.mainSplit}
+                controller={navSplit.controller}
+                onLayoutCommit={navSplit.onLayoutCommit}
               >
                 <QSplitPanel id="left-nav" defaultSize="260px" minSize="160px" maxSize="420px">
                   <LeftPane />
@@ -399,6 +464,7 @@ function StudioShell() {
       <AssetsDialog />
       <SettingsDialog />
       <SplitDialogs />
+      <SignaturesMapDialog />
       <CommandPalette />
       <ExportPreflightDialog />
       <TutorialConfirmDialog />

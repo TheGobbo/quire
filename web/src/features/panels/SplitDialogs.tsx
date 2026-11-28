@@ -1,10 +1,10 @@
-import { Trash2 } from '@/ui/icons';
-import { useMemo, useRef, useState } from 'react';
+import { ChevronRight, Trash2 } from '@/ui/icons';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PhysicalSplitSpec, StructureReport } from '@/client/types';
-import { collectLeafNodes } from '@/state/structureTree';
+import { collectLeafNodes, type LeafNodeEntry } from '@/state/structureTree';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
-import { QBadge, QButton, QCheckbox, QDialog, QInput, QNumberInput } from '@/ui';
+import { QBadge, QButton, QCheckbox, QDialog, QInput, QNumberInput, QWindowedList } from '@/ui';
 import styles from '@/components/studio.module.css';
 
 const DEFAULT_TARGET_PAGES = 260;
@@ -21,7 +21,12 @@ export function SplitDialogs() {
       {autoSplitRequest && (
         <AutoSplitDialog structure={structure} suggestedPages={autoSplitRequest.targetPages} />
       )}
-      {explicitSplitsOpen && <ExplicitSplitsDialog structure={structure} />}
+      {explicitSplitsOpen &&
+        (structure.tree_truncated ? (
+          <ExplicitSplitsLoading />
+        ) : (
+          <ExplicitSplitsDialog structure={structure} />
+        ))}
     </>
   );
 }
@@ -41,7 +46,6 @@ function AutoSplitDialog({
   const [titlePrefix, setTitlePrefix] = useState(structure.title);
   const [subtitlePattern, setSubtitlePattern] = useState('Book {n}');
   const [respectContainers, setRespectContainers] = useState(false);
-  const [groupLiteraryBooks, setGroupLiteraryBooks] = useState(false);
 
   return (
     <QDialog
@@ -67,7 +71,6 @@ function AutoSplitDialog({
                 titlePrefix: titlePrefix.trim() || undefined,
                 subtitlePattern: subtitlePattern.trim() || undefined,
                 respectContainers,
-                groupLiteraryBooks,
               });
             }}
           >
@@ -103,16 +106,45 @@ function AutoSplitDialog({
       />
       <QCheckbox
         label={t('structure.respectContainers')}
+        title={t('structure.respectContainersHint')}
         checked={respectContainers}
         testId="auto-split-respect-containers"
         onChange={setRespectContainers}
       />
-      <QCheckbox
-        label={t('structure.groupLiteraryBooks')}
-        checked={groupLiteraryBooks}
-        testId="auto-split-group-books"
-        onChange={setGroupLiteraryBooks}
-      />
+    </QDialog>
+  );
+}
+
+/**
+ * The tree window holds only the first 200 top-level nodes. Load every chapter before the
+ * editor opens, so the picker and reading order cover the whole book.
+ */
+function ExplicitSplitsLoading() {
+  const { t } = useI18n();
+  const { loadAllTreeNodes, setExplicitSplitsOpen } = useStudio();
+  useEffect(() => {
+    let live = true;
+    void loadAllTreeNodes().then((report) => {
+      // On failure the store reports the error; never open an editor that would drop chapters.
+      if (live && (!report || report.tree_truncated)) setExplicitSplitsOpen(false);
+    });
+    return () => {
+      live = false;
+    };
+  }, [loadAllTreeNodes, setExplicitSplitsOpen]);
+  return (
+    <QDialog
+      open
+      onOpenChange={(open) => {
+        if (!open) setExplicitSplitsOpen(false);
+      }}
+      title={t('structure.explicitTitle')}
+      size="lg"
+      testId="explicit-splits-dialog"
+    >
+      <div className={styles.optHint} role="status" data-testid="explicit-splits-loading">
+        {t('pane.loadingChapters')}
+      </div>
     </QDialog>
   );
 }
@@ -152,13 +184,55 @@ function draftsFromStructure(structure: StructureReport): DraftSplit[] {
   });
 }
 
+/** First reason the drafted books cannot be applied, or `null`. */
+function splitsValidationError(
+  draftSplits: DraftSplit[],
+  orderIndex: Map<number, number>,
+  t: ReturnType<typeof useI18n>['t'],
+): string | null {
+  if (draftSplits.length === 0) return t('structure.splitsNeedOne');
+  for (let i = 0; i < draftSplits.length; i++) {
+    if (draftSplits[i].nodeIds.length === 0) {
+      return t('structure.splitsEmptyBook', { n: i + 1 });
+    }
+  }
+  let prevMax = -1;
+  let prevVolNum = 0;
+  for (let i = 0; i < draftSplits.length; i++) {
+    const positions = draftSplits[i].nodeIds
+      .map((id) => orderIndex.get(id))
+      .filter((p): p is number => p !== undefined);
+    if (positions.length === 0) continue;
+    const minP = Math.min(...positions);
+    const maxP = Math.max(...positions);
+    if (prevMax >= 0 && minP < prevMax) {
+      return t('structure.splitsOutOfOrder', { n: i + 1, prev: prevVolNum });
+    }
+    prevMax = maxP;
+    prevVolNum = i + 1;
+  }
+  return null;
+}
+
+/** One chapter row in a picker: a 28px row plus the 2px gap below it (see `.nodePickerRowFixed`). */
+const PICKER_ROW_HEIGHT = 30;
+
+type SplitPatch = Partial<Pick<DraftSplit, 'title' | 'subtitle' | 'author_line'>>;
+
+/**
+ * Edits every physical book at once. Only the open book card mounts its chapter list, and that
+ * list mounts only the rows in view, so a book of thousands of chapters stays responsive. Each
+ * card is memoised: typing in one card does not re-render the others.
+ */
 function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
-  const { t, formatNumber } = useI18n();
+  const { t } = useI18n();
   const { setPhysicalSplits, setExplicitSplitsOpen } = useStudio();
   const nextKeyRef = useRef(structure.volumes.length + 1);
   const [draftSplits, setDraftSplits] = useState<DraftSplit[]>(() =>
     draftsFromStructure(structure),
   );
+  // Draft keys start at 1, so the first book opens.
+  const [expandedKey, setExpandedKey] = useState<number | null>(1);
   const close = () => setExplicitSplitsOpen(false);
 
   const leafEntries = useMemo(() => collectLeafNodes(structure.tree), [structure.tree]);
@@ -170,15 +244,12 @@ function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
     () => new Map(leafEntries.map((e, i) => [e.node.id, i])),
     [leafEntries],
   );
-  const wordsById = useMemo(
-    () => new Map(leafEntries.map((e) => [e.node.id, e.node.word_count])),
-    [leafEntries],
-  );
 
-  const sortIds = (ids: number[]) =>
-    Array.from(new Set(ids)).sort(
-      (a, b) => (orderIndex.get(a) ?? 0) - (orderIndex.get(b) ?? 0),
-    );
+  const sortIds = useCallback(
+    (ids: number[]) =>
+      Array.from(new Set(ids)).sort((a, b) => (orderIndex.get(a) ?? 0) - (orderIndex.get(b) ?? 0)),
+    [orderIndex],
+  );
 
   const ownerByNode = useMemo(() => {
     const map = new Map<number, number>();
@@ -197,47 +268,51 @@ function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
     [unassignedIds, boilerplateSet],
   );
 
-  const validationError = useMemo(() => {
-    if (draftSplits.length === 0) return 'At least one physical book is required.';
-    for (let i = 0; i < draftSplits.length; i++) {
-      if (draftSplits[i].nodeIds.length === 0) {
-        return `Book #${i + 1} has no chapters selected — pick chapters or remove the empty book.`;
-      }
-    }
-    let prevMax = -1;
-    let prevVolNum = 0;
-    for (let i = 0; i < draftSplits.length; i++) {
-      const positions = draftSplits[i].nodeIds
-        .map((id) => orderIndex.get(id))
-        .filter((p): p is number => p !== undefined);
-      if (positions.length === 0) continue;
-      const minP = Math.min(...positions);
-      const maxP = Math.max(...positions);
-      if (prevMax >= 0 && minP < prevMax) {
-        return `Book #${i + 1} starts before Book #${prevVolNum} ends — keep physical volumes in reading order.`;
-      }
-      prevMax = maxP;
-      prevVolNum = i + 1;
-    }
-    return null;
-  }, [draftSplits, orderIndex]);
+  const validationError = splitsValidationError(draftSplits, orderIndex, t);
 
-  const toggleNodeInVolume = (volIdx: number, nodeId: number, checked: boolean) => {
-    setDraftSplits((prev) =>
-      prev.map((split, i) => {
-        if (i === volIdx) {
-          const nextIds = checked
-            ? sortIds([...split.nodeIds, nodeId])
-            : split.nodeIds.filter((id) => id !== nodeId);
-          return { ...split, nodeIds: nextIds };
-        }
-        if (checked && split.nodeIds.includes(nodeId)) {
-          return { ...split, nodeIds: split.nodeIds.filter((id) => id !== nodeId) };
-        }
-        return split;
-      }),
-    );
-  };
+  const toggleNode = useCallback(
+    (volIdx: number, nodeId: number, checked: boolean) =>
+      setDraftSplits((prev) =>
+        prev.map((split, i) => {
+          if (i === volIdx) {
+            const nextIds = checked
+              ? sortIds([...split.nodeIds, nodeId])
+              : split.nodeIds.filter((id) => id !== nodeId);
+            return { ...split, nodeIds: nextIds };
+          }
+          if (checked && split.nodeIds.includes(nodeId)) {
+            return { ...split, nodeIds: split.nodeIds.filter((id) => id !== nodeId) };
+          }
+          return split;
+        }),
+      ),
+    [sortIds],
+  );
+  const patchSplit = useCallback(
+    (volIdx: number, patch: SplitPatch) =>
+      setDraftSplits((prev) => prev.map((x, i) => (i === volIdx ? { ...x, ...patch } : x))),
+    [],
+  );
+  const addNodes = useCallback(
+    (volIdx: number, ids: number[]) =>
+      setDraftSplits((prev) =>
+        prev.map((x, i) => (i === volIdx ? { ...x, nodeIds: sortIds([...x.nodeIds, ...ids]) } : x)),
+      ),
+    [sortIds],
+  );
+  const clearSplit = useCallback(
+    (volIdx: number) =>
+      setDraftSplits((prev) => prev.map((x, i) => (i === volIdx ? { ...x, nodeIds: [] } : x))),
+    [],
+  );
+  const removeSplit = useCallback(
+    (volIdx: number) => setDraftSplits((prev) => prev.filter((_, i) => i !== volIdx)),
+    [],
+  );
+  const toggleExpanded = useCallback(
+    (key: number) => setExpandedKey((prev) => (prev === key ? null : key)),
+    [],
+  );
 
   return (
     <QDialog
@@ -266,6 +341,7 @@ function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
                   nodeIds: [],
                 },
               ]);
+              setExpandedKey(key);
             }}
           >
             {t('structure.addVolume')}
@@ -306,149 +382,258 @@ function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
 
       {!validationError && unassignedNonBoilerplate.length > 0 && (
         <div className={styles.assetNote} data-testid="splits-unassigned-note">
-          {unassignedNonBoilerplate.length} chapter(s) are not assigned to any physical book and
-          will be omitted from print.
+          {t('structure.splitsUnassigned', { count: unassignedNonBoilerplate.length })}
         </div>
       )}
 
       {draftSplits.map((split, idx) => {
-        const wordSum = split.nodeIds.reduce((sum, id) => sum + (wordsById.get(id) ?? 0), 0);
+        const expanded = split.key === expandedKey;
         return (
-          <div key={split.key} className={styles.blockCard} data-testid={`split-card-${idx}`}>
-            <div className={styles.blockCardHeader}>
-              <div className={styles.ribbonRow}>
-                <strong>Book #{idx + 1}</strong>
-                <QBadge tone={split.nodeIds.length > 0 ? 'accent' : 'warn'}>
-                  {split.nodeIds.length} ch · {formatNumber(wordSum)} words
-                </QBadge>
-              </div>
-              {draftSplits.length > 1 && (
-                <QButton
-                  variant="ghost"
-                  size="xs"
-                  icon={<Trash2 size={12} />}
-                  ariaLabel={`Remove Book #${idx + 1}`}
-                  testId={`split-remove-${idx}`}
-                  onClick={() =>
-                    setDraftSplits((prev) => prev.filter((_, i) => i !== idx))
-                  }
-                >
-                  {t('common.remove')}
-                </QButton>
-              )}
-            </div>
-
-            <div className={styles.formGrid3}>
-              <QInput
-                label={t('structure.volumeTitle')}
-                value={split.title}
-                testId={`split-title-${idx}`}
-                onChange={(v) =>
-                  setDraftSplits((prev) => prev.map((x, i) => (i === idx ? { ...x, title: v } : x)))
-                }
-              />
-              <QInput
-                label={t('structure.volumeSubtitle')}
-                value={split.subtitle}
-                placeholder="e.g. Book 1"
-                testId={`split-subtitle-${idx}`}
-                onChange={(v) =>
-                  setDraftSplits((prev) =>
-                    prev.map((x, i) => (i === idx ? { ...x, subtitle: v } : x)),
-                  )
-                }
-              />
-              <QInput
-                label={t('structure.volumeAuthor')}
-                value={split.author_line}
-                placeholder="Author name"
-                testId={`split-author-${idx}`}
-                onChange={(v) =>
-                  setDraftSplits((prev) =>
-                    prev.map((x, i) => (i === idx ? { ...x, author_line: v } : x)),
-                  )
-                }
-              />
-            </div>
-
-            <div className={styles.nodePicker}>
-              <div className={styles.nodePickerHead}>
-                <span className={styles.optLabel}>{t('structure.volumeNodes')}</span>
-                <div className={styles.ribbonRow}>
-                  {unassignedIds.length > 0 && (
-                    <QButton
-                      variant="ghost"
-                      size="xs"
-                      testId={`split-take-unassigned-${idx}`}
-                      onClick={() =>
-                        setDraftSplits((prev) =>
-                          prev.map((x, i) =>
-                            i === idx
-                              ? { ...x, nodeIds: sortIds([...x.nodeIds, ...unassignedIds]) }
-                              : x,
-                          ),
-                        )
-                      }
-                    >
-                      Take unassigned ({unassignedIds.length})
-                    </QButton>
-                  )}
-                  {split.nodeIds.length > 0 && (
-                    <QButton
-                      variant="ghost"
-                      size="xs"
-                      testId={`split-clear-${idx}`}
-                      onClick={() =>
-                        setDraftSplits((prev) =>
-                          prev.map((x, i) => (i === idx ? { ...x, nodeIds: [] } : x)),
-                        )
-                      }
-                    >
-                      Clear
-                    </QButton>
-                  )}
-                </div>
-              </div>
-
-              <div className={styles.nodePickerList} data-testid={`split-picker-${idx}`}>
-                {leafEntries.map(({ node, ancestors }) => {
-                  const assignedVol = ownerByNode.get(node.id);
-                  const isMine = assignedVol === idx;
-                  const inOther = assignedVol !== undefined && assignedVol !== idx;
-                  const isBoilerplate = boilerplateSet.has(node.id);
-                  return (
-                    <div
-                      key={node.id}
-                      className={`${styles.nodePickerRow} ${isMine ? styles.nodePickerRowActive : ''}`}
-                    >
-                      <div className={styles.nodePickerMain}>
-                        <QCheckbox
-                          label={node.title}
-                          checked={isMine}
-                          testId={`split-node-${idx}-${node.id}`}
-                          onChange={(checked) => toggleNodeInVolume(idx, node.id, checked)}
-                        />
-                        {ancestors.length > 0 && (
-                          <span className={styles.nodePickerCrumb} title={ancestors.join(' › ')}>
-                            {ancestors[ancestors.length - 1]}
-                          </span>
-                        )}
-                      </div>
-                      <div className={styles.nodePickerMeta}>
-                        {isBoilerplate && <QBadge tone="warn">Boilerplate</QBadge>}
-                        {inOther && (
-                          <QBadge tone="neutral">Book #{assignedVol + 1}</QBadge>
-                        )}
-                        <span>{formatNumber(node.word_count)} w</span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
+          <SplitCard
+            key={split.key}
+            split={split}
+            index={idx}
+            expanded={expanded}
+            canRemove={draftSplits.length > 1}
+            leafEntries={leafEntries}
+            orderIndex={orderIndex}
+            boilerplateSet={boilerplateSet}
+            // Collapsed cards get no membership map, so ticks and keystrokes elsewhere skip them.
+            ownerByNode={expanded ? ownerByNode : undefined}
+            unassignedIds={expanded ? unassignedIds : undefined}
+            onToggleExpanded={toggleExpanded}
+            onPatch={patchSplit}
+            onToggleNode={toggleNode}
+            onAddNodes={addNodes}
+            onClear={clearSplit}
+            onRemove={removeSplit}
+          />
         );
       })}
     </QDialog>
   );
 }
+
+interface SplitCardProps {
+  split: DraftSplit;
+  index: number;
+  expanded: boolean;
+  canRemove: boolean;
+  leafEntries: LeafNodeEntry[];
+  orderIndex: Map<number, number>;
+  boilerplateSet: Set<number>;
+  /** Only the expanded card receives these. */
+  ownerByNode?: Map<number, number>;
+  unassignedIds?: number[];
+  onToggleExpanded: (key: number) => void;
+  onPatch: (volIdx: number, patch: SplitPatch) => void;
+  onToggleNode: (volIdx: number, nodeId: number, checked: boolean) => void;
+  onAddNodes: (volIdx: number, ids: number[]) => void;
+  onClear: (volIdx: number) => void;
+  onRemove: (volIdx: number) => void;
+}
+
+/** One physical book: a summary row when collapsed, its fields and chapter picker when open. */
+const SplitCard = memo(function SplitCard({
+  split,
+  index,
+  expanded,
+  canRemove,
+  leafEntries,
+  orderIndex,
+  boilerplateSet,
+  ownerByNode,
+  unassignedIds,
+  onToggleExpanded,
+  onPatch,
+  onToggleNode,
+  onAddNodes,
+  onClear,
+  onRemove,
+}: SplitCardProps) {
+  const { t, formatNumber } = useI18n();
+  const n = index + 1;
+  const positions = split.nodeIds
+    .map((id) => orderIndex.get(id))
+    .filter((p): p is number => p !== undefined);
+  const firstPos = positions.length > 0 ? Math.min(...positions) : -1;
+  const lastPos = positions.length > 0 ? Math.max(...positions) : -1;
+  const wordSum = positions.reduce((sum, p) => sum + leafEntries[p].node.word_count, 0);
+  const firstTitle = firstPos >= 0 ? leafEntries[firstPos].node.title : '';
+  const lastTitle = lastPos >= 0 ? leafEntries[lastPos].node.title : '';
+  const range =
+    firstPos < 0
+      ? t('structure.splitNoChapters')
+      : firstPos === lastPos
+        ? firstTitle
+        : t('structure.splitRange', { first: firstTitle, last: lastTitle });
+  const panelId = `split-card-panel-${split.key}`;
+
+  return (
+    <div className={styles.blockCard} data-testid={`split-card-${index}`}>
+      <div className={styles.blockCardHeader}>
+        <button
+          type="button"
+          className={styles.splitCardToggle}
+          aria-expanded={expanded}
+          aria-controls={expanded ? panelId : undefined}
+          data-testid={`split-card-toggle-${index}`}
+          onClick={() => onToggleExpanded(split.key)}
+        >
+          <ChevronRight size={13} aria-hidden="true" />
+          <strong>{t('structure.splitCardTitle', { n })}</strong>
+          {!expanded && (
+            <span className={styles.splitCardSummary}>
+              <span className="q-sr-only"> · </span>
+              <span className={styles.splitCardSummaryTitle}>{split.title}</span>
+              <span className={styles.splitCardSummaryRange}>{range}</span>
+            </span>
+          )}
+        </button>
+        <div className={styles.ribbonRow}>
+          <QBadge tone={split.nodeIds.length > 0 ? 'accent' : 'warn'}>
+            {t('structure.splitCardStats', {
+              chapters: split.nodeIds.length,
+              words: formatNumber(wordSum),
+            })}
+          </QBadge>
+          {canRemove && (
+            <QButton
+              variant="ghost"
+              size="xs"
+              icon={<Trash2 size={12} />}
+              ariaLabel={t('structure.splitRemoveAria', { n })}
+              testId={`split-remove-${index}`}
+              onClick={() => onRemove(index)}
+            >
+              {t('common.remove')}
+            </QButton>
+          )}
+        </div>
+      </div>
+
+      {expanded && (
+        <div id={panelId} className={styles.splitCardBody}>
+          <div className={styles.formGrid3}>
+            <QInput
+              label={t('structure.volumeTitle')}
+              value={split.title}
+              testId={`split-title-${index}`}
+              onChange={(v) => onPatch(index, { title: v })}
+            />
+            <QInput
+              label={t('structure.volumeSubtitle')}
+              value={split.subtitle}
+              placeholder={t('structure.splitSubtitlePlaceholder')}
+              testId={`split-subtitle-${index}`}
+              onChange={(v) => onPatch(index, { subtitle: v })}
+            />
+            <QInput
+              label={t('structure.volumeAuthor')}
+              value={split.author_line}
+              placeholder={t('structure.splitAuthorPlaceholder')}
+              testId={`split-author-${index}`}
+              onChange={(v) => onPatch(index, { author_line: v })}
+            />
+          </div>
+
+          <div className={styles.nodePicker}>
+            <div className={styles.nodePickerHead}>
+              <span className={styles.optLabel}>{t('structure.volumeNodes')}</span>
+              <div className={styles.ribbonRow}>
+                {unassignedIds && unassignedIds.length > 0 && (
+                  <QButton
+                    variant="ghost"
+                    size="xs"
+                    testId={`split-take-unassigned-${index}`}
+                    onClick={() => onAddNodes(index, unassignedIds)}
+                  >
+                    {t('structure.splitTakeUnassigned')}
+                  </QButton>
+                )}
+                {split.nodeIds.length > 0 && (
+                  <QButton
+                    variant="ghost"
+                    size="xs"
+                    testId={`split-clear-${index}`}
+                    onClick={() => onClear(index)}
+                  >
+                    {t('structure.splitClear')}
+                  </QButton>
+                )}
+              </div>
+            </div>
+
+            <QWindowedList
+              items={leafEntries}
+              rowHeight={PICKER_ROW_HEIGHT}
+              initialIndex={Math.max(0, firstPos)}
+              className={styles.nodePickerList}
+              testId={`split-picker-${index}`}
+              itemKey={(e) => e.node.id}
+              renderItem={({ node, ancestors }) => (
+                <SplitNodeRow
+                  node={node}
+                  ancestors={ancestors}
+                  volIdx={index}
+                  owner={ownerByNode?.get(node.id)}
+                  boilerplate={boilerplateSet.has(node.id)}
+                  onToggle={onToggleNode}
+                />
+              )}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+
+interface SplitNodeRowProps {
+  node: LeafNodeEntry['node'];
+  ancestors: string[];
+  volIdx: number;
+  /** Index of the book that holds this chapter, if any. */
+  owner: number | undefined;
+  boilerplate: boolean;
+  onToggle: (volIdx: number, nodeId: number, checked: boolean) => void;
+}
+
+const SplitNodeRow = memo(function SplitNodeRow({
+  node,
+  ancestors,
+  volIdx,
+  owner,
+  boilerplate,
+  onToggle,
+}: SplitNodeRowProps) {
+  const { t, formatNumber } = useI18n();
+  const isMine = owner === volIdx;
+  const inOther = owner !== undefined && owner !== volIdx;
+  return (
+    <div
+      className={`${styles.nodePickerRow} ${styles.nodePickerRowFixed} ${isMine ? styles.nodePickerRowActive : ''}`}
+    >
+      <div className={styles.nodePickerMain}>
+        <QCheckbox
+          label={node.title}
+          checked={isMine}
+          testId={`split-node-${volIdx}-${node.id}`}
+          onChange={(checked) => onToggle(volIdx, node.id, checked)}
+        />
+        {ancestors.length > 0 && (
+          <span className={styles.nodePickerCrumb} data-q-tip={ancestors.join(' › ')}>
+            {ancestors[ancestors.length - 1]}
+          </span>
+        )}
+      </div>
+      <div className={styles.nodePickerMeta}>
+        {boilerplate && <QBadge tone="warn">{t('pane.boilerplateTag')}</QBadge>}
+        {inOther && (
+          <QBadge tone="neutral">{t('structure.splitCardTitle', { n: owner + 1 })}</QBadge>
+        )}
+        <span>{t('structure.wordsShort', { words: formatNumber(node.word_count) })}</span>
+      </div>
+    </div>
+  );
+});

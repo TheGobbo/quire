@@ -1,7 +1,7 @@
 use lopdf::{Dictionary, Document, Object, Stream};
 use quire_core::impose::{
     BlankPlacement, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, PagePositioning,
-    ScalingMode, SewingMarksMode, SewingMarksSpec, SheetSide, build_folio_sides,
+    ScalingMode, SewingMarksMode, SewingMarksSpec, SheetSide, SourceRotation, build_folio_sides,
     build_folio_sides_with_direction, build_sheet_sides, generate_calibration_sheet_pdf,
     impose_folio_pdf, impose_pdf_with_options, parse_page_range, plan_signatures,
     plan_signatures_for_document, plan_signatures_for_spec, sheet_size_slug,
@@ -1168,4 +1168,240 @@ fn mark_appearance_styles_default_fold_off_test_print_and_signatures_zip() {
             .is_err()
     );
     assert!(extract_pdf_pages(&test_sheet, &[1, 1]).is_err());
+}
+
+#[test]
+fn sewing_stations_on_a_fully_blank_sheet_side_line_up_with_filled_signatures() {
+    // 100 pages in Uniform 4-sheet folio signatures: the last signature holds 4 content pages,
+    // so the back of its innermost sheet (sig-local pages 7-10) carries no page at all.
+    let pdf = synthetic_pdf(100, 127.0, 203.0);
+    let spec = ImpositionSpec {
+        sheet_width_mm: 297.0,
+        sheet_height_mm: 210.0,
+        sheet_margin_mm: 0.0,
+        format: ImpositionFormat::Folio,
+        sheets_per_signature: 4,
+        uniform_signatures: true,
+        balance_signatures: false,
+        fold_marks: false,
+        trim_marks: false,
+        collation_marks: false,
+        spine_bounds_marks: false,
+        sewing_marks: SewingMarksSpec {
+            mode: SewingMarksMode::SignatureCenter,
+            stations: 2,
+            margin_mm: 15.0,
+            tape_width_mm: 0.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let imp = impose_folio_pdf(&pdf, &spec).expect("impose");
+    assert_eq!(imp.plan.sheets_per_sig, vec![4; 7]);
+    let doc = Document::load_mem(&imp.pdf_bytes).expect("parse");
+    let stations = |page: u32| -> Vec<String> {
+        decode_page_ops(&doc, page)
+            .lines()
+            .filter(|l| l.contains(" re f"))
+            .map(str::to_owned)
+            .collect()
+    };
+    // Duplex sides interleave front/back: the innermost back of signature k is page 8k.
+    let filled = stations(8);
+    let blank = stations(56);
+    assert_eq!(filled.len(), 2, "expected 2 kettle stations: {filled:?}");
+    assert_eq!(
+        blank, filled,
+        "stations on the blank innermost back must sit where every other signature has them"
+    );
+}
+
+/// One `q x y w h re W n a b c d e f cm /Name Do Q` page placement read back from a sheet side.
+struct Placement {
+    name: String,
+    clip: [f64; 4],
+    m: [f64; 6],
+}
+
+fn page_placements(doc: &Document, page_num: u32) -> Vec<Placement> {
+    decode_page_ops(doc, page_num)
+        .lines()
+        .filter(|l| l.contains(" Do Q") && l.contains(" re W n "))
+        .map(|l| {
+            let tokens: Vec<&str> = l.split_whitespace().collect();
+            let num = |i: usize| tokens[i].parse::<f64>().expect("number");
+            // q x y w h re W n a b c d e f cm /Name Do Q
+            Placement {
+                name: tokens[15].trim_start_matches('/').to_string(),
+                clip: [num(1), num(2), num(3), num(4)],
+                m: [num(8), num(9), num(10), num(11), num(12), num(13)],
+            }
+        })
+        .collect()
+}
+
+/// Bounding box `[x0, y0, x1, y1]` of a `w × h` form placed by matrix `m`.
+fn placed_bbox(m: &[f64; 6], w: f64, h: f64) -> [f64; 4] {
+    let pts = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)]
+        .map(|(x, y)| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]));
+    let xs = pts.map(|p| p.0);
+    let ys = pts.map(|p| p.1);
+    [
+        xs.iter().copied().fold(f64::INFINITY, f64::min),
+        ys.iter().copied().fold(f64::INFINITY, f64::min),
+        xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    ]
+}
+
+/// Asserts the placed page stays inside its cell, allowing `slack_pt` (creep pushes pages
+/// across the spine fold on purpose; the clip trims that overhang).
+fn assert_inside_clip(p: &Placement, w: f64, h: f64, slack_pt: f64) {
+    let [x0, y0, x1, y1] = placed_bbox(&p.m, w, h);
+    let [cx, cy, cw, ch] = p.clip;
+    let e = 0.6 + slack_pt;
+    assert!(
+        x0 >= cx - e && y0 >= cy - e && x1 <= cx + cw + e && y1 <= cy + ch + e,
+        "/{} lands at [{x0:.1} {y0:.1} {x1:.1} {y1:.1}] outside its cell [{cx:.1} {cy:.1} {:.1} {:.1}]",
+        p.name,
+        cx + cw,
+        cy + ch
+    );
+}
+
+/// `1` when the placement turns the page 90° clockwise on the sheet, `-1` counter-clockwise,
+/// `2` for 180°, and `0` when it stays upright.
+fn quarter_turn(m: &[f64; 6]) -> i8 {
+    match (m[0].signum(), m[1].signum(), m[0].abs() > 1e-6) {
+        (s, _, true) if s > 0.0 => 0,
+        (_, _, true) => 2,
+        (_, b, false) if b < 0.0 => 1,
+        _ => -1,
+    }
+}
+
+#[test]
+fn source_rotation_turns_landscape_pdf_pages_to_print_one_to_one() {
+    // A landscape 210×148 mm PDF on the default A4 Folio (148.5×210 mm portrait cells).
+    let (src_w, src_h) = (210.0 * MM_TO_PT, 148.0 * MM_TO_PT);
+    let pdf = synthetic_pdf(4, 210.0, 148.0);
+
+    let upright = impose_folio_pdf(&pdf, &ImpositionSpec::default()).expect("impose none");
+    assert!(
+        (upright.scale_factor - 148.5 / 210.0).abs() < 0.001,
+        "unturned landscape pages shrink to ~70.7% (got {})",
+        upright.scale_factor
+    );
+    assert!(upright.warnings.iter().any(|w| w.contains("scaled down")));
+
+    let turned_spec = ImpositionSpec {
+        source_rotation: SourceRotation::Cw90,
+        ..Default::default()
+    };
+    let turned = impose_folio_pdf(&pdf, &turned_spec).expect("impose cw90");
+    assert!(
+        (turned.scale_factor - 1.0).abs() < 0.001,
+        "turned pages print 1:1 (got {})",
+        turned.scale_factor
+    );
+    assert!(!turned.warnings.iter().any(|w| w.contains("scaled down")));
+    let doc = Document::load_mem(&turned.pdf_bytes).expect("parse");
+    for side in 1..=2 {
+        for p in page_placements(&doc, side) {
+            assert_eq!(quarter_turn(&p.m), 1, "cw90 turns /{} clockwise", p.name);
+            assert_inside_clip(&p, src_w, src_h, 0.0);
+        }
+    }
+
+    // 4 pages LTR Folio: front [4 | 1], back [2 | 3]; the A4 landscape short-edge back is upright.
+    for (rotation, odd_turn) in [
+        (SourceRotation::OddCwEvenCcw, 1),
+        (SourceRotation::OddCcwEvenCw, -1),
+    ] {
+        let spec = ImpositionSpec {
+            source_rotation: rotation,
+            ..Default::default()
+        };
+        let imp = impose_folio_pdf(&pdf, &spec).expect("impose odd/even");
+        assert!((imp.scale_factor - 1.0).abs() < 0.001);
+        let doc = Document::load_mem(&imp.pdf_bytes).expect("parse");
+        for (side, left_page, right_page) in [(1u32, 4usize, 1usize), (2, 2, 3)] {
+            for p in page_placements(&doc, side) {
+                let page = if p.name == "PL" {
+                    left_page
+                } else {
+                    right_page
+                };
+                let expected = if page % 2 == 1 { odd_turn } else { -odd_turn };
+                assert_eq!(
+                    quarter_turn(&p.m),
+                    expected,
+                    "{rotation:?}: source page {page} on side {side} (/{})",
+                    p.name
+                );
+                assert_inside_clip(&p, src_w, src_h, 0.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn source_rotation_composes_with_head_to_head_rows_back_turns_creep_and_rtl() {
+    // Portrait A6 pages on landscape Quarto cells (148.5×105 mm): a quarter turn prints 1:1.
+    let (src_w, src_h) = (105.0 * MM_TO_PT, 148.0 * MM_TO_PT);
+    let pdf = synthetic_pdf(16, 105.0, 148.0);
+    for page_direction in [PageDirection::Ltr, PageDirection::Rtl] {
+        for flip_edge in [FlipEdge::ShortEdge, FlipEdge::LongEdge] {
+            for page_positioning in [PagePositioning::SpineAligned, PagePositioning::Centered] {
+                let spec = ImpositionSpec {
+                    format: ImpositionFormat::Quarto,
+                    sheets_per_signature: 2,
+                    source_rotation: SourceRotation::Ccw90,
+                    creep_mm: 0.5,
+                    back_offset_x_mm: 1.0,
+                    page_direction,
+                    flip_edge,
+                    page_positioning,
+                    ..Default::default()
+                };
+                let imp = impose_folio_pdf(&pdf, &spec).expect("impose quarto ccw90");
+                assert!((imp.scale_factor - 1.0).abs() < 0.001);
+                let doc = Document::load_mem(&imp.pdf_bytes).expect("parse");
+                let sides = doc.get_pages().len() as u32;
+                for side in 1..=sides {
+                    let placements = page_placements(&doc, side);
+                    assert_eq!(placements.len(), 4);
+                    for p in &placements {
+                        // The clip rectangle is drawn in the side's frame; a back turned 180°
+                        // also turns its clip, so the page stays inside the same cell.
+                        assert_inside_clip(p, src_w, src_h, 0.5 * MM_TO_PT);
+                        let bottom_row = p.clip[1] < 1.0;
+                        let expected = if bottom_row { -1 } else { 1 };
+                        assert_eq!(
+                            quarter_turn(&p.m),
+                            expected,
+                            "{page_direction:?} {flip_edge:?} {page_positioning:?}: head-to-head row turns the ccw page to cw"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn source_rotation_defaults_to_none_for_specs_saved_before_it_existed() {
+    let mut json = serde_json::to_value(ImpositionSpec::default()).expect("serialize");
+    assert_eq!(json["source_rotation"], "none");
+    json.as_object_mut().unwrap().remove("source_rotation");
+    let old: ImpositionSpec = serde_json::from_value(json).expect("old spec loads");
+    assert_eq!(old.source_rotation, SourceRotation::None);
+    for (raw, value) in [
+        ("cw90", SourceRotation::Cw90),
+        ("ccw90", SourceRotation::Ccw90),
+        ("odd_cw_even_ccw", SourceRotation::OddCwEvenCcw),
+        ("odd_ccw_even_cw", SourceRotation::OddCcwEvenCw),
+    ] {
+        assert_eq!(serde_json::to_value(value).unwrap(), raw);
+    }
 }

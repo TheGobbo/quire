@@ -2249,3 +2249,294 @@ fn custom_pages_ornament_height_toc_bold_and_scene_break_sticky() {
             .is_empty()
     );
 }
+
+/// Keep-with-next on an inline illustration: the session accepts the image index, the image block
+/// is emitted `sticky: true` (also when the flag sits on a caption paragraph the image absorbs),
+/// a full-page plate ignores it, and in the laid-out book a sticky image moves to the next page
+/// with the paragraph that follows it instead of being stranded at the foot of the page.
+#[test]
+fn image_keep_with_next_is_sticky_and_moves_with_following_paragraph() {
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let library = new_library();
+
+    // `filler` one-line paragraphs push the image down the page in steps of one line; the
+    // paragraph after the image is a single unbreakable line, so at some offset it no longer
+    // fits beneath the image.
+    let build_work = |filler: usize, caption_as_paragraph: bool| -> Work {
+        let mut assets = AssetStore::default();
+        assets.insert("fig", "image/png", common::make_png(1200, 900));
+        let mut blocks: Vec<Block> = (0..filler)
+            .map(|i| Block::Paragraph(vec![Inline::Text(format!("Filler line {i}."))]))
+            .collect();
+        if caption_as_paragraph {
+            blocks.push(Block::Image {
+                asset_id: AssetId("fig".into()),
+                alt: "Figure".into(),
+                caption: None,
+            });
+            blocks.push(Block::Paragraph(vec![Inline::Text(
+                "Fig. 7. The sewing frame.".into(),
+            )]));
+        } else {
+            blocks.push(Block::Image {
+                asset_id: AssetId("fig".into()),
+                alt: "Figure".into(),
+                caption: Some("Fig. 7. The sewing frame.".into()),
+            });
+        }
+        blocks.push(Block::Paragraph(vec![Inline::Text("Aftermark.".into())]));
+        Work {
+            metadata: WorkMetadata {
+                title: "Sticky Figures".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks,
+                children: Vec::new(),
+            }],
+            assets,
+            ..Default::default()
+        }
+    };
+
+    // Pages (0-based) holding the caption line and the following paragraph.
+    let placement = |work: &Work, kwn: Option<Vec<usize>>| -> (usize, usize) {
+        let mut layout = LayoutSpec {
+            include_title_page: false,
+            ..LayoutSpec::default()
+        };
+        if let Some(idx) = kwn {
+            layout
+                .keep_with_next_blocks
+                .insert(NodeId(1), idx.into_iter().collect());
+        }
+        let book = PhysicalBook {
+            id: 1,
+            title: work.metadata.title.clone(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(1)],
+            toc: TocConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            layout,
+            imposition: ImpositionSpec::default(),
+            paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
+        };
+        let (doc, _, _) = compile_document_with_library(
+            work,
+            &book,
+            &fonts,
+            &library,
+            &AssetStore::default(),
+            &BTreeMap::new(),
+            &ImpositionSpec::default(),
+        )
+        .expect("compile illustrated chapter");
+        let page_of = |needle: &str| {
+            doc.pages()
+                .iter()
+                .position(|p| {
+                    common::extract_frame_lines(&p.frame, 0.0, 10_000.0)
+                        .iter()
+                        .any(|l| l.text.contains(needle))
+                })
+                .unwrap_or_else(|| panic!("{needle} not laid out"))
+        };
+        (page_of("sewing frame"), page_of("Aftermark"))
+    };
+
+    for caption_as_paragraph in [false, true] {
+        // Find an offset where, without the flag, the image ends a page and the next paragraph
+        // starts the following one.
+        let filler = (1..80)
+            .find(|&n| {
+                let (img, next) = placement(&build_work(n, caption_as_paragraph), None);
+                img != next
+            })
+            .expect("some filler count strands the image at a page foot");
+        let work = build_work(filler, caption_as_paragraph);
+        // The image is block `filler`; a flag on the caption paragraph it absorbs still counts.
+        let flagged = vec![filler + usize::from(caption_as_paragraph)];
+        let (img_page, next_page) = placement(&work, Some(flagged.clone()));
+        assert_eq!(
+            img_page, next_page,
+            "keep-with-next image (flag at {flagged:?}, caption paragraph: {caption_as_paragraph}) must share a page with the next paragraph"
+        );
+    }
+
+    // Session validation accepts an image index; the emitted source marks only the flagged image.
+    let mut session = common::make_session(build_work(2, true), true).unwrap();
+    let mut kwn = BTreeMap::new();
+    kwn.insert(NodeId(1), Some(vec![2]));
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                keep_with_next_blocks: kwn,
+                ..Default::default()
+            },
+        )
+        .expect("keep_with_next accepts an image block");
+    let proj = session.project().unwrap();
+    let vol = proj.volume(1).unwrap();
+    let nodes: Vec<&LiteraryNode> = vec![proj.work.find_node(NodeId(1)).unwrap()];
+    let mut prepared = std::collections::HashMap::new();
+    prepared.insert(
+        AssetId("fig".into()),
+        quire_core::typeset::PreparedAsset {
+            vpath: "/assets/fig.png".into(),
+            width_px: Some(1200),
+            height_px: Some(900),
+        },
+    );
+    let src = quire_core::typeset::generate_typst_source(
+        &proj.work,
+        vol,
+        &nodes,
+        &prepared,
+        &BTreeMap::new(),
+    );
+    assert!(
+        src.contains("#block(breakable: false, sticky: true, width: 100%, above: 3mm, below: 3mm)[#align(center)[\n  #box(height: auto)[#image(\"/assets/fig.png\""),
+        "inline image with keep_with_next must emit sticky: true:\n{src}"
+    );
+
+    // The same flag on a full-page plate is ignored: the plate sits between its own page breaks.
+    let mut plate_overrides = BTreeMap::new();
+    plate_overrides.insert(
+        AssetId("fig".into()),
+        ImageSpec {
+            placement: ImagePlacement::FullPagePlate,
+            ..Default::default()
+        },
+    );
+    let plate_src = quire_core::typeset::generate_typst_source(
+        &proj.work,
+        vol,
+        &nodes,
+        &prepared,
+        &plate_overrides,
+    );
+    assert!(
+        plate_src.contains("<quire-plate>")
+            && !plate_src.contains("#block(breakable: false, sticky: true"),
+        "full-page plate must not be emitted sticky:\n{plate_src}"
+    );
+}
+
+#[test]
+fn continuation_physical_book_does_not_repeat_divider_of_volume_opened_earlier() {
+    use quire_core::diagnostics::SpecialPageKind;
+    use quire_core::structure::PhysicalSplitSpec;
+
+    let chapter = |id: u32| LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Chapter,
+        title: format!("Chapter {id}"),
+        blocks: vec![Block::Paragraph(vec![Inline::Text(
+            "The clown smiled beneath the crimson moon. ".repeat(12),
+        )])],
+        children: Vec::new(),
+    };
+    let volume = |id: u32, title: &str, children: Vec<LiteraryNode>| LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Volume,
+        title: title.into(),
+        blocks: Vec::new(),
+        children,
+    };
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Mysteries".into(),
+            authors: vec!["Author".into()],
+            ..Default::default()
+        },
+        tree: vec![
+            volume(
+                10,
+                "Volume 1: Clown",
+                vec![chapter(1), chapter(2), chapter(3)],
+            ),
+            volume(20, "Volume 2: Faceless", vec![chapter(4)]),
+        ],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    let split = |title: &str, ids: &[u32]| PhysicalSplitSpec {
+        title: title.into(),
+        subtitle: None,
+        author_line: None,
+        node_ids: ids.iter().copied().map(NodeId).collect(),
+        include_toc: Some(true),
+        toc: Some(TocConfig {
+            enabled: true,
+            depth: 2,
+            ..Default::default()
+        }),
+    };
+    session
+        .set_physical_splits(vec![split("Book 1", &[1, 2]), split("Book 2", &[3, 4])])
+        .unwrap();
+    let project = session.project().unwrap();
+    assert!(project.containers_continued_in(1).is_empty());
+    assert_eq!(
+        project
+            .containers_continued_in(2)
+            .into_iter()
+            .collect::<Vec<_>>(),
+        vec![NodeId(10)]
+    );
+
+    let dividers = |diag: &quire_core::diagnostics::BookDiagnostics| -> Vec<NodeId> {
+        diag.special_pages
+            .iter()
+            .filter(|p| p.kind == SpecialPageKind::DividerPage)
+            .filter_map(|p| p.node_id)
+            .collect()
+    };
+    let book1 = session.compile_and_inspect(1).unwrap();
+    assert_eq!(
+        dividers(&book1),
+        vec![NodeId(10)],
+        "{:?}",
+        book1.special_pages
+    );
+    let book2 = session.compile_and_inspect(2).unwrap();
+    assert_eq!(
+        dividers(&book2),
+        vec![NodeId(20)],
+        "Book 2 continues Volume 1 (no divider) and opens Volume 2 (divider): {:?}",
+        book2.special_pages
+    );
+    // Previewing the continued container in Book 2 shows its first chapter there, not a
+    // half-title page that Book 2 never prints; in Book 1 it still previews the divider.
+    let cont = session
+        .preview_chapter(2, Some(NodeId(10)), 1, PreviewFormat::Svg)
+        .unwrap();
+    assert_eq!(cont.node_id, NodeId(3));
+    let opening = session
+        .preview_chapter(1, Some(NodeId(10)), 1, PreviewFormat::Svg)
+        .unwrap();
+    assert_eq!(opening.node_id, NodeId(10));
+
+    // Book 2 opens Volume 1 itself once Book 1 no longer holds any of it.
+    assert!(session.toggle_node_excluded(NodeId(1)).unwrap());
+    assert!(session.toggle_node_excluded(NodeId(2)).unwrap());
+    let book2 = session.compile_and_inspect(1).unwrap();
+    assert_eq!(
+        dividers(&book2),
+        vec![NodeId(10), NodeId(20)],
+        "{:?}",
+        book2.special_pages
+    );
+}

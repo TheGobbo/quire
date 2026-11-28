@@ -1,5 +1,6 @@
 import { Split, TriangleAlert, X } from '@/ui/icons';
 import { MEMORY_PROFILE_LIMITS, parseOversizeError } from '@/client/humanizeError';
+import { buildSheetModel } from '@/features/ribbon/imposeModel';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { QButton } from '@/ui';
@@ -48,14 +49,87 @@ export function useOversizeInfo(): OversizeInfo | null {
   return { key: `${activeVolumeId}:${words}:${maxPages}`, words, pages, maxWords, maxPages };
 }
 
+export interface SourceTurnSuggestion {
+  key: string;
+  /** Placement scale of the pages as they are, and turned 90°. */
+  scale: number;
+  turnedScale: number;
+}
+
 /**
- * Floating card in the canvas corner shown whenever the active physical volume is too large for
- * one compile: it explains the limit in bindery terms and offers the split actions directly.
- * Dismissing it leaves a status-bar chip that brings it back.
+ * An imported PDF whose pages lie across the sheet cell (landscape pages on portrait cells, or the
+ * reverse) and shrink to fit, where a 90° source rotation would print them larger.
+ */
+export function useSourceTurnSuggestion(): SourceTurnSuggestion | null {
+  const { structure, activeVolumeId, volumeSettings } = useStudio();
+  const pdf = structure?.source_kind === 'pdf' ? structure.pdf_source : null;
+  const imp = volumeSettings?.imposition;
+  if (!pdf || !imp || (imp.source_rotation ?? 'none') !== 'none') return null;
+  const query = {
+    isBack: false,
+    sheetInSig: 0,
+    sheetsInSig: 1,
+    maxSheetsInSig: 1,
+    sigIndex: 0,
+    numSigs: 1,
+    sourcePage: { w: pdf.page_width_mm, h: pdf.page_height_mm },
+  };
+  const now = buildSheetModel(imp, query);
+  const turned = buildSheetModel({ ...imp, source_rotation: 'cw90' }, query);
+  const pageLandscape = pdf.page_width_mm > pdf.page_height_mm;
+  const cellLandscape = now.cellW - now.margin > now.cellH - now.margin;
+  if (pageLandscape === cellLandscape || now.scale >= 0.999 || turned.scale <= now.scale + 0.005) {
+    return null;
+  }
+  return {
+    key: `turn:${activeVolumeId}:${pdf.page_width_mm}x${pdf.page_height_mm}:${imp.format}:${imp.sheet_width_mm}x${imp.sheet_height_mm}`,
+    scale: now.scale,
+    turnedScale: turned.scale,
+  };
+}
+
+/** One-line offer to turn an imported PDF's pages 90° so they print larger. */
+function SourceTurnGuidance() {
+  const { t } = useI18n();
+  const { updateImposition, dismissedOversize, setDismissedOversize, canvasView } = useStudio();
+  const turn = useSourceTurnSuggestion();
+  // The Sheets view folds this offer into its own scale-down banner.
+  if (!turn || canvasView === 'imposed' || dismissedOversize === turn.key) return null;
+  return (
+    <div className={`${styles.banner} ${styles.inlineBanner}`} role="status" data-testid="source-turn-guidance">
+      <span>{t('oversize.turnSummary', { pct: Math.round(Math.min(1, turn.turnedScale) * 100) })}</span>
+      <div className={styles.ribbonRow}>
+        <QButton
+          variant="secondary"
+          size="xs"
+          testId="btn-rotate-source-pages"
+          onClick={() => void updateImposition({ source_rotation: 'cw90' })}
+        >
+          {t('oversize.turnPages')}
+        </QButton>
+        <QButton
+          variant="ghost"
+          size="xs"
+          icon={<X size={13} />}
+          ariaLabel={t('oversize.dismiss')}
+          testId="source-turn-dismiss"
+          onClick={() => setDismissedOversize(turn.key)}
+        />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * One-band banner at the top of the canvas (in normal flow, stacking with the other canvas
+ * banners) shown whenever the active physical book is too large for one compile: how far over
+ * the limit it is, how many books to split into, and the split actions. The exact counts live in
+ * the hover tip. Dismissing it leaves a status-bar chip that brings it back.
  */
 export function OversizeGuidance() {
   const { t, formatNumber } = useI18n();
   const {
+    structure,
     activeVolumeId,
     openAutoSplit,
     setExplicitSplitsOpen,
@@ -64,6 +138,8 @@ export function OversizeGuidance() {
     setDismissedOversize,
   } = useStudio();
   const info = useOversizeInfo();
+  // A PDF is never too thick to compile (`useOversizeInfo` skips it); its guidance is the page turn.
+  if (structure?.source_kind === 'pdf') return <SourceTurnGuidance />;
   if (!info || dismissedOversize === info.key) return null;
   const { words, pages, maxWords, maxPages } = info;
 
@@ -87,68 +163,64 @@ export function OversizeGuidance() {
       aria-labelledby="oversize-guidance-title"
       data-testid="oversize-guidance"
     >
-      <div className={styles.guidanceHead}>
+      <div
+        className={styles.guidanceInfo}
+        data-q-tip={t('oversize.tip', {
+          pages: formatNumber(pages, 0),
+          words: formatNumber(words, 0),
+          maxPages: formatNumber(maxPages, 0),
+          maxWords: formatNumber(maxWords, 0),
+        })}
+      >
         <span className={styles.guidanceIcon} aria-hidden="true">
           <TriangleAlert />
         </span>
         <h2 className={styles.guidanceTitle} id="oversize-guidance-title">
-          {t('oversize.title', { id: activeVolumeId })}
+          {t('oversize.title', { id: activeVolumeId, pct: Math.round(ratio * 100), count })}
         </h2>
-        <QButton
-          variant="ghost"
-          size="xs"
-          icon={<X />}
-          ariaLabel={t('oversize.dismiss')}
-          title={t('oversize.dismiss')}
-          testId="oversize-dismiss"
-          onClick={() => setDismissedOversize(info.key)}
-        />
+        <span className={styles.meterTrack} aria-hidden="true">
+          <span className={styles.meterFill} style={{ width: `${fillPct}%` }} />
+          <span className={styles.meterLimit} style={{ insetInlineStart: `${limitPct}%` }} />
+        </span>
       </div>
-      <p className={styles.guidanceSummary}>
-        {wordsBound
-          ? t('oversize.summaryWords', {
-              words: formatNumber(words, 0),
-              maxWords: formatNumber(maxWords, 0),
-              pct: Math.round(ratio * 100),
-              count,
-            })
-          : t('oversize.summary', {
-              pages: formatNumber(pages, 0),
-              maxPages: formatNumber(maxPages, 0),
-              pct: Math.round(ratio * 100),
-              count,
-            })}
-      </p>
-      <span className={styles.meterTrack} aria-hidden="true">
-        <span className={styles.meterFill} style={{ width: `${fillPct}%` }} />
-        <span className={styles.meterLimit} style={{ insetInlineStart: `${limitPct}%` }} />
-      </span>
       <div className={styles.guidanceActions}>
         <QButton
           variant="primary"
-          size="sm"
+          size="xs"
           icon={<Split />}
+          title={t('oversize.autoSplitTip', { pages: formatNumber(perVolume, 0) })}
           testId="oversize-auto-split"
           onClick={() => openAutoSplit(perVolume)}
         >
           {t('oversize.autoSplit')}
         </QButton>
-        <button
-          type="button"
-          className={styles.textLink}
-          data-testid="oversize-edit-splits"
+        <QButton
+          variant="ghost"
+          size="xs"
+          title={t('oversize.editSplitsTip')}
+          testId="oversize-edit-splits"
           onClick={() => setExplicitSplitsOpen(true)}
         >
           {t('oversize.editSplits')}
-        </button>
-        <button
-          type="button"
-          className={styles.textLink}
-          data-testid="oversize-open-settings"
+        </QButton>
+        <QButton
+          variant="ghost"
+          size="xs"
+          title={t('oversize.raiseLimitTip')}
+          testId="oversize-open-settings"
           onClick={() => setSettingsOpen(true)}
         >
           {t('oversize.raiseLimit')}
-        </button>
+        </QButton>
+        <QButton
+          variant="ghost"
+          size="xs"
+          icon={<X size={13} />}
+          ariaLabel={t('oversize.dismiss')}
+          title={t('oversize.dismiss')}
+          testId="oversize-dismiss"
+          onClick={() => setDismissedOversize(info.key)}
+        />
       </div>
     </section>
   );

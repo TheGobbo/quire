@@ -27,6 +27,7 @@
   --q-ink-secondary: #574e44;
   --q-ink-muted: #786e62;
   --q-ink-on-accent: #fffdf8;
+  --q-disabled-opacity: 0.46;
 
   /* Borders */
   --q-border-subtle: #ddd4c4;
@@ -67,6 +68,13 @@
   /* Soft light pooling behind the open book, and how rendered paper is shown. */
   --q-stage-glow: rgba(255, 255, 255, 0.22);
   --q-paper-filter: none;
+  /*
+   * Non-printing guides (fold, trim, margins): a deepened gilt, apart from the grey/black printed
+   * marks and the oxblood accent. On paper, which stays light in both themes, the dark theme
+   * keeps the same value; `-bench` is the same guide drawn off the paper, on the workbench.
+   */
+  --q-guide-nonprint: #9a6a1c;
+  --q-guide-nonprint-bench: #9a6a1c;
 
   /* Typography */
   --q-font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
@@ -122,6 +130,7 @@
   --q-ink-secondary: #c2b7a8;
   --q-ink-muted: #968b7d;
   --q-ink-on-accent: #fffaf3;
+  --q-disabled-opacity: 0.46;
 
   /* Borders */
   --q-border-subtle: #3a3129;
@@ -159,4 +168,6 @@
   --q-page-edge-line: rgba(60, 46, 30, 0.28);
   --q-stage-glow: transparent;
   --q-paper-filter: brightness(0.9) sepia(0.08);
+  --q-guide-nonprint: #9a6a1c;
+  --q-guide-nonprint-bench: #d9a95a;
 }

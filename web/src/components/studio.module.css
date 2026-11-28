@@ -67,12 +67,13 @@
   border-inline-end: 1px solid var(--q-border-subtle);
 }
 
-.brandIcon {
-  width: 20px;
-  height: 20px;
-  display: inline-block;
-  border-radius: 5px;
-  box-shadow: 0 0 0 1px var(--q-border-strong);
+/* With a book open the brand is a button: it closes the book and returns to the start screen. */
+.topGroup > .brandButton {
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-md);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--q-ink-primary);
 }
 
 .topGroup > .projectTitle {
@@ -197,6 +198,7 @@
   height: 100%;
   background: var(--q-bg-chrome);
   min-width: 0;
+  container: left-pane / inline-size;
 }
 
 .leftPaneHeader {
@@ -351,31 +353,6 @@
   gap: 8px;
 }
 
-.diffInline {
-  font-family: var(--q-font-serif);
-  font-size: var(--q-text-sm);
-  line-height: 1.5;
-  color: var(--q-ink-primary);
-  word-break: break-word;
-}
-
-.diffDel {
-  background: var(--q-danger-subtle);
-  color: var(--q-danger);
-  text-decoration: line-through;
-  padding: 0 2px;
-  border-radius: 3px;
-}
-
-.diffIns {
-  background: var(--q-ok-subtle);
-  color: var(--q-ok);
-  text-decoration: none;
-  font-weight: 600;
-  padding: 0 2px;
-  border-radius: 3px;
-}
-
 .rightPanelFooter {
   display: flex;
   justify-content: flex-end;
@@ -453,12 +430,6 @@
   flex-shrink: 0;
 }
 
-.pillNote {
-  padding-inline: 4px 2px;
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-muted);
-}
-
 .canvasStage {
   flex: 1;
   min-height: 0;
@@ -492,7 +463,6 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
-
 
 .dropzone {
   display: flex;
@@ -551,7 +521,6 @@
   margin-block-start: 4px;
 }
 
-
 /* Tutorial book card: a little cloth-bound cover beside the call to action. */
 .tutorialCard {
   position: relative;
@@ -603,7 +572,7 @@
   color: var(--q-accent);
 }
 
-.tutorialCta:hover:not(:disabled) {
+.tutorialCta:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--q-accent-subtle);
 }
 
@@ -765,6 +734,21 @@
 /* The empty side opposite page 1. */
 .pageSpacer {
   flex-shrink: 0;
+}
+
+/* Quiet on-screen note centred on a page that prints empty, e.g. an intentional blank verso.
+   Same italic "blank verso" mark as the Book Options preview; never part of the printed page. */
+.pageCaption {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--q-font-serif);
+  font-style: italic;
+  font-size: var(--q-text-sm);
+  color: var(--q-ink-muted);
+  pointer-events: none;
 }
 
 .stageMeasure {
@@ -1043,6 +1027,15 @@
   gap: 6px;
 }
 
+/* Two rows of ribbon fields whose first column shares one width: the selects in that column
+   stretch to the widest of them, extra controls sit beside the first row. */
+.ribbonGrid {
+  display: grid;
+  grid-template-columns: max-content auto;
+  align-items: center;
+  gap: 6px;
+}
+
 /* Word-style stack of up to three small commands (18px switch rows fill the 62px body). */
 .ribbonStack {
   display: flex;
@@ -1053,6 +1046,7 @@
 
 /* Bottom Status Bar & Inspector Drawer */
 .statusBar {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1069,10 +1063,52 @@
 .statusMetrics {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
   overflow: hidden;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+}
+
+/* One readout segment; the dot separator travels with it so hidden segments leave no stray dots. */
+.statusSeg {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.statusSeg::before {
+  content: '·';
+  color: var(--q-border-strong);
+}
+
+/* Lowest-priority figures give way first on narrow windows; the Signatures Map has them all. */
+@container (max-width: 1080px) {
+  .statusSegLow {
+    display: none;
+  }
+}
+
+@container (max-width: 760px) {
+  .statusSegMid {
+    display: none;
+  }
+}
+
+.statusLinkWarn {
+  color: var(--q-warn);
+}
+
+/* A readout figure that opens its detail (N sigs -> Signatures Map) keeps a faint dotted rule. */
+.statusLinkOpen {
+  text-decoration-color: var(--q-border-strong);
+}
+
+.statusLinkOpen:hover {
+  color: var(--q-ink-primary);
 }
 
 .statusSep {
@@ -1140,13 +1176,6 @@
   gap: 8px;
 }
 
-.inspectorLabel {
-  margin-block-end: 4px;
-  font-size: var(--q-text-xs);
-  font-weight: 600;
-  color: var(--q-ink-secondary);
-}
-
 .diagRow {
   display: flex;
   align-items: center;
@@ -1201,13 +1230,6 @@
   height: 140px;
   flex-shrink: 0;
   display: block;
-}
-
-.bookOptSummary {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
 }
 
 .bookOptChips {
@@ -1671,15 +1693,6 @@
   gap: 2px;
 }
 
-.diffBefore {
-  color: var(--q-danger);
-  text-decoration: line-through;
-}
-
-.diffAfter {
-  color: var(--q-ok);
-}
-
 /* Spinner used by busy states (inherits currentColor). */
 .spinner {
   display: inline-block;
@@ -1765,34 +1778,35 @@
   font-variant-numeric: tabular-nums;
 }
 
-.busyHint {
-  margin: 4px 0 0;
-  font-size: var(--q-text-sm);
-  color: var(--q-ink-secondary);
-}
-
-/* Oversize volume guidance: a floating card in the canvas corner (zero layout cost). */
-/* Anchored at the start edge: in a left-bound book the first spread's verso side is empty there. */
+/* Oversize book guidance: one band in normal flow, so it stacks with the missing-glyph and
+   excluded-chapter banners. Sentence and meter on the start side, actions on the end side. On a
+   narrow canvas the meter gives way first (the tip carries the numbers); the actions drop to a
+   second row only when even that is not enough. */
 .guidance {
-  position: absolute;
-  inset-block-start: 12px;
-  inset-inline-start: 12px;
-  z-index: 25;
-  width: min(340px, calc(100% - 24px));
+  container: oversize-guidance / inline-size;
+  margin: 12px 16px 0;
+  flex-shrink: 0;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 10px 12px 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 8px 8px 8px 10px;
   border-radius: var(--q-radius-md);
   background: var(--q-warn-surface);
   border: 1px solid var(--q-warn-border);
-  box-shadow: var(--q-shadow-md);
 }
 
-.guidanceHead {
+.guidanceInfo {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
+}
+
+.guidance .meterTrack {
+  flex: 0 0 auto;
+  width: 96px;
 }
 
 .guidanceIcon {
@@ -1813,27 +1827,28 @@
 }
 
 .guidanceTitle {
-  flex: 1;
   min-width: 0;
-  margin: 2px 0 0;
+  margin: 0;
   font-size: var(--q-text-md);
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.3;
   color: var(--q-ink-primary);
-}
-
-.guidanceSummary {
-  margin: 0;
-  font-size: var(--q-text-sm);
-  line-height: 1.4;
-  color: var(--q-ink-secondary);
 }
 
 .guidanceActions {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-block-start: 2px;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+
+@container oversize-guidance (max-width: 800px) {
+  .guidance .meterTrack {
+    display: none;
+  }
+  .guidanceActions {
+    gap: 2px;
+  }
 }
 
 .textLink {
@@ -1935,9 +1950,13 @@
   border: 2.5px solid var(--q-accent);
   box-shadow:
     0 0 0 4px var(--q-accent-strong-subtle),
-    0 0 14px rgba(143, 47, 34, 0.32);
-  transition: top 180ms ease, left 180ms ease, width 180ms ease, height 180ms ease;
-  animation: q-tour-pulse 1.5s ease-in-out infinite;
+    0 0 14px color-mix(in srgb, var(--q-accent) 32%, transparent);
+  transition:
+    top 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    left 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: q-tour-pulse 1.6s ease-in-out infinite;
   pointer-events: none;
 }
 
@@ -1946,15 +1965,18 @@
   100% {
     box-shadow:
       0 0 0 3px var(--q-accent-strong-subtle),
-      0 0 10px rgba(143, 47, 34, 0.28);
+      0 0 10px color-mix(in srgb, var(--q-accent) 28%, transparent);
   }
   50% {
     box-shadow:
       0 0 0 7px var(--q-accent-subtle),
-      0 0 18px rgba(143, 47, 34, 0.45);
+      0 0 18px color-mix(in srgb, var(--q-accent) 42%, transparent);
   }
 }
 
+/* The card is measured hidden, then shown in place; only moves between steps glide (data-settled).
+   No keyframe animation here: the Top Layer re-shows the card whenever a dialog opens, and a
+   keyframe would replay each time. */
 .tourCard {
   position: fixed;
   width: min(344px, calc(100vw - 24px));
@@ -1968,11 +1990,33 @@
   box-shadow: var(--q-shadow-lg);
   color: var(--q-ink-primary);
   pointer-events: auto;
-  transition: top 180ms ease, left 180ms ease;
-  animation: q-fade-in 160ms ease-out;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 200ms ease;
 }
 
-/* Arrow pointing directly at the highlighted button (offset set inline via --tour-arrow). */
+.tourCard[data-placed='true'] {
+  visibility: visible;
+  opacity: 1;
+}
+
+.tourCard[data-settled='true'] {
+  transition:
+    opacity 200ms ease,
+    top 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    left 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Docked beside or inside an open dialog, pointing at its exit button: slimmer, no step dots. */
+.tourCard[data-docked='true'] {
+  width: min(312px, calc(100vw - 24px));
+}
+
+.tourCard[data-docked='true'] .tourDots {
+  display: none;
+}
+
+/* Arrow pointing directly at the highlighted control (offset set inline via --tour-arrow). */
 .tourCard::before {
   content: '';
   position: absolute;
@@ -2020,6 +2064,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 24px;
 }
 
 .tourClose {
@@ -2035,6 +2080,7 @@
   font-weight: 700;
   color: var(--q-accent);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .tourDots {
@@ -2043,10 +2089,11 @@
 }
 
 .tourDot {
-  width: 13px;
+  width: 11px;
   height: 4px;
   border-radius: 3px;
   background: var(--q-border-strong);
+  transition: background-color 240ms ease;
 }
 
 .tourDotDone {
@@ -2055,6 +2102,13 @@
 
 .tourDotCurrent {
   background: var(--q-accent);
+}
+
+.tourDoneBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  animation: q-tour-pop 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
 }
 
 .tourTitle {
@@ -2088,6 +2142,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
+  transition: color 240ms ease;
 }
 
 .tourCheckBox {
@@ -2103,105 +2158,107 @@
 
 .tourCheckDone {
   color: var(--q-ok);
-  text-decoration: line-through;
 }
 
 .tourCheckDone .tourCheckBox {
   border-color: var(--q-ok);
   background: var(--q-ok-subtle);
   color: var(--q-ok);
+  animation: q-tour-pop 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+/* The tick draws itself in after the circle pops. */
+.tourCheckDone .tourCheckBox svg path {
+  stroke-dasharray: 24;
+  animation: q-tour-draw 360ms ease-out 120ms both;
+}
+
+@keyframes q-tour-pop {
+  from {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes q-tour-draw {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
 }
 
 .tourNav {
   display: flex;
-  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 6px 8px;
+  gap: 8px;
   margin-block-start: 2px;
   padding-block-start: 8px;
   border-block-start: 1px solid var(--q-border-subtle);
 }
 
-.tourNav > .ribbonRow {
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.tourCard[data-compact-dialog='true'] {
-  width: min(620px, calc(100vw - 28px));
-  flex-direction: row;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 12px;
-  padding: 7px 12px;
-}
-
-.tourCard[data-compact-dialog='true'] .tourCardHead {
-  gap: 6px;
-}
-
-.tourCard[data-compact-dialog='true'] .tourDots,
-.tourCard[data-compact-dialog='true'] .tourChecklist {
-  display: none;
-}
-
-.tourCard[data-compact-dialog='true'] .tourTitle {
-  font-size: var(--q-text-md);
-  white-space: nowrap;
-}
-
-.tourCard[data-compact-dialog='true'] .tourBody {
-  font-size: var(--q-text-xs);
-  flex: 1 1 180px;
-}
-
-.tourCard[data-compact-dialog='true'] .tourNav {
-  margin-block-start: 0;
-  padding-block-start: 0;
-  border-block-start: 0;
-}
-
-
-/* Non-printing fold guide: hidden by default so the sheet shows ONLY printed marks; revealed on hover. */
-.foldGuide {
-  position: absolute;
-  inset-block: 0;
-  left: 50%;
-  width: 0;
-  border-inline-start: 1.5px dashed var(--q-accent);
-  opacity: 0;
-  transition: opacity 160ms ease;
+/*
+ * Non-printing guides (fold, trim, margins) on the Sheets canvas and the Impose options preview:
+ * deepened-gilt dashes that breathe slowly so they never read as printed marks. `.npGuide`
+ * styles SVG strokes; `.npGuideLine` styles absolutely positioned HTML rules (set one border
+ * side to draw it).
+ */
+.npGuide {
+  fill: none;
+  stroke: var(--q-guide-nonprint);
+  stroke-width: 1.25;
+  stroke-dasharray: 6 4;
+  vector-effect: non-scaling-stroke;
   pointer-events: none;
+  animation: npGuideBreathe 2.4s ease-in-out infinite alternate;
 }
 
-.sheetFrame:hover .foldGuide,
-.sheetFrame:hover .foldGuideHoriz,
-.sheetFrame:hover .foldGuideQuarterL,
-.sheetFrame:hover .foldGuideQuarterR {
-  opacity: 0.65;
+/* A guide drawn on the workbench rather than on paper (e.g. the creep cross-section). */
+.npGuideBench {
+  stroke: var(--q-guide-nonprint-bench);
 }
 
-.foldGuideHoriz {
+.npGuideLine {
   position: absolute;
-  inset-inline: 0;
-  top: 50%;
-  height: 0;
-  border-block-start: 1.5px dashed var(--q-ink-muted);
-  opacity: 0;
-  transition: opacity 160ms ease;
+  border: 0 dashed var(--q-guide-nonprint);
   pointer-events: none;
+  animation: npGuideBreathe 2.4s ease-in-out infinite alternate;
 }
 
+@keyframes npGuideBreathe {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .npGuide,
+  .npGuideLine {
+    animation: none;
+    opacity: 0.85;
+  }
+}
+
+/* Sheet fold lines (positions only; the look comes from .npGuideLine). */
+.foldGuide,
 .foldGuideQuarterL,
 .foldGuideQuarterR {
-  position: absolute;
   inset-block: 0;
   width: 0;
-  border-inline-start: 1.5px dashed var(--q-accent);
-  opacity: 0;
-  transition: opacity 160ms ease;
-  pointer-events: none;
+  border-inline-start-width: 2px;
+}
+
+.foldGuide {
+  left: 50%;
 }
 
 .foldGuideQuarterL {
@@ -2212,25 +2269,19 @@
   left: 75%;
 }
 
-.foldGuide span {
-  position: absolute;
-  top: -22px;
-  line-height: 16px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--q-bg-surface);
-  border: 1px solid var(--q-border-subtle);
-  transform: translateX(-50%);
-  font-size: 0.68rem;
-  font-weight: 600;
-  white-space: nowrap;
-  color: var(--q-accent);
-  box-shadow: var(--q-shadow-sm);
+.foldGuideHoriz {
+  inset-inline: 0;
+  top: 50%;
+  height: 0;
+  border-block-start-width: 2px;
 }
 
+/* Canvas banners share the oversize band's slim padding, so a one-line notice is one band. */
 .inlineBanner {
   margin: 12px 16px 0;
   flex-shrink: 0;
+  padding-block: 8px;
+  padding-inline: 12px 8px;
 }
 
 /* Centered empty-state card (imposed view before imposing, etc.). */
@@ -2283,71 +2334,6 @@
 .paperSlot > *,
 .sheetFrame canvas {
   filter: var(--q-paper-filter);
-}
-
-/* Signature Plan strip at the top of Sheets view */
-.sigStrip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 16px;
-  flex-wrap: wrap;
-  padding: 7px 14px;
-  background: var(--q-bg-chrome);
-  border-block-end: 1px solid var(--q-border-subtle);
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-secondary);
-  flex-shrink: 0;
-}
-
-.sigMeta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-variant-numeric: tabular-nums;
-}
-
-.sigBlankNote {
-  color: var(--q-warn);
-}
-
-.sigPills {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.sigPill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--q-border-subtle);
-  background: var(--q-bg-surface);
-  color: var(--q-ink-primary);
-  font-size: var(--q-text-xs);
-  font-weight: 600;
-  cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease;
-}
-
-.sigPill:hover {
-  border-color: var(--q-border-strong);
-  background: var(--q-bg-hover);
-}
-
-.sigPillActive {
-  border-color: var(--q-accent);
-  background: var(--q-accent-subtle);
-  color: var(--q-accent);
-}
-
-.sigPillSub {
-  font-weight: 400;
-  color: var(--q-ink-muted);
-  font-variant-numeric: tabular-nums;
 }
 
 /* Command Palette (Ctrl+K) */
@@ -2497,13 +2483,6 @@
   overflow: clip;
 }
 
-@media (max-width: 900px) {
-  .bookOptLayout {
-    grid-template-columns: 1fr;
-    overflow-y: auto;
-  }
-}
-
 .bookOptControls {
   display: flex;
   flex-direction: column;
@@ -2531,6 +2510,25 @@
   border: 1px solid var(--q-border-subtle);
   min-height: 0;
   height: 100%;
+}
+
+/* Narrow window: one column that scrolls as a whole, so the preview keeps a readable size.
+   After the base rules so these overrides win the cascade. */
+@media (max-width: 900px) {
+  .bookOptLayout {
+    grid-template-columns: 1fr;
+    grid-auto-rows: max-content;
+    overflow-y: auto;
+  }
+
+  .bookOptControls {
+    overflow: visible;
+  }
+
+  .bookOptPreviewPane {
+    height: auto;
+    min-height: 420px;
+  }
 }
 
 .bookOptPreviewStage {
@@ -2568,6 +2566,69 @@
   filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.25));
 }
 
+/* Impose & Sewing Options: preview figures draw their own paper, so no drop-shadow filter. */
+.bookOptSvgPlain {
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  max-width: 100%;
+  display: block;
+}
+
+.bookOptPreviewSubbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.bookOptChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--q-radius-xs);
+  border: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface);
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  white-space: nowrap;
+}
+
+/* A setting the engine will not honour as asked (e.g. trim marks with no room to print). A short
+   state label; the reason is its hover tip. */
+.bookOptNote {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-inline-start: 2px solid var(--q-warn);
+  border-radius: var(--q-radius-xs);
+  background: var(--q-warn-subtle);
+  color: var(--q-ink-primary);
+  flex-shrink: 0;
+}
+
+.bookOptSwitchGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+
+.bookOptSuggest {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bookOptWarnings {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  font-size: var(--q-text-xs);
+}
+
 .bookOptAssetsBanner {
   display: flex;
   align-items: center;
@@ -2602,15 +2663,38 @@
 
 .sigDialogToolbar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  align-items: flex-start;
+  gap: 12px 32px;
   flex-wrap: wrap;
-  padding: 10px 14px;
+  padding: 10px 14px 12px;
   border-radius: var(--q-radius-md);
   background: var(--q-bg-surface-subtle);
   border: 1px solid var(--q-border-subtle);
   flex-shrink: 0;
+}
+
+.sigDialogGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 280px;
+  max-width: 460px;
+}
+
+.sigDialogGroupTitle {
+  font-size: var(--q-text-xs);
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--q-ink-muted);
+}
+
+.sigDialogGroupRow {
+  display: flex;
+  align-items: center;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  min-height: 28px;
 }
 
 .sigDialogList {
@@ -2651,7 +2735,23 @@
   gap: 12px;
   min-width: 0;
   flex: 1;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+}
+
+/* Fixed label columns keep the page squares of every row on one vertical line. */
+.sigDialogSigBadge {
+  min-width: 52px;
+  flex-shrink: 0;
+  justify-content: center;
+}
+
+.sigDialogPages {
+  min-width: 13ch;
+  flex-shrink: 0;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .sigDialogRowActions {
@@ -2662,9 +2762,92 @@
 }
 
 /* Smart Typography & Find/Replace high-contrast clickable diff cards */
-.diffHintClick {
+/* Smart Typography rule toggles: two columns of checkbox + count */
+.editRuleList {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+}
+
+.editRuleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.editRuleCount {
   font-size: var(--q-text-xs);
+  font-variant-numeric: tabular-nums;
   color: var(--q-ink-muted);
+}
+
+/* Results grouped by chapter: a header row, then the chapter's cards when open */
+.editGroup {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--q-border-subtle);
+  border-radius: var(--q-radius-sm);
+  background: var(--q-bg-surface);
+}
+
+.editGroupHead {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline-end: 4px;
+}
+
+.editGroupToggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--q-ink-primary);
+  font-size: var(--q-text-xs);
+  text-align: start;
+  cursor: pointer;
+  border-radius: var(--q-radius-sm);
+}
+
+.editGroupToggle:hover {
+  background: var(--q-bg-hover);
+}
+
+.editGroupToggle:focus-visible {
+  outline: 2px solid var(--q-accent);
+  outline-offset: -2px;
+}
+
+.editGroupTitle {
+  flex: 1;
+  min-width: 0;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editGroupCount {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--q-ink-secondary);
+}
+
+.editGroupBody {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 8px 8px;
+}
+
+.editGroupBody[aria-busy='true'] {
+  opacity: 0.6;
 }
 
 .diffCardBtn {
@@ -2778,25 +2961,7 @@
   box-shadow: 0 0 0 3px var(--q-accent-subtle);
 }
 
-/* Visual Signature & Blank-Page Map (Text / Printer Blank / Flyleaf) */
-.sigMapPanel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px 14px 10px;
-  background: var(--q-bg-chrome);
-  border-block-end: 1px solid var(--q-border-subtle);
-  flex-shrink: 0;
-}
-
-.sigMapHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 16px;
-  flex-wrap: wrap;
-}
-
+/* Signatures Map: page squares per signature (Text / Printer Blank / Flyleaf) */
 .sigLegend {
   display: flex;
   align-items: center;
@@ -2813,102 +2978,32 @@
   font-variant-numeric: tabular-nums;
 }
 
-.sigMapRows {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 124px;
-  overflow-y: auto;
-}
-
-.sigMapRowWrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  flex-shrink: 0;
-}
-
-.sigDownloadBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  flex-shrink: 0;
-  border-radius: var(--q-radius-sm);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--q-ink-muted);
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
-}
-
-.sigDownloadBtn:hover:not(:disabled) {
-  background: var(--q-bg-hover);
-  border-color: var(--q-border-subtle);
-  color: var(--q-accent);
-}
-
-.sigDownloadBtn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.presetChipRow {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
 .formGrid3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
-.sigMapRow {
-  display: inline-flex;
+/* Both halves and the fold: a large signature shrinks its squares instead of wrapping. */
+.sigMapStrip {
+  display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 26px;
-  flex-shrink: 0;
-  padding: 4px 8px;
-  border-radius: var(--q-radius-sm);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--q-ink-secondary);
-  cursor: pointer;
-  width: fit-content;
-  max-width: 100%;
-  overflow-x: auto;
-  transition: background-color 120ms ease, border-color 120ms ease;
-}
-
-.sigMapRow:hover {
-  background: var(--q-bg-hover);
-  border-color: var(--q-border-subtle);
-}
-
-.sigMapRowActive {
-  background: var(--q-accent-subtle);
-  border-color: var(--q-accent);
-  color: var(--q-ink-primary);
-}
-
-.sigMapNum {
-  min-width: 18px;
-  text-align: end;
-  font-size: var(--q-text-xs);
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-  color: var(--q-ink-muted);
+  flex: 0 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
 }
 
 .sigMapHalf {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.sigMapHalf .sigSq {
+  flex: 0 1 11px;
+  min-width: 2px;
 }
 
 .sigMapFold {
@@ -3040,6 +3135,96 @@
   background: var(--q-accent-subtle);
 }
 
+/* Windowed picker rows: one fixed slot each (28px row + 2px gap = PICKER_ROW_HEIGHT). */
+.nodePickerRowFixed {
+  box-sizing: border-box;
+  height: 28px;
+  margin-block-end: 2px;
+  padding-block: 0;
+}
+
+.nodePickerRowFixed [data-q-slot='checkbox'] {
+  min-width: 0;
+}
+
+.nodePickerRowFixed [data-q-slot='checkbox'] > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Explicit Splits: a collapsed book card is one summary row; only the open card holds fields. */
+.splitCardToggle {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 2px 6px 2px 2px;
+  border: 0;
+  border-radius: var(--q-radius-sm);
+  background: transparent;
+  color: var(--q-ink-primary);
+  font: inherit;
+  font-size: var(--q-text-sm);
+  text-align: start;
+  cursor: pointer;
+}
+
+.splitCardToggle:hover {
+  background: var(--q-bg-hover);
+}
+
+.splitCardToggle:focus-visible {
+  outline: 2px solid var(--q-accent);
+  outline-offset: 1px;
+}
+
+.splitCardToggle > svg {
+  flex-shrink: 0;
+  color: var(--q-ink-muted);
+  transition: transform 120ms ease;
+}
+
+.splitCardToggle[aria-expanded='true'] > svg {
+  transform: rotate(90deg);
+}
+
+.splitCardToggle > strong {
+  flex-shrink: 0;
+}
+
+.splitCardSummary {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.splitCardSummaryTitle {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.splitCardSummaryRange {
+  flex-shrink: 2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
+}
+
+.splitCardBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .nodePickerMain {
   display: flex;
   align-items: center;
@@ -3149,35 +3334,180 @@
   gap: 10px;
 }
 
-/* LeftPane: inline Volume boundary headers & per-chapter print exclusion toggle. */
-.treeVolumeDivider {
+/* LeftPane: Physical Book folders (a view over volumes; never printed) & print exclusion toggle. */
+.bookFolders {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  width: calc(100% - 8px);
-  margin: 8px 4px 3px;
-  padding: 4px 8px;
-  border: 1px solid var(--q-border-subtle);
-  border-radius: var(--q-radius-xs);
-  background: var(--q-bg-surface-subtle);
-  color: var(--q-ink-secondary);
-  font-family: inherit;
-  font-size: var(--q-text-xs);
-  font-weight: 650;
-  text-align: start;
-  cursor: pointer;
-  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 0;
 }
 
-.treeVolumeDivider:hover {
+.bookFolder {
+  display: flex;
+  flex-direction: column;
+}
+
+.bookFolderHead {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline: 6px;
+  min-height: var(--q-tree-row-h);
+  border-radius: var(--q-radius-sm);
+  color: var(--q-ink-secondary);
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.bookFolderHead:hover {
   background: var(--q-bg-hover);
   color: var(--q-ink-primary);
 }
 
-.treeVolumeDividerActive {
-  border-color: var(--q-accent);
+.bookFolderHeadActive {
   background: var(--q-accent-subtle);
   color: var(--q-accent);
+  box-shadow: inset 3px 0 0 var(--q-accent);
+}
+
+.bookFolderChevron,
+.bookFolderSelect {
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.bookFolderChevron {
+  justify-content: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  margin-inline-start: 4px;
+  padding: 0;
+  border-radius: var(--q-radius-xs);
+  color: var(--q-ink-muted);
+}
+
+.bookFolderChevron:hover {
+  color: var(--q-ink-primary);
+}
+
+.bookFolderChevron svg,
+.bookFolderChevronIcon svg {
+  transition: transform 120ms ease;
+}
+
+.bookFolderChevron[aria-expanded='true'] svg,
+.bookFolderSelect[aria-expanded='true'] .bookFolderChevronIcon svg {
+  transform: rotate(90deg);
+}
+
+.bookFolderChevronIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  color: var(--q-ink-muted);
+}
+
+.bookFolderSelect {
+  flex: 1;
+  min-width: 0;
+  gap: 7px;
+  min-height: var(--q-tree-row-h);
+  padding-block: 3px;
+  padding-inline: 4px 10px;
+  border-radius: var(--q-radius-sm);
+  font-size: var(--q-text-sm);
+  font-weight: 650;
+  text-align: start;
+}
+
+.bookFolderChevron:focus-visible,
+.bookFolderSelect:focus-visible {
+  outline: 2px solid var(--q-accent);
+  outline-offset: -2px;
+}
+
+.bookFolderTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bookFolderSub {
+  font-weight: 450;
+  color: var(--q-ink-secondary);
+}
+
+.bookFolderHeadActive .bookFolderSub {
+  color: inherit;
+}
+
+.bookFolderBody > [data-q-slot='tree'] {
+  padding-block: 2px 6px;
+  padding-inline: 18px 8px;
+}
+
+.bookFolderNote {
+  padding: 4px 8px 8px 44px;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
+}
+
+.treeLeafIcon {
+  display: inline-flex;
+}
+
+.treeLeafIconExcluded,
+.nodeMetaExcluded {
+  opacity: 0.5;
+}
+
+.treeTrailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.treeExcludedTag {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* A narrow pane keeps chapter titles readable: the word count goes first, then the
+   "Excluded" badge, whose state the eye-off toggle still shows (the badge stays for screen readers). */
+@container left-pane (max-width: 230px) {
+  .treeWords {
+    display: none;
+  }
+}
+
+@container left-pane (max-width: 200px) {
+  .treeExcludedTag {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+.treeContTag {
+  font-size: var(--q-text-xs);
+  font-weight: 450;
+  color: var(--q-ink-muted);
+  white-space: nowrap;
+}
+
+.treeLoadMore {
+  padding: 8px;
 }
 
 .treeExcludeBtn {

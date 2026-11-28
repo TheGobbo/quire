@@ -39,6 +39,8 @@ export type BlankPlacement =
   | 'more_in_front'
   | 'more_in_back'
   | 'all_at_front';
+/** Quarter turn for imported PDF pages before placement; odd/even are source page numbers. */
+export type SourceRotation = 'none' | 'cw90' | 'ccw90' | 'odd_cw_even_ccw' | 'odd_ccw_even_cw';
 
 export interface SewingMarksSpec {
   mode: SewingMarksMode;
@@ -147,6 +149,8 @@ export interface ImpositionSpec {
   front_flyleaves: number;
   back_flyleaves: number;
   page_range?: string | null;
+  /** PDF imports only; ignored for EPUB projects. */
+  source_rotation?: SourceRotation;
 }
 
 export interface SignaturePlan {
@@ -235,6 +239,11 @@ export interface VolumeSettingsView {
   imposition: ImpositionSpec;
   paper_caliper_mm: number;
   warnings?: string[];
+  /** Plan of the compiled book under the current imposition; absent until it is compiled. */
+  compiled_signature_plan?: SignaturePlan | null;
+  compiled_spine_mm?: number | null;
+  /** Compiled diagnostics warnings refreshed for the current imposition; absent until compiled. */
+  compiled_warnings?: string[] | null;
 }
 
 export interface PhysicalSplitSpec {
@@ -266,17 +275,49 @@ export interface EditBlockResult {
   warnings?: string[];
 }
 
+/** One rule of the Smart Typography pass; every substitution belongs to exactly one. */
+export type SmartRule =
+  | 'ellipsis'
+  | 'dashes'
+  | 'double_quotes'
+  | 'single_quotes'
+  | 'primes'
+  | 'hebrew'
+  | 'spaces';
+
+/** Which changed items a report returns as samples (default: the first 20 of the scope). */
+export interface SampleWindow {
+  /** Only this node's items. */
+  node_id?: number;
+  offset?: number;
+  limit?: number;
+}
+
+/** A run of a sample's text: unchanged when `after` is absent, else `text` becomes `after`. */
+export interface DiffSegment {
+  text: string;
+  after?: string;
+  rule?: SmartRule;
+}
+
 export interface TypographyDiffSample {
   node_id: number;
   block_index?: number | null;
   before: string;
   after: string;
+  /** Substitutions (Smart Typography) or matches (Find & Replace) in the whole block. */
+  count?: number;
+  rules?: SmartRule[];
+  segments?: DiffSegment[];
 }
 
 export interface ReplaceReport {
   dry_run: boolean;
   replacements: number;
   affected_nodes: number[];
+  by_node?: Array<{ node_id: number; title: string; count: number }>;
+  /** Changed items the sample window selects from. */
+  samples_total?: number;
   samples: TypographyDiffSample[];
 }
 
@@ -284,7 +325,31 @@ export interface TypographyCleanReport {
   dry_run: boolean;
   blocks_modified: number;
   titles_modified: number;
+  substitutions?: number;
+  by_rule?: Partial<Record<SmartRule, number>>;
+  /** Changed nodes in reading order; `blocks` leaves the title out. */
+  by_node?: Array<{ node_id: number; title: string; blocks: number; substitutions: number }>;
+  samples_total?: number;
   samples: TypographyDiffSample[];
+}
+
+export interface ReplaceTextOptions {
+  scopeNodeIds?: number[];
+  find: string;
+  replace: string;
+  caseSensitive: boolean;
+  dryRun: boolean;
+  includeTitles: boolean;
+  wholeWord?: boolean;
+  samples?: SampleWindow;
+}
+
+export interface SmartTypographyOptions {
+  scopeNodeIds?: number[];
+  dryRun: boolean;
+  /** Rules to run; omitted runs every rule. */
+  rules?: SmartRule[];
+  samples?: SampleWindow;
 }
 
 export interface UndoReport {
@@ -399,6 +464,7 @@ export interface ImpositionPatch {
   front_flyleaves?: number;
   back_flyleaves?: number;
   page_range?: string | null;
+  source_rotation?: SourceRotation;
   paper_caliper_mm?: number;
 }
 
@@ -524,6 +590,8 @@ export interface RuntimeCapabilities {
   customThemeCss: boolean;
   canShutdown: boolean;
   draftRecovery: boolean;
+  canOverrideCompileLimit: boolean;
+  lanEnabled?: boolean;
 }
 
 export interface RuntimeInfo {
@@ -573,18 +641,8 @@ export interface QuireClient {
   editBlock(nodeId: number, blockIndex: number, newText: string): Promise<EditBlockResult>;
   deleteBlock(nodeId: number, blockIndex: number): Promise<void>;
   deleteBlocks(nodeId: number, blockIndices: number[]): Promise<number>;
-  replaceText(opts: {
-    scopeNodeIds?: number[];
-    find: string;
-    replace: string;
-    caseSensitive: boolean;
-    dryRun: boolean;
-    includeTitles: boolean;
-  }): Promise<ReplaceReport>;
-  applySmartTypography(opts: {
-    scopeNodeIds?: number[];
-    dryRun: boolean;
-  }): Promise<TypographyCleanReport>;
+  replaceText(opts: ReplaceTextOptions): Promise<ReplaceReport>;
+  applySmartTypography(opts: SmartTypographyOptions): Promise<TypographyCleanReport>;
 
   undo(): Promise<UndoReport>;
   redo(): Promise<RedoReport>;

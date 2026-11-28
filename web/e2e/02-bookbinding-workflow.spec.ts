@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
 
 const SAMPLE_EPUB = buildSampleEpub();
@@ -113,15 +113,25 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'back');
 
     // Regression check: Arrow navigation on Sheets stays active after opening & closing a ribbon Select
-    await page.getByTestId('select-blank-placement').click();
+    await page.getByTestId('select-impose-format').click();
     await page.keyboard.press('Escape');
     await page.getByTestId('imposed-sheet-stage').focus();
     await page.keyboard.press('ArrowLeft');
     await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'front');
 
-    // Open Impose Options dialog: switch to Quarto 4-up, enable Sewing Marks & Manual Duplex, verify live schematic & page_range validation
+    // Fold format lives only in the ribbon: switch to Quarto 4-up there.
+    await page.getByTestId('select-impose-format').click();
+    await page.getByRole('option', { name: /Quarto/ }).click();
+
+    // Open Impose Options dialog: verify the Quarto schematic, enable Sewing Marks & Manual Duplex, and page_range validation
     await page.getByTestId('ribbon-impose-options').click();
     await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
+    // Quarto backs print head-to-head: turned page numbers carry a baseline rule (6 vs 9).
+    await page.getByTestId('impose-preview-sheet').click();
+    await page.getByTestId('impose-preview-back').click();
+    await expect
+      .poll(() => page.getByTestId('impose-preview-turned-baseline').count())
+      .toBeGreaterThan(0);
     await page.getByTestId('input-page-range').fill('8-4');
     await expect(page.getByTestId('page-range-error')).toBeVisible();
     await expect(page.getByTestId('btn-apply-page-range')).toBeDisabled();
@@ -131,8 +141,6 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await page.getByTestId('input-page-range').fill('');
     await expect(page.getByTestId('btn-apply-page-range')).toBeEnabled();
 
-    await page.getByTestId('impose-opt-format').click();
-    await page.getByRole('option', { name: /Quarto/ }).click();
     await expect(page.getByTestId('impose-options-preview')).toContainText('Quarto 4-up · 8 pp/sh');
     await page.getByTestId('select-sewing-mode').click();
     await page.getByRole('option', { name: /Signature centerfold/ }).click();
@@ -142,15 +150,20 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('switch-reverse-manual-backs')).toBeVisible();
     await page.getByTestId('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
     await expect(page.getByTestId('impose-options-dialog')).toBeHidden();
-    await expect(page.getByTestId('signature-plan-strip')).toContainText('Quarto · 8 pp/sh');
 
-    // Per-signature PDF download directly from the Visual Signature Map
+    // Per-signature PDF download from the Signatures Map (opened from the ribbon)
+    await page.getByTestId('ribbon-signatures-map').click();
+    const sigMap = page.getByTestId('signatures-dialog');
+    await expect(sigMap).toBeVisible();
+    await expect(page.getByTestId('sig-dialog-legend')).toContainText('Quarto 4-up · 8 pp/sh');
     const sigDownloadPromise = page.waitForEvent('download');
-    await page.getByTestId('sig-download-1').click();
+    await page.getByTestId('sig-dialog-download-1').click();
     const sigDownload = await sigDownloadPromise;
     expect(sigDownload.suggestedFilename()).toMatch(/-sig1\.pdf$/);
     const sigBytes = await readFile((await sigDownload.path())!);
     expect(sigBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    await sigMap.getByRole('button', { name: 'Close' }).last().click();
+    await expect(sigMap).toBeHidden();
 
     const calDownloadPromise = page.waitForEvent('download');
     await page.getByTestId('ribbon-calibration-btn').click();

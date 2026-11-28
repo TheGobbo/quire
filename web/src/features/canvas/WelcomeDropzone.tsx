@@ -1,7 +1,8 @@
-import { BookMarked, FileText, FolderOpen, GraduationCap, Upload } from '@/ui/icons';
+import { ArrowLeft, BookMarked, FileText, FolderOpen, GraduationCap, Upload } from '@/ui/icons';
 import { useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { TUTORIAL_BOOK_COVER_URL, useStudio } from '@/state/studioStore';
+import { TOUR_STEP_TITLES } from '@/features/panels/GuidedTour';
 import { QButton } from '@/ui';
 import styles from '@/components/studio.module.css';
 
@@ -31,6 +32,23 @@ export function WelcomeDropzone() {
 
   return (
     <div className={styles.welcomeWrap} data-testid="welcome-dropzone">
+      {/* The browser Studio lives under /studio; the overview page at / explains Quire. */}
+      {runtime?.mode === 'browser_wasm' && (
+        <a
+          href="/"
+          className={styles.textLink}
+          style={{
+            alignSelf: 'flex-start',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+          }}
+          data-testid="welcome-back-to-overview"
+        >
+          <ArrowLeft size={13} aria-hidden="true" />
+          {t('canvas.backToOverview')}
+        </a>
+      )}
       {recoveredDraft && (
         <div className={`${styles.banner} ${styles.bannerWarn}`} data-testid="draft-recovery-banner">
           <span>
@@ -156,24 +174,12 @@ export function WelcomeDropzone() {
             <div>
               <h2 className={styles.tutorialTitle}>{t('canvas.tutorialTitle')}</h2>
               <p className={styles.welcomeBody} style={{ marginBlockStart: 6 }}>
-                {t('canvas.tutorialBody')}
+                {t('canvas.tutorialBody', { count: TOUR_STEP_TITLES.length })}
               </p>
             </div>
           </div>
           <ol className={styles.tutorialSteps}>
-            {(
-              [
-                'tour.step1.title',
-                'tour.step2.title',
-                'tour.step3.title',
-                'tour.step4.title',
-                'tour.step5.title',
-                'tour.step6.title',
-                'tour.step7.title',
-                'tour.step8.title',
-                'tour.step9.title',
-              ] as const
-            ).map((key) => (
+            {TOUR_STEP_TITLES.map((key) => (
               <li key={key}>{t(key)}</li>
             ))}
           </ol>

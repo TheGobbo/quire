@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 
 test.describe('SEO Static Landing Page & Route Split', () => {
   test('serves zero-JS SEO landing page at / with metadata, JSON-LD, screenshots, crawl files, and Studio CTAs (Browser Mode)', async ({
@@ -96,7 +96,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     await expect(page).toHaveURL(/\/$/);
     await expect(page.getByTestId('landing-open-studio')).toBeVisible();
 
-    // 5. CTA: Try 9-Step Tutorial -> /studio?tutorial=1 auto-loads tutorial & strips query string.
+    // 5. CTA: Try the Tutorial -> /studio?tutorial=1 auto-loads tutorial & strips query string.
     await page.getByTestId('landing-try-tutorial').click();
     await expect(page.getByTestId('project-title')).toHaveText('The Little Gingerbread Man', {
       timeout: 40_000,

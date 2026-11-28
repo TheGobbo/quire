@@ -22,6 +22,7 @@ export function StatusBar() {
     busyLabel,
     dismissedOversize,
     setDismissedOversize,
+    setSignaturesDialogOpen,
   } = useStudio();
   const oversize = useOversizeInfo();
 
@@ -31,12 +32,27 @@ export function StatusBar() {
     structure?.pdf_source?.page_count ??
     activeEstimate?.estimated_pages ??
     null;
-  const sigs =
-    imposedOutput?.plan ??
+  // diagnostics.signature_plan is kept in sync with every imposition patch (and replaced by the
+  // exact plan after each impose), so it leads; the imposed plan and the estimate are fallbacks.
+  const plan =
     diagnostics?.signature_plan ??
+    imposedOutput?.plan ??
     activeEstimate?.estimated_signature_plan ??
     null;
-  const spineMm = diagnostics?.estimated_spine_mm ?? activeEstimate?.estimated_spine_mm ?? null;
+  const sigCount = plan?.sheets_per_sig.length ?? 0;
+  const sheetCount = plan?.total_sheets ?? 0;
+  const blankCount = plan?.blank_pages ?? 0;
+  const flyleafCount = plan
+    ? ((plan.front_flyleaf_pages ?? 0) + (plan.back_flyleaf_pages ?? 0)) / 2
+    : 0;
+  // Same formula the store uses after an impose, from the optimistic caliper, so the estimate
+  // follows the paper caliper at once without a re-impose.
+  const caliper = volumeSettings?.paper_caliper_mm;
+  const spineMm =
+    plan && caliper !== undefined
+      ? Math.round((plan.padded_pages / 2) * caliper * 10) / 10
+      : (diagnostics?.estimated_spine_mm ?? activeEstimate?.estimated_spine_mm ?? null);
+  const showVolume = !isPdfProject && (structure?.volumes.length ?? 0) > 1;
   const shortEnds = isPdfProject ? 0 : (diagnostics?.short_trailing_pages.length ?? 0);
   const widows = isPdfProject ? 0 : (diagnostics?.widows_and_orphans.length ?? 0);
   const imageWarnCount = isPdfProject
@@ -79,9 +95,20 @@ export function StatusBar() {
           ? 'ok'
           : 'neutral';
 
+  const telemetry: Record<`data-${string}`, string> = {
+    'data-quire-status-volume': structure ? String(activeVolumeId) : '',
+    'data-quire-status-volumes': structure ? String(structure.volumes.length) : '',
+    'data-quire-status-pages': pages !== null ? String(pages) : '',
+    'data-quire-status-sigs': plan ? String(sigCount) : '',
+    'data-quire-status-sheets': plan ? String(sheetCount) : '',
+    'data-quire-status-blanks': plan ? String(blankCount) : '',
+    'data-quire-status-flyleaves': plan ? String(flyleafCount) : '',
+    'data-quire-status-spine-mm': spineMm !== null ? spineMm.toFixed(1) : '',
+  };
+
   return (
     <footer className={styles.statusBar} role="status" aria-live="polite" data-testid="status-bar">
-      <div className={styles.statusMetrics} data-testid="status-telemetry">
+      <div className={styles.statusMetrics} data-testid="status-telemetry" {...telemetry}>
         {busyLabel ? (
           <span className={styles.statusBusy} data-testid="status-busy">
             <span className={styles.spinner} aria-hidden="true" />
@@ -96,42 +123,59 @@ export function StatusBar() {
         {structure && (
           <>
             {isPdfProject && structure.pdf_source ? (
-              <span>
+              <span className={styles.statusSeg} data-seg="source">
                 {t('pane.pdfSize', {
                   w: formatNumber(structure.pdf_source.page_width_mm, 0),
                   h: formatNumber(structure.pdf_source.page_height_mm, 0),
                 })}
               </span>
             ) : (
-              <span>
-                {t('status.volumeOf', { id: activeVolumeId, total: structure.volumes.length })}
+              showVolume && (
+                <span className={styles.statusSeg} data-seg="volume">
+                  {t('status.volumeOf', { id: activeVolumeId, total: structure.volumes.length })}
+                </span>
+              )
+            )}
+            {pages !== null && pages > 0 && (
+              <span className={styles.statusSeg} data-seg="pages">
+                {t('status.pages', { pages: formatNumber(pages, 0) })}
               </span>
             )}
-            {pages !== null && (
-              <>
-                <span className={styles.statusSep}>·</span>
-                <span>{t('status.pages', { pages: formatNumber(pages, 0) })}</span>
-              </>
+            {sigCount > 0 && (
+              <span className={styles.statusSeg} data-seg="sigs">
+                <button
+                  type="button"
+                  className={`${styles.statusLink} ${styles.statusLinkOpen}`}
+                  data-testid="status-open-signatures-map"
+                  data-q-tip={t('sig.openMapTip')}
+                  onClick={() => setSignaturesDialogOpen(true)}
+                >
+                  {tp('status.sigs', sigCount)}
+                </button>
+              </span>
             )}
-            {sigs && (
-              <>
-                <span className={styles.statusSep}>·</span>
-                <span>
-                  {tp('status.sigs', sigs.sheets_per_sig.length, {
-                    blanks: sigs.blank_pages,
-                  })}
-                </span>
-              </>
+            {sheetCount > 0 && (
+              <span className={`${styles.statusSeg} ${styles.statusSegLow}`} data-seg="sheets">
+                {tp('status.sheets', sheetCount)}
+              </span>
             )}
-            {spineMm !== null && (
-              <>
-                <span className={styles.statusSep}>·</span>
-                <span>{t('status.spine', { mm: formatNumber(spineMm, 1) })}</span>
-              </>
+            {blankCount > 0 && (
+              <span className={`${styles.statusSeg} ${styles.statusSegLow}`} data-seg="blanks">
+                {tp('status.blanks', blankCount)}
+              </span>
+            )}
+            {flyleafCount > 0 && (
+              <span className={`${styles.statusSeg} ${styles.statusSegLow}`} data-seg="flyleaves">
+                {tp('status.flyleaves', flyleafCount)}
+              </span>
+            )}
+            {spineMm !== null && spineMm > 0 && (
+              <span className={`${styles.statusSeg} ${styles.statusSegMid}`} data-seg="spine">
+                {t('status.spine', { mm: formatNumber(spineMm, 1) })}
+              </span>
             )}
             {diagnostics && !isPdfProject && (
-              <>
-                <span className={styles.statusSep}>·</span>
+              <span className={styles.statusSeg} data-seg="layout">
                 {shortEnds === 0 && widows === 0 ? (
                   <span data-testid="status-layout-clean">{t('status.layoutClean')}</span>
                 ) : (
@@ -139,8 +183,7 @@ export function StatusBar() {
                     {shortEnds > 0 && (
                       <button
                         type="button"
-                        className={styles.statusLink}
-                        style={{ color: 'var(--q-warn)' }}
+                        className={`${styles.statusLink} ${styles.statusLinkWarn}`}
                         onClick={() => {
                           setInspectorTab('trailing');
                           setInspectorOpen(true);
@@ -153,8 +196,7 @@ export function StatusBar() {
                     {widows > 0 && (
                       <button
                         type="button"
-                        className={styles.statusLink}
-                        style={{ color: 'var(--q-warn)' }}
+                        className={`${styles.statusLink} ${styles.statusLinkWarn}`}
                         onClick={() => {
                           setInspectorTab('widows');
                           setInspectorOpen(true);
@@ -165,7 +207,7 @@ export function StatusBar() {
                     )}
                   </>
                 )}
-              </>
+              </span>
             )}
           </>
         )}

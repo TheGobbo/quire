@@ -386,8 +386,8 @@ pub fn analyze_document(
     }
 }
 
-/// Returns a pre-impose oversize warning if the largest page in `pdf_info` exceeds the configured
-/// imposition sheet cell under `ScalingMode::Original`.
+/// Returns a pre-impose oversize warning if the largest page in `pdf_info`, turned by
+/// `source_rotation`, exceeds the configured imposition sheet cell under `ScalingMode::Original`.
 pub fn pdf_oversize_warning(
     pdf_info: &PdfSourceInfo,
     imposition: &ImpositionSpec,
@@ -396,8 +396,10 @@ pub fn pdf_oversize_warning(
         return None;
     }
     let (cell_avail_w, cell_avail_h) = imposition.cell_available_mm();
-    let max_w = pdf_info.effective_max_width_mm();
-    let max_h = pdf_info.effective_max_height_mm();
+    let (max_w, max_h) = imposition.placed_source_dims(
+        pdf_info.effective_max_width_mm(),
+        pdf_info.effective_max_height_mm(),
+    );
     if max_w <= cell_avail_w + 0.2 && max_h <= cell_avail_h + 0.2 {
         return None;
     }

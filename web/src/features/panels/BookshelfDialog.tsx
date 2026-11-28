@@ -1,5 +1,5 @@
 import { BookMarked, FolderOpen, History, RefreshCw, Save, Trash2 } from '@/ui/icons';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { BookshelfEntry } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
@@ -33,6 +33,9 @@ export function BookshelfDialog() {
 
   const [label, setLabel] = useState('');
   const [pendingDelete, setPendingDelete] = useState<BookshelfEntry | null>(null);
+  // The ref stops a double-click from saving two checkpoints before the disabled state renders.
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const canBookshelf = runtime?.capabilities.bookshelf ?? false;
 
   useEffect(() => {
@@ -109,9 +112,18 @@ export function BookshelfDialog() {
                 size="sm"
                 icon={<Save size={14} />}
                 testId="bookshelf-save-btn"
+                disabled={saving}
                 onClick={async () => {
-                  await saveToBookshelf(undefined, label.trim() || undefined);
-                  setLabel('');
+                  if (savingRef.current) return;
+                  savingRef.current = true;
+                  setSaving(true);
+                  try {
+                    await saveToBookshelf(undefined, label.trim() || undefined);
+                    setLabel('');
+                  } finally {
+                    savingRef.current = false;
+                    setSaving(false);
+                  }
                 }}
               >
                 {t('bookshelf.saveButton')}

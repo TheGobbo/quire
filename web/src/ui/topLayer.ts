@@ -22,14 +22,51 @@ function isOwned(node: Node | null): boolean {
   return false;
 }
 
-function promoteAll(): void {
+function isFloatingMenuNode(node: Node | null): boolean {
+  if (!(node instanceof HTMLElement)) return false;
+  if (node.matches('[role="dialog"], [role="alertdialog"]')) return false;
+  if (
+    node.matches('[role="listbox"], [role="menu"], [data-slot="select-content"], [data-slot="menu-content"]') ||
+    node.closest('[role="listbox"], [role="menu"]') !== null
+  ) {
+    return true;
+  }
+  if (node.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return false;
+  return node.querySelector('[role="listbox"], [role="menu"]') !== null;
+}
+
+function isNonMenuTopLayerNode(node: Node | null): boolean {
+  if (!(node instanceof HTMLElement) || isOwned(node) || isFloatingMenuNode(node)) return false;
+  if (node.hasAttribute('popover') || node.matches('[role="dialog"], [role="alertdialog"]')) {
+    return true;
+  }
+  return (
+    node.querySelector(
+      '[role="dialog"], [role="alertdialog"], [popover]:not([role="listbox"]):not([role="menu"])',
+    ) !== null
+  );
+}
+
+function promoteAll(minPriority = -Infinity): void {
   if (promoting || entries.size === 0 || !supportsPopover()) return;
   promoting = true;
   try {
     const sorted = Array.from(entries)
       .filter((e) => e.el.isConnected)
       .sort((a, b) => a.priority - b.priority);
-    for (const { el } of sorted) {
+
+    // Lower-priority entries that are already open stay untouched in the Top Layer
+    // so opening a higher-priority layer (e.g. HoverTip) never hides/re-shows Tour.
+    let effectiveMin = minPriority;
+    for (const entry of sorted) {
+      if (entry.priority < effectiveMin && !entry.el.matches(':popover-open')) {
+        effectiveMin = entry.priority;
+      }
+    }
+
+    for (const entry of sorted) {
+      if (entry.priority < effectiveMin) continue;
+      const { el } = entry;
       if (el.getAttribute('popover') !== 'manual') {
         el.setAttribute('popover', 'manual');
       }
@@ -66,15 +103,19 @@ function ensureObserver(): void {
     for (const rec of records) {
       if (isOwned(rec.target)) continue;
       if (rec.type === 'attributes') {
-        schedulePromote();
-        return;
+        if (
+          rec.target instanceof HTMLElement &&
+          !isFloatingMenuNode(rec.target) &&
+          (rec.target.hasAttribute('popover') ||
+            rec.target.matches('[role="dialog"], [role="alertdialog"]'))
+        ) {
+          schedulePromote();
+          return;
+        }
+        continue;
       }
       for (const n of rec.addedNodes) {
-        if (
-          n instanceof HTMLElement &&
-          !isOwned(n) &&
-          (n.hasAttribute('popover') || n.querySelector('[popover], [role="dialog"]'))
-        ) {
+        if (isNonMenuTopLayerNode(n)) {
           schedulePromote();
           return;
         }
@@ -118,7 +159,7 @@ export function useTopLayer(
     const entry: LayerEntry = { el, priority };
     entries.add(entry);
     ensureObserver();
-    promoteAll();
+    promoteAll(priority);
 
     return () => {
       entries.delete(entry);

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './test';
 import { buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
 import { importEpubFromWelcome, importPdfFromWelcome, openStudio } from './helpers';
 
@@ -30,7 +30,7 @@ const FULL_PAGE_SVG = Buffer.from(
 );
 
 test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
-  test('boilerplate pill hides once excluded, excluded banner dismisses while staying in Craft Inspector, and rapid Hyphenate clicks stay responsive', async ({
+  test('Exclude Boilerplate disables once excluded, excluded banner dismisses while staying in Craft Inspector, and rapid Hyphenate clicks stay responsive', async ({
     page,
   }) => {
     await openStudio(page, { width: 1280, height: 800 });
@@ -41,11 +41,13 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
       'The Bindery Manual',
     );
 
-    // 1. Structure > Exclude boilerplate pill is hidden on import because auto-detected boilerplate
-    //    (Table of Contents + Project Gutenberg License) is already excluded!
+    // 1. Structure > Exclude Boilerplate is disabled (not hidden, so the ribbon never reflows) on
+    //    import because auto-detected boilerplate (Table of Contents + Project Gutenberg License)
+    //    is already excluded.
     await page.getByTestId('ribbon-tab-structure').click();
-    const excludePill = page.getByTestId('ribbon-exclude-boilerplate');
-    await expect(excludePill).toHaveCount(0);
+    const excludeCommand = page.getByTestId('ribbon-exclude-boilerplate');
+    await expect(excludeCommand).toBeDisabled();
+    await expect(page.getByTestId('boilerplate-count-badge')).toHaveCount(0);
 
     // 2. Selecting an excluded boilerplate chapter shows dismissible yellow banner (×) AND lists it in Craft Inspector
     const excludedNode = page
@@ -56,11 +58,13 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     const banner = page.getByTestId('excluded-chapter-banner');
     await expect(banner).toBeVisible({ timeout: 15_000 });
 
-    // Re-include it -> Exclude boilerplate pill appears! Click Exclude -> pill vanishes again!
+    // Re-include it -> Exclude Boilerplate enables with a count badge; run it -> disabled again.
     await page.getByTestId('btn-reinclude-chapter').click();
-    await expect(excludePill).toBeVisible({ timeout: 15_000 });
-    await excludePill.click();
-    await expect(excludePill).toHaveCount(0, { timeout: 15_000 });
+    await expect(excludeCommand).toBeEnabled({ timeout: 15_000 });
+    await expect(page.getByTestId('boilerplate-count-badge')).toHaveText('1');
+    await excludeCommand.click();
+    await expect(excludeCommand).toBeDisabled({ timeout: 15_000 });
+    await expect(page.getByTestId('boilerplate-count-badge')).toHaveCount(0);
 
     // Re-select the excluded chapter, dismiss the yellow banner with ×, and confirm it remains in Craft Inspector
     await excludedNode.click();
@@ -88,7 +92,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await expect(hyphSwitch).toHaveAttribute('aria-checked', expectedAfterOdd);
   });
 
-  test('Auto-Split literary Book groups preview half-title dividers directly, customize pages via external artwork, and Book Options shows live headers, ornament image, aligned Drop Cap & smart TOC', async ({
+  test('Auto-Split into physical Book folders, a grouped narrative Book previews its half-title divider directly, customize pages via external artwork, and Book Options shows live headers, ornament image, aligned Drop Cap & smart TOC', async ({
     page,
   }) => {
     await openStudio(page, { width: 1280, height: 800 });
@@ -99,14 +103,39 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
       'The Grand Bindery Chronicle',
     );
 
-    // 1. Auto-Split 300-page chronicle into multiple volumes (~120 pp each) with Literary Book groups enabled
+    // 1. Auto-Split the chronicle into physical books (~120 pp each): one sidebar folder per book
     await page.getByTestId('ribbon-tab-structure').click();
     await page.getByTestId('ribbon-auto-split').click();
     await expect(page.getByTestId('auto-split-dialog')).toBeVisible();
     await page.getByTestId('auto-split-target-pages').fill('120');
-    await page.getByTestId('auto-split-group-books').click();
     await page.getByTestId('confirm-auto-split').click();
     await expect(page.getByTestId('auto-split-dialog')).toBeHidden({ timeout: 20_000 });
+    await expect(page.getByTestId('book-folder-1')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('book-folder-2')).toBeVisible();
+
+    // Group Chapters 1–2 into a narrative "Book 1" container through the Group dialog
+    await page
+      .getByTestId('book-tree-1')
+      .locator('[data-testid^="tree-node-"]')
+      .filter({ hasText: /Chapter 1:/ })
+      .first()
+      .click();
+    await page.getByTestId('ribbon-group-nodes').click();
+    const groupDialog = page.getByTestId('group-nodes-dialog');
+    await expect(groupDialog).toBeVisible();
+    const ch2TestId = await page
+      .getByTestId('book-tree-1')
+      .locator('[data-testid^="tree-node-"]')
+      .filter({ hasText: /Chapter 2:/ })
+      .first()
+      .getAttribute('data-testid');
+    const ch2Id = ch2TestId!.replace('tree-node-', '');
+    await page.getByTestId(`group-member-${ch2Id}`).click();
+    await page.getByTestId('group-kind-select').click();
+    await page.getByRole('option', { name: 'Book (narrative)' }).click();
+    await page.getByTestId('group-title-input').fill('Book 1');
+    await page.getByTestId('confirm-group-nodes').click();
+    await expect(groupDialog).toBeHidden({ timeout: 15_000 });
 
     // 2. Clicking the "Book 1" container previews its printed half-title divider page directly (no full compile!)
     const book1Node = page
@@ -205,9 +234,13 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     const impDialog = page.getByTestId('impose-options-dialog');
     await expect(impDialog).toBeVisible();
 
+    await page.getByTestId('impose-preview-sheet').click();
     await page.getByTestId('impose-preview-back').click();
+    await page.getByTestId('impose-preview-duplex').click();
+    await expect(page.getByTestId('impose-preview-flip')).toBeVisible();
     await page.getByTestId('impose-preview-folding').click();
     await expect(page.getByTestId('impose-options-preview')).toContainText(/Signatures/i);
+    await page.getByTestId('impose-preview-sheet').click();
     await page.getByTestId('impose-preview-front').click();
 
     await page.getByTestId('select-sig-preset').click();
@@ -218,7 +251,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
 
     // 2. Signatures Map Dialog: toggling Uniform signatures ON turns 75 sheets (19 sigs ending in 3 sheets)
     //    into uniform 4-sheet signatures (19 × 4 = 76 sheets) WITHOUT flashing BusyOverlay while open!
-    await page.getByTestId('btn-open-signatures-dialog').click();
+    await page.getByTestId('status-open-signatures-map').click();
     const sigDialog = page.getByTestId('signatures-dialog');
     await expect(sigDialog).toBeVisible();
     const lastRow = page.getByTestId('sig-dialog-row-19');
@@ -229,6 +262,29 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     // Still open with zero busy overlay flicker
     await expect(page.getByTestId('busy-overlay')).toHaveCount(0);
 
+    await sigDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(sigDialog).toBeHidden();
+
+    // 3. A 64-page signature (16 folio sheets) keeps its page squares on one line: all rows are
+    //    the same height, none wraps.
+    //    Sheets per signature lives in Impose & Sewing Options; typing it shows the preset it
+    //    matches (Custom when none does).
+    await page.getByTestId('ribbon-impose-options').click();
+    await expect(impDialog).toBeVisible();
+    const sheetsPerSig = page.getByTestId('input-sheets-per-sig');
+    await sheetsPerSig.fill('16');
+    await sheetsPerSig.press('Enter');
+    await expect(page.getByTestId('select-sig-preset')).toHaveText(/Custom/);
+    await impDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(impDialog).toBeHidden();
+    await page.getByTestId('ribbon-signatures-map').click();
+    await expect(sigDialog).toBeVisible();
+    await expect(page.getByTestId('sig-dialog-row-1')).toContainText('16 sheets', { timeout: 10_000 });
+    const rowHeights = await sigDialog
+      .locator('[data-testid^="sig-dialog-row-"]')
+      .evaluateAll((rows) => rows.map((r) => Math.round(r.getBoundingClientRect().height)));
+    expect(rowHeights.length).toBeGreaterThan(1);
+    expect(new Set(rowHeights).size).toBe(1);
     await sigDialog.getByRole('button', { name: 'Close' }).click();
     await expect(sigDialog).toBeHidden();
   });

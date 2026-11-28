@@ -922,3 +922,164 @@ fn pdf_import_qa_regressions_cover_utf8_dangling_refs_trimbox_annots_pdfdoc_deep
         Err(SessionError::PdfImport(ImposeError::NotAPdf))
     ));
 }
+
+/// A PDF source is its own compiled book, so a signature edit reports the exact replanned
+/// signatures straight away; the Signatures Map and Status Bar read them before any impose.
+#[test]
+fn set_imposition_on_a_pdf_reports_the_plan_of_the_source_pages() {
+    use quire_core::impose::plan_signatures_for_document;
+
+    let pdf_bytes = build_synthetic_pdf(&SyntheticPdfOpts {
+        pages: a5_pages(300),
+        title: None,
+        title_utf16be: false,
+        author: None,
+        rtl_viewer: false,
+        indirect_contents_array: false,
+    });
+    let mut session = QuireSession::new();
+    session
+        .import_pdf(Some("giant.pdf"), pdf_bytes)
+        .expect("import valid PDF");
+
+    let updated = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                format: Some(ImpositionFormat::Folio),
+                sheets_per_signature: Some(4),
+                uniform_signatures: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let plan = updated
+        .compiled_signature_plan
+        .clone()
+        .expect("a PDF project always reports its plan");
+    assert_eq!(plan.logical_pages, 300);
+    assert_eq!(plan, plan_signatures_for_document(300, &updated.imposition));
+    assert!(
+        plan.sheets_per_sig.iter().all(|&n| n == 4),
+        "uniform signatures are all four sheets: {:?}",
+        plan.sheets_per_sig
+    );
+    assert!(updated.compiled_spine_mm.is_some_and(|mm| mm > 0.0));
+}
+
+/// A landscape PDF on A4 Folio is shrunk until its pages are turned a quarter; the turn is
+/// measured everywhere the source page is measured, composes with the page's own `/Rotate`,
+/// and survives a `.quire` round trip.
+#[test]
+fn source_rotation_prints_landscape_pdf_pages_one_to_one_and_round_trips() {
+    use quire_core::impose::SourceRotation;
+
+    let landscape = |label: &str, rotate: Option<i64>, w_mm: f64, h_mm: f64| SyntheticPage {
+        media_box: [0.0, 0.0, w_mm * MM_TO_PT, h_mm * MM_TO_PT],
+        crop_box: None,
+        rotate,
+        label: label.into(),
+    };
+    // Two plain landscape pages plus two portrait pages a viewer shows landscape (/Rotate 90).
+    let pdf_bytes = build_synthetic_pdf(&SyntheticPdfOpts {
+        pages: vec![
+            landscape("One", None, 210.0, 148.0),
+            landscape("Two", Some(90), 148.0, 210.0),
+            landscape("Three", None, 210.0, 148.0),
+            landscape("Four", Some(90), 148.0, 210.0),
+        ],
+        title: Some("Calendar"),
+        title_utf16be: false,
+        author: None,
+        rtl_viewer: false,
+        indirect_contents_array: false,
+    });
+    let mut session = QuireSession::new();
+    session
+        .import_pdf(Some("calendar.pdf"), pdf_bytes)
+        .expect("import landscape PDF");
+
+    let oversize = |w: &String| w.contains("PDF page size");
+    let before = session.get_volume_settings(1).unwrap();
+    assert!(
+        before.warnings.iter().any(oversize),
+        "{:?}",
+        before.warnings
+    );
+    assert!(
+        before
+            .compiled_warnings
+            .as_ref()
+            .is_some_and(|ws| ws.iter().any(oversize))
+    );
+    let shrunk = session.impose_volume(1).expect("impose unturned");
+    assert!((shrunk.scale_factor - 148.5 / 210.0).abs() < 0.001);
+
+    let turned = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                source_rotation: Some(SourceRotation::Cw90),
+                ..Default::default()
+            },
+        )
+        .expect("set cw90");
+    assert_eq!(turned.imposition.source_rotation, SourceRotation::Cw90);
+    assert!(
+        !turned.warnings.iter().any(oversize),
+        "{:?}",
+        turned.warnings
+    );
+    assert!(
+        turned
+            .compiled_warnings
+            .as_ref()
+            .is_some_and(|ws| !ws.iter().any(oversize))
+    );
+    assert!(
+        !session
+            .compile_and_inspect(1)
+            .unwrap()
+            .warnings
+            .iter()
+            .any(oversize)
+    );
+    let imposed = session.impose_volume(1).expect("impose cw90");
+    assert!(
+        (imposed.scale_factor - 1.0).abs() < 0.001,
+        "pages with and without /Rotate both print 1:1 once turned (got {})",
+        imposed.scale_factor
+    );
+    assert!(!imposed.warnings.iter().any(|w| w.contains("scaled down")));
+    // Test prints and per-signature exports use the same turned geometry.
+    let test_sheet = session
+        .export_test_print_pdf(1, None, 1, true)
+        .expect("test print");
+    assert!(test_sheet.starts_with(b"%PDF-"));
+
+    // Undo returns to unturned pages; redo reapplies the turn.
+    session.undo().expect("undo");
+    assert_eq!(
+        session
+            .get_volume_settings(1)
+            .unwrap()
+            .imposition
+            .source_rotation,
+        SourceRotation::None
+    );
+    session.redo().expect("redo");
+
+    let archive = session.export_project_archive().expect("export");
+    let mut reopened = QuireSession::new();
+    reopened.load_project_archive(&archive).expect("reload");
+    assert_eq!(
+        reopened
+            .get_volume_settings(1)
+            .unwrap()
+            .imposition
+            .source_rotation,
+        SourceRotation::Cw90
+    );
+    let reopened_imposed = reopened.impose_volume(1).expect("impose reopened");
+    assert!((reopened_imposed.scale_factor - 1.0).abs() < 0.001);
+}

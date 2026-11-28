@@ -114,6 +114,7 @@ function parseWarning(raw: string): ParsedWarning {
           tab: 'impose',
           selector: '[data-testid="input-creep-mm"]',
           beaconLabel: 'Reduce creep compensation',
+          openImposeOptions: true,
         },
       ],
     };
@@ -127,7 +128,7 @@ function parseWarning(raw: string): ParsedWarning {
           tab: 'impose',
           selector: /page_range/i.test(raw)
             ? '[data-testid="input-page-range"]'
-            : '[data-testid="input-custom-sigs"]',
+            : '[data-testid="input-custom-signatures"]',
           beaconLabel: /page_range/i.test(raw)
             ? 'Review page range'
             : 'Review custom signatures',
@@ -330,7 +331,7 @@ export function InspectorDrawer() {
     selectNode,
     jumpToBlock,
     setActiveSpreadPage,
-    setCanvasView,
+    switchCanvasView,
     setImagesModalOpen,
     setImposeOptionsOpen,
     setAssetsOpen,
@@ -340,8 +341,17 @@ export function InspectorDrawer() {
     updateTypography,
     openAutoSplit,
     toggleNodeExcluded,
+    loadAllTreeNodes,
   } = useStudio();
   const oversizeInfo = useOversizeInfo();
+
+  // Book membership comes from volumes[].node_ids, so books past the tree window need every node
+  // (LeftPane fetches the same, but it may never be mounted on a narrow window).
+  const needsFullTree =
+    inspectorOpen && Boolean(structure?.tree_truncated) && (structure?.volumes.length ?? 0) > 1;
+  useEffect(() => {
+    if (needsFullTree) void loadAllTreeNodes();
+  }, [needsFullTree, loadAllTreeNodes]);
 
   const [maxLeadingDelta, setMaxLeadingDelta] = useState(0.35);
   const [maxTrackingEm, setMaxTrackingEm] = useState(0.01);
@@ -673,7 +683,7 @@ export function InspectorDrawer() {
                     size="xs"
                     onClick={() => {
                       setActiveSpreadPage(item.page);
-                      setCanvasView('spread');
+                      switchCanvasView('spread');
                     }}
                   >
                     {t('canvas.pageNum', { page: item.page })}
@@ -716,7 +726,7 @@ export function InspectorDrawer() {
               const handleEditWidow = async () => {
                 if (!chapterMatch) {
                   setActiveSpreadPage(w.page);
-                  setCanvasView('spread');
+                  switchCanvasView('spread');
                   return;
                 }
                 const needle = w.snippet
@@ -772,7 +782,7 @@ export function InspectorDrawer() {
                       testId={`widow-page-${idx}`}
                       onClick={() => {
                         setActiveSpreadPage(w.page);
-                        setCanvasView('spread');
+                        switchCanvasView('spread');
                       }}
                     >
                       {t('canvas.pageNum', { page: w.page })}

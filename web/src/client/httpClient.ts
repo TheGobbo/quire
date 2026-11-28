@@ -17,6 +17,8 @@ import type {
   QuireClient,
   RedoReport,
   ReplaceReport,
+  ReplaceTextOptions,
+  SmartTypographyOptions,
   RuntimeInfo,
   StructureReport,
   TypographyCleanReport,
@@ -41,6 +43,8 @@ interface RawApiInfo {
   mode: string;
   version: string;
   can_shutdown?: boolean;
+  can_override_compile_limit?: boolean;
+  lan_enabled?: boolean;
   custom_theme_css_present?: boolean;
   custom_theme_css_path?: string | null;
   local_mcp_url?: string;
@@ -96,6 +100,8 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   private mapRuntimeInfo(raw?: RawApiInfo): RuntimeInfo {
+    const lanEnabled = Boolean(raw?.lan_enabled);
+    const canOverrideCompileLimit = raw?.can_override_compile_limit ?? !lanEnabled;
     return {
       mode: 'local_native',
       version: raw?.version ?? '2026.11.25',
@@ -106,6 +112,8 @@ export class LocalHttpQuireClient implements QuireClient {
         customThemeCss: true,
         canShutdown: Boolean(raw?.can_shutdown),
         draftRecovery: true,
+        canOverrideCompileLimit,
+        lanEnabled,
       },
       localMcpUrl: raw?.local_mcp_url ?? `${window.location.origin}/mcp`,
       lanMcpUrl: raw?.lan_mcp_url ?? null,
@@ -139,7 +147,8 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     if (this.maxCompilePagesOverride !== null) {
       await this.applyCompileLimit(this.maxCompilePagesOverride).catch(() => {
-        // Older servers may not expose /api/compile-limit.
+        // The server refused the override (e.g. --lan from a remote peer): fall back to its default.
+        this.maxCompilePagesOverride = null;
       });
     }
   }
@@ -152,14 +161,17 @@ export class LocalHttpQuireClient implements QuireClient {
       body: JSON.stringify({ max_pages: maxPages }),
     });
     if (!resp.ok && resp.status !== 404) {
-      const msg = await resp.text().catch(() => resp.statusText);
-      throw new Error(`Compile limit update failed (${resp.status}): ${msg}`);
+      const raw = await resp.text().catch(() => resp.statusText);
+      const detail = extractHttpErrorMessage(raw, resp.statusText);
+      throw new Error(`Compile limit update failed (${resp.status}): ${detail}`);
     }
   }
 
   async setMaxCompilePagesOverride(maxPages: number | null): Promise<void> {
-    this.maxCompilePagesOverride = maxPages;
+    // Remember the override only once the server accepted it, so a session re-init never
+    // re-sends a limit the server already refused.
     await this.applyCompileLimit(maxPages);
+    this.maxCompilePagesOverride = maxPages;
   }
 
   private async applyMemoryProfile(profile: MemoryProfile): Promise<void> {
@@ -395,14 +407,7 @@ export class LocalHttpQuireClient implements QuireClient {
     return res.deleted;
   }
 
-  async replaceText(opts: {
-    scopeNodeIds?: number[];
-    find: string;
-    replace: string;
-    caseSensitive: boolean;
-    dryRun: boolean;
-    includeTitles: boolean;
-  }): Promise<ReplaceReport> {
+  async replaceText(opts: ReplaceTextOptions): Promise<ReplaceReport> {
     const args: Record<string, unknown> = {
       action: 'replace',
       find: opts.find,
@@ -414,13 +419,12 @@ export class LocalHttpQuireClient implements QuireClient {
     if (opts.scopeNodeIds && opts.scopeNodeIds.length > 0) {
       args.scope_node_ids = opts.scopeNodeIds;
     }
+    if (opts.wholeWord) args.whole_word = true;
+    if (opts.samples) args.samples = opts.samples;
     return this.callTool<ReplaceReport>('edit_text', args);
   }
 
-  async applySmartTypography(opts: {
-    scopeNodeIds?: number[];
-    dryRun: boolean;
-  }): Promise<TypographyCleanReport> {
+  async applySmartTypography(opts: SmartTypographyOptions): Promise<TypographyCleanReport> {
     const args: Record<string, unknown> = {
       action: 'smart_typography',
       dry_run: opts.dryRun,
@@ -428,6 +432,8 @@ export class LocalHttpQuireClient implements QuireClient {
     if (opts.scopeNodeIds && opts.scopeNodeIds.length > 0) {
       args.scope_node_ids = opts.scopeNodeIds;
     }
+    if (opts.rules) args.rules = opts.rules;
+    if (opts.samples) args.samples = opts.samples;
     return this.callTool<TypographyCleanReport>('edit_text', args);
   }
 

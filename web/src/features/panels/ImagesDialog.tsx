@@ -124,21 +124,49 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
 
   const commitTimerRef = useRef<number | null>(null);
   const pendingPatchRef = useRef<ImageSpecPatch>({});
+  // Bumped on every slider move and on reset: a commit that resolves after newer input must not
+  // clear the drafts, or the thumb would jump back to the older engine value mid-drag.
+  const editSeqRef = useRef(0);
+  const assetIdRef = useRef(item.asset_id);
+  const configureImageRef = useRef(configureImage);
+  useEffect(() => {
+    assetIdRef.current = item.asset_id;
+    configureImageRef.current = configureImage;
+  }, [item.asset_id, configureImage]);
 
+  // The pane is keyed on the asset and unmounts when the dialog closes, so this one cleanup
+  // covers switching images and closing: the last slider value is sent, never dropped.
   useEffect(() => {
     return () => {
-      if (commitTimerRef.current !== null) window.clearTimeout(commitTimerRef.current);
+      if (commitTimerRef.current === null) return;
+      window.clearTimeout(commitTimerRef.current);
+      commitTimerRef.current = null;
+      const toSend = pendingPatchRef.current;
+      pendingPatchRef.current = {};
+      if (Object.keys(toSend).length > 0) {
+        void configureImageRef.current(assetIdRef.current, toSend);
+      }
     };
   }, []);
 
+  const cancelPendingPatch = () => {
+    if (commitTimerRef.current !== null) window.clearTimeout(commitTimerRef.current);
+    commitTimerRef.current = null;
+    pendingPatchRef.current = {};
+    editSeqRef.current += 1;
+  };
+
   const schedulePatch = (patch: ImageSpecPatch) => {
     pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
+    editSeqRef.current += 1;
     if (commitTimerRef.current !== null) window.clearTimeout(commitTimerRef.current);
     commitTimerRef.current = window.setTimeout(() => {
       commitTimerRef.current = null;
       const toSend = pendingPatchRef.current;
       pendingPatchRef.current = {};
+      const sentSeq = editSeqRef.current;
       void configureImage(item.asset_id, toSend).then(() => {
+        if (editSeqRef.current !== sentSeq) return;
         setDraftWidth(null);
         setDraftContrast(null);
         setDraftBrightness(null);
@@ -200,6 +228,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
     Boolean(item.caption_override);
 
   const resetDefaults = async () => {
+    cancelPendingPatch();
     setDraftWidth(null);
     setDraftContrast(null);
     setDraftBrightness(null);
@@ -237,8 +266,9 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
               variant="ghost"
               size="xs"
               active={showOriginal}
+              pressed={showOriginal}
               testId="image-compare-original"
-              title="Toggle original unedited image"
+              title={t('images.compareOriginalTip')}
               onClick={() => setShowOriginal((v) => !v)}
             >
               {t('images.compareOriginal')}
@@ -249,7 +279,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
                 size="xs"
                 icon={<RotateCcw size={12} />}
                 testId="image-reset-defaults"
-                title="Reset image adjustments"
+                title={t('images.resetImageTip')}
                 onClick={() => void resetDefaults()}
               >
                 {t('images.resetImage')}
@@ -324,11 +354,16 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
 
         {item.severity !== 'ok' && item.placement !== 'hidden' && (
           <div className={styles.imageDpiHint}>
-            {item.severity === 'critical'
-              ? t('images.dpiHintCritical')
-              : item.cap_to_natural_size
-                ? t('images.dpiHintBorderline')
-                : t('images.dpiHintLow')}
+            {item.placement !== 'inline'
+              ? // Width % is inline-only, so these hints never name it.
+                item.severity === 'critical'
+                ? t('images.dpiHintCriticalFixed')
+                : t('images.dpiHintLowFixed')
+              : item.severity === 'critical'
+                ? t('images.dpiHintCritical')
+                : item.cap_to_natural_size
+                  ? t('images.dpiHintBorderline')
+                  : t('images.dpiHintLow')}
           </div>
         )}
       </div>
@@ -364,7 +399,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
         <QSwitch
           label={t('images.grayscale')}
           checked={item.grayscale}
-          title="Convert to black & white for monochrome printing"
+          title={t('images.grayscaleTip')}
           onChange={(grayscale) => void configureImage(item.asset_id, { grayscale })}
         />
 
@@ -376,7 +411,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
           step={5}
           disabled={item.placement !== 'inline'}
           displayValue={`${widthPercent}%`}
-          title="Percentage of text column width"
+          title={t('images.widthPercentTip')}
           testId="image-slider-width"
           onChange={(v) => {
             setDraftWidth(v);
@@ -391,7 +426,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
           max={5.0}
           step={0.05}
           displayValue={`${contrast.toFixed(2)}×`}
-          title="Adjust print contrast"
+          title={t('images.contrastTip')}
           testId="image-slider-contrast"
           onChange={(v) => {
             setDraftContrast(v);
@@ -406,7 +441,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
           max={1.0}
           step={0.05}
           displayValue={brightness >= 0 ? `+${brightness.toFixed(2)}` : brightness.toFixed(2)}
-          title="Lighten or darken for ink absorption"
+          title={t('images.brightnessTip')}
           testId="image-slider-brightness"
           onChange={(v) => {
             setDraftBrightness(v);
@@ -417,7 +452,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
         <QCheckbox
           label={t('images.capNatural')}
           checked={item.cap_to_natural_size}
-          title="Prevent upscaling past native print resolution"
+          title={t('images.capNaturalTip')}
           onChange={(cap_to_natural_size) =>
             void configureImage(item.asset_id, { cap_to_natural_size })
           }
@@ -430,7 +465,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
               value={caption}
               onChange={setCaptionDraft}
               placeholder="Optional print caption"
-              title="Printed caption beneath illustration"
+              title={t('images.captionOverrideTip')}
             />
           </div>
           <QButton

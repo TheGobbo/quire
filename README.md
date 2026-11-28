@@ -99,6 +99,10 @@ Release binaries are currently community-built without paid code-signing certifi
 - **macOS:** On first launch, right-click `Quire.app` and choose **Open** (or allow it under **System Settings → Privacy & Security**).
 - **Windows:** If SmartScreen prompts on `quire.exe`, click **More info → Run anyway** (you can verify the SHA-256 checksum from `SHA256SUMS.txt` first).
 
+## Todo
+
+Deferred work and known gaps are in [TODO.md](TODO.md).
+
 ## License
 
 Quire is released under the [MIT License](LICENSE).
