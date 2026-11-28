@@ -21,6 +21,8 @@ function run(cmd, args, cwd = repoRoot) {
 }
 
 const profile = process.env.QUIRE_WASM_PROFILE || 'wasm-release';
+const skipOpt = process.env.QUIRE_WASM_SKIP_OPT === '1' || profile === 'dev';
+const targetProfileDir = profile === 'dev' ? 'debug' : profile;
 console.log(`[quire-wasm] Building quire-wasm (${profile})...`);
 run('cargo', [
   'build',
@@ -38,7 +40,7 @@ const wasmPath = path.join(
   repoRoot,
   'target',
   'wasm32-unknown-unknown',
-  profile,
+  targetProfileDir,
   'quire_wasm.wasm',
 );
 if (!fs.existsSync(wasmPath)) {
@@ -75,7 +77,9 @@ if (fs.existsSync(innerIgnore)) {
 }
 
 const bgWasmPath = path.join(outDir, 'quire_wasm_bg.wasm');
-const checkWasmOpt = spawnSync('wasm-opt', ['--version'], { encoding: 'utf8' });
+const checkWasmOpt = skipOpt
+  ? { status: 1, stdout: '' }
+  : spawnSync('wasm-opt', ['--version'], { encoding: 'utf8' });
 if (checkWasmOpt.status === 0) {
   const beforeBytes = fs.statSync(bgWasmPath).size;
   console.log(`[quire-wasm] Optimizing with ${checkWasmOpt.stdout.trim()} (-Oz)...`);
@@ -102,7 +106,7 @@ const mib = stat.size / 1_048_576;
 console.log(
   `[quire-wasm] Generated bindings in web/src/wasm-pkg (${mib.toFixed(2)} MiB raw wasm; Cloudflare Pages limit: 25.00 MiB)`,
 );
-if (stat.size >= 25 * 1024 * 1024) {
+if (!skipOpt && stat.size >= 25 * 1024 * 1024) {
   console.error(
     `[quire-wasm] ERROR: raw wasm (${mib.toFixed(2)} MiB) exceeds Cloudflare Pages' 25 MiB per-file limit! Install binaryen (wasm-opt) or trim bundle size.`,
   );

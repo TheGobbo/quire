@@ -24,8 +24,9 @@ pub struct LocalAssetListing {
 /// Maximum size for an optional Local Native user-supplied `theme.css` override (256 KiB).
 pub const MAX_CUSTOM_THEME_CSS_BYTES: usize = 256 * 1024;
 
-/// Base Quire user data directory (`$QUIRE_DATA_DIR`, `$XDG_DATA_HOME/quire`,
-/// or `~/.local/share/quire`).
+/// Base Quire user data directory:
+/// `$QUIRE_DATA_DIR`, `$XDG_DATA_HOME/quire`, Windows `%LOCALAPPDATA%\quire` / `%APPDATA%\quire`,
+/// or `$HOME/.local/share/quire`.
 pub fn quire_data_root() -> PathBuf {
     if let Ok(dir) = env::var("QUIRE_DATA_DIR")
         && !dir.is_empty()
@@ -36,6 +37,27 @@ pub fn quire_data_root() -> PathBuf {
         && !xdg.is_empty()
     {
         return PathBuf::from(xdg).join("quire");
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(local) = env::var("LOCALAPPDATA")
+            && !local.is_empty()
+        {
+            return PathBuf::from(local).join("quire");
+        }
+        if let Ok(roaming) = env::var("APPDATA")
+            && !roaming.is_empty()
+        {
+            return PathBuf::from(roaming).join("quire");
+        }
+        if let Ok(profile) = env::var("USERPROFILE")
+            && !profile.is_empty()
+        {
+            return PathBuf::from(profile)
+                .join("AppData")
+                .join("Local")
+                .join("quire");
+        }
     }
     if let Ok(home) = env::var("HOME")
         && !home.is_empty()
@@ -125,29 +147,9 @@ pub(crate) fn delete_custom_theme_css_at(path: &Path) -> Result<bool, String> {
     }
 }
 
-/// Persistent local asset library root (`$QUIRE_DATA_DIR/assets`, `$XDG_DATA_HOME/quire/assets`,
-/// or `~/.local/share/quire/assets`).
+/// Persistent local asset library root (`<quire_data_root>/assets`).
 pub fn local_asset_root() -> PathBuf {
-    if let Ok(dir) = env::var("QUIRE_DATA_DIR")
-        && !dir.is_empty()
-    {
-        return PathBuf::from(dir).join("assets");
-    }
-    if let Ok(xdg) = env::var("XDG_DATA_HOME")
-        && !xdg.is_empty()
-    {
-        return PathBuf::from(xdg).join("quire").join("assets");
-    }
-    if let Ok(home) = env::var("HOME")
-        && !home.is_empty()
-    {
-        return PathBuf::from(home)
-            .join(".local")
-            .join("share")
-            .join("quire")
-            .join("assets");
-    }
-    PathBuf::from(".quire-assets")
+    quire_data_root().join("assets")
 }
 
 /// Loads saved local initials and ornaments from the persistent local asset library into
@@ -232,9 +234,83 @@ pub(crate) fn reload_session_fonts_from(root: &Path, session: &mut QuireSession)
     loaded
 }
 
+/// Minimal open-source Latin book serif bundled with Quire so every platform (Windows, macOS,
+/// NixOS, Alpine, minimal containers) always has the default `"Liberation Serif"` family available
+/// out of the box, matching Browser WASM mode (`FOUNDATION.md` §3).
+const BUNDLED_LIBERATION_SERIF: &[&[u8]] = &[
+    include_bytes!("../../../web/public/fonts/LiberationSerif-Regular.ttf"),
+    include_bytes!("../../../web/public/fonts/LiberationSerif-Italic.ttf"),
+    include_bytes!("../../../web/public/fonts/LiberationSerif-Bold.ttf"),
+    include_bytes!("../../../web/public/fonts/LiberationSerif-BoldItalic.ttf"),
+];
+
 fn cached_system_fonts() -> &'static FontRegistry {
     static SYSTEM_FONTS: OnceLock<FontRegistry> = OnceLock::new();
     SYSTEM_FONTS.get_or_init(discover_system_fonts)
+}
+
+fn discover_windows_system_fonts(reg: &mut FontRegistry) {
+    let win_dir = env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let fonts_dir = PathBuf::from(win_dir).join("Fonts");
+    if !fonts_dir.is_dir() {
+        return;
+    }
+
+    for name in [
+        "georgia.ttf",
+        "georgiai.ttf",
+        "georgiab.ttf",
+        "georgiaz.ttf",
+        "times.ttf",
+        "timesi.ttf",
+        "timesbd.ttf",
+        "timesbi.ttf",
+        "cambria.ttc",
+        "cambriai.ttf",
+        "cambriab.ttf",
+        "cambriaz.ttf",
+    ] {
+        let p = fonts_dir.join(name);
+        if let Some(s) = p.to_str() {
+            load_font_if_exists(reg, s);
+        }
+    }
+
+    let script_groups: &[&[&[&str]]] = &[
+        // Arabic / Hebrew / general RTL
+        &[
+            &["arial.ttf", "arialbd.ttf"],
+            &["tahoma.ttf", "tahomabd.ttf"],
+        ],
+        &[&["david.ttf", "davidbd.ttf"]],
+        // South & Southeast Asian scripts
+        &[
+            &["Nirmala.ttf", "NirmalaB.ttf"],
+            &["nirmala.ttf", "nirmalab.ttf"],
+        ],
+        &[&["leelawui.ttf", "leelauib.ttf"]],
+        // CJK (Japanese, Simplified Chinese, Korean)
+        &[
+            &["yumin.ttf", "yumindb.ttf"],
+            &["simsun.ttc"],
+            &["msmincho.ttc"],
+            &["malgun.ttf", "malgunbd.ttf"],
+        ],
+    ];
+    for group in script_groups {
+        for family_files in *group {
+            let mut found = 0usize;
+            for name in *family_files {
+                let p = fonts_dir.join(name);
+                if let Some(s) = p.to_str() {
+                    found += load_font_if_exists(reg, s);
+                }
+            }
+            if found > 0 {
+                break;
+            }
+        }
+    }
 }
 
 fn discover_system_fonts() -> FontRegistry {
@@ -396,6 +472,20 @@ fn discover_system_fonts() -> FontRegistry {
             if found > 0 {
                 break;
             }
+        }
+    }
+
+    discover_windows_system_fonts(&mut reg);
+
+    // Ensure the default `"Liberation Serif"` book family is always present even on Windows,
+    // macOS, NixOS, or minimal Linux environments lacking system Liberation Serif.
+    let has_liberation_serif = reg
+        .families()
+        .iter()
+        .any(|f| f.eq_ignore_ascii_case("Liberation Serif"));
+    if !has_liberation_serif {
+        for bytes in BUNDLED_LIBERATION_SERIF {
+            reg.add_font_bytes(bytes.to_vec());
         }
     }
 
@@ -902,15 +992,13 @@ mod tests {
 
     #[test]
     fn font_registration_normalizes_extensions_caps_80_chars_dedups_and_reloads_on_remove() {
-        let Some(font_bytes) = [
+        let font_bytes = [
             "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
         ]
         .iter()
-        .find_map(|p| fs::read(p).ok()) else {
-            return;
-        };
+        .find_map(|p| fs::read(p).ok())
+        .unwrap_or_else(|| BUNDLED_LIBERATION_SERIF[0].to_vec());
 
         let tmp =
             std::env::temp_dir().join(format!("quire-font-assets-test-{}", std::process::id()));

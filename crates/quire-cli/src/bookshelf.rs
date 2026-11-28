@@ -1,4 +1,3 @@
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,29 +28,9 @@ pub struct BookshelfEntry {
     pub checkpoints: Vec<String>,
 }
 
-/// Persistent local bookshelf root (`$QUIRE_DATA_DIR/bookshelf`, `$XDG_DATA_HOME/quire/bookshelf`,
-/// or `~/.local/share/quire/bookshelf`).
+/// Persistent local bookshelf root (`<quire_data_root>/bookshelf`).
 pub fn bookshelf_root() -> PathBuf {
-    if let Ok(dir) = env::var("QUIRE_DATA_DIR")
-        && !dir.is_empty()
-    {
-        return PathBuf::from(dir).join("bookshelf");
-    }
-    if let Ok(xdg) = env::var("XDG_DATA_HOME")
-        && !xdg.is_empty()
-    {
-        return PathBuf::from(xdg).join("quire").join("bookshelf");
-    }
-    if let Ok(home) = env::var("HOME")
-        && !home.is_empty()
-    {
-        return PathBuf::from(home)
-            .join(".local")
-            .join("share")
-            .join("quire")
-            .join("bookshelf");
-    }
-    PathBuf::from(".quire-bookshelf")
+    crate::assets::quire_data_root().join("bookshelf")
 }
 
 pub(crate) fn list_bookshelf_in(root: &Path) -> Vec<BookshelfEntry> {
@@ -120,20 +99,29 @@ pub(crate) fn save_to_bookshelf_in(
         .unwrap_or(0);
 
     // Preserve the previous saved archive as a rolling checkpoint before overwriting `current.quire`,
-    // skipping redundant checkpoints when saving identical bytes twice in a row.
-    // If the user explicitly supplies a checkpoint tag on an initial save, also persist that
-    // tagged checkpoint immediately so it is visible and restorable in the Bookshelf UI.
+    // skipping redundant auto checkpoints when saving identical bytes twice in a row.
+    // Whenever the user supplies an explicit checkpoint tag (initial save or re-save of unchanged
+    // bytes), persist that tagged checkpoint atomically so it is always visible and restorable.
     let current_path = proj_dir.join("current.quire");
-    let existed = current_path.exists();
-    let unchanged = fs::read(&current_path)
-        .map(|existing| existing == archive_bytes)
-        .unwrap_or(false);
+    let existing_bytes = match fs::read(&current_path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(format!(
+                "read existing bookshelf project before checkpointing: {e}"
+            ));
+        }
+    };
+    let existed = existing_bytes.is_some();
+    let unchanged = existing_bytes.as_deref() == Some(archive_bytes.as_slice());
     let explicit_tag = label.map(slugify_id).filter(|s| !s.is_empty());
-    if existed && !unchanged {
-        let cp_tag = explicit_tag.unwrap_or_else(|| "auto".to_string());
-        let cp_name = unique_checkpoint_name(&cp_dir, now_unix, &cp_tag);
+    if let Some(prev_bytes) = existing_bytes.as_deref()
+        && !unchanged
+    {
+        let cp_tag = explicit_tag.as_deref().unwrap_or("auto");
+        let cp_name = unique_checkpoint_name(&cp_dir, now_unix, cp_tag);
         let cp_path = cp_dir.join(&cp_name);
-        let _ = fs::copy(&current_path, &cp_path);
+        atomic_write(&cp_path, prev_bytes)?;
         prune_old_checkpoints(&cp_dir, MAX_CHECKPOINTS);
     }
 
@@ -141,11 +129,23 @@ pub(crate) fn save_to_bookshelf_in(
         atomic_write(&current_path, &archive_bytes)?;
     }
 
-    if !existed && let Some(cp_tag) = label.map(slugify_id).filter(|s| !s.is_empty()) {
-        let cp_name = unique_checkpoint_name(&cp_dir, now_unix, &cp_tag);
-        let cp_path = cp_dir.join(&cp_name);
-        atomic_write(&cp_path, &archive_bytes)?;
-        prune_old_checkpoints(&cp_dir, MAX_CHECKPOINTS);
+    if (!existed || unchanged)
+        && let Some(cp_tag) = explicit_tag.as_deref()
+    {
+        // Avoid pushing out older history when an agent or user repeats the exact same tagged save.
+        let duplicate_latest = unchanged
+            && list_checkpoints(&cp_dir).first().is_some_and(|latest| {
+                checkpoint_has_tag(latest, cp_tag)
+                    && fs::read(cp_dir.join(latest))
+                        .map(|b| b == archive_bytes)
+                        .unwrap_or(false)
+            });
+        if !duplicate_latest {
+            let cp_name = unique_checkpoint_name(&cp_dir, now_unix, cp_tag);
+            let cp_path = cp_dir.join(&cp_name);
+            atomic_write(&cp_path, &archive_bytes)?;
+            prune_old_checkpoints(&cp_dir, MAX_CHECKPOINTS);
+        }
     }
 
     let checkpoints = list_checkpoints(&cp_dir);
@@ -235,6 +235,23 @@ fn atomic_write(dst: &Path, bytes: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&tmp);
         format!("commit bookshelf file: {e}")
     })
+}
+
+fn checkpoint_has_tag(name: &str, tag: &str) -> bool {
+    let Some(stem) = name
+        .strip_prefix("cp-")
+        .and_then(|s| s.strip_suffix(".quire"))
+    else {
+        return false;
+    };
+    let Some((_, rest)) = stem.split_once('-') else {
+        return false;
+    };
+    rest == tag
+        || rest
+            .strip_prefix(tag)
+            .and_then(|s| s.strip_prefix('-'))
+            .is_some_and(|suffix| suffix == "latest" || suffix.chars().all(|c| c.is_ascii_digit()))
 }
 
 fn unique_checkpoint_name(cp_dir: &Path, unix_sec: u64, tag: &str) -> String {
@@ -383,6 +400,27 @@ mod tests {
         let second =
             save_to_bookshelf_in(&tmp, &mut s1, Some("lotm-bind"), Some("after-edit")).unwrap();
         assert_eq!(second.checkpoints.len(), 1);
+
+        // Explicitly tagging an unchanged project still records a named checkpoint,
+        // and repeating the exact same tag on unchanged bytes does not flood history.
+        let tagged_same =
+            save_to_bookshelf_in(&tmp, &mut s1, Some("lotm-bind"), Some("pre-print")).unwrap();
+        assert_eq!(tagged_same.checkpoints.len(), 2);
+        assert!(
+            tagged_same
+                .checkpoints
+                .iter()
+                .any(|c| c.contains("pre-print")),
+            "explicit tag on unchanged bytes should create a checkpoint: {:?}",
+            tagged_same.checkpoints
+        );
+        let tagged_repeat =
+            save_to_bookshelf_in(&tmp, &mut s1, Some("lotm-bind"), Some("pre-print")).unwrap();
+        assert_eq!(
+            tagged_repeat.checkpoints.len(),
+            2,
+            "repeating the exact same tag on unchanged bytes must not push out older checkpoints"
+        );
 
         let listed = list_bookshelf_in(&tmp);
         assert_eq!(listed.len(), 1);

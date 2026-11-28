@@ -1038,25 +1038,20 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     [syncDirtyFlag],
   );
 
-  const setTextDraft = useCallback(
-    (key: string, value: string | null) => {
-      setTextDraftsState((prev) => {
-        const next = { ...prev };
-        if (value === null) {
-          delete next[key];
-        } else {
-          next[key] = value;
-        }
-        textDraftsRef.current = next;
-        const dirty =
-          editRevisionRef.current !== savedRevisionRef.current || Object.keys(next).length > 0;
-        hasUnsavedChangesRef.current = dirty;
-        setHasUnsavedChangesState(dirty);
-        return next;
-      });
-    },
-    [],
-  );
+  const setTextDraft = useCallback((key: string, value: string | null) => {
+    const next = { ...textDraftsRef.current };
+    if (value === null) {
+      delete next[key];
+    } else {
+      next[key] = value;
+    }
+    textDraftsRef.current = next;
+    setTextDraftsState(next);
+    const dirty =
+      editRevisionRef.current !== savedRevisionRef.current || Object.keys(next).length > 0;
+    hasUnsavedChangesRef.current = dirty;
+    setHasUnsavedChangesState(dirty);
+  }, []);
 
   const clearTextDrafts = useCallback(() => {
     textDraftsRef.current = {};
@@ -1410,101 +1405,108 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     }, delayMs);
   }, []);
 
+  const resetWorkspaceState = useCallback(
+    (nextCompileState: CompileState) => {
+      if (draftTimerRef.current !== null) {
+        window.clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+      if (previewDebounceTimerRef.current !== null) {
+        window.clearTimeout(previewDebounceTimerRef.current);
+        previewDebounceTimerRef.current = null;
+      }
+      if (imposeTimerRef.current !== null) {
+        window.clearTimeout(imposeTimerRef.current);
+        imposeTimerRef.current = null;
+      }
+      clearSpotlight();
+      typoPendingByVolRef.current.clear();
+      impPendingByVolRef.current.clear();
+      previewFollowUpRef.current = null;
+      pendingPreviewRefreshRef.current = false;
+      pendingReimposeRef.current = false;
+
+      projectGenRef.current += 1;
+      setProjectGen(projectGenRef.current);
+      imposeSeqRef.current += 1;
+      previewReqSeqRef.current += 1;
+      selectVolumeSeqRef.current += 1;
+      selectNodeSeqRef.current += 1;
+      importSeqRef.current += 1;
+
+      setSignaturesDialogOpenState(false);
+      signaturesDialogOpenRef.current = false;
+      setPageDesignTargetState(null);
+      pageDesignTargetRef.current = null;
+      setInspectorOpen(false);
+      setImposeOptionsOpenState(false);
+      imposeOptionsOpenRef.current = false;
+      setBookOptionsOpenState(false);
+      bookOptionsOpenRef.current = false;
+      setImagesModalOpenState(false);
+      imagesModalOpenRef.current = false;
+      setAssetsOpen(false);
+      setBookshelfOpen(false);
+      setCommandPaletteOpen(false);
+      setAutoSplitRequest(null);
+      setExplicitSplitsOpen(false);
+      setExportPreflight(null);
+      setRightToolPanel(null);
+      setSelectedImageAssetId(null);
+      setTutorialConfirmOpen(false);
+      setTourStep(null);
+      setDismissedOversize(null);
+      setDryRunSummary(null);
+      setExportedArchiveCount(0);
+      setSmartTypographyCount(0);
+      setSawBookOptions(false);
+      setRenamedNodeCount(0);
+      setLastGroupedNode(null);
+      setFocusedBlock(null);
+
+      structureRef.current = null;
+      setStructure(null);
+      isPdfRef.current = false;
+      treeLimitRef.current = 200;
+      setTreeLimit(200);
+      activeVolumeIdRef.current = 1;
+      setActiveVolumeId(1);
+      volumeSettingsRef.current = null;
+      setVolumeSettings(null);
+      selectedNodeIdRef.current = null;
+      setSelectedNodeId(null);
+      setActiveChapter(null);
+      setImages([]);
+      diagnosticsRef.current = null;
+      setDiagnostics(null);
+      setCompiledPdfBytes(null);
+      imposedOutputRef.current = null;
+      setImposedOutput(null);
+      setChapterPreview(null);
+      setCompileState(nextCompileState);
+      setLastError(null);
+      setActiveSpreadPage(1);
+      setPreviewSpreadPage(1);
+      setActiveSheetIndex(0);
+
+      textDraftsRef.current = {};
+      setTextDraftsState({});
+      savedRevisionRef.current = editRevisionRef.current;
+      savedUndoDepthRef.current = 0;
+      hasUnsavedChangesRef.current = false;
+      setHasUnsavedChangesState(false);
+
+      ribbonTabRef.current = 'file';
+      setRibbonTabState('file');
+      canvasViewRef.current = 'spread';
+      setCanvasViewState('spread');
+    },
+    [clearSpotlight],
+  );
+
   const closeProject = useCallback(async () => {
-    if (draftTimerRef.current !== null) {
-      window.clearTimeout(draftTimerRef.current);
-      draftTimerRef.current = null;
-    }
-    if (previewDebounceTimerRef.current !== null) {
-      window.clearTimeout(previewDebounceTimerRef.current);
-      previewDebounceTimerRef.current = null;
-    }
-    if (imposeTimerRef.current !== null) {
-      window.clearTimeout(imposeTimerRef.current);
-      imposeTimerRef.current = null;
-    }
-    clearSpotlight();
-    typoPendingByVolRef.current.clear();
-    impPendingByVolRef.current.clear();
-    previewFollowUpRef.current = null;
-    pendingPreviewRefreshRef.current = false;
-    pendingReimposeRef.current = false;
-
-    projectGenRef.current += 1;
-    setProjectGen(projectGenRef.current);
-    imposeSeqRef.current += 1;
-    previewReqSeqRef.current += 1;
-    selectVolumeSeqRef.current += 1;
-    selectNodeSeqRef.current += 1;
-    importSeqRef.current += 1;
-
-    setSignaturesDialogOpenState(false);
-    signaturesDialogOpenRef.current = false;
-    setPageDesignTargetState(null);
-    pageDesignTargetRef.current = null;
-    setInspectorOpen(false);
-    setImposeOptionsOpenState(false);
-    imposeOptionsOpenRef.current = false;
-    setBookOptionsOpenState(false);
-    bookOptionsOpenRef.current = false;
-    setImagesModalOpenState(false);
-    imagesModalOpenRef.current = false;
-    setAssetsOpen(false);
-    setBookshelfOpen(false);
-    setCommandPaletteOpen(false);
-    setAutoSplitRequest(null);
-    setExplicitSplitsOpen(false);
-    setExportPreflight(null);
-    setRightToolPanel(null);
-    setSelectedImageAssetId(null);
-    setTutorialConfirmOpen(false);
-    setTourStep(null);
-    setDismissedOversize(null);
-    setDryRunSummary(null);
-    setExportedArchiveCount(0);
-    setSmartTypographyCount(0);
-    setSawBookOptions(false);
-    setRenamedNodeCount(0);
-    setLastGroupedNode(null);
-    setFocusedBlock(null);
-
-    structureRef.current = null;
-    setStructure(null);
-    isPdfRef.current = false;
-    treeLimitRef.current = 200;
-    setTreeLimit(200);
-    activeVolumeIdRef.current = 1;
-    setActiveVolumeId(1);
-    volumeSettingsRef.current = null;
-    setVolumeSettings(null);
-    selectedNodeIdRef.current = null;
-    setSelectedNodeId(null);
-    setActiveChapter(null);
-    setImages([]);
-    diagnosticsRef.current = null;
-    setDiagnostics(null);
-    setCompiledPdfBytes(null);
-    imposedOutputRef.current = null;
-    setImposedOutput(null);
-    setChapterPreview(null);
-    setCompileState('idle');
-    setLastError(null);
-    setActiveSpreadPage(1);
-    setPreviewSpreadPage(1);
-    setActiveSheetIndex(0);
-
-    textDraftsRef.current = {};
-    setTextDraftsState({});
-    savedRevisionRef.current = editRevisionRef.current;
-    savedUndoDepthRef.current = 0;
-    hasUnsavedChangesRef.current = false;
-    setHasUnsavedChangesState(false);
-
-    ribbonTabRef.current = 'file';
-    setRibbonTabState('file');
-    canvasViewRef.current = 'spread';
-    setCanvasViewState('spread');
-  }, [clearSpotlight]);
+    resetWorkspaceState('idle');
+  }, [resetWorkspaceState]);
 
   const requestCloseProject = useCallback(() => {
     const cur = structureRef.current;
@@ -1628,6 +1630,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
           volumeSettingsRef.current = settings;
           setVolumeSettings(settings);
           setLocalAssets(assets);
+          diagnosticsRef.current = compiled.diagnostics;
           setDiagnostics(compiled.diagnostics);
           setCompiledPdfBytes(compiled.pdfBytes);
           const imposed = await client.imposePdf(volId);
@@ -1700,59 +1703,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
 
   const handleFatalWorkerReset = useCallback(
     (rawError: string) => {
-      projectGenRef.current += 1;
-      setProjectGen(projectGenRef.current);
-      imposeSeqRef.current += 1;
-      previewReqSeqRef.current += 1;
-      if (draftTimerRef.current !== null) {
-        window.clearTimeout(draftTimerRef.current);
-        draftTimerRef.current = null;
-      }
-      if (previewDebounceTimerRef.current !== null) {
-        window.clearTimeout(previewDebounceTimerRef.current);
-        previewDebounceTimerRef.current = null;
-      }
-      if (imposeTimerRef.current !== null) {
-        window.clearTimeout(imposeTimerRef.current);
-        imposeTimerRef.current = null;
-      }
-      typoPendingByVolRef.current.clear();
-      impPendingByVolRef.current.clear();
-      previewFollowUpRef.current = null;
-      structureRef.current = null;
-      setStructure(null);
-      isPdfRef.current = false;
-      volumeSettingsRef.current = null;
-      setVolumeSettings(null);
-      selectedNodeIdRef.current = null;
-      setSelectedNodeId(null);
-      setActiveChapter(null);
-      setImages([]);
-      diagnosticsRef.current = null;
-      setDiagnostics(null);
-      setCompiledPdfBytes(null);
-      setImposedOutput(null);
-      imposedOutputRef.current = null;
-      setChapterPreview(null);
-      setExportedArchiveCount(0);
-      setSignaturesDialogOpenState(false);
-      signaturesDialogOpenRef.current = false;
-      setPageDesignTargetState(null);
-      pageDesignTargetRef.current = null;
-      setInspectorOpen(false);
-      setImposeOptionsOpenState(false);
-      imposeOptionsOpenRef.current = false;
-      setBookOptionsOpenState(false);
-      bookOptionsOpenRef.current = false;
-      setImagesModalOpenState(false);
-      imagesModalOpenRef.current = false;
-      setDismissedOversize(null);
-      setDryRunSummary(null);
-      setCompileState('error');
-      ribbonTabRef.current = 'file';
-      setRibbonTabState('file');
-      setCanvasView('spread');
-      setTourStep(null);
+      resetWorkspaceState('error');
       reportProblem(rawError, 'WASM engine');
       const isOom =
         !/WASM panic:/i.test(rawError) &&
@@ -1763,7 +1714,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         if (draft) setRecoveredDraft(draft);
       });
     },
-    [reportProblem, setCanvasView],
+    [resetWorkspaceState, reportProblem],
   );
 
   const connectClient = useCallback(
@@ -2348,6 +2299,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
           ) {
             return;
           }
+          diagnosticsRef.current = compiled.diagnostics;
           setDiagnostics(compiled.diagnostics);
           setCompiledPdfBytes(compiled.pdfBytes);
           const imposed = await client.imposePdf(volumeId);
@@ -3352,47 +3304,71 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const editBlock = useCallback(
     async (nodeId: number, blockIndex: number, text: string) => {
       return runAction(async (client) => {
+        const gen = projectGenRef.current;
         const res = await client.editBlock(nodeId, blockIndex, text);
-        const ch = await client.readChapter(nodeId, 0, Math.max(80, activeChapter?.blocks.length ?? 80));
+        if (gen !== projectGenRef.current) return res;
+        const ch = await readChapterBlocks(
+          client,
+          nodeId,
+          Math.max(80, activeChapterRef.current?.blocks.length ?? 80),
+        );
+        if (gen !== projectGenRef.current) return res;
         setActiveChapter(ch);
         await refreshStructureAndSettings();
-        await invalidateCompiled(true, activeVolumeId, nodeId);
+        if (gen !== projectGenRef.current) return res;
+        await invalidateCompiled(true, activeVolumeIdRef.current, nodeId);
         if (res.warnings && res.warnings.length > 0) {
           pushToast('warn', res.warnings[0]);
         }
         return res;
       });
     },
-    [activeChapter?.blocks.length, activeVolumeId, refreshStructureAndSettings, invalidateCompiled, runAction, pushToast],
+    [refreshStructureAndSettings, invalidateCompiled, runAction, pushToast],
   );
 
   const deleteBlock = useCallback(
     async (nodeId: number, blockIndex: number) => {
       await runAction(async (client) => {
+        const gen = projectGenRef.current;
         await client.deleteBlock(nodeId, blockIndex);
+        if (gen !== projectGenRef.current) return;
         clearTextDrafts();
-        const ch = await client.readChapter(nodeId, 0, Math.min(200, Math.max(80, activeChapter?.blocks.length ?? 80)));
+        const ch = await readChapterBlocks(
+          client,
+          nodeId,
+          Math.max(80, activeChapterRef.current?.blocks.length ?? 80),
+        );
+        if (gen !== projectGenRef.current) return;
         setActiveChapter(ch);
         await refreshStructureAndSettings();
-        await invalidateCompiled(true, activeVolumeId, nodeId);
+        if (gen !== projectGenRef.current) return;
+        await invalidateCompiled(true, activeVolumeIdRef.current, nodeId);
       });
     },
-    [activeChapter?.blocks.length, activeVolumeId, clearTextDrafts, refreshStructureAndSettings, invalidateCompiled, runAction],
+    [clearTextDrafts, refreshStructureAndSettings, invalidateCompiled, runAction],
   );
 
   const deleteBlocks = useCallback(
     async (nodeId: number, indices: number[]) => {
       await runAction(async (client) => {
+        const gen = projectGenRef.current;
         const n = await client.deleteBlocks(nodeId, indices);
+        if (gen !== projectGenRef.current) return;
         clearTextDrafts();
-        const ch = await client.readChapter(nodeId, 0, Math.min(200, Math.max(80, activeChapter?.blocks.length ?? 80)));
+        const ch = await readChapterBlocks(
+          client,
+          nodeId,
+          Math.max(80, activeChapterRef.current?.blocks.length ?? 80),
+        );
+        if (gen !== projectGenRef.current) return;
         setActiveChapter(ch);
         await refreshStructureAndSettings();
-        await invalidateCompiled(true, activeVolumeId, nodeId);
+        if (gen !== projectGenRef.current) return;
+        await invalidateCompiled(true, activeVolumeIdRef.current, nodeId);
         pushToast('ok', `Deleted ${n} block(s)`);
       });
     },
-    [activeChapter?.blocks.length, activeVolumeId, clearTextDrafts, refreshStructureAndSettings, invalidateCompiled, runAction, pushToast],
+    [clearTextDrafts, refreshStructureAndSettings, invalidateCompiled, runAction, pushToast],
   );
 
   // After a text-wide edit, re-read every block the Text view has loaded (not only the first
@@ -3501,7 +3477,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
             const impSeq = ++imposeSeqRef.current;
             const compiled = await client.compileBook(volId);
             if (gen !== projectGenRef.current || activeVolumeIdRef.current !== volId) return;
+            diagnosticsRef.current = compiled.diagnostics;
             setDiagnostics(compiled.diagnostics);
+            setCompiledPdfBytes(compiled.pdfBytes);
             if (canvasViewRef.current === 'imposed' || imposedOutputRef.current !== null) {
               setCompileState('imposing');
               pdfImpose.seq = impSeq;
@@ -3513,6 +3491,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
                 activeVolumeIdRef.current !== volId
               ) {
                 return;
+              }
+              if (memoryProfileRef.current === 'low_memory') {
+                setCompiledPdfBytes(null);
               }
               imposedOutputRef.current = imposed;
               setImposedOutput(imposed);
@@ -3598,14 +3579,16 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const setPhysicalSplits = useCallback(
     async (specs: PhysicalSplitSpec[]) => {
       await runAction(async (client) => {
+        const gen = projectGenRef.current;
         const vols = await client.setPhysicalSplits(specs);
-        const nextVol = vols[0]?.volume_id ?? 1;
-        await refreshStructureAndSettings(nextVol);
-        await invalidateCompiled(true, nextVol, selectedNodeId);
+        if (gen !== projectGenRef.current) return;
+        const refreshed = await refreshStructureAndSettings(vols[0]?.volume_id ?? 1);
+        if (!refreshed) return;
+        await invalidateCompiled(true, refreshed.volumeId, refreshed.selectedNodeId);
         pushToast('ok', tp('toast.booksUpdated', vols.length));
       }, t('busy.splits'));
     },
-    [refreshStructureAndSettings, invalidateCompiled, selectedNodeId, runAction, pushToast, t, tp],
+    [refreshStructureAndSettings, invalidateCompiled, runAction, pushToast, t, tp],
   );
 
   const organizeGroup = useCallback(
@@ -3697,24 +3680,29 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const configureImage = useCallback(
     async (assetId: string, patch: ImageSpecPatch) => {
       await runAction(async (client) => {
+        const gen = projectGenRef.current;
+        const volId = activeVolumeIdRef.current;
         await client.configureImage(assetId, patch);
+        if (gen !== projectGenRef.current) return;
         const [imgs, struct] = await Promise.all([
-          client.inspectImages(activeVolumeId),
-          client.inspectStructure(0, treeLimit),
+          client.inspectImages(volId),
+          client.inspectStructure(0, treeLimitRef.current),
         ]);
+        if (gen !== projectGenRef.current) return;
         setImages(imgs);
+        structureRef.current = struct;
         setStructure(struct);
         markUnsaved();
         if (imagesModalOpenRef.current) {
           pendingPreviewRefreshRef.current = true;
-          await invalidateCompiled(false, activeVolumeId, selectedNodeId);
+          await invalidateCompiled(false, volId, selectedNodeIdRef.current);
         } else {
-          await invalidateCompiled(true, activeVolumeId, selectedNodeId);
+          await invalidateCompiled(true, volId, selectedNodeIdRef.current);
         }
         scheduleDraftSnapshot(struct.title, struct.asset_bytes);
       });
     },
-    [activeVolumeId, treeLimit, selectedNodeId, markUnsaved, invalidateCompiled, runAction, scheduleDraftSnapshot],
+    [markUnsaved, invalidateCompiled, runAction, scheduleDraftSnapshot],
   );
 
   const nudgeTrailingPages = useCallback(
@@ -3769,16 +3757,21 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const registerUserFont = useCallback(
     async (file: File, overwrite = true) => {
       await runAction(async (client) => {
+        const gen = projectGenRef.current;
         const bytes = new Uint8Array(await file.arrayBuffer());
         await client.registerUserFont(file.name, bytes, overwrite);
         setLocalAssets(await client.listLocalAssets());
-        if (structure) {
-          setStructure(await client.inspectStructure(0, treeLimit));
+        if (structureRef.current && gen === projectGenRef.current) {
+          const updated = await client.inspectStructure(0, treeLimitRef.current);
+          if (gen === projectGenRef.current) {
+            structureRef.current = updated;
+            setStructure(updated);
+          }
         }
         pushToast('ok', `${overwrite ? 'Replaced' : 'Added'} font "${file.name}"`);
       });
     },
-    [structure, treeLimit, runAction, pushToast],
+    [runAction, pushToast],
   );
 
   const registerCraftAsset = useCallback(
@@ -4277,6 +4270,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         if (!cancelled && projectGenRef.current === gen) {
           setCompiledPdfBytes(bytes);
           if (memoryProfileRef.current === 'low_memory') {
+            imposedOutputRef.current = null;
             setImposedOutput(null);
           }
         }

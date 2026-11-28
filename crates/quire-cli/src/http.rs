@@ -42,6 +42,21 @@ const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADER_LINES: usize = 64;
 /// Overall deadline for receiving the complete HTTP request line + headers (mitigates slowloris).
 const HEADER_READ_DEADLINE: Duration = Duration::from_secs(10);
+/// Per-read inactivity timeout while streaming an HTTP request body.
+const BODY_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Base aggregate wall-clock budget for reading a request body; scales up with `Content-Length`
+/// (~256 KiB/s floor) so large `--lan` uploads succeed while slow-drip connections still time out.
+const BODY_READ_BASE_DEADLINE: Duration = Duration::from_secs(30);
+const BODY_READ_MIN_BYTES_PER_SEC: usize = 256 * 1024;
+/// Incremental chunk size for streaming HTTP request bodies without upfront `Content-Length` allocation.
+const BODY_READ_CHUNK_BYTES: usize = 64 * 1024;
+/// Sandboxed CSP applied to user-supplied/uploaded assets & download files so inline SVGs cannot
+/// execute scripts or access the local Studio/MCP origin.
+const SANDBOXED_ASSET_CSP: &str =
+    "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox";
+/// Baseline CSP for embedded Studio HTML mirroring `web/public/_headers` (also inherited by any
+/// `blob:` URLs created by the Studio UI, blocking inline scripts in SVG blobs).
+const STUDIO_HTML_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://quire.magician.party; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 /// Maximum JSON-RPC request body size accepted by `POST /mcp` (16 MiB). Large binaries belong on
 /// `POST /api/upload`, which accepts up to `MAX_FILE_BYTES`.
 const MAX_MCP_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -144,6 +159,10 @@ impl HttpAppState {
         &self,
         now: Instant,
     ) -> Result<(String, Arc<Mutex<McpServer>>), CreateSessionError> {
+        // Initialize the session and load default/user fonts BEFORE locking `self.sessions` so
+        // disk/font I/O never stalls concurrent session lookups or health checks.
+        let srv = Arc::new(Mutex::new(McpServer::new_with_verbose(self.verbose)));
+
         let mut table = self
             .sessions
             .lock()
@@ -209,7 +228,6 @@ impl HttpAppState {
 
         let seq = self.session_counter.fetch_add(1, Ordering::Relaxed);
         let sid = format!("quire-{}", generate_opaque_token(seq));
-        let srv = Arc::new(Mutex::new(McpServer::new_with_verbose(self.verbose)));
         table.map.insert(
             sid.clone(),
             SessionEntry {
@@ -468,6 +486,7 @@ fn handle_connection(
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_target = parts.next().unwrap_or("/");
+    let http_version = parts.next().unwrap_or("");
     let (path, query) = raw_target.split_once('?').unwrap_or((raw_target, ""));
     if state.verbose {
         eprintln!("[quire http] {method} {path}");
@@ -529,6 +548,17 @@ fn handle_connection(
             let key = k.trim();
             let val = v.trim();
             if key.eq_ignore_ascii_case("content-length") {
+                if content_length.is_some() {
+                    return write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        Some("text/plain; charset=utf-8"),
+                        b"Duplicate Content-Length header",
+                        None,
+                        None,
+                        None,
+                    );
+                }
                 match val.parse::<usize>() {
                     Ok(n) => content_length = Some(n),
                     Err(_) => {
@@ -553,8 +583,21 @@ fn handle_connection(
                     None,
                     None,
                 );
-            } else if key.eq_ignore_ascii_case("host") && !val.is_empty() {
-                host_header = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("host") {
+                if host_header.is_some() {
+                    return write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        Some("text/plain; charset=utf-8"),
+                        b"Duplicate Host header",
+                        None,
+                        None,
+                        None,
+                    );
+                }
+                if !val.is_empty() {
+                    host_header = Some(val.to_string());
+                }
             } else if key.eq_ignore_ascii_case("origin") && !val.is_empty() {
                 origin_header = Some(val.to_string());
             } else if key.eq_ignore_ascii_case("accept") && !val.is_empty() {
@@ -579,6 +622,7 @@ fn handle_connection(
     // other devices on the LAN.
     let can_override_compile_limit = !endpoints.lan_enabled || is_loopback_peer(peer_ip);
     // Validate Host header to prevent DNS rebinding against loopback servers and malformed Host values.
+    // RFC 9112 §3.2 requires Host on every HTTP/1.1 request; reject missing Host instead of bypassing validation.
     if let Some(h) = host_header.as_deref() {
         match validate_host_header(h, endpoints) {
             HostCheck::Ok => {}
@@ -601,6 +645,14 @@ fn handle_connection(
                 );
             }
         }
+    } else if http_version.eq_ignore_ascii_case("HTTP/1.1") {
+        return write_json(
+            &mut stream,
+            "400 Bad Request",
+            &json!({ "error": "missing Host header" }),
+            None,
+            None,
+        );
     }
 
     // Validate Mcp-Session-Id before echoing or looking up (reject CR/LF or non-token bytes).
@@ -704,8 +756,32 @@ fn handle_connection(
             );
         }
         if len > 0 {
-            body.resize(len, 0);
-            reader.read_exact(&mut body).map_err(|e| e.to_string())?;
+            let extra_secs = (len / BODY_READ_MIN_BYTES_PER_SEC) as u64;
+            let body_deadline =
+                Instant::now() + BODY_READ_BASE_DEADLINE + Duration::from_secs(extra_secs);
+            match read_bounded_body(&mut reader, len, body_deadline) {
+                Ok(bytes) => body = bytes,
+                Err(ReadBodyError::Timeout) => {
+                    let _ = write_json(
+                        &mut stream,
+                        "408 Request Timeout",
+                        &json!({ "error": "timed out waiting for HTTP request body" }),
+                        None,
+                        cors_origin,
+                    );
+                    return Ok(());
+                }
+                Err(ReadBodyError::Truncated) => {
+                    return write_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &json!({ "error": "incomplete HTTP request body" }),
+                        None,
+                        cors_origin,
+                    );
+                }
+                Err(ReadBodyError::Io(e)) => return Err(e),
+            }
         }
     } else if len > 0
         && matches!(
@@ -975,16 +1051,19 @@ fn handle_connection(
                 );
             };
             if method == "HEAD" {
-                write_head_response(
+                write_head_response_with_options(
                     &mut stream,
                     "200 OK",
                     Some(&mime),
                     bytes.len(),
+                    Some(sid),
                     None,
+                    Some("no-store"),
+                    Some(SANDBOXED_ASSET_CSP),
                     cors_origin,
                 )
             } else {
-                write_response_with_cache(
+                write_response_with_options(
                     &mut stream,
                     "200 OK",
                     Some(&mime),
@@ -992,6 +1071,7 @@ fn handle_connection(
                     Some(sid),
                     None,
                     Some("no-store"),
+                    Some(SANDBOXED_ASSET_CSP),
                     cors_origin,
                 )
             }
@@ -1405,12 +1485,15 @@ fn handle_connection(
             let disp = format!("{kind}; filename=\"{}\"", entry.filename);
             if method == "HEAD" {
                 match fs::metadata(&entry.path) {
-                    Ok(meta) => write_head_response(
+                    Ok(meta) => write_head_response_with_options(
                         &mut stream,
                         "200 OK",
                         Some(&entry.content_type),
                         meta.len() as usize,
+                        None,
                         Some(&disp),
+                        Some("no-store"),
+                        Some(SANDBOXED_ASSET_CSP),
                         cors_origin,
                     ),
                     Err(_) => write_response(
@@ -1425,13 +1508,15 @@ fn handle_connection(
                 }
             } else {
                 match fs::read(&entry.path) {
-                    Ok(bytes) => write_response(
+                    Ok(bytes) => write_response_with_options(
                         &mut stream,
                         "200 OK",
                         Some(&entry.content_type),
                         &bytes,
                         None,
                         Some(&disp),
+                        Some("no-store"),
+                        Some(SANDBOXED_ASSET_CSP),
                         cors_origin,
                     ),
                     Err(_) => write_response(
@@ -1709,17 +1794,25 @@ fn write_embedded_asset(
     } else {
         Some("no-cache")
     };
+    let csp = if asset.content_type.starts_with("text/html") {
+        Some(STUDIO_HTML_CSP)
+    } else {
+        None
+    };
     if method == "HEAD" {
-        write_head_response(
+        write_head_response_with_options(
             stream,
             "200 OK",
             Some(asset.content_type),
             asset.bytes.len(),
             None,
+            None,
+            cache_control,
+            csp,
             cors_origin,
         )
     } else {
-        write_response_with_cache(
+        write_response_with_options(
             stream,
             "200 OK",
             Some(asset.content_type),
@@ -1727,6 +1820,7 @@ fn write_embedded_asset(
             None,
             None,
             cache_control,
+            csp,
             cors_origin,
         )
     }
@@ -1775,6 +1869,49 @@ fn read_bounded_line(
     }
     *total_bytes = total_bytes.saturating_add(n);
     Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+}
+
+enum ReadBodyError {
+    Timeout,
+    Truncated,
+    Io(String),
+}
+
+/// Streams exactly `len` request-body bytes in bounded chunks while enforcing an aggregate
+/// wall-clock deadline (`body_deadline`) so a spoofed large `Content-Length` never allocates
+/// upfront or pins a worker thread indefinitely.
+fn read_bounded_body(
+    reader: &mut BufReader<TcpStream>,
+    len: usize,
+    body_deadline: Instant,
+) -> Result<Vec<u8>, ReadBodyError> {
+    let mut body = Vec::with_capacity(len.min(BODY_READ_CHUNK_BYTES));
+    let mut chunk = vec![0u8; BODY_READ_CHUNK_BYTES];
+    while body.len() < len {
+        let remaining_time = body_deadline.saturating_duration_since(Instant::now());
+        if remaining_time.is_zero() {
+            return Err(ReadBodyError::Timeout);
+        }
+        let _ = reader
+            .get_ref()
+            .set_read_timeout(Some(remaining_time.min(BODY_READ_IDLE_TIMEOUT)));
+        let want = (len - body.len()).min(chunk.len());
+        match reader.read(&mut chunk[..want]) {
+            Ok(0) => return Err(ReadBodyError::Truncated),
+            Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                return Err(ReadBodyError::Timeout);
+            }
+            Err(e) => return Err(ReadBodyError::Io(e.to_string())),
+        }
+    }
+    Ok(body)
 }
 
 fn format_ip_host(ip: IpAddr) -> String {
@@ -2026,24 +2163,23 @@ fn write_response(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_response_with_cache(
-    stream: &mut TcpStream,
+fn build_response_headers(
     status: &str,
     content_type: Option<&str>,
-    body: &[u8],
+    content_length: usize,
     session_id: Option<&str>,
     content_disposition: Option<&str>,
     cache_control: Option<&str>,
+    content_security_policy: Option<&str>,
     cors_origin: Option<&str>,
-) -> Result<(), String> {
+) -> String {
     let mut header = format!(
         "HTTP/1.1 {status}\r\n\
          X-Content-Type-Options: nosniff\r\n\
          Referrer-Policy: no-referrer\r\n\
          X-Frame-Options: DENY\r\n\
-         Content-Length: {}\r\n\
-         Connection: close\r\n",
-        body.len()
+         Content-Length: {content_length}\r\n\
+         Connection: close\r\n"
     );
     if let Some(orig) = cors_origin {
         header.push_str(&format!(
@@ -2066,8 +2202,59 @@ fn write_response_with_cache(
     if let Some(cc) = cache_control {
         header.push_str(&format!("Cache-Control: {cc}\r\n"));
     }
+    if let Some(csp) = content_security_policy {
+        header.push_str(&format!("Content-Security-Policy: {csp}\r\n"));
+    }
     header.push_str("\r\n");
+    header
+}
 
+#[allow(clippy::too_many_arguments)]
+fn write_response_with_cache(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: Option<&str>,
+    body: &[u8],
+    session_id: Option<&str>,
+    content_disposition: Option<&str>,
+    cache_control: Option<&str>,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    write_response_with_options(
+        stream,
+        status,
+        content_type,
+        body,
+        session_id,
+        content_disposition,
+        cache_control,
+        None,
+        cors_origin,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_response_with_options(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: Option<&str>,
+    body: &[u8],
+    session_id: Option<&str>,
+    content_disposition: Option<&str>,
+    cache_control: Option<&str>,
+    content_security_policy: Option<&str>,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    let header = build_response_headers(
+        status,
+        content_type,
+        body.len(),
+        session_id,
+        content_disposition,
+        cache_control,
+        content_security_policy,
+        cors_origin,
+    );
     stream
         .write_all(header.as_bytes())
         .map_err(|e| e.to_string())?;
@@ -2085,30 +2272,41 @@ fn write_head_response(
     content_disposition: Option<&str>,
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
-    let mut header = format!(
-        "HTTP/1.1 {status}\r\n\
-         X-Content-Type-Options: nosniff\r\n\
-         Referrer-Policy: no-referrer\r\n\
-         X-Frame-Options: DENY\r\n\
-         Content-Length: {content_length}\r\n\
-         Connection: close\r\n"
+    write_head_response_with_options(
+        stream,
+        status,
+        content_type,
+        content_length,
+        None,
+        content_disposition,
+        None,
+        None,
+        cors_origin,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_head_response_with_options(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: Option<&str>,
+    content_length: usize,
+    session_id: Option<&str>,
+    content_disposition: Option<&str>,
+    cache_control: Option<&str>,
+    content_security_policy: Option<&str>,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    let header = build_response_headers(
+        status,
+        content_type,
+        content_length,
+        session_id,
+        content_disposition,
+        cache_control,
+        content_security_policy,
+        cors_origin,
     );
-    if let Some(orig) = cors_origin {
-        header.push_str(&format!(
-            "Access-Control-Allow-Origin: {orig}\r\n\
-             Vary: Origin\r\n\
-             Access-Control-Allow-Methods: GET, HEAD, POST, DELETE, OPTIONS\r\n\
-             Access-Control-Allow-Headers: Content-Type, Accept, Authorization, Mcp-Session-Id, X-Filename\r\n\
-             Access-Control-Expose-Headers: Mcp-Session-Id\r\n"
-        ));
-    }
-    if let Some(ct) = content_type {
-        header.push_str(&format!("Content-Type: {ct}\r\n"));
-    }
-    if let Some(disp) = content_disposition {
-        header.push_str(&format!("Content-Disposition: {disp}\r\n"));
-    }
-    header.push_str("\r\n");
     stream
         .write_all(header.as_bytes())
         .map_err(|e| e.to_string())?;
@@ -2711,5 +2909,48 @@ mod tests {
         );
         assert!(huge_mcp.starts_with("HTTP/1.1 413 Payload Too Large"));
         assert!(huge_mcp.contains("/api/upload"));
+
+        // Wave 0 hardening: missing/duplicate Host on HTTP/1.1 -> 400; duplicate Content-Length -> 400.
+        let missing_host = send_raw_http(&loop_state, "GET /api/info HTTP/1.1\r\n\r\n");
+        assert!(
+            missing_host.starts_with("HTTP/1.1 400 Bad Request"),
+            "missing Host must be rejected: {missing_host}"
+        );
+        let dup_host = send_raw_http(
+            &loop_state,
+            "GET /api/info HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nHost: 127.0.0.1:7420\r\n\r\n",
+        );
+        assert!(
+            dup_host.starts_with("HTTP/1.1 400 Bad Request"),
+            "duplicate Host must be rejected: {dup_host}"
+        );
+        let dup_cl = send_raw_http(
+            &loop_state,
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
+        );
+        assert!(
+            dup_cl.starts_with("HTTP/1.1 400 Bad Request"),
+            "duplicate Content-Length must be rejected: {dup_cl}"
+        );
+
+        // Wave 0 hardening: /api/files and /api/asset serve SVG with sandboxed CSP to block same-origin XSS.
+        let (tok, _) = loop_state
+            .files
+            .put(
+                "preview.svg",
+                "image/svg+xml",
+                b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>",
+            )
+            .unwrap();
+        let svg_file = send_raw_http(
+            &loop_state,
+            &format!("GET /api/files/{tok} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n"),
+        );
+        assert!(svg_file.starts_with("HTTP/1.1 200 OK"), "{svg_file}");
+        assert!(
+            svg_file.contains("Content-Security-Policy: default-src 'none';"),
+            "missing sandboxed CSP on /api/files: {svg_file}"
+        );
+        assert!(svg_file.contains("sandbox"));
     }
 }

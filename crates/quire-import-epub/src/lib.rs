@@ -1021,14 +1021,20 @@ fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
                         ruby.reset();
                     }
                 } else {
-                    depth += 1;
-                    if skip_backlink_depth > 0
-                        || (tag == "a"
-                            && attr_value(&e, "role")
-                                .as_deref()
-                                .is_some_and(|r| r.contains("doc-backlink")))
+                    let is_void = is_html_void_tag(&tag);
+                    if !is_void {
+                        depth += 1;
+                    }
+                    if skip_backlink_depth > 0 {
+                        if !is_void {
+                            skip_backlink_depth += 1;
+                        }
+                    } else if tag == "a"
+                        && attr_value(&e, "role")
+                            .as_deref()
+                            .is_some_and(|r| r.contains("doc-backlink"))
                     {
-                        skip_backlink_depth += 1;
+                        skip_backlink_depth = 1;
                     } else {
                         match tag.as_str() {
                             "ruby" => ruby.start(),
@@ -1090,6 +1096,9 @@ fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
             }
             Ok(Event::End(e)) if active_id.is_some() => {
                 let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                if is_html_void_tag(&tag) {
+                    continue;
+                }
                 if skip_backlink_depth > 0 {
                     skip_backlink_depth -= 1;
                 } else {
@@ -1182,6 +1191,28 @@ fn is_skipped_tag(tag: &str) -> bool {
     matches!(
         tag,
         "script" | "style" | "button" | "iframe" | "audio" | "video" | "object" | "noscript"
+    )
+}
+
+/// HTML5 void elements have no closing tag when parsed leniently (`check_end_names = false`),
+/// so they must never increment/decrement nesting depth counters.
+fn is_html_void_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
     )
 }
 
@@ -1354,6 +1385,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                let is_void = is_html_void_tag(&tag);
                 if tag == "html" {
                     capture_doc_meta(&e, &mut doc_meta);
                 }
@@ -1376,19 +1408,27 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     continue;
                 }
                 if skip_depth > 0 {
-                    skip_depth += 1;
+                    if !is_void {
+                        skip_depth += 1;
+                    }
                     continue;
                 }
                 if is_skipped_tag(&tag) || is_hidden_element(&e) {
-                    skip_depth = 1;
+                    if !is_void {
+                        skip_depth = 1;
+                    }
                     continue;
                 }
                 if footnote_aside_depth > 0 {
-                    footnote_aside_depth += 1;
+                    if !is_void {
+                        footnote_aside_depth += 1;
+                    }
                     continue;
                 }
                 if noteref_depth > 0 {
-                    noteref_depth += 1;
+                    if !is_void {
+                        noteref_depth += 1;
+                    }
                     continue;
                 }
 
@@ -1418,7 +1458,9 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                 // Isolate Project Gutenberg `#pg-header` and `#pg-footer` boilerplate containers
                 // into dedicated sections so adjacent real text (Half Title / final chapter) stays intact.
                 if pg_boilerplate_depth > 0 {
-                    pg_boilerplate_depth += 1;
+                    if !is_void {
+                        pg_boilerplate_depth += 1;
+                    }
                 } else if let Some(pg_title) = pg_boilerplate_section_title(&tag, &e) {
                     flush_text_block(
                         &mut active_heading,
@@ -1508,7 +1550,7 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     matched_any_fragment = true;
                 }
 
-                if link_depth > 0 {
+                if link_depth > 0 && !is_void {
                     link_depth += 1;
                 }
 
@@ -1990,6 +2032,9 @@ fn parse_xhtml_sections<R: Read + std::io::Seek>(
             }
             Ok(Event::End(e)) => {
                 let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                if is_html_void_tag(&tag) {
+                    continue;
+                }
                 if tag == "head" {
                     in_head = false;
                     continue;
@@ -2615,7 +2660,10 @@ fn maybe_push_image<R: Read + std::io::Seek>(
     let alt = attr_value(e, "alt").unwrap_or_default();
 
     // Handle inline data:image/...;base64,... URIs directly instead of dropping them.
-    if trimmed_src.len() >= 5 && trimmed_src[..5].eq_ignore_ascii_case("data:") {
+    if trimmed_src
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+    {
         match decode_data_uri_image(trimmed_src) {
             Some((mime, img_bytes)) => {
                 *data_uri_seq += 1;
@@ -4222,6 +4270,78 @@ mod tests {
         assert!(
             !pg_ch_work.tree.iter().any(|n| n.title == "Half Title"),
             "should not mislabel a real chapter as Half Title"
+        );
+    }
+
+    #[test]
+    fn non_ascii_image_src_and_html5_void_tags_in_skipped_blocks_do_not_panic_or_swallow() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default();
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+            zw.start_file("OEBPS/content.opf", opts).unwrap();
+            zw.write_all(
+                r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Edge Cases</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="img1" href="表紙.svg" media-type="image/svg+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            zw.start_file("OEBPS/表紙.svg", opts).unwrap();
+            zw.write_all(
+                br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>"#,
+            )
+            .unwrap();
+            zw.start_file("OEBPS/c1.xhtml", opts).unwrap();
+            zw.write_all(
+                "<!DOCTYPE html><html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><head><title>Chapter 1</title></head><body>\
+                 <section id=\"pg-header\"><hr><p>PG header line<br>second line</p></section>\
+                 <div style=\"display:none\"><p>Hidden<br><img src=\"表紙.svg\"></p></div>\
+                 <img style=\"display:none\" src=\"表紙.svg\">\
+                 <h1>Chapter 1</h1>\
+                 <p>Opening paragraph with footnote<a epub:type=\"noteref\" href=\"#fn1\">1</a>.</p>\
+                 <p><img src=\"表紙.svg\" alt=\"Cover\"></p>\
+                 <aside epub:type=\"footnote\" id=\"fn1\"><p>Note line 1<br>Note line 2</p></aside>\
+                 <p>Closing paragraph must survive all void tags.</p>\
+                 </body></html>"
+                    .as_bytes(),
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        let work = EpubImporter.import(&buf.into_inner()).unwrap();
+        let all_text: String = work
+            .tree
+            .iter()
+            .flat_map(|n| n.blocks.iter())
+            .map(Block::plain_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            all_text.contains("Opening paragraph with footnote"),
+            "missing opening paragraph: {all_text}"
+        );
+        assert!(
+            all_text.contains("Note line 1"),
+            "footnote with unclosed <br> should parse cleanly: {all_text}"
+        );
+        assert!(
+            all_text.contains("Closing paragraph must survive all void tags."),
+            "content after void tags in skipped/footnote/pg-header blocks was swallowed: {all_text}"
+        );
+        assert!(
+            !all_text.contains("Hidden"),
+            "hidden div must stay skipped: {all_text}"
+        );
+        assert!(
+            work.assets.items.keys().any(|k| k.0.contains("表紙.svg")),
+            "non-ASCII image asset should be imported cleanly"
         );
     }
 }

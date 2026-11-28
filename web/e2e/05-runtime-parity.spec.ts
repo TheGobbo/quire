@@ -154,4 +154,42 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     );
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
   });
+
+  test('recovers automatically with a fresh MCP initialize after Native session expiry', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'local-native', 'Native session expiry recovery check');
+
+    const initSessionIds: string[] = [];
+    page.on('response', (resp) => {
+      if (resp.url().endsWith('/mcp') && resp.request().method() === 'POST') {
+        const body = resp.request().postData() ?? '';
+        const sid = resp.headers()['mcp-session-id'];
+        if (body.includes('"method":"initialize"') && sid) {
+          initSessionIds.push(sid);
+        }
+      }
+    });
+
+    await page.goto('/studio');
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    expect(initSessionIds.length).toBeGreaterThanOrEqual(1);
+    const firstSid = initSessionIds[initSessionIds.length - 1];
+
+    // Expire the active session directly on the Native server.
+    const delResp = await page.request.delete('/mcp', {
+      headers: { 'Mcp-Session-Id': firstSid },
+    });
+    expect(delResp.status()).toBe(200);
+
+    // Triggering a recoverable tool (import) must detect 404, re-run `initialize`, and succeed.
+    await page.getByTestId('input-import-epub').setInputFiles({
+      name: 'after-expiry.epub',
+      mimeType: 'application/epub+zip',
+      buffer: SAMPLE_EPUB,
+    });
+    await expect(page.getByTestId('project-title')).toHaveText('Parity Verification Book');
+    expect(initSessionIds.length).toBeGreaterThanOrEqual(2);
+    expect(initSessionIds[initSessionIds.length - 1]).not.toBe(firstSid);
+  });
 });

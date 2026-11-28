@@ -81,17 +81,20 @@ function extractHttpErrorMessage(raw: string, fallback: string): string {
 
 export class LocalHttpQuireClient implements QuireClient {
   private sessionId: string | null = null;
+  private initSessionPromise: Promise<void> | null = null;
   private memoryProfile: MemoryProfile = 'balanced';
   private maxCompilePagesOverride: number | null = null;
   private compiledPdfUrls = new Map<number, string>();
   private rpcSeq = 1;
   private readonly baseUrl: string;
   private readonly authToken?: string;
+  private readonly hasInitialInfo: boolean;
   public info: RuntimeInfo;
 
   constructor(baseUrl = '', initialInfo?: RawApiInfo, authToken?: string) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
     this.authToken = authToken;
+    this.hasInitialInfo = initialInfo !== undefined;
     this.info = this.mapRuntimeInfo(initialInfo);
   }
 
@@ -133,35 +136,65 @@ export class LocalHttpQuireClient implements QuireClient {
     return out;
   }
 
-  private async initializeSession(): Promise<void> {
-    this.sessionId = null;
-    await this.rpc('initialize', {
-      protocolVersion: '2025-03-26',
-      capabilities: {},
-      clientInfo: { name: 'quire-web-ui', version: this.info.version },
-    });
-    if (this.memoryProfile !== 'balanced') {
-      await this.applyMemoryProfile(this.memoryProfile).catch(() => {
-        // Older servers may not expose /api/memory-profile.
-      });
+  private initializeSession(expectedExpiredSid?: string | null): Promise<void> {
+    if (this.initSessionPromise) {
+      return this.initSessionPromise;
     }
-    if (this.maxCompilePagesOverride !== null) {
-      await this.applyCompileLimit(this.maxCompilePagesOverride).catch(() => {
-        // The server refused the override (e.g. --lan from a remote peer): fall back to its default.
-        this.maxCompilePagesOverride = null;
+    if (expectedExpiredSid !== undefined && this.sessionId !== expectedExpiredSid) {
+      // Another in-flight request already recovered a fresh session after our request expired.
+      return Promise.resolve();
+    }
+    const run = (async () => {
+      this.sessionId = null;
+      this.compiledPdfUrls.clear();
+      await this.rpc('initialize', {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'quire-web-ui', version: this.info.version },
       });
+      if (this.memoryProfile !== 'balanced') {
+        await this.applyMemoryProfile(this.memoryProfile, false).catch(() => {
+          // Older servers may not expose /api/memory-profile.
+        });
+      }
+      if (this.maxCompilePagesOverride !== null) {
+        await this.applyCompileLimit(this.maxCompilePagesOverride, false).catch(() => {
+          // The server refused the override (e.g. --lan from a remote peer): fall back to its default.
+          this.maxCompilePagesOverride = null;
+        });
+      }
+    })();
+    const tracked = run.finally(() => {
+      if (this.initSessionPromise === tracked) {
+        this.initSessionPromise = null;
+      }
+    });
+    this.initSessionPromise = tracked;
+    return tracked;
+  }
+
+  private async waitForSessionReady(): Promise<void> {
+    if (this.initSessionPromise) {
+      await this.initSessionPromise;
     }
   }
 
-  private async applyCompileLimit(maxPages: number | null): Promise<void> {
+  private async applyCompileLimit(maxPages: number | null, allowRetry = true): Promise<void> {
+    if (allowRetry) await this.waitForSessionReady();
     if (!this.sessionId) return;
+    const sentSid = this.sessionId;
     const resp = await fetch(`${this.baseUrl}/api/compile-limit`, {
       method: 'POST',
       headers: this.headers({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ max_pages: maxPages }),
     });
-    if (!resp.ok && resp.status !== 404) {
+    if (!resp.ok) {
       const raw = await resp.text().catch(() => resp.statusText);
+      if (resp.status === 404 && /session/i.test(raw) && allowRetry) {
+        await this.initializeSession(sentSid);
+        return this.applyCompileLimit(maxPages, false);
+      }
+      if (resp.status === 404) return;
       const detail = extractHttpErrorMessage(raw, resp.statusText);
       throw new Error(`Compile limit update failed (${resp.status}): ${detail}`);
     }
@@ -174,15 +207,22 @@ export class LocalHttpQuireClient implements QuireClient {
     this.maxCompilePagesOverride = maxPages;
   }
 
-  private async applyMemoryProfile(profile: MemoryProfile): Promise<void> {
+  private async applyMemoryProfile(profile: MemoryProfile, allowRetry = true): Promise<void> {
+    if (allowRetry) await this.waitForSessionReady();
     if (!this.sessionId) return;
+    const sentSid = this.sessionId;
     const resp = await fetch(`${this.baseUrl}/api/memory-profile`, {
       method: 'POST',
       headers: this.headers({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ profile }),
     });
-    if (!resp.ok && resp.status !== 404) {
+    if (!resp.ok) {
       const msg = await resp.text().catch(() => resp.statusText);
+      if (resp.status === 404 && /session/i.test(msg) && allowRetry) {
+        await this.initializeSession(sentSid);
+        return this.applyMemoryProfile(profile, false);
+      }
+      if (resp.status === 404) return;
       throw new Error(`Memory profile update failed (${resp.status}): ${msg}`);
     }
   }
@@ -193,20 +233,23 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async init(): Promise<RuntimeInfo> {
-    const infoResp = await fetch(`${this.baseUrl}/api/info`, {
-      headers: this.headers(),
-    });
-    if (!infoResp.ok) {
-      throw new Error(`Failed to reach Local Native server (/api/info: ${infoResp.status})`);
+    if (!this.hasInitialInfo) {
+      const infoResp = await fetch(`${this.baseUrl}/api/info`, {
+        headers: this.headers(),
+      });
+      if (!infoResp.ok) {
+        throw new Error(`Failed to reach Local Native server (/api/info: ${infoResp.status})`);
+      }
+      const rawInfo = (await infoResp.json()) as RawApiInfo;
+      this.info = this.mapRuntimeInfo(rawInfo);
     }
-    const rawInfo = (await infoResp.json()) as RawApiInfo;
-    this.info = this.mapRuntimeInfo(rawInfo);
 
     await this.initializeSession();
     return this.info;
   }
 
   async dispose(): Promise<void> {
+    this.compiledPdfUrls.clear();
     if (!this.sessionId) return;
     const sid = this.sessionId;
     this.sessionId = null;
@@ -224,7 +267,14 @@ export class LocalHttpQuireClient implements QuireClient {
   private async rpc(
     method: string,
     params?: Record<string, unknown>,
-  ): Promise<{ response: JsonRpcResponse; sessionExpired?: false } | { sessionExpired: true }> {
+  ): Promise<
+    | { response: JsonRpcResponse; sessionExpired?: false }
+    | { sessionExpired: true; expiredSessionId: string | null }
+  > {
+    if (method !== 'initialize') {
+      await this.waitForSessionReady();
+    }
+    const sentSid = this.sessionId;
     const id = this.rpcSeq++;
     const resp = await fetch(`${this.baseUrl}/mcp`, {
       method: 'POST',
@@ -238,7 +288,7 @@ export class LocalHttpQuireClient implements QuireClient {
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');
       if (resp.status === 404 && /session/i.test(errText) && method !== 'initialize') {
-        return { sessionExpired: true };
+        return { sessionExpired: true, expiredSessionId: sentSid };
       }
       const detail = extractHttpErrorMessage(errText, resp.statusText);
       throw new Error(`HTTP ${resp.status}: ${detail}`);
@@ -250,11 +300,61 @@ export class LocalHttpQuireClient implements QuireClient {
     return { response: data };
   }
 
+  private invalidateCompiledUrlsForTool(name: string, args: Record<string, unknown>): void {
+    switch (name) {
+      case 'import_source':
+      case 'organize_literary':
+      case 'set_physical_splits':
+      case 'undo':
+      case 'redo':
+      case 'configure_image':
+        this.compiledPdfUrls.clear();
+        break;
+      case 'project_archive':
+        if (args.action === 'load') this.compiledPdfUrls.clear();
+        break;
+      case 'bookshelf':
+        if (args.action === 'open') this.compiledPdfUrls.clear();
+        break;
+      case 'edit_text':
+        if (!args.dry_run) this.compiledPdfUrls.clear();
+        break;
+      case 'local_assets':
+        if (args.action !== 'list') this.compiledPdfUrls.clear();
+        break;
+      case 'set_typography': {
+        const volId = typeof args.volume_id === 'number' ? args.volume_id : null;
+        if (volId !== null) this.compiledPdfUrls.delete(volId);
+        else this.compiledPdfUrls.clear();
+        break;
+      }
+      case 'set_imposition': {
+        const patch = args.patch as Record<string, unknown> | undefined;
+        if (patch && patch.page_direction !== undefined) {
+          const volId = typeof args.volume_id === 'number' ? args.volume_id : null;
+          if (volId !== null) this.compiledPdfUrls.delete(volId);
+          else this.compiledPdfUrls.clear();
+        }
+        break;
+      }
+      case 'nudge_trailing_pages': {
+        if (!args.dry_run) {
+          const volId = typeof args.volume_id === 'number' ? args.volume_id : null;
+          if (volId !== null) this.compiledPdfUrls.delete(volId);
+          else this.compiledPdfUrls.clear();
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
   private async callTool<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
     let outcome = await this.rpc('tools/call', { name, arguments: args });
     if (outcome.sessionExpired) {
       // Re-establish a clean MCP session immediately so this tab never stays wedged on HTTP 404.
-      await this.initializeSession();
+      await this.initializeSession(outcome.expiredSessionId);
       if (isRecoverableTool(name, args)) {
         outcome = await this.rpc('tools/call', { name, arguments: args });
         if (outcome.sessionExpired) {
@@ -269,6 +369,7 @@ export class LocalHttpQuireClient implements QuireClient {
     if (resp.result?.isError) {
       throw new Error(text || `Tool '${name}' failed`);
     }
+    this.invalidateCompiledUrlsForTool(name, args);
     if (!text) return undefined as T;
     return JSON.parse(text) as T;
   }
@@ -588,12 +689,18 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async toggleNodeExcluded(nodeId: number): Promise<boolean> {
+    await this.waitForSessionReady();
+    const sentSid = this.sessionId;
     const resp = await fetch(`${this.baseUrl}/api/structure/toggle-exclude`, {
       method: 'POST',
       headers: this.headers({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ node_id: nodeId }),
     });
     const text = await resp.text();
+    if (resp.status === 404 && /session/i.test(text)) {
+      await this.initializeSession(sentSid);
+      throw new Error('Local Quire session expired or server restarted');
+    }
     let payload: { excluded?: boolean; error?: string } = {};
     try {
       payload = JSON.parse(text) as { excluded?: boolean; error?: string };
@@ -603,6 +710,7 @@ export class LocalHttpQuireClient implements QuireClient {
     if (!resp.ok) {
       throw new Error(payload.error || text || `HTTP ${resp.status}`);
     }
+    this.compiledPdfUrls.clear();
     return Boolean(payload.excluded);
   }
 
@@ -610,6 +718,8 @@ export class LocalHttpQuireClient implements QuireClient {
     volumeId: number,
     opts: { nodeId?: number; page: number; imposedSheet: boolean },
   ): Promise<Uint8Array> {
+    await this.waitForSessionReady();
+    const sentSid = this.sessionId;
     const resp = await fetch(`${this.baseUrl}/api/test-print`, {
       method: 'POST',
       headers: this.headers({ 'Content-Type': 'application/json' }),
@@ -622,6 +732,10 @@ export class LocalHttpQuireClient implements QuireClient {
     });
     if (!resp.ok) {
       const raw = await resp.text().catch(() => resp.statusText);
+      if (resp.status === 404 && /session/i.test(raw)) {
+        await this.initializeSession(sentSid);
+        throw new Error('Local Quire session expired or server restarted');
+      }
       throw new Error(extractHttpErrorMessage(raw, `Test print failed (${resp.status})`));
     }
     return new Uint8Array(await resp.arrayBuffer());

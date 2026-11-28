@@ -1211,8 +1211,13 @@ pub fn compile_document_with_library_limits(
         }
     }
 
-    let (virtual_files, prepared_assets, bad_assets) =
-        prepare_virtual_assets(&work.assets, extra_assets, image_overrides, None);
+    let needed_assets = collect_book_needed_assets(book, &nodes);
+    let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets(
+        &work.assets,
+        extra_assets,
+        image_overrides,
+        Some(&needed_assets),
+    );
 
     let markup = generate_typst_source_with_options(
         work,
@@ -1746,6 +1751,9 @@ fn prepare_virtual_assets(
 
     for store in [work_assets, extra_assets] {
         for (id, asset) in &store.items {
+            if prepared.contains_key(id) || bad_assets.contains_key(id) {
+                continue;
+            }
             if let Some(allowed) = filter
                 && !allowed.contains(id)
             {
@@ -1778,6 +1786,44 @@ fn prepare_virtual_assets(
         }
     }
     (virtual_files, prepared, bad_assets)
+}
+
+fn collect_book_needed_assets(book: &PhysicalBook, nodes: &[&LiteraryNode]) -> HashSet<AssetId> {
+    let mut ids = HashSet::new();
+    let layout = &book.layout;
+    if layout.include_title_page
+        && let Some(ref tp) = layout.title_page_asset
+    {
+        ids.insert(tp.clone());
+    }
+    if layout.include_end_page
+        && let Some(ref ep) = layout.end_page_asset
+    {
+        ids.insert(ep.clone());
+    }
+    for asset_id in layout.divider_page_assets.values() {
+        ids.insert(asset_id.clone());
+    }
+    if let Some(ref orn) = layout.scene_break_asset {
+        ids.insert(orn.clone());
+    }
+    if let DropCapStyle::WoodcutImages {
+        assets_by_letter, ..
+    } = &layout.drop_cap
+    {
+        for id in assets_by_letter.values() {
+            ids.insert(id.clone());
+        }
+    }
+    for node in nodes {
+        if let Some(ov) = layout.chapter_overrides.get(&node.id)
+            && let Some(ref dc) = ov.drop_cap_asset
+        {
+            ids.insert(dc.clone());
+        }
+        collect_block_assets(&node.blocks, &mut ids);
+    }
+    ids
 }
 
 fn collect_needed_assets(node: &LiteraryNode, layout: &LayoutSpec) -> HashSet<AssetId> {
@@ -3846,5 +3892,39 @@ mod tests {
                 "zh-HK stack should prioritize Noto Serif CJK HK + Ext-B fallback: {hk_expr}"
             );
         }
+    }
+
+    #[test]
+    fn prepare_virtual_assets_respects_filter_and_work_asset_precedence() {
+        let mut work_assets = AssetStore::default();
+        let mut extra_assets = AssetStore::default();
+        let work_svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>"#;
+        let extra_svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="99" height="99"></svg>"#;
+
+        let shared_id = work_assets.insert("shared-fig", "image/svg+xml", work_svg.to_vec());
+        extra_assets.insert("shared-fig", "image/svg+xml", extra_svg.to_vec());
+        let unused_corrupt_id =
+            work_assets.insert("other-vol-bad", "image/png", b"not-a-valid-png".to_vec());
+        let extra_only_id = extra_assets.insert("ornament-1", "image/svg+xml", extra_svg.to_vec());
+
+        let mut filter = HashSet::new();
+        filter.insert(shared_id.clone());
+        filter.insert(extra_only_id.clone());
+
+        let (vfiles, prepared, bad) =
+            prepare_virtual_assets(&work_assets, &extra_assets, &BTreeMap::new(), Some(&filter));
+
+        assert!(
+            !bad.contains_key(&unused_corrupt_id),
+            "filtered-out assets in other volumes must not be decoded or flagged as bad"
+        );
+        assert!(prepared.contains_key(&shared_id));
+        assert!(prepared.contains_key(&extra_only_id));
+        let shared_bytes = &vfiles[&prepared[&shared_id].vpath];
+        assert_eq!(
+            shared_bytes.as_slice(),
+            work_svg,
+            "work_assets must take precedence over extra_assets, matching QuireSession::get_asset"
+        );
     }
 }

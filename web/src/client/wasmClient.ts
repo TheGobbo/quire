@@ -179,7 +179,12 @@ export class WasmWorkerQuireClient implements QuireClient {
     this.worker?.terminate();
     this.worker = null;
     this.initPromise = null;
+    const err = new Error('WASM worker disposed');
+    for (const entry of this.pending.values()) {
+      entry.reject(err);
+    }
     this.pending.clear();
+    this.fatalListeners.clear();
   }
 
   private rawCall<T>(
