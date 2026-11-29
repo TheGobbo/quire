@@ -13,7 +13,7 @@ import {
 } from '@/ui/icons';
 import { useEffect, useState } from 'react';
 import { useI18n } from '@/i18n';
-import { type CanvasViewMode, useStudio } from '@/state/studioStore';
+import { type CanvasViewMode, useStudioShallow } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
 import { QButton, QDialog, QSegmentedControl } from '@/ui';
 import styles from './studio.module.css';
@@ -24,8 +24,18 @@ import styles from './studio.module.css';
  */
 export function TopBarStart({ bare = false }: { bare?: boolean }) {
   const { t } = useI18n();
-  const { structure, leftPaneOpen, setLeftPaneOpen, undo, redo, requestCloseProject } =
-    useStudio();
+  const { hasStructure, title, undoDepth, redoDepth, leftPaneOpen, setLeftPaneOpen, undo, redo, requestCloseProject } =
+    useStudioShallow((s) => ({
+      hasStructure: s.structure !== null,
+      title: s.structure?.title,
+      undoDepth: s.structure?.undo_depth ?? 0,
+      redoDepth: s.structure?.redo_depth ?? 0,
+      leftPaneOpen: s.leftPaneOpen,
+      setLeftPaneOpen: s.setLeftPaneOpen,
+      undo: s.undo,
+      redo: s.redo,
+      requestCloseProject: s.requestCloseProject,
+    }));
 
   // Keyboard shortcuts: Ctrl/Cmd+Z for Undo, Ctrl/Cmd+Shift+Z or Ctrl+Y for Redo.
   useEffect(() => {
@@ -36,12 +46,12 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
       const key = e.key.toLowerCase();
       if (key === 'z' && !e.shiftKey) {
-        if ((structure?.undo_depth ?? 0) > 0) {
+        if (undoDepth > 0) {
           e.preventDefault();
           void undo();
         }
       } else if ((key === 'z' && e.shiftKey) || key === 'y') {
-        if ((structure?.redo_depth ?? 0) > 0) {
+        if (redoDepth > 0) {
           e.preventDefault();
           void redo();
         }
@@ -49,11 +59,11 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [bare, structure?.undo_depth, structure?.redo_depth, undo, redo]);
+  }, [bare, undoDepth, redoDepth, undo, redo]);
 
   return (
     <div className={`${styles.topGroup} ${styles.topGroupStart}`}>
-      {!bare && structure && (
+      {!bare && hasStructure && (
         <QButton
           variant="ghost"
           size="xs"
@@ -74,9 +84,9 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
           ariaLabel={t('pane.collapse')}
           title={t('tip.leftPane')}
           testId="toggle-left-pane"
-          active={leftPaneOpen && Boolean(structure)}
-          pressed={leftPaneOpen && Boolean(structure)}
-          disabled={!structure}
+          active={leftPaneOpen && hasStructure}
+          pressed={leftPaneOpen && hasStructure}
+          disabled={!hasStructure}
           onClick={() => setLeftPaneOpen(!leftPaneOpen)}
         />
       )}
@@ -86,8 +96,8 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
         </span>
       )}
       {!bare && (
-        <span className={styles.projectTitle} data-testid="project-title" title={structure?.title}>
-          {structure?.title ?? t('app.name')}
+        <span className={styles.projectTitle} data-testid="project-title" title={title}>
+          {title ?? t('app.name')}
         </span>
       )}
       {!bare && (
@@ -97,8 +107,8 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
             size="xs"
             icon={<Undo2 size={14} />}
             ariaLabel={t('topbar.undo')}
-            title={`${t('topbar.undo')} (${structure?.undo_depth ?? 0})`}
-            disabled={!structure || structure.undo_depth === 0}
+            title={`${t('topbar.undo')} (${undoDepth})`}
+            disabled={!hasStructure || undoDepth === 0}
             testId="btn-undo"
             onClick={undo}
           />
@@ -107,8 +117,8 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
             size="xs"
             icon={<Redo2 size={14} />}
             ariaLabel={t('topbar.redo')}
-            title={`${t('topbar.redo')} (${structure?.redo_depth ?? 0})`}
-            disabled={!structure || structure.redo_depth === 0}
+            title={`${t('topbar.redo')} (${redoDepth})`}
+            disabled={!hasStructure || redoDepth === 0}
             testId="btn-redo"
             onClick={redo}
           />
@@ -127,23 +137,32 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
   const { t } = useI18n();
   const { resolved, toggle } = useTheme();
   const {
-    runtime,
-    structure,
-    isPdfProject,
+    canShutdown,
+    hasStructure,
+    canEditText,
     canvasView,
     switchCanvasView,
     setSettingsOpen,
     setCommandPaletteOpen,
     shutdownLocalServer,
     busyLabel,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    canShutdown: s.runtime?.capabilities.canShutdown ?? false,
+    hasStructure: s.structure !== null,
+    canEditText: s.capabilities.can_edit_text,
+    canvasView: s.canvasView,
+    switchCanvasView: s.switchCanvasView,
+    setSettingsOpen: s.setSettingsOpen,
+    setCommandPaletteOpen: s.setCommandPaletteOpen,
+    shutdownLocalServer: s.shutdownLocalServer,
+    busyLabel: s.busyLabel,
+  }));
   const [quitOpen, setQuitOpen] = useState(false);
 
   // Workflow order, matching the ribbon tabs they pair with (Edit, Typeset, Impose).
   const viewOptions = [
-    ...(isPdfProject
-      ? []
-      : [
+    ...(canEditText
+      ? [
           {
             value: 'edit' as const,
             label: t('topbar.viewEdit'),
@@ -151,7 +170,8 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
             title: t('tip.viewEdit'),
             testId: 'view-mode-edit',
           },
-        ]),
+        ]
+      : []),
     {
       value: 'spread' as const,
       label: t('topbar.viewSpread'),
@@ -171,7 +191,7 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
   return (
     <>
       <div className={`${styles.topGroup} ${styles.topGroupEnd}`}>
-        {!bare && structure && (
+        {!bare && hasStructure && (
           <QSegmentedControl<CanvasViewMode>
             ariaLabel="Canvas view"
             value={canvasView}
@@ -216,7 +236,7 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
         >
           <span className={styles.settingsLabel}>{t('topbar.settings')}</span>
         </QButton>
-        {runtime?.capabilities.canShutdown && (
+        {canShutdown && (
           <QButton
             variant="danger"
             size="xs"

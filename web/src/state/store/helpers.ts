@@ -1,0 +1,619 @@
+import type { ProblemEntry } from '@/client/diagnosticReport';
+import type {
+  ChapterOverride,
+  ChapterView,
+  ImpositionPatch,
+  MemoryProfile,
+  PhysicalSplitSpec,
+  ProjectCapabilities,
+  QuireClient,
+  StructureReport,
+  TypographyPatch,
+  VolumeEstimate,
+  VolumeSettingsView,
+} from '@/client/types';
+import type { StorageLike } from './types';
+
+/** Bundled public-domain 1910 tutorial book (George Haven Putnam / Robert Gaston Herbert). */
+export const TUTORIAL_BOOK_URL = '/samples/little-gingerbread-man.epub';
+export const TUTORIAL_BOOK_COVER_URL = '/samples/little-gingerbread-man-cover.jpg';
+/** Must match the STEP table in features/panels/tourSteps.ts. */
+export const TUTORIAL_STEP_COUNT = 11;
+/** Problems kept in the in-memory Diagnostics log. */
+export const MAX_PROBLEMS = 50;
+/** Mirrors the engine's MAX_UNDO_DEPTH so locally tracked undo depth never overshoots it. */
+export const ENGINE_MAX_UNDO_DEPTH = 30;
+
+const RIBBON_COLLAPSED_KEY = 'quire.ribbonCollapsed';
+const MEMORY_PROFILE_KEY = 'quire.memoryProfile';
+const COMPILE_LIMIT_KEY = 'quire.maxCompilePagesOverride';
+const SHOW_PRINT_GUIDES_KEY = 'quire.showPrintGuides';
+const PROBLEM_LOG_KEY = 'quire.problemLog';
+
+export const EMPTY_CAPABILITIES: ProjectCapabilities = {
+  can_edit_structure: false,
+  can_edit_text: false,
+  can_typeset: false,
+  can_impose: false,
+  can_configure_images: false,
+  can_split_volumes: false,
+  can_preview_chapter: false,
+  can_nudge_trailing_pages: false,
+};
+
+export function deriveCapabilities(report: StructureReport | null): ProjectCapabilities {
+  if (!report) return EMPTY_CAPABILITIES;
+  if (report.capabilities) return report.capabilities;
+  const isPdf = report.source_kind === 'pdf';
+  return {
+    can_edit_structure: !isPdf,
+    can_edit_text: !isPdf,
+    can_typeset: !isPdf,
+    can_impose: true,
+    can_configure_images: !isPdf,
+    can_split_volumes: !isPdf,
+    can_preview_chapter: !isPdf,
+    can_nudge_trailing_pages: !isPdf,
+  };
+}
+
+/** Keeps `structure`, `isPdfProject`, and `capabilities` strictly in lockstep on every write. */
+export function structureSlicePatch(report: StructureReport | null) {
+  return {
+    structure: report,
+    isPdfProject: report?.source_kind === 'pdf',
+    capabilities: deriveCapabilities(report),
+  };
+}
+
+export function readShowPrintGuides(storage: StorageLike | null): boolean {
+  try {
+    const raw = storage?.getItem(SHOW_PRINT_GUIDES_KEY);
+    if (raw === '0' || raw === 'false') return false;
+  } catch {
+    // Ignore storage unavailability.
+  }
+  return true;
+}
+
+export function writeShowPrintGuides(storage: StorageLike | null, show: boolean) {
+  try {
+    storage?.setItem(SHOW_PRINT_GUIDES_KEY, show ? '1' : '0');
+  } catch {
+    // Ignore storage unavailability.
+  }
+}
+
+export function readCompileLimitOverride(storage: StorageLike | null): number | null {
+  try {
+    const raw = storage?.getItem(COMPILE_LIMIT_KEY);
+    if (raw === null || raw === undefined || raw === '' || raw === 'default') return null;
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed >= 0) return parsed;
+  } catch {
+    // Ignore storage unavailability.
+  }
+  return null;
+}
+
+export function writeCompileLimitOverride(storage: StorageLike | null, limit: number | null) {
+  try {
+    if (limit === null) {
+      storage?.removeItem(COMPILE_LIMIT_KEY);
+    } else {
+      storage?.setItem(COMPILE_LIMIT_KEY, String(limit));
+    }
+  } catch {
+    // Ignore storage unavailability.
+  }
+}
+
+export function readMemoryProfile(storage: StorageLike | null): MemoryProfile {
+  try {
+    const raw = storage?.getItem(MEMORY_PROFILE_KEY);
+    if (raw === 'low_memory' || raw === 'balanced' || raw === 'fast') return raw;
+  } catch {
+    // Ignore storage unavailability.
+  }
+  return 'balanced';
+}
+
+export function writeMemoryProfile(storage: StorageLike | null, profile: MemoryProfile) {
+  try {
+    storage?.setItem(MEMORY_PROFILE_KEY, profile);
+  } catch {
+    // Ignore storage unavailability.
+  }
+}
+
+export function readStoredProblems(storage: StorageLike | null): ProblemEntry[] {
+  try {
+    const raw = storage?.getItem(PROBLEM_LOG_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.slice(0, MAX_PROBLEMS) as ProblemEntry[];
+  } catch {
+    return [];
+  }
+}
+
+export function writeStoredProblems(storage: StorageLike | null, entries: ProblemEntry[]) {
+  try {
+    storage?.setItem(PROBLEM_LOG_KEY, JSON.stringify(entries.slice(0, MAX_PROBLEMS)));
+  } catch {
+    // Ignore storage unavailability.
+  }
+}
+
+export function readRibbonCollapsed(storage: StorageLike | null): boolean {
+  try {
+    return storage?.getItem(RIBBON_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function writeRibbonCollapsed(storage: StorageLike | null, collapsed: boolean) {
+  try {
+    storage?.setItem(RIBBON_COLLAPSED_KEY, collapsed ? '1' : '0');
+  } catch {
+    // Storage unavailable (private mode, blocked site data): keep in-memory state only.
+  }
+}
+
+export function triggerBrowserDownload(bytes: Uint8Array, filename: string, mime: string) {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return;
+  const copy = new Uint8Array(bytes);
+  const blob = new Blob([copy], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  globalThis.setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+export function slugFile(title: string, suffix: string): string {
+  const slug = title
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return `${slug || 'quire'}-${suffix}`;
+}
+
+export function sheetSizeSlug(imp?: { sheet_width_mm: number; sheet_height_mm: number }): string {
+  if (!imp) return 'a4';
+  const w = imp.sheet_width_mm;
+  const h = imp.sheet_height_mm;
+  const near = (a: number, b: number) => Math.abs(a - b) < 0.6;
+  if (near(w, 297) && near(h, 210)) return 'a4';
+  if (near(w, 210) && near(h, 297)) return 'a4-portrait';
+  if (near(w, 279.4) && near(h, 215.9)) return 'letter';
+  if (near(w, 215.9) && near(h, 279.4)) return 'letter-portrait';
+  if (near(w, 355.6) && near(h, 215.9)) return 'legal';
+  if (near(w, 215.9) && near(h, 355.6)) return 'legal-portrait';
+  if (near(w, 420) && near(h, 297)) return 'a3';
+  if (near(w, 297) && near(h, 420)) return 'a3-portrait';
+  if (near(w, 431.8) && near(h, 279.4)) return 'tabloid';
+  if (near(w, 279.4) && near(h, 431.8)) return 'tabloid-portrait';
+  return `${Math.round(w)}x${Math.round(h)}mm`;
+}
+
+/** Reads a chapter's first `count` blocks in reads of at most 200, the engine's cap per read. */
+export async function readChapterBlocks(
+  client: QuireClient,
+  nodeId: number,
+  count: number,
+): Promise<ChapterView> {
+  let merged = await client.readChapter(nodeId, 0, Math.min(200, count));
+  while (merged.blocks.length < count && merged.blocks.length < merged.total_blocks) {
+    const chunk = await client.readChapter(
+      nodeId,
+      merged.blocks.length,
+      Math.min(200, count - merged.blocks.length),
+    );
+    if (chunk.blocks.length === 0) break;
+    merged = { ...chunk, blocks: [...merged.blocks, ...chunk.blocks] };
+  }
+  return merged;
+}
+
+export function findFirstLeafNodeId(nodes: StructureReport['tree']): number | null {
+  for (const n of nodes) {
+    if (n.block_count > 0 || n.children.length === 0) return n.id;
+    const child = findFirstLeafNodeId(n.children);
+    if (child !== null) return child;
+  }
+  return null;
+}
+
+export function isDownloadPathname(pathname: string): boolean {
+  return pathname === '/download' || pathname.startsWith('/download/');
+}
+
+export function imposedFilenameSuffix(
+  volumeId: number,
+  imp?: {
+    sheet_width_mm: number;
+    sheet_height_mm: number;
+    format?: string;
+    duplex_mode?: string;
+  },
+): string {
+  const parts = [`vol${volumeId}`, 'imposed'];
+  if (imp?.format && imp.format !== 'folio') {
+    parts.push(imp.format);
+  }
+  if (imp?.duplex_mode && imp.duplex_mode !== 'duplex') {
+    const modeSlug =
+      imp.duplex_mode === 'manual_duplex'
+        ? 'manual'
+        : imp.duplex_mode === 'fronts_only'
+          ? 'fronts'
+          : imp.duplex_mode === 'backs_only'
+            ? 'backs'
+            : imp.duplex_mode;
+    parts.push(modeSlug);
+  }
+  parts.push(sheetSizeSlug(imp));
+  return `${parts.join('-')}.pdf`;
+}
+
+/** A physical-book spec that keeps a volume's own title, subtitle and author line. */
+export function volumeSpec(
+  v: VolumeEstimate,
+  nodeIds: number[],
+  subtitleOverride?: string,
+): PhysicalSplitSpec {
+  return {
+    title: v.title,
+    subtitle: subtitleOverride ?? v.subtitle ?? undefined,
+    author_line: v.author_line ?? undefined,
+    node_ids: nodeIds,
+  };
+}
+
+/**
+ * Classifies a dropped file by extension and first-1KB magic bytes so extensionless PDFs
+ * route consistently across WASM and Native while ZIP/EPUB archives containing stored PDFs
+ * never misroute to PDF import.
+ */
+export function sniffDroppedFileKind(
+  fileName: string,
+  head: Uint8Array,
+): 'archive' | 'pdf' | 'epub' {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.quire')) return 'archive';
+  const isZip =
+    head.length >= 4 &&
+    head[0] === 0x50 &&
+    head[1] === 0x4b &&
+    (head[2] === 0x03 || head[2] === 0x05 || head[2] === 0x07);
+  let hasPdfMagic = false;
+  if (!isZip) {
+    for (let i = 0; i + 5 <= head.length; i++) {
+      if (
+        head[i] === 0x25 &&
+        head[i + 1] === 0x50 &&
+        head[i + 2] === 0x44 &&
+        head[i + 3] === 0x46 &&
+        head[i + 4] === 0x2d
+      ) {
+        hasPdfMagic = true;
+        break;
+      }
+    }
+  }
+  if (!isZip && (lower.endsWith('.pdf') || hasPdfMagic)) return 'pdf';
+  return 'epub';
+}
+
+export function mergeTypographyPatch(
+  base: TypographyPatch,
+  incoming: TypographyPatch,
+): TypographyPatch {
+  const merged: TypographyPatch = { ...base, ...incoming };
+  if (base.toc || incoming.toc) {
+    merged.toc = { ...(base.toc ?? {}), ...(incoming.toc ?? {}) };
+  }
+  // The engine clears before applying overrides: a later clear wipes earlier queued overrides,
+  // while overrides queued after a clear still apply on top of it.
+  if (base.clear_chapter_overrides) merged.clear_chapter_overrides = true;
+  if (incoming.clear_chapter_overrides) {
+    merged.clear_chapter_overrides = true;
+    if (incoming.chapter_overrides) {
+      merged.chapter_overrides = { ...incoming.chapter_overrides };
+    } else {
+      delete merged.chapter_overrides;
+    }
+  } else if (base.chapter_overrides || incoming.chapter_overrides) {
+    const nextOverrides: Record<string, Partial<ChapterOverride> | null> = {
+      ...(base.chapter_overrides ?? {}),
+    };
+    for (const [nodeKey, incVal] of Object.entries(incoming.chapter_overrides ?? {})) {
+      if (incVal === null) {
+        nextOverrides[nodeKey] = null;
+      } else {
+        const prevVal = nextOverrides[nodeKey];
+        // After a queued removal (null), the override restarts from defaults, as it would
+        // have had the two patches reached the engine one by one.
+        nextOverrides[nodeKey] =
+          prevVal === null
+            ? { leading_delta_pt: 0, tracking_em: 0, drop_cap_asset: null, ...incVal }
+            : prevVal
+              ? { ...prevVal, ...incVal }
+              : { ...incVal };
+      }
+    }
+    merged.chapter_overrides = nextOverrides;
+  }
+  if (base.keep_with_next_blocks || incoming.keep_with_next_blocks) {
+    merged.keep_with_next_blocks = {
+      ...(base.keep_with_next_blocks ?? {}),
+      ...(incoming.keep_with_next_blocks ?? {}),
+    };
+  }
+  if (base.divider_page_assets || incoming.divider_page_assets) {
+    merged.divider_page_assets = {
+      ...(base.divider_page_assets ?? {}),
+      ...(incoming.divider_page_assets ?? {}),
+    };
+  }
+  return merged;
+}
+
+export function applyOptimisticTypography(
+  cur: VolumeSettingsView,
+  patch: TypographyPatch,
+): VolumeSettingsView {
+  const nextLayout = { ...cur.layout };
+  const nextToc = { ...cur.toc };
+  const nextImp = { ...cur.imposition };
+  let nextTitle = cur.title;
+  let nextSubtitle = cur.subtitle;
+  let nextAuthor = cur.author_line;
+
+  if (patch.title !== undefined && patch.title.trim()) nextTitle = patch.title.trim();
+  if (patch.subtitle !== undefined) nextSubtitle = patch.subtitle?.trim() || null;
+  if (patch.author_line !== undefined) nextAuthor = patch.author_line?.trim() || null;
+
+  if (patch.trim_width_mm !== undefined) nextLayout.trim_width_mm = patch.trim_width_mm;
+  if (patch.trim_height_mm !== undefined) nextLayout.trim_height_mm = patch.trim_height_mm;
+  if (patch.margin_inner_mm !== undefined) nextLayout.margin_inner_mm = patch.margin_inner_mm;
+  if (patch.margin_outer_mm !== undefined) nextLayout.margin_outer_mm = patch.margin_outer_mm;
+  if (patch.margin_top_mm !== undefined) nextLayout.margin_top_mm = patch.margin_top_mm;
+  if (patch.margin_bottom_mm !== undefined) nextLayout.margin_bottom_mm = patch.margin_bottom_mm;
+  if (patch.font_family !== undefined) nextLayout.font_family = patch.font_family;
+  if (patch.font_size_pt !== undefined) nextLayout.font_size_pt = patch.font_size_pt;
+  if (patch.leading_pt !== undefined) nextLayout.leading_pt = patch.leading_pt;
+  if (patch.indent_em !== undefined) nextLayout.indent_em = patch.indent_em;
+  if (patch.text_direction !== undefined) nextLayout.text_direction = patch.text_direction;
+  if (patch.page_direction !== undefined) {
+    nextLayout.page_direction = patch.page_direction;
+    nextImp.page_direction = patch.page_direction;
+  }
+  if (patch.chapter_start !== undefined) nextLayout.chapter_start = patch.chapter_start;
+  if (patch.chapter_break_space_mm !== undefined) {
+    nextLayout.chapter_break_space_mm = patch.chapter_break_space_mm;
+  }
+  if (patch.chapter_top_space_mm !== undefined) {
+    nextLayout.chapter_top_space_mm = patch.chapter_top_space_mm;
+  }
+  if (patch.chapter_heading_style !== undefined) {
+    nextLayout.chapter_heading_style = patch.chapter_heading_style;
+  }
+  if (patch.include_title_page !== undefined) {
+    nextLayout.include_title_page = patch.include_title_page;
+  }
+  if (patch.justify !== undefined) nextLayout.justify = patch.justify;
+  if (patch.hyphenate !== undefined) nextLayout.hyphenate = patch.hyphenate;
+  if (patch.widow_orphan_control !== undefined) {
+    nextLayout.widow_orphan_control = patch.widow_orphan_control;
+  }
+  if (patch.running_headers !== undefined) nextLayout.running_headers = patch.running_headers;
+  if (patch.folio_position !== undefined) nextLayout.folio_position = patch.folio_position;
+  if (patch.include_toc !== undefined) nextToc.enabled = patch.include_toc;
+  if (patch.toc) {
+    if (patch.toc.enabled !== undefined) nextToc.enabled = patch.toc.enabled;
+    if (patch.toc.title !== undefined) nextToc.title = patch.toc.title;
+    if (patch.toc.style !== undefined) nextToc.style = patch.toc.style;
+    if (patch.toc.depth !== undefined) nextToc.depth = patch.toc.depth;
+  }
+  if (patch.scene_break_glyph !== undefined) nextLayout.scene_break_glyph = patch.scene_break_glyph;
+  if (patch.scene_break_asset !== undefined) nextLayout.scene_break_asset = patch.scene_break_asset;
+  if (patch.scene_break_height_mm !== undefined) {
+    nextLayout.scene_break_height_mm = patch.scene_break_height_mm;
+  }
+  if (patch.title_page_asset !== undefined) nextLayout.title_page_asset = patch.title_page_asset;
+  if (patch.divider_page_assets) {
+    const nextDivs = { ...(nextLayout.divider_page_assets ?? {}) };
+    for (const [k, v] of Object.entries(patch.divider_page_assets)) {
+      if (v === null) delete nextDivs[k];
+      else nextDivs[k] = v;
+    }
+    nextLayout.divider_page_assets = nextDivs;
+  }
+  if (patch.include_end_page !== undefined) nextLayout.include_end_page = patch.include_end_page;
+  if (patch.end_page_title !== undefined) nextLayout.end_page_title = patch.end_page_title;
+  if (patch.end_page_subtitle !== undefined) nextLayout.end_page_subtitle = patch.end_page_subtitle;
+  if (patch.end_page_asset !== undefined) nextLayout.end_page_asset = patch.end_page_asset;
+  if (patch.drop_cap !== undefined) nextLayout.drop_cap = patch.drop_cap;
+  if (patch.clear_chapter_overrides) {
+    nextLayout.chapter_overrides = {};
+  }
+  if (patch.chapter_overrides) {
+    const nextOverrides: Record<string, ChapterOverride> = { ...nextLayout.chapter_overrides };
+    for (const [k, v] of Object.entries(patch.chapter_overrides)) {
+      if (v === null) {
+        delete nextOverrides[k];
+      } else {
+        const curOv = nextOverrides[k] ?? { leading_delta_pt: 0, tracking_em: 0 };
+        nextOverrides[k] = { ...curOv, ...v };
+      }
+    }
+    nextLayout.chapter_overrides = nextOverrides;
+  }
+  if (patch.keep_with_next_blocks) {
+    const nextKwn = { ...(nextLayout.keep_with_next_blocks ?? {}) };
+    for (const [k, v] of Object.entries(patch.keep_with_next_blocks)) {
+      if (!v || v.length === 0) delete nextKwn[k];
+      else nextKwn[k] = v;
+    }
+    nextLayout.keep_with_next_blocks = nextKwn;
+  }
+
+  return {
+    ...cur,
+    title: nextTitle,
+    subtitle: nextSubtitle,
+    author_line: nextAuthor,
+    toc: nextToc,
+    layout: nextLayout,
+    imposition: nextImp,
+  };
+}
+
+export function mergeImpositionPatch(
+  base: ImpositionPatch,
+  incoming: ImpositionPatch,
+): ImpositionPatch {
+  const merged: ImpositionPatch = { ...base, ...incoming };
+  if (base.sewing_marks || incoming.sewing_marks) {
+    merged.sewing_marks = { ...(base.sewing_marks ?? {}), ...(incoming.sewing_marks ?? {}) };
+  }
+  return merged;
+}
+
+export function applyOptimisticImposition(
+  cur: VolumeSettingsView,
+  patch: ImpositionPatch,
+): VolumeSettingsView {
+  const nextImp = { ...cur.imposition };
+  const nextLayout = { ...cur.layout };
+  let nextCaliper = cur.paper_caliper_mm;
+
+  if (patch.sheet_width_mm !== undefined) nextImp.sheet_width_mm = patch.sheet_width_mm;
+  if (patch.sheet_height_mm !== undefined) nextImp.sheet_height_mm = patch.sheet_height_mm;
+  if (patch.format !== undefined) nextImp.format = patch.format;
+  if (patch.sheets_per_signature !== undefined) {
+    nextImp.sheets_per_signature = patch.sheets_per_signature;
+  }
+  if (patch.balance_signatures !== undefined) nextImp.balance_signatures = patch.balance_signatures;
+  if (patch.uniform_signatures !== undefined) nextImp.uniform_signatures = patch.uniform_signatures;
+  if (patch.custom_signatures !== undefined) nextImp.custom_signatures = patch.custom_signatures;
+  if (patch.flip_edge !== undefined) nextImp.flip_edge = patch.flip_edge;
+  if (patch.duplex_mode !== undefined) nextImp.duplex_mode = patch.duplex_mode;
+  if (patch.reverse_manual_backs !== undefined) {
+    nextImp.reverse_manual_backs = patch.reverse_manual_backs;
+  }
+  if (patch.creep_mm !== undefined) nextImp.creep_mm = patch.creep_mm;
+  if (patch.back_offset_x_mm !== undefined) nextImp.back_offset_x_mm = patch.back_offset_x_mm;
+  if (patch.back_offset_y_mm !== undefined) nextImp.back_offset_y_mm = patch.back_offset_y_mm;
+  if (patch.sheet_margin_mm !== undefined) nextImp.sheet_margin_mm = patch.sheet_margin_mm;
+  if (patch.scaling_mode !== undefined) nextImp.scaling_mode = patch.scaling_mode;
+  if (patch.page_positioning !== undefined) nextImp.page_positioning = patch.page_positioning;
+  if (patch.source_rotation !== undefined) nextImp.source_rotation = patch.source_rotation;
+  if (patch.fold_marks !== undefined) nextImp.fold_marks = patch.fold_marks;
+  if (patch.trim_marks !== undefined) nextImp.trim_marks = patch.trim_marks;
+  if (patch.collation_marks !== undefined) nextImp.collation_marks = patch.collation_marks;
+  if (patch.spine_bounds_marks !== undefined) nextImp.spine_bounds_marks = patch.spine_bounds_marks;
+  if (patch.mark_tone !== undefined) nextImp.mark_tone = patch.mark_tone;
+  if (patch.mark_line_style !== undefined) nextImp.mark_line_style = patch.mark_line_style;
+  if (patch.sewing_marks) {
+    nextImp.sewing_marks = {
+      mode: nextImp.sewing_marks?.mode ?? 'none',
+      stations: nextImp.sewing_marks?.stations ?? 5,
+      margin_mm: nextImp.sewing_marks?.margin_mm ?? 15,
+      tape_width_mm: nextImp.sewing_marks?.tape_width_mm ?? 0,
+      style: nextImp.sewing_marks?.style ?? 'crosshair',
+      ...patch.sewing_marks,
+    };
+  }
+  if (patch.page_direction !== undefined) {
+    nextImp.page_direction = patch.page_direction;
+    nextLayout.page_direction = patch.page_direction;
+  }
+  if (patch.blank_placement !== undefined) nextImp.blank_placement = patch.blank_placement;
+  if (patch.front_flyleaves !== undefined) nextImp.front_flyleaves = patch.front_flyleaves;
+  if (patch.back_flyleaves !== undefined) nextImp.back_flyleaves = patch.back_flyleaves;
+  if (patch.page_range !== undefined) nextImp.page_range = patch.page_range;
+  if (patch.paper_caliper_mm !== undefined) nextCaliper = patch.paper_caliper_mm;
+
+  return {
+    ...cur,
+    layout: nextLayout,
+    imposition: nextImp,
+    paper_caliper_mm: nextCaliper,
+  };
+}
+
+/** Typography keys whose change can move page estimates or the tree, so the report is re-read. */
+const STRUCTURE_AFFECTING_TYPO_KEYS = new Set<keyof TypographyPatch>([
+  'trim_width_mm',
+  'trim_height_mm',
+  'margin_inner_mm',
+  'margin_outer_mm',
+  'margin_top_mm',
+  'margin_bottom_mm',
+  'font_family',
+  'font_size_pt',
+  'leading_pt',
+  'indent_em',
+  'text_direction',
+  'page_direction',
+  'chapter_start',
+  'chapter_break_space_mm',
+  'chapter_top_space_mm',
+  'include_title_page',
+  'include_end_page',
+  'include_toc',
+  'toc',
+  'title',
+  'subtitle',
+  'author_line',
+  'clear_chapter_overrides',
+  'chapter_overrides',
+  'keep_with_next_blocks',
+]);
+
+export function typographyNeedsStructureInspect(patch: TypographyPatch): boolean {
+  return (Object.keys(patch) as Array<keyof TypographyPatch>).some(
+    (k) => patch[k] !== undefined && STRUCTURE_AFFECTING_TYPO_KEYS.has(k),
+  );
+}
+
+/**
+ * True when the engine-side typography state differs, i.e. set_typography pushed an undo step.
+ * Both sides come from the engine's own serialization, so a JSON comparison is exact.
+ */
+export function typographyStateDiffers(a: VolumeSettingsView, b: VolumeSettingsView): boolean {
+  const pick = (v: VolumeSettingsView) =>
+    JSON.stringify([
+      v.title,
+      v.subtitle ?? null,
+      v.author_line ?? null,
+      v.layout,
+      v.toc,
+      v.imposition.page_direction,
+    ]);
+  return pick(a) !== pick(b);
+}
+
+export function impositionStateDiffers(a: VolumeSettingsView, b: VolumeSettingsView): boolean {
+  const pick = (v: VolumeSettingsView) =>
+    JSON.stringify([v.imposition, v.layout.page_direction, v.paper_caliper_mm]);
+  return pick(a) !== pick(b);
+}
+
+/** Caliper only changes the spine estimate, never the imposed PDF. */
+export function isCaliperOnlyPatch(patch: ImpositionPatch): boolean {
+  const keys = (Object.keys(patch) as Array<keyof ImpositionPatch>).filter(
+    (k) => patch[k] !== undefined,
+  );
+  return keys.length > 0 && keys.every((k) => k === 'paper_caliper_mm');
+}

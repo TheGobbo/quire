@@ -1,0 +1,542 @@
+import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
+import { nextSpreadStart, prevSpreadStart } from '@/features/canvas/spreadMath';
+import { imposedFilenameSuffix, sheetSizeSlug, slugFile } from './helpers';
+import type { RuntimeHelpers } from './runtimeHelpers';
+import type {
+  StoreGet,
+  StoreInternals,
+  StoreSet,
+  StudioActions,
+  StudioDeps,
+  StudioRuntime,
+} from './types';
+
+export type RenderSliceActions = Pick<
+  StudioActions,
+  | 'loadPreviewWindow'
+  | 'compileActiveVolume'
+  | 'imposeActiveVolume'
+  | 'downloadSignaturePdf'
+  | 'downloadAllSignaturesZip'
+  | 'downloadTestPrint'
+  | 'downloadReadingPdf'
+  | 'downloadCalibrationSheet'
+  | 'turnSpread'
+  | 'jumpToPageChapter'
+  | 'requestExportPdf'
+  | 'confirmExportPreflight'
+  | 'cancelExportPreflight'
+>;
+
+export function createRenderSlice(
+  set: StoreSet,
+  get: StoreGet,
+  rt: StudioRuntime,
+  deps: StudioDeps,
+  h: RuntimeHelpers,
+): {
+  actions: RenderSliceActions;
+  refreshQuickPreview: StoreInternals['refreshQuickPreview'];
+  scheduleQuickPreview: StoreInternals['scheduleQuickPreview'];
+  invalidateCompiled: StoreInternals['invalidateCompiled'];
+  scheduleAutoImpose: StoreInternals['scheduleAutoImpose'];
+} {
+  const refreshQuickPreview = async (volId: number, nodeId: number | null) => {
+    const client = get().client;
+    if (!client || !get().capabilities.can_preview_chapter) return;
+    if (rt.previewDebounceTimer !== null) {
+      globalThis.clearTimeout(rt.previewDebounceTimer);
+      rt.previewDebounceTimer = null;
+    }
+    if (rt.previewInFlight) {
+      rt.previewFollowUp = { volId, nodeId };
+      return;
+    }
+    rt.previewInFlight = true;
+    let nextReq: { volId: number; nodeId: number | null } | null = { volId, nodeId };
+    try {
+      while (nextReq) {
+        const current = nextReq;
+        nextReq = null;
+        const reqSeq = ++rt.previewReqSeq;
+        const gen = get().projectGen;
+        try {
+          const previewPages = MEMORY_PROFILE_LIMITS[get().memoryProfile].previewPages;
+          const prev = await client.previewChapterSvg(
+            current.volId,
+            current.nodeId ?? undefined,
+            previewPages,
+            0,
+            true,
+          );
+          if (reqSeq === rt.previewReqSeq && gen === get().projectGen) {
+            const start = (prev.page_offset ?? 0) + 1;
+            const end = start + Math.max(1, prev.svgs?.length ?? prev.rendered_pages ?? 1) - 1;
+            set((s) => ({
+              chapterPreview: prev,
+              previewSpreadPage: Math.max(start, Math.min(s.previewSpreadPage, end)),
+            }));
+          }
+        } catch {
+          // Keep settings applied even if selected node cannot preview yet.
+        }
+        if (rt.previewFollowUp) {
+          nextReq = rt.previewFollowUp;
+          rt.previewFollowUp = null;
+        }
+      }
+    } finally {
+      rt.previewInFlight = false;
+    }
+  };
+
+  const scheduleQuickPreview = (volId: number, nodeId: number | null, delayMs = 140) => {
+    if (rt.previewDebounceTimer !== null) {
+      globalThis.clearTimeout(rt.previewDebounceTimer);
+    }
+    if (rt.disposed) return;
+    rt.previewDebounceTimer = globalThis.setTimeout(() => {
+      rt.previewDebounceTimer = null;
+      void refreshQuickPreview(volId, nodeId);
+    }, delayMs);
+  };
+
+  const invalidateCompiled = async (
+    refreshPreview = true,
+    volId = get().activeVolumeId,
+    nodeId = get().selectedNodeId,
+  ) => {
+    set({
+      compileState: 'idle',
+      diagnostics: null,
+      compiledPdfBytes: null,
+      imposedOutput: null,
+    });
+    if (!refreshPreview) return;
+    await refreshQuickPreview(volId, nodeId);
+  };
+
+  const scheduleAutoImpose = (volId: number, caliperMm: number, delayMs = 160) => {
+    if (rt.imposeTimer !== null) {
+      globalThis.clearTimeout(rt.imposeTimer);
+    }
+    const seq = ++rt.imposeSeq;
+    if (rt.disposed) return;
+    rt.imposeTimer = globalThis.setTimeout(() => {
+      rt.imposeTimer = null;
+      void (async () => {
+        const c = get().client;
+        if (!c || seq !== rt.imposeSeq || rt.disposed) return;
+        set({ compileState: 'imposing' });
+        try {
+          const imposed = await c.imposePdf(volId);
+          if (seq !== rt.imposeSeq || get().activeVolumeId !== volId) return;
+          const dropReading = get().memoryProfile === 'low_memory';
+          set((s) => ({
+            compiledPdfBytes: dropReading ? null : s.compiledPdfBytes,
+            imposedOutput: imposed,
+            activeSheetIndex: imposed.outputPdfPages
+              ? Math.max(0, Math.min(imposed.outputPdfPages - 1, s.activeSheetIndex))
+              : s.activeSheetIndex,
+            diagnostics:
+              s.diagnostics && imposed.plan
+                ? {
+                    ...s.diagnostics,
+                    signature_plan: imposed.plan,
+                    estimated_spine_mm:
+                      Math.round((imposed.plan.padded_pages / 2) * caliperMm * 10) / 10,
+                  }
+                : s.diagnostics,
+            compileState: 'ready',
+          }));
+        } catch (err) {
+          if (seq !== rt.imposeSeq) return;
+          set({ compileState: 'error' });
+          h.reportProblem(err instanceof Error ? err.message : String(err), null);
+        }
+      })();
+    }, delayMs);
+  };
+
+  const actions: RenderSliceActions = {
+    loadPreviewWindow: async (
+      pageOffset: number,
+      opts?: { maxPages?: number; targetSpreadPage?: number },
+    ) => {
+      const s = get();
+      if (!s.client || !s.capabilities.can_preview_chapter) return;
+      if (rt.previewDebounceTimer !== null) {
+        globalThis.clearTimeout(rt.previewDebounceTimer);
+        rt.previewDebounceTimer = null;
+      }
+      rt.previewFollowUp = null;
+      const reqSeq = ++rt.previewReqSeq;
+      const gen = s.projectGen;
+      const volId = s.activeVolumeId;
+      const nodeId = s.chapterPreview?.node_id ?? s.selectedNodeId ?? undefined;
+      const previewPages =
+        opts?.maxPages ?? MEMORY_PROFILE_LIMITS[s.memoryProfile].previewPages;
+      await h.withBusy(
+        deps.i18n.t('busy.preview'),
+        async () => {
+          await h.runAction(async (c) => {
+            const prev = await c.previewChapterSvg(
+              volId,
+              nodeId,
+              previewPages,
+              Math.max(0, pageOffset),
+              true,
+            );
+            if (
+              reqSeq !== rt.previewReqSeq ||
+              gen !== get().projectGen ||
+              get().activeVolumeId !== volId
+            ) {
+              return;
+            }
+            const start = (prev.page_offset ?? 0) + 1;
+            const end = start + Math.max(1, prev.svgs?.length ?? prev.rendered_pages ?? 1) - 1;
+            const target = opts?.targetSpreadPage ?? start;
+            set({
+              chapterPreview: prev,
+              previewSpreadPage: Math.max(start, Math.min(target, end)),
+            });
+          });
+        },
+        'preview',
+      );
+    },
+
+    compileActiveVolume: async () => {
+      // Compile what the user sees: let queued Typeset / Impose patches reach the engine first.
+      await h.waitForPendingPatches();
+      const gen = get().projectGen;
+      const volId = get().activeVolumeId;
+      set({ compileState: 'compiling' });
+      const res = await h.runAction(
+        async (client) => {
+          const out = await client.compileBook(volId);
+          if (!h.isStillActive(gen, volId)) return null;
+          set({
+            diagnostics: out.diagnostics,
+            compiledPdfBytes: out.pdfBytes,
+            imposedOutput: null,
+            compileState: 'ready',
+            activeSpreadPage: 1,
+          });
+          h.pushToast(
+            'ok',
+            deps.i18n.tp('toast.compiled', out.diagnostics.signature_plan.total_sheets, {
+              id: volId,
+              pages: out.diagnostics.total_pages,
+            }),
+          );
+          return out.diagnostics;
+        },
+        deps.i18n.t('busy.compile', { id: volId }),
+        'structural',
+      );
+      if (!res && h.isStillActive(gen, volId)) set({ compileState: 'error' });
+      return res;
+    },
+
+    imposeActiveVolume: async (download = false) => {
+      await h.waitForPendingPatches();
+      // An explicit impose supersedes any debounced auto-impose (including one the flushed
+      // patches just scheduled).
+      if (rt.imposeTimer !== null) {
+        globalThis.clearTimeout(rt.imposeTimer);
+        rt.imposeTimer = null;
+      }
+      const impSeq = ++rt.imposeSeq;
+      const gen = get().projectGen;
+      const volId = get().activeVolumeId;
+      const current = () => h.isStillActive(gen, volId) && impSeq === rt.imposeSeq;
+      set({ compileState: 'imposing' });
+      const res = await h.runAction(
+        async (client) => {
+          if (!get().diagnostics) {
+            const compiled = await client.compileBook(volId);
+            if (!current()) return null;
+            set({
+              diagnostics: compiled.diagnostics,
+              compiledPdfBytes: compiled.pdfBytes,
+            });
+          }
+          const imposed = await client.imposePdf(volId);
+          if (!current()) return null;
+          const settings = get().volumeSettings;
+          const dropReading = get().memoryProfile === 'low_memory';
+          set((s) => ({
+            // Drop the reading PDF from React/pdf.js while viewing imposed sheets to halve JS RAM.
+            compiledPdfBytes: dropReading ? null : s.compiledPdfBytes,
+            imposedOutput: imposed,
+            diagnostics:
+              s.diagnostics && imposed.plan
+                ? {
+                    ...s.diagnostics,
+                    signature_plan: imposed.plan,
+                    estimated_spine_mm:
+                      Math.round(
+                        (imposed.plan.padded_pages / 2) *
+                          (settings?.paper_caliper_mm ?? 0.105) *
+                          10,
+                      ) / 10,
+                  }
+                : s.diagnostics,
+            compileState: 'ready',
+            activeSheetIndex: 0,
+          }));
+          // Switch to Sheets when requested directly (download or while still on the Impose tab / PDF),
+          // without yanking the user back if they switched away to Typeset or Edit mid-impose.
+          const after = get();
+          if (download && after.ribbonTab !== 'impose') {
+            get().switchCanvasView('imposed');
+          } else if (
+            after.ribbonTab === 'impose' ||
+            after.canvasView === 'imposed' ||
+            after.isPdfProject
+          ) {
+            get().setCanvasView('imposed');
+          }
+          if (download) {
+            const fname = slugFile(
+              settings?.title ?? after.structure?.title ?? 'book',
+              imposedFilenameSuffix(volId, settings?.imposition),
+            );
+            deps.triggerDownload(imposed.pdfBytes, fname, 'application/pdf');
+            h.pushToast('ok', deps.i18n.t('toast.downloaded', { filename: fname }));
+          }
+          return imposed;
+        },
+        deps.i18n.t('busy.impose', { id: volId }),
+        'structural',
+      );
+      if (!res && current()) set({ compileState: 'error' });
+      return res;
+    },
+
+    downloadSignaturePdf: async (signatureIndex: number) => {
+      await h.waitForPendingPatches();
+      const gen = get().projectGen;
+      const volId = get().activeVolumeId;
+      await h.runAction(
+        async (client) => {
+          if (!get().diagnostics) {
+            const compiled = await client.compileBook(volId);
+            if (!h.isStillActive(gen, volId)) return;
+            set({
+              diagnostics: compiled.diagnostics,
+              compiledPdfBytes: compiled.pdfBytes,
+            });
+          }
+          const imposed = await client.imposePdf(volId, signatureIndex);
+          if (!h.isStillActive(gen, volId)) return;
+          const s = get();
+          const fname = slugFile(
+            s.volumeSettings?.title ?? s.structure?.title ?? 'book',
+            `vol${volId}-sig${signatureIndex}.pdf`,
+          );
+          deps.triggerDownload(imposed.pdfBytes, fname, 'application/pdf');
+          h.pushToast(
+            'ok',
+            deps.i18n.t('toast.downloadedSig', { sig: signatureIndex, filename: fname }),
+          );
+        },
+        deps.i18n.t('busy.imposeSig', { sig: signatureIndex }),
+        'structural',
+      );
+    },
+
+    downloadAllSignaturesZip: async () => {
+      await h.waitForPendingPatches();
+      const gen = get().projectGen;
+      const volId = get().activeVolumeId;
+      await h.runAction(
+        async (client) => {
+          if (!get().diagnostics) {
+            const compiled = await client.compileBook(volId);
+            if (!h.isStillActive(gen, volId)) return;
+            set({
+              diagnostics: compiled.diagnostics,
+              compiledPdfBytes: compiled.pdfBytes,
+            });
+          }
+          const zipBytes = await client.exportAllSignaturesZip(volId);
+          if (!h.isStillActive(gen, volId)) return;
+          const s = get();
+          const fname = slugFile(
+            s.volumeSettings?.title ?? s.structure?.title ?? 'book',
+            `vol${volId}-signatures.zip`,
+          );
+          deps.triggerDownload(zipBytes, fname, 'application/zip');
+          h.pushToast('ok', deps.i18n.t('toast.downloadedAllSigs', { filename: fname }));
+        },
+        deps.i18n.t('busy.imposeZip', { id: volId }),
+        'structural',
+      );
+    },
+
+    downloadTestPrint: async (opts: { page: number; imposedSheet: boolean; nodeId?: number }) => {
+      await h.waitForPendingPatches();
+      const gen = get().projectGen;
+      const volId = get().activeVolumeId;
+      await h.runAction(
+        async (client) => {
+          const pdfBytes = await client.exportTestPrintPdf(volId, opts);
+          if (!h.isStillActive(gen, volId)) return;
+          const s = get();
+          const kindTag = opts.imposedSheet ? 'test-sheet' : 'test-page';
+          const fname = slugFile(
+            s.volumeSettings?.title ?? s.structure?.title ?? 'book',
+            `vol${volId}-${kindTag}-p${Math.max(1, opts.page)}.pdf`,
+          );
+          deps.triggerDownload(pdfBytes, fname, 'application/pdf');
+          h.pushToast('ok', deps.i18n.t('toast.downloadedTestPrint', { filename: fname }));
+        },
+        deps.i18n.t('busy.testPrint'),
+        'structural',
+      );
+    },
+
+    downloadReadingPdf: async () => {
+      if (!get().capabilities.can_typeset) return;
+      await h.waitForPendingPatches();
+      const gen = get().projectGen;
+      const volId = get().activeVolumeId;
+      // Compiled bytes in state are cleared on every settings change, so non-null bytes are current.
+      let bytes = get().compiledPdfBytes;
+      if (!bytes) {
+        set({ compileState: 'compiling' });
+        const compiled = await h.runAction(
+          async (client) => {
+            const out = await client.compileBook(volId);
+            if (!h.isStillActive(gen, volId)) return null;
+            set({
+              diagnostics: out.diagnostics,
+              compiledPdfBytes: out.pdfBytes,
+              imposedOutput: null,
+              compileState: 'ready',
+            });
+            return out;
+          },
+          deps.i18n.t('busy.compile', { id: volId }),
+          'structural',
+        );
+        if (!compiled) {
+          if (h.isStillActive(gen, volId)) set({ compileState: 'error' });
+          return;
+        }
+        bytes = compiled.pdfBytes;
+      }
+      if (!h.isStillActive(gen, volId)) return;
+      const s = get();
+      const fname = slugFile(
+        s.volumeSettings?.title ?? s.structure?.title ?? 'book',
+        `vol${volId}-reading.pdf`,
+      );
+      deps.triggerDownload(bytes, fname, 'application/pdf');
+      h.pushToast('ok', deps.i18n.t('toast.downloaded', { filename: fname }));
+    },
+
+    downloadCalibrationSheet: async () => {
+      await h.runAction(async (client) => {
+        const s = get();
+        const bytes = await client.calibrationSheetPdf(s.structure ? s.activeVolumeId : undefined);
+        const sheetTag = sheetSizeSlug(s.volumeSettings?.imposition);
+        const fname = `quire-calibration-${sheetTag}.pdf`;
+        deps.triggerDownload(bytes, fname, 'application/pdf');
+        h.pushToast('ok', deps.i18n.t('toast.downloaded', { filename: fname }));
+      });
+    },
+
+    turnSpread: (direction: 'next' | 'prev') => {
+      const s = get();
+      const step = direction === 'next' ? nextSpreadStart : prevSpreadStart;
+      if (s.compiledPdfBytes && s.diagnostics) {
+        const target = step(s.activeSpreadPage, s.diagnostics.total_pages);
+        if (target !== null) set({ activeSpreadPage: target });
+        return;
+      }
+      const shownStart = (s.chapterPreview?.page_offset ?? 0) + 1;
+      const shownEnd = shownStart + Math.max(0, (s.chapterPreview?.svgs?.length ?? 0) - 1);
+      const target = step(s.previewSpreadPage, shownEnd);
+      if (target !== null && target >= shownStart) set({ previewSpreadPage: target });
+    },
+
+    jumpToPageChapter: async (pageNumber: number) => {
+      const diagnostics = get().diagnostics;
+      const special = diagnostics?.special_pages?.find((sp) => sp.page === pageNumber);
+      if (special) {
+        if (special.kind === 'title_page') {
+          get().setPageDesignTarget({ kind: 'title_page' });
+          return;
+        }
+        if (special.kind === 'divider_page' && special.node_id !== undefined) {
+          get().setPageDesignTarget({
+            kind: 'divider_page',
+            nodeId: special.node_id,
+            title: special.title,
+          });
+          return;
+        }
+        if (special.kind === 'end_page') {
+          get().setPageDesignTarget({ kind: 'end_page' });
+          return;
+        }
+      }
+      const match = diagnostics?.chapters.find(
+        (c) => pageNumber >= c.start_page && pageNumber <= c.end_page,
+      );
+      if (match) {
+        await get().selectNode(match.node_id, true);
+      }
+    },
+
+    requestExportPdf: (kind: 'reading' | 'imposed') => {
+      const s = get();
+      if (kind === 'reading' && !s.capabilities.can_typeset) return;
+      const imposedWarns = kind === 'imposed' ? (s.imposedOutput?.warnings.length ?? 0) : 0;
+      const imgWarnCount =
+        s.diagnostics?.image_warnings.length ??
+        s.images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden').length;
+      const hasWarnings =
+        (s.diagnostics?.short_trailing_pages.length ?? 0) +
+          (s.diagnostics?.widows_and_orphans.length ?? 0) +
+          imgWarnCount +
+          (s.diagnostics?.warnings.length ?? 0) +
+          imposedWarns >
+        0;
+      if (hasWarnings) {
+        set({ exportPreflight: { kind } });
+        return;
+      }
+      if (kind === 'reading') {
+        void get().downloadReadingPdf();
+      } else {
+        void get().imposeActiveVolume(true);
+      }
+    },
+
+    confirmExportPreflight: async () => {
+      const kind = get().exportPreflight?.kind;
+      set({ exportPreflight: null });
+      if (kind === 'reading') {
+        if (!get().capabilities.can_typeset) return;
+        await get().downloadReadingPdf();
+      } else if (kind === 'imposed') {
+        await get().imposeActiveVolume(true);
+      }
+    },
+
+    cancelExportPreflight: () => set({ exportPreflight: null }),
+  };
+
+  return {
+    actions,
+    refreshQuickPreview,
+    scheduleQuickPreview,
+    invalidateCompiled,
+    scheduleAutoImpose,
+  };
+}

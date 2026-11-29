@@ -1,7 +1,8 @@
 import { RotateCcw } from '@/ui/icons';
 import { useEffect, useRef, useState } from 'react';
 import type { ImageDiagnostic, ImagePlacement, ImageSpecPatch } from '@/client/types';
-import styles from '@/components/studio.module.css';
+import studioStyles from '@/components/studio.module.css';
+import styles from './ImagesDialog.module.css';
 import { CanvasPill, ZoomControls } from '@/features/canvas/CanvasPill';
 import { fitScale, useElementSize, useFitZoom } from '@/features/canvas/canvasHooks';
 import { useI18n } from '@/i18n';
@@ -248,7 +249,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
     <div className={styles.imageWorkspace} data-testid="image-preview-workspace">
       <div className={styles.imageStagePane}>
         <div className={styles.imageStageTop}>
-          <div className={styles.ribbonRow}>
+          <div className={studioStyles.ribbonRow}>
             <strong className={styles.imageTitle} title={item.asset_id}>
               {shortAssetName(item.asset_id)}
             </strong>
@@ -256,7 +257,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
               {item.effective_dpi ? `${Math.floor(item.effective_dpi)} DPI` : severityLabel}
             </QBadge>
           </div>
-          <div className={styles.ribbonRow}>
+          <div className={studioStyles.ribbonRow}>
             <span className={styles.imageDims}>
               {item.width_px && item.height_px
                 ? `${item.width_px}×${item.height_px} px · ${Math.max(1, Math.round(item.size_bytes / 1024))} KB`
@@ -458,7 +459,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
           }
         />
 
-        <div className={styles.ribbonRow} style={{ alignItems: 'flex-end' }}>
+        <div className={studioStyles.ribbonRow} style={{ alignItems: 'flex-end' }}>
           <div style={{ flex: 1 }}>
             <QInput
               label={t('images.captionOverride')}

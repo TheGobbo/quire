@@ -15,11 +15,7 @@ export { QNumberInput, type QNumberInputProps } from './QNumberInput';
 export {
   dialogExitButton,
   QDialog,
-  QPopover,
-  QTooltip,
   type QDialogProps,
-  type QPopoverProps,
-  type QTooltipProps,
 } from './QOverlays';
 export { QBadge, QSeparator, QToastStack, type QBadgeTone, type ToastNotice } from './QPrimitives';
 export { QBadgedIcon, type QBadgedIconProps } from './QBadgedIcon';

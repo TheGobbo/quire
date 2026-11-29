@@ -1,0 +1,191 @@
+/* Signatures Map Dialog (spacious full-book overview for large 16–32+ sig volumes) */
+.sigDialogLayout {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
+.sigDialogToolbar {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px 32px;
+  flex-wrap: wrap;
+  padding: 10px 14px 12px;
+  border-radius: var(--q-radius-md);
+  background: var(--q-bg-surface-subtle);
+  border: 1px solid var(--q-border-subtle);
+  flex-shrink: 0;
+}
+
+.sigDialogGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 280px;
+  max-width: 460px;
+}
+
+.sigDialogGroupTitle {
+  font-size: var(--q-text-xs);
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--q-ink-muted);
+}
+
+.sigDialogGroupRow {
+  display: flex;
+  align-items: center;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  min-height: 28px;
+}
+
+.sigDialogList {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-inline-end: 4px;
+}
+
+.sigDialogRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface-subtle);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.sigDialogRow:hover {
+  border-color: var(--q-border-strong);
+  background: var(--q-bg-hover);
+}
+
+.sigDialogRowActive {
+  border-color: var(--q-accent);
+  background: var(--q-accent-subtle);
+}
+
+.sigDialogRowMain {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: nowrap;
+}
+
+/* Fixed label columns keep the page squares of every row on one vertical line. */
+.sigDialogSigBadge {
+  min-width: 52px;
+  flex-shrink: 0;
+  justify-content: center;
+}
+
+.sigDialogPages {
+  min-width: 13ch;
+  flex-shrink: 0;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sigDialogRowActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Signatures Map: page squares per signature (Text / Printer Blank / Flyleaf) */
+.sigLegend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+}
+
+.sigLegendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Both halves and the fold: a large signature shrinks its squares instead of wrapping. */
+.sigMapStrip {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
+.sigMapHalf {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.sigMapHalf .sigSq {
+  flex: 0 1 11px;
+  min-width: 2px;
+}
+
+.sigMapFold {
+  width: 8px;
+  flex-shrink: 0;
+}
+
+.sigMapSheets {
+  margin-inline-start: 4px;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sigSq {
+  display: inline-block;
+  width: 11px;
+  height: 15px;
+  border-radius: 1px 3px 1px 1px;
+  flex-shrink: 0;
+}
+
+.sigSqText {
+  background: color-mix(in srgb, var(--q-ink-primary) 16%, var(--q-bg-surface));
+  border: 1px solid var(--q-border-strong);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--q-ink-muted) 28%, transparent);
+}
+
+.sigSqBlank {
+  background: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 2.5px,
+    color-mix(in srgb, var(--q-ink-muted) 42%, transparent) 2.5px,
+    color-mix(in srgb, var(--q-ink-muted) 42%, transparent) 4px
+  );
+  border: 1px solid var(--q-border-strong);
+}
+
+.sigSqFlyleaf {
+  background: color-mix(in srgb, #5b8def 28%, var(--q-bg-surface));
+  border: 1.25px solid #6b9eff;
+}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useStudio } from '@/state/studioStore';
+import { useStudioSelector } from '@/state/studioStore';
 import { BookOpen } from '@/ui/icons';
 import styles from '@/components/studio.module.css';
 
@@ -8,7 +8,7 @@ const SHOW_AFTER_MS = 220;
 
 /** Calm canvas-level busy card for slow operations (import, compile, impose, split…). */
 export function BusyOverlay() {
-  const { busyLabel } = useStudio();
+  const busyLabel = useStudioSelector((s) => s.busyLabel);
   const isBusy = busyLabel !== null;
   const [armed, setArmed] = useState(false);
   const [elapsed, setElapsed] = useState(0);

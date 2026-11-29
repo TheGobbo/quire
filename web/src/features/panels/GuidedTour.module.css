@@ -1,0 +1,310 @@
+/* Guided Tour & Spotlight: promoted to browser Top Layer above modal backdrops (never blurred). */
+.tourLayer {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+  z-index: 150;
+  pointer-events: none;
+}
+
+.tourLayer::backdrop,
+.spotlightLayer::backdrop {
+  display: none;
+}
+
+.spotlightLayer {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+  z-index: 160;
+  pointer-events: none;
+}
+
+.spotlightTag {
+  position: fixed;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--q-accent-fill);
+  color: var(--q-ink-on-accent);
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  box-shadow: var(--q-shadow-md);
+  white-space: nowrap;
+}
+
+.tourBeacon {
+  position: fixed;
+  border-radius: var(--q-radius-sm);
+  border: 2.5px solid var(--q-accent);
+  box-shadow:
+    0 0 0 4px var(--q-accent-strong-subtle),
+    0 0 14px color-mix(in srgb, var(--q-accent) 32%, transparent);
+  transition:
+    top 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    left 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: q-tour-pulse 1.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes q-tour-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 3px var(--q-accent-strong-subtle),
+      0 0 10px color-mix(in srgb, var(--q-accent) 28%, transparent);
+  }
+  50% {
+    box-shadow:
+      0 0 0 7px var(--q-accent-subtle),
+      0 0 18px color-mix(in srgb, var(--q-accent) 42%, transparent);
+  }
+}
+
+/* The card is measured hidden, then shown in place; only moves between steps glide (data-settled).
+   No keyframe animation here: the Top Layer re-shows the card whenever a dialog opens, and a
+   keyframe would replay each time. */
+.tourCard {
+  position: fixed;
+  width: min(344px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px 11px 15px;
+  border-radius: var(--q-radius-md);
+  background: var(--q-bg-surface);
+  border: 1.5px solid var(--q-accent);
+  box-shadow: var(--q-shadow-lg);
+  color: var(--q-ink-primary);
+  pointer-events: auto;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+
+.tourCard[data-placed='true'] {
+  visibility: visible;
+  opacity: 1;
+}
+
+.tourCard[data-settled='true'] {
+  transition:
+    opacity 200ms ease,
+    top 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    left 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Docked beside or inside an open dialog, pointing at its exit button: slimmer, no step dots. */
+.tourCard[data-docked='true'] {
+  width: min(312px, calc(100vw - 24px));
+}
+
+.tourCard[data-docked='true'] .tourDots {
+  display: none;
+}
+
+/* Arrow pointing directly at the highlighted control (offset set inline via --tour-arrow). */
+.tourCard::before {
+  content: '';
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  background: var(--q-bg-surface);
+  border: 1.5px solid var(--q-accent);
+  transform: rotate(45deg);
+  display: none;
+}
+
+.tourCard[data-placement='below']::before {
+  display: block;
+  top: -7px;
+  left: calc(var(--tour-arrow) - 6px);
+  border-right: 0;
+  border-bottom: 0;
+}
+
+.tourCard[data-placement='above']::before {
+  display: block;
+  bottom: -7px;
+  left: calc(var(--tour-arrow) - 6px);
+  border-left: 0;
+  border-top: 0;
+}
+
+.tourCard[data-placement='right']::before {
+  display: block;
+  left: -7px;
+  top: calc(var(--tour-arrow) - 6px);
+  border-top: 0;
+  border-right: 0;
+}
+
+.tourCard[data-placement='left']::before {
+  display: block;
+  right: -7px;
+  top: calc(var(--tour-arrow) - 6px);
+  border-bottom: 0;
+  border-left: 0;
+}
+
+.tourCardHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.tourClose {
+  margin-inline-start: auto;
+  margin-inline-end: -4px;
+}
+
+.tourEyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--q-text-xs);
+  font-weight: 700;
+  color: var(--q-accent);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.tourDots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.tourDot {
+  width: 11px;
+  height: 4px;
+  border-radius: 3px;
+  background: var(--q-border-strong);
+  transition: background-color 240ms ease;
+}
+
+.tourDotDone {
+  background: var(--q-ok);
+}
+
+.tourDotCurrent {
+  background: var(--q-accent);
+}
+
+.tourDoneBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  animation: q-tour-pop 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.tourTitle {
+  margin: 0;
+  font-family: var(--q-font-serif);
+  font-size: 1.18rem;
+  font-weight: 700;
+  line-height: 1.22;
+  color: var(--q-ink-primary);
+}
+
+.tourBody {
+  margin: 0;
+  font-size: var(--q-text-md);
+  line-height: 1.42;
+  color: var(--q-ink-secondary);
+}
+
+.tourChecklist {
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+}
+
+.tourChecklist li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  transition: color 240ms ease;
+}
+
+.tourCheckBox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 1.5px solid var(--q-border-strong);
+  flex-shrink: 0;
+}
+
+.tourCheckDone {
+  color: var(--q-ok);
+}
+
+.tourCheckDone .tourCheckBox {
+  border-color: var(--q-ok);
+  background: var(--q-ok-subtle);
+  color: var(--q-ok);
+  animation: q-tour-pop 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+/* The tick draws itself in after the circle pops. */
+.tourCheckDone .tourCheckBox svg path {
+  stroke-dasharray: 24;
+  animation: q-tour-draw 360ms ease-out 120ms both;
+}
+
+@keyframes q-tour-pop {
+  from {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes q-tour-draw {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.tourNav {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-block-start: 2px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--q-border-subtle);
+}

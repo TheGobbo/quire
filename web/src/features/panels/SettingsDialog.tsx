@@ -11,7 +11,7 @@ import {
 } from '@/client/version';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
-import { useStudio } from '@/state/studioStore';
+import { useStudioShallow } from '@/state/studioStore';
 import { type ThemePreference, useTheme } from '@/theme/ThemeProvider';
 import { QBadge, QButton, QDialog, QSegmentedControl, QSelect, QSeparator, scrollElementIntoContainer } from '@/ui';
 
@@ -60,7 +60,25 @@ export function SettingsDialog() {
     setMaxCompilePagesOverride,
     saveCustomThemeCss,
     deleteCustomThemeCss,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    runtime: s.runtime,
+    structure: s.structure,
+    settingsOpen: s.settingsOpen,
+    setSettingsOpen: s.setSettingsOpen,
+    setRoute: s.setRoute,
+    pushToast: s.pushToast,
+    problemLog: s.problemLog,
+    clearProblemLog: s.clearProblemLog,
+    getTraces: s.getTraces,
+    settingsFocus: s.settingsFocus,
+    setSettingsFocus: s.setSettingsFocus,
+    memoryProfile: s.memoryProfile,
+    setMemoryProfile: s.setMemoryProfile,
+    maxCompilePagesOverride: s.maxCompilePagesOverride,
+    setMaxCompilePagesOverride: s.setMaxCompilePagesOverride,
+    saveCustomThemeCss: s.saveCustomThemeCss,
+    deleteCustomThemeCss: s.deleteCustomThemeCss,
+  }));
 
   const issuesUrl = githubIssuesUrl();
   const themeFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -147,7 +165,7 @@ export function SettingsDialog() {
       pushToast('ok', t('common.copied'));
       window.setTimeout(() => setCopiedKey(null), 1800);
     } catch {
-      pushToast('warn', 'Clipboard unavailable');
+      pushToast('warn', t('settings.clipboardUnavailable'));
     }
   };
 
@@ -185,7 +203,7 @@ export function SettingsDialog() {
       pushToast('ok', t('settings.reportCopied'));
       window.setTimeout(() => setCopiedKey(null), 1800);
     } catch {
-      pushToast('warn', 'Clipboard unavailable');
+      pushToast('warn', t('settings.clipboardUnavailable'));
     }
   };
 
@@ -309,23 +327,28 @@ export function SettingsDialog() {
               ariaLabel={t('settings.memoryTitle')}
               testId="settings-memory-profile"
               options={[
-                { value: 'low_memory', label: t('settings.memoryLow') },
-                { value: 'balanced', label: t('settings.memoryBalanced') },
-                { value: 'fast', label: t('settings.memoryFast') },
+                {
+                  value: 'low_memory',
+                  label: t('settings.memoryLow'),
+                  title: t('settings.memoryLowHint'),
+                  testId: 'memory-profile-low',
+                },
+                {
+                  value: 'balanced',
+                  label: t('settings.memoryBalanced'),
+                  title: t('settings.memoryBalancedHint'),
+                  testId: 'memory-profile-balanced',
+                },
+                {
+                  value: 'fast',
+                  label: t('settings.memoryFast'),
+                  title: t('settings.memoryFastHint'),
+                  testId: 'memory-profile-fast',
+                },
               ]}
               onChange={setMemoryProfile}
             />
           </div>
-          <span
-            style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}
-            data-testid="settings-memory-hint"
-          >
-            {memoryProfile === 'low_memory'
-              ? t('settings.memoryLowHint')
-              : memoryProfile === 'fast'
-                ? t('settings.memoryFastHint')
-                : t('settings.memoryBalancedHint')}
-          </span>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBlockStart: 8 }}>
             <QSelect<string>
@@ -379,7 +402,7 @@ export function SettingsDialog() {
                 <div className={styles.ribbonRow}>
                   <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.customTheme')}</strong>
                   <QBadge tone={runtime.customThemeCssPresent ? 'ok' : 'neutral'}>
-                    {runtime.customThemeCssPresent ? 'Active' : 'Default'}
+                    {runtime.customThemeCssPresent ? t('settings.themeActive') : t('settings.themeDefault')}
                   </QBadge>
                 </div>
                 {canEditThemeCss && (
@@ -405,7 +428,7 @@ export function SettingsDialog() {
                       testId="settings-upload-theme-css"
                       onClick={() => themeFileInputRef.current?.click()}
                     >
-                      Upload theme.css
+                      {t('settings.themeUpload')}
                     </QButton>
                     <QButton
                       variant="ghost"
@@ -415,7 +438,7 @@ export function SettingsDialog() {
                       testId="settings-download-theme-template"
                       onClick={handleDownloadThemeTemplate}
                     >
-                      Starter template
+                      {t('settings.themeTemplate')}
                     </QButton>
                     {runtime.customThemeCssPresent && (
                       <QButton
@@ -427,7 +450,7 @@ export function SettingsDialog() {
                         testId="settings-reset-theme-css"
                         onClick={() => void handleResetThemeCss()}
                       >
-                        Reset
+                        {t('settings.themeReset')}
                       </QButton>
                     )}
                   </div>
@@ -486,10 +509,10 @@ export function SettingsDialog() {
                     }}
                   >
                     {mcpProvider === 'codex'
-                      ? 'Copy Codex CLI'
+                      ? t('settings.copyCodexCli')
                       : mcpProvider === 'claude'
                         ? t('settings.copyClaudeCmd')
-                        : 'Copy config'}
+                        : t('settings.copyConfig')}
                   </QButton>
                 </div>
               </div>
@@ -497,14 +520,18 @@ export function SettingsDialog() {
               <div>
                 <QSegmentedControl<McpProviderId>
                   value={mcpProvider}
-                  ariaLabel="MCP Client Provider"
+                  ariaLabel={t('settings.mcpProviderAria')}
                   testId="settings-mcp-provider"
                   onChange={setMcpProvider}
                   options={[
-                    { value: 'codex', label: 'Codex', testId: 'mcp-provider-codex' },
-                    { value: 'antigravity', label: 'Antigravity', testId: 'mcp-provider-antigravity' },
-                    { value: 'claude', label: 'Claude Code', testId: 'mcp-provider-claude' },
-                    { value: 'json', label: 'Generic JSON', testId: 'mcp-provider-json' },
+                    { value: 'codex', label: t('settings.mcpProviderCodex'), testId: 'mcp-provider-codex' },
+                    {
+                      value: 'antigravity',
+                      label: t('settings.mcpProviderAntigravity'),
+                      testId: 'mcp-provider-antigravity',
+                    },
+                    { value: 'claude', label: t('settings.mcpProviderClaude'), testId: 'mcp-provider-claude' },
+                    { value: 'json', label: t('settings.mcpProviderJson'), testId: 'mcp-provider-json' },
                   ]}
                 />
               </div>
@@ -514,7 +541,7 @@ export function SettingsDialog() {
                   <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
                     {codexCmd}
                   </pre>
-                  <span className={styles.optHint}>Or add to ~/.codex/config.toml:</span>
+                  <span className={styles.optHint}>{t('settings.mcpCodexTomlHint')}</span>
                   <pre className={styles.codeBlock}>{codexToml}</pre>
                 </>
               )}
@@ -522,7 +549,7 @@ export function SettingsDialog() {
               {mcpProvider === 'antigravity' && (
                 <>
                   <span className={styles.optHint}>
-                    Add to ~/.gemini/antigravity/mcp_config.json:
+                    {t('settings.mcpAntigravityHint')}
                   </span>
                   <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
                     {antigravityJson}

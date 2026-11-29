@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useStudio } from '@/state/studioStore';
+import { useStudioShallow } from '@/state/studioStore';
 import { scrollElementIntoContainer, useTopLayer } from '@/ui';
-import styles from '@/components/studio.module.css';
+import styles from './GuidedTour.module.css';
 
 interface RingBox {
   top: number;
@@ -18,7 +18,10 @@ const PAD = 4;
  * Promotes into the browser's Top Layer above dialogs so controls inside modals are highlighted cleanly.
  */
 export function SpotlightLayer() {
-  const { spotlight, clearSpotlight } = useStudio();
+  const { spotlight, clearSpotlight } = useStudioShallow((s) => ({
+    spotlight: s.spotlight,
+    clearSpotlight: s.clearSpotlight,
+  }));
   const [box, setBox] = useState<RingBox | null>(null);
   const layerRef = useRef<HTMLDivElement | null>(null);
   const visible = Boolean(spotlight && box);
@@ -28,8 +31,17 @@ export function SpotlightLayer() {
     if (!spotlight) return;
     let frame = 0;
     let focusedTarget = false;
-    const tick = () => {
+    let observedTarget: Element | null = null;
+    const targetResizeObserver = new ResizeObserver(() => schedule());
+
+    const measure = () => {
+      frame = 0;
       const el = document.querySelector(spotlight.selector);
+      if (el !== observedTarget) {
+        if (observedTarget) targetResizeObserver.unobserve(observedTarget);
+        if (el) targetResizeObserver.observe(el);
+        observedTarget = el;
+      }
       if (el && !focusedTarget) {
         focusedTarget = true;
         scrollElementIntoContainer(el, { block: 'nearest' });
@@ -39,11 +51,13 @@ export function SpotlightLayer() {
       }
       const r = el?.getBoundingClientRect();
       if (r && r.width > 0 && r.height > 0) {
+        const left = Math.max(2, r.left - PAD);
+        const top = Math.max(2, r.top - PAD);
         const next: RingBox = {
-          top: Math.round(Math.max(2, r.top - PAD)),
-          left: Math.round(Math.max(2, r.left - PAD)),
-          width: Math.round(Math.min(window.innerWidth - 2, r.right + PAD) - Math.max(2, r.left - PAD)),
-          height: Math.round(Math.min(window.innerHeight - 2, r.bottom + PAD) - Math.max(2, r.top - PAD)),
+          top: Math.round(top),
+          left: Math.round(left),
+          width: Math.round(Math.min(window.innerWidth - 2, r.right + PAD) - left),
+          height: Math.round(Math.min(window.innerHeight - 2, r.bottom + PAD) - top),
         };
         setBox((prev) =>
           prev &&
@@ -57,18 +71,55 @@ export function SpotlightLayer() {
       } else {
         setBox(null);
       }
-      frame = window.requestAnimationFrame(tick);
     };
-    frame = window.requestAnimationFrame(tick);
+
+    const schedule = () => {
+      if (frame !== 0) return;
+      frame = window.requestAnimationFrame(measure);
+    };
+
+    const bodyResizeObserver = new ResizeObserver(() => schedule());
+    bodyResizeObserver.observe(document.body);
+
+    const mutationObserver = new MutationObserver((records) => {
+      const layer = layerRef.current;
+      for (const rec of records) {
+        if (layer && (rec.target === layer || layer.contains(rec.target))) continue;
+        schedule();
+        return;
+      }
+    });
+    mutationObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['open', 'hidden', 'style', 'class', 'data-state'],
+    });
 
     const dismiss = () => clearSpotlight();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') dismiss();
     };
+    window.addEventListener('resize', schedule);
+    window.addEventListener('scroll', schedule, true);
+    document.addEventListener('transitionend', schedule, true);
+    document.addEventListener('transitioncancel', schedule, true);
+    document.addEventListener('animationend', schedule, true);
     window.addEventListener('pointerdown', dismiss, true);
     window.addEventListener('keydown', onKey, true);
+    schedule();
+
     return () => {
-      window.cancelAnimationFrame(frame);
+      if (frame !== 0) window.cancelAnimationFrame(frame);
+      bodyResizeObserver.disconnect();
+      targetResizeObserver.disconnect();
+      mutationObserver.disconnect();
+      window.removeEventListener('resize', schedule);
+      window.removeEventListener('scroll', schedule, true);
+      document.removeEventListener('transitionend', schedule, true);
+      document.removeEventListener('transitioncancel', schedule, true);
+      document.removeEventListener('animationend', schedule, true);
       window.removeEventListener('pointerdown', dismiss, true);
       window.removeEventListener('keydown', onKey, true);
     };

@@ -10,7 +10,8 @@ import type {
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QCheckbox, QInput } from '@/ui';
-import styles from '@/components/studio.module.css';
+import studioStyles from '@/components/studio.module.css';
+import styles from './EditToolPanel.module.css';
 import {
   EditResultGroups,
   GROUP_PAGE_SIZE,
@@ -102,7 +103,7 @@ function PanelHeader({ icon, title, closeLabel }: { icon: ReactNode; title: stri
   const { setRightToolPanel } = useStudio();
   return (
     <div className={styles.rightPanelHeader}>
-      <div className={styles.ribbonRow}>
+      <div className={studioStyles.ribbonRow}>
         {icon}
         <strong>{title}</strong>
       </div>
@@ -251,7 +252,7 @@ function SmartTypographyPanel() {
       />
 
       <div className={styles.rightPanelControls}>
-        <div className={styles.blockCardHeader}>
+        <div className={studioStyles.blockCardHeader}>
           <QCheckbox
             label={t('edit.scopeCurrentChapter')}
             checked={scopeCurrent}
@@ -432,7 +433,7 @@ function FindReplacePanel() {
           testId="input-replace-text"
           onChange={setReplaceStr}
         />
-        <div className={styles.formRow}>
+        <div className={studioStyles.formRow}>
           <QCheckbox label={t('edit.caseSensitive')} checked={caseSensitive} onChange={setCaseSensitive} />
           <QCheckbox
             label={t('edit.wholeWord')}
@@ -448,7 +449,7 @@ function FindReplacePanel() {
             onChange={setScopeCurrent}
           />
         </div>
-        <div className={styles.blockCardHeader}>
+        <div className={studioStyles.blockCardHeader}>
           <Totals scanning={scanning} paragraphs={report ? report.samples_total ?? 0 : null} changes={changes} />
           <QButton
             variant="ghost"

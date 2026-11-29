@@ -11,14 +11,14 @@ import {
 } from '@/ui/icons';
 import { useRef } from 'react';
 import { useI18n } from '@/i18n';
-import { useStudio } from '@/state/studioStore';
+import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 
 export function FileTab() {
   const { t } = useI18n();
   const {
-    structure,
-    isPdfProject,
+    hasProject,
+    canTypeset,
     importDroppedFile,
     loadArchive,
     exportArchive,
@@ -27,12 +27,23 @@ export function FileTab() {
     requestExportPdf,
     requestTutorial,
     requestCloseProject,
-    busyLabel,
-  } = useStudio();
+    structuralBusy,
+  } = useStudioShallow((s) => ({
+    hasProject: s.structure !== null,
+    canTypeset: s.capabilities.can_typeset,
+    importDroppedFile: s.importDroppedFile,
+    loadArchive: s.loadArchive,
+    exportArchive: s.exportArchive,
+    setBookshelfOpen: s.setBookshelfOpen,
+    setAssetsOpen: s.setAssetsOpen,
+    requestExportPdf: s.requestExportPdf,
+    requestTutorial: s.requestTutorial,
+    requestCloseProject: s.requestCloseProject,
+    structuralBusy: s.structuralBusy,
+  }));
   const epubRef = useRef<HTMLInputElement | null>(null);
   const pdfRef = useRef<HTMLInputElement | null>(null);
   const archiveRef = useRef<HTMLInputElement | null>(null);
-  const hasProject = Boolean(structure);
 
   return (
     <QToolbar ariaLabel={t('ribbon.tab.file')} testId="ribbon-panel-file">
@@ -111,7 +122,7 @@ export function FileTab() {
           variant="ribbon"
           icon={<GraduationCap size={17} />}
           title={t('tip.tutorial')}
-          disabled={Boolean(busyLabel)}
+          disabled={structuralBusy}
           testId="ribbon-tutorial-book"
           onClick={requestTutorial}
         >
@@ -135,8 +146,8 @@ export function FileTab() {
         <QButton
           variant="ribbon"
           icon={<FileDown size={17} />}
-          title={isPdfProject ? t('tip.readingPdfDisabledPdf') : t('tip.readingPdf')}
-          disabled={!hasProject || isPdfProject}
+          title={!canTypeset && hasProject ? t('tip.readingPdfDisabledPdf') : t('tip.readingPdf')}
+          disabled={!hasProject || !canTypeset}
           testId="ribbon-export-reading-pdf"
           onClick={() => requestExportPdf('reading')}
         >

@@ -1,0 +1,251 @@
+/* Side-by-side right tool panel (Smart Typography, Find & Replace) */
+.rightToolPanel {
+  width: 348px;
+  max-width: 42%;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--q-bg-chrome);
+  border-inline-start: 1px solid var(--q-border-strong);
+}
+
+.rightPanelHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-block-end: 1px solid var(--q-border-subtle);
+  font-size: var(--q-text-md);
+}
+
+.rightPanelControls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-block-end: 1px solid var(--q-border-subtle);
+}
+
+.rightPanelSummary {
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+}
+
+.rightPanelList {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+}
+
+.diffListFull {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rightPanelFooter {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 12px;
+  border-block-start: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface-subtle);
+}
+
+/* Smart Typography & Find/Replace high-contrast clickable diff cards */
+/* Smart Typography rule toggles: two columns of checkbox + count */
+.editRuleList {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+}
+
+.editRuleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.editRuleCount {
+  font-size: var(--q-text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--q-ink-muted);
+}
+
+/* Results grouped by chapter: a header row, then the chapter's cards when open */
+.editGroup {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--q-border-subtle);
+  border-radius: var(--q-radius-sm);
+  background: var(--q-bg-surface);
+}
+
+.editGroupHead {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline-end: 4px;
+}
+
+.editGroupToggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--q-ink-primary);
+  font-size: var(--q-text-xs);
+  text-align: start;
+  cursor: pointer;
+  border-radius: var(--q-radius-sm);
+}
+
+.editGroupToggle:hover {
+  background: var(--q-bg-hover);
+}
+
+.editGroupToggle:focus-visible {
+  outline: 2px solid var(--q-accent);
+  outline-offset: -2px;
+}
+
+.editGroupTitle {
+  flex: 1;
+  min-width: 0;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editGroupCount {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--q-ink-secondary);
+}
+
+.editGroupBody {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 8px 8px;
+}
+
+.editGroupBody[aria-busy='true'] {
+  opacity: 0.6;
+}
+
+.diffCardBtn {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface-subtle);
+  color: var(--q-ink-primary);
+  text-align: start;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.diffCardBtn:hover {
+  border-color: var(--q-accent);
+  background: var(--q-bg-hover);
+}
+
+.diffCardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.72rem;
+}
+
+.diffLoc {
+  font-weight: 650;
+  color: var(--q-ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diffPage {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--q-ink-muted);
+}
+
+.diffChangeChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.diffGlyphChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--q-accent-subtle);
+  color: var(--q-accent);
+  font-family: var(--q-font-mono);
+  font-size: 0.72rem;
+  font-weight: 650;
+}
+
+.diffRows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.76rem;
+  line-height: 1.45;
+}
+
+.diffRowBefore,
+.diffRowAfter {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 6px;
+  align-items: baseline;
+}
+
+.diffRowTag {
+  font-size: 0.65rem;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--q-ink-muted);
+}
+
+.diffRowText {
+  color: var(--q-ink-secondary);
+  word-break: break-word;
+}
+
+.diffMarkDel {
+  background: color-mix(in srgb, var(--q-danger) 24%, transparent);
+  color: var(--q-danger);
+  border-radius: 3px;
+  padding: 0 3px;
+  font-weight: 700;
+  text-decoration: line-through;
+}
+
+.diffMarkIns {
+  background: color-mix(in srgb, var(--q-ok) 26%, transparent);
+  color: var(--q-ok);
+  border-radius: 3px;
+  padding: 0 3px;
+  font-weight: 700;
+}

@@ -1,0 +1,76 @@
+/* Command Palette (Ctrl+K) */
+.paletteSearchWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.paletteSearchIcon {
+  position: absolute;
+  inset-inline-start: 11px;
+  color: var(--q-ink-muted);
+  pointer-events: none;
+}
+
+.paletteInput {
+  width: 100%;
+  padding: 8px 12px 8px 34px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-border-strong);
+  background: var(--q-bg-input);
+  color: var(--q-ink-primary);
+  font-size: var(--q-text-md);
+}
+
+.paletteInput:focus {
+  outline: none;
+  border-color: var(--q-border-focus);
+  box-shadow: 0 0 0 2px var(--q-accent-subtle);
+}
+
+.paletteList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.paletteEmpty {
+  padding: 18px;
+  text-align: center;
+  font-size: var(--q-text-sm);
+  color: var(--q-ink-muted);
+}
+
+.paletteItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--q-ink-primary);
+  text-align: start;
+  cursor: pointer;
+}
+
+.paletteItemActive,
+.paletteItem:hover {
+  background: var(--q-bg-hover);
+  border-color: var(--q-border-subtle);
+}
+
+.paletteItemHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--q-text-sm);
+}
+
+.paletteItemHint {
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+}

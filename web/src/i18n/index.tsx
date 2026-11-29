@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import enMessages from './locales/en.json';
 
 export type MessageCatalog = typeof enMessages;
@@ -77,14 +77,56 @@ function detectInitialLocale(): string {
   return 'en';
 }
 
+const enPluralRules = new Intl.PluralRules('en');
+
+/** Standalone English translator for non-React store defaults and unit tests. */
+export const defaultTranslator: Pick<I18nContextValue, 't' | 'tp'> = {
+  t(key, params) {
+    return interpolate(enMessages[key] ?? key, params);
+  },
+  tp(baseKey, count, params) {
+    const category = enPluralRules.select(count);
+    const exactKey = `${baseKey}.${category}` as MessageKey;
+    const fallbackKey = `${baseKey}.other` as MessageKey;
+    const template = enMessages[exactKey] ?? enMessages[fallbackKey] ?? baseKey;
+    return interpolate(template, { count, ...params });
+  },
+};
+
 export function I18nProvider({ children }: { children: React.ReactNode }) {
   const [locale, setLocaleState] = useState<string>(detectInitialLocale);
   const [catalog, setCatalog] = useState<MessageCatalog>(enMessages);
+  const loadSeqRef = useRef(0);
 
   const meta = useMemo(
     () => SUPPORTED_LOCALES.find((l) => l.code === locale) ?? SUPPORTED_LOCALES[0],
     [locale],
   );
+
+  // Load any non-English saved/browser-detected catalog on mount.
+  useEffect(() => {
+    if (locale === 'en') return;
+    const loader = LOCALE_LOADERS[locale];
+    if (!loader) return;
+    const seq = ++loadSeqRef.current;
+    void loader()
+      .then((mod) => {
+        if (loadSeqRef.current === seq) {
+          setCatalog({ ...enMessages, ...mod.default });
+        }
+      })
+      .catch(() => {
+        if (loadSeqRef.current === seq) {
+          setCatalog(enMessages);
+          setLocaleState('en');
+        }
+      });
+    return () => {
+      if (loadSeqRef.current === seq) {
+        loadSeqRef.current += 1;
+      }
+    };
+  }, [locale]);
 
   useEffect(() => {
     document.documentElement.lang = meta.code;
@@ -94,13 +136,19 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   const setLocale = useCallback(async (code: string) => {
     const loader = LOCALE_LOADERS[code];
     if (!loader) return;
-    const mod = await loader();
-    setCatalog({ ...enMessages, ...mod.default });
-    setLocaleState(code);
+    const seq = ++loadSeqRef.current;
     try {
-      window.localStorage.setItem(STORAGE_KEY, code);
+      const mod = await loader();
+      if (loadSeqRef.current !== seq) return;
+      setCatalog({ ...enMessages, ...mod.default });
+      setLocaleState(code);
+      try {
+        window.localStorage.setItem(STORAGE_KEY, code);
+      } catch {
+        // Ignore storage errors.
+      }
     } catch {
-      // Ignore storage errors.
+      // Keep the currently loaded catalog on failed chunk load.
     }
   }, []);
 

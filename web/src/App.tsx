@@ -25,7 +25,7 @@ import { GuidedTour, TutorialConfirmDialog } from '@/features/panels/GuidedTour'
 import { StatusBar } from '@/features/panels/StatusBar';
 import { Ribbon } from '@/features/ribbon/Ribbon';
 import { I18nProvider, useI18n } from '@/i18n';
-import { StudioProvider, useStudio } from '@/state/studioStore';
+import { StudioProvider, useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import { ThemeProvider } from '@/theme/ThemeProvider';
 import {
   createSplitController,
@@ -42,9 +42,13 @@ import { X } from '@/ui/icons';
 
 function MissingGlyphBanner() {
   const { t } = useI18n();
-  const { diagnostics, isPdfProject, setAssetsOpen } = useStudio();
+  const { diagnostics, canTypeset, setAssetsOpen } = useStudioShallow((s) => ({
+    diagnostics: s.diagnostics,
+    canTypeset: s.capabilities.can_typeset,
+    setAssetsOpen: s.setAssetsOpen,
+  }));
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
-  if (isPdfProject) return null;
+  if (!canTypeset) return null;
   const glyphWarnings = (diagnostics?.structured_warnings ?? [])
     .filter((w) => w.code === 'missing_glyphs')
     .map((w) => w.message);
@@ -83,7 +87,13 @@ function MissingGlyphBanner() {
 
 function ReplaceBookConfirmDialog() {
   const { t } = useI18n();
-  const { pendingReplace, confirmPendingReplace, cancelPendingReplace, exportArchive } = useStudio();
+  const { pendingReplace, confirmPendingReplace, cancelPendingReplace, exportArchive } =
+    useStudioShallow((s) => ({
+      pendingReplace: s.pendingReplace,
+      confirmPendingReplace: s.confirmPendingReplace,
+      cancelPendingReplace: s.cancelPendingReplace,
+      exportArchive: s.exportArchive,
+    }));
   const [saving, setSaving] = useState(false);
   const closing = pendingReplace?.kind === 'close';
   return (
@@ -144,13 +154,16 @@ function ReplaceBookConfirmDialog() {
 
 /** Center canvas column: oversize guidance, missing-glyph banner, the active view, side-by-side edit tools, and busy card. */
 function CanvasArea() {
-  const { canvasView, isPdfProject } = useStudio();
+  const { canvasView, canEditText } = useStudioShallow((s) => ({
+    canvasView: s.canvasView,
+    canEditText: s.capabilities.can_edit_text,
+  }));
   return (
     <div className={styles.canvasRow}>
       <div className={styles.canvasColumn} data-testid="canvas-area">
         {canvasView !== 'edit' && <OversizeGuidance />}
         {canvasView !== 'edit' && <MissingGlyphBanner />}
-        {canvasView === 'edit' && !isPdfProject ? (
+        {canvasView === 'edit' && canEditText ? (
           <TextEditView />
         ) : canvasView === 'imposed' ? (
           <ImposedSheetView />
@@ -159,8 +172,83 @@ function CanvasArea() {
         )}
         <BusyOverlay />
       </div>
-      {!isPdfProject && <EditToolPanel />}
+      {canEditText && <EditToolPanel />}
     </div>
+  );
+}
+
+function InspectorSlot() {
+  const inspectorOpen = useStudioSelector((s) => s.inspectorOpen);
+  return inspectorOpen ? <InspectorDrawer /> : null;
+}
+
+/** Conditionally mounts modals & top-layer overlays only while active, keeping Ctrl+K global. */
+function StudioOverlays() {
+  const {
+    imagesModalOpen,
+    pageDesignOpen,
+    bookshelfOpen,
+    assetsOpen,
+    settingsOpen,
+    splitDialogOpen,
+    signaturesDialogOpen,
+    commandPaletteOpen,
+    exportPreflightOpen,
+    tutorialConfirmOpen,
+    pendingReplaceOpen,
+    tourActive,
+    spotlightActive,
+    toasts,
+    dismissToast,
+    setCommandPaletteOpen,
+  } = useStudioShallow((s) => ({
+    imagesModalOpen: s.imagesModalOpen,
+    pageDesignOpen: s.pageDesignTarget !== null,
+    bookshelfOpen: s.bookshelfOpen,
+    assetsOpen: s.assetsOpen,
+    settingsOpen: s.settingsOpen,
+    splitDialogOpen: s.autoSplitRequest !== null || s.explicitSplitsOpen,
+    signaturesDialogOpen: s.signaturesDialogOpen,
+    commandPaletteOpen: s.commandPaletteOpen,
+    exportPreflightOpen: s.exportPreflight !== null,
+    tutorialConfirmOpen: s.tutorialConfirmOpen,
+    pendingReplaceOpen: s.pendingReplace !== null,
+    tourActive: s.tourStep !== null,
+    spotlightActive: s.spotlight !== null,
+    toasts: s.toasts,
+    dismissToast: s.dismissToast,
+    setCommandPaletteOpen: s.setCommandPaletteOpen,
+  }));
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen(!commandPaletteOpen);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [commandPaletteOpen, setCommandPaletteOpen]);
+
+  return (
+    <>
+      {imagesModalOpen && <ImagesDialog />}
+      {pageDesignOpen && <PageDesignDialog />}
+      {bookshelfOpen && <BookshelfDialog />}
+      {assetsOpen && <AssetsDialog />}
+      {settingsOpen && <SettingsDialog />}
+      {splitDialogOpen && <SplitDialogs />}
+      {signaturesDialogOpen && <SignaturesMapDialog />}
+      {commandPaletteOpen && <CommandPalette />}
+      {exportPreflightOpen && <ExportPreflightDialog />}
+      {tutorialConfirmOpen && <TutorialConfirmDialog />}
+      {pendingReplaceOpen && <ReplaceBookConfirmDialog />}
+      {tourActive && <GuidedTour />}
+      {spotlightActive && <SpotlightLayer />}
+      <HoverTipLayer />
+      <QToastStack toasts={toasts} onDismiss={dismissToast} />
+    </>
   );
 }
 
@@ -219,11 +307,12 @@ function StudioShell() {
     initError,
     authRequired,
     serverStopped,
-    runtime,
+    runtimeMode,
     route,
-    structure,
+    hasStructure,
+    sourceKind,
     activeVolumeId,
-    volumeSettings,
+    pageDirection,
     compileState,
     lastError,
     lastToast,
@@ -231,16 +320,37 @@ function StudioShell() {
     diagnostics,
     canvasView,
     leftPaneOpen,
-    toasts,
     busyLabel,
     tourStep,
-    dismissToast,
     importDroppedFile,
     submitAuthToken,
     retryConnect,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    ready: s.ready,
+    initError: s.initError,
+    authRequired: s.authRequired,
+    serverStopped: s.serverStopped,
+    runtimeMode: s.runtime?.mode ?? 'initializing',
+    route: s.route,
+    hasStructure: s.structure !== null,
+    sourceKind: s.structure?.source_kind ?? '',
+    activeVolumeId: s.activeVolumeId,
+    pageDirection: s.volumeSettings?.layout.page_direction ?? 'ltr',
+    compileState: s.compileState,
+    lastError: s.lastError,
+    lastToast: s.lastToast,
+    dryRunSummary: s.dryRunSummary,
+    diagnostics: s.diagnostics,
+    canvasView: s.canvasView,
+    leftPaneOpen: s.leftPaneOpen,
+    busyLabel: s.busyLabel,
+    tourStep: s.tourStep,
+    importDroppedFile: s.importDroppedFile,
+    submitAuthToken: s.submitAuthToken,
+    retryConnect: s.retryConnect,
+  }));
 
-  const navSplit = usePinnedPanelWidth('left-nav', Boolean(structure) && leftPaneOpen);
+  const navSplit = usePinnedPanelWidth('left-nav', hasStructure && leftPaneOpen);
   const [windowDragOver, setWindowDragOver] = useState(false);
   const [tokenInput, setTokenInput] = useState('');
   const [tokenBusy, setTokenBusy] = useState(false);
@@ -357,8 +467,8 @@ function StudioShell() {
 
   const telemetryAttrs = {
     'data-quire-studio': '',
-    'data-quire-runtime': runtime?.mode ?? 'initializing',
-    'data-quire-source-kind': structure?.source_kind ?? '',
+    'data-quire-runtime': runtimeMode,
+    'data-quire-source-kind': sourceKind,
     'data-quire-compile-state': compileState,
     'data-quire-volume-id': String(activeVolumeId),
     'data-quire-pages': diagnostics ? String(diagnostics.total_pages) : '',
@@ -373,7 +483,7 @@ function StudioShell() {
       : '',
     'data-quire-widows': diagnostics ? String(diagnostics.widows_and_orphans.length) : '',
     'data-quire-image-warnings': diagnostics ? String(diagnostics.image_warnings.length) : '',
-    'data-quire-page-direction': volumeSettings?.layout.page_direction ?? 'ltr',
+    'data-quire-page-direction': pageDirection,
     'data-quire-canvas-view': canvasView,
     'data-quire-last-toast': lastToast ?? '',
     'data-quire-last-error': lastError ?? '',
@@ -403,7 +513,7 @@ function StudioShell() {
           <Ribbon />
 
           <div className={styles.workspaceBody}>
-            {!structure ? (
+            {!hasStructure ? (
               <div className={styles.canvasColumn}>
                 <div className={styles.canvasStage}>
                   <WelcomeDropzone />
@@ -433,7 +543,7 @@ function StudioShell() {
             )}
           </div>
 
-          <InspectorDrawer />
+          <InspectorSlot />
           <StatusBar />
         </>
       )}
@@ -458,21 +568,7 @@ function StudioShell() {
         </div>
       )}
 
-      <ImagesDialog />
-      <PageDesignDialog />
-      <BookshelfDialog />
-      <AssetsDialog />
-      <SettingsDialog />
-      <SplitDialogs />
-      <SignaturesMapDialog />
-      <CommandPalette />
-      <ExportPreflightDialog />
-      <TutorialConfirmDialog />
-      <ReplaceBookConfirmDialog />
-      <GuidedTour />
-      <SpotlightLayer />
-      <HoverTipLayer />
-      <QToastStack toasts={toasts} onDismiss={dismissToast} />
+      <StudioOverlays />
     </div>
   );
 }

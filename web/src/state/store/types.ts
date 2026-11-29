@@ -1,0 +1,465 @@
+import type { ProblemEntry } from '@/client/diagnosticReport';
+import type { StoredDraft, StoredDraftMeta } from '@/client/draftStore';
+import type {
+  BookDiagnostics,
+  BookshelfEntry,
+  ChapterPreview,
+  ChapterView,
+  EditBlockResult,
+  ImageDiagnostic,
+  ImageSpecPatch,
+  ImposedOutput,
+  ImpositionPatch,
+  LocalAssetListing,
+  MemoryProfile,
+  NodeKind,
+  NudgeReport,
+  PhysicalSplitSpec,
+  ProjectCapabilities,
+  QuireClient,
+  ReplaceReport,
+  ReplaceTextOptions,
+  RuntimeInfo,
+  SmartTypographyOptions,
+  StructureReport,
+  TypographyCleanReport,
+  TypographyPatch,
+  VolumeSettingsView,
+} from '@/client/types';
+import type { I18nContextValue } from '@/i18n';
+import type { ToastNotice } from '@/ui';
+
+export type RibbonTabId = 'file' | 'structure' | 'edit' | 'typeset' | 'impose';
+export type CanvasViewMode = 'spread' | 'edit' | 'imposed';
+export type InspectorTabId = 'trailing' | 'widows' | 'images' | 'overrides' | 'warnings';
+export type LeftPaneTab = 'literary' | 'physical';
+export type RightToolPanel = 'smart' | 'find' | null;
+export type AppRoute = 'studio' | 'download';
+export type BusyKind = 'structural' | 'preview';
+
+export interface SpotlightTarget {
+  selector: string;
+  label?: string;
+}
+
+export interface ExportPreflightState {
+  kind: 'reading' | 'imposed';
+}
+
+export type PageDesignTarget =
+  | { kind: 'title_page' }
+  | { kind: 'divider_page'; nodeId: number; title: string }
+  | { kind: 'end_page' };
+
+export type CompileState = 'idle' | 'compiling' | 'imposing' | 'ready' | 'error';
+
+export interface PendingTypography {
+  patch: TypographyPatch;
+  autoPreview: boolean;
+  /** Settings shown before this queue entry's first optimistic apply (rollback fallback). */
+  snapshot: VolumeSettingsView | null;
+}
+
+export interface PendingImposition {
+  patch: ImpositionPatch;
+  snapshot: VolumeSettingsView | null;
+}
+
+export interface StudioState {
+  ready: boolean;
+  initError: string | null;
+  authRequired: { invalid: boolean } | null;
+  serverStopped: boolean;
+  runtime: RuntimeInfo | null;
+  client: QuireClient | null;
+
+  route: AppRoute;
+  ribbonTab: RibbonTabId;
+  /** Ribbon shows only its tab row (more room for the canvas); remembered per browser. */
+  ribbonCollapsed: boolean;
+  canvasView: CanvasViewMode;
+  leftPaneTab: LeftPaneTab;
+  leftPaneOpen: boolean;
+  inspectorOpen: boolean;
+  inspectorTab: InspectorTabId;
+  settingsOpen: boolean;
+  bookshelfOpen: boolean;
+  assetsOpen: boolean;
+  imagesModalOpen: boolean;
+  bookOptionsOpen: boolean;
+  imposeOptionsOpen: boolean;
+  signaturesDialogOpen: boolean;
+  pageDesignTarget: PageDesignTarget | null;
+  rightToolPanel: RightToolPanel;
+  commandPaletteOpen: boolean;
+  spotlight: SpotlightTarget | null;
+  exportPreflight: ExportPreflightState | null;
+  selectedImageAssetId: string | null;
+  smartTypographyCount: number;
+  sawBookOptions: boolean;
+  renamedNodeCount: number;
+  /** Incremented every time an archive is exported for the active book; reset on load or close. */
+  exportedArchiveCount: number;
+  /** Whether non-printing fold/trim/margin guides are shown in canvas views (persisted). */
+  showPrintGuides: boolean;
+  /** Monotonic generation counter bumped on every project load, close, or worker reset. */
+  projectGen: number;
+
+  structure: StructureReport | null;
+  isPdfProject: boolean;
+  /** Engine-declared capabilities for the open project (all false when no book is open). */
+  capabilities: ProjectCapabilities;
+  treeLimit: number;
+  activeVolumeId: number;
+  volumeSettings: VolumeSettingsView | null;
+  selectedNodeId: number | null;
+  activeChapter: ChapterView | null;
+  images: ImageDiagnostic[];
+  localAssets: LocalAssetListing | null;
+  bookshelf: BookshelfEntry[];
+
+  compileState: CompileState;
+  lastError: string | null;
+  lastToast: string | null;
+  dryRunSummary: string | null;
+  diagnostics: BookDiagnostics | null;
+  compiledPdfBytes: Uint8Array | null;
+  imposedOutput: ImposedOutput | null;
+  chapterPreview: ChapterPreview | null;
+  activeSpreadPage: number;
+  activeSheetIndex: number;
+
+  recoveredDraft: StoredDraftMeta | null;
+  toasts: ToastNotice[];
+
+  /** Plain-language label of a structural/heavy operation in flight. */
+  structuralBusyLabel: string | null;
+  /** Plain-language label of a chapter-open or quick-preview operation in flight. */
+  previewBusyLabel: string | null;
+  /** True whenever any structural mutation (labeled or unlabeled) is in flight. */
+  structuralBusy: boolean;
+  /** Derived (`structuralBusyLabel ?? previewBusyLabel`) for progress bar, status bar, and overlay. */
+  busyLabel: string | null;
+  /** Non-null while the Auto-Split dialog is open; carries an optional suggested page target. */
+  autoSplitRequest: { targetPages?: number } | null;
+  explicitSplitsOpen: boolean;
+  /** First page of the spread shown in the Quick Chapter Preview. */
+  previewSpreadPage: number;
+  /** Index of the active Guided Tour step, or null when the tour is not running. */
+  tourStep: number | null;
+  /** Incremented every time a fresh tutorial starts so tour refs/checklists always reset. */
+  tourRunId: number;
+  /** Block scrolled into focus from Smart Typography / Find & Replace diff cards. */
+  focusedBlock: { nodeId: number; blockIndex: number; token: number } | null;
+  tutorialConfirmOpen: boolean;
+  /** Non-null when opening another book or closing the current book would discard unsaved edits. */
+  pendingReplace: { kind: 'replace' | 'close'; title: string; incomingName?: string } | null;
+  /** Failed operations this session, newest first (in memory only; shown in Settings → Diagnostics). */
+  problemLog: ProblemEntry[];
+  /** Settings section to reveal when the dialog opens (e.g. from an error toast's "Details"). */
+  settingsFocus: 'diagnostics' | null;
+  /** `volumeId:words` of an oversize warning the user dismissed (reappears if the volume changes). */
+  dismissedOversize: string | null;
+  /** User-configurable memory vs speed profile synced to the engine & PDF canvas. */
+  memoryProfile: MemoryProfile;
+  /** Opt-in single-volume page limit override (`null` = profile default, `0` = unlimited, `> 0` = custom page cap). */
+  maxCompilePagesOverride: number | null;
+  /** Most recently created literary container (with monotonic token so LeftPane expands it once). */
+  lastGroupedNode: { id: number; token: number } | null;
+  /** True when the open project has uncommitted text drafts or edits since load or last save. */
+  hasUnsavedChanges: boolean;
+  /** Uncommitted block-editor drafts keyed by `${nodeId}:${blockIndex}` so view switches never lose work. */
+  textDrafts: Record<string, string>;
+}
+
+export interface StudioActions {
+  setMemoryProfile: (profile: MemoryProfile) => void;
+  setMaxCompilePagesOverride: (maxPages: number | null) => Promise<void>;
+  setShowPrintGuides: (show: boolean) => void;
+  setTextDraft: (key: string, value: string | null) => void;
+  /** Close Book: asks first (pendingReplace.kind 'close') when edits or drafts would be lost. */
+  requestCloseProject: () => void;
+  /** Closes the open book immediately, resetting every book-scoped view, dialog and timer. */
+  closeProject: () => Promise<void>;
+  setRoute: (route: AppRoute) => void;
+  /** Syncs route state from browser history (popstate) without calling pushState. */
+  syncRouteFromLocation: (pathname: string) => void;
+  /** Brings a ribbon tab forward and always expands a collapsed ribbon. */
+  setRibbonTab: (tab: RibbonTabId) => void;
+  setRibbonCollapsed: (collapsed: boolean) => void;
+  setCanvasView: (view: CanvasViewMode) => void;
+  /**
+   * Canvas view switcher (TopBar): Spread → spread view (and Impose tab falls back to Typeset);
+   * Text → Edit tab + edit view; Sheets → Impose tab + imposed view. Never auto-imposes.
+   */
+  switchCanvasView: (view: CanvasViewMode) => void;
+  setLeftPaneTab: (tab: LeftPaneTab) => void;
+  setLeftPaneOpen: (open: boolean) => void;
+  setInspectorOpen: (open: boolean) => void;
+  setInspectorTab: (tab: InspectorTabId) => void;
+  setSettingsOpen: (open: boolean) => void;
+  setBookshelfOpen: (open: boolean) => void;
+  setAssetsOpen: (open: boolean) => void;
+  /** Opening the Illustrations gallery re-reads the image list first. */
+  setImagesModalOpen: (open: boolean, focusAssetId?: string | null) => void;
+  setBookOptionsOpen: (open: boolean) => void;
+  setImposeOptionsOpen: (open: boolean) => void;
+  setSignaturesDialogOpen: (open: boolean) => void;
+  setPageDesignTarget: (target: PageDesignTarget | null) => void;
+  setRightToolPanel: (panel: RightToolPanel) => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  pulseSpotlight: (selector: string, label?: string) => void;
+  clearSpotlight: () => void;
+  requestExportPdf: (kind: 'reading' | 'imposed') => void;
+  confirmExportPreflight: () => Promise<void>;
+  cancelExportPreflight: () => void;
+  setSelectedImageAssetId: (assetId: string | null) => void;
+  setActiveSpreadPage: (page: number) => void;
+  setActiveSheetIndex: (idx: number) => void;
+  setPreviewSpreadPage: (page: number) => void;
+  /** Leaf one spread forward/back in whichever spread view is active. */
+  turnSpread: (direction: 'next' | 'prev') => void;
+  openAutoSplit: (targetPages?: number) => void;
+  closeAutoSplit: () => void;
+  setExplicitSplitsOpen: (open: boolean) => void;
+  requestTutorial: () => void;
+  setTutorialConfirmOpen: (open: boolean) => void;
+  startTutorial: () => Promise<void>;
+  confirmPendingReplace: () => Promise<void>;
+  cancelPendingReplace: () => void;
+  setTourStep: (step: number | null) => void;
+  setDismissedOversize: (key: string | null) => void;
+  pushToast: (tone: ToastNotice['tone'], message: string, action?: ToastNotice['action']) => void;
+  openDiagnostics: () => void;
+  setSettingsFocus: (focus: 'diagnostics' | null) => void;
+  clearProblemLog: () => void;
+  dismissToast: (id: number) => void;
+
+  /** Resolves `true` when the EPUB was imported. */
+  importEpub: (file: File) => Promise<boolean>;
+  /** Resolves `true` when the pre-typeset PDF was imported. */
+  importPdf: (file: File) => Promise<boolean>;
+  /** Sniffs magic bytes/extension for dropped `.epub`, `.pdf`, `.quire`, or extensionless files. */
+  importDroppedFile: (file: File) => Promise<void>;
+  loadArchive: (file: File) => Promise<void>;
+  exportArchive: () => Promise<void>;
+  restoreDraft: () => Promise<void>;
+  discardDraft: () => Promise<void>;
+
+  loadMoreTreeNodes: () => Promise<void>;
+  /**
+   * When `structure.tree_truncated`, re-reads the whole literary tree so every chapter's metadata
+   * is in `structure.tree`. Resolves the complete report (or the current one when already whole).
+   */
+  loadAllTreeNodes: () => Promise<StructureReport | null>;
+  selectVolume: (volumeId: number) => Promise<void>;
+  /**
+   * Selects a chapter. In Spread view it doubles as a table of contents: a compiled volume jumps
+   * to the chapter's first page, otherwise the chapter is previewed.
+   */
+  selectNode: (nodeId: number, switchToEdit?: boolean) => Promise<void>;
+  jumpToBlock: (nodeId: number, blockIndex: number) => Promise<void>;
+  excludeBoilerplate: () => Promise<void>;
+  toggleNodeExcluded: (nodeId: number) => Promise<void>;
+  toggleKeepWithNext: (nodeId: number, blockIndex: number) => Promise<void>;
+  loadPreviewWindow: (
+    pageOffset: number,
+    opts?: { maxPages?: number; targetSpreadPage?: number },
+  ) => Promise<void>;
+  loadMoreBlocks: () => Promise<void>;
+  jumpToPageChapter: (pageNumber: number) => Promise<void>;
+
+  updateTypography: (patch: TypographyPatch, autoPreview?: boolean) => Promise<void>;
+  updateImposition: (patch: ImpositionPatch) => Promise<void>;
+  compileActiveVolume: () => Promise<BookDiagnostics | null>;
+  imposeActiveVolume: (download?: boolean) => Promise<ImposedOutput | null>;
+  downloadSignaturePdf: (signatureIndex: number) => Promise<void>;
+  downloadAllSignaturesZip: () => Promise<void>;
+  downloadTestPrint: (opts: { page: number; imposedSheet: boolean; nodeId?: number }) => Promise<void>;
+  downloadReadingPdf: () => Promise<void>;
+  downloadCalibrationSheet: () => Promise<void>;
+
+  editBlock: (nodeId: number, blockIndex: number, text: string) => Promise<EditBlockResult | null>;
+  deleteBlock: (nodeId: number, blockIndex: number) => Promise<void>;
+  deleteBlocks: (nodeId: number, indices: number[]) => Promise<void>;
+  replaceText: (opts: ReplaceTextOptions) => Promise<ReplaceReport | null>;
+  applySmartTypography: (opts: SmartTypographyOptions) => Promise<TypographyCleanReport | null>;
+
+  undo: () => Promise<void>;
+  redo: () => Promise<void>;
+
+  autoSplitVolumes: (opts: {
+    targetPages: number;
+    titlePrefix?: string;
+    subtitlePattern?: string;
+    respectContainers: boolean;
+  }) => Promise<void>;
+  setPhysicalSplits: (specs: PhysicalSplitSpec[]) => Promise<void>;
+  /**
+   * Splits only the physical book that contains `nodeId` in two, starting the second at that
+   * chapter (a container resolves to its first leaf). Other books, chapters beyond the tree
+   * window and manual exclusions are kept. Resolves `false` when no split applies.
+   */
+  splitVolumeAtNode: (nodeId: number) => Promise<boolean>;
+  organizeGroup: (
+    kind: Extract<NodeKind, 'part' | 'volume' | 'book'>,
+    title: string,
+    memberIds: number[],
+  ) => Promise<void>;
+  ungroupLiterary: (containerId: number) => Promise<void>;
+  updateNode: (nodeId: number, title?: string, kind?: NodeKind) => Promise<void>;
+
+  configureImage: (assetId: string, patch: ImageSpecPatch) => Promise<void>;
+  nudgeTrailingPages: (opts: {
+    maxLeadingDeltaPt: number;
+    maxTrackingEm: number;
+    dryRun: boolean;
+  }) => Promise<NudgeReport | null>;
+
+  refreshAssets: () => Promise<void>;
+  registerUserFont: (file: File, overwrite?: boolean) => Promise<void>;
+  registerCraftAsset: (
+    category: 'initials' | 'ornaments' | 'pages',
+    assetId: string,
+    file: File,
+    overwrite?: boolean,
+  ) => Promise<void>;
+  registerCraftAssetsBatch: (
+    category: 'initials' | 'ornaments' | 'pages',
+    items: Array<{ assetId: string; file: File }>,
+    overwrite?: boolean,
+  ) => Promise<string[]>;
+  removeLocalAsset: (
+    category: 'fonts' | 'initials' | 'ornaments' | 'pages',
+    assetId: string,
+  ) => Promise<void>;
+  saveCustomThemeCss: (cssText: string) => Promise<boolean>;
+  deleteCustomThemeCss: () => Promise<boolean>;
+
+  refreshBookshelf: () => Promise<void>;
+  saveToBookshelf: (projectId?: string, label?: string) => Promise<void>;
+  openFromBookshelf: (projectId: string, checkpoint?: string) => Promise<void>;
+  deleteFromBookshelf: (projectId: string) => Promise<void>;
+
+  getTraces: (clear?: boolean) => Promise<unknown>;
+  shutdownLocalServer: () => Promise<void>;
+  submitAuthToken: (token: string) => Promise<void>;
+  retryConnect: () => void;
+  /** Connects the active client (called by StudioProvider on mount or tests). */
+  connectClient: (explicitToken?: string, isCancelled?: () => boolean) => Promise<void>;
+}
+
+export type StudioStore = StudioState & StudioActions;
+
+export type I18nBridge = Pick<I18nContextValue, 't' | 'tp'>;
+
+export interface ThemeBridge {
+  attachNativeThemeCss: (supported: boolean, authToken?: string) => void;
+  reloadNativeThemeCss: () => void;
+}
+
+export interface DraftStoreBridge {
+  loadDraftMeta: (oomDetected?: boolean) => Promise<StoredDraftMeta | null>;
+  loadDraft: () => Promise<StoredDraft | null>;
+  saveDraft: (title: string, bytes: Uint8Array) => Promise<void>;
+  clearDraft: () => Promise<void>;
+}
+
+export interface StorageLike {
+  getItem: (key: string) => string | null;
+  setItem: (key: string, value: string) => void;
+  removeItem: (key: string) => void;
+}
+
+export interface StudioDeps {
+  createClient: (explicitToken?: string) => Promise<QuireClient>;
+  draftStore: DraftStoreBridge;
+  localStorage: StorageLike | null;
+  sessionStorage: StorageLike | null;
+  triggerDownload: (bytes: Uint8Array, filename: string, mime: string) => void;
+  fetchTutorialFile: () => Promise<File>;
+  getPathname: () => string;
+  pushPathname: (path: string) => void;
+  getViewportWidth: () => number;
+  i18n: I18nBridge;
+  theme: ThemeBridge;
+}
+
+/** Per-store mutable coordination state (timers, in-flight queues, sequence guards). */
+export interface StudioRuntime {
+  toastSeq: number;
+  toastTimers: Map<number, ReturnType<typeof setTimeout>>;
+  problemSeq: number;
+  draftTimer: ReturnType<typeof setTimeout> | null;
+  draftInFlight: boolean;
+  imposeTimer: ReturnType<typeof setTimeout> | null;
+  imposeSeq: number;
+  previewReqSeq: number;
+  previewDebounceTimer: ReturnType<typeof setTimeout> | null;
+  previewInFlight: boolean;
+  previewFollowUp: { volId: number; nodeId: number | null } | null;
+  spotlightTimer: ReturnType<typeof setTimeout> | null;
+  typoPendingByVol: Map<number, PendingTypography>;
+  typoInFlight: boolean;
+  typoWaiters: Array<() => void>;
+  impPendingByVol: Map<number, PendingImposition>;
+  impInFlight: boolean;
+  impWaiters: Array<() => void>;
+  historyChain: Promise<void>;
+  selectVolumeSeq: number;
+  selectNodeSeq: number;
+  importSeq: number;
+  importQueue: Promise<unknown>;
+  pendingReplace: (() => Promise<void>) | null;
+  lastProblem: { raw: string; at: number } | null;
+  togglingExclude: Set<number>;
+  pendingPreviewRefresh: boolean;
+  pendingReimpose: boolean;
+  editRevision: number;
+  savedRevision: number;
+  savedUndoDepth: number | null;
+  structuralBusyStack: string[];
+  previewBusyStack: string[];
+  unlabeledStructuralCount: number;
+  fatalUnsub: (() => void) | null;
+  disposed: boolean;
+}
+
+/** Internal cross-slice methods wired during store construction (never exported to UI). */
+export interface StoreInternals {
+  resetWorkspaceState: (nextCompileState: CompileState) => void;
+  syncAfterProjectLoad: (report: StructureReport, preferredVolId?: number) => Promise<boolean>;
+  refreshStructureAndSettings: (
+    volId?: number,
+    limit?: number,
+    opts?: { fromHistory?: boolean },
+  ) => Promise<{
+    report: StructureReport;
+    volumeId: number;
+    selectedNodeId: number | null;
+  } | null>;
+  refreshQuickPreview: (volId: number, nodeId: number | null) => Promise<void>;
+  scheduleQuickPreview: (volId: number, nodeId: number | null, delayMs?: number) => void;
+  invalidateCompiled: (
+    refreshPreview?: boolean,
+    volId?: number,
+    nodeId?: number | null,
+  ) => Promise<void>;
+  scheduleAutoImpose: (volId: number, caliperMm: number, delayMs?: number) => void;
+  rollbackVolumeSettings: (
+    volId: number,
+    snapshot: VolumeSettingsView | null,
+    gen: number,
+  ) => Promise<void>;
+  refreshLoadedChapter: (client: QuireClient) => Promise<void>;
+}
+
+export type StoreSet = (
+  partial:
+    | StudioStore
+    | Partial<StudioStore>
+    | ((state: StudioStore) => StudioStore | Partial<StudioStore>),
+  replace?: false,
+) => void;
+
+export type StoreGet = () => StudioStore;

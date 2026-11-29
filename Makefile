@@ -61,8 +61,8 @@ check-rust: ## Run Rust fmt check, clippy (-D warnings), tests, TS contract chec
 	cargo test -p quire-core --features ts-rs --test ts_bindings
 	cargo check --target wasm32-unknown-unknown -p quire-wasm
 
-check-web: web/node_modules ## Run TypeScript typecheck and ESLint
-	cd web && pnpm typecheck && pnpm lint
+check-web: web/node_modules ## Run TypeScript typecheck, Vitest unit tests, and ESLint
+	cd web && pnpm typecheck && pnpm test:unit && pnpm lint
 
 check: check-rust check-web ## Run all Rust and Web checks (mirrors CI)
 

@@ -8,7 +8,7 @@ import {
   findParentId,
 } from '@/state/structureTree';
 import { useI18n } from '@/i18n';
-import { useStudio } from '@/state/studioStore';
+import { useStudioShallow } from '@/state/studioStore';
 import {
   QBadge,
   QBadgedIcon,
@@ -52,6 +52,8 @@ export function StructureTab() {
   const { t, tp } = useI18n();
   const {
     structure,
+    canSplitVolumes,
+    structuralBusy,
     selectedNodeId,
     splitVolumeAtNode,
     openAutoSplit,
@@ -61,7 +63,20 @@ export function StructureTab() {
     updateNode,
     excludeBoilerplate,
     toggleNodeExcluded,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    structure: s.structure,
+    canSplitVolumes: s.capabilities.can_split_volumes,
+    structuralBusy: s.structuralBusy,
+    selectedNodeId: s.selectedNodeId,
+    splitVolumeAtNode: s.splitVolumeAtNode,
+    openAutoSplit: s.openAutoSplit,
+    setExplicitSplitsOpen: s.setExplicitSplitsOpen,
+    organizeGroup: s.organizeGroup,
+    ungroupLiterary: s.ungroupLiterary,
+    updateNode: s.updateNode,
+    excludeBoilerplate: s.excludeBoilerplate,
+    toggleNodeExcluded: s.toggleNodeExcluded,
+  }));
 
   const [groupOpen, setGroupOpen] = useState(false);
   const [groupKind, setGroupKind] = useState<'part' | 'volume' | 'book'>('volume');
@@ -155,7 +170,7 @@ export function StructureTab() {
   // Mirrors the store's splitVolumeAtNode: a container splits at its first printed chapter, and
   // a chapter that already opens its book has nothing to split.
   const canSplitHere = useMemo(() => {
-    if (!structure || selectedNodeId === null || structure.source_kind === 'pdf') return false;
+    if (!structure || selectedNodeId === null || !canSplitVolumes) return false;
     const inVolume = (id: number) => structure.volumes.some((v) => (v.node_ids ?? []).includes(id));
     let leafId: number | undefined = selectedNodeId;
     if (!inVolume(selectedNodeId)) {
@@ -167,7 +182,7 @@ export function StructureTab() {
     if (leafId === undefined) return false;
     const at = leafId;
     return structure.volumes.some((v) => (v.node_ids ?? []).indexOf(at) > 0);
-  }, [structure, selectedNodeId]);
+  }, [structure, selectedNodeId, canSplitVolumes]);
 
   return (
     <>
@@ -177,7 +192,7 @@ export function StructureTab() {
             variant="ribbon"
             icon={<Split size={17} />}
             title={t('tip.autoSplit')}
-            disabled={!hasProject}
+            disabled={!hasProject || structuralBusy}
             testId="ribbon-auto-split"
             onClick={() => openAutoSplit()}
           >
@@ -187,7 +202,7 @@ export function StructureTab() {
             variant="ribbon"
             icon={<Scissors size={17} />}
             title={t('tip.editSplits')}
-            disabled={!hasProject}
+            disabled={!hasProject || structuralBusy}
             testId="ribbon-explicit-splits"
             onClick={() => setExplicitSplitsOpen(true)}
           >
@@ -197,7 +212,7 @@ export function StructureTab() {
             variant="ribbon"
             icon={<BookMarked size={17} />}
             title={t('tip.splitHere')}
-            disabled={!canSplitHere}
+            disabled={!canSplitHere || structuralBusy}
             busy={splitPending}
             testId="ribbon-split-here"
             onClick={() => {
@@ -228,7 +243,7 @@ export function StructureTab() {
                 ? `${t('structure.excludeBoilerplate')} (${tp('structure.boilerplateCount', boilerplateCount)})`
                 : undefined
             }
-            disabled={boilerplateCount === 0}
+            disabled={boilerplateCount === 0 || structuralBusy}
             busy={excludePending}
             testId="ribbon-exclude-boilerplate"
             onClick={() => void runExclude(excludeBoilerplate)}
@@ -244,7 +259,7 @@ export function StructureTab() {
             variant="ribbon"
             icon={<FolderPlus size={17} />}
             title={t('tip.groupNodes')}
-            disabled={!hasProject}
+            disabled={!hasProject || structuralBusy}
             testId="ribbon-group-nodes"
             onClick={() => {
               setGroupTitle('Volume 1');
@@ -260,7 +275,7 @@ export function StructureTab() {
             variant="ribbon"
             icon={<FolderMinus size={17} />}
             title={t('tip.ungroupNode')}
-            disabled={!isSelectedContainer}
+            disabled={!isSelectedContainer || structuralBusy}
             busy={ungroupPending}
             testId="ribbon-ungroup-node"
             onClick={() => {
@@ -273,7 +288,7 @@ export function StructureTab() {
             variant="ribbon"
             icon={<Pencil size={17} />}
             title={t('tip.renameNode')}
-            disabled={!selectedNode}
+            disabled={!selectedNode || structuralBusy}
             testId="ribbon-rename-node"
             onClick={openRenameModal}
           >

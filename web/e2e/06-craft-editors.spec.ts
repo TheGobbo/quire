@@ -10,6 +10,12 @@ const MANY_CHAPTERS_EPUB = buildSampleEpub({
   chapters: 230,
   paragraphsPerChapter: 2,
 });
+// Chapter 1 has >80 blocks (intro + figure + 95 paragraphs) to exercise paginated load-more & refresh.
+const LONG_CHAPTER_EPUB = buildSampleEpub({
+  title: 'Long Chapter Chronicle',
+  chapters: 2,
+  paragraphsPerChapter: 95,
+});
 
 test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (Dual Runtime)', () => {
   test('bulk A–Z initials with overwrite confirmation, per-chapter overrides, and visual node pickers', async ({
@@ -138,12 +144,15 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     // Option 1 P2: newly created container auto-expands so nested chapters are immediately visible
     await expect(page.getByTestId('left-pane')).toContainText('Chapter 1');
 
-    // Settings → Memory & Performance switcher works cleanly
+    // Settings → Memory & Performance switcher + hover-tip hints work cleanly
     await page.getByTestId('btn-settings').click();
     await expect(page.getByTestId('settings-memory-profile')).toBeVisible();
-    await page.getByTestId('settings-memory-profile').getByText('Low Memory').click();
-    await expect(page.getByTestId('settings-memory-hint')).toContainText('500 pp/vol');
-    await page.getByTestId('settings-memory-profile').getByText('Balanced').click();
+    await expect(page.getByTestId('settings-memory-hint')).toHaveCount(0);
+    const lowMemBtn = page.getByTestId('memory-profile-low');
+    await lowMemBtn.hover();
+    await expect(page.getByTestId('hover-tooltip')).toContainText('500 pp/book', { timeout: 2_000 });
+    await lowMemBtn.click();
+    await page.getByTestId('memory-profile-balanced').click();
     await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
 
     // 4. Explicit Splits Visual Node Picker + author_line + gapped-split round-trip persistence (P0 regression)
@@ -247,5 +256,48 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     expect(await groupToggles(find).count()).toBe(230);
     await expect(groupToggles(find).last()).toContainText('Chapter 230');
     await expect(groupToggles(find).last()).toContainText('2 changes');
+  });
+
+  test('Text view refreshes blocks beyond index 80 after Smart Typography and Find & Replace', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 860 });
+    await importEpubFromWelcome(page, 'long-chapter.epub', LONG_CHAPTER_EPUB, 'Long Chapter Chronicle');
+
+    // Switch to Text view and paginate Chapter 1 past the initial 80-block page.
+    await page.getByTestId('view-mode-edit').click();
+    await expect(page.getByTestId('text-edit-view')).toBeVisible();
+    const loadMore = page.getByTestId('btn-load-more-blocks');
+    await expect(loadMore).toBeVisible();
+    await loadMore.click();
+
+    const lateBlock = page.getByTestId('block-editor-1-85');
+    await expect(lateBlock).toBeVisible({ timeout: 15_000 });
+    await expect(lateBlock).toHaveValue(/"Precision," she noted --/);
+    await expect(lateBlock).toHaveValue(/craftsperson/);
+
+    // Apply Smart Typography -> block 85 refreshes live via refreshLoadedChapter.
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-smart-typography').click();
+    const smart = page.getByTestId('smart-typography-dialog');
+    await expect(smart).toBeVisible();
+    await expect(smart.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 20_000 });
+    await smart.getByTestId('btn-smart-apply').click();
+    await expect(smart).toBeHidden({ timeout: 20_000 });
+
+    await expect(lateBlock).toHaveValue(/“Precision,” she noted —/, { timeout: 15_000 });
+
+    // Apply Find & Replace -> block 85 refreshes live again without losing loaded blocks.
+    await page.getByTestId('ribbon-find-replace').click();
+    const find = page.getByTestId('find-replace-dialog');
+    await expect(find).toBeVisible();
+    await find.getByTestId('input-find-text').fill('craftsperson');
+    await find.getByTestId('input-replace-text').fill('bookbinder');
+    await expect(find.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 20_000 });
+    await find.getByTestId('btn-replace-apply').click();
+    await expect(find).toBeHidden({ timeout: 20_000 });
+
+    await expect(lateBlock).toHaveValue(/bookbinder/, { timeout: 15_000 });
+    await expect(lateBlock).not.toHaveValue(/craftsperson/);
   });
 });

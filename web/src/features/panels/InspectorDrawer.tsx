@@ -1,18 +1,12 @@
 import { Eraser, Image as ImageIcon, Play, SlidersHorizontal, Sparkles, Trash2, X } from '@/ui/icons';
 import { useEffect, useMemo, useState } from 'react';
 import { humanizeWarningText } from '@/client/humanizeError';
-import type {
-  ChapterOverride,
-  ChapterView,
-  NudgeReport,
-  StructuredWarning,
-  WarningCode,
-} from '@/client/types';
+import type { NudgeReport } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
 import { useI18n } from '@/i18n';
 import { collectLeafNodes } from '@/state/structureTree';
-import { type InspectorTabId, type RibbonTabId, useStudio } from '@/state/studioStore';
+import { type InspectorTabId, useStudioShallow } from '@/state/studioStore';
 import {
   QBadge,
   QButton,
@@ -23,319 +17,13 @@ import {
   QTabsPanel,
   QTabsTab,
 } from '@/ui';
-
-interface GuidedWarningAction {
-  label: string;
-  tab: RibbonTabId;
-  selector: string;
-  beaconLabel: string;
-  openImposeOptions?: boolean;
-  openAssets?: boolean;
-}
-
-interface ParsedWarning {
-  text: string;
-  actions: GuidedWarningAction[];
-}
-
-interface InspectorWarning {
-  code: WarningCode;
-  message: string;
-  uiKind?: 'oversize' | 'excluded';
-}
-
-function warningActionsFor(warn: InspectorWarning): ParsedWarning {
-  switch (warn.code) {
-    case 'trim_marks_suppressed':
-      return {
-        text: 'Corner trim marks omitted — pages fill the sheet cell with no trim margin.',
-        actions: [
-          {
-            label: 'Trim marks',
-            tab: 'impose',
-            selector: '[data-testid="switch-trim-marks"]',
-            beaconLabel: 'Turn off Trim marks',
-          },
-          {
-            label: 'Trim size',
-            tab: 'typeset',
-            selector: '[data-testid="select-trim-preset"]',
-            beaconLabel: 'Choose a smaller trim',
-          },
-        ],
-      };
-    case 'pages_scaled_down':
-      return {
-        text: humanizeWarningText(warn.message),
-        actions: [
-          {
-            label: 'Trim size',
-            tab: 'typeset',
-            selector: '[data-testid="select-trim-preset"]',
-            beaconLabel: 'Adjust trim size',
-          },
-          {
-            label: 'Sheet size',
-            tab: 'impose',
-            selector: '[data-testid="select-sheet-preset"]',
-            beaconLabel: 'Choose a larger sheet',
-          },
-          {
-            label: 'Impose Options',
-            tab: 'impose',
-            selector: '[data-testid="select-scaling-mode"]',
-            beaconLabel: 'Switch Scaling to Fit or change format',
-            openImposeOptions: true,
-          },
-        ],
-      };
-    case 'inner_gutter_narrow':
-      return {
-        text: warn.message,
-        actions: [
-          {
-            label: 'Inner margin',
-            tab: 'typeset',
-            selector: '[data-testid="input-margin-inner"]',
-            beaconLabel: 'Increase inner gutter margin',
-          },
-        ],
-      };
-    case 'missing_glyphs':
-      return {
-        text: warn.message,
-        actions: [
-          {
-            label: 'Fonts & Ornaments',
-            tab: 'file',
-            selector: '[data-testid="assets-upload-font"]',
-            beaconLabel: 'Add a font covering these scripts',
-            openAssets: true,
-          },
-        ],
-      };
-    case 'creep_excessive':
-      return {
-        text: humanizeWarningText(warn.message),
-        actions: [
-          {
-            label: 'Adjust Creep',
-            tab: 'impose',
-            selector: '[data-testid="input-creep-mm"]',
-            beaconLabel: 'Reduce creep compensation',
-            openImposeOptions: true,
-          },
-        ],
-      };
-    case 'page_range_applied':
-    case 'page_range_invalid':
-      return {
-        text: humanizeWarningText(warn.message),
-        actions: [
-          {
-            label: 'Impose Options',
-            tab: 'impose',
-            selector: '[data-testid="input-page-range"]',
-            beaconLabel: 'Review page range',
-            openImposeOptions: true,
-          },
-        ],
-      };
-    case 'custom_signatures_mismatch':
-      return {
-        text: humanizeWarningText(warn.message),
-        actions: [
-          {
-            label: 'Impose Options',
-            tab: 'impose',
-            selector: '[data-testid="input-custom-signatures"]',
-            beaconLabel: 'Review custom signatures',
-            openImposeOptions: true,
-          },
-        ],
-      };
-    default:
-      return { text: humanizeWarningText(warn.message), actions: [] };
-  }
-}
-
-function toStructuredList(
-  structured: StructuredWarning[] | undefined,
-  fallbackStrings: string[] | undefined,
-): InspectorWarning[] {
-  if (structured && structured.length > 0) {
-    return structured;
-  }
-  return (fallbackStrings ?? []).map((message) => ({ code: 'general', message }));
-}
-
-function inferInitialLetter(id: string): string | null {
-  const match = /(?:^|[-_])([a-zA-Z])$/.exec(id) ?? /^([a-zA-Z])/.exec(id);
-  return match ? match[1].toUpperCase() : null;
-}
-
-function extractOpeningLetter(ch: ChapterView | null): string | null {
-  if (!ch) return null;
-  for (const blk of ch.blocks) {
-    if (blk.kind === 'heading' || blk.kind === 'image' || blk.kind === 'scene_break') {
-      continue;
-    }
-    const m = /\p{L}/u.exec(blk.text);
-    if (m) return m[0].toUpperCase();
-  }
-  return null;
-}
-
-function ChapterOverrideEditor({
-  nodeId,
-  saved,
-  initials,
-  openingLetter,
-  onSave,
-  onClear,
-}: {
-  nodeId: number;
-  saved: ChapterOverride | undefined;
-  initials: string[];
-  openingLetter: string | null;
-  onSave: (override: ChapterOverride | null) => Promise<void>;
-  onClear: () => Promise<void>;
-}) {
-  const { t } = useI18n();
-  const [leadingDelta, setLeadingDelta] = useState(saved?.leading_delta_pt ?? 0);
-  const [trackingEm, setTrackingEm] = useState(saved?.tracking_em ?? 0);
-  const [dropCapAsset, setDropCapAsset] = useState(saved?.drop_cap_asset ?? '');
-  const [busy, setBusy] = useState(false);
-
-  const sortedInitials = [...initials].sort((a, b) => {
-    const aMatch = openingLetter && inferInitialLetter(a) === openingLetter ? 0 : 1;
-    const bMatch = openingLetter && inferInitialLetter(b) === openingLetter ? 0 : 1;
-    return aMatch - bMatch || a.localeCompare(b);
-  });
-  const dropCapOptions = [
-    { value: '', label: t('inspector.overrideDefault') },
-    ...sortedInitials.map((id) => {
-      const ch = inferInitialLetter(id);
-      const matches = Boolean(openingLetter && ch === openingLetter);
-      return {
-        value: id,
-        label: matches ? `${id} (matches “${openingLetter}”)` : id,
-      };
-    }),
-  ];
-  if (dropCapAsset && !initials.includes(dropCapAsset)) {
-    dropCapOptions.push({ value: dropCapAsset, label: dropCapAsset });
-  }
-
-  const chosenLetter = dropCapAsset ? inferInitialLetter(dropCapAsset) : null;
-  const letterMismatch = Boolean(
-    openingLetter && dropCapAsset && chosenLetter && chosenLetter !== openingLetter,
-  );
-  const atLimit =
-    Math.abs(leadingDelta) >= 4 - 1e-6 ||
-    trackingEm <= -0.1 + 1e-6 ||
-    trackingEm >= 0.2 - 1e-6;
-
-  const isDefault =
-    Math.abs(leadingDelta) < 1e-6 && Math.abs(trackingEm) < 1e-6 && !dropCapAsset.trim();
-
-  const handleApply = async () => {
-    setBusy(true);
-    try {
-      await onSave(
-        isDefault
-          ? null
-          : {
-              leading_delta_pt: leadingDelta,
-              tracking_em: trackingEm,
-              drop_cap_asset: dropCapAsset.trim() || null,
-            },
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-      <div className={styles.overrideFormRow} data-testid={`override-editor-${nodeId}`}>
-        <QNumberInput
-          label={t('inspector.overrideLeading')}
-          value={leadingDelta}
-          min={-4}
-          max={4}
-          step={0.05}
-          unit="pt"
-          width={54}
-          testId="override-leading-delta"
-          onChange={setLeadingDelta}
-        />
-        <QNumberInput
-          label={t('inspector.overrideTracking')}
-          value={trackingEm}
-          min={-0.1}
-          max={0.2}
-          step={0.005}
-          unit="em"
-          width={58}
-          testId="override-tracking-em"
-          onChange={setTrackingEm}
-        />
-        <QSelect
-          label={t('inspector.overrideDropCap')}
-          value={dropCapAsset}
-          minWidth={154}
-          testId="override-drop-cap"
-          options={dropCapOptions}
-          onChange={setDropCapAsset}
-        />
-        {openingLetter && (
-          <QBadge tone="neutral" testId="override-opening-letter">
-            {t('inspector.overrideStartsWith', { letter: openingLetter })}
-          </QBadge>
-        )}
-        <QButton
-          variant="primary"
-          size="xs"
-          disabled={busy}
-          testId="override-apply-btn"
-          onClick={() => void handleApply()}
-        >
-          {t('common.apply')}
-        </QButton>
-        {saved && (
-          <QButton
-            variant="ghost"
-            size="xs"
-            disabled={busy}
-            icon={<Eraser size={12} />}
-            testId="override-reset-btn"
-            onClick={() => void onClear()}
-          >
-            {t('common.reset')}
-          </QButton>
-        )}
-      </div>
-      {letterMismatch && openingLetter && (
-        <span
-          className={styles.optHint}
-          style={{ color: 'var(--q-warn)' }}
-          data-testid="override-letter-mismatch"
-        >
-          {t('inspector.overrideLetterMismatch', {
-            chapterLetter: openingLetter,
-            assetId: dropCapAsset,
-          })}
-        </span>
-      )}
-      {atLimit && (
-        <span className={styles.optHint} data-testid="override-range-hint">
-          {t('inspector.overrideRangeHint')}
-        </span>
-      )}
-    </div>
-  );
-}
+import { ChapterOverrideEditor } from './ChapterOverrideEditor';
+import {
+  extractOpeningLetter,
+  type InspectorWarning,
+  toStructuredList,
+  warningActionsFor,
+} from './inspectorWarnings';
 
 export function InspectorDrawer() {
   const { t, tp, formatNumber } = useI18n();
@@ -346,7 +34,7 @@ export function InspectorDrawer() {
     inspectorTab,
     setInspectorTab,
     structure,
-    isPdfProject,
+    capabilities,
     activeVolumeId,
     selectedNodeId,
     activeChapter,
@@ -371,7 +59,39 @@ export function InspectorDrawer() {
     openAutoSplit,
     toggleNodeExcluded,
     loadAllTreeNodes,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    client: s.client,
+    inspectorOpen: s.inspectorOpen,
+    setInspectorOpen: s.setInspectorOpen,
+    inspectorTab: s.inspectorTab,
+    setInspectorTab: s.setInspectorTab,
+    structure: s.structure,
+    capabilities: s.capabilities,
+    activeVolumeId: s.activeVolumeId,
+    selectedNodeId: s.selectedNodeId,
+    activeChapter: s.activeChapter,
+    diagnostics: s.diagnostics,
+    imposedOutput: s.imposedOutput,
+    images: s.images,
+    localAssets: s.localAssets,
+    refreshAssets: s.refreshAssets,
+    volumeSettings: s.volumeSettings,
+    compileActiveVolume: s.compileActiveVolume,
+    selectNode: s.selectNode,
+    jumpToBlock: s.jumpToBlock,
+    setActiveSpreadPage: s.setActiveSpreadPage,
+    switchCanvasView: s.switchCanvasView,
+    setImagesModalOpen: s.setImagesModalOpen,
+    setImposeOptionsOpen: s.setImposeOptionsOpen,
+    setAssetsOpen: s.setAssetsOpen,
+    setRibbonTab: s.setRibbonTab,
+    pulseSpotlight: s.pulseSpotlight,
+    nudgeTrailingPages: s.nudgeTrailingPages,
+    updateTypography: s.updateTypography,
+    openAutoSplit: s.openAutoSplit,
+    toggleNodeExcluded: s.toggleNodeExcluded,
+    loadAllTreeNodes: s.loadAllTreeNodes,
+  }));
   const oversizeInfo = useOversizeInfo();
 
   // Book membership comes from volumes[].node_ids, so books past the tree window need every node
@@ -479,6 +199,7 @@ export function InspectorDrawer() {
 
   if (!inspectorOpen) return null;
 
+  const canTypeset = capabilities.can_typeset;
   const isCompiled = Boolean(diagnostics);
   const shortTrailing = diagnostics?.short_trailing_pages ?? [];
   const widows = diagnostics?.widows_and_orphans ?? [];
@@ -501,7 +222,10 @@ export function InspectorDrawer() {
           {
             code: 'general' as const,
             uiKind: 'oversize' as const,
-            message: `Volume ${activeVolumeId} is very large (~${oversizeInfo.pages.toLocaleString()} est. pages) — split into smaller volumes or raise the compile limit in Settings.`,
+            message: t('inspector.oversizeWarn', {
+              id: activeVolumeId,
+              pages: formatNumber(oversizeInfo.pages, 0),
+            }),
           },
         ]
       : []),
@@ -513,7 +237,9 @@ export function InspectorDrawer() {
           {
             code: 'general' as const,
             uiKind: 'excluded' as const,
-            message: `"${chapterTitleById.get(selectedNodeId)}" is currently excluded from printed volumes.`,
+            message: t('inspector.excludedWarn', {
+              title: chapterTitleById.get(selectedNodeId) ?? '',
+            }),
           },
         ]
       : []),
@@ -557,7 +283,7 @@ export function InspectorDrawer() {
     }
   };
 
-  const effectiveInspectorTab: InspectorTabId = isPdfProject ? 'warnings' : inspectorTab;
+  const effectiveInspectorTab: InspectorTabId = canTypeset ? inspectorTab : 'warnings';
 
   return (
     <section
@@ -577,7 +303,7 @@ export function InspectorDrawer() {
           }}
         >
           <QTabsList compact ariaLabel={t('status.inspectorToggle')}>
-            {!isPdfProject && (
+            {canTypeset && (
               <>
                 <QTabsTab value="trailing" testId="inspector-tab-trailing">
                   {t('inspector.tab.trailing')} ({shortTrailing.length})
@@ -601,7 +327,7 @@ export function InspectorDrawer() {
           <QButton
             variant="ghost"
             size="xs"
-            ariaLabel="Close Craft Inspector"
+            ariaLabel={t('inspector.closeAria')}
             icon={<X size={14} />}
             onClick={() => setInspectorOpen(false)}
           />
@@ -610,7 +336,7 @@ export function InspectorDrawer() {
         <QTabsPanel value="trailing" className={styles.inspectorBody}>
           <div className={styles.formRow}>
             <QNumberInput
-              label="Max leading Δ (pt)"
+              label={t('inspector.maxLeading')}
               value={maxLeadingDelta}
               min={0.05}
               max={3.0}
@@ -618,7 +344,7 @@ export function InspectorDrawer() {
               onChange={setMaxLeadingDelta}
             />
             <QNumberInput
-              label="Max tracking (em)"
+              label={t('inspector.maxTracking')}
               value={maxTrackingEm}
               min={0}
               max={0.05}
@@ -663,10 +389,10 @@ export function InspectorDrawer() {
           {nudgePreview && (
             <div className={styles.diagRow} data-testid="nudge-preview-summary">
               <span>
-                {nudgePreview.dry_run ? 'Dry-run:' : 'Applied:'} {nudgePreview.before_pages} →{' '}
-                {nudgePreview.after_pages} pp · short ends {nudgePreview.before_short_trailing} →{' '}
-                {nudgePreview.after_short_trailing} · sheets {nudgePreview.before_sheets} →{' '}
-                {nudgePreview.after_sheets}
+                {nudgePreview.dry_run ? t('inspector.nudgeDryRun') : t('inspector.nudgeApplied')}{' '}
+                {nudgePreview.before_pages} → {nudgePreview.after_pages} pp · short ends{' '}
+                {nudgePreview.before_short_trailing} → {nudgePreview.after_short_trailing} · sheets{' '}
+                {nudgePreview.before_sheets} → {nudgePreview.after_sheets}
               </span>
               <QBadge
                 tone={
@@ -675,7 +401,9 @@ export function InspectorDrawer() {
                     : 'neutral'
                 }
               >
-                {nudgePreview.actions.filter((a) => a.resolved).length} resolved
+                {t('inspector.nudgeResolved', {
+                  count: nudgePreview.actions.filter((a) => a.resolved).length,
+                })}
               </QBadge>
             </div>
           )}
@@ -735,7 +463,7 @@ export function InspectorDrawer() {
                     size="xs"
                     onClick={() => void selectNode(item.node_id, true)}
                   >
-                    Edit text
+                    {t('inspector.editText')}
                   </QButton>
                 </div>
               </div>
@@ -836,7 +564,7 @@ export function InspectorDrawer() {
                         testId={`widow-edit-${idx}`}
                         onClick={() => void handleEditWidow()}
                       >
-                        Edit text
+                        {t('inspector.editText')}
                       </QButton>
                     )}
                   </div>
@@ -987,7 +715,7 @@ export function InspectorDrawer() {
                           variant="ghost"
                           size="xs"
                           icon={<Trash2 size={12} />}
-                          ariaLabel={`Remove override for ${title}`}
+                          ariaLabel={t('inspector.removeOverrideAria', { title })}
                           testId={`override-delete-${nidKey}`}
                           onClick={() =>
                             void updateTypography({ chapter_overrides: { [nidKey]: null } })
@@ -1009,14 +737,14 @@ export function InspectorDrawer() {
             </div>
           ) : (
             allWarnings.map((warn, idx) => {
-              const parsed = warningActionsFor(warn);
+              const parsed = warningActionsFor(warn, t);
               const isOversizeWarn = warn.uiKind === 'oversize';
               const isExcludedWarn = warn.uiKind === 'excluded' && selectedNodeId !== null;
-              const visibleActions = isPdfProject
-                ? parsed.actions.filter(
+              const visibleActions = canTypeset
+                ? parsed.actions
+                : parsed.actions.filter(
                     (act) => act.tab !== 'typeset' && act.tab !== 'edit' && act.tab !== 'structure',
-                  )
-                : parsed.actions;
+                  );
               return (
                 <div key={idx} className={styles.diagRow}>
                   <span>{parsed.text}</span>

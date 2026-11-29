@@ -1,0 +1,358 @@
+import { parseOversizeError } from '@/client/humanizeError';
+import type { MemoryProfile } from '@/client/types';
+import {
+  isDownloadPathname,
+  writeCompileLimitOverride,
+  writeMemoryProfile,
+  writeRibbonCollapsed,
+  writeShowPrintGuides,
+  writeStoredProblems,
+} from './helpers';
+import type { RuntimeHelpers } from './runtimeHelpers';
+import type {
+  AppRoute,
+  CanvasViewMode,
+  InspectorTabId,
+  LeftPaneTab,
+  PageDesignTarget,
+  RibbonTabId,
+  RightToolPanel,
+  StoreGet,
+  StoreInternals,
+  StoreSet,
+  StudioActions,
+  StudioDeps,
+  StudioRuntime,
+} from './types';
+
+export type UiSliceActions = Pick<
+  StudioActions,
+  | 'setMemoryProfile'
+  | 'setMaxCompilePagesOverride'
+  | 'setShowPrintGuides'
+  | 'setRoute'
+  | 'syncRouteFromLocation'
+  | 'setRibbonTab'
+  | 'setRibbonCollapsed'
+  | 'setCanvasView'
+  | 'switchCanvasView'
+  | 'setLeftPaneTab'
+  | 'setLeftPaneOpen'
+  | 'setInspectorOpen'
+  | 'setInspectorTab'
+  | 'setSettingsOpen'
+  | 'setBookshelfOpen'
+  | 'setAssetsOpen'
+  | 'setImagesModalOpen'
+  | 'setBookOptionsOpen'
+  | 'setImposeOptionsOpen'
+  | 'setSignaturesDialogOpen'
+  | 'setPageDesignTarget'
+  | 'setRightToolPanel'
+  | 'setCommandPaletteOpen'
+  | 'pulseSpotlight'
+  | 'clearSpotlight'
+  | 'setSelectedImageAssetId'
+  | 'setActiveSpreadPage'
+  | 'setActiveSheetIndex'
+  | 'setPreviewSpreadPage'
+  | 'openAutoSplit'
+  | 'closeAutoSplit'
+  | 'setExplicitSplitsOpen'
+  | 'setTutorialConfirmOpen'
+  | 'setTourStep'
+  | 'setDismissedOversize'
+  | 'pushToast'
+  | 'dismissToast'
+  | 'openDiagnostics'
+  | 'setSettingsFocus'
+  | 'clearProblemLog'
+  | 'saveCustomThemeCss'
+  | 'deleteCustomThemeCss'
+>;
+
+export function createUiSlice(
+  set: StoreSet,
+  get: StoreGet,
+  rt: StudioRuntime,
+  deps: StudioDeps,
+  h: RuntimeHelpers,
+  internals: StoreInternals,
+): UiSliceActions {
+  return {
+    setMemoryProfile: (profile: MemoryProfile) => {
+      set({ memoryProfile: profile });
+      writeMemoryProfile(deps.localStorage, profile);
+      void get()
+        .client?.setMemoryProfile?.(profile)
+        .catch(() => {
+          // Ignore if client isn't connected yet; connectClient syncs on init.
+        });
+    },
+
+    setMaxCompilePagesOverride: async (maxPages: number | null) => {
+      const client = get().client;
+      if (client && !client.info.capabilities.canOverrideCompileLimit) {
+        h.pushToast('warn', deps.i18n.t('settings.compileLimitLanRestricted'));
+        return;
+      }
+      if (client?.setMaxCompilePagesOverride) {
+        try {
+          await client.setMaxCompilePagesOverride(maxPages);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          h.pushToast('danger', msg);
+          return;
+        }
+      }
+      writeCompileLimitOverride(deps.localStorage, maxPages);
+      set((s) => ({
+        maxCompilePagesOverride: maxPages,
+        dismissedOversize: null,
+        lastError: s.lastError && parseOversizeError(s.lastError) ? null : s.lastError,
+      }));
+    },
+
+    setShowPrintGuides: (show: boolean) => {
+      set({ showPrintGuides: show });
+      writeShowPrintGuides(deps.localStorage, show);
+    },
+
+    setRoute: (next: AppRoute) => {
+      set({ route: next });
+      const studioPath = get().client?.info.mode === 'local_native' ? '/' : '/studio';
+      const targetPath = next === 'download' ? '/download' : studioPath;
+      if (deps.getPathname() !== targetPath) {
+        deps.pushPathname(targetPath);
+      }
+    },
+
+    syncRouteFromLocation: (pathname: string) => {
+      set({ route: isDownloadPathname(pathname) ? 'download' : 'studio' });
+    },
+
+    setRibbonCollapsed: (collapsed: boolean) => {
+      set({ ribbonCollapsed: collapsed });
+      writeRibbonCollapsed(deps.localStorage, collapsed);
+    },
+
+    setRibbonTab: (tab: RibbonTabId) => {
+      const state = get();
+      if (!state.structure && tab !== 'file') return;
+      if (tab === 'structure' && !state.capabilities.can_edit_structure) return;
+      if (tab === 'edit' && !state.capabilities.can_edit_text) return;
+      if (tab === 'typeset' && !state.capabilities.can_typeset) return;
+      if (tab === 'impose' && !state.capabilities.can_impose) return;
+
+      // Close Book Options cleanly (flushing any deferred preview refresh) when leaving Typeset.
+      if (tab !== 'typeset' && state.bookOptionsOpen) {
+        get().setBookOptionsOpen(false);
+      }
+
+      let nextCanvasView = state.canvasView;
+      if (tab === 'typeset' && state.capabilities.can_typeset) {
+        nextCanvasView = 'spread';
+      } else if (tab === 'edit' && state.capabilities.can_edit_text) {
+        nextCanvasView = 'edit';
+      } else if (tab === 'impose') {
+        nextCanvasView = 'imposed';
+      } else if (tab === 'structure' && state.canvasView === 'imposed') {
+        nextCanvasView = 'spread';
+      }
+
+      writeRibbonCollapsed(deps.localStorage, false);
+      set({
+        ribbonTab: tab,
+        ribbonCollapsed: false,
+        rightToolPanel: tab !== 'edit' ? null : state.rightToolPanel,
+        canvasView: nextCanvasView,
+      });
+    },
+
+    setCanvasView: (view: CanvasViewMode) => {
+      if (view === 'edit' && !get().capabilities.can_edit_text) return;
+      if (view === 'imposed' && !get().capabilities.can_impose) return;
+      set({ canvasView: view });
+    },
+
+    switchCanvasView: (view: CanvasViewMode) => {
+      if (view === 'edit') {
+        get().setRibbonTab('edit');
+      } else if (view === 'imposed') {
+        get().setRibbonTab('impose');
+      } else {
+        get().setCanvasView('spread');
+        const state = get();
+        if (state.ribbonTab === 'impose' && state.capabilities.can_typeset) {
+          get().setRibbonTab('typeset');
+        }
+      }
+    },
+
+    setLeftPaneTab: (tab: LeftPaneTab) => set({ leftPaneTab: tab }),
+    setLeftPaneOpen: (open: boolean) => set({ leftPaneOpen: open }),
+    setInspectorOpen: (open: boolean) => set({ inspectorOpen: open }),
+    setInspectorTab: (tab: InspectorTabId) => set({ inspectorTab: tab }),
+    setSettingsOpen: (open: boolean) => set({ settingsOpen: open }),
+    setBookshelfOpen: (open: boolean) => set({ bookshelfOpen: open }),
+    setAssetsOpen: (open: boolean) => set({ assetsOpen: open }),
+
+    setImagesModalOpen: (open: boolean, focusAssetId?: string | null) => {
+      set((s) => ({
+        imagesModalOpen: open,
+        selectedImageAssetId: focusAssetId !== undefined ? focusAssetId : s.selectedImageAssetId,
+      }));
+      if (!open) {
+        if (rt.pendingPreviewRefresh) {
+          rt.pendingPreviewRefresh = false;
+          const s = get();
+          void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
+        }
+        return;
+      }
+      const { client, activeVolumeId, projectGen } = get();
+      if (!client) return;
+      client.inspectImages(activeVolumeId).then(
+        (imgs) => {
+          if (get().projectGen === projectGen) set({ images: imgs });
+        },
+        () => {
+          // Keep the last known list if the engine cannot re-read it.
+        },
+      );
+    },
+
+    setBookOptionsOpen: (open: boolean) => {
+      set((s) => ({
+        bookOptionsOpen: open,
+        sawBookOptions: open ? true : s.sawBookOptions,
+      }));
+      if (!open && rt.pendingPreviewRefresh) {
+        rt.pendingPreviewRefresh = false;
+        const s = get();
+        void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
+      }
+    },
+
+    setImposeOptionsOpen: (open: boolean) => {
+      set({ imposeOptionsOpen: open });
+      const s = get();
+      if (!open && !s.signaturesDialogOpen) {
+        if (rt.pendingPreviewRefresh) {
+          rt.pendingPreviewRefresh = false;
+          void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
+        }
+        if (rt.pendingReimpose) {
+          rt.pendingReimpose = false;
+          if (s.imposedOutput !== null) {
+            const caliper = s.volumeSettings?.paper_caliper_mm ?? 0.105;
+            internals.scheduleAutoImpose(s.activeVolumeId, caliper, 0);
+          }
+        }
+      }
+    },
+
+    setSignaturesDialogOpen: (open: boolean) => {
+      set({ signaturesDialogOpen: open });
+      const s = get();
+      if (!open && !s.imposeOptionsOpen) {
+        if (rt.pendingReimpose) {
+          rt.pendingReimpose = false;
+          if (s.imposedOutput !== null) {
+            const caliper = s.volumeSettings?.paper_caliper_mm ?? 0.105;
+            internals.scheduleAutoImpose(s.activeVolumeId, caliper, 0);
+          }
+        }
+      }
+    },
+
+    setPageDesignTarget: (target: PageDesignTarget | null) => {
+      const wasOpen = get().pageDesignTarget !== null;
+      set({ pageDesignTarget: target });
+      if (wasOpen && target === null && rt.pendingPreviewRefresh) {
+        rt.pendingPreviewRefresh = false;
+        const s = get();
+        void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
+      }
+    },
+
+    setRightToolPanel: (panel: RightToolPanel) => set({ rightToolPanel: panel }),
+    setCommandPaletteOpen: (open: boolean) => set({ commandPaletteOpen: open }),
+
+    clearSpotlight: () => {
+      if (rt.spotlightTimer !== null) {
+        globalThis.clearTimeout(rt.spotlightTimer);
+        rt.spotlightTimer = null;
+      }
+      set({ spotlight: null });
+    },
+
+    pulseSpotlight: (selector: string, label?: string) => {
+      if (rt.spotlightTimer !== null) {
+        globalThis.clearTimeout(rt.spotlightTimer);
+      }
+      set({ spotlight: { selector, label } });
+      if (!rt.disposed) {
+        rt.spotlightTimer = globalThis.setTimeout(() => {
+          rt.spotlightTimer = null;
+          set({ spotlight: null });
+        }, 4500);
+      }
+    },
+
+    setSelectedImageAssetId: (assetId: string | null) => set({ selectedImageAssetId: assetId }),
+    setActiveSpreadPage: (page: number) => set({ activeSpreadPage: page }),
+    setActiveSheetIndex: (idx: number) => set({ activeSheetIndex: idx }),
+    setPreviewSpreadPage: (page: number) => set({ previewSpreadPage: page }),
+    openAutoSplit: (targetPages?: number) => set({ autoSplitRequest: { targetPages } }),
+    closeAutoSplit: () => set({ autoSplitRequest: null }),
+    setExplicitSplitsOpen: (open: boolean) => set({ explicitSplitsOpen: open }),
+    setTutorialConfirmOpen: (open: boolean) => set({ tutorialConfirmOpen: open }),
+    setTourStep: (step: number | null) => set({ tourStep: step }),
+    setDismissedOversize: (key: string | null) => set({ dismissedOversize: key }),
+
+    pushToast: h.pushToast,
+    dismissToast: h.dismissToast,
+
+    openDiagnostics: () => set({ settingsFocus: 'diagnostics', settingsOpen: true }),
+    setSettingsFocus: (focus: 'diagnostics' | null) => set({ settingsFocus: focus }),
+    clearProblemLog: () => {
+      writeStoredProblems(deps.sessionStorage, []);
+      set({ problemLog: [] });
+    },
+
+    saveCustomThemeCss: async (cssText: string): Promise<boolean> => {
+      const res = await h.runAction(async (client) => {
+        if (!client.saveCustomThemeCss) return false;
+        const info = await client.saveCustomThemeCss(cssText);
+        set((s) => ({
+          runtime: s.runtime
+            ? {
+                ...s.runtime,
+                customThemeCssPresent: info.custom_theme_css_present,
+                customThemeCssPath: info.custom_theme_css_path ?? s.runtime.customThemeCssPath,
+              }
+            : s.runtime,
+        }));
+        deps.theme.reloadNativeThemeCss();
+        h.pushToast('ok', deps.i18n.t('toast.themeApplied'));
+        return true;
+      });
+      return res === true;
+    },
+
+    deleteCustomThemeCss: async (): Promise<boolean> => {
+      const res = await h.runAction(async (client) => {
+        if (!client.deleteCustomThemeCss) return false;
+        await client.deleteCustomThemeCss();
+        set((s) => ({
+          runtime: s.runtime ? { ...s.runtime, customThemeCssPresent: false } : s.runtime,
+        }));
+        deps.theme.reloadNativeThemeCss();
+        h.pushToast('neutral', deps.i18n.t('toast.themeReset'));
+        return true;
+      });
+      return res === true;
+    },
+  };
+}

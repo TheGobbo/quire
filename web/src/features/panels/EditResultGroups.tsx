@@ -4,7 +4,7 @@ import type { DiffSegment, TypographyDiffSample } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { QButton } from '@/ui';
-import styles from '@/components/studio.module.css';
+import styles from './EditToolPanel.module.css';
 
 /** Items fetched per page when a chapter group opens or shows more. */
 export const GROUP_PAGE_SIZE = 20;

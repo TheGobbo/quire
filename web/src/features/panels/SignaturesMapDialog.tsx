@@ -4,7 +4,8 @@ import type { BlankPlacement, ImpositionFormat, SignaturePlan } from '@/client/t
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QNumberInput, QSelect, QSwitch } from '@/ui';
-import styles from '@/components/studio.module.css';
+import studioStyles from '@/components/studio.module.css';
+import styles from './SignaturesMapDialog.module.css';
 import {
   decodeOutputSide,
   encodeOutputSide,
@@ -258,7 +259,7 @@ export function SignaturesMapDialog() {
       size="xl"
       testId="signatures-dialog"
       footer={
-        <div className={styles.dialogFooterSpread}>
+        <div className={studioStyles.dialogFooterSpread}>
           <QButton
             variant="secondary"
             size="sm"

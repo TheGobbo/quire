@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import { TopBarEnd, TopBarStart } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
 import { type MessageKey, useI18n } from '@/i18n';
-import { type RibbonTabId, useStudio } from '@/state/studioStore';
+import { type RibbonTabId, useStudioShallow } from '@/state/studioStore';
 import { ChevronUp } from '@/ui/icons';
 import { QTabs, QTabsList, QTabsPanel, QTabsTab } from '@/ui';
 import { EditTab } from './EditTab';
@@ -25,8 +25,21 @@ const TABS: { id: RibbonTabId; label: MessageKey }[] = [
  */
 export function Ribbon() {
   const { t } = useI18n();
-  const { structure, ribbonTab, ribbonCollapsed, isPdfProject, setRibbonTab, setRibbonCollapsed } =
-    useStudio();
+  const {
+    hasStructure,
+    capabilities,
+    ribbonTab,
+    ribbonCollapsed,
+    setRibbonTab,
+    setRibbonCollapsed,
+  } = useStudioShallow((s) => ({
+    hasStructure: s.structure !== null,
+    capabilities: s.capabilities,
+    ribbonTab: s.ribbonTab,
+    ribbonCollapsed: s.ribbonCollapsed,
+    setRibbonTab: s.setRibbonTab,
+    setRibbonCollapsed: s.setRibbonCollapsed,
+  }));
   // True when the first click of the current gesture expanded the ribbon, so the double-click
   // that completes the same gesture must not fold it again.
   const gestureExpanded = useRef(false);
@@ -47,11 +60,14 @@ export function Ribbon() {
         <QTabsList ariaLabel="Ribbon tabs">
           {TABS.map((tab) => {
             // Without a book only File has anything to act on.
-            const noBook = !structure && tab.id !== 'file';
-            const pdfDisabled =
-              isPdfProject &&
-              (tab.id === 'structure' || tab.id === 'edit' || tab.id === 'typeset');
-            const disabled = noBook || pdfDisabled;
+            const noBook = !hasStructure && tab.id !== 'file';
+            const capabilityDisabled =
+              hasStructure &&
+              ((tab.id === 'structure' && !capabilities.can_edit_structure) ||
+                (tab.id === 'edit' && !capabilities.can_edit_text) ||
+                (tab.id === 'typeset' && !capabilities.can_typeset) ||
+                (tab.id === 'impose' && !capabilities.can_impose));
+            const disabled = noBook || capabilityDisabled;
             return (
               <QTabsTab
                 key={tab.id}
@@ -61,8 +77,10 @@ export function Ribbon() {
                 title={
                   noBook
                     ? undefined
-                    : pdfDisabled
-                      ? t('ribbon.pdfOnlyEpub')
+                    : capabilityDisabled
+                      ? tab.id === 'impose'
+                        ? undefined
+                        : t('ribbon.pdfOnlyEpub')
                       : t('ribbon.toggleHint')
                 }
                 onClick={(clickCount) => {

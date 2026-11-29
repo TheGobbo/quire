@@ -1066,32 +1066,6 @@
   background: var(--q-bg-surface-subtle);
 }
 
-/* Popover */
-.popoverContent {
-  z-index: 70;
-  min-width: 240px;
-  max-width: 360px;
-  background: var(--q-bg-surface);
-  color: var(--q-ink-primary);
-  border: 1px solid var(--q-border-strong);
-  border-radius: var(--q-radius-md);
-  box-shadow: var(--q-shadow-md);
-  padding: 12px;
-}
-
-/* Tooltip */
-.tooltipContent {
-  z-index: 95;
-  background: var(--q-ink-primary);
-  color: var(--q-bg-surface);
-  font-size: var(--q-text-sm);
-  padding-block: 5px;
-  padding-inline: 10px;
-  border-radius: var(--q-radius-xs);
-  box-shadow: var(--q-shadow-sm);
-  pointer-events: none;
-}
-
 .hoverTip {
   position: fixed;
   z-index: 220;

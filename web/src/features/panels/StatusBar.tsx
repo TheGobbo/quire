@@ -2,7 +2,7 @@ import { ChevronDown, ChevronUp, TriangleAlert } from '@/ui/icons';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
-import { useStudio } from '@/state/studioStore';
+import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton } from '@/ui';
 
 export function StatusBar() {
@@ -23,7 +23,23 @@ export function StatusBar() {
     dismissedOversize,
     setDismissedOversize,
     setSignaturesDialogOpen,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    structure: s.structure,
+    isPdfProject: s.isPdfProject,
+    activeVolumeId: s.activeVolumeId,
+    volumeSettings: s.volumeSettings,
+    diagnostics: s.diagnostics,
+    imposedOutput: s.imposedOutput,
+    images: s.images,
+    compileState: s.compileState,
+    inspectorOpen: s.inspectorOpen,
+    setInspectorOpen: s.setInspectorOpen,
+    setInspectorTab: s.setInspectorTab,
+    busyLabel: s.busyLabel,
+    dismissedOversize: s.dismissedOversize,
+    setDismissedOversize: s.setDismissedOversize,
+    setSignaturesDialogOpen: s.setSignaturesDialogOpen,
+  }));
   const oversize = useOversizeInfo();
 
   const activeEstimate = structure?.volumes.find((v) => v.volume_id === activeVolumeId);

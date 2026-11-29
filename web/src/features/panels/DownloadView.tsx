@@ -7,7 +7,8 @@ import {
   QUIRE_GITHUB_REPO_URL,
   type ReleaseManifest,
 } from '@/client/version';
-import styles from '@/components/studio.module.css';
+import studioStyles from '@/components/studio.module.css';
+import styles from './DownloadView.module.css';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton } from '@/ui';
@@ -140,8 +141,8 @@ export function DownloadView() {
   return (
     <main className={styles.downloadPage} data-testid="download-view">
       <div className={styles.downloadInner}>
-        <div className={styles.blockCardHeader}>
-          <div className={styles.ribbonRow}>
+        <div className={studioStyles.blockCardHeader}>
+          <div className={studioStyles.ribbonRow}>
             <QButton
               variant="secondary"
               size="sm"
@@ -164,7 +165,7 @@ export function DownloadView() {
               </QButton>
             )}
           </div>
-          <div className={styles.ribbonRow}>
+          <div className={studioStyles.ribbonRow}>
             {manifest && (
               <QBadge tone="accent" testId="download-version-badge">
                 {t('download.versionBadge', { version: manifest.version })}
@@ -184,13 +185,13 @@ export function DownloadView() {
         </div>
 
         <div>
-          <h1 className={styles.welcomeTitle}>{t('download.title')}</h1>
-          <p className={styles.welcomeBody} style={{ marginBlockStart: 6, maxWidth: '64ch' }}>
+          <h1 className={studioStyles.welcomeTitle}>{t('download.title')}</h1>
+          <p className={studioStyles.welcomeBody} style={{ marginBlockStart: 6, maxWidth: '64ch' }}>
             {t('download.subtitle')}
           </p>
         </div>
 
-        <div className={styles.banner}>
+        <div className={studioStyles.banner}>
           <span style={{ fontSize: 'var(--q-text-sm)' }}>{t('download.doubleClickNote')}</span>
         </div>
 
@@ -208,7 +209,7 @@ export function DownloadView() {
         )}
 
         {manifestFailed && !manifest && (
-          <div className={`${styles.banner} ${styles.bannerWarn}`} data-testid="download-manifest-fallback">
+          <div className={`${studioStyles.banner} ${studioStyles.bannerWarn}`} data-testid="download-manifest-fallback">
             <span>{t('download.manifestFallback')}</span>
             <a
               href={fallbackReleasesUrl}
@@ -224,7 +225,7 @@ export function DownloadView() {
         )}
 
         {statusMessage && (
-          <div className={`${styles.banner} ${styles.bannerWarn}`} data-testid="download-update-status">
+          <div className={`${studioStyles.banner} ${studioStyles.bannerWarn}`} data-testid="download-update-status">
             <span>{statusMessage}</span>
           </div>
         )}
@@ -235,7 +236,7 @@ export function DownloadView() {
             const isRecommended = card.key === detectedPlatform;
             return (
               <div key={card.key} className={styles.downloadCard} data-testid={`download-card-${card.key}`}>
-                <div className={styles.blockCardHeader}>
+                <div className={studioStyles.blockCardHeader}>
                   <strong>{t(card.labelKey)}</strong>
                   {isRecommended && <QBadge tone="ok">{t('download.recommended')}</QBadge>}
                 </div>

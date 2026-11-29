@@ -195,8 +195,6 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await expect(page.getByTestId('tour-done-badge')).toHaveCount(0);
 
     // Toggling an imposition mark auto-reimposes in place without resetting to an empty prompt.
-    // (Done here, while the tour points at the Signatures Map: on Step 10 the card sits under the
-    // File tab and covers the left of the ribbon.)
     await page.getByTestId('switch-fold-marks').click();
     await expect(page.getByTestId('imposed-empty-stage')).toHaveCount(0);
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible();
@@ -221,6 +219,14 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '10', {
       timeout: 5_000,
     });
+    // Tour card clears the open Impose ribbon panel vertically instead of covering ribbon controls.
+    await expect
+      .poll(async () => {
+        const ribbonBox = await page.getByTestId('ribbon-panel-impose').boundingBox();
+        const tourBox = await page.getByTestId('tour-bar').boundingBox();
+        return Boolean(ribbonBox && tourBox && tourBox.y >= ribbonBox.y + ribbonBox.height - 1);
+      })
+      .toBe(true);
 
     // Non-printing fold guides show while Guides is on, and the pill toggle hides them.
     const foldGuides = page.getByTestId('sheet-fold-guides');
@@ -377,7 +383,7 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
 
     // Compiling anyway surfaces bindery language, never raw MCP tool names.
     await page.getByTestId('ribbon-compile-book').click();
-    await expect(page.getByTestId('toast-warn')).toContainText('Split it into physical volumes');
+    await expect(page.getByTestId('toast-warn')).toContainText('Split it into physical books');
     await expect(studio).toHaveAttribute('data-quire-last-error', /set_physical_splits/);
     await expect(page.locator('body')).not.toContainText('set_physical_splits');
 

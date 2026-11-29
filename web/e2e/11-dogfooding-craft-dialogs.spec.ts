@@ -75,7 +75,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     // Craft Inspector → Warnings still lists the excluded chapter warning after dismissal
     await page.getByTestId('status-inspector-toggle').click();
     await page.getByTestId('inspector-tab-warnings').click();
-    await expect(page.getByTestId('craft-inspector')).toContainText(/excluded from printed volumes/i);
+    await expect(page.getByTestId('craft-inspector')).toContainText(/excluded from printed books/i);
     await page.getByTestId('status-inspector-toggle').click();
 
     // 3. Hammering Typeset > Hyphenate 11 times rapidly stays snappy (optimistic + coalesced, no queue freeze)

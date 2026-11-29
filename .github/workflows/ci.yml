@@ -71,11 +71,12 @@ jobs:
         with:
           name: wasm-pkg
           path: web/src/wasm-pkg
-      - name: Typecheck, Lint, Build & Cloudflare Config Check
+      - name: Typecheck, Unit Tests, Lint, Build & Cloudflare Config Check
         working-directory: web
         run: |
           pnpm install --frozen-lockfile
           pnpm typecheck
+          pnpm test:unit
           pnpm lint
           pnpm build
           test -f dist/404.html

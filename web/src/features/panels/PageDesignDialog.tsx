@@ -161,7 +161,7 @@ function PageDesignTextForm({
           <span className={styles.optSectionTitle}>Title Page</span>
           <QSwitch
             label="Include Title page"
-            title="Include a printed Title page at the front of this volume"
+            title="Include a printed Title page at the front of this book"
             checked={layout.include_title_page}
             testId="page-design-toggle-title"
             onChange={onToggleTitle}
@@ -179,7 +179,7 @@ function PageDesignTextForm({
             <div className={styles.formGrid}>
               <QInput
                 label="Subtitle"
-                title="Optional volume or series line under the title (e.g. Book 1)"
+                title="Optional book or series line under the title (e.g. Book 1)"
                 value={subtitleDraft}
                 placeholder="e.g. Book 1"
                 testId="page-design-subtitle-input"
@@ -245,9 +245,9 @@ function PageDesignTextForm({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div className={styles.blockCardHeader}>
-        <span className={styles.optSectionTitle}>End-of-Volume / Colophon</span>
+        <span className={styles.optSectionTitle}>End-of-Book / Colophon</span>
         <QSwitch
-          label="Include End-of-Volume page"
+          label="Include End-of-Book page"
           title="Add a printed closing page on a fresh recto page after the final chapter"
           checked={Boolean(layout.include_end_page)}
           testId="page-design-toggle-end"
@@ -258,7 +258,7 @@ function PageDesignTextForm({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <QInput
             label="Closing heading"
-            title="Primary centered heading on the End-of-Volume page (leave blank for automatic default)"
+            title="Primary centered heading on the End-of-Book page (leave blank for automatic default)"
             value={endTitleDraft}
             placeholder={defaultEndTitle}
             testId="page-design-end-title-input"
@@ -334,7 +334,7 @@ export function PageDesignDialog() {
   const slotOptions = [
     { value: 'title', label: 'Title Page' },
     ...containers.map((c) => ({ value: `div:${c.id}`, label: `Divider · ${c.title}` })),
-    { value: 'end', label: 'End-of-Volume Page' },
+    { value: 'end', label: 'End-of-Book Page' },
   ];
 
   const handleSlotChange = (val: string) => {
@@ -437,7 +437,7 @@ export function PageDesignDialog() {
         end_page_title: drafts.endTitle.trim() || null,
         end_page_subtitle: drafts.endSub.trim() || null,
       });
-      pushToast('ok', 'Updated End-of-Volume page');
+      pushToast('ok', 'Updated End-of-Book page');
     }
   };
 
@@ -467,7 +467,7 @@ export function PageDesignDialog() {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <QSelect<string>
           label="Page to customize"
-          title="Choose which generated page (Title, Book/Part divider, or End-of-Volume) to edit"
+          title="Choose which generated page (Title, Book/Part divider, or End-of-Book) to edit"
           value={slotKey}
           testId="page-design-slot-select"
           options={slotOptions}

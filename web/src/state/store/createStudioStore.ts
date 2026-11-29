@@ -1,0 +1,278 @@
+import { createStore, type StoreApi } from 'zustand/vanilla';
+import {
+  clearBrowserDraft,
+  loadBrowserDraft,
+  loadBrowserDraftMeta,
+  saveBrowserDraft,
+} from '@/client/draftStore';
+import { createQuireClient } from '@/client/factory';
+import { defaultTranslator } from '@/i18n';
+import { createEditorSlice } from './editorSlice';
+import {
+  EMPTY_CAPABILITIES,
+  isDownloadPathname,
+  readCompileLimitOverride,
+  readMemoryProfile,
+  readRibbonCollapsed,
+  readShowPrintGuides,
+  readStoredProblems,
+  triggerBrowserDownload,
+  TUTORIAL_BOOK_URL,
+} from './helpers';
+import { createLayoutSlice } from './layoutSlice';
+import { createProjectSlice } from './projectSlice';
+import { createRenderSlice } from './renderSlice';
+import { createRuntimeHelpers } from './runtimeHelpers';
+import { createStructureSlice } from './structureSlice';
+import type {
+  I18nBridge,
+  StoreInternals,
+  StudioDeps,
+  StudioRuntime,
+  StudioState,
+  StudioStore,
+  ThemeBridge,
+} from './types';
+import { createUiSlice } from './uiSlice';
+
+export interface StudioStoreHandle {
+  store: StoreApi<StudioStore>;
+  setI18n: (i18n: I18nBridge) => void;
+  setThemeBridge: (theme: ThemeBridge) => void;
+  activate: () => void;
+  dispose: () => void;
+}
+
+function safeStorage(getter: () => Storage): Storage | null {
+  try {
+    return getter();
+  } catch {
+    return null;
+  }
+}
+
+function defaultStudioDeps(): StudioDeps {
+  const hasWindow = typeof window !== 'undefined';
+  return {
+    createClient: createQuireClient,
+    draftStore: {
+      loadDraftMeta: loadBrowserDraftMeta,
+      loadDraft: loadBrowserDraft,
+      saveDraft: saveBrowserDraft,
+      clearDraft: clearBrowserDraft,
+    },
+    localStorage: hasWindow ? safeStorage(() => window.localStorage) : null,
+    sessionStorage: hasWindow ? safeStorage(() => window.sessionStorage) : null,
+    triggerDownload: triggerBrowserDownload,
+    fetchTutorialFile: async () => {
+      const resp = await fetch(TUTORIAL_BOOK_URL, { cache: 'no-store' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status} for ${TUTORIAL_BOOK_URL}`);
+      const blob = await resp.blob();
+      return new File([blob], 'little-gingerbread-man.epub', { type: 'application/epub+zip' });
+    },
+    getPathname: () => (hasWindow ? window.location.pathname : '/studio'),
+    pushPathname: (path: string) => {
+      if (hasWindow && window.history?.pushState) {
+        window.history.pushState({}, '', path);
+      }
+    },
+    getViewportWidth: () => (hasWindow ? window.innerWidth : 1280),
+    i18n: defaultTranslator,
+    theme: {
+      attachNativeThemeCss: () => {},
+      reloadNativeThemeCss: () => {},
+    },
+  };
+}
+
+export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreHandle {
+  const deps: StudioDeps = { ...defaultStudioDeps(), ...overrides };
+  const initialProblems = readStoredProblems(deps.sessionStorage);
+
+  const rt: StudioRuntime = {
+    toastSeq: 1,
+    toastTimers: new Map(),
+    problemSeq: initialProblems.reduce((max, p) => Math.max(max, p.id), 0) + 1,
+    draftTimer: null,
+    draftInFlight: false,
+    imposeTimer: null,
+    imposeSeq: 0,
+    previewReqSeq: 0,
+    previewDebounceTimer: null,
+    previewInFlight: false,
+    previewFollowUp: null,
+    spotlightTimer: null,
+    typoPendingByVol: new Map(),
+    typoInFlight: false,
+    typoWaiters: [],
+    impPendingByVol: new Map(),
+    impInFlight: false,
+    impWaiters: [],
+    historyChain: Promise.resolve(),
+    selectVolumeSeq: 0,
+    selectNodeSeq: 0,
+    importSeq: 0,
+    importQueue: Promise.resolve(),
+    pendingReplace: null,
+    lastProblem: null,
+    togglingExclude: new Set(),
+    pendingPreviewRefresh: false,
+    pendingReimpose: false,
+    editRevision: 0,
+    savedRevision: 0,
+    savedUndoDepth: 0,
+    structuralBusyStack: [],
+    previewBusyStack: [],
+    unlabeledStructuralCount: 0,
+    fatalUnsub: null,
+    disposed: false,
+  };
+
+  let clearTimersFn: () => void = () => {};
+
+  const store = createStore<StudioStore>()((set, get) => {
+    const h = createRuntimeHelpers(set, get, rt, deps);
+    clearTimersFn = h.clearTimers;
+
+    // Cross-slice internal calls populated synchronously before any action can run.
+    const internals = {} as StoreInternals;
+
+    const render = createRenderSlice(set, get, rt, deps, h);
+    internals.refreshQuickPreview = render.refreshQuickPreview;
+    internals.scheduleQuickPreview = render.scheduleQuickPreview;
+    internals.invalidateCompiled = render.invalidateCompiled;
+    internals.scheduleAutoImpose = render.scheduleAutoImpose;
+
+    const project = createProjectSlice(set, get, rt, deps, h);
+    internals.resetWorkspaceState = project.resetWorkspaceState;
+    internals.syncAfterProjectLoad = project.syncAfterProjectLoad;
+    internals.refreshStructureAndSettings = project.refreshStructureAndSettings;
+
+    const layout = createLayoutSlice(set, get, rt, deps, h, internals);
+    internals.rollbackVolumeSettings = layout.rollbackVolumeSettings;
+
+    const editor = createEditorSlice(set, get, rt, deps, h, internals);
+    internals.refreshLoadedChapter = editor.refreshLoadedChapter;
+
+    const ui = createUiSlice(set, get, rt, deps, h, internals);
+    const structure = createStructureSlice(set, get, rt, deps, h, internals);
+
+    const initialState: StudioState = {
+      ready: false,
+      initError: null,
+      authRequired: null,
+      serverStopped: false,
+      runtime: null,
+      client: null,
+
+      route: isDownloadPathname(deps.getPathname()) ? 'download' : 'studio',
+      ribbonTab: 'file',
+      ribbonCollapsed: readRibbonCollapsed(deps.localStorage),
+      canvasView: 'spread',
+      leftPaneTab: 'literary',
+      leftPaneOpen: deps.getViewportWidth() > 720,
+      inspectorOpen: false,
+      inspectorTab: 'trailing',
+      settingsOpen: false,
+      bookshelfOpen: false,
+      assetsOpen: false,
+      imagesModalOpen: false,
+      bookOptionsOpen: false,
+      imposeOptionsOpen: false,
+      signaturesDialogOpen: false,
+      pageDesignTarget: null,
+      rightToolPanel: null,
+      commandPaletteOpen: false,
+      spotlight: null,
+      exportPreflight: null,
+      selectedImageAssetId: null,
+      smartTypographyCount: 0,
+      sawBookOptions: false,
+      renamedNodeCount: 0,
+      exportedArchiveCount: 0,
+      showPrintGuides: readShowPrintGuides(deps.localStorage),
+      projectGen: 0,
+
+      structure: null,
+      isPdfProject: false,
+      capabilities: EMPTY_CAPABILITIES,
+      treeLimit: 200,
+      activeVolumeId: 1,
+      volumeSettings: null,
+      selectedNodeId: null,
+      activeChapter: null,
+      images: [],
+      localAssets: null,
+      bookshelf: [],
+
+      compileState: 'idle',
+      lastError: null,
+      lastToast: null,
+      dryRunSummary: null,
+      diagnostics: null,
+      compiledPdfBytes: null,
+      imposedOutput: null,
+      chapterPreview: null,
+      activeSpreadPage: 1,
+      activeSheetIndex: 0,
+
+      recoveredDraft: null,
+      toasts: [],
+
+      structuralBusyLabel: null,
+      previewBusyLabel: null,
+      structuralBusy: false,
+      busyLabel: null,
+      autoSplitRequest: null,
+      explicitSplitsOpen: false,
+      previewSpreadPage: 1,
+      tourStep: null,
+      tourRunId: 0,
+      focusedBlock: null,
+      tutorialConfirmOpen: false,
+      pendingReplace: null,
+      problemLog: initialProblems,
+      settingsFocus: null,
+      dismissedOversize: null,
+      memoryProfile: readMemoryProfile(deps.localStorage),
+      maxCompilePagesOverride: readCompileLimitOverride(deps.localStorage),
+      lastGroupedNode: null,
+      hasUnsavedChanges: false,
+      textDrafts: {},
+    };
+
+    return {
+      ...initialState,
+      ...ui,
+      ...project.actions,
+      ...structure,
+      ...editor.actions,
+      ...layout.actions,
+      ...render.actions,
+    };
+  });
+
+  return {
+    store,
+    setI18n: (i18n: I18nBridge) => {
+      deps.i18n = i18n;
+    },
+    setThemeBridge: (theme: ThemeBridge) => {
+      deps.theme = theme;
+    },
+    activate: () => {
+      rt.disposed = false;
+    },
+    dispose: () => {
+      rt.disposed = true;
+      clearTimersFn();
+      rt.fatalUnsub?.();
+      rt.fatalUnsub = null;
+      const client = store.getState().client;
+      if (client) {
+        store.setState({ client: null });
+        void client.dispose();
+      }
+    },
+  };
+}

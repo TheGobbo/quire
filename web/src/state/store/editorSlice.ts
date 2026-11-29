@@ -1,0 +1,550 @@
+import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
+import type {
+  ImageSpecPatch,
+  QuireClient,
+  ReplaceTextOptions,
+  SmartTypographyOptions,
+} from '@/client/types';
+import {
+  encodeOutputSide,
+  sheetIndexForPage,
+  sheetLocationForPage,
+} from '@/features/canvas/spreadMath';
+import { collectLeafIds, findNodeSummary, firstLeafIdOf } from '@/state/structureTree';
+import { readChapterBlocks, structureSlicePatch } from './helpers';
+import type { RuntimeHelpers } from './runtimeHelpers';
+import type {
+  CanvasViewMode,
+  StoreGet,
+  StoreInternals,
+  StoreSet,
+  StudioActions,
+  StudioDeps,
+  StudioRuntime,
+} from './types';
+
+export type EditorSliceActions = Pick<
+  StudioActions,
+  | 'setTextDraft'
+  | 'selectNode'
+  | 'jumpToBlock'
+  | 'loadMoreBlocks'
+  | 'editBlock'
+  | 'deleteBlock'
+  | 'deleteBlocks'
+  | 'replaceText'
+  | 'applySmartTypography'
+  | 'toggleKeepWithNext'
+  | 'undo'
+  | 'redo'
+  | 'configureImage'
+>;
+
+export function createEditorSlice(
+  set: StoreSet,
+  get: StoreGet,
+  rt: StudioRuntime,
+  deps: StudioDeps,
+  h: RuntimeHelpers,
+  internals: StoreInternals,
+): {
+  actions: EditorSliceActions;
+  refreshLoadedChapter: StoreInternals['refreshLoadedChapter'];
+} {
+  // After a text-wide edit, re-read every block the Text view has loaded (not only the first
+  // page), so the paragraphs on screen show the new text.
+  const refreshLoadedChapter = async (client: QuireClient) => {
+    const gen = get().projectGen;
+    const loaded = get().activeChapter;
+    const nodeId = get().selectedNodeId;
+    if (loaded) {
+      const ch = await readChapterBlocks(client, loaded.node_id, Math.max(80, loaded.blocks.length));
+      if (get().projectGen === gen) set({ activeChapter: ch });
+    } else if (nodeId !== null) {
+      const ch = await client.readChapter(nodeId, 0, 80);
+      if (get().projectGen === gen) set({ activeChapter: ch });
+    }
+  };
+
+  const runHistoryStep = (direction: 'undo' | 'redo'): Promise<void> => {
+    // Serialize Ctrl+Z / Ctrl+Y: a press made while a step is in flight runs once that step
+    // settles, so a quick Undo-then-Redo is never dropped. Presses from an earlier book are skipped.
+    const queuedGen = get().projectGen;
+    const step = async () => {
+      if (!get().structure || queuedGen !== get().projectGen) return;
+      // Let every queued settings patch reach the engine first, so each one owns its undo step
+      // and this press reverts the latest edit. Then drop the timers those patches scheduled
+      // against the pre-undo state.
+      await h.waitForPendingPatches();
+      if (queuedGen !== get().projectGen) return;
+      if (rt.imposeTimer !== null) {
+        globalThis.clearTimeout(rt.imposeTimer);
+        rt.imposeTimer = null;
+      }
+      if (rt.previewDebounceTimer !== null) {
+        globalThis.clearTimeout(rt.previewDebounceTimer);
+        rt.previewDebounceTimer = null;
+      }
+      rt.imposeSeq += 1;
+      rt.previewFollowUp = null;
+      rt.pendingReimpose = false;
+
+      const gen = get().projectGen;
+      const pdfImpose = { seq: null as number | null, volId: 0 };
+      const done = await h.runAction(async (client) => {
+        const actionName =
+          direction === 'undo'
+            ? (await client.undo()).reverted_action
+            : (await client.redo()).reapplied_action;
+        if (gen !== get().projectGen) return;
+        h.clearTextDrafts();
+        const refreshed = await internals.refreshStructureAndSettings(
+          get().activeVolumeId,
+          get().treeLimit,
+          { fromHistory: true },
+        );
+        if (!refreshed || gen !== get().projectGen) return;
+        const volId = refreshed.volumeId;
+        const nodeId = refreshed.selectedNodeId;
+        if (get().isPdfProject) {
+          const impSeq = ++rt.imposeSeq;
+          const compiled = await client.compileBook(volId);
+          if (gen !== get().projectGen || get().activeVolumeId !== volId) return;
+          set({
+            diagnostics: compiled.diagnostics,
+            compiledPdfBytes: compiled.pdfBytes,
+          });
+          const curState = get();
+          if (curState.canvasView === 'imposed' || curState.imposedOutput !== null) {
+            set({ compileState: 'imposing' });
+            pdfImpose.seq = impSeq;
+            pdfImpose.volId = volId;
+            const imposed = await client.imposePdf(volId);
+            if (
+              gen !== get().projectGen ||
+              impSeq !== rt.imposeSeq ||
+              get().activeVolumeId !== volId
+            ) {
+              return;
+            }
+            const dropReading = get().memoryProfile === 'low_memory';
+            set((s) => ({
+              compiledPdfBytes: dropReading ? null : s.compiledPdfBytes,
+              imposedOutput: imposed,
+              activeSheetIndex: imposed.outputPdfPages
+                ? Math.max(0, Math.min(imposed.outputPdfPages - 1, s.activeSheetIndex))
+                : s.activeSheetIndex,
+              compileState: 'ready',
+            }));
+          } else {
+            set({ imposedOutput: null });
+          }
+        } else {
+          const leafId =
+            nodeId === null ? null : (firstLeafIdOf(refreshed.report.tree, nodeId) ?? nodeId);
+          if (leafId !== null) {
+            try {
+              const ch = await client.readChapter(leafId, 0, 80);
+              if (gen === get().projectGen) set({ activeChapter: ch });
+            } catch {
+              if (gen === get().projectGen) set({ activeChapter: null });
+            }
+          } else {
+            set({ activeChapter: null });
+          }
+          if (gen !== get().projectGen) return;
+          await internals.invalidateCompiled(true, volId, nodeId);
+        }
+        const label = actionName.replace(/_/g, ' ');
+        h.pushToast(
+          'neutral',
+          deps.i18n.t(direction === 'undo' ? 'toast.undid' : 'toast.redid', { action: label }),
+        );
+        return true;
+      });
+      // A failed PDF re-impose must not leave the Sheets card spinning on 'imposing'.
+      if (
+        done === null &&
+        pdfImpose.seq !== null &&
+        gen === get().projectGen &&
+        pdfImpose.seq === rt.imposeSeq &&
+        get().activeVolumeId === pdfImpose.volId
+      ) {
+        set({ compileState: 'error' });
+      }
+    };
+    const next = rt.historyChain.then(step, step);
+    rt.historyChain = next.catch(() => undefined);
+    return next;
+  };
+
+  const actions: EditorSliceActions = {
+    setTextDraft: (key: string, value: string | null) => {
+      set((s) => {
+        const next = { ...s.textDrafts };
+        if (value === null) {
+          delete next[key];
+        } else {
+          next[key] = value;
+        }
+        const dirty = rt.editRevision !== rt.savedRevision || Object.keys(next).length > 0;
+        return { textDrafts: next, hasUnsavedChanges: dirty };
+      });
+    },
+
+    selectNode: async (nodeId: number, switchToEdit = false) => {
+      set({ selectedNodeId: nodeId });
+      if (switchToEdit) get().switchCanvasView('edit');
+      const s = get();
+      const targetView: CanvasViewMode = switchToEdit ? 'edit' : s.canvasView;
+      const compiled = Boolean(s.compiledPdfBytes && s.diagnostics);
+      const curStruct = s.structure;
+      const nodeSeq = ++rt.selectNodeSeq;
+      const gen = s.projectGen;
+      const volId = s.activeVolumeId;
+
+      // Resolve leaf node for container items (used for Text View & volume membership), while
+      // letting Spread View preview/jump straight to the container's printed half-title divider!
+      const summary = curStruct ? findNodeSummary(curStruct.tree, nodeId) : null;
+      const isContainer = Boolean(summary && summary.children.length > 0);
+      // A container split across books resolves to its first chapter in the active book, so a
+      // "(cont.)" row opens this book's part of it (node_ids is complete even past the tree window).
+      const containerLeaves = isContainer ? collectLeafIds(summary!.children) : [];
+      const activeIds = new Set(curStruct?.volumes.find((v) => v.volume_id === volId)?.node_ids ?? []);
+      const leafId = isContainer
+        ? (containerLeaves.find((id) => activeIds.has(id)) ?? containerLeaves[0] ?? nodeId)
+        : nodeId;
+      const dividerMarker = isContainer
+        ? s.diagnostics?.special_pages?.find(
+            (p) => p.kind === 'divider_page' && p.node_id === nodeId,
+          )
+        : undefined;
+      const chapterMetric = s.diagnostics?.chapters.find((c) => c.node_id === leafId);
+      const targetPage = dividerMarker?.page ?? chapterMetric?.start_page;
+
+      if (targetView === 'spread' && compiled && targetPage !== undefined) {
+        set({ activeSpreadPage: targetPage });
+      } else if (targetView === 'imposed') {
+        if (targetPage !== undefined && s.imposedOutput?.plan) {
+          const duplexMode = s.volumeSettings?.imposition.duplex_mode ?? 'duplex';
+          const reverseBacks = s.volumeSettings?.imposition.reverse_manual_backs ?? true;
+          const loc = sheetLocationForPage(s.imposedOutput.plan, targetPage);
+          const sheetIdx = sheetIndexForPage(
+            s.imposedOutput.plan,
+            targetPage,
+            duplexMode,
+            reverseBacks,
+          );
+          const labelTitle = dividerMarker?.title ?? chapterMetric?.title ?? summary?.title ?? '';
+          if (sheetIdx !== null && loc) {
+            set({ activeSheetIndex: sheetIdx });
+            const side =
+              loc.side === 'back' ? deps.i18n.t('canvas.sheetBack') : deps.i18n.t('canvas.sheetFront');
+            h.pushToast(
+              'neutral',
+              deps.i18n.t('toast.sheetJump', {
+                title: labelTitle,
+                page: targetPage,
+                sheet: loc.sheetNum,
+                side,
+              }),
+            );
+          } else if (loc && (duplexMode === 'fronts_only' || duplexMode === 'backs_only')) {
+            const printedSide = duplexMode === 'fronts_only' ? 'front' : 'back';
+            const fallbackIdx = encodeOutputSide(
+              loc.sheetNum,
+              printedSide,
+              s.imposedOutput.plan.total_sheets,
+              duplexMode,
+              reverseBacks,
+            );
+            set({ activeSheetIndex: fallbackIdx });
+            const omittedSide =
+              loc.side === 'back' ? deps.i18n.t('canvas.sheetBack') : deps.i18n.t('canvas.sheetFront');
+            const shownSide =
+              printedSide === 'back' ? deps.i18n.t('canvas.sheetBack') : deps.i18n.t('canvas.sheetFront');
+            const mode =
+              duplexMode === 'fronts_only'
+                ? deps.i18n.t('impose.duplexFronts')
+                : deps.i18n.t('impose.duplexBacks');
+            h.pushToast(
+              'neutral',
+              deps.i18n.t('toast.sheetJumpOmitted', {
+                title: labelTitle,
+                page: targetPage,
+                omittedSide,
+                mode,
+                sheet: loc.sheetNum,
+                shownSide,
+              }),
+            );
+          } else if (s.volumeSettings?.imposition.page_range) {
+            h.pushToast(
+              'neutral',
+              deps.i18n.t('toast.sheetJumpOutOfRange', {
+                title: labelTitle,
+                page: targetPage,
+                range: s.volumeSettings.imposition.page_range,
+              }),
+            );
+          }
+        } else {
+          // Not compiled/imposed yet: switch to Spread (and its Typeset tab) so the chapter/divider is visibly shown.
+          get().switchCanvasView('spread');
+        }
+      }
+
+      const assignedIds = new Set<number>();
+      for (const v of curStruct?.volumes ?? []) {
+        for (const nid of v.node_ids ?? []) assignedIds.add(nid);
+      }
+      const isExcludedLeaf = assignedIds.size > 0 && !assignedIds.has(leafId);
+
+      const previewTargetId = isContainer ? nodeId : leafId;
+      const previewIt =
+        (targetView === 'spread' || (targetView === 'imposed' && targetPage === undefined)) &&
+        (!compiled || isExcludedLeaf);
+      await h.withBusy(
+        previewIt ? deps.i18n.t('busy.preview') : deps.i18n.t('busy.openChapter'),
+        async () => {
+          await h.runAction(async (client) => {
+            const ch = await client.readChapter(leafId, 0, 80);
+            if (nodeSeq === rt.selectNodeSeq && gen === get().projectGen) {
+              set({ activeChapter: ch });
+            }
+          });
+          const client = get().client;
+          if (!previewIt || !client) return;
+          if (nodeSeq !== rt.selectNodeSeq || gen !== get().projectGen) return;
+          const reqSeq = ++rt.previewReqSeq;
+          try {
+            const previewPages = MEMORY_PROFILE_LIMITS[get().memoryProfile].previewPages;
+            const prev = await client.previewChapterSvg(
+              volId,
+              previewTargetId,
+              isContainer ? 1 : previewPages,
+              0,
+              true,
+            );
+            if (
+              reqSeq === rt.previewReqSeq &&
+              nodeSeq === rt.selectNodeSeq &&
+              gen === get().projectGen &&
+              get().activeVolumeId === volId
+            ) {
+              set({
+                chapterPreview: prev,
+                previewSpreadPage: (prev.page_offset ?? 0) + 1,
+              });
+            }
+          } catch {
+            // Keep current spread if preview fails (e.g. empty chapter or missing font).
+          }
+        },
+        'preview',
+      );
+    },
+
+    jumpToBlock: async (nodeId: number, blockIndex: number) => {
+      set({ selectedNodeId: nodeId });
+      get().switchCanvasView('edit');
+      const gen = get().projectGen;
+      await h.runAction(async (client) => {
+        const ch = await readChapterBlocks(client, nodeId, Math.max(80, blockIndex + 20));
+        if (get().projectGen === gen) set({ activeChapter: ch });
+      });
+      if (get().projectGen === gen) {
+        set({ focusedBlock: { nodeId, blockIndex, token: Date.now() } });
+      }
+    },
+
+    loadMoreBlocks: async () => {
+      const ch = get().activeChapter;
+      if (!ch) return;
+      const gen = get().projectGen;
+      await h.runAction(async (client) => {
+        const next = await client.readChapter(ch.node_id, ch.blocks.length, 80);
+        if (get().projectGen !== gen) return;
+        set((s) => ({
+          activeChapter:
+            s.activeChapter && s.activeChapter.node_id === next.node_id
+              ? { ...next, blocks: [...s.activeChapter.blocks, ...next.blocks] }
+              : next,
+        }));
+      });
+    },
+
+    editBlock: async (nodeId: number, blockIndex: number, text: string) => {
+      return h.runAction(async (client) => {
+        const gen = get().projectGen;
+        const res = await client.editBlock(nodeId, blockIndex, text);
+        if (gen !== get().projectGen) return res;
+        const ch = await readChapterBlocks(
+          client,
+          nodeId,
+          Math.max(80, get().activeChapter?.blocks.length ?? 80),
+        );
+        if (gen !== get().projectGen) return res;
+        set({ activeChapter: ch });
+        await internals.refreshStructureAndSettings();
+        if (gen !== get().projectGen) return res;
+        await internals.invalidateCompiled(true, get().activeVolumeId, nodeId);
+        if (res.warnings && res.warnings.length > 0) {
+          h.pushToast('warn', res.warnings[0]);
+        }
+        return res;
+      });
+    },
+
+    deleteBlock: async (nodeId: number, blockIndex: number) => {
+      await h.runAction(async (client) => {
+        const gen = get().projectGen;
+        await client.deleteBlock(nodeId, blockIndex);
+        if (gen !== get().projectGen) return;
+        h.clearTextDrafts();
+        const ch = await readChapterBlocks(
+          client,
+          nodeId,
+          Math.max(80, get().activeChapter?.blocks.length ?? 80),
+        );
+        if (gen !== get().projectGen) return;
+        set({ activeChapter: ch });
+        await internals.refreshStructureAndSettings();
+        if (gen !== get().projectGen) return;
+        await internals.invalidateCompiled(true, get().activeVolumeId, nodeId);
+      });
+    },
+
+    deleteBlocks: async (nodeId: number, indices: number[]) => {
+      await h.runAction(async (client) => {
+        const gen = get().projectGen;
+        const n = await client.deleteBlocks(nodeId, indices);
+        if (gen !== get().projectGen) return;
+        h.clearTextDrafts();
+        const ch = await readChapterBlocks(
+          client,
+          nodeId,
+          Math.max(80, get().activeChapter?.blocks.length ?? 80),
+        );
+        if (gen !== get().projectGen) return;
+        set({ activeChapter: ch });
+        await internals.refreshStructureAndSettings();
+        if (gen !== get().projectGen) return;
+        await internals.invalidateCompiled(true, get().activeVolumeId, nodeId);
+        h.pushToast('ok', deps.i18n.tp('toast.deletedBlocks', n));
+      });
+    },
+
+    replaceText: async (opts: ReplaceTextOptions) => {
+      return h.runAction(
+        async (client) => {
+          const gen = get().projectGen;
+          const report = await client.replaceText(opts);
+          if (gen !== get().projectGen) return report;
+          if (opts.dryRun) {
+            set({
+              dryRunSummary: `replace_text dry-run: ${report.replacements} replacement(s) across ${report.affected_nodes.length} chapter(s)`,
+            });
+          } else if (report.replacements > 0) {
+            set({ dryRunSummary: null });
+            await internals.refreshStructureAndSettings();
+            if (gen !== get().projectGen) return report;
+            await refreshLoadedChapter(client);
+            if (gen !== get().projectGen) return report;
+            await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
+            h.pushToast('ok', deps.i18n.tp('toast.replaced', report.replacements));
+          }
+          return report;
+        },
+        opts.dryRun ? undefined : deps.i18n.t('busy.replace'),
+        'structural',
+      );
+    },
+
+    applySmartTypography: async (opts: SmartTypographyOptions) => {
+      return h.runAction(
+        async (client) => {
+          const gen = get().projectGen;
+          const report = await client.applySmartTypography(opts);
+          if (gen !== get().projectGen) return report;
+          if (opts.dryRun) {
+            set({
+              dryRunSummary: `smart_typography dry-run: ${report.blocks_modified} block(s), ${report.titles_modified} title(s)`,
+            });
+          } else if (report.blocks_modified > 0 || report.titles_modified > 0) {
+            set((s) => ({
+              dryRunSummary: null,
+              // Any real pass counts for the tour, whether it covered the book or one chapter.
+              smartTypographyCount: s.smartTypographyCount + 1,
+            }));
+            await internals.refreshStructureAndSettings();
+            if (gen !== get().projectGen) return report;
+            await refreshLoadedChapter(client);
+            if (gen !== get().projectGen) return report;
+            await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
+            h.pushToast(
+              'ok',
+              deps.i18n.t('toast.smartTypography', {
+                blocks: report.blocks_modified,
+                titles: report.titles_modified,
+              }),
+            );
+          }
+          return report;
+        },
+        opts.dryRun ? undefined : deps.i18n.t('busy.smartTypography'),
+        'structural',
+      );
+    },
+
+    toggleKeepWithNext: async (nodeId: number, blockIndex: number) => {
+      const existing =
+        get().volumeSettings?.layout.keep_with_next_blocks?.[String(nodeId)] ?? [];
+      const has = existing.includes(blockIndex);
+      const next = has
+        ? existing.filter((i) => i !== blockIndex)
+        : [...existing, blockIndex].sort((a, b) => a - b);
+      await get().updateTypography(
+        {
+          keep_with_next_blocks: {
+            [String(nodeId)]: next.length > 0 ? next : null,
+          },
+        },
+        false,
+      );
+      h.pushToast(
+        'neutral',
+        deps.i18n.t(has ? 'toast.keepWithNextRemoved' : 'toast.keepWithNextAdded'),
+      );
+    },
+
+    undo: () => runHistoryStep('undo'),
+    redo: () => runHistoryStep('redo'),
+
+    configureImage: async (assetId: string, patch: ImageSpecPatch) => {
+      await h.runAction(async (client) => {
+        const gen = get().projectGen;
+        const volId = get().activeVolumeId;
+        await client.configureImage(assetId, patch);
+        if (gen !== get().projectGen) return;
+        const [imgs, struct] = await Promise.all([
+          client.inspectImages(volId),
+          client.inspectStructure(0, get().treeLimit),
+        ]);
+        if (gen !== get().projectGen) return;
+        set({ images: imgs, ...structureSlicePatch(struct) });
+        h.markUnsaved();
+        const s = get();
+        if (s.imagesModalOpen) {
+          rt.pendingPreviewRefresh = true;
+          await internals.invalidateCompiled(false, volId, s.selectedNodeId);
+        } else {
+          await internals.invalidateCompiled(true, volId, s.selectedNodeId);
+        }
+        h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);
+      });
+    },
+  };
+
+  return { actions, refreshLoadedChapter };
+}

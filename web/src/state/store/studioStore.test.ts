@@ -1,0 +1,506 @@
+import { describe, expect, it, vi } from 'vitest';
+import type {
+  ChapterPreview,
+  ChapterView,
+  QuireClient,
+  StructureReport,
+  VolumeEstimate,
+  VolumeSettingsView,
+} from '@/client/types';
+import { createStudioStore } from './createStudioStore';
+import { applyOptimisticTypography } from './helpers';
+import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
+
+function makeEpubReport(overrides?: Partial<StructureReport>): StructureReport {
+  return {
+    quire_version: '2026.11.25',
+    source_kind: 'epub',
+    capabilities: {
+      can_edit_structure: true,
+      can_edit_text: true,
+      can_typeset: true,
+      can_impose: true,
+      can_configure_images: true,
+      can_split_volumes: true,
+      can_preview_chapter: true,
+      can_nudge_trailing_pages: true,
+    },
+    title: 'Bindery Test Book',
+    authors: ['Jane Binder'],
+    total_nodes: 2,
+    chapter_count: 2,
+    total_words: 1200,
+    asset_count: 0,
+    asset_bytes: 0,
+    loaded_font_families: ['EB Garamond'],
+    undo_depth: 0,
+    redo_depth: 0,
+    volumes: [
+      {
+        volume_id: 1,
+        title: 'Bindery Test Book',
+        chapter_count: 2,
+        node_count: 2,
+        word_count: 1200,
+        estimated_pages: 8,
+        estimated_spine_mm: 1.2,
+        literary_containers: [],
+        estimated_signature_plan: BASE_SIGNATURE_PLAN,
+        first_node: 1,
+        last_node: 2,
+        node_ids: [1, 2],
+      },
+    ],
+    boilerplate_candidates: [],
+    tree_truncated: false,
+    tree: [
+      { id: 1, kind: 'chapter', title: 'Chapter 1', word_count: 600, block_count: 3, children: [] },
+      { id: 2, kind: 'chapter', title: 'Chapter 2', word_count: 600, block_count: 3, children: [] },
+    ],
+    ...overrides,
+  };
+}
+
+function makeChapter(nodeId: number): ChapterView {
+  return {
+    node_id: nodeId,
+    title: `Chapter ${nodeId}`,
+    kind: 'chapter',
+    word_count: 600,
+    total_blocks: 2,
+    blocks: [
+      { index: 0, kind: 'paragraph', text: 'First paragraph.' },
+      { index: 1, kind: 'paragraph', text: 'Second paragraph.' },
+    ],
+  };
+}
+
+function makePreview(nodeId: number): ChapterPreview {
+  return {
+    node_id: nodeId,
+    title: `Chapter ${nodeId}`,
+    format: 'svg',
+    page_offset: 0,
+    rendered_pages: 1,
+    total_chapter_pages: 1,
+    truncated: false,
+    svgs: ['<svg></svg>'],
+    warnings: [],
+  };
+}
+
+function createMockClient(overrides?: Partial<QuireClient>): QuireClient {
+  let currentSettings: VolumeSettingsView = makeTestVolumeSettings();
+  let currentReport = makeEpubReport();
+
+  const info = {
+    mode: 'browser_wasm' as const,
+    version: '2026.11.25',
+    capabilities: {
+      bookshelf: false,
+      localAssets: false,
+      localMcp: false,
+      customThemeCss: false,
+      canShutdown: false,
+      draftRecovery: false,
+      canOverrideCompileLimit: true,
+    },
+  };
+
+  const client: QuireClient = {
+    info,
+    init: vi.fn(async () => info),
+    importEpub: vi.fn(async () => currentReport),
+    importPdf: vi.fn(async () =>
+      makeEpubReport({
+        source_kind: 'pdf',
+        capabilities: {
+          can_edit_structure: false,
+          can_edit_text: false,
+          can_typeset: false,
+          can_impose: true,
+          can_configure_images: false,
+          can_split_volumes: false,
+          can_preview_chapter: false,
+          can_nudge_trailing_pages: false,
+        },
+        pdf_source: {
+          page_count: 8,
+          page_width_mm: 140,
+          page_height_mm: 210,
+          mixed_page_sizes: false,
+        },
+      }),
+    ),
+    loadProjectArchive: vi.fn(async () => currentReport),
+    exportProjectArchive: vi.fn(async () => new Uint8Array([1, 2, 3])),
+    inspectStructure: vi.fn(async () => currentReport),
+    readChapter: vi.fn(async (nodeId: number) => makeChapter(nodeId)),
+    editBlock: vi.fn(async () => ({ changed: true, warnings: [] })),
+    deleteBlock: vi.fn(async () => undefined),
+    deleteBlocks: vi.fn(async (_n: number, indices: number[]) => indices.length),
+    replaceText: vi.fn(async () => ({
+      dry_run: true,
+      replacements: 0,
+      affected_nodes: [],
+      by_node: [],
+      samples: [],
+      samples_total: 0,
+    })),
+    applySmartTypography: vi.fn(async () => ({
+      dry_run: true,
+      substitutions: 0,
+      blocks_modified: 0,
+      titles_modified: 0,
+      affected_nodes: [],
+      by_rule: {},
+      by_node: [],
+      samples: [],
+      samples_total: 0,
+    })),
+    undo: vi.fn(async () => {
+      currentReport = { ...currentReport, undo_depth: Math.max(0, currentReport.undo_depth - 1) };
+      return {
+        reverted_action: 'set_typography',
+        remaining_undo_depth: currentReport.undo_depth,
+        redo_depth: 1,
+      };
+    }),
+    redo: vi.fn(async () => {
+      currentReport = { ...currentReport, undo_depth: currentReport.undo_depth + 1 };
+      return {
+        reapplied_action: 'set_typography',
+        undo_depth: currentReport.undo_depth,
+        remaining_redo_depth: 0,
+      };
+    }),
+    autoSplitVolumes: vi.fn(async () => currentReport.volumes),
+    setPhysicalSplits: vi.fn(async () => currentReport.volumes),
+    toggleNodeExcluded: vi.fn(async () => true),
+    organizeLiteraryGroup: vi.fn(async () => 99),
+    ungroupLiterary: vi.fn(async () => 2),
+    updateNode: vi.fn(async () => undefined),
+    getVolumeSettings: vi.fn(async () => currentSettings),
+    setTypography: vi.fn(async (_volId, patch) => {
+      currentSettings = applyOptimisticTypography(currentSettings, patch);
+      currentReport = { ...currentReport, undo_depth: Math.min(30, currentReport.undo_depth + 1) };
+      return currentSettings;
+    }),
+    setImposition: vi.fn(async () => currentSettings),
+    inspectImages: vi.fn(async () => []),
+    configureImage: vi.fn(async () => undefined),
+    getAssetBytes: vi.fn(async () => ({ mime: 'image/png', bytes: new Uint8Array([1]) })),
+    previewChapterSvg: vi.fn(async (_volId, nodeId) => makePreview(nodeId ?? 1)),
+    compileBook: vi.fn(async () => ({
+      diagnostics: {
+        total_pages: 8,
+        blank_verso_pages: [],
+        estimated_spine_mm: 1.2,
+        signature_plan: BASE_SIGNATURE_PLAN,
+        chapters: [],
+        short_trailing_pages: [],
+        widows_and_orphans: [],
+        image_warnings: [],
+        warnings: [],
+        structured_warnings: [],
+      },
+      pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+    })),
+    imposePdf: vi.fn(async () => ({
+      pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+      warnings: [],
+      outputPdfPages: 4,
+      plan: BASE_SIGNATURE_PLAN,
+    })),
+    previewImposition: vi.fn(async () => ({
+      sheet: {
+        sheet_w: 297,
+        sheet_h: 210,
+        cols: 2,
+        rows: 1,
+        margin: 5,
+        cells: [],
+        rotate_180: false,
+        off_x: 0,
+        off_y: 0,
+        vertical_folds: [148.5],
+        horizontal_folds: [],
+        marks: {
+          fold: [],
+          trim: [],
+          spine_bounds: [],
+          collation: [],
+          sewing_lines: [],
+          sewing_dots: [],
+        },
+      },
+      plan: BASE_SIGNATURE_PLAN,
+      feed_order: [],
+      summary: {
+        pages_per_sheet: 4,
+        spine_fold_layers: 1,
+        max_sewing_stations: 5,
+        back_needs_180: false,
+        centerfold_is_back: true,
+        vertical_fold_fracs: [0.5],
+        horizontal_fold_fracs: [],
+        trim_suppressed: false,
+        trim_clearance_mm: 5,
+        trim_min_margin_mm: 3,
+        suggested_creep_mm: 0,
+      },
+    })),
+    exportAllSignaturesZip: vi.fn(async () => new Uint8Array([0x50, 0x4b])),
+    exportTestPrintPdf: vi.fn(async () => new Uint8Array([0x25, 0x50, 0x44, 0x46])),
+    calibrationSheetPdf: vi.fn(async () => new Uint8Array([0x25, 0x50, 0x44, 0x46])),
+    nudgeTrailingPages: vi.fn(async () => ({
+      dry_run: true,
+      volume_id: 1,
+      before_pages: 8,
+      after_pages: 8,
+      before_sheets: 2,
+      after_sheets: 2,
+      before_short_trailing: 0,
+      after_short_trailing: 0,
+      actions: [],
+    })),
+    listFontFamilies: vi.fn(async () => ['EB Garamond']),
+    listLocalAssets: vi.fn(async () => ({
+      fonts: [],
+      initials: [],
+      ornaments: [],
+      pages: [],
+      loaded_font_families: ['EB Garamond'],
+    })),
+    registerUserFont: vi.fn(async () => ['EB Garamond']),
+    registerCraftAsset: vi.fn(async () => undefined),
+    getTraces: vi.fn(async () => []),
+    dispose: vi.fn(async () => undefined),
+    ...overrides,
+  };
+  return client;
+}
+
+function makeFile(name: string, bytes: number[] | string): File {
+  const buf = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : new Uint8Array(bytes);
+  return new File([buf.buffer], name);
+}
+
+describe('createStudioStore (Zustand)', () => {
+  it('separates preview busy from structural busy so chapter clicks never disable StructureTab', async () => {
+    let releaseChapter!: () => void;
+    let releaseSplit!: () => void;
+    const mockClient = createMockClient({
+      readChapter: vi.fn(
+        (nodeId: number) =>
+          new Promise<ChapterView>((resolve) => {
+            if (nodeId === 2) {
+              releaseChapter = () => resolve(makeChapter(2));
+            } else {
+              resolve(makeChapter(nodeId));
+            }
+          }),
+      ),
+      autoSplitVolumes: vi.fn(
+        () =>
+          new Promise<VolumeEstimate[]>((resolve) => {
+            releaseSplit = () => resolve(makeEpubReport().volumes);
+          }),
+      ),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // Selecting chapter 2 sets previewBusyLabel + busyLabel, NOT structuralBusy.
+    const selectPromise = store.getState().selectNode(2);
+    expect(store.getState().previewBusyLabel).not.toBeNull();
+    expect(store.getState().busyLabel).not.toBeNull();
+    expect(store.getState().structuralBusy).toBe(false);
+    releaseChapter();
+    await selectPromise;
+    expect(store.getState().busyLabel).toBeNull();
+
+    // Auto-split sets structuralBusy + structuralBusyLabel + busyLabel.
+    const splitPromise = store.getState().autoSplitVolumes({
+      targetPages: 250,
+      respectContainers: true,
+    });
+    expect(store.getState().structuralBusy).toBe(true);
+    expect(store.getState().structuralBusyLabel).not.toBeNull();
+    expect(store.getState().busyLabel).toBe(store.getState().structuralBusyLabel);
+    releaseSplit();
+    await splitPromise;
+    expect(store.getState().structuralBusy).toBe(false);
+    expect(store.getState().busyLabel).toBeNull();
+
+    handle.dispose();
+  });
+
+  it('applies optimistic typography immediately, coalesces queued patches, and rolls back on error', async () => {
+    let resolveFirst!: (val: VolumeSettingsView) => void;
+    let callCount = 0;
+    const base = makeTestVolumeSettings();
+
+    const mockClient = createMockClient({
+      setTypography: vi.fn((_volId, patch) => {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Promise<VolumeSettingsView>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return Promise.resolve(applyOptimisticTypography(base, { font_size_pt: 12, ...patch }));
+      }),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // Fire 3 rapid updates while the first RPC is still in flight.
+    const p1 = store.getState().updateTypography({ font_size_pt: 12 }, false);
+    const p2 = store.getState().updateTypography({ leading_pt: 16 }, false);
+    const p3 = store.getState().updateTypography({ indent_em: 2.0 }, false);
+
+    // UI reflects all 3 optimistic patches immediately.
+    expect(store.getState().volumeSettings?.layout.font_size_pt).toBe(12);
+    expect(store.getState().volumeSettings?.layout.leading_pt).toBe(16);
+    expect(store.getState().volumeSettings?.layout.indent_em).toBe(2.0);
+
+    resolveFirst(applyOptimisticTypography(base, { font_size_pt: 12 }));
+    await Promise.all([p1, p2, p3]);
+    // Patches 2 and 3 coalesced into a single second RPC call!
+    expect(callCount).toBe(2);
+
+    // Roll back to engine truth when setTypography rejects.
+    const truth = applyOptimisticTypography(base, { font_size_pt: 12, leading_pt: 16, indent_em: 2.0 });
+    vi.mocked(mockClient.setTypography).mockRejectedValueOnce(new Error('invalid font size'));
+    vi.mocked(mockClient.getVolumeSettings).mockResolvedValueOnce(truth);
+
+    await store.getState().updateTypography({ font_size_pt: 99 }, false);
+    expect(store.getState().volumeSettings?.layout.font_size_pt).toBe(12);
+    expect(store.getState().lastError).toBe('invalid font size');
+
+    handle.dispose();
+  });
+
+  it('tracks textDrafts dirty state and clears hasUnsavedChanges when undoing back to clean depth', async () => {
+    const mockClient = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+    store.getState().setTextDraft('1:0', 'Edited text');
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+    store.getState().setTextDraft('1:0', null);
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+
+    // Make a committed edit, then undo back to undo_depth === 0 -> clean again!
+    await store.getState().updateTypography({ font_size_pt: 13 }, false);
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+    await store.getState().undo();
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+
+    // Save at depth 1, undo to 0, branch forward to depth 1, then undo + redo back to depth 1:
+    // the save anchor was invalidated by branching, so depth 1 must NOT report clean!
+    await store.getState().updateTypography({ font_size_pt: 12 }, false);
+    await store.getState().exportArchive();
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+    await store.getState().undo();
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+    await store.getState().updateTypography({ font_size_pt: 14 }, false);
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+    await store.getState().undo();
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+    await store.getState().redo();
+    expect(store.getState().structure?.undo_depth).toBe(1);
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+
+    // Save at depth 1, push past ENGINE_MAX_UNDO_DEPTH (30) so the save anchor is evicted,
+    // then undo all the way back to depth 1 -> must remain dirty because the saved snapshot was evicted.
+    await store.getState().exportArchive();
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+    for (let i = 0; i < 30; i += 1) {
+      await store.getState().updateTypography({ font_size_pt: 10 + (i % 4) }, false);
+    }
+    expect(store.getState().structure?.undo_depth).toBe(30);
+    for (let i = 0; i < 29; i += 1) {
+      await store.getState().undo();
+    }
+    expect(store.getState().structure?.undo_depth).toBe(1);
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+
+    handle.dispose();
+  });
+
+  it('boots cleanly when window.localStorage and window.sessionStorage throw SecurityError', () => {
+    const blockedWindow = {
+      location: { pathname: '/studio' },
+      innerWidth: 1280,
+      get localStorage(): Storage {
+        throw new DOMException('storage denied', 'SecurityError');
+      },
+      get sessionStorage(): Storage {
+        throw new DOMException('storage denied', 'SecurityError');
+      },
+    };
+    vi.stubGlobal('window', blockedWindow);
+    try {
+      const handle = createStudioStore();
+      expect(handle.store.getState().route).toBe('studio');
+      expect(handle.store.getState().problemLog).toEqual([]);
+      handle.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('routes dropped files by magic bytes and enforces engine capabilities on PDF projects', async () => {
+    const mockClient = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+
+    // Extensionless PDF file routes to importPdf and exposes PDF capabilities.
+    await store.getState().importDroppedFile(makeFile('print-ready', '%PDF-1.7\n'));
+    expect(mockClient.importPdf).toHaveBeenCalledTimes(1);
+    expect(store.getState().isPdfProject).toBe(true);
+    expect(store.getState().capabilities.can_edit_text).toBe(false);
+    expect(store.getState().capabilities.can_impose).toBe(true);
+    expect(store.getState().ribbonTab).toBe('impose');
+
+    // Trying to switch to Typeset / Edit tab on a PDF project is ignored by capability guard.
+    store.getState().setRibbonTab('typeset');
+    expect(store.getState().ribbonTab).toBe('impose');
+    store.getState().setCanvasView('edit');
+    expect(store.getState().canvasView).toBe('imposed');
+
+    handle.dispose();
+  });
+});

@@ -2,9 +2,10 @@ import { Check, Image as ImageIcon, Link2, Sparkles, Trash2 } from '@/ui/icons';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { findNodeSummary } from '@/state/structureTree';
-import { useStudio } from '@/state/studioStore';
+import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QCheckbox, QTextarea, scrollElementIntoContainer } from '@/ui';
-import styles from '@/components/studio.module.css';
+import studioStyles from '@/components/studio.module.css';
+import styles from './TextEditView.module.css';
 
 const EDITABLE_KINDS = new Set(['paragraph', 'heading']);
 // Headings are left out: the engine already keeps every subheading with the text below it.
@@ -32,6 +33,7 @@ export function TextEditView() {
     volumeSettings,
     focusedBlock,
     textDrafts,
+    tourStep,
     setTextDraft,
     setImagesModalOpen,
     setPageDesignTarget,
@@ -41,7 +43,24 @@ export function TextEditView() {
     toggleKeepWithNext,
     loadMoreBlocks,
     images,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    structure: s.structure,
+    selectedNodeId: s.selectedNodeId,
+    activeChapter: s.activeChapter,
+    volumeSettings: s.volumeSettings,
+    focusedBlock: s.focusedBlock,
+    textDrafts: s.textDrafts,
+    tourStep: s.tourStep,
+    setTextDraft: s.setTextDraft,
+    setImagesModalOpen: s.setImagesModalOpen,
+    setPageDesignTarget: s.setPageDesignTarget,
+    editBlock: s.editBlock,
+    deleteBlock: s.deleteBlock,
+    deleteBlocks: s.deleteBlocks,
+    toggleKeepWithNext: s.toggleKeepWithNext,
+    loadMoreBlocks: s.loadMoreBlocks,
+    images: s.images,
+  }));
 
   const selectedContainer = useMemo(() => {
     if (!structure || selectedNodeId === null) return null;
@@ -98,7 +117,7 @@ export function TextEditView() {
 
   if (!activeChapter) {
     return (
-      <div className={styles.canvasStage}>
+      <div className={studioStyles.canvasStage}>
         <p style={{ color: 'var(--q-ink-muted)' }}>{t('edit.selectChapterPrompt')}</p>
       </div>
     );
@@ -122,12 +141,12 @@ export function TextEditView() {
   return (
     <div
       ref={stageRef}
-      className={`${styles.canvasStage} ${styles.manuscriptStage}`}
+      className={`${studioStyles.canvasStage} ${styles.manuscriptStage}`}
       data-testid="text-edit-view"
     >
       <div className={styles.editorContainer}>
         {selectedContainer && (
-          <div className={`${styles.banner} ${styles.inlineBanner}`} style={{ marginBottom: 10 }}>
+          <div className={`${studioStyles.banner} ${studioStyles.inlineBanner}`} style={{ marginBottom: 10 }}>
             <span>{withStrong(t('edit.dividerBanner'), 'title', selectedContainer.title)}</span>
             <QButton
               variant="secondary"
@@ -182,7 +201,7 @@ export function TextEditView() {
             const isEditable = EDITABLE_KINDS.has(block.kind);
             const draftValue = textDrafts[draftKey] ?? block.text;
             const isDirty = draftValue !== block.text;
-            const hasRemoveMe = draftValue.includes('REMOVE ME');
+            const hasRemoveMe = tourStep !== null && draftValue.includes('REMOVE ME');
             const parsedImage =
               block.kind === 'image'
                 ? {

@@ -1,0 +1,1083 @@
+import { NativeAuthRequiredError } from '@/client/factory';
+import { LocalHttpQuireClient } from '@/client/httpClient';
+import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
+import type { StructureReport } from '@/client/types';
+import { findNodeSummary } from '@/state/structureTree';
+import {
+  findFirstLeafNodeId,
+  slugFile,
+  sniffDroppedFileKind,
+  structureSlicePatch,
+} from './helpers';
+import type { RuntimeHelpers } from './runtimeHelpers';
+import type {
+  CompileState,
+  StoreGet,
+  StoreInternals,
+  StoreSet,
+  StudioActions,
+  StudioDeps,
+  StudioRuntime,
+} from './types';
+
+export type ProjectSliceActions = Pick<
+  StudioActions,
+  | 'connectClient'
+  | 'submitAuthToken'
+  | 'retryConnect'
+  | 'closeProject'
+  | 'requestCloseProject'
+  | 'confirmPendingReplace'
+  | 'cancelPendingReplace'
+  | 'importEpub'
+  | 'importPdf'
+  | 'loadArchive'
+  | 'importDroppedFile'
+  | 'exportArchive'
+  | 'restoreDraft'
+  | 'discardDraft'
+  | 'loadMoreTreeNodes'
+  | 'loadAllTreeNodes'
+  | 'selectVolume'
+  | 'refreshAssets'
+  | 'registerUserFont'
+  | 'registerCraftAsset'
+  | 'registerCraftAssetsBatch'
+  | 'removeLocalAsset'
+  | 'refreshBookshelf'
+  | 'saveToBookshelf'
+  | 'openFromBookshelf'
+  | 'deleteFromBookshelf'
+  | 'startTutorial'
+  | 'requestTutorial'
+  | 'getTraces'
+  | 'shutdownLocalServer'
+>;
+
+export function createProjectSlice(
+  set: StoreSet,
+  get: StoreGet,
+  rt: StudioRuntime,
+  deps: StudioDeps,
+  h: RuntimeHelpers,
+): {
+  actions: ProjectSliceActions;
+  resetWorkspaceState: StoreInternals['resetWorkspaceState'];
+  syncAfterProjectLoad: StoreInternals['syncAfterProjectLoad'];
+  refreshStructureAndSettings: StoreInternals['refreshStructureAndSettings'];
+} {
+  const resetWorkspaceState = (nextCompileState: CompileState) => {
+    if (rt.draftTimer !== null) {
+      globalThis.clearTimeout(rt.draftTimer);
+      rt.draftTimer = null;
+    }
+    if (rt.previewDebounceTimer !== null) {
+      globalThis.clearTimeout(rt.previewDebounceTimer);
+      rt.previewDebounceTimer = null;
+    }
+    if (rt.imposeTimer !== null) {
+      globalThis.clearTimeout(rt.imposeTimer);
+      rt.imposeTimer = null;
+    }
+    get().clearSpotlight();
+    rt.typoPendingByVol.clear();
+    rt.impPendingByVol.clear();
+    rt.previewFollowUp = null;
+    rt.pendingPreviewRefresh = false;
+    rt.pendingReimpose = false;
+
+    rt.imposeSeq += 1;
+    rt.previewReqSeq += 1;
+    rt.selectVolumeSeq += 1;
+    rt.selectNodeSeq += 1;
+    rt.importSeq += 1;
+
+    rt.savedRevision = rt.editRevision;
+    rt.savedUndoDepth = 0;
+
+    set((s) => ({
+      projectGen: s.projectGen + 1,
+      signaturesDialogOpen: false,
+      pageDesignTarget: null,
+      inspectorOpen: false,
+      imposeOptionsOpen: false,
+      bookOptionsOpen: false,
+      imagesModalOpen: false,
+      assetsOpen: false,
+      bookshelfOpen: false,
+      commandPaletteOpen: false,
+      autoSplitRequest: null,
+      explicitSplitsOpen: false,
+      exportPreflight: null,
+      rightToolPanel: null,
+      selectedImageAssetId: null,
+      tutorialConfirmOpen: false,
+      tourStep: null,
+      dismissedOversize: null,
+      dryRunSummary: null,
+      exportedArchiveCount: 0,
+      smartTypographyCount: 0,
+      sawBookOptions: false,
+      renamedNodeCount: 0,
+      lastGroupedNode: null,
+      focusedBlock: null,
+      ...structureSlicePatch(null),
+      treeLimit: 200,
+      activeVolumeId: 1,
+      volumeSettings: null,
+      selectedNodeId: null,
+      activeChapter: null,
+      images: [],
+      diagnostics: null,
+      compiledPdfBytes: null,
+      imposedOutput: null,
+      chapterPreview: null,
+      compileState: nextCompileState,
+      lastError: null,
+      activeSpreadPage: 1,
+      previewSpreadPage: 1,
+      activeSheetIndex: 0,
+      textDrafts: {},
+      hasUnsavedChanges: false,
+      ribbonTab: 'file',
+      canvasView: 'spread',
+    }));
+  };
+
+  const syncAfterProjectLoad = async (
+    report: StructureReport,
+    preferredVolId = 1,
+  ): Promise<boolean> => {
+    const client = get().client;
+    if (!client) return false;
+    const isPdf = report.source_kind === 'pdf';
+    const nextGen = get().projectGen + 1;
+    rt.imposeSeq += 1;
+    rt.previewReqSeq += 1;
+    rt.selectVolumeSeq += 1;
+    rt.selectNodeSeq += 1;
+    if (rt.draftTimer !== null) {
+      globalThis.clearTimeout(rt.draftTimer);
+      rt.draftTimer = null;
+    }
+    if (rt.previewDebounceTimer !== null) {
+      globalThis.clearTimeout(rt.previewDebounceTimer);
+      rt.previewDebounceTimer = null;
+    }
+    if (rt.imposeTimer !== null) {
+      globalThis.clearTimeout(rt.imposeTimer);
+      rt.imposeTimer = null;
+    }
+    get().clearSpotlight();
+    rt.typoPendingByVol.clear();
+    rt.impPendingByVol.clear();
+    rt.previewFollowUp = null;
+    rt.pendingPreviewRefresh = false;
+    rt.pendingReimpose = false;
+    rt.savedRevision = rt.editRevision;
+    rt.savedUndoDepth = report.undo_depth;
+
+    const volId =
+      report.volumes.find((v) => v.volume_id === preferredVolId)?.volume_id ??
+      report.volumes[0]?.volume_id ??
+      1;
+
+    const firstNode = isPdf
+      ? null
+      : (report.volumes[0]?.first_node ?? findFirstLeafNodeId(report.tree));
+
+    set({
+      projectGen: nextGen,
+      ...structureSlicePatch(report),
+      activeVolumeId: volId,
+      diagnostics: null,
+      compiledPdfBytes: null,
+      imposedOutput: null,
+      chapterPreview: null,
+      smartTypographyCount: 0,
+      sawBookOptions: false,
+      renamedNodeCount: 0,
+      exportedArchiveCount: 0,
+      tourStep: null,
+      tutorialConfirmOpen: false,
+      signaturesDialogOpen: false,
+      pageDesignTarget: null,
+      inspectorOpen: false,
+      inspectorTab: isPdf ? 'warnings' : get().inspectorTab,
+      bookOptionsOpen: false,
+      imposeOptionsOpen: false,
+      imagesModalOpen: false,
+      dismissedOversize: null,
+      dryRunSummary: null,
+      assetsOpen: false,
+      focusedBlock: null,
+      textDrafts: {},
+      hasUnsavedChanges: false,
+      autoSplitRequest: null,
+      explicitSplitsOpen: false,
+      exportPreflight: null,
+      commandPaletteOpen: false,
+      bookshelfOpen: false,
+      rightToolPanel: null,
+      selectedImageAssetId: null,
+      compileState: isPdf ? 'imposing' : 'idle',
+      lastError: null,
+      activeSpreadPage: 1,
+      activeSheetIndex: 0,
+      selectedNodeId: firstNode,
+      activeChapter: null,
+      lastGroupedNode: null,
+      images: [],
+      ribbonTab: isPdf ? 'impose' : 'typeset',
+      canvasView: isPdf ? 'imposed' : 'spread',
+    });
+
+    if (isPdf) {
+      try {
+        const [settings, assets, compiled] = await Promise.all([
+          client.getVolumeSettings(volId),
+          client.listLocalAssets(),
+          client.compileBook(volId),
+        ]);
+        if (get().projectGen !== nextGen) return false;
+        set({
+          volumeSettings: settings,
+          localAssets: assets,
+          diagnostics: compiled.diagnostics,
+          compiledPdfBytes: compiled.pdfBytes,
+        });
+        const imposed = await client.imposePdf(volId);
+        if (get().projectGen !== nextGen) return false;
+        set((s) => ({
+          compiledPdfBytes: s.memoryProfile === 'low_memory' ? null : s.compiledPdfBytes,
+          imposedOutput: imposed,
+          compileState: 'ready',
+        }));
+      } catch (err) {
+        if (get().projectGen !== nextGen) return false;
+        set({ compileState: 'error' });
+        h.reportProblem(err instanceof Error ? err.message : String(err), null);
+        return false;
+      }
+      h.scheduleDraftSnapshot(report.title, report.asset_bytes);
+      return get().projectGen === nextGen;
+    }
+
+    try {
+      const [settings, imgs, assets] = await Promise.all([
+        client.getVolumeSettings(volId),
+        client.inspectImages(volId),
+        client.listLocalAssets(),
+      ]);
+      if (get().projectGen !== nextGen) return false;
+      set({
+        volumeSettings: settings,
+        images: imgs,
+        localAssets: assets,
+      });
+      if (firstNode !== null) {
+        const ch = await client.readChapter(firstNode, 0, 80);
+        if (get().projectGen !== nextGen) return false;
+        set({ activeChapter: ch });
+      } else {
+        set({ activeChapter: null });
+      }
+      // Fast initial single-chapter SVG preview so canvas shows real typography immediately.
+      try {
+        const previewPages = MEMORY_PROFILE_LIMITS[get().memoryProfile].previewPages;
+        const prev = await client.previewChapterSvg(volId, firstNode ?? undefined, previewPages);
+        if (get().projectGen !== nextGen) return false;
+        set({ chapterPreview: prev, previewSpreadPage: 1 });
+      } catch {
+        if (get().projectGen !== nextGen) return false;
+        // Non-fatal if preview cannot render yet (e.g. empty chapter or missing font).
+      }
+    } catch (err) {
+      if (get().projectGen !== nextGen) return false;
+      h.reportProblem(err instanceof Error ? err.message : String(err), null);
+      return false;
+    }
+    h.scheduleDraftSnapshot(report.title, report.asset_bytes);
+    return get().projectGen === nextGen;
+  };
+
+  const refreshStructureAndSettings = async (
+    volId = get().activeVolumeId,
+    limit = get().treeLimit,
+    opts?: { fromHistory?: boolean },
+  ): Promise<{
+    report: StructureReport;
+    volumeId: number;
+    selectedNodeId: number | null;
+  } | null> => {
+    const client = get().client;
+    if (!client) return null;
+    const gen = get().projectGen;
+    const report = await client.inspectStructure(0, limit);
+    if (get().projectGen !== gen) return null;
+
+    const nextVolId =
+      report.volumes.find((v) => v.volume_id === volId)?.volume_id ??
+      report.volumes[0]?.volume_id ??
+      1;
+
+    let nextNodeId = get().selectedNodeId;
+    if (report.source_kind === 'pdf') {
+      nextNodeId = null;
+    } else {
+      const assignedAll = new Set<number>();
+      for (const v of report.volumes) {
+        for (const nid of v.node_ids ?? []) assignedAll.add(nid);
+      }
+      const existsInTree = nextNodeId !== null && findNodeSummary(report.tree, nextNodeId) !== null;
+      const existsInVolumes = nextNodeId !== null && assignedAll.has(nextNodeId);
+      if (nextNodeId === null || (!existsInTree && !existsInVolumes)) {
+        const activeVol = report.volumes.find((v) => v.volume_id === nextVolId);
+        nextNodeId = activeVol?.first_node ?? findFirstLeafNodeId(report.tree);
+      }
+    }
+
+    set({
+      ...structureSlicePatch(report),
+      activeVolumeId: nextVolId,
+      selectedNodeId: nextNodeId,
+    });
+
+    const [settings, imgs] = await Promise.all([
+      client.getVolumeSettings(nextVolId),
+      client.inspectImages(nextVolId),
+    ]);
+    if (get().projectGen !== gen) return null;
+    set({ volumeSettings: settings, images: imgs });
+    if (opts?.fromHistory) {
+      h.syncHistoryDirty(report.undo_depth);
+    } else {
+      h.markUnsaved();
+    }
+    h.scheduleDraftSnapshot(report.title, report.asset_bytes);
+    return { report, volumeId: nextVolId, selectedNodeId: nextNodeId };
+  };
+
+  const handleFatalWorkerReset = (rawError: string) => {
+    resetWorkspaceState('error');
+    h.reportProblem(rawError, 'WASM engine');
+    const isOom =
+      !/WASM panic:/i.test(rawError) &&
+      /WASM out of memory|out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed/i.test(
+        rawError,
+      );
+    void deps.draftStore.loadDraftMeta(isOom).then((draft) => {
+      if (draft && !rt.disposed) set({ recoveredDraft: draft });
+    });
+  };
+
+  const enqueueImport = (fn: (isLatest: () => boolean) => Promise<boolean>): Promise<boolean> => {
+    const mySeq = ++rt.importSeq;
+    const run = async (): Promise<boolean> => {
+      if (rt.importSeq !== mySeq) return false;
+      return fn(() => rt.importSeq === mySeq);
+    };
+    const next = rt.importQueue.then(run, run);
+    rt.importQueue = next;
+    return next;
+  };
+
+  const guardReplaceOrRun = (
+    incomingName: string,
+    action: () => Promise<boolean>,
+    bypassConfirm = false,
+  ): Promise<boolean> => {
+    const s = get();
+    if (!bypassConfirm && s.structure && s.hasUnsavedChanges) {
+      rt.pendingReplace = async () => {
+        await action();
+      };
+      set({
+        pendingReplace: {
+          kind: 'replace',
+          title: s.structure.title || deps.i18n.t('app.untitled'),
+          incomingName,
+        },
+      });
+      return Promise.resolve(false);
+    }
+    return action();
+  };
+
+  const announceImportedReport = (report: StructureReport) => {
+    if (report.source_kind === 'pdf') {
+      const pp = report.pdf_source?.page_count ?? 0;
+      h.pushToast('ok', deps.i18n.tp('toast.importedPages', pp, { title: report.title }));
+    } else {
+      const count =
+        report.volumes.reduce((sum, v) => sum + v.chapter_count, 0) || report.chapter_count;
+      h.pushToast('ok', deps.i18n.tp('toast.importedChapters', count, { title: report.title }));
+    }
+  };
+
+  const importEpubDirect = (file: File) =>
+    enqueueImport(async (isLatest) => {
+      const ok = await h.runAction(
+        async (client) => {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          if (!isLatest()) return false;
+          const report = await client.importEpub(file.name, bytes);
+          if (!isLatest()) return false;
+          set({ recoveredDraft: null, treeLimit: 200, tourStep: null });
+          const synced = await syncAfterProjectLoad(report, 1);
+          if (!synced || !isLatest()) return false;
+          announceImportedReport(report);
+          return true;
+        },
+        deps.i18n.t('busy.importEpub', { name: file.name }),
+        'structural',
+      );
+      return ok === true;
+    });
+
+  const importPdfDirect = (file: File) =>
+    enqueueImport(async (isLatest) => {
+      const ok = await h.runAction(
+        async (client) => {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          if (!isLatest()) return false;
+          const report = await client.importPdf(file.name, bytes);
+          if (!isLatest()) return false;
+          set({ recoveredDraft: null, treeLimit: 200, tourStep: null });
+          const synced = await syncAfterProjectLoad(report, 1);
+          if (!synced || !isLatest()) return false;
+          announceImportedReport(report);
+          return true;
+        },
+        deps.i18n.t('busy.importPdf', { name: file.name }),
+        'structural',
+      );
+      return ok === true;
+    });
+
+  const loadArchiveDirect = (file: File) =>
+    enqueueImport(async (isLatest) => {
+      const ok = await h.runAction(
+        async (client) => {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          if (!isLatest()) return false;
+          const report = await client.loadProjectArchive(file.name, bytes);
+          if (!isLatest()) return false;
+          set({ recoveredDraft: null, treeLimit: 200, tourStep: null });
+          const synced = await syncAfterProjectLoad(report, 1);
+          if (!synced || !isLatest()) return false;
+          h.pushToast('ok', deps.i18n.t('toast.loadedArchive', { title: report.title }));
+          return true;
+        },
+        deps.i18n.t('busy.openArchive', { name: file.name }),
+        'structural',
+      );
+      return ok === true;
+    });
+
+  const actions: ProjectSliceActions = {
+    connectClient: async (explicitToken?: string, isCancelled?: () => boolean) => {
+      try {
+        const client = await deps.createClient(explicitToken);
+        if (isCancelled?.() || rt.disposed) {
+          await client.dispose();
+          return;
+        }
+        rt.fatalUnsub?.();
+        rt.fatalUnsub = client.onFatalReset?.(handleFatalWorkerReset) ?? null;
+        set({
+          initError: null,
+          client,
+          runtime: client.info,
+          authRequired: null,
+        });
+        const authToken =
+          client instanceof LocalHttpQuireClient ? client.getAuthToken() : undefined;
+        deps.theme.attachNativeThemeCss(client.info.capabilities.customThemeCss, authToken);
+        await client.setMemoryProfile?.(get().memoryProfile).catch(() => {
+          // Best-effort sync of persisted memory preference.
+        });
+        const override = get().maxCompilePagesOverride;
+        if (override !== null) {
+          // The effective limit is whatever the engine accepted: a remembered override the
+          // server cannot honour (e.g. --lan from a remote peer) must not show as active.
+          let accepted = false;
+          if (client.info.capabilities.canOverrideCompileLimit && client.setMaxCompilePagesOverride) {
+            try {
+              await client.setMaxCompilePagesOverride(override);
+              accepted = true;
+            } catch (err) {
+              console.warn(
+                `[quire] compile-limit override refused: ${err instanceof Error ? err.message : String(err)}`,
+              );
+            }
+          }
+          if (!accepted && !isCancelled?.() && !rt.disposed) {
+            set({ maxCompilePagesOverride: null });
+          }
+        }
+
+        try {
+          const assets = await client.listLocalAssets();
+          if (!isCancelled?.() && !rt.disposed) set({ localAssets: assets });
+        } catch {
+          // Ignore if no fonts loaded yet.
+        }
+        if (client.listBookshelf) {
+          try {
+            const shelf = await client.listBookshelf();
+            if (!isCancelled?.() && !rt.disposed) set({ bookshelf: shelf });
+          } catch {
+            // Ignore empty shelf.
+          }
+        }
+        if (client.info.capabilities.draftRecovery) {
+          const draft = await deps.draftStore.loadDraftMeta();
+          if (!isCancelled?.() && !rt.disposed && draft) set({ recoveredDraft: draft });
+        }
+        if (!isCancelled?.() && !rt.disposed) set({ ready: true });
+      } catch (err) {
+        if (isCancelled?.() || rt.disposed) return;
+        if (err instanceof NativeAuthRequiredError) {
+          set({
+            initError: null,
+            authRequired: { invalid: err.invalidToken },
+            ready: false,
+          });
+          return;
+        }
+        set({ initError: err instanceof Error ? err.message : String(err) });
+      }
+    },
+
+    submitAuthToken: async (token: string) => {
+      set({ initError: null });
+      await get().connectClient(token);
+    },
+
+    retryConnect: () => {
+      set({ initError: null, ready: false });
+      void get().connectClient();
+    },
+
+    closeProject: async () => {
+      resetWorkspaceState('idle');
+    },
+
+    requestCloseProject: () => {
+      const s = get();
+      if (!s.structure) return;
+      if (s.hasUnsavedChanges || Object.keys(s.textDrafts).length > 0) {
+        rt.pendingReplace = async () => {
+          await get().closeProject();
+          // Discard & Close: the browser draft holds exactly the edits the user chose to drop.
+          await deps.draftStore.clearDraft();
+          set({ recoveredDraft: null });
+        };
+        set({
+          pendingReplace: {
+            kind: 'close',
+            title: s.structure.title || deps.i18n.t('app.untitled'),
+          },
+        });
+        return;
+      }
+      void get().closeProject();
+    },
+
+    confirmPendingReplace: async () => {
+      const fn = rt.pendingReplace;
+      rt.pendingReplace = null;
+      set({ pendingReplace: null });
+      if (fn) await fn();
+    },
+
+    cancelPendingReplace: () => {
+      rt.pendingReplace = null;
+      set({ pendingReplace: null });
+    },
+
+    importEpub: (file: File) => guardReplaceOrRun(file.name, () => importEpubDirect(file)),
+    importPdf: (file: File) => guardReplaceOrRun(file.name, () => importPdfDirect(file)),
+
+    loadArchive: async (file: File) => {
+      await guardReplaceOrRun(file.name, () => loadArchiveDirect(file));
+    },
+
+    importDroppedFile: async (file: File) => {
+      const head = new Uint8Array(await file.slice(0, 1024).arrayBuffer());
+      const kind = sniffDroppedFileKind(file.name, head);
+      if (kind === 'archive') {
+        await get().loadArchive(file);
+      } else if (kind === 'pdf') {
+        await get().importPdf(file);
+      } else {
+        await get().importEpub(file);
+      }
+    },
+
+    exportArchive: async () => {
+      // Save what the user sees: queued settings patches reach the engine before the archive is cut.
+      await h.waitForPendingPatches();
+      const revAtStart = rt.editRevision;
+      const depthAtStart = get().structure?.undo_depth ?? 0;
+      await h.runAction(
+        async (client) => {
+          const bytes = await client.exportProjectArchive();
+          const fname = slugFile(get().structure?.title ?? 'project', 'project.quire');
+          deps.triggerDownload(bytes, fname, 'application/octet-stream');
+          set((s) => ({ exportedArchiveCount: s.exportedArchiveCount + 1 }));
+          h.markSaved(revAtStart, depthAtStart);
+          h.pushToast('ok', deps.i18n.t('toast.exportedArchive', { filename: fname }));
+        },
+        deps.i18n.t('busy.exportArchive'),
+        'structural',
+      );
+    },
+
+    restoreDraft: async () => {
+      if (!get().recoveredDraft) return;
+      await enqueueImport(async (isLatest) => {
+        const ok = await h.runAction(
+          async (client) => {
+            const fullDraft = await deps.draftStore.loadDraft();
+            if (!isLatest()) return false;
+            if (!fullDraft) {
+              set({ recoveredDraft: null });
+              return false;
+            }
+            const report = await client.loadProjectArchive('draft.quire', fullDraft.bytes);
+            if (!isLatest()) return false;
+            set({ recoveredDraft: null, treeLimit: 200 });
+            if (await syncAfterProjectLoad(report, 1)) {
+              if (!isLatest()) return false;
+              h.markUnsaved();
+              h.pushToast('ok', deps.i18n.t('toast.restoredDraft', { title: report.title }));
+              return true;
+            }
+            return false;
+          },
+          deps.i18n.t('busy.restoreDraft'),
+          'structural',
+        );
+        return ok === true;
+      });
+    },
+
+    discardDraft: async () => {
+      await deps.draftStore.clearDraft();
+      set({ recoveredDraft: null });
+    },
+
+    loadMoreTreeNodes: async () => {
+      const gen = get().projectGen;
+      const nextLimit = get().treeLimit + 300;
+      set({ treeLimit: nextLimit });
+      await h.runAction(async (client) => {
+        const report = await client.inspectStructure(0, nextLimit);
+        if (get().projectGen !== gen) return;
+        set(structureSlicePatch(report));
+      });
+    },
+
+    loadAllTreeNodes: async (): Promise<StructureReport | null> => {
+      const cur = get().structure;
+      if (!cur) return null;
+      if (!cur.tree_truncated) return cur;
+      const gen = get().projectGen;
+      // total_nodes counts every literary node, so this limit always covers the whole tree.
+      const targetLimit = Math.max(get().treeLimit, cur.total_nodes + 1);
+      return h.runAction(async (client) => {
+        const report = await client.inspectStructure(0, targetLimit);
+        if (get().projectGen !== gen) return null;
+        set({ treeLimit: targetLimit, ...structureSlicePatch(report) });
+        return report;
+      });
+    },
+
+    selectVolume: async (volumeId: number) => {
+      const cur = get();
+      const targetVol = cur.structure?.volumes.find((v) => v.volume_id === volumeId);
+      const firstNode = targetVol?.first_node ?? null;
+      const volSeq = ++rt.selectVolumeSeq;
+      const gen = cur.projectGen;
+      // Clicking the already-active volume resets cleanly to its start without discarding compiled output.
+      if (volumeId === cur.activeVolumeId && (cur.compiledPdfBytes || cur.imposedOutput)) {
+        set({
+          activeSpreadPage: 1,
+          previewSpreadPage: 1,
+          activeSheetIndex: 0,
+          selectedNodeId: firstNode !== null ? firstNode : cur.selectedNodeId,
+        });
+        if (firstNode !== null) {
+          await h.runAction(async (client) => {
+            const ch = await client.readChapter(firstNode, 0, 80);
+            if (volSeq === rt.selectVolumeSeq && gen === get().projectGen) {
+              set({ activeChapter: ch });
+            }
+          });
+        }
+        return;
+      }
+
+      // Only a book that already shows sheets follows the switch onto sheets; otherwise the impose
+      // card stays until the user imposes (PDF projects are always imposed).
+      const hadSheets = cur.imposedOutput !== null || cur.isPdfProject;
+      const imposing = { seq: null as number | null };
+      const done = await h.runAction(
+        async (client) => {
+          if (rt.imposeTimer !== null) {
+            globalThis.clearTimeout(rt.imposeTimer);
+            rt.imposeTimer = null;
+          }
+          rt.imposeSeq += 1;
+          set((s) => ({
+            activeVolumeId: volumeId,
+            diagnostics: null,
+            compiledPdfBytes: null,
+            imposedOutput: null,
+            compileState: 'idle',
+            activeSpreadPage: 1,
+            activeSheetIndex: 0,
+            selectedNodeId: firstNode !== null ? firstNode : s.selectedNodeId,
+          }));
+          const [settings, imgs] = await Promise.all([
+            client.getVolumeSettings(volumeId),
+            client.inspectImages(volumeId),
+          ]);
+          if (
+            volSeq !== rt.selectVolumeSeq ||
+            gen !== get().projectGen ||
+            get().activeVolumeId !== volumeId
+          ) {
+            return;
+          }
+          set({ volumeSettings: settings, images: imgs });
+          if (firstNode !== null) {
+            try {
+              const ch = await client.readChapter(firstNode, 0, 80);
+              if (volSeq !== rt.selectVolumeSeq || gen !== get().projectGen) return;
+              set({ activeChapter: ch });
+            } catch {
+              if (volSeq === rt.selectVolumeSeq && gen === get().projectGen) {
+                set({ activeChapter: null });
+              }
+            }
+          }
+          if (get().canvasView === 'imposed' && hadSheets) {
+            const impSeq = ++rt.imposeSeq;
+            imposing.seq = impSeq;
+            set({ compileState: 'imposing' });
+            const compiled = await client.compileBook(volumeId);
+            if (
+              volSeq !== rt.selectVolumeSeq ||
+              gen !== get().projectGen ||
+              impSeq !== rt.imposeSeq ||
+              get().activeVolumeId !== volumeId
+            ) {
+              return;
+            }
+            set({ diagnostics: compiled.diagnostics, compiledPdfBytes: compiled.pdfBytes });
+            const imposed = await client.imposePdf(volumeId);
+            if (
+              volSeq !== rt.selectVolumeSeq ||
+              gen !== get().projectGen ||
+              impSeq !== rt.imposeSeq ||
+              get().activeVolumeId !== volumeId
+            ) {
+              return;
+            }
+            set({ imposedOutput: imposed, compileState: 'ready' });
+            return;
+          }
+          try {
+            const reqSeq = ++rt.previewReqSeq;
+            const previewPages = MEMORY_PROFILE_LIMITS[get().memoryProfile].previewPages;
+            const prev = await client.previewChapterSvg(
+              volumeId,
+              firstNode ?? undefined,
+              previewPages,
+              0,
+              true,
+            );
+            if (
+              reqSeq === rt.previewReqSeq &&
+              volSeq === rt.selectVolumeSeq &&
+              gen === get().projectGen &&
+              get().activeVolumeId === volumeId
+            ) {
+              set({
+                chapterPreview: prev,
+                previewSpreadPage: (prev.page_offset ?? 0) + 1,
+              });
+            }
+          } catch {
+            if (volSeq === rt.selectVolumeSeq && gen === get().projectGen) {
+              set({ chapterPreview: null });
+            }
+          }
+          return true;
+        },
+        deps.i18n.t('busy.openVolume', { id: volumeId }),
+        'structural',
+      );
+      // A failed compile/impose must not leave the Sheets card spinning on 'imposing'.
+      if (
+        done === null &&
+        imposing.seq !== null &&
+        volSeq === rt.selectVolumeSeq &&
+        gen === get().projectGen &&
+        imposing.seq === rt.imposeSeq &&
+        get().activeVolumeId === volumeId
+      ) {
+        set({ compileState: 'error' });
+      }
+    },
+
+    refreshAssets: async () => {
+      await h.runAction(async (client) => {
+        set({ localAssets: await client.listLocalAssets() });
+      });
+    },
+
+    registerUserFont: async (file: File, overwrite = true) => {
+      await h.runAction(async (client) => {
+        const gen = get().projectGen;
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        await client.registerUserFont(file.name, bytes, overwrite);
+        set({ localAssets: await client.listLocalAssets() });
+        if (get().structure && gen === get().projectGen) {
+          const updated = await client.inspectStructure(0, get().treeLimit);
+          if (gen === get().projectGen) {
+            set(structureSlicePatch(updated));
+          }
+        }
+        h.pushToast(
+          'ok',
+          deps.i18n.t(overwrite ? 'toast.fontReplaced' : 'toast.fontAdded', { name: file.name }),
+        );
+      });
+    },
+
+    registerCraftAsset: async (
+      category: 'initials' | 'ornaments' | 'pages',
+      assetId: string,
+      file: File,
+      overwrite = true,
+    ) => {
+      await h.runAction(async (client) => {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        await client.registerCraftAsset(category, assetId, file.name, bytes, overwrite);
+        set({ localAssets: await client.listLocalAssets() });
+        h.pushToast(
+          'ok',
+          deps.i18n.t(overwrite ? 'toast.assetReplaced' : 'toast.assetRegistered', {
+            category,
+            id: assetId,
+          }),
+        );
+      });
+    },
+
+    registerCraftAssetsBatch: async (
+      category: 'initials' | 'ornaments' | 'pages',
+      items: Array<{ assetId: string; file: File }>,
+      overwrite = true,
+    ): Promise<string[]> => {
+      const uploaded: string[] = [];
+      const failed: string[] = [];
+      await h.runAction(async (client) => {
+        for (const item of items) {
+          try {
+            const bytes = new Uint8Array(await item.file.arrayBuffer());
+            await client.registerCraftAsset(
+              category,
+              item.assetId,
+              item.file.name,
+              bytes,
+              overwrite,
+            );
+            uploaded.push(item.assetId);
+          } catch {
+            failed.push(item.file.name);
+          }
+        }
+        set({ localAssets: await client.listLocalAssets() });
+        if (uploaded.length > 0) {
+          const summary = deps.i18n.t(
+            overwrite ? 'toast.assetsBatchUpdated' : 'toast.assetsBatchRegistered',
+            { count: uploaded.length, category },
+          );
+          h.pushToast(
+            'ok',
+            failed.length > 0
+              ? deps.i18n.t('toast.assetsBatchPartial', { summary, failed: failed.length })
+              : summary,
+          );
+        } else if (failed.length > 0) {
+          h.pushToast(
+            'danger',
+            deps.i18n.t('toast.assetsBatchFailed', {
+              count: failed.length,
+              names: failed.slice(0, 3).join(', '),
+            }),
+          );
+        }
+      });
+      return uploaded;
+    },
+
+    removeLocalAsset: async (
+      category: 'fonts' | 'initials' | 'ornaments' | 'pages',
+      assetId: string,
+    ) => {
+      await h.runAction(async (client) => {
+        if (!client.removeLocalAsset) return;
+        await client.removeLocalAsset(category, assetId);
+        set({ localAssets: await client.listLocalAssets() });
+        h.pushToast('neutral', deps.i18n.t('toast.assetRemoved', { id: assetId }));
+      });
+    },
+
+    refreshBookshelf: async () => {
+      await h.runAction(async (client) => {
+        if (!client.listBookshelf) return;
+        set({ bookshelf: await client.listBookshelf() });
+      });
+    },
+
+    saveToBookshelf: async (projectId?: string, label?: string) => {
+      await h.waitForPendingPatches();
+      await h.runAction(async (client) => {
+        if (!client.saveToBookshelf) return;
+        const revAtStart = rt.editRevision;
+        const depthAtStart = get().structure?.undo_depth ?? 0;
+        const entry = await client.saveToBookshelf(projectId, label);
+        const shelf = await client.listBookshelf!();
+        if (rt.draftTimer !== null) {
+          globalThis.clearTimeout(rt.draftTimer);
+          rt.draftTimer = null;
+        }
+        await deps.draftStore.clearDraft();
+        set({ bookshelf: shelf, recoveredDraft: null });
+        h.markSaved(revAtStart, depthAtStart);
+        h.pushToast('ok', deps.i18n.t('toast.shelfSaved', { title: entry.title }));
+      });
+    },
+
+    openFromBookshelf: async (projectId: string, checkpoint?: string) => {
+      const label = get().bookshelf.find((b) => b.project_id === projectId)?.title ?? projectId;
+      await guardReplaceOrRun(label, () =>
+        enqueueImport(async (isLatest) => {
+          const ok = await h.runAction(
+            async (client) => {
+              if (!client.openFromBookshelf) return false;
+              const report = await client.openFromBookshelf(projectId, checkpoint);
+              if (!isLatest()) return false;
+              set({ treeLimit: 200 });
+              if (!(await syncAfterProjectLoad(report, 1)) || !isLatest()) return false;
+              set({ bookshelfOpen: false });
+              h.pushToast('ok', deps.i18n.t('toast.shelfOpened', { title: report.title }));
+              return true;
+            },
+            deps.i18n.t('busy.openShelf'),
+            'structural',
+          );
+          return ok === true;
+        }),
+      );
+    },
+
+    deleteFromBookshelf: async (projectId: string) => {
+      await h.runAction(async (client) => {
+        if (!client.deleteFromBookshelf) return;
+        await client.deleteFromBookshelf(projectId);
+        set({ bookshelf: await client.listBookshelf!() });
+        h.pushToast('neutral', deps.i18n.t('toast.shelfDeleted', { id: projectId }));
+      });
+    },
+
+    startTutorial: async () => {
+      // Cancel any in-flight compile/auto-impose and switch off Sheets view BEFORE importing so
+      // ImposedSheetView cannot trigger a competing auto-impose while the tutorial book loads.
+      rt.imposeSeq += 1;
+      if (rt.imposeTimer !== null) {
+        globalThis.clearTimeout(rt.imposeTimer);
+        rt.imposeTimer = null;
+      }
+      rt.pendingPreviewRefresh = false;
+      rt.pendingReimpose = false;
+      set((s) => ({
+        projectGen: s.projectGen + 1,
+        tutorialConfirmOpen: false,
+        inspectorOpen: false,
+        bookOptionsOpen: false,
+        imposeOptionsOpen: false,
+        imagesModalOpen: false,
+        assetsOpen: false,
+        settingsOpen: false,
+        bookshelfOpen: false,
+        commandPaletteOpen: false,
+        rightToolPanel: null,
+      }));
+      // switchCanvasView also leaves the Impose tab, so a failed tutorial download cannot strand
+      // the ribbon on Impose over a Spread canvas.
+      get().switchCanvasView('spread');
+      // One busy span covers download + import so the canvas card does not blink between them.
+      await h.withBusy(
+        deps.i18n.t('busy.tutorial'),
+        async () => {
+          let file: File;
+          try {
+            file = await deps.fetchTutorialFile();
+          } catch (err) {
+            h.reportProblem(
+              err instanceof Error ? err.message : String(err),
+              deps.i18n.t('busy.tutorial'),
+              deps.i18n.t('tour.loadFailed'),
+            );
+            return;
+          }
+          if (await importEpubDirect(file)) {
+            set((s) => ({
+              canvasView: 'spread',
+              tourRunId: s.tourRunId + 1,
+              tourStep: 0,
+            }));
+          }
+        },
+        'structural',
+      );
+    },
+
+    requestTutorial: () => {
+      if (get().structure) {
+        set({ tutorialConfirmOpen: true });
+      } else {
+        void get().startTutorial();
+      }
+    },
+
+    // Reading traces must not go through runAction: that would clear `lastError`, which the
+    // Craft Inspector shows next to the traces for debugging.
+    getTraces: async (clear = false) => {
+      const client = get().client;
+      if (!client) return null;
+      try {
+        return await client.getTraces(clear);
+      } catch {
+        return null;
+      }
+    },
+
+    shutdownLocalServer: async () => {
+      await h.runAction(async (client) => {
+        if (!client.shutdownServer) return;
+        await client.shutdownServer();
+        set({ serverStopped: true });
+      });
+    },
+  };
+
+  return { actions, resetWorkspaceState, syncAfterProjectLoad, refreshStructureAndSettings };
+}

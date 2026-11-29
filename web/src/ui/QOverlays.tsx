@@ -6,8 +6,6 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@ui-sdk/react/dialog';
-import { Popover, PopoverContent, PopoverTrigger } from '@ui-sdk/react/popover';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@ui-sdk/react/tooltip';
 import { X } from './icons';
 import React from 'react';
 import styles from './ui.module.css';
@@ -127,44 +125,4 @@ export function dialogExitButton(dialog: Element): HTMLElement | null {
     if (r.width > 0 && r.height > 0) return primaries[i];
   }
   return dialog.querySelector<HTMLElement>('[data-q-dialog-dismiss]');
-}
-
-export interface QPopoverProps {
-  triggerLabel: string;
-  triggerIcon?: React.ReactNode;
-  testId?: string;
-  children: React.ReactNode;
-}
-
-export function QPopover({ triggerLabel, triggerIcon, testId, children }: QPopoverProps) {
-  return (
-    <Popover>
-      <PopoverTrigger
-        data-testid={testId}
-        className={`${styles.btn} ${styles['btn-secondary']} ${styles['btn-sm']}`}
-      >
-        {triggerIcon}
-        <span>{triggerLabel}</span>
-      </PopoverTrigger>
-      <PopoverContent sideOffset={6} className={styles.popoverContent} data-q-slot="popover">
-        {children}
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-export interface QTooltipProps {
-  label: string;
-  children: React.ReactNode;
-}
-
-export function QTooltip({ label, children }: QTooltipProps) {
-  return (
-    <Tooltip>
-      <TooltipTrigger render={(props) => <span {...props}>{children}</span>} />
-      <TooltipContent sideOffset={6} className={styles.tooltipContent}>
-        {label}
-      </TooltipContent>
-    </Tooltip>
-  );
 }
