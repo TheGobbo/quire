@@ -3023,6 +3023,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
             if (compiledPlan) {
               const compiledSpine = updated.compiled_spine_mm;
               const compiledWarnings = updated.compiled_warnings;
+              const compiledStructuredWarnings = updated.compiled_structured_warnings;
               setDiagnostics((prev) =>
                 prev
                   ? {
@@ -3030,6 +3031,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
                       signature_plan: compiledPlan,
                       estimated_spine_mm: compiledSpine ?? prev.estimated_spine_mm,
                       warnings: compiledWarnings ?? prev.warnings,
+                      structured_warnings: compiledStructuredWarnings ?? prev.structured_warnings,
                     }
                   : prev,
               );

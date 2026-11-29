@@ -239,11 +239,14 @@ export interface VolumeSettingsView {
   imposition: ImpositionSpec;
   paper_caliper_mm: number;
   warnings?: string[];
+  structured_warnings?: StructuredWarning[];
+  imposition_summary?: ImpositionSummary;
   /** Plan of the compiled book under the current imposition; absent until it is compiled. */
   compiled_signature_plan?: SignaturePlan | null;
   compiled_spine_mm?: number | null;
   /** Compiled diagnostics warnings refreshed for the current imposition; absent until compiled. */
   compiled_warnings?: string[] | null;
+  compiled_structured_warnings?: StructuredWarning[] | null;
 }
 
 export interface PhysicalSplitSpec {
@@ -259,6 +262,9 @@ export interface ReadableBlock {
   index: number;
   kind: string;
   text: string;
+  asset_id?: string | null;
+  caption?: string | null;
+  alt?: string | null;
 }
 
 export interface ChapterView {
@@ -501,6 +507,127 @@ export interface SpecialPageMarker {
   title: string;
 }
 
+export type WarningCode =
+  | 'trim_marks_suppressed'
+  | 'pages_scaled_down'
+  | 'inner_gutter_narrow'
+  | 'outer_margins_narrow'
+  | 'missing_glyphs'
+  | 'creep_excessive'
+  | 'page_range_applied'
+  | 'page_range_invalid'
+  | 'custom_signatures_mismatch'
+  | 'spine_thick'
+  | 'collation_marks_dense'
+  | 'vertical_writing_fallback'
+  | 'static_index_pages'
+  | 'line_overflow'
+  | 'source_pdf_damaged'
+  | 'mixed_page_sizes'
+  | 'general';
+
+export interface StructuredWarning {
+  code: WarningCode;
+  message: string;
+}
+
+export interface MarkLine {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  width_pt: number;
+  styled: boolean;
+}
+
+export interface MarkBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface SheetMarksGeometry {
+  fold: MarkLine[];
+  trim: MarkLine[];
+  spine_bounds: MarkLine[];
+  collation: MarkBox[];
+  sewing_lines: MarkLine[];
+  sewing_dots: MarkBox[];
+}
+
+export interface PlacedCellGeometry {
+  col: number;
+  row: number;
+  rotate_180: boolean;
+  quarter_turn: -1 | 0 | 1;
+  label: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface SheetGeometry {
+  sheet_w: number;
+  sheet_h: number;
+  cols: number;
+  rows: number;
+  margin: number;
+  cells: PlacedCellGeometry[];
+  rotate_180: boolean;
+  off_x: number;
+  off_y: number;
+  vertical_folds: number[];
+  horizontal_folds: number[];
+  marks: SheetMarksGeometry;
+}
+
+export type FeedTokenKind = 'front' | 'back' | 'gap';
+
+export interface FeedToken {
+  kind: FeedTokenKind;
+  n: number;
+}
+
+export interface EngineSourceTurnSuggestion {
+  scale: number;
+  turned_scale: number;
+}
+
+export interface ImpositionSummary {
+  pages_per_sheet: number;
+  spine_fold_layers: number;
+  max_sewing_stations: number;
+  back_needs_180: boolean;
+  centerfold_is_back: boolean;
+  trim_suppressed: boolean;
+  trim_clearance_mm: number;
+  trim_min_margin_mm: number;
+  suggested_creep_mm: number;
+  source_turn_suggestion?: EngineSourceTurnSuggestion | null;
+}
+
+export interface ImpositionPreviewQuery {
+  is_back?: boolean;
+  sheet_in_sig?: number;
+  sig_index?: number;
+  logical_pages?: number | null;
+  source_page_w_mm?: number | null;
+  source_page_h_mm?: number | null;
+  upright_source?: boolean;
+  caliper_mm?: number | null;
+  include_registration_front?: boolean;
+}
+
+export interface ImpositionPreviewResult {
+  sheet: SheetGeometry;
+  registration_front?: SheetGeometry | null;
+  plan: SignaturePlan;
+  feed_order: FeedToken[];
+  summary: ImpositionSummary;
+}
+
 export interface BookDiagnostics {
   total_pages: number;
   blank_verso_pages: number[];
@@ -513,6 +640,7 @@ export interface BookDiagnostics {
   signature_plan: SignaturePlan;
   signature_overflow_pages?: number | null;
   warnings: string[];
+  structured_warnings?: StructuredWarning[];
   reading_pdf_download_url?: string;
 }
 
@@ -556,6 +684,7 @@ export interface ImposedOutput {
   outputPdfPages?: number;
   scaleFactor?: number;
   warnings: string[];
+  structured_warnings?: StructuredWarning[];
   plan?: SignaturePlan;
 }
 
@@ -657,6 +786,10 @@ export interface QuireClient {
 
   setTypography(volumeId: number, patch: TypographyPatch): Promise<VolumeSettingsView>;
   setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView>;
+  previewImposition(
+    spec: ImpositionSpec,
+    query: ImpositionPreviewQuery,
+  ): Promise<ImpositionPreviewResult>;
   nudgeTrailingPages(opts: {
     volumeId: number;
     maxLeadingDeltaPt: number;

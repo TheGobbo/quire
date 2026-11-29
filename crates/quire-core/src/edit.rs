@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Block, Inline, LiteraryNode, NodeId, NodeKind, Work, primary_lang_subtag};
+use crate::model::{
+    AssetId, Block, Inline, LiteraryNode, NodeId, NodeKind, Work, primary_lang_subtag,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditBlockResult {
@@ -16,6 +18,12 @@ pub struct ReadableBlock {
     pub index: usize,
     pub kind: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<AssetId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -220,20 +228,37 @@ pub fn read_chapter(
     let blocks = slice
         .iter()
         .enumerate()
-        .map(|(i, b)| ReadableBlock {
-            index: offset + i,
-            kind: match b {
-                Block::Paragraph(_) => "paragraph",
-                Block::Heading { .. } => "heading",
-                Block::SceneBreak => "scene_break",
-                Block::BlockQuote(_) => "blockquote",
-                Block::List { ordered: true, .. } => "ordered_list",
-                Block::List { ordered: false, .. } => "unordered_list",
-                Block::Table { .. } => "table",
-                Block::Image { .. } => "image",
+        .map(|(i, b)| {
+            let (asset_id, caption, alt) = match b {
+                Block::Image {
+                    asset_id,
+                    alt,
+                    caption,
+                } => (
+                    Some(asset_id.clone()),
+                    caption.clone(),
+                    (!alt.is_empty()).then(|| alt.clone()),
+                ),
+                _ => (None, None, None),
+            };
+            ReadableBlock {
+                index: offset + i,
+                kind: match b {
+                    Block::Paragraph(_) => "paragraph",
+                    Block::Heading { .. } => "heading",
+                    Block::SceneBreak => "scene_break",
+                    Block::BlockQuote(_) => "blockquote",
+                    Block::List { ordered: true, .. } => "ordered_list",
+                    Block::List { ordered: false, .. } => "unordered_list",
+                    Block::Table { .. } => "table",
+                    Block::Image { .. } => "image",
+                }
+                .to_string(),
+                text: b.plain_text(),
+                asset_id,
+                caption,
+                alt,
             }
-            .to_string(),
-            text: b.plain_text(),
         })
         .collect();
 

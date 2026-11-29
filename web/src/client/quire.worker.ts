@@ -311,6 +311,10 @@ async function handleCall(
       const [volumeId, patch] = args as [number, unknown];
       return { value: JSON.parse(s.set_imposition(volumeId, JSON.stringify(patch))) };
     }
+    case 'previewImposition': {
+      const [spec, query] = args as [unknown, unknown];
+      return { value: JSON.parse(s.preview_imposition(JSON.stringify(spec), JSON.stringify(query))) };
+    }
     case 'nudgeTrailingPages': {
       const [opts] = args as [
         { volumeId: number; maxLeadingDeltaPt: number; maxTrackingEm: number; dryRun: boolean },
@@ -367,6 +371,7 @@ async function handleCall(
         output_pdf_pages: number;
         scale_factor: number;
         warnings: string[];
+        structured_warnings?: unknown;
         plan: unknown;
       };
       const pdfBytes = s.last_imposed_pdf(volumeId);
@@ -376,6 +381,7 @@ async function handleCall(
           outputPdfPages: meta.output_pdf_pages,
           scaleFactor: meta.scale_factor,
           warnings: meta.warnings ?? [],
+          structured_warnings: meta.structured_warnings,
           plan: meta.plan,
         },
         transfer: [pdfBytes.buffer],

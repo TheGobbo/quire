@@ -731,6 +731,7 @@ fn handle_connection(
         ("POST", "/api/memory-profile") => 4 * 1024,
         ("POST", "/api/compile-limit") => 4 * 1024,
         ("POST", "/api/test-print") => 4 * 1024,
+        ("POST", "/api/impose/preview") => 16 * 1024,
         ("POST", "/api/structure/toggle-exclude") => 4 * 1024,
         ("POST", "/api/shutdown") => 1024,
         _ => 0,
@@ -1390,6 +1391,48 @@ fn handle_connection(
                     "400 Bad Request",
                     &json!({ "error": quire_core::error::format_error_chain(&err) }),
                     Some(sid),
+                    cors_origin,
+                ),
+            }
+        }
+        ("POST", "/api/impose/preview") => {
+            #[derive(serde::Deserialize)]
+            struct PreviewRequest {
+                spec: quire_core::impose::ImpositionSpec,
+                #[serde(default)]
+                query: quire_core::impose::ImpositionPreviewQuery,
+            }
+            let req: PreviewRequest = match serde_json::from_slice(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    return write_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &json!({ "error": format!("invalid imposition preview request: {e}") }),
+                        None,
+                        cors_origin,
+                    );
+                }
+            };
+            let result = match quire_core::impose::preview_imposition(&req.spec, &req.query) {
+                Ok(v) => v,
+                Err(e) => {
+                    return write_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &json!({ "error": e }),
+                        None,
+                        cors_origin,
+                    );
+                }
+            };
+            match serde_json::to_value(&result) {
+                Ok(value) => write_json(&mut stream, "200 OK", &value, None, cors_origin),
+                Err(e) => write_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &json!({ "error": format!("failed to serialize imposition preview: {e}") }),
+                    None,
                     cors_origin,
                 ),
             }
@@ -2952,5 +2995,90 @@ mod tests {
             "missing sandboxed CSP on /api/files: {svg_file}"
         );
         assert!(svg_file.contains("sandbox"));
+    }
+
+    #[test]
+    fn impose_preview_endpoint_returns_geometry_and_summary() {
+        let state = Arc::new(
+            HttpAppState::new(
+                ServerEndpoints {
+                    bind_addr: "127.0.0.1:7420".into(),
+                    port: 7420,
+                    lan_enabled: false,
+                    lan_host: None,
+                    auth_token: None,
+                    local_mcp_url: "http://127.0.0.1:7420/mcp".into(),
+                    lan_mcp_url: None,
+                },
+                false,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap(),
+        );
+        let body = serde_json::json!({
+            "spec": quire_core::impose::ImpositionSpec::default(),
+            "query": {
+                "is_back": false,
+                "sheet_in_sig": 0,
+                "logical_pages": 32,
+                "source_page_w_mm": 127.0,
+                "source_page_h_mm": 203.2,
+                "upright_source": true,
+                "caliper_mm": 0.1
+            }
+        })
+        .to_string();
+        let resp = send_raw_http(
+            &state,
+            &format!(
+                "POST /api/impose/preview HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        let json_body = resp.split("\r\n\r\n").nth(1).unwrap_or("");
+        let parsed: serde_json::Value = serde_json::from_str(json_body).unwrap();
+        assert_eq!(
+            parsed["sheet"]["cells"].as_array().map(|a| a.len()),
+            Some(2)
+        );
+        assert_eq!(parsed["summary"]["pages_per_sheet"], 4);
+        assert!(parsed["plan"]["total_sheets"].as_u64().unwrap_or(0) >= 8);
+
+        // Negative sheet dimensions and extreme logical_pages must return 400 Bad Request cleanly.
+        let bad_spec = quire_core::impose::ImpositionSpec {
+            sheet_width_mm: -1.0,
+            trim_marks: true,
+            ..Default::default()
+        };
+        let bad_dim_body = serde_json::json!({ "spec": bad_spec, "query": {} }).to_string();
+        let bad_dim_resp = send_raw_http(
+            &state,
+            &format!(
+                "POST /api/impose/preview HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{bad_dim_body}",
+                bad_dim_body.len()
+            ),
+        );
+        assert!(
+            bad_dim_resp.starts_with("HTTP/1.1 400 Bad Request"),
+            "{bad_dim_resp}"
+        );
+
+        let huge_pages_body = serde_json::json!({
+            "spec": quire_core::impose::ImpositionSpec::default(),
+            "query": { "logical_pages": 2_000_000_000usize }
+        })
+        .to_string();
+        let huge_resp = send_raw_http(
+            &state,
+            &format!(
+                "POST /api/impose/preview HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{huge_pages_body}",
+                huge_pages_body.len()
+            ),
+        );
+        assert!(
+            huge_resp.starts_with("HTTP/1.1 400 Bad Request"),
+            "{huge_resp}"
+        );
     }
 }

@@ -913,6 +913,8 @@ impl McpServer {
                 } else {
                     None
                 };
+                let structured_warnings =
+                    quire_core::diagnostics::classify_warnings(&imposed.warnings);
                 Ok(json!({
                     "output_path": output_path,
                     "download_url": download_url,
@@ -920,6 +922,7 @@ impl McpServer {
                     "output_pdf_pages": imposed.output_pdf_pages,
                     "scale_factor": imposed.scale_factor,
                     "warnings": imposed.warnings,
+                    "structured_warnings": structured_warnings,
                     "plan": imposed.plan
                 }))
             }

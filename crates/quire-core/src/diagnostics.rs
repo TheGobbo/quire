@@ -74,6 +74,108 @@ pub struct SpecialPageMarker {
     pub title: String,
 }
 
+/// Machine-readable warning classification emitted alongside human-readable warning strings
+/// so the Studio UI and MCP agents can route fixes and i18n without fragile English regexes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WarningCode {
+    TrimMarksSuppressed,
+    PagesScaledDown,
+    InnerGutterNarrow,
+    OuterMarginsNarrow,
+    MissingGlyphs,
+    CreepExcessive,
+    PageRangeApplied,
+    PageRangeInvalid,
+    CustomSignaturesMismatch,
+    SpineThick,
+    CollationMarksDense,
+    VerticalWritingFallback,
+    StaticIndexPages,
+    LineOverflow,
+    SourcePdfDamaged,
+    MixedPageSizes,
+    General,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StructuredWarning {
+    pub code: WarningCode,
+    pub message: String,
+}
+
+/// Classifies an engine warning string into a structured `(WarningCode, message)` pair.
+/// Messages that embed arbitrary user text (line overflow snippets, chapter titles) are matched
+/// by their fixed prefixes first so book text can never hijack another warning code.
+pub fn classify_warning(raw: &str) -> StructuredWarning {
+    let low = raw.to_ascii_lowercase();
+    let code = if (low.starts_with("page ") && low.contains(": line overflows "))
+        || (low.starts_with("… and ") && low.contains("with line overflows"))
+    {
+        WarningCode::LineOverflow
+    } else if low.starts_with("node ")
+        && low.contains("appears to contain static page numbers from the source edition")
+    {
+        WarningCode::StaticIndexPages
+    } else if low.starts_with("source pdf appears damaged") {
+        WarningCode::SourcePdfDamaged
+    } else if low.starts_with("source pdf contains mixed page sizes") {
+        WarningCode::MixedPageSizes
+    } else if low.contains("trim_marks is enabled") {
+        WarningCode::TrimMarksSuppressed
+    } else if (low.contains("exceeds ") && (low.contains("scale") || low.contains("1:1")))
+        || low.contains("scaled down")
+    {
+        WarningCode::PagesScaledDown
+    } else if low.contains("inner gutter margin") {
+        WarningCode::InnerGutterNarrow
+    } else if low.contains("outer/top/bottom margins") {
+        WarningCode::OuterMarginsNarrow
+    } else if low.contains("no glyph in loaded fonts") {
+        WarningCode::MissingGlyphs
+    } else if low.contains("creep_mm") {
+        WarningCode::CreepExcessive
+    } else if low.contains("page_range") {
+        if low.starts_with("page_range selects ") && low.contains("duplicate page(s)") {
+            WarningCode::PageRangeApplied
+        } else {
+            WarningCode::PageRangeInvalid
+        }
+    } else if low.starts_with("custom_signatures sums to ") {
+        WarningCode::CustomSignaturesMismatch
+    } else if low.contains("estimated spine thickness") {
+        WarningCode::SpineThick
+    } else if low.contains("collation_marks enabled") {
+        WarningCode::CollationMarksDense
+    } else if low.contains("vertical-rl") || low.contains("vertical text layout") {
+        WarningCode::VerticalWritingFallback
+    } else {
+        WarningCode::General
+    };
+    StructuredWarning {
+        code,
+        message: raw.to_string(),
+    }
+}
+
+pub fn classify_warnings(warnings: &[String]) -> Vec<StructuredWarning> {
+    warnings.iter().map(|w| classify_warning(w)).collect()
+}
+
+/// Returns `true` for warnings that depend on the active `ImpositionSpec` / `paper_caliper_mm`
+/// and must be refreshed whenever `set_imposition` runs without a full Typst recompile.
+fn is_imposition_dependent_warning(code: WarningCode) -> bool {
+    matches!(
+        code,
+        WarningCode::PageRangeApplied
+            | WarningCode::PageRangeInvalid
+            | WarningCode::CustomSignaturesMismatch
+            | WarningCode::PagesScaledDown
+            | WarningCode::SpineThick
+            | WarningCode::InnerGutterNarrow
+    )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookDiagnostics {
     pub total_pages: usize,
@@ -95,6 +197,18 @@ pub struct BookDiagnostics {
     /// Actionable layout, font, overflow, and binding-thickness warnings surfaced during compilation.
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// Machine-readable counterpart to `warnings` with stable `WarningCode` tags.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structured_warnings: Vec<StructuredWarning>,
+}
+
+impl BookDiagnostics {
+    /// Appends a warning to both `warnings` and `structured_warnings` so the two lists never diverge.
+    pub fn push_warning(&mut self, code: WarningCode, message: String) {
+        self.warnings.push(message.clone());
+        self.structured_warnings
+            .push(StructuredWarning { code, message });
+    }
 }
 
 /// Programmatically inspects Typst's laid-out `PagedDocument` frames to compute
@@ -345,15 +459,7 @@ pub fn analyze_document(
         && (book.layout.trim_width_mm > cell_avail_w + 0.2
             || book.layout.trim_height_mm > cell_avail_h + 0.2)
     {
-        let cell_desc = match imposition.format {
-            crate::impose::ImpositionFormat::Folio => "half of the configured imposition sheet",
-            crate::impose::ImpositionFormat::Quarto => {
-                "a quarter of the configured Quarto sheet (2×2)"
-            }
-            crate::impose::ImpositionFormat::Octavo => {
-                "an eighth of the configured Octavo sheet (4×2)"
-            }
-        };
+        let cell_desc = imposition.format.layout().cell_desc_long;
         warnings.push(format!(
             "trim size ({:.1}×{:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); impose_pdf will scale pages down instead of printing 1:1",
             book.layout.trim_width_mm,
@@ -370,6 +476,7 @@ pub fn analyze_document(
         }
     }
     detect_line_overflows(document, &book.layout, &mut warnings);
+    let structured_warnings = classify_warnings(&warnings);
 
     BookDiagnostics {
         total_pages,
@@ -383,6 +490,7 @@ pub fn analyze_document(
         signature_plan,
         signature_overflow_pages,
         warnings,
+        structured_warnings,
     }
 }
 
@@ -403,11 +511,7 @@ pub fn pdf_oversize_warning(
     if max_w <= cell_avail_w + 0.2 && max_h <= cell_avail_h + 0.2 {
         return None;
     }
-    let cell_desc = match imposition.format {
-        crate::impose::ImpositionFormat::Folio => "half of the configured imposition sheet",
-        crate::impose::ImpositionFormat::Quarto => "a quarter of the configured Quarto sheet (2×2)",
-        crate::impose::ImpositionFormat::Octavo => "an eighth of the configured Octavo sheet (4×2)",
-    };
+    let cell_desc = imposition.format.layout().cell_desc_long;
     Some(format!(
         "PDF page size ({max_w:.1}×{max_h:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); impose_pdf will scale pages down instead of printing 1:1"
     ))
@@ -452,6 +556,7 @@ pub fn analyze_pdf_document(
     if let Some(w) = pdf_oversize_warning(pdf_info, imposition) {
         warnings.push(w);
     }
+    let structured_warnings = classify_warnings(&warnings);
 
     BookDiagnostics {
         total_pages,
@@ -465,6 +570,113 @@ pub fn analyze_pdf_document(
         signature_plan,
         signature_overflow_pages,
         warnings,
+        structured_warnings,
+    }
+}
+
+/// Refreshes all imposition-dependent fields (`signature_plan`, `signature_overflow_pages`,
+/// `estimated_spine_mm`, imposition warnings, and `structured_warnings`) on a cached
+/// `BookDiagnostics` when `set_imposition` changes without requiring a full Typst recompile.
+pub fn refresh_imposition_diagnostics(
+    diag: &mut BookDiagnostics,
+    layout: &LayoutSpec,
+    pdf_source: Option<&PdfSourceInfo>,
+    imposition: &ImpositionSpec,
+    paper_caliper_mm: f64,
+) {
+    let total_pages = diag.total_pages;
+    let plan = plan_signatures_for_document(total_pages, imposition);
+    let full_sig_pages = imposition
+        .sheets_per_signature
+        .clamp(1, crate::impose::MAX_SHEETS_PER_SIGNATURE)
+        * imposition.format.pages_per_sheet();
+    let rem = plan.logical_pages % full_sig_pages;
+    diag.signature_overflow_pages = if plan.logical_pages > full_sig_pages && rem > 0 {
+        Some(rem)
+    } else {
+        None
+    };
+    diag.estimated_spine_mm = estimate_spine_thickness_mm(plan.padded_pages, paper_caliper_mm);
+    diag.signature_plan = plan;
+
+    // Retain non-imposition warnings by their stored structured codes when available, so
+    // arbitrary text in General/Typst warnings is never misclassified and dropped on refresh.
+    if diag.structured_warnings.len() == diag.warnings.len() {
+        let mut kept_w = Vec::with_capacity(diag.warnings.len());
+        let mut kept_sw = Vec::with_capacity(diag.structured_warnings.len());
+        for (w, sw) in diag
+            .warnings
+            .drain(..)
+            .zip(diag.structured_warnings.drain(..))
+        {
+            if !is_imposition_dependent_warning(sw.code) {
+                kept_w.push(w);
+                kept_sw.push(sw);
+            }
+        }
+        diag.warnings = kept_w;
+        diag.structured_warnings = kept_sw;
+    } else {
+        diag.warnings
+            .retain(|w| !is_imposition_dependent_warning(classify_warning(w).code));
+        diag.structured_warnings = classify_warnings(&diag.warnings);
+    }
+
+    if let Some(ref raw_range) = imposition.page_range
+        && !raw_range.trim().is_empty()
+        && let Err(err) = parse_page_range(raw_range, total_pages)
+    {
+        diag.push_warning(WarningCode::PageRangeInvalid, err);
+    }
+    for w in imposition_plan_warnings(total_pages, imposition) {
+        let code = classify_warning(&w).code;
+        diag.push_warning(code, w);
+    }
+
+    if diag.estimated_spine_mm > 40.0 {
+        let msg = if pdf_source.is_some() {
+            format!(
+                "estimated spine thickness ({:.1} mm) exceeds 40 mm hand-binding comfort limit; use Page range in Impose Options to bind in smaller volumes",
+                diag.estimated_spine_mm
+            )
+        } else {
+            format!(
+                "estimated spine thickness ({:.1} mm) exceeds 40 mm hand-binding comfort limit; consider splitting into smaller physical volumes",
+                diag.estimated_spine_mm
+            )
+        };
+        diag.push_warning(WarningCode::SpineThick, msg);
+    }
+
+    if let Some(pdf_info) = pdf_source {
+        if let Some(w) = pdf_oversize_warning(pdf_info, imposition) {
+            diag.push_warning(WarningCode::PagesScaledDown, w);
+        }
+    } else {
+        let min_safe_gutter_mm = (diag.estimated_spine_mm * 0.35 + 4.0).max(8.0);
+        if layout.margin_inner_mm < min_safe_gutter_mm {
+            diag.push_warning(
+                WarningCode::InnerGutterNarrow,
+                format!(
+                    "inner gutter margin ({:.1} mm) is narrow for a {:.1} mm spine (>= {:.1} mm recommended so text stays legible near the fold)",
+                    layout.margin_inner_mm, diag.estimated_spine_mm, min_safe_gutter_mm
+                ),
+            );
+        }
+        let (cell_avail_w, cell_avail_h) = imposition.cell_available_mm();
+        if imposition.scaling_mode == crate::impose::ScalingMode::Original
+            && (layout.trim_width_mm > cell_avail_w + 0.2
+                || layout.trim_height_mm > cell_avail_h + 0.2)
+        {
+            let cell_desc = imposition.format.layout().cell_desc_long;
+            diag.push_warning(
+                WarningCode::PagesScaledDown,
+                format!(
+                    "trim size ({:.1}×{:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); impose_pdf will scale pages down instead of printing 1:1",
+                    layout.trim_width_mm, layout.trim_height_mm,
+                ),
+            );
+        }
     }
 }
 
@@ -852,5 +1064,31 @@ fn collect_text_spans(
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_warning_respects_fixed_prefixes_over_embedded_book_text() {
+        let overflow = classify_warning(
+            "page 12: line overflows right margin by 3.2 mm: \"creep_mm scaled down trim_marks is enabled\"",
+        );
+        assert_eq!(overflow.code, WarningCode::LineOverflow);
+
+        let index = classify_warning(
+            "node 7 ('Creep_mm & Scaled Down Index') appears to contain static page numbers from the source edition that will not match newly typeset pages",
+        );
+        assert_eq!(index.code, WarningCode::StaticIndexPages);
+
+        let range_too_big = classify_warning("page_range selects more than 10000 pages");
+        assert_eq!(range_too_big.code, WarningCode::PageRangeInvalid);
+
+        let range_dups = classify_warning(
+            "page_range selects 2 duplicate page(s), which will print more than once",
+        );
+        assert_eq!(range_dups.code, WarningCode::PageRangeApplied);
     }
 }

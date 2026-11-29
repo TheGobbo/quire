@@ -6,6 +6,7 @@ import type {
   FlipEdge,
   ImpositionPatch,
   ImpositionSpec,
+  ImpositionSummary,
   MarkLineStyle,
   MarkTone,
   PageDirection,
@@ -25,9 +26,7 @@ import {
   type ImposePreviewSide,
   type ImposePreviewTab,
 } from './ImposePreview';
-import { resolveSelectedPages } from '@/features/canvas/spreadMath';
-import { buildSheetModel, suggestedCreepMm, TRIM_MIN_MARGIN_MM } from './imposeModel';
-import { useImposePlan } from './useImposePlan';
+import { useImpositionPreview } from './useImpositionPreview';
 
 type Translate = I18nContextValue['t'];
 
@@ -241,11 +240,12 @@ const DEFAULT_SEWING = {
 
 interface BodyProps {
   imp: ImpositionSpec;
-  sheetsPerSig: number[];
+  fallbackSheetsPerSig: number[];
+  fallbackSummary: ImpositionSummary | null;
+  logicalPages: number | null;
   sourcePage: { w: number; h: number } | null;
   /** EPUB pages are typeset upright; source rotation is for PDF imports only. */
   uprightSource: boolean;
-  sourcePageOf?: (sigPage: number) => number | null;
   caliperMm: number;
   compiledTotalPages: number | null;
   planWarnings: string[];
@@ -255,10 +255,11 @@ interface BodyProps {
 
 function ImposeOptionsBody({
   imp,
-  sheetsPerSig,
+  fallbackSheetsPerSig,
+  fallbackSummary,
+  logicalPages,
   sourcePage,
   uprightSource,
-  sourcePageOf,
   caliperMm,
   compiledTotalPages,
   planWarnings,
@@ -280,7 +281,30 @@ function ImposeOptionsBody({
     if (nextSheet) setSheetPick(nextSheet);
   };
 
-  const format = imp.format ?? 'folio';
+  // `preview_imposition` clamps `sheet_in_sig` to `sheets_in_sig - 1`, so any large index
+  // always selects the exact innermost sheet of the newly planned first signature.
+  const requestedSheetInSig = sheetPick === 'inner' ? 1024 : 0;
+
+  const {
+    preview,
+    error: previewError,
+    fresh: previewFresh,
+  } = useImpositionPreview(imp, {
+    is_back: side === 'back',
+    sheet_in_sig: requestedSheetInSig,
+    sig_index: 0,
+    logical_pages: logicalPages,
+    source_page_w_mm: sourcePage?.w ?? null,
+    source_page_h_mm: sourcePage?.h ?? null,
+    upright_source: uprightSource,
+    caliper_mm: caliperMm,
+    include_registration_front: true,
+  });
+
+  const sheetsPerSig = preview?.plan.sheets_per_sig.length
+    ? preview.plan.sheets_per_sig
+    : fallbackSheetsPerSig;
+  const summary = preview?.summary ?? fallbackSummary;
   const duplexMode = imp.duplex_mode ?? 'duplex';
   const sewing = { ...DEFAULT_SEWING, ...imp.sewing_marks };
   const totalSheets = sheetsPerSig.reduce((a, b) => a + b, 0) || 1;
@@ -288,31 +312,27 @@ function ImposeOptionsBody({
 
   /** Where each sewing mode prints: the side and sheet the preview should show. */
   const focusSewing = (mode: SewingMarksMode) => {
-    if (mode === 'signature_center') focus('sheet', format === 'folio' ? 'back' : 'front', 'inner');
-    else focus('sheet', 'front', 'outer');
+    if (mode === 'signature_center') {
+      focus('sheet', summary?.centerfold_is_back ? 'back' : 'front', 'inner');
+    } else {
+      focus('sheet', 'front', 'outer');
+    }
   };
 
-  const trimModel = buildSheetModel(
-    { ...imp, trim_marks: true },
-    {
-      isBack: false,
-      sheetInSig: 0,
-      sheetsInSig: 1,
-      maxSheetsInSig: 1,
-      sigIndex: 0,
-      numSigs: 1,
-      sourcePage,
-      uprightSource,
-    },
-  );
-  const trimWouldBeSkipped = trimModel.trimSuppressed;
+  const trimWouldBeSkipped = Boolean(summary?.trim_suppressed);
+  const trimClearanceMm = summary?.trim_clearance_mm ?? 0;
+  const trimMinMarginMm = summary?.trim_min_margin_mm ?? 2.5;
+  const maxSewingStations = summary?.max_sewing_stations ?? 12;
 
-  const suggestedCreep = suggestedCreepMm(caliperMm, maxSheets, format);
+  const suggestedCreep = summary?.suggested_creep_mm ?? 0;
   const showCreepHint = maxSheets > 1 && Math.abs(suggestedCreep - (imp.creep_mm ?? 0)) >= 0.025;
 
   const hasCustom = Boolean(imp.custom_signatures && imp.custom_signatures.length > 0);
   const bookletUnsupported = totalSheets > 64;
+  // Gate Booklet on a fresh engine plan so a rapid format switch never writes stale `totalSheets`.
+  const bookletDisabled = !previewFresh || bookletUnsupported;
   const isBooklet =
+    previewFresh &&
     !hasCustom &&
     !bookletUnsupported &&
     totalSheets > 1 &&
@@ -334,7 +354,7 @@ function ImposeOptionsBody({
     if (preset === 'standard') {
       setCustomResetNonce((n) => n + 1);
       onPatch({ ...base, sheets_per_signature: 4 });
-    } else if (preset === 'booklet' && !bookletUnsupported) {
+    } else if (preset === 'booklet' && !bookletDisabled) {
       setCustomResetNonce((n) => n + 1);
       onPatch({ ...base, sheets_per_signature: Math.min(64, Math.max(1, totalSheets)) });
     } else if (preset === 'perfect') {
@@ -376,7 +396,7 @@ function ImposeOptionsBody({
                 {
                   value: 'booklet',
                   label: t('impose.presetBooklet'),
-                  disabled: bookletUnsupported,
+                  disabled: bookletDisabled,
                 },
                 { value: 'perfect', label: t('impose.presetPerfect') },
                 ...(activePreset === 'custom' ? [{ value: 'custom' as const, label: t('impose.presetCustom') }] : []),
@@ -656,8 +676,8 @@ function ImposeOptionsBody({
               role="note"
               data-testid="trim-marks-suppressed-note"
               data-q-tip={t('impose.trimSuppressed', {
-                gap: trimModel.trimClearanceMm.toFixed(1),
-                min: TRIM_MIN_MARGIN_MM,
+                gap: trimClearanceMm.toFixed(1),
+                min: trimMinMarginMm,
               })}
             >
               {t('impose.trimSuppressedShort')}
@@ -742,7 +762,7 @@ function ImposeOptionsBody({
                 title={t('impose.sewingStationsHint')}
                 value={sewing.stations}
                 min={2}
-                max={12}
+                max={maxSewingStations}
                 step={1}
                 testId="input-sewing-stations"
                 onChange={(stations) => {
@@ -787,6 +807,10 @@ function ImposeOptionsBody({
 
       <ImposePreview
         imp={imp}
+        preview={preview}
+        previewError={previewError}
+        previewFresh={previewFresh}
+        summary={summary}
         tab={tab}
         onTabChange={setTab}
         side={side}
@@ -794,9 +818,6 @@ function ImposeOptionsBody({
         sheetPick={sheetPick}
         onSheetPickChange={setSheetPick}
         sheetsPerSig={sheetsPerSig}
-        sourcePage={sourcePage}
-        uprightSource={uprightSource}
-        sourcePageOf={sourcePageOf}
         caliperMm={caliperMm}
         showGuides={showPrintGuides}
         onShowGuidesChange={setShowPrintGuides}
@@ -838,12 +859,12 @@ export function ImposeOptionsDialog() {
     activeVolumeId,
     volumeSettings,
     diagnostics,
+    imposedOutput,
     imposeOptionsOpen,
     setImposeOptionsOpen,
     updateImposition,
   } = useStudio();
   const [resetNonce, setResetNonce] = useState(0);
-  const plan = useImposePlan();
 
   const imp = volumeSettings?.imposition;
   if (!imp) return null;
@@ -855,14 +876,24 @@ export function ImposeOptionsDialog() {
     : layout
       ? { w: layout.trim_width_mm, h: layout.trim_height_mm }
       : null;
-  // The preview draws the first signature: its leading flyleaves and blanks come before page 1
-  // of the selection, and `page_range` picks the source pages without renumbering them.
-  const compiledPlan = volumeSettings.compiled_signature_plan;
-  const selectedPages = pdf ? resolveSelectedPages(imp.page_range, pdf.page_count) : null;
-  const leadingPages = (compiledPlan?.front_flyleaf_pages ?? 0) + (compiledPlan?.leading_blank_pages ?? 0);
-  const sourcePageOf = selectedPages
-    ? (sigPage: number) => selectedPages[sigPage - 1 - leadingPages] ?? null
-    : undefined;
+
+  const vol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
+  const estimate = vol?.estimated_signature_plan;
+  const activePlan =
+    volumeSettings.compiled_signature_plan ??
+    diagnostics?.signature_plan ??
+    imposedOutput?.plan ??
+    estimate ??
+    null;
+  const fallbackSheetsPerSig = activePlan?.sheets_per_sig.length
+    ? activePlan.sheets_per_sig
+    : [Math.max(1, imp.sheets_per_signature)];
+  // Always pass the UNFILTERED document page count so `preview_imposition` never applies `page_range` twice.
+  const logicalPages =
+    diagnostics?.total_pages ??
+    pdf?.page_count ??
+    vol?.estimated_pages ??
+    null;
 
   return (
     <QDialog
@@ -891,19 +922,22 @@ export function ImposeOptionsDialog() {
         </div>
       }
     >
-      <ImposeOptionsBody
-        key={activeVolumeId}
-        imp={imp}
-        sheetsPerSig={plan.sheetsPerSig}
-        sourcePage={sourcePage}
-        uprightSource={!pdf}
-        sourcePageOf={sourcePageOf}
-        caliperMm={volumeSettings?.paper_caliper_mm ?? 0.105}
-        compiledTotalPages={diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? null}
-        planWarnings={volumeSettings?.warnings ?? []}
-        resetNonce={resetNonce}
-        onPatch={(patch) => void updateImposition(patch)}
-      />
+      {imposeOptionsOpen && (
+        <ImposeOptionsBody
+          key={activeVolumeId}
+          imp={imp}
+          fallbackSheetsPerSig={fallbackSheetsPerSig}
+          fallbackSummary={volumeSettings.imposition_summary ?? null}
+          logicalPages={logicalPages}
+          sourcePage={sourcePage}
+          uprightSource={!pdf}
+          caliperMm={volumeSettings?.paper_caliper_mm ?? 0.105}
+          compiledTotalPages={diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? null}
+          planWarnings={volumeSettings?.warnings ?? []}
+          resetNonce={resetNonce}
+          onPatch={(patch) => void updateImposition(patch)}
+        />
+      )}
     </QDialog>
   );
 }

@@ -1,6 +1,5 @@
 import { useId, type ReactNode } from 'react';
 import { useI18n } from '@/i18n';
-import { spineFoldLayers } from './imposeModel';
 
 export interface SignatureDiagram3DProps {
   /** Total signatures in the volume. */
@@ -13,13 +12,17 @@ export interface SignatureDiagram3DProps {
   totalSheets: number;
   /** Fold format label & geometry hint. */
   format: 'folio' | 'quarto' | 'octavo';
-  /** Pages per physical sheet (4, 8, or 16). */
+  /** Pages per physical sheet (from engine FoldLayout: 4, 8, or 16). */
   pagesPerSheet: number;
+  /** Nested bifolia per printed sheet (from engine FoldLayout: 1, 2, or 4). */
+  spineFoldLayers: number;
+  /** Maximum sewing stations supported by the engine (default 12). */
+  maxSewingStations?: number;
   /** How the plan sizes its gatherings; 'fixed' is every signature at the set sheet count. */
   gatheringMode: 'uniform' | 'balanced' | 'fixed' | 'custom';
   /** Whether sewing station marks / stitches are enabled. */
   sewingEnabled: boolean;
-  /** Number of sewing stations (2..12). */
+  /** Number of sewing stations (2..maxSewingStations). */
   sewingStations?: number;
   /** Whether stepped spine collation marks are enabled. */
   collationMarks: boolean;
@@ -847,6 +850,8 @@ export function SignatureDiagram3D({
   totalSheets,
   format,
   pagesPerSheet,
+  spineFoldLayers,
+  maxSewingStations = 12,
   gatheringMode,
   sewingEnabled,
   sewingStations = 5,
@@ -874,8 +879,8 @@ export function SignatureDiagram3D({
   const heroSheets = single
     ? Math.max(1, Math.round(sheetsPerSigList?.[0] ?? totalSheets) || defaultSheets)
     : sheetsOf(0);
-  const stations = clamp(Math.round(sewingStations) || 2, 2, 8);
-  const bifoliaPerSheet = spineFoldLayers(format);
+  const stations = clamp(Math.round(sewingStations) || 2, 2, Math.max(2, maxSewingStations));
+  const bifoliaPerSheet = Math.max(1, spineFoldLayers);
   const drawnSheets = drawnSheetsOf(heroSheets, bifoliaPerSheet);
 
   const counts = Array.from({ length: sigs }, (_, i) => sheetsOf(i));

@@ -9,6 +9,9 @@ import type {
   ImageSpecPatch,
   ImposedOutput,
   ImpositionPatch,
+  ImpositionPreviewQuery,
+  ImpositionPreviewResult,
+  ImpositionSpec,
   LocalAssetListing,
   MemoryProfile,
   NodeKind,
@@ -20,6 +23,7 @@ import type {
   ReplaceTextOptions,
   SmartTypographyOptions,
   RuntimeInfo,
+  StructuredWarning,
   StructureReport,
   TypographyCleanReport,
   TypographyPatch,
@@ -581,6 +585,22 @@ export class LocalHttpQuireClient implements QuireClient {
     return this.callTool<VolumeSettingsView>('set_imposition', { volume_id: volumeId, patch });
   }
 
+  async previewImposition(
+    spec: ImpositionSpec,
+    query: ImpositionPreviewQuery,
+  ): Promise<ImpositionPreviewResult> {
+    const resp = await fetch(`${this.baseUrl}/api/impose/preview`, {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ spec, query }),
+    });
+    if (!resp.ok) {
+      const raw = await resp.text().catch(() => resp.statusText);
+      throw new Error(extractHttpErrorMessage(raw, `Imposition preview failed (${resp.status})`));
+    }
+    return (await resp.json()) as ImpositionPreviewResult;
+  }
+
   async nudgeTrailingPages(opts: {
     volumeId: number;
     maxLeadingDeltaPt: number;
@@ -649,6 +669,7 @@ export class LocalHttpQuireClient implements QuireClient {
       output_pdf_pages: number;
       scale_factor: number;
       warnings: string[];
+      structured_warnings?: StructuredWarning[];
       plan: ImposedOutput['plan'];
     }>('impose_pdf', args);
     if (!res.download_url) {
@@ -660,6 +681,7 @@ export class LocalHttpQuireClient implements QuireClient {
       outputPdfPages: res.output_pdf_pages,
       scaleFactor: res.scale_factor,
       warnings: res.warnings ?? [],
+      structured_warnings: res.structured_warnings,
       plan: res.plan,
     };
   }

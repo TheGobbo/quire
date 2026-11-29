@@ -2,11 +2,14 @@ use std::sync::Once;
 
 use wasm_bindgen::prelude::*;
 
+use quire_core::diagnostics::classify_warnings;
 use quire_core::edit::{ReplaceOptions, SampleWindow, SmartTypographyOptions};
 use quire_core::error::{SessionError, format_error_chain};
 use quire_core::images::validate_image_bytes;
 use quire_core::importer::Importer;
-use quire_core::impose::{ImpositionSpec, is_pdf_bytes};
+use quire_core::impose::{
+    ImpositionPreviewQuery, ImpositionSpec, is_pdf_bytes, preview_imposition,
+};
 use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
 use quire_core::session::{ImpositionPatch, QuireSession, SewingMarksPatch, TypographyPatch};
 use quire_core::structure::PhysicalSplitSpec;
@@ -587,14 +590,27 @@ impl WasmQuireSession {
             .inner
             .impose_volume_signature(volume_id, signature_index)
             .map_err(session_err)?;
+        let structured_warnings = classify_warnings(&imposed.warnings);
         let meta = serde_json::json!({
             "output_pdf_pages": imposed.output_pdf_pages,
             "scale_factor": imposed.scale_factor,
             "warnings": imposed.warnings,
+            "structured_warnings": structured_warnings,
             "plan": imposed.plan,
         });
         self.last_imposed = Some((volume_id, imposed.pdf_bytes));
         serde_json::to_string(&meta).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Computes live sheet geometry, marks, signature plan, feed order, and summary from Rust
+    /// so the Studio UI shares a single source of truth with the PDF imposer.
+    pub fn preview_imposition(&self, spec_json: &str, query_json: &str) -> Result<String, JsValue> {
+        let spec: ImpositionSpec =
+            serde_json::from_str(spec_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let query: ImpositionPreviewQuery =
+            serde_json::from_str(query_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let result = preview_imposition(&spec, &query).map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&result).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     pub fn last_imposed_pdf(&mut self, volume_id: u32) -> Result<Vec<u8>, JsValue> {

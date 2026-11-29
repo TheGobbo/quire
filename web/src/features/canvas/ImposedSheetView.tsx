@@ -159,7 +159,9 @@ export function ImposedSheetView() {
     imposedOutput?.scaleFactor !== undefined &&
     imposedOutput.scaleFactor < 0.999;
   const scaleWarnings = isScaled
-    ? (imposedOutput?.warnings ?? []).filter((w) => /scale|exceed/i.test(w))
+    ? (imposedOutput?.structured_warnings ?? [])
+        .filter((w) => w.code === 'pages_scaled_down')
+        .map((w) => w.message)
     : [];
   const scaleKey = [...scaleWarnings, turn?.key ?? ''].join('|');
   const showScaleBanner =

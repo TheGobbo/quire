@@ -45,9 +45,9 @@ function MissingGlyphBanner() {
   const { diagnostics, isPdfProject, setAssetsOpen } = useStudio();
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   if (isPdfProject) return null;
-  const glyphWarnings = (diagnostics?.warnings ?? []).filter((w) =>
-    /no glyph in loaded fonts/i.test(w),
-  );
+  const glyphWarnings = (diagnostics?.structured_warnings ?? [])
+    .filter((w) => w.code === 'missing_glyphs')
+    .map((w) => w.message);
   if (glyphWarnings.length === 0) return null;
   const key = glyphWarnings.join('|');
   if (dismissedKey === key) return null;

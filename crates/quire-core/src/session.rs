@@ -8,7 +8,10 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::archive::{export_project_archive_with_stores, import_project_archive};
-use crate::diagnostics::{BookDiagnostics, analyze_pdf_document};
+use crate::diagnostics::{
+    BookDiagnostics, StructuredWarning, WarningCode, analyze_pdf_document, classify_warnings,
+    refresh_imposition_diagnostics,
+};
 use crate::edit::{
     BoilerplateCandidate, ChapterView, EditBlockResult, ReplaceOptions, ReplaceReport,
     SampleWindow, SmartTypographyOptions, TypographyCleanReport, apply_smart_typography,
@@ -19,10 +22,11 @@ use crate::images::{ImageDiagnostic, inspect_image_with_caption, validate_image_
 use crate::importer::Importer;
 use crate::impose::{
     BlankPlacement, DuplexMode, FlipEdge, ImposedResult, ImpositionFormat, ImpositionSpec,
-    MarkLineStyle, MarkTone, PagePositioning, ScalingMode, SewingMarkStyle, SewingMarksMode,
-    SignaturePlan, SourceRotation, extract_pdf_pages, generate_calibration_sheet_pdf,
-    impose_loaded_pdf_with_options, impose_pdf_with_options, imposition_plan_warnings, inspect_pdf,
-    load_pdf_for_imposition, parse_page_range, plan_signatures_for_document, sheet_size_slug,
+    ImpositionSummary, MarkLineStyle, MarkTone, PagePositioning, ScalingMode, SewingMarkStyle,
+    SewingMarksMode, SignaturePlan, SourceRotation, compute_imposition_summary, extract_pdf_pages,
+    generate_calibration_sheet_pdf, impose_loaded_pdf_with_options, impose_pdf_with_options,
+    imposition_plan_warnings, inspect_pdf, load_pdf_for_imposition, parse_page_range,
+    plan_signatures_for_document, sheet_size_slug,
 };
 use crate::model::{
     AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition,
@@ -32,9 +36,9 @@ use crate::model::{
     is_rtl_language,
 };
 use crate::structure::{
-    PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, estimate_spine_thickness_mm,
-    estimate_volume_metrics, group_literary_nodes, set_physical_splits, summarize_volumes,
-    unassigned_non_boilerplate_nodes, ungroup_literary_node, update_node_metadata,
+    PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, estimate_volume_metrics,
+    group_literary_nodes, set_physical_splits, summarize_volumes, unassigned_non_boilerplate_nodes,
+    ungroup_literary_node, update_node_metadata,
 };
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::{
@@ -108,6 +112,10 @@ pub struct VolumeSettingsView {
     pub paper_caliper_mm: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structured_warnings: Vec<StructuredWarning>,
+    /// Precomputed imposition geometry summary so UI controls read engine truth directly.
+    pub imposition_summary: ImpositionSummary,
     /// Signature plan of the compiled book under the current imposition, from the compiled page
     /// count. A PDF project always has one (its source page count is exact); an EPUB volume has
     /// `None` until it is compiled, and callers then fall back to the estimate.
@@ -117,10 +125,12 @@ pub struct VolumeSettingsView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compiled_spine_mm: Option<f64>,
     /// The compiled book's diagnostics warnings with the imposition-dependent ones (page range,
-    /// custom signatures) refreshed for the current imposition. Same presence rule as
-    /// `compiled_signature_plan`; callers replace their compiled warnings with this list.
+    /// custom signatures, spine, oversize) refreshed for the current imposition. Same presence rule
+    /// as `compiled_signature_plan`; callers replace their compiled warnings with this list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compiled_warnings: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compiled_structured_warnings: Option<Vec<StructuredWarning>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1162,27 +1172,61 @@ impl QuireSession {
         }
         // A PDF source is its own compiled book: its page count is exact, so its diagnostics are
         // known without a compile (the same ones `compile_and_inspect` reports for it).
-        let (compiled_signature_plan, compiled_spine_mm, compiled_warnings) =
-            match project.pdf_source {
-                Some(ref pdf_info) => {
-                    let diag = analyze_pdf_document(
-                        pdf_info,
-                        vol,
-                        &vol.imposition,
-                        &project.work.import_warnings,
-                    );
-                    (
-                        Some(diag.signature_plan),
-                        Some(diag.estimated_spine_mm),
-                        Some(diag.warnings),
-                    )
-                }
-                None => (
-                    compiled.map(|c| c.diagnostics.signature_plan.clone()),
-                    compiled.map(|c| c.diagnostics.estimated_spine_mm),
-                    compiled.map(|c| c.diagnostics.warnings.clone()),
-                ),
-            };
+        let (
+            compiled_signature_plan,
+            compiled_spine_mm,
+            compiled_warnings,
+            compiled_structured_warnings,
+        ) = match project.pdf_source {
+            Some(ref pdf_info) => {
+                let diag = analyze_pdf_document(
+                    pdf_info,
+                    vol,
+                    &vol.imposition,
+                    &project.work.import_warnings,
+                );
+                (
+                    Some(diag.signature_plan),
+                    Some(diag.estimated_spine_mm),
+                    Some(diag.warnings),
+                    Some(diag.structured_warnings),
+                )
+            }
+            None => (
+                compiled.map(|c| c.diagnostics.signature_plan.clone()),
+                compiled.map(|c| c.diagnostics.estimated_spine_mm),
+                compiled.map(|c| c.diagnostics.warnings.clone()),
+                compiled.map(|c| c.diagnostics.structured_warnings.clone()),
+            ),
+        };
+        let active_plan = compiled_signature_plan
+            .clone()
+            .unwrap_or_else(|| plan_signatures_for_document(page_basis, &vol.imposition));
+        let max_sheets_in_sig = active_plan
+            .sheets_per_sig
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let (source_page_mm, upright_source) = match project.pdf_source {
+            Some(ref pdf_info) => (
+                Some((pdf_info.page_width_mm, pdf_info.page_height_mm)),
+                false,
+            ),
+            None => (
+                Some((vol.layout.trim_width_mm, vol.layout.trim_height_mm)),
+                true,
+            ),
+        };
+        let imposition_summary = compute_imposition_summary(
+            &vol.imposition,
+            source_page_mm,
+            upright_source,
+            vol.paper_caliper_mm,
+            max_sheets_in_sig,
+        );
+        let structured_warnings = classify_warnings(&warnings);
         Ok(VolumeSettingsView {
             volume_id: vol.id,
             title: vol.title.clone(),
@@ -1195,9 +1239,12 @@ impl QuireSession {
             imposition: vol.imposition.clone(),
             paper_caliper_mm: vol.paper_caliper_mm,
             warnings,
+            structured_warnings,
+            imposition_summary,
             compiled_signature_plan,
             compiled_spine_mm,
             compiled_warnings,
+            compiled_structured_warnings,
         })
     }
 
@@ -2318,20 +2365,16 @@ impl QuireSession {
                     self.compiled_cache.remove(&volume_id);
                 } else if let (Some(cached), Some((imp, caliper))) =
                     (self.compiled_cache.get_mut(&volume_id), updated_imposition)
+                    && let Some(project) = self.project.as_ref()
+                    && let Some(vol) = project.volume(volume_id)
                 {
-                    let total_pages = cached.diagnostics.total_pages;
-                    let plan = plan_signatures_for_document(total_pages, &imp);
-                    cached.diagnostics.estimated_spine_mm =
-                        estimate_spine_thickness_mm(plan.padded_pages, caliper);
-                    cached.diagnostics.signature_plan = plan;
-                    cached.diagnostics.warnings.retain(|w| {
-                        !w.starts_with("page_range selects ")
-                            && !w.starts_with("custom_signatures sums to ")
-                    });
-                    cached
-                        .diagnostics
-                        .warnings
-                        .extend(imposition_plan_warnings(total_pages, &imp));
+                    refresh_imposition_diagnostics(
+                        &mut cached.diagnostics,
+                        &vol.layout,
+                        project.pdf_source.as_ref(),
+                        &imp,
+                        caliper,
+                    );
                 }
             }
             self.get_volume_settings(volume_id)
@@ -2765,11 +2808,14 @@ impl QuireSession {
             let unassigned = unassigned_non_boilerplate_nodes(project);
             if !unassigned.is_empty() {
                 let sample: Vec<String> = unassigned.iter().take(5).map(u32::to_string).collect();
-                compiled.diagnostics.warnings.push(format!(
-                    "{} non-boilerplate chapter(s) are not assigned to any physical volume (e.g. node_id: {})",
-                    unassigned.len(),
-                    sample.join(", ")
-                ));
+                compiled.diagnostics.push_warning(
+                    WarningCode::General,
+                    format!(
+                        "{} non-boilerplate chapter(s) are not assigned to any physical volume (e.g. node_id: {})",
+                        unassigned.len(),
+                        sample.join(", ")
+                    ),
+                );
             }
 
             let diag = compiled.diagnostics.clone();

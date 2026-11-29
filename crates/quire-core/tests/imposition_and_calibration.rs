@@ -1,10 +1,9 @@
 use lopdf::{Dictionary, Document, Object, Stream};
 use quire_core::impose::{
     BlankPlacement, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, PagePositioning,
-    ScalingMode, SewingMarksMode, SewingMarksSpec, SheetSide, SourceRotation, build_folio_sides,
-    build_folio_sides_with_direction, build_sheet_sides, generate_calibration_sheet_pdf,
-    impose_folio_pdf, impose_pdf_with_options, parse_page_range, plan_signatures,
-    plan_signatures_for_document, plan_signatures_for_spec, sheet_size_slug,
+    ScalingMode, SewingMarksMode, SewingMarksSpec, SheetSide, SourceRotation, build_sheet_sides,
+    generate_calibration_sheet_pdf, impose_folio_pdf, impose_pdf_with_options, parse_page_range,
+    plan_signatures, plan_signatures_for_document, plan_signatures_for_spec, sheet_size_slug,
 };
 use quire_core::model::PageDirection;
 
@@ -68,7 +67,7 @@ fn folio_sheet_order_physical_folding_invariant_across_page_counts() {
         for &target_sheets in &[1usize, 2, 4, 6] {
             for &balance in &[false, true] {
                 let plan = plan_signatures(logical_pages, target_sheets, balance);
-                let sides = build_folio_sides(&plan);
+                let sides = build_sheet_sides(&plan, ImpositionFormat::Folio, PageDirection::Ltr);
                 assert_eq!(sides.len(), plan.total_sheets * 2);
 
                 // Assemble every folded signature physically by walking Front/Back halves.
@@ -80,18 +79,18 @@ fn folio_sheet_order_physical_folding_invariant_across_page_counts() {
                     let mut sig_reading = Vec::with_capacity(k * 4);
                     // First half of signature (outer -> inner): Front-Right, Back-Left.
                     for s in 0..k {
-                        let front = sig_sides[s * 2];
-                        let back = sig_sides[s * 2 + 1];
+                        let front = &sig_sides[s * 2];
+                        let back = &sig_sides[s * 2 + 1];
                         assert!(!front.is_back && back.is_back);
-                        sig_reading.push(front.right_page);
-                        sig_reading.push(back.left_page);
+                        sig_reading.push(front.cells[1].page);
+                        sig_reading.push(back.cells[0].page);
                     }
                     // Second half of signature (inner -> outer): Back-Right, Front-Left.
                     for s in (0..k).rev() {
-                        let front = sig_sides[s * 2];
-                        let back = sig_sides[s * 2 + 1];
-                        sig_reading.push(back.right_page);
-                        sig_reading.push(front.left_page);
+                        let front = &sig_sides[s * 2];
+                        let back = &sig_sides[s * 2 + 1];
+                        sig_reading.push(back.cells[1].page);
+                        sig_reading.push(front.cells[0].page);
                     }
                     assembled.extend(sig_reading);
                 }
@@ -353,7 +352,7 @@ fn rtl_folio_sheet_order_physical_folding_invariant_and_viewer_direction() {
         for &target_sheets in &[1usize, 2, 4, 6] {
             for &balance in &[false, true] {
                 let plan = plan_signatures(logical_pages, target_sheets, balance);
-                let sides = build_folio_sides_with_direction(&plan, PageDirection::Rtl);
+                let sides = build_sheet_sides(&plan, ImpositionFormat::Folio, PageDirection::Rtl);
                 assert_eq!(sides.len(), plan.total_sheets * 2);
 
                 let mut assembled: Vec<Option<usize>> = Vec::with_capacity(plan.padded_pages);
@@ -364,18 +363,18 @@ fn rtl_folio_sheet_order_physical_folding_invariant_and_viewer_direction() {
                     let mut sig_reading = Vec::with_capacity(k * 4);
                     // Right-bound first half (outer -> inner): Front-Left, Back-Right.
                     for s in 0..k {
-                        let front = sig_sides[s * 2];
-                        let back = sig_sides[s * 2 + 1];
+                        let front = &sig_sides[s * 2];
+                        let back = &sig_sides[s * 2 + 1];
                         assert!(!front.is_back && back.is_back);
-                        sig_reading.push(front.left_page);
-                        sig_reading.push(back.right_page);
+                        sig_reading.push(front.cells[0].page);
+                        sig_reading.push(back.cells[1].page);
                     }
                     // Right-bound second half (inner -> outer): Back-Left, Front-Right.
                     for s in (0..k).rev() {
-                        let front = sig_sides[s * 2];
-                        let back = sig_sides[s * 2 + 1];
-                        sig_reading.push(back.left_page);
-                        sig_reading.push(front.right_page);
+                        let front = &sig_sides[s * 2];
+                        let back = &sig_sides[s * 2 + 1];
+                        sig_reading.push(back.cells[0].page);
+                        sig_reading.push(front.cells[1].page);
                     }
                     assembled.extend(sig_reading);
                 }
@@ -462,19 +461,20 @@ fn blank_placement_and_flyleaves_preserve_physical_page_sequence() {
                         plan.blank_pages
                     );
 
-                    let sides = build_folio_sides_with_direction(&plan, PageDirection::Ltr);
+                    let sides =
+                        build_sheet_sides(&plan, ImpositionFormat::Folio, PageDirection::Ltr);
                     let mut assembled: Vec<Option<usize>> = Vec::with_capacity(plan.padded_pages);
                     let mut side_cursor = 0usize;
                     for &k in &plan.sheets_per_sig {
                         let sig_sides = &sides[side_cursor..side_cursor + k * 2];
                         side_cursor += k * 2;
                         for s in 0..k {
-                            assembled.push(sig_sides[s * 2].right_page);
-                            assembled.push(sig_sides[s * 2 + 1].left_page);
+                            assembled.push(sig_sides[s * 2].cells[1].page);
+                            assembled.push(sig_sides[s * 2 + 1].cells[0].page);
                         }
                         for s in (0..k).rev() {
-                            assembled.push(sig_sides[s * 2 + 1].right_page);
-                            assembled.push(sig_sides[s * 2].left_page);
+                            assembled.push(sig_sides[s * 2 + 1].cells[1].page);
+                            assembled.push(sig_sides[s * 2].cells[0].page);
                         }
                     }
 
@@ -1403,5 +1403,89 @@ fn source_rotation_defaults_to_none_for_specs_saved_before_it_existed() {
         ("odd_ccw_even_cw", SourceRotation::OddCcwEvenCw),
     ] {
         assert_eq!(serde_json::to_value(value).unwrap(), raw);
+    }
+}
+
+#[test]
+fn preview_imposition_matches_imposed_pdf_cell_geometry_across_formats() {
+    use quire_core::impose::{ImpositionPreviewQuery, preview_imposition};
+
+    // Build a 32-page A6 portrait PDF (105×148 mm) that fits Folio, Quarto, and Octavo sheets.
+    let page_w_mm = 105.0;
+    let page_h_mm = 148.0;
+    let src_w_pt = page_w_mm * MM_TO_PT;
+    let src_h_pt = page_h_mm * MM_TO_PT;
+    let pdf = synthetic_pdf(32, page_w_mm, page_h_mm);
+
+    for (format, sheet_w_mm, sheet_h_mm) in [
+        (ImpositionFormat::Folio, 297.0, 210.0),
+        (ImpositionFormat::Quarto, 297.0, 420.0),
+        (ImpositionFormat::Octavo, 594.0, 420.0),
+    ] {
+        for page_direction in [PageDirection::Ltr, PageDirection::Rtl] {
+            for page_positioning in [PagePositioning::SpineAligned, PagePositioning::Centered] {
+                let spec = ImpositionSpec {
+                    sheet_width_mm: sheet_w_mm,
+                    sheet_height_mm: sheet_h_mm,
+                    format,
+                    sheets_per_signature: 2,
+                    creep_mm: 1.2,
+                    sheet_margin_mm: 6.0,
+                    page_direction,
+                    page_positioning,
+                    ..Default::default()
+                };
+                let imposed = impose_folio_pdf(&pdf, &spec).expect("impose");
+                let doc = Document::load_mem(&imposed.pdf_bytes).expect("parse imposed");
+
+                // Check inner sheet (sheet_in_sig = 1, where creep is active) on both front and back.
+                for (is_back, pdf_page_1based) in [(false, 3u32), (true, 4u32)] {
+                    let preview = preview_imposition(
+                        &spec,
+                        &ImpositionPreviewQuery {
+                            is_back,
+                            sheet_in_sig: 1,
+                            sig_index: 0,
+                            logical_pages: Some(32),
+                            source_page_w_mm: Some(page_w_mm),
+                            source_page_h_mm: Some(page_h_mm),
+                            upright_source: true,
+                            caliper_mm: Some(0.105),
+                            include_registration_front: false,
+                        },
+                    )
+                    .expect("preview");
+                    let placements = page_placements(&doc, pdf_page_1based);
+                    assert_eq!(
+                        placements.len(),
+                        preview.sheet.cells.len(),
+                        "{format:?} {page_direction:?} {page_positioning:?} back={is_back}"
+                    );
+                    for (pl, cell) in placements.iter().zip(preview.sheet.cells.iter()) {
+                        let [bx0, by0, bx1, by1] = placed_bbox(&pl.m, src_w_pt, src_h_pt);
+                        // Intersect PDF bbox with cell clip, matching preview cell box.
+                        let cx0 = bx0.max(pl.clip[0]) / MM_TO_PT;
+                        let cy0 = by0.max(pl.clip[1]) / MM_TO_PT;
+                        let cx1 = bx1.min(pl.clip[0] + pl.clip[2]) / MM_TO_PT;
+                        let cy1 = by1.min(pl.clip[1] + pl.clip[3]) / MM_TO_PT;
+                        assert!(
+                            (cx0 - cell.x).abs() < 0.02
+                                && (cy0 - cell.y).abs() < 0.02
+                                && ((cx1 - cx0) - cell.w).abs() < 0.02
+                                && ((cy1 - cy0) - cell.h).abs() < 0.02,
+                            "PDF vs preview mismatch ({format:?} {page_direction:?} {page_positioning:?} back={is_back} col={} row={}): pdf=({cx0:.3},{cy0:.3},{:.3},{:.3}) preview=({:.3},{:.3},{:.3},{:.3})",
+                            cell.col,
+                            cell.row,
+                            cx1 - cx0,
+                            cy1 - cy0,
+                            cell.x,
+                            cell.y,
+                            cell.w,
+                            cell.h,
+                        );
+                    }
+                }
+            }
+        }
     }
 }

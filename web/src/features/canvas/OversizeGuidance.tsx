@@ -1,6 +1,5 @@
 import { Split, TriangleAlert, X } from '@/ui/icons';
 import { MEMORY_PROFILE_LIMITS, parseOversizeError } from '@/client/humanizeError';
-import { buildSheetModel } from '@/features/ribbon/imposeModel';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { QButton } from '@/ui';
@@ -29,9 +28,10 @@ export function useOversizeInfo(): OversizeInfo | null {
   const fromError = lastError ? parseOversizeError(lastError) : null;
   const errorForVol = fromError && fromError.volumeId === activeVolumeId ? fromError : null;
   const limits = MEMORY_PROFILE_LIMITS[memoryProfile];
+  // Match `QuireSession::compile_limits` (`n.max(base_pages)`): an override can raise, not lower, the floor.
   const overridePages =
     maxCompilePagesOverride !== null && maxCompilePagesOverride > 0
-      ? Math.max(100, maxCompilePagesOverride)
+      ? Math.max(limits.maxPages, maxCompilePagesOverride)
       : null;
   // Ignore an older oversize error if the user has since raised the limit above its threshold.
   const errorStillApplies =
@@ -58,43 +58,33 @@ export interface SourceTurnSuggestion {
 
 /**
  * An imported PDF whose pages lie across the sheet cell (landscape pages on portrait cells, or the
- * reverse) and shrink to fit, where a 90° source rotation would print them larger.
+ * reverse) and shrink to fit, where a 90° source rotation would print them larger. Computed by the
+ * Rust engine in `volumeSettings.imposition_summary.source_turn_suggestion`.
  */
 export function useSourceTurnSuggestion(): SourceTurnSuggestion | null {
   const { structure, activeVolumeId, volumeSettings } = useStudio();
   const pdf = structure?.source_kind === 'pdf' ? structure.pdf_source : null;
   const imp = volumeSettings?.imposition;
-  if (!pdf || !imp || (imp.source_rotation ?? 'none') !== 'none') return null;
-  const query = {
-    isBack: false,
-    sheetInSig: 0,
-    sheetsInSig: 1,
-    maxSheetsInSig: 1,
-    sigIndex: 0,
-    numSigs: 1,
-    sourcePage: { w: pdf.page_width_mm, h: pdf.page_height_mm },
-  };
-  const now = buildSheetModel(imp, query);
-  const turned = buildSheetModel({ ...imp, source_rotation: 'cw90' }, query);
-  const pageLandscape = pdf.page_width_mm > pdf.page_height_mm;
-  const cellLandscape = now.cellW - now.margin > now.cellH - now.margin;
-  if (pageLandscape === cellLandscape || now.scale >= 0.999 || turned.scale <= now.scale + 0.005) {
-    return null;
-  }
+  const suggestion = volumeSettings?.imposition_summary?.source_turn_suggestion;
+  if (!pdf || !imp || (imp.source_rotation ?? 'none') !== 'none' || !suggestion) return null;
   return {
     key: `turn:${activeVolumeId}:${pdf.page_width_mm}x${pdf.page_height_mm}:${imp.format}:${imp.sheet_width_mm}x${imp.sheet_height_mm}`,
-    scale: now.scale,
-    turnedScale: turned.scale,
+    scale: suggestion.scale,
+    turnedScale: suggestion.turned_scale,
   };
 }
 
 /** One-line offer to turn an imported PDF's pages 90° so they print larger. */
 function SourceTurnGuidance() {
   const { t } = useI18n();
-  const { updateImposition, dismissedOversize, setDismissedOversize, canvasView } = useStudio();
+  const { updateImposition, dismissedOversize, setDismissedOversize, canvasView, imposedOutput } =
+    useStudio();
   const turn = useSourceTurnSuggestion();
-  // The Sheets view folds this offer into its own scale-down banner.
-  if (!turn || canvasView === 'imposed' || dismissedOversize === turn.key) return null;
+  // Once sheets are imposed, ImposedSheetView folds this offer into its scale-down banner;
+  // before the first impose (empty impose card), keep offering the turn here.
+  if (!turn || (canvasView === 'imposed' && imposedOutput !== null) || dismissedOversize === turn.key) {
+    return null;
+  }
   return (
     <div className={`${styles.banner} ${styles.inlineBanner}`} role="status" data-testid="source-turn-guidance">
       <span>{t('oversize.turnSummary', { pct: Math.round(Math.min(1, turn.turnedScale) * 100) })}</span>

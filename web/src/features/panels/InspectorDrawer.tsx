@@ -1,7 +1,13 @@
 import { Eraser, Image as ImageIcon, Play, SlidersHorizontal, Sparkles, Trash2, X } from '@/ui/icons';
 import { useEffect, useMemo, useState } from 'react';
 import { humanizeWarningText } from '@/client/humanizeError';
-import type { ChapterOverride, ChapterView, NudgeReport } from '@/client/types';
+import type {
+  ChapterOverride,
+  ChapterView,
+  NudgeReport,
+  StructuredWarning,
+  WarningCode,
+} from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
 import { useI18n } from '@/i18n';
@@ -32,112 +38,135 @@ interface ParsedWarning {
   actions: GuidedWarningAction[];
 }
 
-function parseWarning(raw: string): ParsedWarning {
-  if (/trim_marks is enabled/i.test(raw)) {
-    return {
-      text: 'Corner trim marks omitted — pages fill the sheet cell with no trim margin.',
-      actions: [
-        {
-          label: 'Trim marks',
-          tab: 'impose',
-          selector: '[data-testid="switch-trim-marks"]',
-          beaconLabel: 'Turn off Trim marks',
-        },
-        {
-          label: 'Trim size',
-          tab: 'typeset',
-          selector: '[data-testid="select-trim-preset"]',
-          beaconLabel: 'Choose a smaller trim',
-        },
-      ],
-    };
+interface InspectorWarning {
+  code: WarningCode;
+  message: string;
+  uiKind?: 'oversize' | 'excluded';
+}
+
+function warningActionsFor(warn: InspectorWarning): ParsedWarning {
+  switch (warn.code) {
+    case 'trim_marks_suppressed':
+      return {
+        text: 'Corner trim marks omitted — pages fill the sheet cell with no trim margin.',
+        actions: [
+          {
+            label: 'Trim marks',
+            tab: 'impose',
+            selector: '[data-testid="switch-trim-marks"]',
+            beaconLabel: 'Turn off Trim marks',
+          },
+          {
+            label: 'Trim size',
+            tab: 'typeset',
+            selector: '[data-testid="select-trim-preset"]',
+            beaconLabel: 'Choose a smaller trim',
+          },
+        ],
+      };
+    case 'pages_scaled_down':
+      return {
+        text: humanizeWarningText(warn.message),
+        actions: [
+          {
+            label: 'Trim size',
+            tab: 'typeset',
+            selector: '[data-testid="select-trim-preset"]',
+            beaconLabel: 'Adjust trim size',
+          },
+          {
+            label: 'Sheet size',
+            tab: 'impose',
+            selector: '[data-testid="select-sheet-preset"]',
+            beaconLabel: 'Choose a larger sheet',
+          },
+          {
+            label: 'Impose Options',
+            tab: 'impose',
+            selector: '[data-testid="select-scaling-mode"]',
+            beaconLabel: 'Switch Scaling to Fit or change format',
+            openImposeOptions: true,
+          },
+        ],
+      };
+    case 'inner_gutter_narrow':
+      return {
+        text: warn.message,
+        actions: [
+          {
+            label: 'Inner margin',
+            tab: 'typeset',
+            selector: '[data-testid="input-margin-inner"]',
+            beaconLabel: 'Increase inner gutter margin',
+          },
+        ],
+      };
+    case 'missing_glyphs':
+      return {
+        text: warn.message,
+        actions: [
+          {
+            label: 'Fonts & Ornaments',
+            tab: 'file',
+            selector: '[data-testid="assets-upload-font"]',
+            beaconLabel: 'Add a font covering these scripts',
+            openAssets: true,
+          },
+        ],
+      };
+    case 'creep_excessive':
+      return {
+        text: humanizeWarningText(warn.message),
+        actions: [
+          {
+            label: 'Adjust Creep',
+            tab: 'impose',
+            selector: '[data-testid="input-creep-mm"]',
+            beaconLabel: 'Reduce creep compensation',
+            openImposeOptions: true,
+          },
+        ],
+      };
+    case 'page_range_applied':
+    case 'page_range_invalid':
+      return {
+        text: humanizeWarningText(warn.message),
+        actions: [
+          {
+            label: 'Impose Options',
+            tab: 'impose',
+            selector: '[data-testid="input-page-range"]',
+            beaconLabel: 'Review page range',
+            openImposeOptions: true,
+          },
+        ],
+      };
+    case 'custom_signatures_mismatch':
+      return {
+        text: humanizeWarningText(warn.message),
+        actions: [
+          {
+            label: 'Impose Options',
+            tab: 'impose',
+            selector: '[data-testid="input-custom-signatures"]',
+            beaconLabel: 'Review custom signatures',
+            openImposeOptions: true,
+          },
+        ],
+      };
+    default:
+      return { text: humanizeWarningText(warn.message), actions: [] };
   }
-  if (/exceeds?\s+(?:half|a?\s*quarter|an?\s*eighth)\s+of|scaled down|scale pages down/i.test(raw)) {
-    return {
-      text: humanizeWarningText(raw),
-      actions: [
-        {
-          label: 'Trim size',
-          tab: 'typeset',
-          selector: '[data-testid="select-trim-preset"]',
-          beaconLabel: 'Adjust trim size',
-        },
-        {
-          label: 'Sheet size',
-          tab: 'impose',
-          selector: '[data-testid="select-sheet-preset"]',
-          beaconLabel: 'Choose a larger sheet',
-        },
-        {
-          label: 'Impose Options',
-          tab: 'impose',
-          selector: '[data-testid="select-scaling-mode"]',
-          beaconLabel: 'Switch Scaling to Fit or change format',
-          openImposeOptions: true,
-        },
-      ],
-    };
+}
+
+function toStructuredList(
+  structured: StructuredWarning[] | undefined,
+  fallbackStrings: string[] | undefined,
+): InspectorWarning[] {
+  if (structured && structured.length > 0) {
+    return structured;
   }
-  if (/inner gutter margin/i.test(raw)) {
-    return {
-      text: raw,
-      actions: [
-        {
-          label: 'Inner margin',
-          tab: 'typeset',
-          selector: '[data-testid="input-margin-inner"]',
-          beaconLabel: 'Increase inner gutter margin',
-        },
-      ],
-    };
-  }
-  if (/no glyph in loaded fonts/i.test(raw)) {
-    return {
-      text: raw,
-      actions: [
-        {
-          label: 'Fonts & Ornaments',
-          tab: 'file',
-          selector: '[data-testid="assets-upload-font"]',
-          beaconLabel: 'Add a font covering these scripts',
-          openAssets: true,
-        },
-      ],
-    };
-  }
-  if (/creep_mm/i.test(raw)) {
-    return {
-      text: humanizeWarningText(raw),
-      actions: [
-        {
-          label: 'Adjust Creep',
-          tab: 'impose',
-          selector: '[data-testid="input-creep-mm"]',
-          beaconLabel: 'Reduce creep compensation',
-          openImposeOptions: true,
-        },
-      ],
-    };
-  }
-  if (/page_range|custom_signatures/i.test(raw)) {
-    return {
-      text: humanizeWarningText(raw),
-      actions: [
-        {
-          label: 'Impose Options',
-          tab: 'impose',
-          selector: /page_range/i.test(raw)
-            ? '[data-testid="input-page-range"]'
-            : '[data-testid="input-custom-signatures"]',
-          beaconLabel: /page_range/i.test(raw)
-            ? 'Review page range'
-            : 'Review custom signatures',
-          openImposeOptions: true,
-        },
-      ],
-    };
-  }
-  return { text: humanizeWarningText(raw), actions: [] };
+  return (fallbackStrings ?? []).map((message) => ({ code: 'general', message }));
 }
 
 function inferInitialLetter(id: string): string | null {
@@ -456,13 +485,24 @@ export function InspectorDrawer() {
   const imageWarnings =
     diagnostics?.image_warnings ??
     images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden');
-  const imposedScaleWarn = (imposedOutput?.warnings ?? []).some((w) =>
-    /exceeds? .*scaled down/i.test(w),
+  const imposedWarnings = toStructuredList(
+    imposedOutput?.structured_warnings,
+    imposedOutput?.warnings,
   );
-  const rawWarnings = [
+  const imposedScaleWarn = imposedWarnings.some((w) => w.code === 'pages_scaled_down');
+  const diagWarnings = toStructuredList(diagnostics?.structured_warnings, diagnostics?.warnings);
+  const volumeWarnings = toStructuredList(
+    volumeSettings?.structured_warnings,
+    volumeSettings?.warnings,
+  );
+  const rawWarnings: InspectorWarning[] = [
     ...(oversizeInfo
       ? [
-          `Volume ${activeVolumeId} is very large (~${oversizeInfo.pages.toLocaleString()} est. pages) — split into smaller volumes or raise the compile limit in Settings.`,
+          {
+            code: 'general' as const,
+            uiKind: 'oversize' as const,
+            message: `Volume ${activeVolumeId} is very large (~${oversizeInfo.pages.toLocaleString()} est. pages) — split into smaller volumes or raise the compile limit in Settings.`,
+          },
         ]
       : []),
     ...(selectedNodeId !== null &&
@@ -470,20 +510,22 @@ export function InspectorDrawer() {
     !activeVolNodeSet.has(selectedNodeId) &&
     chapterTitleById.has(selectedNodeId)
       ? [
-          `"${chapterTitleById.get(selectedNodeId)}" is currently excluded from printed volumes.`,
+          {
+            code: 'general' as const,
+            uiKind: 'excluded' as const,
+            message: `"${chapterTitleById.get(selectedNodeId)}" is currently excluded from printed volumes.`,
+          },
         ]
       : []),
-    ...(structure?.import_warnings ?? []),
-    ...(structure?.warnings ?? []),
-    ...(volumeSettings?.warnings ?? []),
-    ...(diagnostics?.warnings ?? []).filter(
-      (w) => !(imposedScaleWarn && /exceeds? .*(?:scaled down|scale pages down)/i.test(w)),
-    ),
-    ...(imposedOutput?.warnings ?? []),
+    ...(structure?.import_warnings ?? []).map((message) => ({ code: 'general' as const, message })),
+    ...(structure?.warnings ?? []).map((message) => ({ code: 'general' as const, message })),
+    ...volumeWarnings,
+    ...diagWarnings.filter((w) => !(imposedScaleWarn && w.code === 'pages_scaled_down')),
+    ...imposedWarnings,
   ];
   const seenWarn = new Set<string>();
   const allWarnings = rawWarnings.filter((w) => {
-    const key = humanizeWarningText(w);
+    const key = humanizeWarningText(w.message);
     if (seenWarn.has(key)) return false;
     seenWarn.add(key);
     return true;
@@ -966,11 +1008,10 @@ export function InspectorDrawer() {
               {t('inspector.noWarnings')}
             </div>
           ) : (
-            allWarnings.map((msg, idx) => {
-              const parsed = parseWarning(msg);
-              const isOversizeWarn = Boolean(oversizeInfo && msg.includes('est. pages)'));
-              const isExcludedWarn =
-                selectedNodeId !== null && msg.includes('is currently excluded from printed volumes');
+            allWarnings.map((warn, idx) => {
+              const parsed = warningActionsFor(warn);
+              const isOversizeWarn = warn.uiKind === 'oversize';
+              const isExcludedWarn = warn.uiKind === 'excluded' && selectedNodeId !== null;
               const visibleActions = isPdfProject
                 ? parsed.actions.filter(
                     (act) => act.tab !== 'typeset' && act.tab !== 'edit' && act.tab !== 'structure',

@@ -6,7 +6,6 @@ import { useStudio } from '@/state/studioStore';
 import { QButton, QNumberInput, QSelect, QSwitch, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 import styles from '@/components/studio.module.css';
 import { ImposeOptionsDialog } from './ImposeOptionsDialog';
-import { buildSheetModel, TRIM_MIN_MARGIN_MM } from './imposeModel';
 
 /** One entry per paper size, stored landscape; the rotate button is the only orientation control. */
 const SHEET_PRESETS = [
@@ -25,7 +24,6 @@ const SHEET_PRESETS = [
 export function ImpositionTab() {
   const { t } = useI18n();
   const {
-    structure,
     volumeSettings,
     compileState,
     busyLabel,
@@ -67,29 +65,16 @@ export function ImpositionTab() {
     { value: 'custom', label: t('common.customMm') },
   ];
 
-  // Same rule the engine uses to drop trim marks, so the quick toggle can say why nothing prints.
-  const pdf = structure?.source_kind === 'pdf' ? structure.pdf_source : null;
-  const layout = volumeSettings?.layout;
-  const trimModel =
-    imp && imp.trim_marks
-      ? buildSheetModel(imp, {
-          isBack: false,
-          sheetInSig: 0,
-          sheetsInSig: 1,
-          maxSheetsInSig: 1,
-          sigIndex: 0,
-          numSigs: 1,
-          sourcePage: pdf
-            ? { w: pdf.page_width_mm, h: pdf.page_height_mm }
-            : layout
-              ? { w: layout.trim_width_mm, h: layout.trim_height_mm }
-              : null,
-          uprightSource: !pdf,
+  // Engine-computed trim clearance rule, so the quick toggle says why nothing prints.
+  const summary = volumeSettings?.imposition_summary;
+  const trimSuppressed = Boolean(imp?.trim_marks && summary?.trim_suppressed);
+  const trimTip =
+    trimSuppressed && summary
+      ? t('impose.trimSuppressed', {
+          gap: summary.trim_clearance_mm.toFixed(1),
+          min: summary.trim_min_margin_mm,
         })
-      : null;
-  const trimTip = trimModel?.trimSuppressed
-    ? t('impose.trimSuppressed', { gap: trimModel.trimClearanceMm.toFixed(1), min: TRIM_MIN_MARGIN_MM })
-    : t('tip.trimMarks');
+      : t('tip.trimMarks');
 
   return (
     <>
@@ -210,7 +195,7 @@ export function ImpositionTab() {
               title={trimTip}
               checked={imp?.trim_marks ?? false}
               disabled={disabled}
-              warn={Boolean(trimModel?.trimSuppressed)}
+              warn={trimSuppressed}
               testId="switch-trim-marks"
               onChange={(trim_marks) => void updateImposition({ trim_marks })}
             />

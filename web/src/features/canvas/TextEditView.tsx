@@ -11,15 +11,6 @@ const EDITABLE_KINDS = new Set(['paragraph', 'heading']);
 const KEEP_WITH_NEXT_KINDS = new Set(['paragraph', 'scene_break', 'image']);
 const EMPTY_SELECTION: ReadonlySet<number> = new Set();
 
-function parseImageBlockText(text: string): { assetId: string | null; caption: string | null } {
-  const m = /^\[Image:\s*([^\]]+)\](?:\s*(?:—|-)\s*(.*)|\s*\(alt:\s*(.*)\))?$/s.exec(text.trim());
-  if (!m) return { assetId: null, caption: text };
-  return {
-    assetId: m[1].trim() || null,
-    caption: (m[2] ?? m[3] ?? '').trim() || null,
-  };
-}
-
 /** Renders a translated template with its one `{slot}` placeholder filled by bold text. */
 function withStrong(template: string, slot: string, strong: string) {
   const [before, after = ''] = template.split(`{${slot}}`);
@@ -192,7 +183,13 @@ export function TextEditView() {
             const draftValue = textDrafts[draftKey] ?? block.text;
             const isDirty = draftValue !== block.text;
             const hasRemoveMe = draftValue.includes('REMOVE ME');
-            const parsedImage = block.kind === 'image' ? parseImageBlockText(block.text) : null;
+            const parsedImage =
+              block.kind === 'image'
+                ? {
+                    assetId: block.asset_id?.trim() || null,
+                    caption: (block.caption ?? block.alt ?? '').trim() || null,
+                  }
+                : null;
             const imagePlacement = parsedImage?.assetId
               ? (placementByAsset.get(parsedImage.assetId) ?? 'inline')
               : 'inline';

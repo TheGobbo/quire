@@ -13,6 +13,9 @@ import type {
   ImageSpecPatch,
   ImposedOutput,
   ImpositionPatch,
+  ImpositionPreviewQuery,
+  ImpositionPreviewResult,
+  ImpositionSpec,
   LocalAssetListing,
   MemoryProfile,
   NodeKind,
@@ -337,6 +340,13 @@ export class WasmWorkerQuireClient implements QuireClient {
 
   setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView> {
     return this.call('setImposition', [volumeId, patch]);
+  }
+
+  previewImposition(
+    spec: ImpositionSpec,
+    query: ImpositionPreviewQuery,
+  ): Promise<ImpositionPreviewResult> {
+    return this.call('previewImposition', [spec, query]);
   }
 
   nudgeTrailingPages(opts: {

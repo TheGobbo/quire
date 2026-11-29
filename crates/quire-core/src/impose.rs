@@ -14,6 +14,10 @@ pub const MAX_CUSTOM_SIGNATURES: usize = 512;
 pub const MAX_FLYLEAVES: usize = 8;
 pub const MAX_SEWING_STATIONS: usize = 12;
 pub const MAX_PAGE_RANGE_PAGES: usize = 10_000;
+/// Upper bound on `ImpositionPreviewQuery::logical_pages` to prevent unbounded preview allocations.
+pub const MAX_PREVIEW_LOGICAL_PAGES: usize = 100_000;
+/// Minimum clearance between placed pages and the physical sheet edge required to draw corner trim marks.
+pub const TRIM_MIN_MARGIN_MM: f64 = 2.5;
 /// Maximum raw source PDF size accepted for direct import and `.quire` archival (128 MiB).
 pub const MAX_SOURCE_PDF_BYTES: usize = 128 * 1024 * 1024;
 /// Per-page decompressed content-stream byte budget when merging `/Contents` arrays (16 MiB).
@@ -84,6 +88,40 @@ fn load_and_decrypt_pdf(bytes: &[u8]) -> Result<Document, ImposeError> {
     Ok(doc)
 }
 
+fn effective_page_size_pt(doc: &Document, page_id: ObjectId) -> Result<(f64, f64), ImposeError> {
+    let vis_box = resolve_visible_box(doc, page_id)?;
+    let rot = resolve_page_rotate(doc, page_id);
+    let user_unit = resolve_page_user_unit(doc, page_id);
+    let raw_w_pt = (vis_box[2] - vis_box[0]).abs().max(1.0) * user_unit;
+    let raw_h_pt = (vis_box[3] - vis_box[1]).abs().max(1.0) * user_unit;
+    if rot == 90 || rot == 270 {
+        Ok((raw_h_pt, raw_w_pt))
+    } else {
+        Ok((raw_w_pt, raw_h_pt))
+    }
+}
+
+/// Picks the modal (most frequent) page size in points across a sequence of `(w_pt, h_pt)` pairs
+/// (1 pt tolerance), breaking ties by larger page area and then earlier occurrence.
+fn dominant_page_size_pt(dims: impl IntoIterator<Item = (f64, f64)>) -> Option<(f64, f64)> {
+    let mut counts: BTreeMap<(i64, i64), (usize, usize, f64, f64)> = BTreeMap::new();
+    for (order_idx, (w_pt, h_pt)) in dims.into_iter().enumerate() {
+        let key = (w_pt.round() as i64, h_pt.round() as i64);
+        counts
+            .entry(key)
+            .and_modify(|entry| entry.0 += 1)
+            .or_insert((1, order_idx, w_pt, h_pt));
+    }
+    counts
+        .into_values()
+        .max_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| (a.2 * a.3).total_cmp(&(b.2 * b.3)))
+                .then_with(|| b.1.cmp(&a.1))
+        })
+        .map(|(_, _, w_pt, h_pt)| (w_pt, h_pt))
+}
+
 /// Inspects an arbitrary PDF for direct imposition import: validates PDF size, structure, and
 /// encryption, resolves every page's visible `/TrimBox` / `/CropBox` / `/MediaBox`, `/UserUnit`,
 /// and inherited `/Rotate`, reads `/Info` metadata and `/ViewerPreferences /Direction`, and
@@ -109,6 +147,7 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
     }
 
     let mut first_dims_mm: Option<(f64, f64)> = None;
+    let mut all_dims_pt: Vec<(f64, f64)> = Vec::with_capacity(page_count);
     let mut mixed_page_sizes = false;
     let mut min_w = f64::INFINITY;
     let mut max_w = 0.0f64;
@@ -117,16 +156,8 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
     let mut pages_with_missing_contents = 0usize;
 
     for page_id in page_map.into_values() {
-        let vis_box = resolve_visible_box(&doc, page_id)?;
-        let rot = resolve_page_rotate(&doc, page_id);
-        let user_unit = resolve_page_user_unit(&doc, page_id);
-        let raw_w_pt = (vis_box[2] - vis_box[0]).abs().max(1.0) * user_unit;
-        let raw_h_pt = (vis_box[3] - vis_box[1]).abs().max(1.0) * user_unit;
-        let (eff_w_pt, eff_h_pt) = if rot == 90 || rot == 270 {
-            (raw_h_pt, raw_w_pt)
-        } else {
-            (raw_w_pt, raw_h_pt)
-        };
+        let (eff_w_pt, eff_h_pt) = effective_page_size_pt(&doc, page_id)?;
+        all_dims_pt.push((eff_w_pt, eff_h_pt));
         let w_mm = eff_w_pt / MM_TO_PT;
         let h_mm = eff_h_pt / MM_TO_PT;
         min_w = min_w.min(w_mm);
@@ -145,7 +176,10 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
         }
     }
 
-    let (page_width_mm, page_height_mm) = first_dims_mm.unwrap_or((148.0, 210.0));
+    let (page_width_mm, page_height_mm) = dominant_page_size_pt(all_dims_pt)
+        .map(|(w_pt, h_pt)| (w_pt / MM_TO_PT, h_pt / MM_TO_PT))
+        .or(first_dims_mm)
+        .unwrap_or((148.0, 210.0));
     let round_tenth = |v: f64| (v * 10.0).round() / 10.0;
     let page_width_mm = round_tenth(page_width_mm);
     let page_height_mm = round_tenth(page_height_mm);
@@ -425,6 +459,364 @@ fn read_pdf_viewer_direction(doc: &Document) -> Option<PageDirection> {
     }
 }
 
+/// Which half of a signature's pages on sheet `s` a fold cell draws from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SheetHalf {
+    /// First half of the signature's pages on sheet `s`: `half_pages * s + offset`.
+    Front,
+    /// Second half of the signature's pages on sheet `s`: `sig_pages - half_pages - half_pages * s + offset`.
+    Back,
+}
+
+/// Declarative template for one cell on a left-bound (`ltr`) printed sheet side.
+/// Right-bound (`rtl`) imposition mirrors `col -> cols - 1 - col` automatically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoldCellTemplate {
+    pub col: usize,
+    pub row: usize,
+    pub rotate_180: bool,
+    pub half: SheetHalf,
+    pub offset: usize,
+}
+
+impl FoldCellTemplate {
+    /// Returns the 0-based page index inside a signature of `sig_pages` pages for sheet `s`.
+    pub const fn sig_page(self, sig_pages: usize, pages_per_sheet: usize, s: usize) -> usize {
+        let half = pages_per_sheet / 2;
+        match self.half {
+            SheetHalf::Front => half * s + self.offset,
+            SheetHalf::Back => sig_pages - half - half * s + self.offset,
+        }
+    }
+
+    /// Returns the nested leaf depth within a single folded sheet (`0` = outermost leaf).
+    pub const fn leaf_depth(self, pages_per_sheet: usize) -> usize {
+        let half = pages_per_sheet / 2;
+        match self.half {
+            SheetHalf::Front => self.offset / 2,
+            SheetHalf::Back => (half - 1 - self.offset) / 2,
+        }
+    }
+}
+
+/// Single declarative geometry table for a sewn-signature fold format.
+/// Drives page ordering, fold/trim/collation/sewing marks, diagnostics descriptions, and Studio preview.
+#[derive(Debug, Clone, Copy)]
+pub struct FoldLayout {
+    pub format: ImpositionFormat,
+    pub cols: usize,
+    pub rows: usize,
+    pub pages_per_sheet: usize,
+    /// Paper layers wrapped by the spine fold (doubles for every fold made before the spine fold).
+    pub spine_fold_layers: usize,
+    pub cell_desc_short: &'static str,
+    pub cell_desc_long: &'static str,
+    /// Vertical fold axes as fractions of `sheet_width_mm`.
+    pub vertical_fold_fracs: &'static [f64],
+    /// Vertical spine fold axes (subset of `vertical_fold_fracs` where sheets are sewn/trimmed along spines).
+    pub spine_fold_fracs: &'static [f64],
+    /// Horizontal fold axes as fractions of `sheet_height_mm`.
+    pub horizontal_fold_fracs: &'static [f64],
+    /// Primary outer spine fold X fraction for left-bound (`ltr`) signatures.
+    pub primary_spine_frac_ltr: f64,
+    /// Primary outer spine fold X fraction for right-bound (`rtl`) signatures.
+    pub primary_spine_frac_rtl: f64,
+    /// Whether the innermost signature centerfold valley appears on the BACK side (`true` for Folio, `false` for Quarto/Octavo).
+    pub centerfold_is_back: bool,
+    /// Grid row holding the signature centerfold valley for `SewingMarksMode::SignatureCenter`.
+    pub centerfold_row: usize,
+    pub front_cells_ltr: &'static [FoldCellTemplate],
+    pub back_cells_ltr: &'static [FoldCellTemplate],
+}
+
+const FOLIO_FRONT_LTR: &[FoldCellTemplate] = &[
+    FoldCellTemplate {
+        col: 0,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Back,
+        offset: 1,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Front,
+        offset: 0,
+    },
+];
+
+const FOLIO_BACK_LTR: &[FoldCellTemplate] = &[
+    FoldCellTemplate {
+        col: 0,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Front,
+        offset: 1,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Back,
+        offset: 0,
+    },
+];
+
+const QUARTO_FRONT_LTR: &[FoldCellTemplate] = &[
+    FoldCellTemplate {
+        col: 0,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Back,
+        offset: 3,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Front,
+        offset: 0,
+    },
+    FoldCellTemplate {
+        col: 0,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Back,
+        offset: 0,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Front,
+        offset: 3,
+    },
+];
+
+const QUARTO_BACK_LTR: &[FoldCellTemplate] = &[
+    FoldCellTemplate {
+        col: 0,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Front,
+        offset: 1,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Back,
+        offset: 2,
+    },
+    FoldCellTemplate {
+        col: 0,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Front,
+        offset: 2,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Back,
+        offset: 1,
+    },
+];
+
+const OCTAVO_FRONT_LTR: &[FoldCellTemplate] = &[
+    FoldCellTemplate {
+        col: 0,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Front,
+        offset: 3,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Back,
+        offset: 4,
+    },
+    FoldCellTemplate {
+        col: 2,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Back,
+        offset: 7,
+    },
+    FoldCellTemplate {
+        col: 3,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Front,
+        offset: 0,
+    },
+    FoldCellTemplate {
+        col: 0,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Front,
+        offset: 4,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Back,
+        offset: 3,
+    },
+    FoldCellTemplate {
+        col: 2,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Back,
+        offset: 0,
+    },
+    FoldCellTemplate {
+        col: 3,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Front,
+        offset: 7,
+    },
+];
+
+const OCTAVO_BACK_LTR: &[FoldCellTemplate] = &[
+    FoldCellTemplate {
+        col: 0,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Front,
+        offset: 1,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Back,
+        offset: 6,
+    },
+    FoldCellTemplate {
+        col: 2,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Back,
+        offset: 5,
+    },
+    FoldCellTemplate {
+        col: 3,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Front,
+        offset: 2,
+    },
+    FoldCellTemplate {
+        col: 0,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Front,
+        offset: 6,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Back,
+        offset: 1,
+    },
+    FoldCellTemplate {
+        col: 2,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Back,
+        offset: 2,
+    },
+    FoldCellTemplate {
+        col: 3,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Front,
+        offset: 5,
+    },
+];
+
+static FOLIO_LAYOUT: FoldLayout = FoldLayout {
+    format: ImpositionFormat::Folio,
+    cols: 2,
+    rows: 1,
+    pages_per_sheet: 4,
+    spine_fold_layers: 1,
+    cell_desc_short: "half of sheet",
+    cell_desc_long: "half of the configured imposition sheet",
+    vertical_fold_fracs: &[0.5],
+    spine_fold_fracs: &[0.5],
+    horizontal_fold_fracs: &[],
+    primary_spine_frac_ltr: 0.5,
+    primary_spine_frac_rtl: 0.5,
+    centerfold_is_back: true,
+    centerfold_row: 0,
+    front_cells_ltr: FOLIO_FRONT_LTR,
+    back_cells_ltr: FOLIO_BACK_LTR,
+};
+
+static QUARTO_LAYOUT: FoldLayout = FoldLayout {
+    format: ImpositionFormat::Quarto,
+    cols: 2,
+    rows: 2,
+    pages_per_sheet: 8,
+    spine_fold_layers: 2,
+    cell_desc_short: "quarter of sheet (Quarto 2×2)",
+    cell_desc_long: "a quarter of the configured Quarto sheet (2×2)",
+    vertical_fold_fracs: &[0.5],
+    spine_fold_fracs: &[0.5],
+    horizontal_fold_fracs: &[0.5],
+    primary_spine_frac_ltr: 0.5,
+    primary_spine_frac_rtl: 0.5,
+    centerfold_is_back: false,
+    centerfold_row: 1,
+    front_cells_ltr: QUARTO_FRONT_LTR,
+    back_cells_ltr: QUARTO_BACK_LTR,
+};
+
+static OCTAVO_LAYOUT: FoldLayout = FoldLayout {
+    format: ImpositionFormat::Octavo,
+    cols: 4,
+    rows: 2,
+    pages_per_sheet: 16,
+    spine_fold_layers: 4,
+    cell_desc_short: "eighth of sheet (Octavo 4×2)",
+    cell_desc_long: "an eighth of the configured Octavo sheet (4×2)",
+    vertical_fold_fracs: &[0.25, 0.5, 0.75],
+    spine_fold_fracs: &[0.25, 0.75],
+    horizontal_fold_fracs: &[0.5],
+    primary_spine_frac_ltr: 0.75,
+    primary_spine_frac_rtl: 0.25,
+    centerfold_is_back: false,
+    centerfold_row: 1,
+    front_cells_ltr: OCTAVO_FRONT_LTR,
+    back_cells_ltr: OCTAVO_BACK_LTR,
+};
+
+impl FoldLayout {
+    pub const fn primary_spine_frac(&self, dir: PageDirection) -> f64 {
+        match dir {
+            PageDirection::Ltr => self.primary_spine_frac_ltr,
+            PageDirection::Rtl => self.primary_spine_frac_rtl,
+        }
+    }
+
+    pub const fn side_templates(&self, is_back: bool) -> &'static [FoldCellTemplate] {
+        if is_back {
+            self.back_cells_ltr
+        } else {
+            self.front_cells_ltr
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImpositionFormat {
@@ -438,21 +830,28 @@ pub enum ImpositionFormat {
 }
 
 impl ImpositionFormat {
-    pub const fn pages_per_sheet(self) -> usize {
+    /// Returns the single declarative geometry table for this fold format.
+    pub const fn layout(self) -> &'static FoldLayout {
         match self {
-            Self::Folio => 4,
-            Self::Quarto => 8,
-            Self::Octavo => 16,
+            Self::Folio => &FOLIO_LAYOUT,
+            Self::Quarto => &QUARTO_LAYOUT,
+            Self::Octavo => &OCTAVO_LAYOUT,
         }
+    }
+
+    pub const fn pages_per_sheet(self) -> usize {
+        self.layout().pages_per_sheet
     }
 
     /// Returns `(cols, rows)` of cells on each printed side of the physical sheet.
     pub const fn grid_dims(self) -> (usize, usize) {
-        match self {
-            Self::Folio => (2, 1),
-            Self::Quarto => (2, 2),
-            Self::Octavo => (4, 2),
-        }
+        let l = self.layout();
+        (l.cols, l.rows)
+    }
+
+    /// Paper layers wrapped by the spine fold.
+    pub const fn spine_fold_layers(self) -> usize {
+        self.layout().spine_fold_layers
     }
 }
 
@@ -1023,8 +1422,8 @@ pub fn parse_page_range(raw: &str, total_pages: usize) -> Result<Vec<usize>, Str
                 "page_range '{raw}' references page(s) past the document's {total_pages} page(s)"
             ));
         }
-        let span = end - start + 1;
-        if out.len() + span > MAX_PAGE_RANGE_PAGES {
+        let span = end.saturating_sub(start).saturating_add(1);
+        if out.len().saturating_add(span) > MAX_PAGE_RANGE_PAGES {
             return Err(format!(
                 "page_range selects more than {MAX_PAGE_RANGE_PAGES} pages"
             ));
@@ -1230,25 +1629,15 @@ pub fn plan_signatures_for_spec(logical_pages: usize, spec: &ImpositionSpec) -> 
     }
 }
 
-/// One physical duplex sheet side placing optional 0-indexed source pages on left/right halves (Folio 2-up).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FolioSide {
-    pub sig_index: usize,
-    pub sheet_in_sig: usize,
-    pub sheets_in_sig: usize,
-    pub is_back: bool,
-    pub left_page: Option<usize>,
-    pub right_page: Option<usize>,
-}
-
-/// One grid cell on an imposed sheet side (supports Folio 2×1, Quarto 2×2, and Octavo 4×2).
+/// One grid cell on an imposed sheet side (driven by `FoldLayout`).
 ///
-/// `col` runs left-to-right (`0..cols`), `row` runs bottom-to-top (`0` = bottom row, `1` = top row).
+/// `col` runs left-to-right (`0..cols`), `row` runs bottom-to-top (`0` = bottom row).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SheetCell {
     pub col: usize,
     pub row: usize,
     pub rotate_180: bool,
+    pub leaf_depth: usize,
     pub page: Option<usize>,
 }
 
@@ -1264,83 +1653,47 @@ pub struct SheetSide {
     pub cells: Vec<SheetCell>,
 }
 
-/// Generates the ordered sequence of duplex sheet sides (Front, Back, Front, Back, ...)
-/// for left-bound (`ltr`) folio 2-up signature imposition.
-pub fn build_folio_sides(plan: &SignaturePlan) -> Vec<FolioSide> {
-    build_folio_sides_with_direction(plan, PageDirection::Ltr)
-}
-
-/// Generates the ordered sequence of duplex sheet sides (Front, Back, Front, Back, ...)
-/// for folio 2-up signature imposition in either left-bound (`ltr`) or right-bound (`rtl`) order.
-pub fn build_folio_sides_with_direction(
-    plan: &SignaturePlan,
+/// Builds the ordered `(row, col)` cells for one printed side of sheet `s` in a `k`-sheet signature.
+fn build_side_cells_from_layout(
+    layout: &FoldLayout,
     page_direction: PageDirection,
-) -> Vec<FolioSide> {
-    let mut sides = Vec::with_capacity(plan.total_sheets * 2);
-    let mut page_offset = 0usize;
-    let content_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
-    let content_end = content_start + plan.logical_pages;
-
-    for (sig_index, &k) in plan.sheets_per_sig.iter().enumerate() {
-        let sig_pages = k * 4;
-        let map_page = |local: usize| -> Option<usize> {
-            let global = page_offset + local;
-            (global >= content_start && global < content_end).then(|| global - content_start)
-        };
-
-        for s in 0..k {
-            let (front_left, front_right, back_left, back_right) = match page_direction {
-                // Left-bound (spine on left):
-                // Front (outside): [4k - 1 - 2s | 2s]
-                // Back  (inside):  [2s + 1      | 4k - 2 - 2s]
-                PageDirection::Ltr => (
-                    sig_pages - 1 - 2 * s,
-                    2 * s,
-                    2 * s + 1,
-                    sig_pages - 2 - 2 * s,
-                ),
-                // Right-bound (spine on right):
-                // Front (outside): [2s          | 4k - 1 - 2s]
-                // Back  (inside):  [4k - 2 - 2s | 2s + 1]
-                PageDirection::Rtl => (
-                    2 * s,
-                    sig_pages - 1 - 2 * s,
-                    sig_pages - 2 - 2 * s,
-                    2 * s + 1,
-                ),
+    sig_pages: usize,
+    sheet_in_sig: usize,
+    is_back: bool,
+    mut map_page: impl FnMut(usize) -> Option<usize>,
+) -> Vec<SheetCell> {
+    let templates = layout.side_templates(is_back);
+    let mut cells: Vec<SheetCell> = templates
+        .iter()
+        .map(|t| {
+            let col = match page_direction {
+                PageDirection::Ltr => t.col,
+                PageDirection::Rtl => layout.cols - 1 - t.col,
             };
-            sides.push(FolioSide {
-                sig_index,
-                sheet_in_sig: s,
-                sheets_in_sig: k,
-                is_back: false,
-                left_page: map_page(front_left),
-                right_page: map_page(front_right),
-            });
-            sides.push(FolioSide {
-                sig_index,
-                sheet_in_sig: s,
-                sheets_in_sig: k,
-                is_back: true,
-                left_page: map_page(back_left),
-                right_page: map_page(back_right),
-            });
-        }
-        page_offset += sig_pages;
-    }
-
-    sides
+            let local = t.sig_page(sig_pages, layout.pages_per_sheet, sheet_in_sig);
+            SheetCell {
+                col,
+                row: t.row,
+                rotate_180: t.rotate_180,
+                leaf_depth: t.leaf_depth(layout.pages_per_sheet),
+                page: map_page(local),
+            }
+        })
+        .collect();
+    cells.sort_by_key(|c| (c.row, c.col));
+    cells
 }
 
 /// Generates the full interleaved sequence of `SheetSide`s (Front, Back, Front, Back, …)
-/// for Folio (2-up), Quarto (4-up), or Octavo (8-up) in either left-bound (`ltr`) or right-bound (`rtl`) order.
+/// for any `ImpositionFormat` in either left-bound (`ltr`) or right-bound (`rtl`) order,
+/// driven directly by `ImpositionFormat::layout()`.
 pub fn build_sheet_sides(
     plan: &SignaturePlan,
     format: ImpositionFormat,
     page_direction: PageDirection,
 ) -> Vec<SheetSide> {
-    let pps = format.pages_per_sheet();
-    let (cols, rows) = format.grid_dims();
+    let layout = format.layout();
+    let pps = layout.pages_per_sheet;
     let mut sides = Vec::with_capacity(plan.total_sheets * 2);
     let mut page_offset = 0usize;
     let content_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
@@ -1348,251 +1701,29 @@ pub fn build_sheet_sides(
 
     for (sig_index, &k) in plan.sheets_per_sig.iter().enumerate() {
         let sig_pages = k * pps;
-        let map_page = |local: usize| -> Option<usize> {
-            let global = page_offset + local;
-            (global >= content_start && global < content_end).then(|| global - content_start)
-        };
-
         for s in 0..k {
-            match format {
-                ImpositionFormat::Folio => {
-                    let (fl, fr, bl, br) = match page_direction {
-                        PageDirection::Ltr => (
-                            sig_pages - 1 - 2 * s,
-                            2 * s,
-                            2 * s + 1,
-                            sig_pages - 2 - 2 * s,
-                        ),
-                        PageDirection::Rtl => (
-                            2 * s,
-                            sig_pages - 1 - 2 * s,
-                            sig_pages - 2 - 2 * s,
-                            2 * s + 1,
-                        ),
-                    };
-                    sides.push(SheetSide {
-                        sig_index,
-                        sheet_in_sig: s,
-                        sheets_in_sig: k,
-                        is_back: false,
-                        cols,
-                        rows,
-                        cells: vec![
-                            SheetCell {
-                                col: 0,
-                                row: 0,
-                                rotate_180: false,
-                                page: map_page(fl),
-                            },
-                            SheetCell {
-                                col: 1,
-                                row: 0,
-                                rotate_180: false,
-                                page: map_page(fr),
-                            },
-                        ],
-                    });
-                    sides.push(SheetSide {
-                        sig_index,
-                        sheet_in_sig: s,
-                        sheets_in_sig: k,
-                        is_back: true,
-                        cols,
-                        rows,
-                        cells: vec![
-                            SheetCell {
-                                col: 0,
-                                row: 0,
-                                rotate_180: false,
-                                page: map_page(bl),
-                            },
-                            SheetCell {
-                                col: 1,
-                                row: 0,
-                                rotate_180: false,
-                                page: map_page(br),
-                            },
-                        ],
-                    });
-                }
-                ImpositionFormat::Quarto => {
-                    // Sheet s holds first 4 pages [a..a+4] and last 4 pages [b..b+4].
-                    // Standard head-to-head Quarto (Fold 1: horizontal top behind bottom; Fold 2: vertical spine):
-                    // LTR Front: Top(180°)=[b, a+3], Bot(0°)=[b+3, a]
-                    // LTR Back:  Top(180°)=[a+2, b+1], Bot(0°)=[a+1, b+2]
-                    // RTL mirrors columns horizontally so spine sits on the right.
-                    let a = 4 * s;
-                    let b = sig_pages - 4 - 4 * s;
-                    let (f_top, f_bot, b_top, b_bot) = match page_direction {
-                        PageDirection::Ltr => {
-                            ([b, a + 3], [b + 3, a], [a + 2, b + 1], [a + 1, b + 2])
-                        }
-                        PageDirection::Rtl => {
-                            ([a + 3, b], [a, b + 3], [b + 1, a + 2], [b + 2, a + 1])
-                        }
-                    };
-                    sides.push(SheetSide {
-                        sig_index,
-                        sheet_in_sig: s,
-                        sheets_in_sig: k,
-                        is_back: false,
-                        cols,
-                        rows,
-                        cells: vec![
-                            SheetCell {
-                                col: 0,
-                                row: 0,
-                                rotate_180: false,
-                                page: map_page(f_bot[0]),
-                            },
-                            SheetCell {
-                                col: 1,
-                                row: 0,
-                                rotate_180: false,
-                                page: map_page(f_bot[1]),
-                            },
-                            SheetCell {
-                                col: 0,
-                                row: 1,
-                                rotate_180: true,
-                                page: map_page(f_top[0]),
-                            },
-                            SheetCell {
-                                col: 1,
-                                row: 1,
-                                rotate_180: true,
-                                page: map_page(f_top[1]),
-                            },
-                        ],
-                    });
-                    sides.push(SheetSide {
-                        sig_index,
-                        sheet_in_sig: s,
-                        sheets_in_sig: k,
-                        is_back: true,
-                        cols,
-                        rows,
-                        cells: vec![
-                            SheetCell {
-                                col: 0,
-                                row: 0,
-                                rotate_180: false,
-                                page: map_page(b_bot[0]),
-                            },
-                            SheetCell {
-                                col: 1,
-                                row: 0,
-                                rotate_180: false,
-                                page: map_page(b_bot[1]),
-                            },
-                            SheetCell {
-                                col: 0,
-                                row: 1,
-                                rotate_180: true,
-                                page: map_page(b_top[0]),
-                            },
-                            SheetCell {
-                                col: 1,
-                                row: 1,
-                                rotate_180: true,
-                                page: map_page(b_top[1]),
-                            },
-                        ],
-                    });
-                }
-                ImpositionFormat::Octavo => {
-                    // Sheet s holds first 8 pages [a..a+8] and last 8 pages [b..b+8].
-                    // Standard 3-fold Octavo (Fold 1: vertical center fore-edge; Fold 2: horizontal head bolt; Fold 3: vertical spine):
-                    // LTR Front: Top(180°)=[a+4, b+3, b+0, a+7], Bot(0°)=[a+3, b+4, b+7, a+0]
-                    // LTR Back:  Top(180°)=[a+6, b+1, b+2, a+5], Bot(0°)=[a+1, b+6, b+5, a+2]
-                    // RTL mirrors columns horizontally (`c -> 3 - c`).
-                    let a = 8 * s;
-                    let b = sig_pages - 8 - 8 * s;
-                    let (f_top, f_bot, b_top, b_bot) = match page_direction {
-                        PageDirection::Ltr => (
-                            [a + 4, b + 3, b, a + 7],
-                            [a + 3, b + 4, b + 7, a],
-                            [a + 6, b + 1, b + 2, a + 5],
-                            [a + 1, b + 6, b + 5, a + 2],
-                        ),
-                        PageDirection::Rtl => (
-                            [a + 7, b, b + 3, a + 4],
-                            [a, b + 7, b + 4, a + 3],
-                            [a + 5, b + 2, b + 1, a + 6],
-                            [a + 2, b + 5, b + 6, a + 1],
-                        ),
-                    };
-                    let make_cells = |bot: [usize; 4], top: [usize; 4]| -> Vec<SheetCell> {
-                        vec![
-                            SheetCell {
-                                col: 0,
-                                row: 0,
-                                rotate_180: false,
-                                page: map_page(bot[0]),
-                            },
-                            SheetCell {
-                                col: 1,
-                                row: 0,
-                                rotate_180: false,
-                                page: map_page(bot[1]),
-                            },
-                            SheetCell {
-                                col: 2,
-                                row: 0,
-                                rotate_180: false,
-                                page: map_page(bot[2]),
-                            },
-                            SheetCell {
-                                col: 3,
-                                row: 0,
-                                rotate_180: false,
-                                page: map_page(bot[3]),
-                            },
-                            SheetCell {
-                                col: 0,
-                                row: 1,
-                                rotate_180: true,
-                                page: map_page(top[0]),
-                            },
-                            SheetCell {
-                                col: 1,
-                                row: 1,
-                                rotate_180: true,
-                                page: map_page(top[1]),
-                            },
-                            SheetCell {
-                                col: 2,
-                                row: 1,
-                                rotate_180: true,
-                                page: map_page(top[2]),
-                            },
-                            SheetCell {
-                                col: 3,
-                                row: 1,
-                                rotate_180: true,
-                                page: map_page(top[3]),
-                            },
-                        ]
-                    };
-                    sides.push(SheetSide {
-                        sig_index,
-                        sheet_in_sig: s,
-                        sheets_in_sig: k,
-                        is_back: false,
-                        cols,
-                        rows,
-                        cells: make_cells(f_bot, f_top),
-                    });
-                    sides.push(SheetSide {
-                        sig_index,
-                        sheet_in_sig: s,
-                        sheets_in_sig: k,
-                        is_back: true,
-                        cols,
-                        rows,
-                        cells: make_cells(b_bot, b_top),
-                    });
-                }
+            for is_back in [false, true] {
+                let cells = build_side_cells_from_layout(
+                    layout,
+                    page_direction,
+                    sig_pages,
+                    s,
+                    is_back,
+                    |local| {
+                        let global = page_offset + local;
+                        (global >= content_start && global < content_end)
+                            .then(|| global - content_start)
+                    },
+                );
+                sides.push(SheetSide {
+                    sig_index,
+                    sheet_in_sig: s,
+                    sheets_in_sig: k,
+                    is_back,
+                    cols: layout.cols,
+                    rows: layout.rows,
+                    cells,
+                });
             }
         }
         page_offset += sig_pages;
@@ -1678,6 +1809,7 @@ pub fn impose_folio_pdf(
 pub struct LoadedPdf {
     doc: Document,
     all_source_page_ids: Vec<ObjectId>,
+    dominant_page_size_pt: Option<(f64, f64)>,
     dangling_content_pages: HashSet<usize>,
     sanitized_object_ids: HashSet<ObjectId>,
     raw_len: usize,
@@ -1719,12 +1851,18 @@ pub fn load_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf, ImposeErr
         initial_page_ids
     };
     let sanitized_object_ids: HashSet<ObjectId> = doc.objects.keys().copied().collect();
+    let dominant_page_size_pt = dominant_page_size_pt(
+        all_source_page_ids
+            .iter()
+            .filter_map(|&pid| effective_page_size_pt(&doc, pid).ok()),
+    );
     let tail = &source_pdf[source_pdf.len().saturating_sub(2048)..];
     let missing_eof = !tail.windows(5).any(|w| w == b"%%EOF");
 
     Ok(LoadedPdf {
         doc,
         all_source_page_ids,
+        dominant_page_size_pt,
         dangling_content_pages,
         sanitized_object_ids,
         raw_len: source_pdf.len(),
@@ -1860,14 +1998,14 @@ pub fn impose_loaded_pdf_with_options(
 
     let back_rotate_180 = spec.back_needs_180_rotation();
 
-    // Marks on a side with no page (a fully blank sheet side) still follow the trimmed page,
-    // so sewing stations and trim ticks line up with every other signature.
+    // Marks on every sheet (including blank sides, page_range subsets, and single-signature
+    // exports) follow the document's modal page size computed once on `LoadedPdf`, matching
+    // `inspect_pdf` and the Studio preview without rescanning pages per signature.
     let (ref_placed_w, ref_placed_h) =
-        forms_by_source
-            .values()
-            .next()
-            .map_or((avail_w, avail_h), |f| {
-                let (fw, fh) = spec.placed_source_dims(f.width_pt, f.height_pt);
+        loaded
+            .dominant_page_size_pt
+            .map_or((avail_w, avail_h), |(w_pt, h_pt)| {
+                let (fw, fh) = spec.placed_source_dims(w_pt, h_pt);
                 let scale = compute_placement_scale(fw, fh, avail_w, avail_h, spec.scaling_mode);
                 (fw * scale, fh * scale)
             });
@@ -1904,9 +2042,6 @@ pub fn impose_loaded_pdf_with_options(
             let _ = writeln!(ops, "1 0 0 1 {:.4} {:.4} cm", off_x, off_y);
         }
 
-        let mut placed_w = ref_placed_w;
-        let mut placed_h = ref_placed_h;
-
         for (cell_idx, cell) in side.cells.iter().enumerate() {
             let Some(logical_idx) = cell.page else {
                 continue;
@@ -1939,57 +2074,31 @@ pub fn impose_loaded_pdf_with_options(
 
             let w = src_w * scale;
             let h = src_h * scale;
-            placed_w = w;
-            placed_h = h;
 
             let clip_x = cell.col as f64 * cell_w;
             let clip_y = cell.row as f64 * cell_h;
 
-            let pair = cell.col / 2;
-            let pair_fold_x = (2 * pair + 1) as f64 * cell_w;
-            let is_left_of_spine = cell.col % 2 == 0;
-            let safe_x0 = if is_left_of_spine {
-                pair_fold_x - avail_w
-            } else {
-                pair_fold_x
-            };
-            let safe_y0 = if rows == 1 || cell.row == 0 {
-                margin_pt
-            } else {
-                cell_h
-            };
+            let (px0, py0) = cell_origin(
+                spec, cell.col, cell.row, rows, cell_w, cell_h, avail_w, avail_h, margin_pt, w, h,
+                creep_pt,
+            );
 
-            let px0 = match spec.page_positioning {
-                PagePositioning::SpineAligned => {
-                    if is_left_of_spine {
-                        pair_fold_x - w + creep_pt
-                    } else {
-                        pair_fold_x - creep_pt
-                    }
-                }
-                PagePositioning::Centered => {
-                    let base = safe_x0 + (avail_w - w) * 0.5;
-                    if is_left_of_spine {
-                        base + creep_pt
-                    } else {
-                        base - creep_pt
-                    }
-                }
-            };
-
-            let py0 = if rows == 1 || spec.page_positioning == PagePositioning::Centered {
-                safe_y0 + (avail_h - h) * 0.5
-            } else if cell.row == 0 {
-                // Bottom row upright: head hugs horizontal midline y = cell_h.
-                cell_h - h
+            let [a, b, c, d, tx, ty] =
+                placement_matrix(turns, f.width_pt, f.height_pt, scale, cell.rotate_180, w, h);
+            if b == 0.0 && c == 0.0 {
+                let _ = writeln!(
+                    ops,
+                    "q {:.4} {:.4} {:.4} {:.4} re W n {:.6} 0 0 {:.6} {:.4} {:.4} cm /{xobj_name} Do Q",
+                    clip_x,
+                    clip_y,
+                    cell_w,
+                    cell_h,
+                    a,
+                    d,
+                    px0 + tx,
+                    py0 + ty
+                );
             } else {
-                // Top row rotated 180°: head sits at bottom of box y = cell_h.
-                cell_h
-            };
-
-            if turns != 0 {
-                let [a, b, c, d, tx, ty] =
-                    placement_matrix(turns, f.width_pt, f.height_pt, scale, cell.rotate_180, w, h);
                 let _ = writeln!(
                     ops,
                     "q {:.4} {:.4} {:.4} {:.4} re W n {:.6} {:.6} {:.6} {:.6} {:.4} {:.4} cm /{xobj_name} Do Q",
@@ -2004,32 +2113,18 @@ pub fn impose_loaded_pdf_with_options(
                     px0 + tx,
                     py0 + ty
                 );
-            } else if cell.rotate_180 {
-                let _ = writeln!(
-                    ops,
-                    "q {:.4} {:.4} {:.4} {:.4} re W n {:.6} 0 0 {:.6} {:.4} {:.4} cm /{xobj_name} Do Q",
-                    clip_x,
-                    clip_y,
-                    cell_w,
-                    cell_h,
-                    -scale,
-                    -scale,
-                    px0 + w,
-                    py0 + h
-                );
-            } else {
-                let _ = writeln!(
-                    ops,
-                    "q {:.4} {:.4} {:.4} {:.4} re W n {:.6} 0 0 {:.6} {:.4} {:.4} cm /{xobj_name} Do Q",
-                    clip_x, clip_y, cell_w, cell_h, scale, scale, px0, py0
-                );
             }
         }
 
         // Vector print marks (fold ticks, trim corner ticks, spine bounds, stepped collation, sewing stations).
+        // Use reference placed dimensions (`ref_placed_w/h`) so mixed-page-size PDFs keep consistent marks.
         if draw_print_marks(
-            &mut ops, spec, side, num_sigs, sheet_w, sheet_h, cell_w, cell_h, avail_w, avail_h,
-            margin_pt, placed_w, placed_h,
+            &mut ops,
+            spec,
+            side,
+            num_sigs,
+            ref_placed_w / MM_TO_PT,
+            ref_placed_h / MM_TO_PT,
         ) {
             any_trim_marks_drawn = true;
         }
@@ -2105,11 +2200,7 @@ pub fn impose_loaded_pdf_with_options(
     warnings.extend(page_warnings);
     if spec.scaling_mode == ScalingMode::Original && final_scale < 0.999 {
         let (sw, sh) = scaled_src_dims.unwrap_or((0.0, 0.0));
-        let cell_desc = match spec.format {
-            ImpositionFormat::Folio => "half of sheet",
-            ImpositionFormat::Quarto => "quarter of sheet (Quarto 2×2)",
-            ImpositionFormat::Octavo => "eighth of sheet (Octavo 4×2)",
-        };
+        let cell_desc = spec.format.layout().cell_desc_short;
         warnings.push(format!(
             "source pages ({sw:.1}×{sh:.1} mm) exceed {cell_desc} ({avail_w_mm:.1}×{avail_h_mm:.1} mm) and were scaled down to {:.2}%; adjust trim, sheet size, or switch Scaling to Fit",
             final_scale * 100.0
@@ -2749,17 +2840,18 @@ fn placement_matrix(
         _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
     };
     let scaled = turn.map(|v| v * scale);
+    let clean = |v: f64| if v == 0.0 { 0.0 } else { v };
     if rotate_180 {
         [
-            -scaled[0],
-            -scaled[1],
-            -scaled[2],
-            -scaled[3],
-            placed_w - scaled[4],
-            placed_h - scaled[5],
+            clean(-scaled[0]),
+            clean(-scaled[1]),
+            clean(-scaled[2]),
+            clean(-scaled[3]),
+            clean(placed_w - scaled[4]),
+            clean(placed_h - scaled[5]),
         ]
     } else {
-        scaled
+        scaled.map(clean)
     }
 }
 
@@ -2784,54 +2876,1025 @@ fn compute_placement_scale(
 
 /// Returns the X coordinate of the signature's primary outer spine fold on the bottom row.
 fn primary_spine_fold_x(spec: &ImpositionSpec, sheet_w: f64) -> f64 {
-    match spec.format {
-        ImpositionFormat::Folio | ImpositionFormat::Quarto => sheet_w * 0.5,
-        ImpositionFormat::Octavo => match spec.page_direction {
-            PageDirection::Ltr => sheet_w * 0.75,
-            PageDirection::Rtl => sheet_w * 0.25,
-        },
-    }
+    sheet_w * spec.format.layout().primary_spine_frac(spec.page_direction)
 }
 
-/// Computes the trimmed vertical `[bot_y, top_y]` bounds of a placed page in `row`.
+/// Computes the unclamped bottom-left `(px0, py0)` placement origin for one cell.
+/// Unit-agnostic (points or millimetres as long as every length shares the same unit) and shared
+/// identically by PDF page placement and `compute_sheet_geometry` so preview and PDF cannot drift.
+#[allow(clippy::too_many_arguments)]
+fn cell_origin(
+    spec: &ImpositionSpec,
+    col: usize,
+    row: usize,
+    rows: usize,
+    cell_w: f64,
+    cell_h: f64,
+    avail_w: f64,
+    avail_h: f64,
+    margin: f64,
+    placed_w: f64,
+    placed_h: f64,
+    creep: f64,
+) -> (f64, f64) {
+    let pair = col / 2;
+    let pair_fold_x = (2 * pair + 1) as f64 * cell_w;
+    let is_left_of_spine = col.is_multiple_of(2);
+    let safe_x0 = if is_left_of_spine {
+        pair_fold_x - avail_w
+    } else {
+        pair_fold_x
+    };
+    let px0 = match spec.page_positioning {
+        PagePositioning::SpineAligned => {
+            if is_left_of_spine {
+                pair_fold_x - placed_w + creep
+            } else {
+                pair_fold_x - creep
+            }
+        }
+        PagePositioning::Centered => {
+            let base = safe_x0 + (avail_w - placed_w) * 0.5;
+            if is_left_of_spine {
+                base + creep
+            } else {
+                base - creep
+            }
+        }
+    };
+    let py0 = if rows == 1 {
+        margin + (avail_h - placed_h) * 0.5
+    } else if spec.page_positioning == PagePositioning::Centered {
+        let safe_y0 = if row == 0 {
+            margin
+        } else {
+            row as f64 * cell_h
+        };
+        safe_y0 + (avail_h - placed_h) * 0.5
+    } else {
+        let pair_mid_y = (2 * (row / 2) + 1) as f64 * cell_h;
+        if row.is_multiple_of(2) {
+            pair_mid_y - placed_h
+        } else {
+            pair_mid_y
+        }
+    };
+    (px0, py0)
+}
+
+/// Computes the sheet-clamped vertical `[bot_y, top_y]` bounds of a placed page in `row` for print marks.
+/// Works identically in points or millimetres as long as `cell_h`, `avail_h`, `margin`, and `placed_h`
+/// share the same unit.
 fn placed_row_vertical_span(
     spec: &ImpositionSpec,
     row: usize,
     rows: usize,
     cell_h: f64,
     avail_h: f64,
-    margin_pt: f64,
+    margin: f64,
     placed_h: f64,
 ) -> (f64, f64) {
-    if rows == 1 {
-        let bot = (margin_pt + (avail_h - placed_h) * 0.5).max(0.0);
-        (bot, (bot + placed_h).min(cell_h))
-    } else if spec.page_positioning == PagePositioning::Centered {
-        let safe_y0 = if row == 0 { margin_pt } else { cell_h };
-        let bot = (safe_y0 + (avail_h - placed_h) * 0.5).max(0.0);
-        (bot, (bot + placed_h).min(cell_h * 2.0))
-    } else if row == 0 {
-        ((cell_h - placed_h).max(0.0), cell_h)
-    } else {
-        (cell_h, (cell_h + placed_h).min(cell_h * 2.0))
+    let sheet_h = cell_h * rows as f64;
+    let (_, raw_bot) = cell_origin(
+        spec, 0, row, rows, 0.0, cell_h, 0.0, avail_h, margin, 0.0, placed_h, 0.0,
+    );
+    let bot = raw_bot.max(0.0);
+    let top = (raw_bot + placed_h).min(sheet_h);
+    (bot, top)
+}
+
+/// Vector stroke segment in sheet millimetres (PDF origin bottom-left, +Y up).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarkLine {
+    pub x1: f64,
+    pub y1: f64,
+    pub x2: f64,
+    pub y2: f64,
+    /// Stroke width in PDF points.
+    pub width_pt: f64,
+    /// Whether the PDF applies `mark_line_style` dashing to this stroke.
+    pub styled: bool,
+}
+
+/// Filled rectangle in sheet millimetres (PDF origin bottom-left, +Y up).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarkBox {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// Complete vector print-mark geometry for one sheet side, shared identically by the PDF imposer
+/// and the Studio sheet preview.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SheetMarksGeometry {
+    pub fold: Vec<MarkLine>,
+    pub trim: Vec<MarkLine>,
+    pub spine_bounds: Vec<MarkLine>,
+    pub collation: Vec<MarkBox>,
+    pub sewing_lines: Vec<MarkLine>,
+    pub sewing_dots: Vec<MarkBox>,
+}
+
+/// One placed cell on an imposed sheet side in millimetres (PDF bottom-left origin).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlacedCellGeometry {
+    pub col: usize,
+    pub row: usize,
+    pub rotate_180: bool,
+    /// `source_rotation` turn of this page (`-1` = 90° CCW, `0` = upright, `1` = 90° CW).
+    pub quarter_turn: i8,
+    /// 1-based page number within the signature.
+    pub label: usize,
+    /// Placed page rectangle, already clipped to its cell.
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// Full sheet-side geometry returned to the Studio preview (exact mirror of what `impose_pdf` draws).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SheetGeometry {
+    pub sheet_w: f64,
+    pub sheet_h: f64,
+    pub cols: usize,
+    pub rows: usize,
+    pub margin: f64,
+    pub cells: Vec<PlacedCellGeometry>,
+    /// Whole side is turned 180° in the PDF (`back_needs_180_rotation`).
+    pub rotate_180: bool,
+    pub off_x: f64,
+    pub off_y: f64,
+    pub vertical_folds: Vec<f64>,
+    pub horizontal_folds: Vec<f64>,
+    pub marks: SheetMarksGeometry,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedTokenKind {
+    Front,
+    Back,
+    Gap,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedToken {
+    pub kind: FeedTokenKind,
+    pub n: isize,
+}
+
+/// Suggested 90° turn for an imported PDF whose pages lie cross-grain against the sheet cell.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct SourceTurnSuggestion {
+    pub scale: f64,
+    pub turned_scale: f64,
+}
+
+/// Lightweight engine-computed imposition metrics embedded in `VolumeSettingsView` and
+/// `ImpositionPreviewResult` so UI controls never duplicate Rust geometry or bindery math.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImpositionSummary {
+    pub pages_per_sheet: usize,
+    pub spine_fold_layers: usize,
+    pub max_sewing_stations: usize,
+    pub back_needs_180: bool,
+    pub centerfold_is_back: bool,
+    /// True when placed pages leave less than `trim_min_margin_mm` to the sheet edge, so corner
+    /// trim marks would be omitted if `trim_marks` is enabled.
+    pub trim_suppressed: bool,
+    pub trim_clearance_mm: f64,
+    pub trim_min_margin_mm: f64,
+    pub suggested_creep_mm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_turn_suggestion: Option<SourceTurnSuggestion>,
+}
+
+/// Stateless query describing which sheet side and book context to preview.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ImpositionPreviewQuery {
+    #[serde(default)]
+    pub is_back: bool,
+    #[serde(default)]
+    pub sheet_in_sig: usize,
+    #[serde(default)]
+    pub sig_index: usize,
+    #[serde(default)]
+    pub logical_pages: Option<usize>,
+    #[serde(default)]
+    pub source_page_w_mm: Option<f64>,
+    #[serde(default)]
+    pub source_page_h_mm: Option<f64>,
+    #[serde(default)]
+    pub upright_source: bool,
+    #[serde(default)]
+    pub caliper_mm: Option<f64>,
+    #[serde(default)]
+    pub include_registration_front: bool,
+}
+
+/// Single-source-of-truth imposition preview payload returned by Rust to the Studio UI.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImpositionPreviewResult {
+    pub sheet: SheetGeometry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_front: Option<SheetGeometry>,
+    pub plan: SignaturePlan,
+    pub feed_order: Vec<FeedToken>,
+    pub summary: ImpositionSummary,
+}
+
+/// Suggested creep (mm) to align fore-edges of the largest signature: every inner sheet wraps
+/// the paper layers outside it, pushing out by roughly one leaf caliper per wrapped spine layer.
+pub fn suggested_creep_mm(
+    caliper_mm: f64,
+    max_sheets_in_sig: usize,
+    format: ImpositionFormat,
+) -> f64 {
+    if max_sheets_in_sig <= 1 || !caliper_mm.is_finite() || caliper_mm <= 0.0 {
+        return 0.0;
+    }
+    let raw = caliper_mm * (max_sheets_in_sig - 1) as f64 * format.spine_fold_layers() as f64;
+    ((raw * 20.0).round() / 20.0).min(15.0)
+}
+
+/// Summarizes the printer feed sequence for `total_sheets` physical sheets under `spec.duplex_mode`.
+/// Always runs in O(1) time and memory regardless of `total_sheets`.
+pub fn compute_feed_order(spec: &ImpositionSpec, total_sheets: usize) -> Vec<FeedToken> {
+    let total = total_sheets.max(1);
+    let reverse = spec.reverse_manual_backs;
+    let run = |kind: FeedTokenKind, descending: bool| -> Vec<FeedToken> {
+        if total <= 4 {
+            return if descending {
+                (1..=total)
+                    .rev()
+                    .map(|n| FeedToken {
+                        kind,
+                        n: n as isize,
+                    })
+                    .collect()
+            } else {
+                (1..=total)
+                    .map(|n| FeedToken {
+                        kind,
+                        n: n as isize,
+                    })
+                    .collect()
+            };
+        }
+        let (first, second, last) = if descending {
+            (total as isize, (total - 1) as isize, 1isize)
+        } else {
+            (1isize, 2isize, total as isize)
+        };
+        vec![
+            FeedToken { kind, n: first },
+            FeedToken { kind, n: second },
+            FeedToken {
+                kind: FeedTokenKind::Gap,
+                n: 0,
+            },
+            FeedToken { kind, n: last },
+        ]
+    };
+    match spec.duplex_mode {
+        DuplexMode::FrontsOnly => run(FeedTokenKind::Front, false),
+        DuplexMode::BacksOnly => run(FeedTokenKind::Back, reverse),
+        DuplexMode::ManualDuplex => {
+            let mut out = run(FeedTokenKind::Front, false);
+            out.push(FeedToken {
+                kind: FeedTokenKind::Gap,
+                n: -1,
+            });
+            out.extend(run(FeedTokenKind::Back, reverse));
+            out
+        }
+        DuplexMode::Duplex => {
+            let mut out = Vec::new();
+            for i in 1..=total.min(3) as isize {
+                out.push(FeedToken {
+                    kind: FeedTokenKind::Front,
+                    n: i,
+                });
+                out.push(FeedToken {
+                    kind: FeedTokenKind::Back,
+                    n: i,
+                });
+            }
+            if total > 3 {
+                out.push(FeedToken {
+                    kind: FeedTokenKind::Gap,
+                    n: 0,
+                });
+            }
+            out
+        }
     }
 }
 
+/// Computes `ImpositionSummary` for a volume or preview without generating a full PDF.
+pub fn compute_imposition_summary(
+    spec: &ImpositionSpec,
+    source_page_mm: Option<(f64, f64)>,
+    upright_source: bool,
+    caliper_mm: f64,
+    max_sheets_in_sig: usize,
+) -> ImpositionSummary {
+    let layout = spec.format.layout();
+    let (avail_w, avail_h) = spec.cell_available_mm();
+    let (src_w, src_h) = match source_page_mm {
+        Some((w, h)) => {
+            if upright_source {
+                (w, h)
+            } else {
+                spec.placed_source_dims(w, h)
+            }
+        }
+        None => (avail_w, avail_h),
+    };
+    let scale = compute_placement_scale(
+        src_w * MM_TO_PT,
+        src_h * MM_TO_PT,
+        avail_w * MM_TO_PT,
+        avail_h * MM_TO_PT,
+        spec.scaling_mode,
+    );
+    let placed_w = src_w * scale;
+    let placed_h = src_h * scale;
+    let (_, _, _, _, trim_room, trim_clearance_mm) =
+        compute_trim_bounds_mm(spec, placed_w, placed_h);
+
+    // Suggest a 90° source rotation for imported PDFs whose pages lie cross-grain against the cell.
+    let source_turn_suggestion = if !upright_source && spec.source_rotation == SourceRotation::None
+    {
+        source_page_mm.and_then(|(pw, ph)| {
+            let turned_scale = compute_placement_scale(
+                ph * MM_TO_PT,
+                pw * MM_TO_PT,
+                avail_w * MM_TO_PT,
+                avail_h * MM_TO_PT,
+                spec.scaling_mode,
+            );
+            let page_landscape = pw > ph;
+            let cell_landscape = avail_w > avail_h;
+            if page_landscape != cell_landscape && scale < 0.999 && turned_scale > scale + 0.005 {
+                Some(SourceTurnSuggestion {
+                    scale,
+                    turned_scale,
+                })
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
+    ImpositionSummary {
+        pages_per_sheet: layout.pages_per_sheet,
+        spine_fold_layers: layout.spine_fold_layers,
+        max_sewing_stations: MAX_SEWING_STATIONS,
+        back_needs_180: spec.back_needs_180_rotation(),
+        centerfold_is_back: layout.centerfold_is_back,
+        trim_suppressed: !trim_room,
+        trim_clearance_mm,
+        trim_min_margin_mm: TRIM_MIN_MARGIN_MM,
+        suggested_creep_mm: suggested_creep_mm(caliper_mm, max_sheets_in_sig, spec.format),
+        source_turn_suggestion,
+    }
+}
+
+/// Computes `(left_x, right_x, bot_y, top_y, has_trim_room, min_clearance_mm)` from placed page
+/// dimensions (mm) using `FoldLayout`. Shared identically by `compute_imposition_summary` and
+/// `compute_sheet_marks_mm`.
+fn compute_trim_bounds_mm(
+    spec: &ImpositionSpec,
+    placed_w_mm: f64,
+    placed_h_mm: f64,
+) -> (f64, f64, f64, f64, bool, f64) {
+    let layout = spec.format.layout();
+    let sheet_w = spec.sheet_width_mm;
+    let sheet_h = spec.sheet_height_mm;
+    let rows = layout.rows;
+    let cell_h = sheet_h / rows as f64;
+    let margin = spec.sheet_margin_mm.max(0.0);
+    let (avail_w, avail_h) = spec.cell_available_mm();
+
+    let (left_x, right_x) = match spec.page_positioning {
+        PagePositioning::SpineAligned => {
+            let left_fold = sheet_w * layout.spine_fold_fracs[0];
+            let right_fold = sheet_w * layout.spine_fold_fracs[layout.spine_fold_fracs.len() - 1];
+            (
+                (left_fold - placed_w_mm).max(0.0),
+                (right_fold + placed_w_mm).min(sheet_w),
+            )
+        }
+        PagePositioning::Centered => {
+            let pad = (avail_w - placed_w_mm) * 0.5;
+            (
+                (margin + pad).max(0.0),
+                (sheet_w - margin - pad).min(sheet_w),
+            )
+        }
+    };
+    let (bot_y, _) = placed_row_vertical_span(spec, 0, rows, cell_h, avail_h, margin, placed_h_mm);
+    let (_, top_y) =
+        placed_row_vertical_span(spec, rows - 1, rows, cell_h, avail_h, margin, placed_h_mm);
+    let clearance = left_x.min(bot_y).max(0.0);
+    let trim_room = left_x >= TRIM_MIN_MARGIN_MM && bot_y >= TRIM_MIN_MARGIN_MM;
+    (left_x, right_x, bot_y, top_y, trim_room, clearance)
+}
+
+/// Computes all vector print-mark primitives in sheet millimetres (PDF bottom-left origin).
+/// Shared as the single source of truth between PDF rendering (`draw_print_marks`) and Studio preview.
 #[allow(clippy::too_many_arguments)]
+fn compute_sheet_marks_mm(
+    spec: &ImpositionSpec,
+    is_back: bool,
+    sig_index: usize,
+    sheet_in_sig: usize,
+    sheets_in_sig: usize,
+    num_sigs: usize,
+    placed_w_mm: f64,
+    placed_h_mm: f64,
+) -> (SheetMarksGeometry, bool, f64) {
+    let layout = spec.format.layout();
+    let sheet_w = spec.sheet_width_mm;
+    let sheet_h = spec.sheet_height_mm;
+    let rows = layout.rows;
+    let cell_h = sheet_h / rows as f64;
+    let margin = spec.sheet_margin_mm.max(0.0);
+    let (_avail_w, avail_h) = spec.cell_available_mm();
+    let primary_fold_x = primary_spine_fold_x(spec, sheet_w);
+
+    let line = |x1: f64, y1: f64, x2: f64, y2: f64, width_pt: f64, styled: bool| MarkLine {
+        x1,
+        y1,
+        x2,
+        y2,
+        width_pt,
+        styled,
+    };
+
+    let mut marks = SheetMarksGeometry::default();
+
+    if spec.fold_marks {
+        let inset = 5.5;
+        let len = 5.0;
+        for &frac in layout.vertical_fold_fracs {
+            let fx = sheet_w * frac;
+            marks
+                .fold
+                .push(line(fx, inset, fx, inset + len, 0.25, true));
+            marks.fold.push(line(
+                fx,
+                sheet_h - inset - len,
+                fx,
+                sheet_h - inset,
+                0.25,
+                true,
+            ));
+        }
+        for &hfrac in layout.horizontal_fold_fracs {
+            let fy = sheet_h * hfrac;
+            marks
+                .fold
+                .push(line(inset, fy, inset + len, fy, 0.25, true));
+            marks.fold.push(line(
+                sheet_w - inset - len,
+                fy,
+                sheet_w - inset,
+                fy,
+                0.25,
+                true,
+            ));
+            let cross = 2.5;
+            for &vfrac in layout.vertical_fold_fracs {
+                let fx = sheet_w * vfrac;
+                marks
+                    .fold
+                    .push(line(fx - cross, fy, fx + cross, fy, 0.25, true));
+                marks
+                    .fold
+                    .push(line(fx, fy - cross, fx, fy + cross, 0.25, true));
+            }
+        }
+    }
+
+    let (left_x, right_x, bot_y, top_y, trim_room, trim_clearance_mm) =
+        compute_trim_bounds_mm(spec, placed_w_mm, placed_h_mm);
+
+    if spec.trim_marks && trim_room {
+        let gap = 1.5;
+        let len = 3.5;
+        let mut draw_corner = |cx: f64, cy: f64, sx: f64, sy: f64| {
+            let hx0 = (cx + sx * gap).clamp(0.0, sheet_w);
+            let hx1 = (cx + sx * (gap + len)).clamp(0.0, sheet_w);
+            let vy0 = (cy + sy * gap).clamp(0.0, sheet_h);
+            let vy1 = (cy + sy * (gap + len)).clamp(0.0, sheet_h);
+            marks.trim.push(line(hx0, cy, hx1, cy, 0.25, true));
+            marks.trim.push(line(cx, vy0, cx, vy1, 0.25, true));
+        };
+        draw_corner(left_x, bot_y, -1.0, -1.0);
+        draw_corner(right_x, bot_y, 1.0, -1.0);
+        draw_corner(left_x, top_y, -1.0, 1.0);
+        draw_corner(right_x, top_y, 1.0, 1.0);
+    }
+
+    let outer_front = !is_back && sheet_in_sig == 0;
+    let (seg_bot, seg_top) =
+        placed_row_vertical_span(spec, 0, rows, cell_h, avail_h, margin, placed_h_mm);
+
+    if spec.spine_bounds_marks && outer_front {
+        let half_tick = 2.2;
+        let dead_zone = 4.5;
+        if seg_bot >= dead_zone && seg_bot <= sheet_h - dead_zone {
+            marks.spine_bounds.push(line(
+                primary_fold_x - half_tick,
+                seg_bot,
+                primary_fold_x + half_tick,
+                seg_bot,
+                0.4,
+                true,
+            ));
+        }
+        if seg_top >= dead_zone && seg_top <= sheet_h - dead_zone {
+            let hits_hfold = spec.fold_marks
+                && layout
+                    .horizontal_fold_fracs
+                    .iter()
+                    .any(|&hf| (seg_top - sheet_h * hf).abs() * MM_TO_PT < 1.0);
+            if hits_hfold {
+                let inner_gap = 3.2;
+                let outer_end = 5.4;
+                marks.spine_bounds.push(line(
+                    primary_fold_x - outer_end,
+                    seg_top,
+                    primary_fold_x - inner_gap,
+                    seg_top,
+                    0.4,
+                    true,
+                ));
+                marks.spine_bounds.push(line(
+                    primary_fold_x + inner_gap,
+                    seg_top,
+                    primary_fold_x + outer_end,
+                    seg_top,
+                    0.4,
+                    true,
+                ));
+            } else {
+                marks.spine_bounds.push(line(
+                    primary_fold_x - half_tick,
+                    seg_top,
+                    primary_fold_x + half_tick,
+                    seg_top,
+                    0.4,
+                    true,
+                ));
+            }
+        }
+    }
+
+    if spec.collation_marks && outer_front {
+        let seg_h = (seg_top - seg_bot).max(12.0);
+        let mark_w = 1.4;
+        let pad = 22.0f64.min(seg_h * 0.16);
+        let total_span = (seg_h - 2.0 * pad).max(8.0);
+        let raw_step = if num_sigs > 1 {
+            (total_span / num_sigs as f64).min(6.0)
+        } else {
+            6.0
+        };
+        let mark_h = 4.0f64.min((raw_step * 0.72).max(1.0));
+        let usable = (total_span - mark_h).max(mark_h);
+        let step = if num_sigs > 1 {
+            (usable / (num_sigs - 1) as f64).min(6.0)
+        } else {
+            0.0
+        };
+        let y_top = seg_top - pad - (sig_index as f64) * step;
+        let y_bot = (y_top - mark_h).max(seg_bot + pad);
+        marks.collation.push(MarkBox {
+            x: primary_fold_x - mark_w * 0.5,
+            y: y_bot,
+            w: mark_w,
+            h: y_top - y_bot,
+        });
+    }
+
+    if spec.sewing_marks.mode != SewingMarksMode::None {
+        let is_innermost = sheet_in_sig + 1 == sheets_in_sig;
+        let mut segments: Vec<(f64, f64, f64)> = Vec::new();
+        match spec.sewing_marks.mode {
+            SewingMarksMode::None => {}
+            SewingMarksMode::SpineOutside => {
+                if outer_front {
+                    segments.push((primary_fold_x, seg_bot, seg_top));
+                }
+            }
+            SewingMarksMode::SignatureCenter => {
+                if is_back == layout.centerfold_is_back && is_innermost {
+                    let (b, t) = placed_row_vertical_span(
+                        spec,
+                        layout.centerfold_row,
+                        rows,
+                        cell_h,
+                        avail_h,
+                        margin,
+                        placed_h_mm,
+                    );
+                    segments.push((primary_fold_x, b, t));
+                }
+            }
+            SewingMarksMode::AllFolios => {
+                if !is_back {
+                    for r in 0..rows {
+                        let (b, t) = placed_row_vertical_span(
+                            spec,
+                            r,
+                            rows,
+                            cell_h,
+                            avail_h,
+                            margin,
+                            placed_h_mm,
+                        );
+                        for &frac in layout.spine_fold_fracs {
+                            segments.push((sheet_w * frac, b, t));
+                        }
+                    }
+                }
+            }
+        }
+
+        let stations = spec.sewing_marks.stations.clamp(2, MAX_SEWING_STATIONS);
+        let pt_in_mm = 1.0 / MM_TO_PT;
+        for (fx, sbot, stop) in segments {
+            let seg_h = stop - sbot;
+            if seg_h < 8.0 {
+                continue;
+            }
+            let end_inset = spec.sewing_marks.margin_mm.min(seg_h * 0.35);
+            let span = (seg_h - 2.0 * end_inset).max(pt_in_mm);
+            let step = span / (stations - 1) as f64;
+            let half_tape = (spec.sewing_marks.tape_width_mm * 0.5).min(step * 0.40);
+
+            let mut ys = Vec::with_capacity(stations * 2);
+            for i in 0..stations {
+                let cy = sbot + end_inset + step * i as f64;
+                let is_kettle = i == 0 || i + 1 == stations;
+                if !is_kettle && half_tape > 0.4 * pt_in_mm {
+                    ys.push(cy - half_tape);
+                    ys.push(cy + half_tape);
+                } else {
+                    ys.push(cy);
+                }
+            }
+
+            for y in ys {
+                match spec.sewing_marks.style {
+                    SewingMarkStyle::Crosshair => {
+                        marks
+                            .sewing_lines
+                            .push(line(fx - 1.4, y, fx + 1.4, y, 0.35, false));
+                        marks.sewing_dots.push(MarkBox {
+                            x: fx - 0.42,
+                            y: y - 0.42,
+                            w: 0.84,
+                            h: 0.84,
+                        });
+                    }
+                    SewingMarkStyle::Tick => {
+                        marks
+                            .sewing_lines
+                            .push(line(fx - 1.15, y, fx + 1.15, y, 0.3, false));
+                    }
+                    SewingMarkStyle::MicroDot => {
+                        marks.sewing_dots.push(MarkBox {
+                            x: fx - 0.28,
+                            y: y - 0.28,
+                            w: 0.56,
+                            h: 0.56,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    (marks, trim_room, trim_clearance_mm)
+}
+
+/// Computes the exact `SheetGeometry` for a single sheet side in millimetres.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_sheet_geometry(
+    spec: &ImpositionSpec,
+    is_back: bool,
+    sheet_in_sig: usize,
+    sheets_in_sig: usize,
+    max_sheets_in_sig: usize,
+    sig_index: usize,
+    num_sigs: usize,
+    source_page_mm: Option<(f64, f64)>,
+    upright_source: bool,
+    source_page_of: Option<&dyn Fn(usize) -> Option<usize>>,
+) -> SheetGeometry {
+    let layout = spec.format.layout();
+    let sheet_w = spec.sheet_width_mm;
+    let sheet_h = spec.sheet_height_mm;
+    let cols = layout.cols;
+    let rows = layout.rows;
+    let cell_w = sheet_w / cols as f64;
+    let cell_h = sheet_h / rows as f64;
+    let margin = spec.sheet_margin_mm.max(0.0);
+    let (avail_w, avail_h) = spec.cell_available_mm();
+
+    let effective_rotation = if upright_source {
+        SourceRotation::None
+    } else {
+        spec.source_rotation
+    };
+    let (src_w, src_h) = match source_page_mm {
+        Some((w, h)) => {
+            if effective_rotation == SourceRotation::None {
+                (w, h)
+            } else {
+                (h, w)
+            }
+        }
+        None => (avail_w, avail_h),
+    };
+    let scale = compute_placement_scale(
+        src_w * MM_TO_PT,
+        src_h * MM_TO_PT,
+        avail_w * MM_TO_PT,
+        avail_h * MM_TO_PT,
+        spec.scaling_mode,
+    );
+    let placed_w = src_w * scale;
+    let placed_h = src_h * scale;
+
+    let sheets_in_sig = sheets_in_sig.max(1);
+    let sheet_in_sig = sheet_in_sig.min(sheets_in_sig - 1);
+    let max_sheets_in_sig = max_sheets_in_sig.max(sheets_in_sig);
+    let creep_step = if max_sheets_in_sig > 1 {
+        spec.creep_mm / (max_sheets_in_sig - 1) as f64
+    } else {
+        0.0
+    };
+    let creep = creep_step * sheet_in_sig as f64;
+
+    let sig_pages = sheets_in_sig * layout.pages_per_sheet;
+    let side_cells = build_side_cells_from_layout(
+        layout,
+        spec.page_direction,
+        sig_pages,
+        sheet_in_sig,
+        is_back,
+        Some,
+    );
+
+    let cells = side_cells
+        .into_iter()
+        .map(|c| {
+            let sig_page_1based = c.page.unwrap_or(0) + 1;
+            let (px0, py0) = cell_origin(
+                spec, c.col, c.row, rows, cell_w, cell_h, avail_w, avail_h, margin, placed_w,
+                placed_h, creep,
+            );
+            let clip_x0 = c.col as f64 * cell_w;
+            let clip_y0 = c.row as f64 * cell_h;
+            let x0 = px0.max(clip_x0);
+            let y0 = py0.max(clip_y0);
+            let x1 = (px0 + placed_w).min(clip_x0 + cell_w);
+            let y1 = (py0 + placed_h).min(clip_y0 + cell_h);
+            let src_page = source_page_of
+                .and_then(|f| f(sig_page_1based))
+                .unwrap_or(sig_page_1based);
+            PlacedCellGeometry {
+                col: c.col,
+                row: c.row,
+                rotate_180: c.rotate_180,
+                quarter_turn: effective_rotation.quarter_turns_for_page(src_page),
+                label: sig_page_1based,
+                x: x0,
+                y: y0,
+                w: (x1 - x0).max(0.0),
+                h: (y1 - y0).max(0.0),
+            }
+        })
+        .collect();
+
+    let (marks, _, _) = compute_sheet_marks_mm(
+        spec,
+        is_back,
+        sig_index,
+        sheet_in_sig,
+        sheets_in_sig,
+        num_sigs.max(1),
+        placed_w,
+        placed_h,
+    );
+
+    let vertical_folds: Vec<f64> = layout
+        .vertical_fold_fracs
+        .iter()
+        .map(|&f| sheet_w * f)
+        .collect();
+    let horizontal_folds: Vec<f64> = layout
+        .horizontal_fold_fracs
+        .iter()
+        .map(|&f| sheet_h * f)
+        .collect();
+
+    SheetGeometry {
+        sheet_w,
+        sheet_h,
+        cols,
+        rows,
+        margin,
+        cells,
+        rotate_180: is_back && spec.back_needs_180_rotation(),
+        off_x: if is_back { spec.back_offset_x_mm } else { 0.0 },
+        off_y: if is_back { spec.back_offset_y_mm } else { 0.0 },
+        vertical_folds,
+        horizontal_folds,
+        marks,
+    }
+}
+
+/// Computes the complete, single-source-of-truth imposition preview payload for the Studio UI.
+/// Validates `spec` and bounds `query` so malformed or extreme inputs fail cleanly without
+/// panicking or exhausting memory.
+pub fn preview_imposition(
+    spec: &ImpositionSpec,
+    query: &ImpositionPreviewQuery,
+) -> Result<ImpositionPreviewResult, String> {
+    spec.validate()?;
+
+    if let Some(total) = query.logical_pages
+        && total > MAX_PREVIEW_LOGICAL_PAGES
+    {
+        return Err(format!(
+            "logical_pages exceeds preview limit of {MAX_PREVIEW_LOGICAL_PAGES} (got {total})"
+        ));
+    }
+    if let Some(w) = query.source_page_w_mm
+        && (!w.is_finite() || !(1.0..=5000.0).contains(&w))
+    {
+        return Err(format!(
+            "source_page_w_mm must be between 1 and 5000 mm (got {w})"
+        ));
+    }
+    if let Some(h) = query.source_page_h_mm
+        && (!h.is_finite() || !(1.0..=5000.0).contains(&h))
+    {
+        return Err(format!(
+            "source_page_h_mm must be between 1 and 5000 mm (got {h})"
+        ));
+    }
+    if let Some(c) = query.caliper_mm
+        && (!c.is_finite() || !(0.01..=2.0).contains(&c))
+    {
+        return Err(format!(
+            "caliper_mm must be between 0.01 and 2 mm (got {c})"
+        ));
+    }
+
+    let source_page_mm = match (query.source_page_w_mm, query.source_page_h_mm) {
+        (Some(w), Some(h)) => Some((w, h)),
+        _ => None,
+    };
+
+    let raw_pages = query.logical_pages;
+    let selected_pages = match (spec.page_range.as_deref(), raw_pages) {
+        (Some(raw), Some(total)) if !raw.trim().is_empty() && total > 0 => {
+            parse_page_range(raw, total).ok()
+        }
+        _ => None,
+    };
+
+    let plan = match raw_pages {
+        Some(total) if total > 0 => plan_signatures_for_document(total, spec),
+        _ => {
+            let fallback_sheets = spec.sheets_per_signature.clamp(1, MAX_SHEETS_PER_SIGNATURE);
+            let pps = spec.format.pages_per_sheet();
+            SignaturePlan {
+                logical_pages: 0,
+                padded_pages: fallback_sheets * pps,
+                blank_pages: fallback_sheets * pps,
+                pages_per_sheet: pps,
+                front_flyleaf_pages: spec.front_flyleaves.min(MAX_FLYLEAVES) * 2,
+                back_flyleaf_pages: spec.back_flyleaves.min(MAX_FLYLEAVES) * 2,
+                leading_blank_pages: 0,
+                trailing_blank_pages: fallback_sheets * pps,
+                total_sheets: fallback_sheets,
+                sheets_per_sig: vec![fallback_sheets],
+            }
+        }
+    };
+
+    let num_sigs = plan.sheets_per_sig.len().max(1);
+    let sig_index = query.sig_index.min(num_sigs - 1);
+    let sheets_in_sig = plan
+        .sheets_per_sig
+        .get(sig_index)
+        .copied()
+        .unwrap_or(1)
+        .max(1);
+    let max_sheets_in_sig = plan
+        .sheets_per_sig
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let sheet_in_sig = query.sheet_in_sig.min(sheets_in_sig - 1);
+
+    let sig_page_offset: usize = plan.sheets_per_sig[..sig_index]
+        .iter()
+        .map(|&k| k * plan.pages_per_sheet)
+        .sum();
+    let content_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
+    let content_end = content_start + plan.logical_pages;
+
+    let resolve_source_page = |sig_page_1based: usize| -> Option<usize> {
+        let global = sig_page_offset + sig_page_1based.saturating_sub(1);
+        if global < content_start || global >= content_end {
+            return None;
+        }
+        let logical_idx = global - content_start;
+        if let Some(ref sel) = selected_pages {
+            sel.get(logical_idx).map(|&idx| idx + 1)
+        } else {
+            Some(logical_idx + 1)
+        }
+    };
+
+    let source_fn: Option<&dyn Fn(usize) -> Option<usize>> = raw_pages
+        .filter(|&p| p > 0)
+        .map(|_| &resolve_source_page as _);
+
+    let sheet = compute_sheet_geometry(
+        spec,
+        query.is_back,
+        sheet_in_sig,
+        sheets_in_sig,
+        max_sheets_in_sig,
+        sig_index,
+        num_sigs,
+        source_page_mm,
+        query.upright_source,
+        source_fn,
+    );
+
+    let registration_front = if query.include_registration_front {
+        Some(compute_sheet_geometry(
+            spec,
+            false,
+            0,
+            1,
+            1,
+            0,
+            1,
+            source_page_mm,
+            query.upright_source,
+            None,
+        ))
+    } else {
+        None
+    };
+
+    let caliper = query
+        .caliper_mm
+        .unwrap_or(crate::model::DEFAULT_PAPER_CALIPER_MM);
+    let summary = compute_imposition_summary(
+        spec,
+        source_page_mm,
+        query.upright_source,
+        caliper,
+        max_sheets_in_sig,
+    );
+    let feed_order = compute_feed_order(spec, plan.total_sheets);
+
+    Ok(ImpositionPreviewResult {
+        sheet,
+        registration_front,
+        plan,
+        feed_order,
+        summary,
+    })
+}
+
 fn draw_print_marks(
     ops: &mut String,
     spec: &ImpositionSpec,
     side: &SheetSide,
     num_sigs: usize,
-    sheet_w: f64,
-    sheet_h: f64,
-    cell_w: f64,
-    cell_h: f64,
-    avail_w: f64,
-    avail_h: f64,
-    margin_pt: f64,
-    placed_w: f64,
-    placed_h: f64,
+    placed_w_mm: f64,
+    placed_h_mm: f64,
 ) -> bool {
     let want_sewing = spec.sewing_marks.mode != SewingMarksMode::None;
     if !spec.fold_marks
@@ -2843,9 +3906,17 @@ fn draw_print_marks(
         return false;
     }
 
-    let (_, rows) = spec.format.grid_dims();
-    let primary_fold_x = primary_spine_fold_x(spec, sheet_w);
-    let mut drew_trim_marks = false;
+    let (marks, trim_room, _) = compute_sheet_marks_mm(
+        spec,
+        side.is_back,
+        side.sig_index,
+        side.sheet_in_sig,
+        side.sheets_in_sig,
+        num_sigs,
+        placed_w_mm,
+        placed_h_mm,
+    );
+
     let gray = spec.mark_tone.pdf_gray();
     let dash_op = spec.mark_line_style.pdf_dash_op();
     if spec.mark_tone == MarkTone::Black {
@@ -2857,371 +3928,85 @@ fn draw_print_marks(
         );
     }
 
-    if spec.fold_marks {
-        // Place fold hairlines inside laser-printable margins (5.5..10.5 mm from sheet edges),
-        // cleanly outside typical 4-5 mm printer dead zones and safely outside the text block.
-        let inset = 5.5 * MM_TO_PT;
-        let len = 5.0 * MM_TO_PT;
-        let vert_folds: &[f64] = match spec.format {
-            ImpositionFormat::Folio | ImpositionFormat::Quarto => &[sheet_w * 0.5],
-            ImpositionFormat::Octavo => &[sheet_w * 0.25, sheet_w * 0.5, sheet_w * 0.75],
-        };
-        for &fx in vert_folds {
-            let _ = writeln!(
-                ops,
-                "{:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} m {:.3} {:.3} l S",
-                fx,
-                inset,
-                fx,
-                inset + len,
-                fx,
-                sheet_h - inset - len,
-                fx,
-                sheet_h - inset
-            );
-        }
-        if rows == 2 {
-            let fy = sheet_h * 0.5;
-            let _ = writeln!(
-                ops,
-                "{:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} m {:.3} {:.3} l S",
-                inset,
-                fy,
-                inset + len,
-                fy,
-                sheet_w - inset - len,
-                fy,
-                sheet_w - inset,
-                fy
-            );
-            // Subtle center intersection crosshairs where vertical and horizontal folds cross.
-            let cross = 2.5 * MM_TO_PT;
-            for &fx in vert_folds {
-                let _ = writeln!(
-                    ops,
-                    "{:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} m {:.3} {:.3} l S",
-                    fx - cross,
-                    fy,
-                    fx + cross,
-                    fy,
-                    fx,
-                    fy - cross,
-                    fx,
-                    fy + cross
-                );
-            }
-        }
-    }
-
-    if spec.trim_marks {
-        // Emit crisp corner crop marks outside the outer spread/grid perimeter whenever there is
-        // real trim margin (>= 2.5 mm from physical sheet edge).
-        let (left_x, right_x) = match spec.format {
-            ImpositionFormat::Folio | ImpositionFormat::Quarto => {
-                let fx = sheet_w * 0.5;
-                match spec.page_positioning {
-                    PagePositioning::SpineAligned => {
-                        ((fx - placed_w).max(0.0), (fx + placed_w).min(sheet_w))
-                    }
-                    PagePositioning::Centered => {
-                        let pad = (avail_w - placed_w) * 0.5;
-                        (
-                            (margin_pt + pad).max(0.0),
-                            (sheet_w - margin_pt - pad).min(sheet_w),
-                        )
-                    }
-                }
-            }
-            ImpositionFormat::Octavo => {
-                let left_fold = sheet_w * 0.25;
-                let right_fold = sheet_w * 0.75;
-                match spec.page_positioning {
-                    PagePositioning::SpineAligned => (
-                        (left_fold - placed_w).max(0.0),
-                        (right_fold + placed_w).min(sheet_w),
-                    ),
-                    PagePositioning::Centered => {
-                        let pad = (avail_w - placed_w) * 0.5;
-                        (
-                            (margin_pt + pad).max(0.0),
-                            (sheet_w - margin_pt - pad).min(sheet_w),
-                        )
-                    }
-                }
-            }
-        };
-        let (bot_y, _) =
-            placed_row_vertical_span(spec, 0, rows, cell_h, avail_h, margin_pt, placed_h);
-        let (_, top_y) =
-            placed_row_vertical_span(spec, rows - 1, rows, cell_h, avail_h, margin_pt, placed_h);
-        let min_margin = 2.5 * MM_TO_PT;
-        let gap = 1.5 * MM_TO_PT;
-        let len = 3.5 * MM_TO_PT;
-        if left_x >= min_margin && bot_y >= min_margin {
-            drew_trim_marks = true;
-            let mut draw_corner = |cx: f64, cy: f64, sx: f64, sy: f64| {
-                let hx0 = (cx + sx * gap).clamp(0.0, sheet_w);
-                let hx1 = (cx + sx * (gap + len)).clamp(0.0, sheet_w);
-                let vy0 = (cy + sy * gap).clamp(0.0, sheet_h);
-                let vy1 = (cy + sy * (gap + len)).clamp(0.0, sheet_h);
-                let _ = writeln!(
-                    ops,
-                    "{hx0:.3} {cy:.3} m {hx1:.3} {cy:.3} l {cx:.3} {vy0:.3} m {cx:.3} {vy1:.3} l S"
-                );
-            };
-            draw_corner(left_x, bot_y, -1.0, -1.0);
-            draw_corner(right_x, bot_y, 1.0, -1.0);
-            draw_corner(left_x, top_y, -1.0, 1.0);
-            draw_corner(right_x, top_y, 1.0, 1.0);
-        }
-    }
-
-    // Subtle head/tail spine bounds ticks along the outer signature spine.
-    // Keep ticks inside typical laser-printable margins (>= 4.5 mm from sheet edge), and when
-    // the head sits on the Quarto/Octavo midline fold crosshair, draw paired flanking ticks outside
-    // the ±2.5 mm crosshair so both marks stay unmistakably distinct.
-    if spec.spine_bounds_marks && !side.is_back && side.sheet_in_sig == 0 {
-        let (seg_bot, seg_top) =
-            placed_row_vertical_span(spec, 0, rows, cell_h, avail_h, margin_pt, placed_h);
-        let half_tick = 2.2 * MM_TO_PT;
-        let dead_zone = 4.5 * MM_TO_PT;
-        let _ = writeln!(ops, "0.4 w");
-        if seg_bot >= dead_zone && seg_bot <= sheet_h - dead_zone {
-            let _ = writeln!(
-                ops,
-                "{:.3} {:.3} m {:.3} {:.3} l S",
-                primary_fold_x - half_tick,
-                seg_bot,
-                primary_fold_x + half_tick,
-                seg_bot
-            );
-        }
-        if seg_top >= dead_zone && seg_top <= sheet_h - dead_zone {
-            if rows == 2 && spec.fold_marks && (seg_top - sheet_h * 0.5).abs() < 1.0 {
-                let inner_gap = 3.2 * MM_TO_PT;
-                let outer_end = 5.4 * MM_TO_PT;
-                let _ = writeln!(
-                    ops,
-                    "{:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} m {:.3} {:.3} l S",
-                    primary_fold_x - outer_end,
-                    seg_top,
-                    primary_fold_x - inner_gap,
-                    seg_top,
-                    primary_fold_x + inner_gap,
-                    seg_top,
-                    primary_fold_x + outer_end,
-                    seg_top
-                );
+    // Drive stroke width and dash pattern directly from each `MarkLine` so PDF and preview
+    // always reflect the exact same mark primitives.
+    let mut cur_width_pt = 0.25f64;
+    let mut cur_styled = true;
+    fn emit_line(
+        ops: &mut String,
+        l: &MarkLine,
+        dash_op: &str,
+        cur_width_pt: &mut f64,
+        cur_styled: &mut bool,
+    ) {
+        if l.styled != *cur_styled {
+            if l.styled {
+                let _ = writeln!(ops, "{dash_op}");
             } else {
-                let _ = writeln!(
-                    ops,
-                    "{:.3} {:.3} m {:.3} {:.3} l S",
-                    primary_fold_x - half_tick,
-                    seg_top,
-                    primary_fold_x + half_tick,
-                    seg_top
-                );
+                ops.push_str("[] 0 d\n");
             }
+            *cur_styled = l.styled;
         }
-        let _ = writeln!(ops, "0.25 w");
-    }
-
-    // Stepped spine collation mark on the OUTSIDE fold of each signature's outermost sheet (s == 0, front, bottom row).
-    // Automatically scales bar height smoothly for large signature counts so neighboring bars never overlap.
-    if spec.collation_marks && !side.is_back && side.sheet_in_sig == 0 {
-        ops.push_str("[] 0 d\n");
-        let (seg_bot, seg_top) =
-            placed_row_vertical_span(spec, 0, rows, cell_h, avail_h, margin_pt, placed_h);
-        let seg_h = (seg_top - seg_bot).max(12.0 * MM_TO_PT);
-        let mark_w = 1.4 * MM_TO_PT;
-        let pad = (22.0 * MM_TO_PT).min(seg_h * 0.16);
-        let total_span = (seg_h - 2.0 * pad).max(8.0 * MM_TO_PT);
-        let raw_step = if num_sigs > 1 {
-            (total_span / num_sigs as f64).min(6.0 * MM_TO_PT)
-        } else {
-            6.0 * MM_TO_PT
-        };
-        let mark_h = (4.0 * MM_TO_PT).min((raw_step * 0.72).max(1.0 * MM_TO_PT));
-        let usable = (total_span - mark_h).max(mark_h);
-        let step = if num_sigs > 1 {
-            (usable / (num_sigs - 1) as f64).min(6.0 * MM_TO_PT)
-        } else {
-            0.0
-        };
-        let y_top = seg_top - pad - (side.sig_index as f64) * step;
-        let y_bot = (y_top - mark_h).max(seg_bot + pad);
+        if (l.width_pt - *cur_width_pt).abs() > 1e-6 {
+            let _ = writeln!(ops, "{} w", l.width_pt);
+            *cur_width_pt = l.width_pt;
+        }
         let _ = writeln!(
             ops,
-            "{:.3} {:.3} {:.3} {:.3} re f",
-            primary_fold_x - mark_w * 0.5,
-            y_bot,
-            mark_w,
-            mark_h
+            "{:.3} {:.3} m {:.3} {:.3} l S",
+            l.x1 * MM_TO_PT,
+            l.y1 * MM_TO_PT,
+            l.x2 * MM_TO_PT,
+            l.y2 * MM_TO_PT
         );
     }
 
-    // Needle-station & kettle-stitch sewing guides along the spine fold(s).
-    if want_sewing {
-        draw_sewing_marks(
-            ops,
-            spec,
-            side,
-            sheet_w,
-            cell_h,
-            avail_h,
-            margin_pt,
-            placed_h,
-            primary_fold_x,
-        );
+    for l in &marks.fold {
+        emit_line(ops, l, dash_op, &mut cur_width_pt, &mut cur_styled);
+    }
+    for l in &marks.trim {
+        emit_line(ops, l, dash_op, &mut cur_width_pt, &mut cur_styled);
+    }
+    for l in &marks.spine_bounds {
+        emit_line(ops, l, dash_op, &mut cur_width_pt, &mut cur_styled);
+    }
+    if !marks.collation.is_empty() {
+        if cur_styled {
+            ops.push_str("[] 0 d\n");
+            cur_styled = false;
+        }
+        for b in &marks.collation {
+            let _ = writeln!(
+                ops,
+                "{:.3} {:.3} {:.3} {:.3} re f",
+                b.x * MM_TO_PT,
+                b.y * MM_TO_PT,
+                b.w * MM_TO_PT,
+                b.h * MM_TO_PT
+            );
+        }
+    }
+    for l in &marks.sewing_lines {
+        emit_line(ops, l, dash_op, &mut cur_width_pt, &mut cur_styled);
+    }
+    if !marks.sewing_dots.is_empty() {
+        if cur_styled {
+            ops.push_str("[] 0 d\n");
+        }
+        for b in &marks.sewing_dots {
+            let _ = writeln!(
+                ops,
+                "{:.3} {:.3} {:.3} {:.3} re f",
+                b.x * MM_TO_PT,
+                b.y * MM_TO_PT,
+                b.w * MM_TO_PT,
+                b.h * MM_TO_PT
+            );
+        }
     }
 
-    let _ = cell_w; // retained for symmetry across helpers
     ops.push_str("Q\n");
-    drew_trim_marks
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_sewing_marks(
-    ops: &mut String,
-    spec: &ImpositionSpec,
-    side: &SheetSide,
-    sheet_w: f64,
-    cell_h: f64,
-    avail_h: f64,
-    margin_pt: f64,
-    placed_h: f64,
-    primary_fold_x: f64,
-) {
-    let (_, rows) = spec.format.grid_dims();
-    let is_innermost = side.sheet_in_sig + 1 == side.sheets_in_sig;
-
-    // Collect `(fold_x, seg_bot, seg_top)` spine segments to mark on this printed side.
-    let mut segments: Vec<(f64, f64, f64)> = Vec::new();
-    match spec.sewing_marks.mode {
-        SewingMarksMode::None => return,
-        SewingMarksMode::SpineOutside => {
-            if !side.is_back && side.sheet_in_sig == 0 {
-                let (b, t) =
-                    placed_row_vertical_span(spec, 0, rows, cell_h, avail_h, margin_pt, placed_h);
-                segments.push((primary_fold_x, b, t));
-            }
-        }
-        SewingMarksMode::SignatureCenter => {
-            // Exact centerfold valley where the bookbinder pierces with an awl:
-            // - Folio:  innermost sheet BACK, full height at x = W/2
-            // - Quarto: innermost sheet FRONT, top row at x = W/2
-            // - Octavo: innermost sheet FRONT, top row at primary spine fold (3W/4 LTR, W/4 RTL)
-            match spec.format {
-                ImpositionFormat::Folio => {
-                    if side.is_back && is_innermost {
-                        let (b, t) = placed_row_vertical_span(
-                            spec, 0, rows, cell_h, avail_h, margin_pt, placed_h,
-                        );
-                        segments.push((primary_fold_x, b, t));
-                    }
-                }
-                ImpositionFormat::Quarto | ImpositionFormat::Octavo => {
-                    if !side.is_back && is_innermost {
-                        let (b, t) = placed_row_vertical_span(
-                            spec, 1, rows, cell_h, avail_h, margin_pt, placed_h,
-                        );
-                        segments.push((primary_fold_x, b, t));
-                    }
-                }
-            }
-        }
-        SewingMarksMode::AllFolios => {
-            // Draw on every sheet's spine fold (front side so marks stay consistent on each folio).
-            if !side.is_back {
-                let folds: &[f64] = match spec.format {
-                    ImpositionFormat::Folio | ImpositionFormat::Quarto => &[sheet_w * 0.5],
-                    ImpositionFormat::Octavo => &[sheet_w * 0.25, sheet_w * 0.75],
-                };
-                for r in 0..rows {
-                    let (b, t) = placed_row_vertical_span(
-                        spec, r, rows, cell_h, avail_h, margin_pt, placed_h,
-                    );
-                    for &fx in folds {
-                        segments.push((fx, b, t));
-                    }
-                }
-            }
-        }
-    }
-
-    if segments.is_empty() {
-        return;
-    }
-
-    let stations = spec.sewing_marks.stations.clamp(2, MAX_SEWING_STATIONS);
-    let tape_pt = spec.sewing_marks.tape_width_mm * MM_TO_PT;
-    let tick_half = 1.4 * MM_TO_PT;
-    let subtle_tick_half = 1.15 * MM_TO_PT;
-    let dot_r = 0.42 * MM_TO_PT;
-    let micro_dot_r = 0.28 * MM_TO_PT;
-
-    ops.push_str("[] 0 d 0.35 w\n");
-    for (fx, seg_bot, seg_top) in segments {
-        let seg_h = seg_top - seg_bot;
-        if seg_h < 8.0 * MM_TO_PT {
-            continue;
-        }
-        let end_inset = (spec.sewing_marks.margin_mm * MM_TO_PT).min(seg_h * 0.35);
-        let span = (seg_h - 2.0 * end_inset).max(1.0);
-        let step = span / (stations - 1) as f64;
-        let half_tape = (tape_pt * 0.5).min(step * 0.40);
-
-        let mut ys = Vec::with_capacity(stations * 2);
-        for i in 0..stations {
-            let cy = seg_bot + end_inset + step * i as f64;
-            let is_kettle = i == 0 || i + 1 == stations;
-            if !is_kettle && half_tape > 0.4 {
-                ys.push(cy - half_tape);
-                ys.push(cy + half_tape);
-            } else {
-                ys.push(cy);
-            }
-        }
-
-        for y in ys {
-            match spec.sewing_marks.style {
-                SewingMarkStyle::Crosshair => {
-                    let _ = writeln!(
-                        ops,
-                        "{:.3} {:.3} m {:.3} {:.3} l S {:.3} {:.3} {:.3} {:.3} re f",
-                        fx - tick_half,
-                        y,
-                        fx + tick_half,
-                        y,
-                        fx - dot_r,
-                        y - dot_r,
-                        dot_r * 2.0,
-                        dot_r * 2.0
-                    );
-                }
-                SewingMarkStyle::Tick => {
-                    let _ = writeln!(
-                        ops,
-                        "0.3 w {:.3} {:.3} m {:.3} {:.3} l S",
-                        fx - subtle_tick_half,
-                        y,
-                        fx + subtle_tick_half,
-                        y
-                    );
-                }
-                SewingMarkStyle::MicroDot => {
-                    let _ = writeln!(
-                        ops,
-                        "{:.3} {:.3} {:.3} {:.3} re f",
-                        fx - micro_dot_r,
-                        y - micro_dot_r,
-                        micro_dot_r * 2.0,
-                        micro_dot_r * 2.0
-                    );
-                }
-            }
-        }
-    }
+    spec.trim_marks && trim_room
 }
 
 fn nullify_dangling_references(doc: &mut Document, existing: &HashSet<ObjectId>) {
@@ -3951,25 +4736,171 @@ mod tests {
     #[test]
     fn folio_sheet_order_for_8_page_signature() {
         let plan = plan_signatures(8, 2, true);
-        let sides = build_folio_sides(&plan);
+        let sides = build_sheet_sides(&plan, ImpositionFormat::Folio, PageDirection::Ltr);
         assert_eq!(sides.len(), 4);
         // Outer sheet: front [8 | 1], back [2 | 7] (0-indexed: [7 | 0], [1 | 6])
         assert_eq!(
-            (sides[0].left_page, sides[0].right_page),
+            (sides[0].cells[0].page, sides[0].cells[1].page),
             (Some(7), Some(0))
         );
         assert_eq!(
-            (sides[1].left_page, sides[1].right_page),
+            (sides[1].cells[0].page, sides[1].cells[1].page),
             (Some(1), Some(6))
         );
         // Inner sheet: front [6 | 3], back [4 | 5] (0-indexed: [5 | 2], [3 | 4])
         assert_eq!(
-            (sides[2].left_page, sides[2].right_page),
+            (sides[2].cells[0].page, sides[2].cells[1].page),
             (Some(5), Some(2))
         );
         assert_eq!(
-            (sides[3].left_page, sides[3].right_page),
+            (sides[3].cells[0].page, sides[3].cells[1].page),
             (Some(3), Some(4))
         );
+    }
+
+    #[test]
+    fn preview_imposition_matches_fold_layout_and_suggests_source_rotation() {
+        // Landscape PDF on portrait A4 Folio cells -> suggests 90° turn.
+        let spec = ImpositionSpec {
+            sheet_width_mm: 297.0,
+            sheet_height_mm: 210.0,
+            format: ImpositionFormat::Folio,
+            sheets_per_signature: 4,
+            trim_marks: true,
+            ..Default::default()
+        };
+        let preview = preview_imposition(
+            &spec,
+            &ImpositionPreviewQuery {
+                is_back: false,
+                sheet_in_sig: 0,
+                sig_index: 0,
+                logical_pages: Some(32),
+                source_page_w_mm: Some(210.0),
+                source_page_h_mm: Some(148.0),
+                upright_source: false,
+                caliper_mm: Some(0.105),
+                include_registration_front: true,
+            },
+        )
+        .expect("valid preview query");
+        assert_eq!(preview.sheet.cells.len(), 2);
+        assert_eq!(preview.plan.sheets_per_sig, vec![4, 4]);
+        let turn = preview
+            .summary
+            .source_turn_suggestion
+            .expect("landscape PDF on portrait A5 cell should suggest 90° turn");
+        assert!(turn.turned_scale > turn.scale + 0.1);
+        assert!(preview.registration_front.is_some());
+    }
+
+    #[test]
+    fn preview_imposition_rejects_invalid_dimensions_and_extreme_page_counts() {
+        // Negative / zero sheet dimensions must return Err instead of panicking on clamp().
+        for bad_w in [-1.0, 0.0, f64::NAN] {
+            let bad_spec = ImpositionSpec {
+                sheet_width_mm: bad_w,
+                sheet_margin_mm: 10.0,
+                trim_marks: true,
+                page_positioning: PagePositioning::Centered,
+                ..Default::default()
+            };
+            assert!(
+                preview_imposition(&bad_spec, &ImpositionPreviewQuery::default()).is_err(),
+                "expected Err for sheet_width_mm={bad_w}"
+            );
+        }
+
+        // Extreme logical_pages must fail validation instead of exhausting memory.
+        let valid_spec = ImpositionSpec {
+            duplex_mode: DuplexMode::ManualDuplex,
+            ..Default::default()
+        };
+        assert!(
+            preview_imposition(
+                &valid_spec,
+                &ImpositionPreviewQuery {
+                    logical_pages: Some(2_000_000_000),
+                    ..Default::default()
+                },
+            )
+            .is_err()
+        );
+
+        // `compute_feed_order` stays O(1) even for huge sheet counts.
+        let tokens = compute_feed_order(&valid_spec, 1_000_000_000);
+        assert_eq!(tokens.len(), 9);
+        assert_eq!(
+            tokens[0],
+            FeedToken {
+                kind: FeedTokenKind::Front,
+                n: 1
+            }
+        );
+        assert_eq!(
+            tokens[3],
+            FeedToken {
+                kind: FeedTokenKind::Front,
+                n: 1_000_000_000
+            }
+        );
+        assert_eq!(
+            tokens[5],
+            FeedToken {
+                kind: FeedTokenKind::Back,
+                n: 1_000_000_000
+            }
+        );
+        assert_eq!(
+            tokens[8],
+            FeedToken {
+                kind: FeedTokenKind::Back,
+                n: 1
+            }
+        );
+
+        // Modal reference page size ignores a single odd-sized cover page.
+        let modal = dominant_page_size_pt([
+            (612.0, 792.0), // 1 Letter cover
+            (419.5, 595.3), // 7 A5 body pages
+            (419.5, 595.3),
+            (419.5, 595.3),
+            (419.5, 595.3),
+            (419.5, 595.3),
+            (419.5, 595.3),
+            (419.5, 595.3),
+        ]);
+        assert_eq!(modal, Some((419.5, 595.3)));
+    }
+
+    #[test]
+    fn fold_layout_tables_are_internally_consistent() {
+        for fmt in [
+            ImpositionFormat::Folio,
+            ImpositionFormat::Quarto,
+            ImpositionFormat::Octavo,
+        ] {
+            let l = fmt.layout();
+            assert_eq!(l.pages_per_sheet, l.cols * l.rows * 2);
+            assert_eq!(l.spine_fold_layers, l.pages_per_sheet / 4);
+            assert_eq!(l.front_cells_ltr.len(), l.cols * l.rows);
+            assert_eq!(l.back_cells_ltr.len(), l.cols * l.rows);
+            assert!(l.centerfold_row < l.rows);
+            assert_eq!(l.spine_fold_fracs.len(), l.cols / 2);
+
+            let mut seen_pages = BTreeSet::new();
+            for side in [l.front_cells_ltr, l.back_cells_ltr] {
+                let mut seen_pos = BTreeSet::new();
+                for c in side {
+                    assert!(c.col < l.cols && c.row < l.rows);
+                    assert!(seen_pos.insert((c.col, c.row)), "duplicate cell in {fmt:?}");
+                    assert!(c.leaf_depth(l.pages_per_sheet) < l.spine_fold_layers);
+                    let p = c.sig_page(l.pages_per_sheet, l.pages_per_sheet, 0);
+                    assert!(p < l.pages_per_sheet);
+                    assert!(seen_pages.insert(p), "duplicate sig_page in {fmt:?}");
+                }
+            }
+            assert_eq!(seen_pages.len(), l.pages_per_sheet);
+        }
     }
 }
