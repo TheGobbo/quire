@@ -204,21 +204,25 @@ impl QuireSession {
     /// Inserts a reusable craft asset into the active project only if that `AssetId`
     /// is not already present (used to make persistent local initials/ornaments available
     /// across projects without clobbering archive-embedded custom assets).
+    /// Returns `true` if inserted, or `false` when no editable EPUB project is loaded or
+    /// the project already holds a custom asset with the same `AssetId`.
     pub fn ensure_custom_asset(
         &mut self,
         id: impl Into<String>,
         mime: impl Into<String>,
         bytes: Vec<u8>,
-    ) {
+    ) -> bool {
         if let Some(project) = self.project.as_mut() {
             if project.is_pdf() {
-                return;
+                return false;
             }
             let key = AssetId(id.into());
             if project.custom_assets.get(&key).is_none() {
                 project.custom_assets.insert(key.0, mime, bytes);
+                return true;
             }
         }
+        false
     }
 
     /// Removes a custom craft asset from the active project if present and invalidates
@@ -299,11 +303,16 @@ impl QuireSession {
         self.fonts.extend_from(parsed)
     }
 
-    /// Rebuilds the active registry from the base set plus the active archive's fonts.
+    /// Rebuilds the active registry from the base set plus the active archive's fonts,
+    /// skipping archive entries currently shadowed by an identical user-library font so
+    /// Typst never registers duplicate faces while preserving archive fonts if the library
+    /// copy is later removed.
     fn rebuild_fonts(&mut self) {
         let mut fonts = self.base_fonts.clone();
         for entry in self.archive_fonts.values() {
-            fonts.add_font_bytes(entry.bytes.clone());
+            if !self.user_fonts.values().any(|u| u.bytes == entry.bytes) {
+                fonts.add_font_bytes(entry.bytes.clone());
+            }
         }
         self.fonts = fonts;
     }
@@ -341,15 +350,13 @@ impl QuireSession {
         }
         self.archive_fonts.clear();
         for (id, font_asset) in embedded_fonts.items {
-            // A font the user library already holds is used from there.
+            // Keep archive-embedded fonts even if the user library currently holds identical
+            // bytes (shadowed by `rebuild_fonts`), so removing the font from the library later
+            // never strips an embedded font from an open self-contained archive.
             if self
-                .user_fonts
+                .archive_fonts
                 .values()
                 .any(|e| e.bytes == font_asset.bytes)
-                || self
-                    .archive_fonts
-                    .values()
-                    .any(|e| e.bytes == font_asset.bytes)
             {
                 continue;
             }
@@ -403,12 +410,7 @@ impl QuireSession {
         let (added, families_lower) = parsed.add_font_bytes_with_families(bytes.clone());
         self.add_base_fonts(&parsed);
         if added > 0 {
-            // The library now owns this font; drop the archive copy so its faces aren't doubled.
-            let archive_len = self.archive_fonts.len();
-            self.archive_fonts.retain(|_, e| e.bytes != bytes);
-            if self.archive_fonts.len() != archive_len {
-                self.rebuild_fonts();
-            }
+            let shadows_archive = self.archive_fonts.values().any(|e| e.bytes == bytes);
             let mime = guess_font_mime(&name).to_string();
             self.user_fonts.insert(
                 name,
@@ -419,6 +421,11 @@ impl QuireSession {
                     bytes,
                 },
             );
+            // Rebuild so shadowed archive faces are not doubled while keeping `archive_fonts`
+            // intact in case the library copy is later removed.
+            if shadows_archive {
+                self.rebuild_fonts();
+            }
             self.traces.record_ok(
                 "add_user_font_bytes",
                 None,

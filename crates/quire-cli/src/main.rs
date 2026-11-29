@@ -2,6 +2,7 @@ mod assets;
 mod bookshelf;
 mod embedded_ui;
 mod files;
+mod host;
 mod http;
 mod mcp;
 

@@ -1,11 +1,10 @@
-use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, VecDeque};
-use std::fs;
-use std::hash::{BuildHasher, Hasher};
+use std::fmt::Write as _;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// Maximum size of a single stored upload/download artifact (132 MiB — leaves overhead for
 /// `.quire` archives wrapping a maximum-size 128 MiB source PDF).
@@ -26,11 +25,10 @@ struct StoreInner {
 
 /// Disk-backed temporary file store for LAN HTTP uploads (`POST /api/upload`)
 /// and downloadable artifacts (`GET /api/files/<token>`).
-/// Uses opaque unguessable 128-bit hex capability tokens, `0700` temp directories,
+/// Uses OS CSPRNG 128-bit hex capability tokens, `0700` temp directories,
 /// and bounded disk/TTL budgets.
 pub struct FileStore {
     root: PathBuf,
-    counter: AtomicU64,
     inner: Mutex<StoreInner>,
 }
 
@@ -46,12 +44,11 @@ pub struct StoredFile {
 impl FileStore {
     pub fn new() -> Result<Self, String> {
         prune_stale_temp_dirs();
-        let nonce = generate_opaque_token(0);
+        let nonce = generate_opaque_token()?;
         let root = std::env::temp_dir().join(format!("quire-srv-{}-{nonce}", std::process::id()));
         create_private_dir(&root)?;
         Ok(Self {
             root,
-            counter: AtomicU64::new(1),
             inner: Mutex::new(StoreInner {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
@@ -84,11 +81,19 @@ impl FileStore {
             ));
         }
 
-        let seq = self.counter.fetch_add(1, Ordering::Relaxed);
         let safe_name = sanitize_filename(filename);
-        let token = generate_opaque_token(seq);
+        let token = generate_opaque_token()?;
         let disk_path = self.root.join(&token);
-        fs::write(&disk_path, bytes).map_err(|e| format!("store file: {e}"))?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&disk_path)
+            .map_err(|e| format!("create temp file: {e}"))?;
+        if let Err(e) = file.write_all(bytes) {
+            drop(file);
+            let _ = fs::remove_file(&disk_path);
+            return Err(format!("store file: {e}"));
+        }
 
         let now = Instant::now();
         let entry = StoredFile {
@@ -99,10 +104,13 @@ impl FileStore {
             created_at: now,
         };
 
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| "file store lock poisoned".to_string())?;
+        let mut inner = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                let _ = fs::remove_file(&entry.path);
+                return Err("file store lock poisoned".to_string());
+            }
+        };
         evict_expired(&mut inner, now);
         while inner.entries.len() >= MAX_STORED_FILES
             || inner.total_bytes.saturating_add(entry.size) > MAX_STORE_TOTAL_BYTES
@@ -238,23 +246,15 @@ fn prune_stale_temp_dirs() {
     }
 }
 
-/// Generates an opaque 128-bit hex token seeded from OS randomness via `RandomState`.
-pub fn generate_opaque_token(seq: u64) -> String {
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let mut h1 = RandomState::new().build_hasher();
-    h1.write_u64(seq);
-    h1.write_u128(ts);
-    let a = h1.finish();
-
-    let mut h2 = RandomState::new().build_hasher();
-    h2.write_u64(a ^ seq.rotate_left(17));
-    h2.write_u128(ts.rotate_right(13));
-    let b = h2.finish();
-
-    format!("{a:016x}{b:016x}")
+/// Generates an unguessable 128-bit lowercase hex capability token from the OS CSPRNG.
+pub fn generate_opaque_token() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| format!("generate random token: {e}"))?;
+    let mut hex = String::with_capacity(32);
+    for b in bytes {
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(hex)
 }
 
 pub fn sanitize_filename(raw: &str) -> String {
@@ -285,4 +285,24 @@ pub fn sanitize_filename(raw: &str) -> String {
         return format!("{short_stem}.{ext}");
     }
     trimmed.chars().take(MAX_SAFE_FILENAME_LEN).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn csprng_opaque_tokens_are_128_bit_lowercase_hex_and_unique() {
+        let mut seen = HashSet::new();
+        for _ in 0..64 {
+            let tok = generate_opaque_token().expect("OS CSPRNG token");
+            assert_eq!(tok.len(), 32, "expected 128-bit hex token: {tok}");
+            assert!(
+                tok.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "expected lowercase hex characters: {tok}"
+            );
+            assert!(seen.insert(tok), "CSPRNG tokens must be distinct");
+        }
+    }
 }

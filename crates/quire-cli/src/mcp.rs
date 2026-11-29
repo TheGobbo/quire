@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
@@ -19,21 +20,13 @@ use quire_core::command::{
 };
 use quire_core::error::{SessionError, StructuredError, format_error_chain};
 use quire_core::importer::ImporterRegistry;
-use quire_core::model::{AssetId, NodeId, QUIRE_VERSION};
+use quire_core::model::{NodeId, QUIRE_VERSION};
 use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch};
 use quire_core::typeset::PreviewFormat;
 use quire_import_epub::EpubImporter;
 
-use crate::assets::{
-    install_local_craft_asset, install_local_craft_asset_bytes, install_local_font,
-    install_local_font_bytes, list_local_assets, load_default_fonts, load_local_craft_assets,
-    reload_session_fonts, remove_local_asset,
-};
-use crate::bookshelf::{
-    bookshelf_root, delete_from_bookshelf_in, list_bookshelf_in, open_from_bookshelf_in,
-    save_to_bookshelf_in,
-};
 use crate::files::FileStore;
+use crate::host::HostServices;
 
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 
@@ -353,12 +346,17 @@ struct LocalAssetsMcpArgs {
 /// Shared identically by stdio (`quire mcp`) and Streamable HTTP (`quire serve`, isolated per session).
 pub struct McpServer {
     pub session: QuireSession,
+    host: Arc<HostServices>,
+    synced_font_rev: u64,
+    synced_craft_rev: u64,
+    /// Craft asset IDs injected into `self.session` from the shared local library (as opposed to
+    /// archive-embedded custom assets belonging to the open book). Only these IDs may be updated
+    /// or removed when syncing sibling sessions' library mutations.
+    library_craft_ids: HashSet<String>,
     active_bookshelf_id: Option<String>,
     /// Cached HTTP file-store token `(fnv1a_hash, byte_len, token)` for the active PDF project's
     /// immutable source bytes so repeated `compile_book` calls do not duplicate large PDFs on disk.
     cached_source_pdf_token: Option<(u64, usize, String)>,
-    #[cfg(test)]
-    bookshelf_root_override: Option<std::path::PathBuf>,
 }
 
 impl McpServer {
@@ -367,24 +365,44 @@ impl McpServer {
     }
 
     pub fn new_with_verbose(verbose: bool) -> Self {
+        Self::with_host(Arc::new(HostServices::from_env()), verbose)
+    }
+
+    pub fn with_host(host: Arc<HostServices>, verbose: bool) -> Self {
         let mut session = QuireSession::new();
         session.set_verbose_logging(verbose);
-        let _ = load_default_fonts(&mut session);
+        let synced_font_rev = host.assets().load_fonts_into(&mut session).unwrap_or(0);
+        let synced_craft_rev = host.assets().craft_revision();
         Self {
             session,
+            host,
+            synced_font_rev,
+            synced_craft_rev,
+            library_craft_ids: HashSet::new(),
             active_bookshelf_id: None,
             cached_source_pdf_token: None,
-            #[cfg(test)]
-            bookshelf_root_override: None,
         }
     }
 
-    fn resolve_bookshelf_root(&self) -> std::path::PathBuf {
-        #[cfg(test)]
-        if let Some(ref root) = self.bookshelf_root_override {
-            return root.clone();
+    /// Synchronizes this session's fonts and local craft assets with any installations, overwrites,
+    /// or removals performed by sibling sessions sharing the same `HostServices`.
+    /// Fast path is two lock-free atomic loads when nothing changed.
+    pub fn sync_library(&mut self) {
+        let assets = self.host.assets();
+        let latest_font_rev = assets.font_revision();
+        if self.synced_font_rev != latest_font_rev
+            && let Ok(rev) = assets.reload_fonts_into(&mut self.session)
+        {
+            self.synced_font_rev = rev;
         }
-        bookshelf_root()
+        let latest_craft_rev = assets.craft_revision();
+        if self.synced_craft_rev != latest_craft_rev {
+            self.synced_craft_rev = assets.sync_craft_assets_into(
+                &mut self.session,
+                &mut self.library_craft_ids,
+                self.synced_craft_rev,
+            );
+        }
     }
 
     /// Processes a single JSON-RPC 2.0 request string. Returns `None` for notifications.
@@ -565,6 +583,7 @@ impl McpServer {
         args: &Value,
         http_ctx: Option<&HttpContext>,
     ) -> Result<Value, McpToolError> {
+        self.sync_library();
         match name {
             "import_source" => {
                 let parsed: ImportSourceMcpArgs = parse_args(args)?;
@@ -582,7 +601,11 @@ impl McpServer {
                         .import_with_registry(&registry, filename_opt.as_deref(), bytes)?;
                 self.active_bookshelf_id = None;
                 self.cached_source_pdf_token = None;
-                let _ = load_local_craft_assets(&mut self.session);
+                let (_, craft_rev) = self
+                    .host
+                    .assets()
+                    .load_craft_assets_into(&mut self.session, &mut self.library_craft_ids);
+                self.synced_craft_rev = craft_rev;
                 to_json(report)
             }
             "inspect_structure" => {
@@ -699,15 +722,9 @@ impl McpServer {
                 }
             }
             "set_typography" => {
-                let (volume_id, patch) = if args.get("patch").is_some() {
-                    let parsed: SetTypographyMcpArgs = parse_args(args)?;
-                    (
-                        parsed.volume_id.unwrap_or_else(default_volume_id),
-                        parsed.patch.unwrap_or_default(),
-                    )
-                } else {
-                    parse_flat_volume_patch::<TypographyPatch>(args, "typography")?
-                };
+                let parsed: SetTypographyMcpArgs = parse_args(args)?;
+                let volume_id = parsed.volume_id.unwrap_or_else(default_volume_id);
+                let patch = parsed.patch.unwrap_or_default();
                 match self.session.execute(CoreCommand::SetTypography(Box::new(
                     SetTypographyArgs { volume_id, patch },
                 )))? {
@@ -716,15 +733,9 @@ impl McpServer {
                 }
             }
             "set_imposition" => {
-                let (volume_id, patch) = if args.get("patch").is_some() {
-                    let parsed: SetImpositionMcpArgs = parse_args(args)?;
-                    (
-                        parsed.volume_id.unwrap_or_else(default_volume_id),
-                        parsed.patch.unwrap_or_default(),
-                    )
-                } else {
-                    parse_flat_volume_patch::<ImpositionPatch>(args, "imposition")?
-                };
+                let parsed: SetImpositionMcpArgs = parse_args(args)?;
+                let volume_id = parsed.volume_id.unwrap_or_else(default_volume_id);
+                let patch = parsed.patch.unwrap_or_default();
                 match self.session.execute(CoreCommand::SetImposition(Box::new(
                     SetImpositionArgs { volume_id, patch },
                 )))? {
@@ -1182,14 +1193,18 @@ impl McpServer {
                         let report = self.session.load_project_archive(&bytes)?;
                         self.active_bookshelf_id = None;
                         self.cached_source_pdf_token = None;
-                        let _ = load_local_craft_assets(&mut self.session);
+                        let (_, craft_rev) = self
+                            .host
+                            .assets()
+                            .load_craft_assets_into(&mut self.session, &mut self.library_craft_ids);
+                        self.synced_craft_rev = craft_rev;
                         to_json(report)
                     }
                 }
             }
             "bookshelf" => {
                 let parsed: BookshelfMcpArgs = parse_args(args)?;
-                let root = self.resolve_bookshelf_root();
+                let shelf = self.host.bookshelf();
                 match parsed.action {
                     BookshelfAction::List => {
                         reject_some_mcp(
@@ -1200,7 +1215,7 @@ impl McpServer {
                                 ("checkpoint", parsed.checkpoint.is_some()),
                             ],
                         )?;
-                        let entries = list_bookshelf_in(&root);
+                        let entries = shelf.list();
                         Ok(json!({ "projects": entries }))
                     }
                     BookshelfAction::Save => {
@@ -1212,12 +1227,8 @@ impl McpServer {
                             .project_id
                             .as_deref()
                             .or(self.active_bookshelf_id.as_deref());
-                        let entry = save_to_bookshelf_in(
-                            &root,
-                            &mut self.session,
-                            effective_id,
-                            parsed.label.as_deref(),
-                        )?;
+                        let entry =
+                            shelf.save(&mut self.session, effective_id, parsed.label.as_deref())?;
                         self.active_bookshelf_id = Some(entry.project_id.clone());
                         to_json(entry)
                     }
@@ -1228,15 +1239,18 @@ impl McpServer {
                                 "missing required string field 'project_id'",
                             )
                         })?;
-                        let report = open_from_bookshelf_in(
-                            &root,
+                        let report = shelf.open(
                             &mut self.session,
                             project_id,
                             parsed.checkpoint.as_deref(),
                         )?;
                         self.active_bookshelf_id = Some(project_id.to_string());
                         self.cached_source_pdf_token = None;
-                        let _ = load_local_craft_assets(&mut self.session);
+                        let (_, craft_rev) = self
+                            .host
+                            .assets()
+                            .load_craft_assets_into(&mut self.session, &mut self.library_craft_ids);
+                        self.synced_craft_rev = craft_rev;
                         to_json(report)
                     }
                     BookshelfAction::Delete => {
@@ -1252,7 +1266,7 @@ impl McpServer {
                                 "missing required string field 'project_id'",
                             )
                         })?;
-                        let deleted = delete_from_bookshelf_in(&root, project_id)?;
+                        let deleted = shelf.delete(project_id)?;
                         if deleted && self.active_bookshelf_id.as_deref() == Some(project_id) {
                             self.active_bookshelf_id = None;
                         }
@@ -1262,6 +1276,7 @@ impl McpServer {
             }
             "local_assets" => {
                 let parsed: LocalAssetsMcpArgs = parse_args(args)?;
+                let assets = self.host.assets();
                 match parsed.action {
                     LocalAssetsAction::List => {
                         reject_some_mcp(
@@ -1276,7 +1291,7 @@ impl McpServer {
                                 ("filename", parsed.filename.is_some()),
                             ],
                         )?;
-                        let listing = list_local_assets();
+                        let listing = assets.list();
                         let library = if http_ctx.is_some() {
                             json!({
                                 "fonts": listing.fonts,
@@ -1305,7 +1320,7 @@ impl McpServer {
                             ));
                         }
                         let overwrite = parsed.overwrite.unwrap_or(false);
-                        let (saved, stored_name, faces) = if http_ctx.is_some() {
+                        let (saved, stored_name, faces, new_rev) = if http_ctx.is_some() {
                             let (filename, bytes) = resolve_input_bytes(
                                 parsed.path.as_deref(),
                                 parsed.upload_id.as_deref(),
@@ -1314,7 +1329,7 @@ impl McpServer {
                                 http_ctx,
                                 "font.ttf",
                             )?;
-                            let (dst_path, faces) = install_local_font_bytes(
+                            let (dst_path, faces, new_rev) = assets.install_font_bytes(
                                 &mut self.session,
                                 &filename,
                                 bytes,
@@ -1324,12 +1339,12 @@ impl McpServer {
                                 .file_name()
                                 .and_then(|n| n.to_str())
                                 .map(String::from);
-                            (None, stored, faces)
+                            (None, stored, faces, new_rev)
                         } else {
                             let path_str = parsed.path.as_deref().ok_or_else(|| {
                                 McpToolError::invalid_input("missing required string field 'path'")
                             })?;
-                            let (saved, faces) = install_local_font(
+                            let (saved, faces, new_rev) = assets.install_font_from_path(
                                 &mut self.session,
                                 Path::new(path_str),
                                 overwrite,
@@ -1338,8 +1353,13 @@ impl McpServer {
                                 .file_name()
                                 .and_then(|n| n.to_str())
                                 .map(String::from);
-                            (Some(saved), stored, faces)
+                            (Some(saved), stored, faces, new_rev)
                         };
+                        if new_rev == self.synced_font_rev.wrapping_add(1) {
+                            self.synced_font_rev = new_rev;
+                        } else {
+                            self.sync_library();
+                        }
                         Ok(json!({
                             "saved_path": saved,
                             "filename": stored_name,
@@ -1360,7 +1380,7 @@ impl McpServer {
                             McpToolError::invalid_input("missing required string field 'asset_id'")
                         })?;
                         let overwrite = parsed.overwrite.unwrap_or(false);
-                        let saved = if http_ctx.is_some() {
+                        let (saved, new_rev) = if http_ctx.is_some() {
                             let (filename, bytes) = resolve_input_bytes(
                                 parsed.path.as_deref(),
                                 parsed.upload_id.as_deref(),
@@ -1369,27 +1389,35 @@ impl McpServer {
                                 http_ctx,
                                 "asset.png",
                             )?;
-                            let _ = install_local_craft_asset_bytes(
+                            let (_, new_rev) = assets.install_craft_asset_bytes(
                                 &mut self.session,
+                                &mut self.library_craft_ids,
                                 category,
                                 asset_id,
                                 &filename,
                                 bytes,
                                 overwrite,
                             )?;
-                            None
+                            (None, new_rev)
                         } else {
                             let path_str = parsed.path.as_deref().ok_or_else(|| {
                                 McpToolError::invalid_input("missing required string field 'path'")
                             })?;
-                            Some(install_local_craft_asset(
+                            let (saved, new_rev) = assets.install_craft_asset_from_path(
                                 &mut self.session,
+                                &mut self.library_craft_ids,
                                 category,
                                 asset_id,
                                 Path::new(path_str),
                                 overwrite,
-                            )?)
+                            )?;
+                            (Some(saved), new_rev)
                         };
+                        if new_rev == self.synced_craft_rev.wrapping_add(1) {
+                            self.synced_craft_rev = new_rev;
+                        } else {
+                            self.sync_library();
+                        }
                         Ok(json!({ "saved_path": saved, "asset_id": asset_id }))
                     }
                     LocalAssetsAction::Remove => {
@@ -1414,13 +1442,20 @@ impl McpServer {
                         let asset_id = parsed.asset_id.as_deref().ok_or_else(|| {
                             McpToolError::invalid_input("missing required string field 'asset_id'")
                         })?;
-                        let removed = remove_local_asset(category, asset_id)?;
-                        if removed && category == "fonts" {
-                            let _ = reload_session_fonts(&mut self.session);
-                        } else if matches!(category, "initials" | "ornaments" | "pages") {
-                            let _ = self
-                                .session
-                                .remove_custom_asset(&AssetId(asset_id.to_string()));
+                        let (removed, rev) = assets.remove_asset(
+                            &mut self.session,
+                            &mut self.library_craft_ids,
+                            category,
+                            asset_id,
+                        )?;
+                        if removed {
+                            if category == "fonts" {
+                                self.synced_font_rev = rev;
+                            } else if rev == self.synced_craft_rev.wrapping_add(1) {
+                                self.synced_craft_rev = rev;
+                            } else {
+                                self.sync_library();
+                            }
                         }
                         let mut out = json!({
                             "category": category,
@@ -1505,26 +1540,6 @@ fn to_json<T: serde::Serialize>(val: T) -> Result<Value, McpToolError> {
 
 fn parse_args<T: serde::de::DeserializeOwned>(args: &Value) -> Result<T, McpToolError> {
     serde_json::from_value(args.clone()).map_err(|e| McpToolError::invalid_input(e.to_string()))
-}
-
-/// Parses legacy flat `{ "volume_id"?: 1, ...patch_fields }` when `"patch"` is omitted,
-/// accepting `volume_id: null` as the default volume `1` and rejecting any unknown patch key.
-fn parse_flat_volume_patch<P: serde::de::DeserializeOwned>(
-    args: &Value,
-    label: &str,
-) -> Result<(u32, P), McpToolError> {
-    let mut obj = args
-        .as_object()
-        .cloned()
-        .ok_or_else(|| McpToolError::invalid_input("arguments must be a JSON object"))?;
-    let volume_id = match obj.remove("volume_id") {
-        None | Some(Value::Null) => default_volume_id(),
-        Some(v) => serde_json::from_value::<u32>(v)
-            .map_err(|e| McpToolError::invalid_input(format!("invalid 'volume_id': {e}")))?,
-    };
-    let patch: P = serde_json::from_value(Value::Object(obj))
-        .map_err(|e| McpToolError::invalid_input(format!("invalid {label} patch: {e}")))?;
-    Ok((volume_id, patch))
 }
 
 fn reject_some_mcp(action: &str, fields: &[(&str, bool)]) -> Result<(), McpToolError> {
@@ -2071,9 +2086,19 @@ mod tests {
             .is_some_and(|arr| arr.iter().any(|t| t == "null"))
     }
 
+    fn temp_mcp_host(tag: &str) -> (std::path::PathBuf, Arc<HostServices>) {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("quire-mcp-{tag}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let host = Arc::new(HostServices::with_data_root(root.clone()));
+        (root, host)
+    }
+
     #[test]
     fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls() {
-        let mut srv = McpServer::new_with_verbose(false);
+        let (tmp, host) = temp_mcp_host("schema");
+        let mut srv = McpServer::with_host(host, false);
         let resp = srv
             .handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, None)
             .expect("tools/list response");
@@ -2152,11 +2177,13 @@ mod tests {
             }
         }
         files.cleanup();
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn mcp_strict_arg_validation_batch_rejection_and_http_path_guards() {
-        let mut srv = McpServer::new_with_verbose(false);
+        let (tmp, host) = temp_mcp_host("strict-args");
+        let mut srv = McpServer::with_host(host, false);
 
         // JSON-RPC batch arrays return explicit -32600 error rather than silent None.
         let batch = srv
@@ -2410,6 +2437,7 @@ mod tests {
             )
             .expect_err("remote LAN set_compile_limit must be refused");
         assert!(lan_err.contains("restricted to the host machine"));
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2449,7 +2477,8 @@ mod tests {
         };
         let archive = export_project_archive(&Project::from_work(work)).unwrap();
 
-        let mut srv = McpServer::new_with_verbose(false);
+        let (tmp, host) = temp_mcp_host("unified-bus");
+        let mut srv = McpServer::with_host(host, false);
         srv.session.load_project_archive(&archive).unwrap();
 
         let empty_redo = srv
@@ -2502,6 +2531,7 @@ mod tests {
         assert!(tp["bytes"].as_u64().unwrap_or(0) > 100);
         assert!(tp["download_url"].as_str().unwrap().contains("/api/files/"));
         files.cleanup();
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2514,6 +2544,7 @@ mod tests {
         let tmp =
             std::env::temp_dir().join(format!("quire-mcp-bookshelf-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
+        let host = Arc::new(HostServices::with_data_root(tmp.clone()));
 
         let work = Work {
             metadata: WorkMetadata {
@@ -2534,8 +2565,7 @@ mod tests {
         };
         let archive = export_project_archive(&Project::from_work(work)).unwrap();
 
-        let mut s1 = McpServer::new_with_verbose(false);
-        s1.bookshelf_root_override = Some(tmp.clone());
+        let mut s1 = McpServer::with_host(Arc::clone(&host), false);
         s1.session.load_project_archive(&archive).unwrap();
 
         // Save under custom project_id "custom-slug-42".
@@ -2550,8 +2580,7 @@ mod tests {
 
         // Fresh session opens "custom-slug-42", edits a block, and saves WITHOUT project_id
         // -> must update "custom-slug-42" (creating a checkpoint), NOT a new "different-book-title"!
-        let mut s2 = McpServer::new_with_verbose(false);
-        s2.bookshelf_root_override = Some(tmp.clone());
+        let mut s2 = McpServer::with_host(Arc::clone(&host), false);
         s2.dispatch_tool(
             "bookshelf",
             &json!({ "action": "open", "project_id": "custom-slug-42" }),
@@ -2644,6 +2673,7 @@ mod tests {
 
         let tmp = std::env::temp_dir().join(format!("quire-mcp-pdf-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
+        let host = Arc::new(HostServices::with_data_root(tmp.clone()));
 
         // Reuse the calibration PDF generator as a clean 2-page real PDF input.
         let pdf_bytes = quire_core::impose::generate_calibration_sheet_pdf(
@@ -2652,8 +2682,7 @@ mod tests {
         .unwrap();
         let b64 = encode_base64(&pdf_bytes);
 
-        let mut srv = McpServer::new_with_verbose(false);
-        srv.bookshelf_root_override = Some(tmp.clone());
+        let mut srv = McpServer::with_host(Arc::clone(&host), false);
 
         // Fake .pdf without %PDF- magic is rejected cleanly.
         let bad = srv.dispatch_tool(
@@ -2723,8 +2752,7 @@ mod tests {
         assert_eq!(saved["source_kind"], "pdf");
         assert_eq!(saved["page_count"], 2);
 
-        let mut srv2 = McpServer::new_with_verbose(false);
-        srv2.bookshelf_root_override = Some(tmp.clone());
+        let mut srv2 = McpServer::with_host(Arc::clone(&host), false);
         let reopened = srv2
             .dispatch_tool(
                 "bookshelf",
@@ -2736,8 +2764,7 @@ mod tests {
         assert_eq!(reopened["pdf_source"]["page_count"], 2);
 
         // P2-8: Importing a second project with the same derived title must NOT overwrite the first.
-        let mut srv3 = McpServer::new_with_verbose(false);
-        srv3.bookshelf_root_override = Some(tmp.clone());
+        let mut srv3 = McpServer::with_host(Arc::clone(&host), false);
         srv3.dispatch_tool(
             "import_source",
             &json!({ "base64_data": b64, "filename": "pamphlet_draft.pdf" }),
@@ -2801,6 +2828,497 @@ mod tests {
         );
         let resp = non_ascii_b64.expect("json-rpc response");
         assert_eq!(resp["result"]["isError"], true);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_cross_session_asset_and_font_refresh_propagates_add_overwrite_and_remove() {
+        use quire_core::archive::export_project_archive;
+        use quire_core::model::{
+            AssetId, AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work,
+            WorkMetadata,
+        };
+        use quire_core::typeset::FontRegistry;
+
+        let tmp = std::env::temp_dir().join(format!(
+            "quire-mcp-cross-session-sync-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let host = Arc::new(HostServices::with_data_root_and_fonts(
+            tmp.clone(),
+            Arc::new(FontRegistry::new()),
+        ));
+
+        let mut work = Work {
+            metadata: WorkMetadata {
+                title: "Sibling Sync Book".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text("Body text.".into())])],
+                children: Vec::new(),
+            }],
+            assets: AssetStore::default(),
+            ..Default::default()
+        };
+        let mut project = Project::from_work(std::mem::take(&mut work));
+        let archive_svg =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><text>E</text></svg>"#;
+        project
+            .custom_assets
+            .insert("embedded-dragon", "image/svg+xml", archive_svg.to_vec());
+        let archive = export_project_archive(&project).unwrap();
+
+        let mut session_a = McpServer::with_host(Arc::clone(&host), false);
+        let mut session_b = McpServer::with_host(Arc::clone(&host), false);
+        session_a.session.load_project_archive(&archive).unwrap();
+        session_b.session.load_project_archive(&archive).unwrap();
+
+        // 1. Session A registers a font from disk -> Session B immediately sees it on its next call!
+        let font_src = tmp.join("test-serif.ttf");
+        fs::write(
+            &font_src,
+            include_bytes!("../../../web/public/fonts/LiberationSerif-Regular.ttf"),
+        )
+        .unwrap();
+        let reg_font = session_a
+            .dispatch_tool(
+                "local_assets",
+                &json!({ "action": "register_font", "path": font_src.to_str().unwrap() }),
+                None,
+            )
+            .expect("session A register_font");
+        let font_file = reg_font["filename"].as_str().unwrap().to_string();
+
+        let b_list = session_b
+            .dispatch_tool("local_assets", &json!({ "action": "list" }), None)
+            .expect("session B local_assets list");
+        let b_fams: Vec<&str> = b_list["loaded_font_families"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            b_fams
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case("Liberation Serif")),
+            "session B should load font installed by session A: {b_fams:?}"
+        );
+
+        // 2. Session A registers and then overwrites a craft asset -> Session B sees both versions
+        //    WITHOUT touching its archive-embedded `embedded-dragon` asset!
+        let svg_v1 =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text>1</text></svg>"#;
+        let svg_v2 =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text>2</text></svg>"#;
+        let orn_path = tmp.join("fleuron.svg");
+        fs::write(&orn_path, svg_v1).unwrap();
+        session_a
+            .dispatch_tool(
+                "local_assets",
+                &json!({
+                    "action": "register_asset",
+                    "category": "ornaments",
+                    "asset_id": "fleuron",
+                    "path": orn_path.to_str().unwrap()
+                }),
+                None,
+            )
+            .expect("session A register_asset v1");
+
+        session_b.sync_library();
+        assert_eq!(
+            session_b
+                .session
+                .get_asset(&AssetId("fleuron".into()))
+                .map(|(_, b)| b),
+            Some(svg_v1.as_slice())
+        );
+        assert_eq!(
+            session_b
+                .session
+                .get_asset(&AssetId("embedded-dragon".into()))
+                .map(|(_, b)| b),
+            Some(archive_svg.as_slice())
+        );
+
+        fs::write(&orn_path, svg_v2).unwrap();
+        session_a
+            .dispatch_tool(
+                "local_assets",
+                &json!({
+                    "action": "register_asset",
+                    "category": "ornaments",
+                    "asset_id": "fleuron",
+                    "path": orn_path.to_str().unwrap(),
+                    "overwrite": true
+                }),
+                None,
+            )
+            .expect("session A overwrite craft asset");
+
+        session_b.sync_library();
+        assert_eq!(
+            session_b
+                .session
+                .get_asset(&AssetId("fleuron".into()))
+                .map(|(_, b)| b),
+            Some(svg_v2.as_slice())
+        );
+
+        // 3. Session A removes both the font and craft asset -> Session B drops both while keeping
+        //    its archive-embedded custom asset intact.
+        session_a
+            .dispatch_tool(
+                "local_assets",
+                &json!({ "action": "remove", "category": "fonts", "asset_id": font_file }),
+                None,
+            )
+            .expect("session A remove font");
+        session_a
+            .dispatch_tool(
+                "local_assets",
+                &json!({ "action": "remove", "category": "ornaments", "asset_id": "fleuron" }),
+                None,
+            )
+            .expect("session A remove fleuron");
+
+        let b_after = session_b
+            .dispatch_tool("local_assets", &json!({ "action": "list" }), None)
+            .expect("session B list after removal");
+        assert!(
+            b_after["loaded_font_families"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "session B should drop font removed by session A"
+        );
+        assert!(
+            session_b
+                .session
+                .get_asset(&AssetId("fleuron".into()))
+                .is_none(),
+            "session B should drop craft asset removed by session A"
+        );
+        assert_eq!(
+            session_b
+                .session
+                .get_asset(&AssetId("embedded-dragon".into()))
+                .map(|(_, b)| b),
+            Some(archive_svg.as_slice()),
+            "archive-embedded custom assets must survive sibling library syncs"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_sibling_sync_preserves_same_id_archive_assets_and_embedded_fonts() {
+        use quire_core::archive::export_project_archive;
+        use quire_core::model::{
+            AssetId, AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work,
+            WorkMetadata,
+        };
+        use quire_core::typeset::FontRegistry;
+
+        let tmp = std::env::temp_dir().join(format!(
+            "quire-mcp-archive-isolation-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let host = Arc::new(HostServices::with_data_root_and_fonts(
+            tmp.clone(),
+            Arc::new(FontRegistry::new()),
+        ));
+
+        let book_svg =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><text>BOOK</text></svg>"#;
+        let lib_svg_1 =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><text>LIB1</text></svg>"#;
+        let lib_svg_2 =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><text>LIB2</text></svg>"#;
+        let serif_bytes =
+            include_bytes!("../../../web/public/fonts/LiberationSerif-Regular.ttf").to_vec();
+
+        // Build a self-contained `.quire` archive embedding BOTH `fleuron` (ornament) and
+        // `LiberationSerif-Regular.ttf` (referenced font family).
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Self Contained Archive".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text("Body.".into())])],
+                children: Vec::new(),
+            }],
+            assets: AssetStore::default(),
+            ..Default::default()
+        };
+        let mut project = Project::from_work(work);
+        project.volumes[0].layout.font_family = "Liberation Serif".into();
+        project.volumes[0].layout.scene_break_asset = Some(AssetId("fleuron".into()));
+        project
+            .custom_assets
+            .insert("fleuron", "image/svg+xml", book_svg.to_vec());
+        project
+            .custom_fonts
+            .insert("book-serif.ttf", "font/ttf", serif_bytes.clone());
+        let archive_path = tmp.join("book.quire");
+        fs::write(&archive_path, export_project_archive(&project).unwrap()).unwrap();
+
+        let mut session_a = McpServer::with_host(Arc::clone(&host), false);
+        let mut session_b = McpServer::with_host(Arc::clone(&host), false);
+
+        // Pre-install BOTH the same font AND a same-ID `fleuron` into the library BEFORE B opens
+        // the archive (tests both pre-existing collision on load and post-load sibling mutations).
+        let font_src = tmp.join("lib-serif.ttf");
+        fs::write(&font_src, &serif_bytes).unwrap();
+        let reg_font = session_a
+            .dispatch_tool(
+                "local_assets",
+                &json!({ "action": "register_font", "path": font_src.to_str().unwrap() }),
+                None,
+            )
+            .expect("register library font");
+        let font_file = reg_font["filename"].as_str().unwrap().to_string();
+
+        let orn_path = tmp.join("fleuron.svg");
+        fs::write(&orn_path, lib_svg_1).unwrap();
+        session_a
+            .dispatch_tool(
+                "local_assets",
+                &json!({
+                    "action": "register_asset",
+                    "category": "ornaments",
+                    "asset_id": "fleuron",
+                    "path": orn_path.to_str().unwrap()
+                }),
+                None,
+            )
+            .unwrap();
+
+        // Session B loads the self-contained archive via `project_archive`.
+        session_b
+            .dispatch_tool(
+                "project_archive",
+                &json!({ "action": "load", "path": archive_path.to_str().unwrap() }),
+                None,
+            )
+            .expect("session B load archive");
+        assert_eq!(
+            session_b
+                .session
+                .get_asset(&AssetId("fleuron".into()))
+                .map(|(_, b)| b),
+            Some(book_svg.as_slice()),
+            "loading archive must keep embedded fleuron over pre-existing library fleuron"
+        );
+
+        // B1: Session A overwrites, removes, and re-registers a SAME-ID library asset `fleuron`.
+        // Session B's archive-embedded `fleuron` must remain untouched at every step!
+        fs::write(&orn_path, lib_svg_2).unwrap();
+        session_a
+            .dispatch_tool(
+                "local_assets",
+                &json!({
+                    "action": "register_asset",
+                    "category": "ornaments",
+                    "asset_id": "fleuron",
+                    "path": orn_path.to_str().unwrap(),
+                    "overwrite": true
+                }),
+                None,
+            )
+            .unwrap();
+        session_b.sync_library();
+        assert_eq!(
+            session_b
+                .session
+                .get_asset(&AssetId("fleuron".into()))
+                .map(|(_, b)| b),
+            Some(book_svg.as_slice()),
+            "sibling overwrite must not clobber same-ID archive asset"
+        );
+
+        session_a
+            .dispatch_tool(
+                "local_assets",
+                &json!({ "action": "remove", "category": "ornaments", "asset_id": "fleuron" }),
+                None,
+            )
+            .unwrap();
+        session_b.sync_library();
+        assert_eq!(
+            session_b
+                .session
+                .get_asset(&AssetId("fleuron".into()))
+                .map(|(_, b)| b),
+            Some(book_svg.as_slice()),
+            "sibling remove must not delete same-ID archive asset"
+        );
+
+        fs::write(&orn_path, lib_svg_1).unwrap();
+        session_a
+            .dispatch_tool(
+                "local_assets",
+                &json!({
+                    "action": "register_asset",
+                    "category": "ornaments",
+                    "asset_id": "fleuron",
+                    "path": orn_path.to_str().unwrap()
+                }),
+                None,
+            )
+            .unwrap();
+        session_b.sync_library();
+        assert_eq!(
+            session_b
+                .session
+                .get_asset(&AssetId("fleuron".into()))
+                .map(|(_, b)| b),
+            Some(book_svg.as_slice()),
+            "sibling re-register must not clobber same-ID archive asset"
+        );
+        session_a
+            .dispatch_tool(
+                "local_assets",
+                &json!({ "action": "remove", "category": "ornaments", "asset_id": "fleuron" }),
+                None,
+            )
+            .unwrap();
+        session_b.sync_library();
+        assert_eq!(
+            session_b
+                .session
+                .get_asset(&AssetId("fleuron".into()))
+                .map(|(_, b)| b),
+            Some(book_svg.as_slice()),
+            "second sibling remove must not delete same-ID archive asset"
+        );
+
+        // M1: Session A removes the shared font from the library. Session B MUST keep
+        // `"Liberation Serif"` from its own archive AND re-export it inside `.quire`!
+        session_a
+            .dispatch_tool(
+                "local_assets",
+                &json!({ "action": "remove", "category": "fonts", "asset_id": font_file }),
+                None,
+            )
+            .unwrap();
+        let b_list = session_b
+            .dispatch_tool("local_assets", &json!({ "action": "list" }), None)
+            .unwrap();
+        let b_fams: Vec<&str> = b_list["loaded_font_families"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            b_fams
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case("Liberation Serif")),
+            "archive-embedded font must survive sibling library removal: {b_fams:?}"
+        );
+
+        let reexport_path = tmp.join("reexported.quire");
+        session_b
+            .dispatch_tool(
+                "project_archive",
+                &json!({ "action": "save", "path": reexport_path.to_str().unwrap() }),
+                None,
+            )
+            .expect("re-export archive from session B");
+        let mut session_c = McpServer::with_host(Arc::clone(&host), false);
+        session_c
+            .dispatch_tool(
+                "project_archive",
+                &json!({ "action": "load", "path": reexport_path.to_str().unwrap() }),
+                None,
+            )
+            .expect("load re-exported archive in fresh session C");
+        assert!(
+            session_c
+                .session
+                .font_families()
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case("Liberation Serif")),
+            "re-exported archive must still embed its font"
+        );
+        assert_eq!(
+            session_c
+                .session
+                .get_asset(&AssetId("fleuron".into()))
+                .map(|(_, b)| b),
+            Some(book_svg.as_slice()),
+            "re-exported archive must still embed its ornament"
+        );
+
+        // Cross-session font overwrite: replacing a library font file propagates cleanly.
+        let mono_bytes = [
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        ]
+        .iter()
+        .find_map(|p| fs::read(p).ok());
+        if let Some(mono) = mono_bytes {
+            let overwrite_src = tmp.join("slot.ttf");
+            fs::write(&overwrite_src, &serif_bytes).unwrap();
+            let mut session_d = McpServer::with_host(Arc::clone(&host), false);
+            session_a
+                .dispatch_tool(
+                    "local_assets",
+                    &json!({ "action": "register_font", "path": overwrite_src.to_str().unwrap() }),
+                    None,
+                )
+                .unwrap();
+            session_d.sync_library();
+            assert!(
+                session_d
+                    .session
+                    .font_families()
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case("Liberation Serif"))
+            );
+
+            fs::write(&overwrite_src, &mono).unwrap();
+            session_a
+                .dispatch_tool(
+                    "local_assets",
+                    &json!({
+                        "action": "register_font",
+                        "path": overwrite_src.to_str().unwrap(),
+                        "overwrite": true
+                    }),
+                    None,
+                )
+                .unwrap();
+            session_d.sync_library();
+            let d_fams = session_d.session.font_families();
+            assert!(
+                !d_fams
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case("Liberation Serif")),
+                "overwritten library font must drop old family in sibling session: {d_fams:?}"
+            );
+            assert!(
+                !d_fams.is_empty(),
+                "overwritten library font must register new family in sibling session"
+            );
+        }
 
         let _ = fs::remove_dir_all(&tmp);
     }

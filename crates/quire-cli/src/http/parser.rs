@@ -1,0 +1,277 @@
+use std::io::{BufRead, BufReader, Read};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_HEADER_LINES: usize = 64;
+
+/// Overall deadline for receiving the complete HTTP request line + headers (mitigates slowloris).
+pub(super) const HEADER_READ_DEADLINE: Duration = Duration::from_secs(10);
+/// Per-read inactivity timeout while streaming an HTTP request body.
+const BODY_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Base aggregate wall-clock budget for reading a request body; scales up with `Content-Length`
+/// (~256 KiB/s floor) so large `--lan` uploads succeed while slow-drip connections still time out.
+pub(super) const BODY_READ_BASE_DEADLINE: Duration = Duration::from_secs(30);
+pub(super) const BODY_READ_MIN_BYTES_PER_SEC: usize = 256 * 1024;
+/// Incremental chunk size for streaming HTTP request bodies without upfront `Content-Length` allocation.
+const BODY_READ_CHUNK_BYTES: usize = 64 * 1024;
+
+pub(super) struct ParsedRequestHead {
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    pub http_version: String,
+    pub content_length: Option<usize>,
+    pub host: Option<String>,
+    pub origin: Option<String>,
+    pub accept: Option<String>,
+    pub authorization: Option<String>,
+    pub session_id: Option<String>,
+    pub x_filename: Option<String>,
+}
+
+pub(super) enum HeadParseError {
+    Empty,
+    HeaderTooLarge(&'static str),
+    Timeout,
+    BadRequest(&'static str),
+    LengthRequired,
+    Io(String),
+}
+
+enum ReadLineError {
+    Timeout,
+    Io(String),
+}
+
+pub(super) enum ReadBodyError {
+    Timeout,
+    Truncated,
+    Io(String),
+}
+
+/// Parses the HTTP request line and headers while enforcing header byte caps, line count caps,
+/// slowloris wall-clock deadlines, and duplicate `Content-Length` / `Host` rejection.
+pub(super) fn read_request_head(
+    reader: &mut BufReader<TcpStream>,
+    header_deadline: Instant,
+) -> Result<ParsedRequestHead, HeadParseError> {
+    let mut total_header_bytes = 0usize;
+    let request_line = match read_bounded_line(reader, &mut total_header_bytes, header_deadline) {
+        Ok(Some(line)) => line,
+        Ok(None) => {
+            return Err(HeadParseError::HeaderTooLarge(
+                "Request line exceeds header limit",
+            ));
+        }
+        Err(ReadLineError::Timeout) => return Err(HeadParseError::Timeout),
+        Err(ReadLineError::Io(e)) => return Err(HeadParseError::Io(e)),
+    };
+    if request_line.is_empty() {
+        return Err(HeadParseError::Empty);
+    }
+
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let raw_target = parts.next().unwrap_or("/");
+    let http_version = parts.next().unwrap_or("").to_string();
+    let (path, query) = raw_target.split_once('?').unwrap_or((raw_target, ""));
+
+    let mut head = ParsedRequestHead {
+        method,
+        path: path.to_string(),
+        query: query.to_string(),
+        http_version,
+        content_length: None,
+        host: None,
+        origin: None,
+        accept: None,
+        authorization: None,
+        session_id: None,
+        x_filename: None,
+    };
+
+    let mut header_count = 0usize;
+    loop {
+        let line = match read_bounded_line(reader, &mut total_header_bytes, header_deadline) {
+            Ok(Some(l)) => l,
+            Ok(None) => {
+                return Err(HeadParseError::HeaderTooLarge(
+                    "Request headers exceed limit",
+                ));
+            }
+            Err(ReadLineError::Timeout) => return Err(HeadParseError::Timeout),
+            Err(ReadLineError::Io(e)) => return Err(HeadParseError::Io(e)),
+        };
+        if line.is_empty() || line == "\r\n" || line == "\n" {
+            break;
+        }
+        header_count += 1;
+        if header_count > MAX_HEADER_LINES {
+            return Err(HeadParseError::HeaderTooLarge("Too many HTTP headers"));
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("content-length") {
+                if head.content_length.is_some() {
+                    return Err(HeadParseError::BadRequest(
+                        "Duplicate Content-Length header",
+                    ));
+                }
+                match val.parse::<usize>() {
+                    Ok(n) => head.content_length = Some(n),
+                    Err(_) => {
+                        return Err(HeadParseError::BadRequest("Invalid Content-Length header"));
+                    }
+                }
+            } else if key.eq_ignore_ascii_case("transfer-encoding") {
+                return Err(HeadParseError::LengthRequired);
+            } else if key.eq_ignore_ascii_case("host") {
+                if head.host.is_some() {
+                    return Err(HeadParseError::BadRequest("Duplicate Host header"));
+                }
+                if !val.is_empty() {
+                    head.host = Some(val.to_string());
+                }
+            } else if key.eq_ignore_ascii_case("origin") && !val.is_empty() {
+                head.origin = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("accept") && !val.is_empty() {
+                head.accept = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("authorization") && !val.is_empty() {
+                head.authorization = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("mcp-session-id") && !val.is_empty() {
+                head.session_id = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("x-filename") && !val.is_empty() {
+                head.x_filename = Some(val.to_string());
+            }
+        }
+    }
+
+    Ok(head)
+}
+
+/// Reads a single header line while enforcing an aggregate `MAX_HEADER_BYTES` cap and an overall
+/// wall-clock deadline (`header_deadline`) across all header reads.
+/// Returns `Ok(None)` if the byte cap is exceeded.
+fn read_bounded_line(
+    reader: &mut BufReader<TcpStream>,
+    total_bytes: &mut usize,
+    header_deadline: Instant,
+) -> Result<Option<String>, ReadLineError> {
+    let remaining_time = header_deadline.saturating_duration_since(Instant::now());
+    if remaining_time.is_zero() {
+        return Err(ReadLineError::Timeout);
+    }
+    let _ = reader.get_ref().set_read_timeout(Some(remaining_time));
+
+    let remaining = MAX_HEADER_BYTES.saturating_sub(*total_bytes);
+    if remaining == 0 {
+        return Ok(None);
+    }
+    let mut buf = Vec::new();
+    let mut limited = reader.take(remaining.saturating_add(1) as u64);
+    let n = limited.read_until(b'\n', &mut buf).map_err(|e| {
+        if matches!(
+            e.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ) {
+            ReadLineError::Timeout
+        } else {
+            ReadLineError::Io(e.to_string())
+        }
+    })?;
+    if Instant::now() > header_deadline {
+        return Err(ReadLineError::Timeout);
+    }
+    if n > remaining {
+        return Ok(None);
+    }
+    *total_bytes = total_bytes.saturating_add(n);
+    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+}
+
+/// Streams exactly `len` request-body bytes in bounded chunks while enforcing an aggregate
+/// wall-clock deadline (`body_deadline`) so a spoofed large `Content-Length` never allocates
+/// upfront or pins a worker thread indefinitely.
+pub(super) fn read_bounded_body(
+    reader: &mut BufReader<TcpStream>,
+    len: usize,
+    body_deadline: Instant,
+) -> Result<Vec<u8>, ReadBodyError> {
+    let mut body = Vec::with_capacity(len.min(BODY_READ_CHUNK_BYTES));
+    let mut chunk = vec![0u8; BODY_READ_CHUNK_BYTES];
+    while body.len() < len {
+        let remaining_time = body_deadline.saturating_duration_since(Instant::now());
+        if remaining_time.is_zero() {
+            return Err(ReadBodyError::Timeout);
+        }
+        let _ = reader
+            .get_ref()
+            .set_read_timeout(Some(remaining_time.min(BODY_READ_IDLE_TIMEOUT)));
+        let want = (len - body.len()).min(chunk.len());
+        match reader.read(&mut chunk[..want]) {
+            Ok(0) => return Err(ReadBodyError::Truncated),
+            Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                return Err(ReadBodyError::Timeout);
+            }
+            Err(e) => return Err(ReadBodyError::Io(e.to_string())),
+        }
+    }
+    Ok(body)
+}
+
+pub(super) fn prefers_json_over_html(accept: Option<&str>) -> bool {
+    let Some(raw) = accept else {
+        return false;
+    };
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("application/json") && !lower.contains("text/html")
+}
+
+pub(super) fn query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k == key
+            && !v.is_empty()
+        {
+            return Some(percent_decode(v));
+        }
+    }
+    None
+}
+
+pub(super) fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}

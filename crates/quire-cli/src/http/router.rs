@@ -1,0 +1,1272 @@
+use std::fs;
+use std::io::BufReader;
+use std::net::{IpAddr, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+
+use quire_core::command::{
+    CoreCommand, CoreOutput, ExportTestPrintArgs, PreviewImpositionArgs, SetCompileLimitArgs,
+    SetMemoryProfileArgs, ToggleNodeExcludedArgs, execute_preview_imposition,
+};
+use quire_core::error::SessionError;
+use quire_core::model::{AssetId, QUIRE_VERSION};
+use quire_core::typeset::MemoryProfile;
+
+use crate::embedded_ui;
+use crate::mcp::HttpContext;
+
+use super::parser::{
+    BODY_READ_BASE_DEADLINE, BODY_READ_MIN_BYTES_PER_SEC, HEADER_READ_DEADLINE, HeadParseError,
+    ReadBodyError, prefers_json_over_html, query_param, read_bounded_body, read_request_head,
+};
+use super::responses::{
+    ResponseOptions, write_embedded_asset, write_head_response, write_json, write_plain,
+    write_response, write_session_error,
+};
+use super::security::{
+    HostCheck, MAX_MCP_BODY_BYTES, SANDBOXED_ASSET_CSP, check_bearer_auth, is_allowed_origin,
+    is_loopback_peer, is_safe_host_header, is_valid_session_id, max_body_bytes_for_route,
+    validate_host_header,
+};
+use super::session_table::{CreateSessionError, HttpAppState, MAX_ACTIVE_SESSIONS, SharedSession};
+
+pub(super) fn handle_connection(
+    mut stream: TcpStream,
+    peer_ip: IpAddr,
+    state: &Arc<HttpAppState>,
+) -> Result<(), String> {
+    let header_deadline = Instant::now() + HEADER_READ_DEADLINE;
+    let _ = stream.set_read_timeout(Some(HEADER_READ_DEADLINE));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+
+    let head = match read_request_head(&mut reader, header_deadline) {
+        Ok(h) => h,
+        Err(HeadParseError::Empty) => return Ok(()),
+        Err(HeadParseError::HeaderTooLarge(msg)) => {
+            return write_plain(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                msg.as_bytes(),
+                ResponseOptions::default(),
+            );
+        }
+        Err(HeadParseError::Timeout) => {
+            let _ = write_plain(
+                &mut stream,
+                "408 Request Timeout",
+                b"Timed out waiting for HTTP request headers",
+                ResponseOptions::default(),
+            );
+            return Ok(());
+        }
+        Err(HeadParseError::BadRequest(msg)) => {
+            return write_plain(
+                &mut stream,
+                "400 Bad Request",
+                msg.as_bytes(),
+                ResponseOptions::default(),
+            );
+        }
+        Err(HeadParseError::LengthRequired) => {
+            return write_plain(
+                &mut stream,
+                "411 Length Required",
+                b"Chunked transfer encoding is not supported; send Content-Length",
+                ResponseOptions::default(),
+            );
+        }
+        Err(HeadParseError::Io(e)) => return Err(e),
+    };
+
+    if state.verbose {
+        eprintln!("[quire http] {} {}", head.method, head.path);
+    }
+
+    // Restore generous read timeout for authorized body transfers now that headers are complete.
+    let _ = reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(30)));
+
+    let endpoints = &state.endpoints;
+    // Host-only controls stay available to the machine running `quire serve --lan`, but not to
+    // other devices on the LAN.
+    let can_override_compile_limit = !endpoints.lan_enabled || is_loopback_peer(peer_ip);
+
+    // Validate Host header to prevent DNS rebinding against loopback servers and malformed Host values.
+    // RFC 9112 §3.2 requires Host on every HTTP/1.1 request; reject missing Host instead of bypassing validation.
+    if let Some(h) = head.host.as_deref() {
+        match validate_host_header(h, endpoints) {
+            HostCheck::Ok => {}
+            HostCheck::Invalid => {
+                return write_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &json!({ "error": "invalid Host header" }),
+                    None,
+                    None,
+                );
+            }
+            HostCheck::Forbidden => {
+                return write_json(
+                    &mut stream,
+                    "403 Forbidden",
+                    &json!({ "error": "Host header rejected (DNS rebinding protection)" }),
+                    None,
+                    None,
+                );
+            }
+        }
+    } else if head.http_version.eq_ignore_ascii_case("HTTP/1.1") {
+        return write_json(
+            &mut stream,
+            "400 Bad Request",
+            &json!({ "error": "missing Host header" }),
+            None,
+            None,
+        );
+    }
+
+    // Validate Mcp-Session-Id before echoing or looking up (reject CR/LF or non-token bytes).
+    if let Some(sid) = head.session_id.as_deref()
+        && !is_valid_session_id(sid)
+    {
+        return write_json(
+            &mut stream,
+            "400 Bad Request",
+            &json!({ "error": "invalid Mcp-Session-Id header" }),
+            None,
+            None,
+        );
+    }
+
+    // Strictly validate Origin header in BOTH loopback and --lan modes so arbitrary websites
+    // visited in the user's browser can never drive the local/LAN API cross-origin.
+    let cors_origin = match head.origin.as_deref() {
+        Some(orig) if !is_allowed_origin(orig, head.host.as_deref(), endpoints) => {
+            return write_json(
+                &mut stream,
+                "403 Forbidden",
+                &json!({ "error": "cross-origin request rejected" }),
+                None,
+                None,
+            );
+        }
+        Some(orig) => Some(orig),
+        None => None,
+    };
+
+    let method = head.method.as_str();
+    let path = head.path.as_str();
+    let query = head.query.as_str();
+
+    if method == "OPTIONS" {
+        return write_response(
+            &mut stream,
+            "204 No Content",
+            &[],
+            ResponseOptions {
+                cors_origin,
+                ..Default::default()
+            },
+        );
+    }
+
+    // Optional Bearer token authentication (protects `/mcp` and `/api/*`, keeps `/health` and static UI reachable).
+    let requires_auth = path == "/mcp" || path.starts_with("/api/");
+    if let Some(ref expected) = endpoints.auth_token
+        && requires_auth
+        && !check_bearer_auth(head.authorization.as_deref(), expected)
+    {
+        let body = if path == "/api/info" {
+            json!({
+                "name": "quire",
+                "mode": "local_native",
+                "auth_required": true,
+                "error": "missing or invalid Authorization: Bearer token"
+            })
+        } else {
+            json!({ "error": "missing or invalid Authorization: Bearer token" })
+        };
+        return write_json(&mut stream, "401 Unauthorized", &body, None, cors_origin);
+    }
+
+    // Enforce route-specific body allowance BEFORE allocating or reading any request bytes.
+    let max_body_bytes = max_body_bytes_for_route(method, path);
+    let len = head.content_length.unwrap_or(0);
+    let mut body = Vec::new();
+    if max_body_bytes > 0 {
+        if len > max_body_bytes {
+            let msg = if path == "/mcp" {
+                format!(
+                    "MCP JSON-RPC body exceeds {} MiB limit; upload large files via POST /api/upload and pass the returned upload_id",
+                    MAX_MCP_BODY_BYTES / (1024 * 1024)
+                )
+            } else {
+                format!("request body exceeds {max_body_bytes} byte limit")
+            };
+            return write_json(
+                &mut stream,
+                "413 Payload Too Large",
+                &json!({ "error": msg }),
+                None,
+                cors_origin,
+            );
+        }
+        if len > 0 {
+            let extra_secs = (len / BODY_READ_MIN_BYTES_PER_SEC) as u64;
+            let body_deadline =
+                Instant::now() + BODY_READ_BASE_DEADLINE + Duration::from_secs(extra_secs);
+            match read_bounded_body(&mut reader, len, body_deadline) {
+                Ok(bytes) => body = bytes,
+                Err(ReadBodyError::Timeout) => {
+                    let _ = write_json(
+                        &mut stream,
+                        "408 Request Timeout",
+                        &json!({ "error": "timed out waiting for HTTP request body" }),
+                        None,
+                        cors_origin,
+                    );
+                    return Ok(());
+                }
+                Err(ReadBodyError::Truncated) => {
+                    return write_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &json!({ "error": "incomplete HTTP request body" }),
+                        None,
+                        cors_origin,
+                    );
+                }
+                Err(ReadBodyError::Io(e)) => return Err(e),
+            }
+        }
+    } else if len > 0
+        && matches!(
+            (method, path),
+            ("GET" | "HEAD", _) | ("DELETE", "/mcp" | "/api/theme.css")
+        )
+    {
+        return write_json(
+            &mut stream,
+            "413 Payload Too Large",
+            &json!({ "error": "request body is not accepted on this endpoint" }),
+            None,
+            cors_origin,
+        );
+    }
+
+    let base_url = head
+        .host
+        .as_deref()
+        .filter(|h| is_safe_host_header(h))
+        .map(|h| format!("http://{h}"))
+        .or_else(|| {
+            endpoints
+                .lan_mcp_url
+                .as_deref()
+                .map(|u| u.trim_end_matches("/mcp").to_string())
+        })
+        .unwrap_or_else(|| format!("http://127.0.0.1:{}", endpoints.port));
+    let request_mcp_url = format!("{base_url}/mcp");
+    let req_session_id = head.session_id.as_deref();
+
+    match (method, path) {
+        ("GET" | "HEAD", "/") => handle_root(
+            &mut stream,
+            method,
+            head.accept.as_deref(),
+            &request_mcp_url,
+            cors_origin,
+        ),
+        ("GET", "/health") => write_json(
+            &mut stream,
+            "200 OK",
+            &json!({ "status": "ok", "version": QUIRE_VERSION }),
+            None,
+            cors_origin,
+        ),
+        ("GET", "/api/info") => handle_info(
+            &mut stream,
+            state,
+            &base_url,
+            &request_mcp_url,
+            can_override_compile_limit,
+            cors_origin,
+        ),
+        ("GET" | "HEAD" | "POST" | "DELETE", "/api/theme.css") => {
+            handle_theme_css(&mut stream, method, state, &body, cors_origin)
+        }
+        ("GET" | "HEAD", "/api/asset") => handle_asset(
+            &mut stream,
+            method,
+            query,
+            req_session_id,
+            state,
+            cors_origin,
+        ),
+        ("POST", "/api/memory-profile") => {
+            handle_memory_profile(&mut stream, req_session_id, state, &body, cors_origin)
+        }
+        ("POST", "/api/compile-limit") => handle_compile_limit(
+            &mut stream,
+            req_session_id,
+            state,
+            &body,
+            can_override_compile_limit,
+            cors_origin,
+        ),
+        ("POST", "/api/structure/toggle-exclude") => {
+            handle_toggle_exclude(&mut stream, req_session_id, state, &body, cors_origin)
+        }
+        ("POST", "/api/test-print") => {
+            handle_test_print(&mut stream, req_session_id, state, &body, cors_origin)
+        }
+        ("POST", "/api/impose/preview") => handle_impose_preview(&mut stream, &body, cors_origin),
+        ("POST", "/api/shutdown") => handle_shutdown(&mut stream, state, cors_origin),
+        ("POST", "/api/upload") => handle_upload(
+            &mut stream,
+            query,
+            head.x_filename,
+            &base_url,
+            state,
+            &body,
+            cors_origin,
+        ),
+        (_, "/api/upload") => write_plain(
+            &mut stream,
+            "405 Method Not Allowed",
+            b"Use POST /api/upload?filename=book.epub",
+            ResponseOptions {
+                cors_origin,
+                ..Default::default()
+            },
+        ),
+        ("GET" | "HEAD", p) if p.starts_with("/api/files/") => {
+            let token = &p["/api/files/".len()..];
+            handle_download_file(&mut stream, method, token, state, cors_origin)
+        }
+        ("POST", "/mcp") => handle_mcp_post(
+            &mut stream,
+            req_session_id,
+            base_url,
+            can_override_compile_limit,
+            state,
+            body,
+            cors_origin,
+        ),
+        ("DELETE", "/mcp") => handle_mcp_delete(&mut stream, req_session_id, state, cors_origin),
+        ("GET", "/mcp") => write_plain(
+            &mut stream,
+            "405 Method Not Allowed",
+            b"Streamable HTTP MCP expects POST /mcp",
+            ResponseOptions {
+                cors_origin,
+                ..Default::default()
+            },
+        ),
+        ("GET" | "HEAD", p)
+            if embedded_ui::has_ui()
+                && !p.starts_with("/api/")
+                && p != "/mcp"
+                && p != "/health" =>
+        {
+            handle_embedded_ui(&mut stream, method, p, cors_origin)
+        }
+        _ => write_plain(
+            &mut stream,
+            "404 Not Found",
+            b"Not Found",
+            ResponseOptions {
+                cors_origin,
+                ..Default::default()
+            },
+        ),
+    }
+}
+
+fn require_session<'a>(
+    stream: &mut TcpStream,
+    req_session_id: Option<&'a str>,
+    state: &HttpAppState,
+    cors_origin: Option<&str>,
+) -> Result<Option<(&'a str, SharedSession)>, String> {
+    let Some(sid) = req_session_id else {
+        write_json(
+            stream,
+            "400 Bad Request",
+            &json!({ "error": "missing Mcp-Session-Id header" }),
+            None,
+            cors_origin,
+        )?;
+        return Ok(None);
+    };
+    let Some(srv) = state.get_session(sid) else {
+        write_json(
+            stream,
+            "404 Not Found",
+            &json!({ "error": "unknown or expired Mcp-Session-Id" }),
+            None,
+            cors_origin,
+        )?;
+        return Ok(None);
+    };
+    Ok(Some((sid, srv)))
+}
+
+fn handle_root(
+    stream: &mut TcpStream,
+    method: &str,
+    accept: Option<&str>,
+    request_mcp_url: &str,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    if embedded_ui::has_ui()
+        && !prefers_json_over_html(accept)
+        && let Some(index) = embedded_ui::spa_index()
+    {
+        return write_embedded_asset(stream, method, index, cors_origin);
+    }
+    if method == "HEAD" {
+        return write_head_response(
+            stream,
+            "200 OK",
+            0,
+            ResponseOptions {
+                content_type: Some("application/json; charset=utf-8"),
+                cors_origin,
+                ..Default::default()
+            },
+        );
+    }
+    let payload = json!({
+        "name": "quire",
+        "version": QUIRE_VERSION,
+        "status": "ok",
+        "ui_embedded": embedded_ui::has_ui(),
+        "mcp_url": request_mcp_url,
+        "endpoints": {
+            "mcp": "/mcp",
+            "upload": "/api/upload?filename=book.epub",
+            "files": "/api/files/<token>",
+            "asset": "/api/asset?id=<asset_id>",
+            "theme_css": "/api/theme.css",
+            "info": "/api/info",
+            "health": "/health"
+        },
+        "mcp_client_config": {
+            "mcpServers": {
+                "quire": {
+                    "type": "http",
+                    "url": request_mcp_url
+                }
+            }
+        }
+    });
+    write_json(stream, "200 OK", &payload, None, cors_origin)
+}
+
+fn handle_info(
+    stream: &mut TcpStream,
+    state: &HttpAppState,
+    base_url: &str,
+    request_mcp_url: &str,
+    can_override_compile_limit: bool,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    let endpoints = &state.endpoints;
+    let theme_store = state.host.theme_css();
+    let payload = json!({
+        "name": "quire",
+        "mode": "local_native",
+        "version": QUIRE_VERSION,
+        "ui_embedded": embedded_ui::has_ui(),
+        "can_shutdown": !endpoints.lan_enabled,
+        "can_override_compile_limit": can_override_compile_limit,
+        "custom_theme_css_present": theme_store.is_present(),
+        "custom_theme_css_path": (!endpoints.lan_enabled).then(|| theme_store.path().display().to_string()),
+        "bind_addr": endpoints.bind_addr,
+        "port": endpoints.port,
+        "lan_enabled": endpoints.lan_enabled,
+        "auth_required": endpoints.auth_token.is_some(),
+        "active_mcp_sessions": state.session_count(),
+        "mcp_url": request_mcp_url,
+        "upload_url": format!("{base_url}/api/upload"),
+        "local_mcp_url": endpoints.local_mcp_url,
+        "lan_mcp_url": endpoints.lan_mcp_url
+    });
+    write_json(stream, "200 OK", &payload, None, cors_origin)
+}
+
+fn handle_theme_css(
+    stream: &mut TcpStream,
+    method: &str,
+    state: &HttpAppState,
+    body: &[u8],
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    let theme_store = state.host.theme_css();
+    match method {
+        "GET" | "HEAD" => match theme_store.read() {
+            Ok(Some(css_bytes)) => {
+                if method == "HEAD" {
+                    write_head_response(
+                        stream,
+                        "200 OK",
+                        css_bytes.len(),
+                        ResponseOptions {
+                            content_type: Some("text/css; charset=utf-8"),
+                            cors_origin,
+                            ..Default::default()
+                        },
+                    )
+                } else {
+                    write_response(
+                        stream,
+                        "200 OK",
+                        &css_bytes,
+                        ResponseOptions {
+                            content_type: Some("text/css; charset=utf-8"),
+                            cache_control: Some("no-cache"),
+                            cors_origin,
+                            ..Default::default()
+                        },
+                    )
+                }
+            }
+            Ok(None) => write_response(
+                stream,
+                "204 No Content",
+                &[],
+                ResponseOptions {
+                    cors_origin,
+                    ..Default::default()
+                },
+            ),
+            Err(e) => write_json(
+                stream,
+                "413 Payload Too Large",
+                &json!({ "error": e }),
+                None,
+                cors_origin,
+            ),
+        },
+        "POST" => {
+            if state.endpoints.lan_enabled {
+                return write_json(
+                    stream,
+                    "403 Forbidden",
+                    &json!({ "error": "custom theme CSS editing is disabled in --lan mode" }),
+                    None,
+                    cors_origin,
+                );
+            }
+            match theme_store.write(body) {
+                Ok(()) => write_json(
+                    stream,
+                    "200 OK",
+                    &json!({
+                        "custom_theme_css_present": true,
+                        "custom_theme_css_path": theme_store.path().display().to_string(),
+                        "bytes": body.len(),
+                    }),
+                    None,
+                    cors_origin,
+                ),
+                Err(e) => write_json(
+                    stream,
+                    "400 Bad Request",
+                    &json!({ "error": e }),
+                    None,
+                    cors_origin,
+                ),
+            }
+        }
+        "DELETE" => {
+            if state.endpoints.lan_enabled {
+                return write_json(
+                    stream,
+                    "403 Forbidden",
+                    &json!({ "error": "custom theme CSS editing is disabled in --lan mode" }),
+                    None,
+                    cors_origin,
+                );
+            }
+            match theme_store.delete() {
+                Ok(removed) => write_json(
+                    stream,
+                    "200 OK",
+                    &json!({
+                        "removed": removed,
+                        "custom_theme_css_present": false,
+                    }),
+                    None,
+                    cors_origin,
+                ),
+                Err(e) => write_json(
+                    stream,
+                    "500 Internal Server Error",
+                    &json!({ "error": e }),
+                    None,
+                    cors_origin,
+                ),
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn handle_asset(
+    stream: &mut TcpStream,
+    method: &str,
+    query: &str,
+    req_session_id: Option<&str>,
+    state: &HttpAppState,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    let Some(sid) = req_session_id else {
+        return write_json(
+            stream,
+            "400 Bad Request",
+            &json!({ "error": "missing Mcp-Session-Id header" }),
+            None,
+            cors_origin,
+        );
+    };
+    let Some(asset_id) = query_param(query, "id") else {
+        return write_json(
+            stream,
+            "400 Bad Request",
+            &json!({ "error": "missing required 'id' query parameter" }),
+            Some(sid),
+            cors_origin,
+        );
+    };
+    let Some(srv) = state.get_session(sid) else {
+        return write_json(
+            stream,
+            "404 Not Found",
+            &json!({ "error": "unknown or expired Mcp-Session-Id" }),
+            None,
+            cors_origin,
+        );
+    };
+    let category = query_param(query, "category");
+    let asset_data = {
+        let Ok(mut guard) = srv.lock() else {
+            return write_json(
+                stream,
+                "500 Internal Server Error",
+                &json!({ "error": "session state invalidated" }),
+                None,
+                cors_origin,
+            );
+        };
+        guard.sync_library();
+        guard
+            .session
+            .get_asset(&AssetId(asset_id.clone()))
+            .map(|(mime, bytes)| (mime.to_string(), bytes.to_vec()))
+    }
+    .or_else(|| {
+        state
+            .host
+            .assets()
+            .read_craft_asset(category.as_deref(), &asset_id)
+    });
+    let Some((mime, bytes)) = asset_data else {
+        return write_plain(
+            stream,
+            "404 Not Found",
+            if method == "HEAD" {
+                &[]
+            } else {
+                b"Asset not found"
+            },
+            ResponseOptions {
+                session_id: Some(sid),
+                cors_origin,
+                ..Default::default()
+            },
+        );
+    };
+    let opts = ResponseOptions {
+        content_type: Some(&mime),
+        session_id: Some(sid),
+        cache_control: Some("no-store"),
+        content_security_policy: Some(SANDBOXED_ASSET_CSP),
+        cors_origin,
+        ..Default::default()
+    };
+    if method == "HEAD" {
+        write_head_response(stream, "200 OK", bytes.len(), opts)
+    } else {
+        write_response(stream, "200 OK", &bytes, opts)
+    }
+}
+
+fn handle_memory_profile(
+    stream: &mut TcpStream,
+    req_session_id: Option<&str>,
+    state: &HttpAppState,
+    body: &[u8],
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    let Some((sid, srv)) = require_session(stream, req_session_id, state, cors_origin)? else {
+        return Ok(());
+    };
+    let parsed = serde_json::from_slice::<serde_json::Value>(body).ok();
+    let raw_profile = parsed
+        .as_ref()
+        .and_then(|v| v.get("profile"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let Some(profile) = MemoryProfile::from_str_opt(raw_profile) else {
+        return write_session_error(
+            stream,
+            &SessionError::InvalidInput(
+                "invalid profile; expected 'low_memory', 'balanced', or 'fast'".into(),
+            ),
+            Some(sid),
+            cors_origin,
+        );
+    };
+    let Ok(mut guard) = srv.lock() else {
+        return write_json(
+            stream,
+            "500 Internal Server Error",
+            &json!({ "error": "session state invalidated" }),
+            None,
+            cors_origin,
+        );
+    };
+    match guard
+        .session
+        .execute(CoreCommand::SetMemoryProfile(SetMemoryProfileArgs {
+            profile,
+        })) {
+        Ok(CoreOutput::MemoryProfileSet(report)) => {
+            write_json(stream, "200 OK", &json!(report), Some(sid), cors_origin)
+        }
+        Ok(_) => unreachable!(),
+        Err(err) => write_session_error(stream, &err, Some(sid), cors_origin),
+    }
+}
+
+fn handle_compile_limit(
+    stream: &mut TcpStream,
+    req_session_id: Option<&str>,
+    state: &HttpAppState,
+    body: &[u8],
+    can_override_compile_limit: bool,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    if !can_override_compile_limit {
+        return write_json(
+            stream,
+            "403 Forbidden",
+            &json!({ "error": "Compile-limit override is restricted to the host machine in --lan mode." }),
+            None,
+            cors_origin,
+        );
+    }
+    let Some((sid, srv)) = require_session(stream, req_session_id, state, cors_origin)? else {
+        return Ok(());
+    };
+    let args: SetCompileLimitArgs = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(_) => {
+            return write_session_error(
+                stream,
+                &SessionError::InvalidInput(
+                    "max_pages must be null or a non-negative integer".into(),
+                ),
+                Some(sid),
+                cors_origin,
+            );
+        }
+    };
+    let Ok(mut guard) = srv.lock() else {
+        return write_json(
+            stream,
+            "500 Internal Server Error",
+            &json!({ "error": "session state invalidated" }),
+            None,
+            cors_origin,
+        );
+    };
+    match guard.session.execute(CoreCommand::SetCompileLimit(args)) {
+        Ok(CoreOutput::CompileLimitSet(report)) => {
+            write_json(stream, "200 OK", &json!(report), Some(sid), cors_origin)
+        }
+        Ok(_) => unreachable!(),
+        Err(err) => write_session_error(stream, &err, Some(sid), cors_origin),
+    }
+}
+
+fn handle_toggle_exclude(
+    stream: &mut TcpStream,
+    req_session_id: Option<&str>,
+    state: &HttpAppState,
+    body: &[u8],
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    let Some((sid, srv)) = require_session(stream, req_session_id, state, cors_origin)? else {
+        return Ok(());
+    };
+    let args: ToggleNodeExcludedArgs = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(_) => {
+            return write_session_error(
+                stream,
+                &SessionError::InvalidInput("node_id must be a valid u32 integer".into()),
+                Some(sid),
+                cors_origin,
+            );
+        }
+    };
+    let Ok(mut guard) = srv.lock() else {
+        return write_json(
+            stream,
+            "500 Internal Server Error",
+            &json!({ "error": "session state invalidated" }),
+            None,
+            cors_origin,
+        );
+    };
+    match guard.session.execute(CoreCommand::ToggleNodeExcluded(args)) {
+        Ok(CoreOutput::ToggleExcluded(report)) => {
+            write_json(stream, "200 OK", &json!(report), Some(sid), cors_origin)
+        }
+        Ok(_) => unreachable!(),
+        Err(err) => write_session_error(stream, &err, Some(sid), cors_origin),
+    }
+}
+
+fn handle_test_print(
+    stream: &mut TcpStream,
+    req_session_id: Option<&str>,
+    state: &HttpAppState,
+    body: &[u8],
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    let Some((sid, srv)) = require_session(stream, req_session_id, state, cors_origin)? else {
+        return Ok(());
+    };
+    let args: ExportTestPrintArgs = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(e) => {
+            return write_session_error(
+                stream,
+                &SessionError::InvalidInput(format!("invalid test print request: {e}")),
+                Some(sid),
+                cors_origin,
+            );
+        }
+    };
+    let Ok(mut guard) = srv.lock() else {
+        return write_json(
+            stream,
+            "500 Internal Server Error",
+            &json!({ "error": "session state invalidated" }),
+            None,
+            cors_origin,
+        );
+    };
+    guard.sync_library();
+    match guard.session.execute(CoreCommand::ExportTestPrint(args)) {
+        Ok(CoreOutput::TestPrintPdf { pdf_bytes }) => write_response(
+            stream,
+            "200 OK",
+            &pdf_bytes,
+            ResponseOptions {
+                content_type: Some("application/pdf"),
+                session_id: Some(sid),
+                cache_control: Some("no-store"),
+                cors_origin,
+                ..Default::default()
+            },
+        ),
+        Ok(_) => unreachable!(),
+        Err(err) => write_session_error(stream, &err, Some(sid), cors_origin),
+    }
+}
+
+fn handle_impose_preview(
+    stream: &mut TcpStream,
+    body: &[u8],
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    let req: PreviewImpositionArgs = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(e) => {
+            return write_session_error(
+                stream,
+                &SessionError::InvalidInput(format!("invalid imposition preview request: {e}")),
+                None,
+                cors_origin,
+            );
+        }
+    };
+    let result = match execute_preview_imposition(&req) {
+        Ok(v) => v,
+        Err(err) => {
+            return write_session_error(stream, &err, None, cors_origin);
+        }
+    };
+    match serde_json::to_value(&result) {
+        Ok(value) => write_json(stream, "200 OK", &value, None, cors_origin),
+        Err(e) => write_json(
+            stream,
+            "500 Internal Server Error",
+            &json!({ "error": format!("failed to serialize imposition preview: {e}") }),
+            None,
+            cors_origin,
+        ),
+    }
+}
+
+fn handle_shutdown(
+    stream: &mut TcpStream,
+    state: &HttpAppState,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    if state.endpoints.lan_enabled {
+        return write_json(
+            stream,
+            "403 Forbidden",
+            &json!({ "error": "HTTP shutdown is disabled in --lan mode" }),
+            None,
+            cors_origin,
+        );
+    }
+    state.shutdown.store(true, Ordering::SeqCst);
+    write_json(
+        stream,
+        "200 OK",
+        &json!({ "shutting_down": true }),
+        None,
+        cors_origin,
+    )
+}
+
+fn handle_upload(
+    stream: &mut TcpStream,
+    query: &str,
+    x_filename: Option<String>,
+    base_url: &str,
+    state: &HttpAppState,
+    body: &[u8],
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    if body.is_empty() {
+        return write_json(
+            stream,
+            "400 Bad Request",
+            &json!({ "error": "empty upload body" }),
+            None,
+            cors_origin,
+        );
+    }
+    let filename = query_param(query, "filename")
+        .or(x_filename)
+        .unwrap_or_else(|| "upload.epub".to_string());
+    match state.files.put(&filename, "application/octet-stream", body) {
+        Ok((token, stored)) => write_json(
+            stream,
+            "200 OK",
+            &json!({
+                "upload_id": token,
+                "filename": stored.filename,
+                "bytes": stored.size,
+                "download_url": format!("{base_url}/api/files/{token}")
+            }),
+            None,
+            cors_origin,
+        ),
+        Err(e) => write_json(
+            stream,
+            "500 Internal Server Error",
+            &json!({ "error": e }),
+            None,
+            cors_origin,
+        ),
+    }
+}
+
+fn handle_download_file(
+    stream: &mut TcpStream,
+    method: &str,
+    token: &str,
+    state: &HttpAppState,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    let Some(entry) = state.files.get(token) else {
+        return write_plain(
+            stream,
+            "404 Not Found",
+            if method == "HEAD" {
+                &[]
+            } else {
+                b"File not found"
+            },
+            ResponseOptions {
+                cors_origin,
+                ..Default::default()
+            },
+        );
+    };
+    let kind = if entry.content_type.starts_with("image/svg") {
+        "inline"
+    } else {
+        "attachment"
+    };
+    let disp = format!("{kind}; filename=\"{}\"", entry.filename);
+    let opts = ResponseOptions {
+        content_type: Some(&entry.content_type),
+        content_disposition: Some(&disp),
+        cache_control: Some("no-store"),
+        content_security_policy: Some(SANDBOXED_ASSET_CSP),
+        cors_origin,
+        ..Default::default()
+    };
+    if method == "HEAD" {
+        match fs::metadata(&entry.path) {
+            Ok(meta) => write_head_response(stream, "200 OK", meta.len() as usize, opts),
+            Err(_) => write_plain(
+                stream,
+                "404 Not Found",
+                &[],
+                ResponseOptions {
+                    cors_origin,
+                    ..Default::default()
+                },
+            ),
+        }
+    } else {
+        match fs::read(&entry.path) {
+            Ok(bytes) => write_response(stream, "200 OK", &bytes, opts),
+            Err(_) => write_plain(
+                stream,
+                "404 Not Found",
+                b"File expired or removed",
+                ResponseOptions {
+                    cors_origin,
+                    ..Default::default()
+                },
+            ),
+        }
+    }
+}
+
+fn handle_mcp_post(
+    stream: &mut TcpStream,
+    req_session_id: Option<&str>,
+    base_url: String,
+    can_override_compile_limit: bool,
+    state: &HttpAppState,
+    body: Vec<u8>,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    // Parse the JSON-RPC body exactly once and drop the raw byte buffer immediately before
+    // tool dispatch so large payloads do not double RSS.
+    let parsed_res = serde_json::from_slice::<serde_json::Value>(&body);
+    drop(body);
+    if matches!(parsed_res, Ok(serde_json::Value::Array(_))) {
+        return write_json(
+            stream,
+            "200 OK",
+            &json!({
+                "jsonrpc": "2.0",
+                "id": serde_json::Value::Null,
+                "error": {
+                    "code": -32600,
+                    "message": "invalid request: expected a single JSON-RPC object (batch arrays are not supported)"
+                }
+            }),
+            req_session_id,
+            cors_origin,
+        );
+    }
+    let is_init_request = parsed_res
+        .as_ref()
+        .ok()
+        .map(|v| {
+            v.get("method").and_then(|m| m.as_str()) == Some("initialize") && v.get("id").is_some()
+        })
+        .unwrap_or(false);
+    let is_init_notification = parsed_res
+        .as_ref()
+        .ok()
+        .map(|v| {
+            v.get("method").and_then(|m| m.as_str()) == Some("initialize") && v.get("id").is_none()
+        })
+        .unwrap_or(false);
+    if is_init_notification {
+        return write_response(
+            stream,
+            "202 Accepted",
+            &[],
+            ResponseOptions {
+                session_id: req_session_id,
+                cors_origin,
+                ..Default::default()
+            },
+        );
+    }
+
+    let (active_sid, srv) = if is_init_request {
+        if let Some(existing_sid) = req_session_id
+            && let Some(existing_srv) = state.get_session(existing_sid)
+        {
+            (existing_sid.to_string(), existing_srv)
+        } else {
+            match state.create_session() {
+                Ok((sid, srv)) => (sid, srv),
+                Err(CreateSessionError::AtCapacity) => {
+                    return write_json(
+                        stream,
+                        "503 Service Unavailable",
+                        &json!({ "error": format!("maximum active MCP sessions with loaded projects reached ({MAX_ACTIVE_SESSIONS}); close an unused session with DELETE /mcp or retry later") }),
+                        None,
+                        cors_origin,
+                    );
+                }
+                Err(CreateSessionError::Internal(msg)) => {
+                    return write_json(
+                        stream,
+                        "500 Internal Server Error",
+                        &json!({ "error": msg }),
+                        None,
+                        cors_origin,
+                    );
+                }
+            }
+        }
+    } else {
+        let Some(sid) = req_session_id else {
+            return write_json(
+                stream,
+                "400 Bad Request",
+                &json!({ "error": "missing Mcp-Session-Id header; call initialize first" }),
+                None,
+                cors_origin,
+            );
+        };
+        let Some(srv) = state.get_session(sid) else {
+            return write_json(
+                stream,
+                "404 Not Found",
+                &json!({ "error": "unknown or expired Mcp-Session-Id; call initialize to start a new session" }),
+                None,
+                cors_origin,
+            );
+        };
+        (sid.to_string(), srv)
+    };
+
+    let req_value = match parsed_res {
+        Ok(v) => v,
+        Err(e) => {
+            return write_json(
+                stream,
+                "200 OK",
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": serde_json::Value::Null,
+                    "error": {
+                        "code": -32700,
+                        "message": format!("parse error: {e}")
+                    }
+                }),
+                Some(&active_sid),
+                cors_origin,
+            );
+        }
+    };
+
+    let http_ctx = HttpContext {
+        base_url,
+        files: Arc::clone(&state.files),
+        can_override_compile_limit,
+    };
+    let reply = {
+        let mut guard = match srv.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                state.delete_session(Some(&active_sid));
+                return write_json(
+                    stream,
+                    "500 Internal Server Error",
+                    &json!({ "error": "session state invalidated; re-initialize session" }),
+                    None,
+                    cors_origin,
+                );
+            }
+        };
+        guard.handle_parsed_value(req_value, Some(&http_ctx))
+    };
+    match reply {
+        Some(resp) => write_json(stream, "200 OK", &resp, Some(&active_sid), cors_origin),
+        None => write_response(
+            stream,
+            "202 Accepted",
+            &[],
+            ResponseOptions {
+                session_id: Some(&active_sid),
+                cors_origin,
+                ..Default::default()
+            },
+        ),
+    }
+}
+
+fn handle_mcp_delete(
+    stream: &mut TcpStream,
+    req_session_id: Option<&str>,
+    state: &HttpAppState,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    let removed = state.delete_session(req_session_id);
+    if state.verbose {
+        eprintln!(
+            "[quire session] DELETE /mcp sid={} closed={removed}",
+            req_session_id.unwrap_or("<none>")
+        );
+    }
+    write_json(
+        stream,
+        "200 OK",
+        &json!({ "closed": removed }),
+        req_session_id,
+        cors_origin,
+    )
+}
+
+fn handle_embedded_ui(
+    stream: &mut TcpStream,
+    method: &str,
+    path: &str,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    if let Some(asset) = embedded_ui::lookup(path) {
+        write_embedded_asset(stream, method, asset, cors_origin)
+    } else if !path.contains('.')
+        && let Some(index) = embedded_ui::spa_index()
+    {
+        write_embedded_asset(stream, method, index, cors_origin)
+    } else {
+        write_plain(
+            stream,
+            "404 Not Found",
+            if method == "HEAD" { &[] } else { b"Not Found" },
+            ResponseOptions {
+                cors_origin,
+                ..Default::default()
+            },
+        )
+    }
+}

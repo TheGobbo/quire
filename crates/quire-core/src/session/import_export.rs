@@ -146,6 +146,10 @@ impl QuireSession {
                     .families_lower
                     .iter()
                     .any(|fam| ref_families.contains(fam))
+                    && !embedded_fonts
+                        .items
+                        .values()
+                        .any(|existing| existing.bytes == entry.bytes)
                 {
                     embedded_fonts.insert(fname.clone(), entry.mime.clone(), entry.bytes.clone());
                 }

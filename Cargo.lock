@@ -1902,6 +1902,7 @@ name = "quire-cli"
 version = "2026.11.25"
 dependencies = [
  "ctrlc",
+ "getrandom",
  "mimalloc",
  "quire-core",
  "quire-import-epub",
