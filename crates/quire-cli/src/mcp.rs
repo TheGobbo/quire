@@ -31,7 +31,7 @@ const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 
 const MCP_INSTRUCTIONS: &str = "\
 Quire is a local-first craft bookbinding engine that turns books (EPUB or pre-typeset PDF) into \
-imposed, print-ready Folio, Quarto, or Octavo signature PDFs.
+imposed, print-ready Folio, Quarto, Octavo, or Sextodecimo signature PDFs.
 
 Recommended workflow:
 1. Import a book with `import_source` (.epub for full typesetting, or .pdf for direct signature imposition — stdio: local `path` or `base64_data`; HTTP: `upload_id` from `POST /api/upload` or `base64_data` + `filename`), or resume a saved book from the local `bookshelf` (`list`/`open`).
@@ -1876,7 +1876,7 @@ fn tool_definitions() -> Value {
                         "properties": {
                             "sheet_width_mm": { "type": "number", "minimum": 100, "maximum": 1000, "description": "Print sheet width in mm (A4 landscape default: 297)" },
                             "sheet_height_mm": { "type": "number", "minimum": 100, "maximum": 1000, "description": "Print sheet height in mm (A4 landscape default: 210)" },
-                            "format": { "type": "string", "enum": ["folio", "quarto", "octavo"], "description": "Folding layout: folio (2-up, 4 pp/sheet), quarto (4-up, 8 pp/sheet), or octavo (8-up, 16 pp/sheet)" },
+                            "format": { "type": "string", "enum": ["folio", "quarto", "octavo", "sextodecimo"], "description": "Folding layout: folio (2-up, 4 pp/sheet), quarto (4-up, 8 pp/sheet), octavo (8-up, 16 pp/sheet), or sextodecimo (16-up, 32 pp/sheet)" },
                             "sheets_per_signature": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Folded sheets per signature (default: 4)" },
                             "balance_signatures": { "type": "boolean", "default": true },
                             "uniform_signatures": { "type": "boolean", "default": false, "description": "Pad the final signature with blank sheets so all signatures share the exact same sheet count" },
@@ -1884,7 +1884,7 @@ fn tool_definitions() -> Value {
                             "flip_edge": { "type": "string", "enum": ["short_edge", "long_edge"] },
                             "duplex_mode": { "type": "string", "enum": ["duplex", "manual_duplex", "fronts_only", "backs_only"], "description": "Duplex interleaving or single-sided manual duplex output order" },
                             "reverse_manual_backs": { "type": "boolean", "default": true, "description": "Reverse back-side order for manual_duplex / backs_only paper re-feeding" },
-                            "creep_mm": { "type": "number", "minimum": 0, "maximum": 15, "description": "Total inward creep compensation (mm) from outer to inner sheet" },
+                            "creep_mm": { "type": "number", "minimum": 0, "maximum": 15, "description": "Total inward creep compensation (mm) from outermost to innermost bifolium" },
                             "back_offset_x_mm": { "type": "number", "minimum": -25, "maximum": 25, "description": "Duplex back-side horizontal registration offset (mm) measured upright on BACK" },
                             "back_offset_y_mm": { "type": "number", "minimum": -25, "maximum": 25, "description": "Duplex back-side vertical registration offset (mm) measured upright on BACK" },
                             "sheet_margin_mm": { "type": "number", "minimum": 0, "maximum": 40, "description": "Outer non-printing perimeter margin inset (mm) on the printer sheet" },
@@ -1966,7 +1966,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "impose_pdf",
-            "description": "Impose a compiled physical volume into a print-ready vector Folio/Quarto/Octavo signature PDF (with scale_factor and warnings if trim pages are scaled). Pass optional 1-based `signature_index` to export a single signature. Over HTTP (`quire serve`), omit `output_path` and use the returned `download_url`.",
+            "description": "Impose a compiled physical volume into a print-ready vector Folio/Quarto/Octavo/Sextodecimo signature PDF (with scale_factor and warnings if trim pages are scaled). Pass optional 1-based `signature_index` to export a single signature. Over HTTP (`quire serve`), omit `output_path` and use the returned `download_url`.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,

@@ -290,10 +290,10 @@ export function CommandPalette() {
       },
       {
         id: 'impose-format',
-        label: 'Folding format (Folio / Quarto / Octavo)',
+        label: 'Folding format (Folio / Quarto / Octavo / Sextodecimo)',
         group: 'Impose',
-        hint: 'Switch between 2-up Folio (4 pp/sh), 4-up Quarto (8 pp/sh), and 8-up Octavo (16 pp/sh)',
-        keywords: 'folio quarto octavo 2-up 4-up 8-up fold format bookbinder',
+        hint: 'Switch between 2-up Folio (4 pp/sh), 4-up Quarto (8 pp/sh), 8-up Octavo (16 pp/sh), and 16-up Sextodecimo (32 pp/sh)',
+        keywords: 'folio quarto octavo sextodecimo 16mo 2-up 4-up 8-up 16-up fold format bookbinder',
         requiresBook: true,
         run: () => goTab('impose', '[data-testid="select-impose-format"]', 'Folding format'),
       },

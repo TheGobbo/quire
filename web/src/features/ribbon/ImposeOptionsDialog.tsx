@@ -325,7 +325,8 @@ function ImposeOptionsBody({
   const maxSewingStations = summary?.max_sewing_stations ?? 12;
 
   const suggestedCreep = summary?.suggested_creep_mm ?? 0;
-  const showCreepHint = maxSheets > 1 && Math.abs(suggestedCreep - (imp.creep_mm ?? 0)) >= 0.025;
+  const totalBifolia = maxSheets * (summary?.spine_fold_layers ?? 1);
+  const showCreepHint = totalBifolia > 1 && Math.abs(suggestedCreep - (imp.creep_mm ?? 0)) >= 0.025;
 
   const hasCustom = Boolean(imp.custom_signatures && imp.custom_signatures.length > 0);
   const bookletUnsupported = totalSheets > 64;

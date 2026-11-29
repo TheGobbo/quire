@@ -3026,7 +3026,7 @@ impl QuireSession {
     ///   `page_1based` is a 1-based page of the volume/PDF.
     /// - When `imposed_sheet` is `true`, pages are aligned to the sheet boundary
     ///   `((page - 1) / pages_per_sheet) * pages_per_sheet + 1` so recto/verso margin parity is
-    ///   preserved across Folio (4 pp), Quarto (8 pp), and Octavo (16 pp).
+    ///   preserved across Folio (4 pp), Quarto (8 pp), Octavo (16 pp), and Sextodecimo (32 pp).
     pub fn export_test_print_pdf(
         &mut self,
         volume_id: u32,
@@ -3047,17 +3047,44 @@ impl QuireSession {
                     "node_id cannot be specified for PDF-imported projects".into(),
                 ));
             }
-            let imp_spec = {
+            let (imp_spec, real_max_sheets) = {
                 let project = self.project()?;
                 let vol = project
                     .volume(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                engine_imposition(&vol.imposition, is_pdf)
+                let imp = engine_imposition(&vol.imposition, is_pdf);
+                let real_max = self
+                    .compiled_cache
+                    .get(&volume_id)
+                    .map(|c| c.diagnostics.signature_plan.sheets_per_sig.clone())
+                    .or_else(|| {
+                        project.pdf_source.as_ref().map(|p| {
+                            plan_signatures_for_document(p.page_count, &imp).sheets_per_sig
+                        })
+                    })
+                    .and_then(|sigs| sigs.into_iter().max())
+                    .unwrap_or_else(|| {
+                        imp.custom_signatures
+                            .as_ref()
+                            .and_then(|c| c.iter().copied().max())
+                            .unwrap_or(imp.sheets_per_signature)
+                    })
+                    .max(1);
+                (imp, real_max)
             };
             imp_spec.validate().map_err(SessionError::InvalidInput)?;
 
+            // Scale creep for the single-sheet test print so its nested bifolia match the
+            // outer sheet of the real signature instead of absorbing the full book's creep.
+            let layers = imp_spec.format.spine_fold_layers();
+            let real_bifolia = real_max_sheets * layers;
             let mut test_imp = imp_spec.clone();
             test_imp.sheets_per_signature = 1;
+            test_imp.creep_mm = if layers > 1 && real_bifolia > 1 {
+                imp_spec.creep_mm * (layers - 1) as f64 / (real_bifolia - 1) as f64
+            } else {
+                0.0
+            };
             test_imp.balance_signatures = false;
             test_imp.uniform_signatures = false;
             test_imp.custom_signatures = None;

@@ -2248,30 +2248,15 @@
   }
 }
 
-/* Sheet fold lines (positions only; the look comes from .npGuideLine). */
-.foldGuide,
-.foldGuideQuarterL,
-.foldGuideQuarterR {
+/* Sheet fold lines (axis geometry only; positions come from engine FoldLayout fractions). */
+.foldGuide {
   inset-block: 0;
   width: 0;
   border-inline-start-width: 2px;
 }
 
-.foldGuide {
-  left: 50%;
-}
-
-.foldGuideQuarterL {
-  left: 25%;
-}
-
-.foldGuideQuarterR {
-  left: 75%;
-}
-
 .foldGuideHoriz {
   inset-inline: 0;
-  top: 50%;
   height: 0;
   border-block-start-width: 2px;
 }

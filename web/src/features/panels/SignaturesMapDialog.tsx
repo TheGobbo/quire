@@ -40,6 +40,7 @@ const FORMAT_BADGE_KEY = {
   folio: 'impose.preview.formatFolio',
   quarto: 'impose.preview.formatQuarto',
   octavo: 'impose.preview.formatOctavo',
+  sextodecimo: 'impose.preview.formatSextodecimo',
 } as const satisfies Record<ImpositionFormat, string>;
 
 /** 1-based signature that holds 1-based `sheetNum`, or 0 when the sheet is outside the plan. */

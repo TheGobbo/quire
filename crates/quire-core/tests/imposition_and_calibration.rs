@@ -593,137 +593,111 @@ fn read_upright_leaf(pair: (FaceFrame, FaceFrame)) -> (Option<usize>, Option<usi
     (recto.page, verso.page)
 }
 
-/// Literally folds one Quarto 2×2 sheet in 3D:
-/// 1) Mountain-fold Top row behind Bottom row along y = H/2 (R_x 180°).
-/// 2) Mountain-fold Left behind Right (LTR) or Right behind Left (RTL) along x = W/2 (R_y 180°).
-///
-/// Returns the 4 leaves (8 pages) in physical front-to-back order, asserting every page is upright!
-fn simulate_quarto_sheet_fold(
-    front: &SheetSide,
-    back: &SheetSide,
-    dir: PageDirection,
-) -> Vec<Option<usize>> {
-    let fold_leaf =
-        |(a, b): (FaceFrame, FaceFrame), rx: bool, ry: bool| -> (FaceFrame, FaceFrame) {
-            let mut a = a;
-            let mut b = b;
-            if rx {
-                a = a.rot_x_180();
-                b = b.rot_x_180();
-            }
-            if ry {
-                a = a.rot_y_180();
-                b = b.rot_y_180();
-            }
-            (a, b)
-        };
-
-    // Unmoved front half is col 1 in LTR, col 0 in RTL; back half rotates R_y(180°) behind it.
-    let (front_col, back_col) = match dir {
-        PageDirection::Ltr => (1, 0),
-        PageDirection::Rtl => (0, 1),
-    };
-    let leaves = [
-        fold_leaf(physical_cell_faces(front, back, front_col, 0), false, false),
-        fold_leaf(physical_cell_faces(front, back, front_col, 1), true, false),
-        fold_leaf(physical_cell_faces(front, back, back_col, 1), true, true),
-        fold_leaf(physical_cell_faces(front, back, back_col, 0), false, true),
-    ];
-    let mut pages = Vec::with_capacity(8);
-    for leaf in leaves {
-        let (r, v) = read_upright_leaf(leaf);
-        pages.push(r);
-        pages.push(v);
-    }
-    pages
+#[derive(Clone, Copy)]
+enum FoldAxis {
+    /// Mountain-fold top half behind bottom half along y = H/2 (R_x 180°).
+    Horizontal,
+    /// Mountain-fold outer vertical half behind inner vertical half along x = W/2 (R_y 180°):
+    /// Left behind Right in LTR; Right behind Left in RTL.
+    Vertical,
 }
 
-/// Literally folds one Octavo 4×2 sheet in 3D:
-/// 1) Mountain-fold outer vertical half behind inner vertical half along x = W/2 (R_y 180°).
-/// 2) Mountain-fold Top row behind Bottom row along y = H/2 (R_x 180°).
-/// 3) Mountain-fold spine half behind cover half along vertical spine fold (R_y 180°).
+/// Literally folds a `rows × cols` sheet in 3D via a sequence of alternating right-angle mountain
+/// folds, deriving stack order and face orientations directly from the 2D grid without any
+/// hardcoded permutation table.
 ///
-/// Returns the 8 leaves (16 pages) in physical front-to-back order, asserting every page is upright!
-fn simulate_octavo_sheet_fold(
+/// Asserts that:
+/// - front and back faces of every physical cell share the same `leaf_depth`,
+/// - every folded leaf's `leaf_depth` matches its derived stack depth `idx.min(n - 1 - idx)`,
+/// - every recto/verso page stands upright after folding.
+fn simulate_folded_sheet(
     front: &SheetSide,
     back: &SheetSide,
     dir: PageDirection,
+    folds: &[FoldAxis],
 ) -> Vec<Option<usize>> {
-    let apply = |(mut a, mut b): (FaceFrame, FaceFrame), f1: bool, f2: bool, f3: bool| {
-        if f1 {
-            a = a.rot_y_180();
-            b = b.rot_y_180();
-        }
-        if f2 {
-            a = a.rot_x_180();
-            b = b.rot_x_180();
-        }
-        if f3 {
-            a = a.rot_y_180();
-            b = b.rot_y_180();
-        }
-        (a, b)
-    };
+    type FoldedLeaf = ((FaceFrame, FaceFrame), usize);
+    let rows = front.rows;
+    let cols = front.cols;
+    // grid[r][c] is a front-to-back stack of (faces, leaf_depth).
+    let mut grid: Vec<Vec<Vec<FoldedLeaf>>> = (0..rows)
+        .map(|r| {
+            (0..cols)
+                .map(|c| {
+                    let f_cell = front
+                        .cells
+                        .iter()
+                        .find(|cell| cell.col == c && cell.row == r)
+                        .expect("front cell");
+                    let b_cell = back
+                        .cells
+                        .iter()
+                        .find(|cell| cell.col == cols - 1 - c && cell.row == r)
+                        .expect("back cell");
+                    assert_eq!(
+                        f_cell.leaf_depth, b_cell.leaf_depth,
+                        "front/back leaf_depth mismatch at col={c}, row={r}"
+                    );
+                    vec![(physical_cell_faces(front, back, c, r), f_cell.leaf_depth)]
+                })
+                .collect()
+        })
+        .collect();
 
-    // LTR: Fold 1 folds cols [0,1] behind [2,3]; Fold 2 folds row 1 behind row 0; Fold 3 folds spine-left behind spine-right.
-    // RTL: Mirror columns c -> 3 - c.
-    let col = |ltr_c: usize| match dir {
-        PageDirection::Ltr => ltr_c,
-        PageDirection::Rtl => 3 - ltr_c,
-    };
-    let leaves = [
-        apply(
-            physical_cell_faces(front, back, col(3), 0),
-            false,
-            false,
-            false,
-        ),
-        apply(
-            physical_cell_faces(front, back, col(0), 0),
-            true,
-            false,
-            false,
-        ),
-        apply(
-            physical_cell_faces(front, back, col(0), 1),
-            true,
-            true,
-            false,
-        ),
-        apply(
-            physical_cell_faces(front, back, col(3), 1),
-            false,
-            true,
-            false,
-        ),
-        apply(
-            physical_cell_faces(front, back, col(2), 1),
-            false,
-            true,
-            true,
-        ),
-        apply(
-            physical_cell_faces(front, back, col(1), 1),
-            true,
-            true,
-            true,
-        ),
-        apply(
-            physical_cell_faces(front, back, col(1), 0),
-            true,
-            false,
-            true,
-        ),
-        apply(
-            physical_cell_faces(front, back, col(2), 0),
-            false,
-            false,
-            true,
-        ),
-    ];
-    let mut pages = Vec::with_capacity(16);
-    for leaf in leaves {
-        let (r, v) = read_upright_leaf(leaf);
+    for &axis in folds {
+        let cur_rows = grid.len();
+        let cur_cols = grid[0].len();
+        match axis {
+            FoldAxis::Horizontal => {
+                assert_eq!(cur_rows % 2, 0);
+                let half_r = cur_rows / 2;
+                let mut next = vec![vec![Vec::new(); cur_cols]; half_r];
+                for (r, next_row) in next.iter_mut().enumerate() {
+                    let top_r = cur_rows - 1 - r;
+                    for (c, next_cell) in next_row.iter_mut().enumerate() {
+                        let mut stack = grid[r][c].clone();
+                        for &((a, b), depth) in grid[top_r][c].iter().rev() {
+                            stack.push(((a.rot_x_180(), b.rot_x_180()), depth));
+                        }
+                        *next_cell = stack;
+                    }
+                }
+                grid = next;
+            }
+            FoldAxis::Vertical => {
+                assert_eq!(cur_cols % 2, 0);
+                let half_c = cur_cols / 2;
+                let mut next = vec![vec![Vec::new(); half_c]; cur_rows];
+                for (r, next_row) in next.iter_mut().enumerate() {
+                    for (c_new, next_cell) in next_row.iter_mut().enumerate() {
+                        let (front_c, back_c) = match dir {
+                            PageDirection::Ltr => (half_c + c_new, half_c - 1 - c_new),
+                            PageDirection::Rtl => (c_new, cur_cols - 1 - c_new),
+                        };
+                        let mut stack = grid[r][front_c].clone();
+                        for &((a, b), depth) in grid[r][back_c].iter().rev() {
+                            stack.push(((a.rot_y_180(), b.rot_y_180()), depth));
+                        }
+                        *next_cell = stack;
+                    }
+                }
+                grid = next;
+            }
+        }
+    }
+
+    assert_eq!(grid.len(), 1);
+    assert_eq!(grid[0].len(), 1);
+    let leaves = &grid[0][0];
+    let n_leaves = leaves.len();
+    let mut pages = Vec::with_capacity(n_leaves * 2);
+    for (idx, &(faces, depth)) in leaves.iter().enumerate() {
+        let expected_depth = idx.min(n_leaves - 1 - idx);
+        assert_eq!(
+            depth, expected_depth,
+            "folded leaf {idx}/{n_leaves} had leaf_depth={depth}, expected {expected_depth}"
+        );
+        let (r, v) = read_upright_leaf(faces);
         pages.push(r);
         pages.push(v);
     }
@@ -732,11 +706,15 @@ fn simulate_octavo_sheet_fold(
 
 #[test]
 fn quarto_and_octavo_3d_physical_folding_invariants_ltr_and_rtl() {
-    for &format in &[ImpositionFormat::Quarto, ImpositionFormat::Octavo] {
+    for &format in &[
+        ImpositionFormat::Quarto,
+        ImpositionFormat::Octavo,
+        ImpositionFormat::Sextodecimo,
+    ] {
         let pps = format.pages_per_sheet();
         let half = pps / 2;
         for &dir in &[PageDirection::Ltr, PageDirection::Rtl] {
-            for &logical_pages in &[1usize, 7, 8, 15, 16, 17, 29, 32, 41] {
+            for &logical_pages in &[1usize, 7, 8, 15, 16, 17, 29, 32, 41, 64, 73] {
                 for &target_sheets in &[1usize, 2, 3] {
                     let spec = ImpositionSpec {
                         format,
@@ -763,15 +741,22 @@ fn quarto_and_octavo_3d_physical_folding_invariants_ltr_and_rtl() {
                             let front = &sig_sides[s * 2];
                             let back = &sig_sides[s * 2 + 1];
                             assert!(!front.is_back && back.is_back);
-                            let seq = match format {
+                            let folds: &[FoldAxis] = match format {
                                 ImpositionFormat::Quarto => {
-                                    simulate_quarto_sheet_fold(front, back, dir)
+                                    &[FoldAxis::Horizontal, FoldAxis::Vertical]
                                 }
                                 ImpositionFormat::Octavo => {
-                                    simulate_octavo_sheet_fold(front, back, dir)
+                                    &[FoldAxis::Vertical, FoldAxis::Horizontal, FoldAxis::Vertical]
                                 }
+                                ImpositionFormat::Sextodecimo => &[
+                                    FoldAxis::Horizontal,
+                                    FoldAxis::Vertical,
+                                    FoldAxis::Horizontal,
+                                    FoldAxis::Vertical,
+                                ],
                                 ImpositionFormat::Folio => unreachable!(),
                             };
+                            let seq = simulate_folded_sheet(front, back, dir, folds);
                             assert_eq!(seq.len(), pps);
                             folded_sheets.push(seq);
                         }
@@ -1410,17 +1395,18 @@ fn source_rotation_defaults_to_none_for_specs_saved_before_it_existed() {
 fn preview_imposition_matches_imposed_pdf_cell_geometry_across_formats() {
     use quire_core::impose::{ImpositionPreviewQuery, preview_imposition};
 
-    // Build a 32-page A6 portrait PDF (105×148 mm) that fits Folio, Quarto, and Octavo sheets.
+    // Build a 64-page A6 portrait PDF (105×148 mm) that fits Folio, Quarto, Octavo, and Sextodecimo.
     let page_w_mm = 105.0;
     let page_h_mm = 148.0;
     let src_w_pt = page_w_mm * MM_TO_PT;
     let src_h_pt = page_h_mm * MM_TO_PT;
-    let pdf = synthetic_pdf(32, page_w_mm, page_h_mm);
+    let pdf = synthetic_pdf(64, page_w_mm, page_h_mm);
 
     for (format, sheet_w_mm, sheet_h_mm) in [
         (ImpositionFormat::Folio, 297.0, 210.0),
         (ImpositionFormat::Quarto, 297.0, 420.0),
         (ImpositionFormat::Octavo, 594.0, 420.0),
+        (ImpositionFormat::Sextodecimo, 594.0, 840.0),
     ] {
         for page_direction in [PageDirection::Ltr, PageDirection::Rtl] {
             for page_positioning in [PagePositioning::SpineAligned, PagePositioning::Centered] {
@@ -1429,7 +1415,7 @@ fn preview_imposition_matches_imposed_pdf_cell_geometry_across_formats() {
                     sheet_height_mm: sheet_h_mm,
                     format,
                     sheets_per_signature: 2,
-                    creep_mm: 1.2,
+                    creep_mm: 1.4,
                     sheet_margin_mm: 6.0,
                     page_direction,
                     page_positioning,
@@ -1438,7 +1424,7 @@ fn preview_imposition_matches_imposed_pdf_cell_geometry_across_formats() {
                 let imposed = impose_folio_pdf(&pdf, &spec).expect("impose");
                 let doc = Document::load_mem(&imposed.pdf_bytes).expect("parse imposed");
 
-                // Check inner sheet (sheet_in_sig = 1, where creep is active) on both front and back.
+                // Check inner sheet (sheet_in_sig = 1, where per-leaf creep is active) on both front and back.
                 for (is_back, pdf_page_1based) in [(false, 3u32), (true, 4u32)] {
                     let preview = preview_imposition(
                         &spec,
@@ -1446,7 +1432,7 @@ fn preview_imposition_matches_imposed_pdf_cell_geometry_across_formats() {
                             is_back,
                             sheet_in_sig: 1,
                             sig_index: 0,
-                            logical_pages: Some(32),
+                            logical_pages: Some(64),
                             source_page_w_mm: Some(page_w_mm),
                             source_page_h_mm: Some(page_h_mm),
                             upright_source: true,
@@ -1487,5 +1473,206 @@ fn preview_imposition_matches_imposed_pdf_cell_geometry_across_formats() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn per_leaf_creep_shifts_nested_bifolia_proportionally_and_registers_back_to_back() {
+    use quire_core::impose::suggested_creep_mm;
+
+    // 1. `suggested_creep_mm` accounts for every nested bifolium inside multi-fold sheets.
+    assert!((suggested_creep_mm(0.1, 1, ImpositionFormat::Folio) - 0.0).abs() < 1e-9);
+    assert!((suggested_creep_mm(0.1, 4, ImpositionFormat::Folio) - 0.3).abs() < 1e-9);
+    assert!((suggested_creep_mm(0.1, 1, ImpositionFormat::Quarto) - 0.1).abs() < 1e-9);
+    assert!((suggested_creep_mm(0.1, 4, ImpositionFormat::Quarto) - 0.7).abs() < 1e-9);
+    assert!((suggested_creep_mm(0.1, 1, ImpositionFormat::Octavo) - 0.3).abs() < 1e-9);
+    assert!((suggested_creep_mm(0.1, 1, ImpositionFormat::Sextodecimo) - 0.7).abs() < 1e-9);
+
+    // 2. Even on a 1-sheet Quarto/Octavo/Sextodecimo signature, inner folded leaves shift toward
+    //    their spine proportional to `leaf_depth`, and front & back of every physical leaf shift
+    //    equally in opposite X directions so both sides register back-to-back.
+    let page_w_mm = 90.0;
+    let page_h_mm = 130.0;
+    let src_w_pt = page_w_mm * MM_TO_PT;
+    let src_h_pt = page_h_mm * MM_TO_PT;
+    let creep_mm = 2.1;
+
+    for (format, sheet_w_mm, sheet_h_mm, pages) in [
+        (ImpositionFormat::Quarto, 297.0, 420.0, 8usize),
+        (ImpositionFormat::Octavo, 594.0, 420.0, 16usize),
+        (ImpositionFormat::Sextodecimo, 594.0, 840.0, 32usize),
+    ] {
+        let pdf = synthetic_pdf(pages, page_w_mm, page_h_mm);
+        let base_spec = ImpositionSpec {
+            sheet_width_mm: sheet_w_mm,
+            sheet_height_mm: sheet_h_mm,
+            format,
+            sheets_per_signature: 1,
+            creep_mm: 0.0,
+            page_positioning: PagePositioning::Centered,
+            ..Default::default()
+        };
+        let creep_spec = ImpositionSpec {
+            creep_mm,
+            ..base_spec.clone()
+        };
+        let base_doc =
+            Document::load_mem(&impose_folio_pdf(&pdf, &base_spec).unwrap().pdf_bytes).unwrap();
+        let creep_doc =
+            Document::load_mem(&impose_folio_pdf(&pdf, &creep_spec).unwrap().pdf_bytes).unwrap();
+
+        let plan = plan_signatures_for_spec(pages, &creep_spec);
+        let sides = build_sheet_sides(&plan, format, PageDirection::Ltr);
+        let layers = format.spine_fold_layers();
+
+        for (side_idx, side) in sides.iter().enumerate() {
+            let base_pls = page_placements(&base_doc, (side_idx + 1) as u32);
+            let creep_pls = page_placements(&creep_doc, (side_idx + 1) as u32);
+            assert_eq!(base_pls.len(), side.cells.len());
+            assert_eq!(creep_pls.len(), side.cells.len());
+
+            for ((cell, bpl), cpl) in side.cells.iter().zip(base_pls.iter()).zip(creep_pls.iter()) {
+                let b_box = placed_bbox(&bpl.m, src_w_pt, src_h_pt);
+                let c_box = placed_bbox(&cpl.m, src_w_pt, src_h_pt);
+                let dx_mm = (c_box[0] - b_box[0]) / MM_TO_PT;
+                let expected_mag = creep_mm * cell.leaf_depth as f64 / (layers - 1) as f64;
+                let expected_dx = if cell.col.is_multiple_of(2) {
+                    expected_mag
+                } else {
+                    -expected_mag
+                };
+                assert!(
+                    (dx_mm - expected_dx).abs() < 0.01,
+                    "{format:?} side={side_idx} col={} row={} depth={}: expected dx={expected_dx:.3} mm, got {dx_mm:.3} mm",
+                    cell.col,
+                    cell.row,
+                    cell.leaf_depth
+                );
+            }
+        }
+    }
+
+    // 3. Multi-sheet Quarto (k=2 -> 4 nested bifolia): sheet 0 depths [0,1] and sheet 1 depths [0,1]
+    //    step strictly as [0/3, 1/3, 2/3, 3/3] of `creep_mm`.
+    let q16 = synthetic_pdf(16, page_w_mm, page_h_mm);
+    let q_base = ImpositionSpec {
+        sheet_width_mm: 297.0,
+        sheet_height_mm: 420.0,
+        format: ImpositionFormat::Quarto,
+        sheets_per_signature: 2,
+        creep_mm: 0.0,
+        page_positioning: PagePositioning::Centered,
+        ..Default::default()
+    };
+    let q_creep = ImpositionSpec {
+        creep_mm: 3.0,
+        ..q_base.clone()
+    };
+    let base_doc = Document::load_mem(&impose_folio_pdf(&q16, &q_base).unwrap().pdf_bytes).unwrap();
+    let creep_doc =
+        Document::load_mem(&impose_folio_pdf(&q16, &q_creep).unwrap().pdf_bytes).unwrap();
+    let plan = plan_signatures_for_spec(16, &q_creep);
+    let sides = build_sheet_sides(&plan, ImpositionFormat::Quarto, PageDirection::Ltr);
+    let mut observed_mags: Vec<f64> = Vec::new();
+    for (side_idx, side) in sides.iter().enumerate() {
+        if side.is_back {
+            continue;
+        }
+        let base_pls = page_placements(&base_doc, (side_idx + 1) as u32);
+        let creep_pls = page_placements(&creep_doc, (side_idx + 1) as u32);
+        for ((cell, bpl), cpl) in side.cells.iter().zip(base_pls.iter()).zip(creep_pls.iter()) {
+            if cell.col == 1 {
+                let dx = (placed_bbox(&bpl.m, src_w_pt, src_h_pt)[0]
+                    - placed_bbox(&cpl.m, src_w_pt, src_h_pt)[0])
+                    / MM_TO_PT;
+                observed_mags.push(dx);
+            }
+        }
+    }
+    observed_mags.sort_by(|a, b| a.total_cmp(b));
+    for (got, want) in observed_mags.iter().zip([0.0, 1.0, 2.0, 3.0]) {
+        assert!(
+            (got - want).abs() < 0.01,
+            "expected {want} mm, got {got} mm"
+        );
+    }
+}
+
+#[test]
+fn imposed_test_print_scales_creep_to_outer_sheet() {
+    // Octavo 4 sheets/sig = 16 bifolia (15 intervals), 64 pp total.
+    // With creep_mm = 2.25 mm -> 0.15 mm per bifolium.
+    // The real outer sheet (sheet 0, depths 0..=3) spans 0.00..=0.45 mm.
+    // A 1-sheet imposed test print must reproduce that 0.00..=0.45 mm creep
+    // instead of collapsing all 2.25 mm into a single sheet!
+    let page_w_mm = 80.0;
+    let page_h_mm = 110.0;
+    let src_w_pt = page_w_mm * MM_TO_PT;
+    let src_h_pt = page_h_mm * MM_TO_PT;
+    let pdf64 = synthetic_pdf(64, page_w_mm, page_h_mm);
+
+    let mut session_zero = quire_core::session::QuireSession::new();
+    session_zero
+        .import_pdf(Some("octavo-zero.pdf"), pdf64.clone())
+        .expect("import zero-creep pdf");
+    let base_patch = quire_core::session::ImpositionPatch {
+        sheet_width_mm: Some(420.0),
+        sheet_height_mm: Some(297.0),
+        format: Some(ImpositionFormat::Octavo),
+        sheets_per_signature: Some(4),
+        creep_mm: Some(0.0),
+        page_positioning: Some(PagePositioning::Centered),
+        ..Default::default()
+    };
+    session_zero
+        .set_imposition(1, base_patch.clone())
+        .expect("set zero creep");
+    let test_zero_doc = Document::load_mem(
+        &session_zero
+            .export_test_print_pdf(1, None, 1, true)
+            .expect("zero-creep test sheet"),
+    )
+    .unwrap();
+
+    let mut session_creep = quire_core::session::QuireSession::new();
+    session_creep
+        .import_pdf(Some("octavo-creep.pdf"), pdf64)
+        .expect("import creep pdf");
+    let creep_patch = quire_core::session::ImpositionPatch {
+        creep_mm: Some(2.25),
+        ..base_patch
+    };
+    session_creep
+        .set_imposition(1, creep_patch)
+        .expect("set creep");
+    let test_creep_doc = Document::load_mem(
+        &session_creep
+            .export_test_print_pdf(1, None, 1, true)
+            .expect("creep test sheet"),
+    )
+    .unwrap();
+
+    let zero_pls = page_placements(&test_zero_doc, 1);
+    let creep_pls = page_placements(&test_creep_doc, 1);
+    assert_eq!(zero_pls.len(), 8);
+    assert_eq!(creep_pls.len(), 8);
+
+    let mut mags: Vec<f64> = zero_pls
+        .iter()
+        .zip(creep_pls.iter())
+        .map(|(z, c)| {
+            (placed_bbox(&c.m, src_w_pt, src_h_pt)[0] - placed_bbox(&z.m, src_w_pt, src_h_pt)[0])
+                .abs()
+                / MM_TO_PT
+        })
+        .collect();
+    mags.sort_by(|a, b| a.total_cmp(b));
+    // 4 leaf depths on the front side, each appearing twice (left & right of its spine fold):
+    let expected = [0.0, 0.0, 0.15, 0.15, 0.30, 0.30, 0.45, 0.45];
+    for (got, want) in mags.iter().zip(expected) {
+        assert!(
+            (got - want).abs() < 0.01,
+            "test-print creep shift mismatch: expected {want:.3} mm, got {got:.3} mm (all={mags:?})"
+        );
     }
 }

@@ -743,6 +743,244 @@ const OCTAVO_BACK_LTR: &[FoldCellTemplate] = &[
     },
 ];
 
+const SEXTODECIMO_FRONT_LTR: &[FoldCellTemplate] = &[
+    // Row 0 (bottom, upright): (col 0..3) = pages 8, 25, 32, 1
+    FoldCellTemplate {
+        col: 0,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Front,
+        offset: 7,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Back,
+        offset: 8,
+    },
+    FoldCellTemplate {
+        col: 2,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Back,
+        offset: 15,
+    },
+    FoldCellTemplate {
+        col: 3,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Front,
+        offset: 0,
+    },
+    // Row 1 (head-to-head upside down): (col 0..3) = pages 9, 24, 17, 16 (centerfold 16|17 at x=0.75)
+    FoldCellTemplate {
+        col: 0,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Front,
+        offset: 8,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Back,
+        offset: 7,
+    },
+    FoldCellTemplate {
+        col: 2,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Back,
+        offset: 0,
+    },
+    FoldCellTemplate {
+        col: 3,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Front,
+        offset: 15,
+    },
+    // Row 2 (upright): (col 0..3) = pages 12, 21, 20, 13
+    FoldCellTemplate {
+        col: 0,
+        row: 2,
+        rotate_180: false,
+        half: SheetHalf::Front,
+        offset: 11,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 2,
+        rotate_180: false,
+        half: SheetHalf::Back,
+        offset: 4,
+    },
+    FoldCellTemplate {
+        col: 2,
+        row: 2,
+        rotate_180: false,
+        half: SheetHalf::Back,
+        offset: 3,
+    },
+    FoldCellTemplate {
+        col: 3,
+        row: 2,
+        rotate_180: false,
+        half: SheetHalf::Front,
+        offset: 12,
+    },
+    // Row 3 (head-to-head upside down): (col 0..3) = pages 5, 28, 29, 4
+    FoldCellTemplate {
+        col: 0,
+        row: 3,
+        rotate_180: true,
+        half: SheetHalf::Front,
+        offset: 4,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 3,
+        rotate_180: true,
+        half: SheetHalf::Back,
+        offset: 11,
+    },
+    FoldCellTemplate {
+        col: 2,
+        row: 3,
+        rotate_180: true,
+        half: SheetHalf::Back,
+        offset: 12,
+    },
+    FoldCellTemplate {
+        col: 3,
+        row: 3,
+        rotate_180: true,
+        half: SheetHalf::Front,
+        offset: 3,
+    },
+];
+
+const SEXTODECIMO_BACK_LTR: &[FoldCellTemplate] = &[
+    // Row 0 (bottom, upright): (col 0..3) = pages 2, 31, 26, 7
+    FoldCellTemplate {
+        col: 0,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Front,
+        offset: 1,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Back,
+        offset: 14,
+    },
+    FoldCellTemplate {
+        col: 2,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Back,
+        offset: 9,
+    },
+    FoldCellTemplate {
+        col: 3,
+        row: 0,
+        rotate_180: false,
+        half: SheetHalf::Front,
+        offset: 6,
+    },
+    // Row 1 (head-to-head upside down): (col 0..3) = pages 15, 18, 23, 10
+    FoldCellTemplate {
+        col: 0,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Front,
+        offset: 14,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Back,
+        offset: 1,
+    },
+    FoldCellTemplate {
+        col: 2,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Back,
+        offset: 6,
+    },
+    FoldCellTemplate {
+        col: 3,
+        row: 1,
+        rotate_180: true,
+        half: SheetHalf::Front,
+        offset: 9,
+    },
+    // Row 2 (upright): (col 0..3) = pages 14, 19, 22, 11
+    FoldCellTemplate {
+        col: 0,
+        row: 2,
+        rotate_180: false,
+        half: SheetHalf::Front,
+        offset: 13,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 2,
+        rotate_180: false,
+        half: SheetHalf::Back,
+        offset: 2,
+    },
+    FoldCellTemplate {
+        col: 2,
+        row: 2,
+        rotate_180: false,
+        half: SheetHalf::Back,
+        offset: 5,
+    },
+    FoldCellTemplate {
+        col: 3,
+        row: 2,
+        rotate_180: false,
+        half: SheetHalf::Front,
+        offset: 10,
+    },
+    // Row 3 (head-to-head upside down): (col 0..3) = pages 3, 30, 27, 6
+    FoldCellTemplate {
+        col: 0,
+        row: 3,
+        rotate_180: true,
+        half: SheetHalf::Front,
+        offset: 2,
+    },
+    FoldCellTemplate {
+        col: 1,
+        row: 3,
+        rotate_180: true,
+        half: SheetHalf::Back,
+        offset: 13,
+    },
+    FoldCellTemplate {
+        col: 2,
+        row: 3,
+        rotate_180: true,
+        half: SheetHalf::Back,
+        offset: 10,
+    },
+    FoldCellTemplate {
+        col: 3,
+        row: 3,
+        rotate_180: true,
+        half: SheetHalf::Front,
+        offset: 5,
+    },
+];
+
 static FOLIO_LAYOUT: FoldLayout = FoldLayout {
     format: ImpositionFormat::Folio,
     cols: 2,
@@ -800,6 +1038,25 @@ static OCTAVO_LAYOUT: FoldLayout = FoldLayout {
     back_cells_ltr: OCTAVO_BACK_LTR,
 };
 
+static SEXTODECIMO_LAYOUT: FoldLayout = FoldLayout {
+    format: ImpositionFormat::Sextodecimo,
+    cols: 4,
+    rows: 4,
+    pages_per_sheet: 32,
+    spine_fold_layers: 8,
+    cell_desc_short: "sixteenth of sheet (Sextodecimo 4×4)",
+    cell_desc_long: "a sixteenth of the configured Sextodecimo sheet (4×4)",
+    vertical_fold_fracs: &[0.25, 0.5, 0.75],
+    spine_fold_fracs: &[0.25, 0.75],
+    horizontal_fold_fracs: &[0.25, 0.5, 0.75],
+    primary_spine_frac_ltr: 0.75,
+    primary_spine_frac_rtl: 0.25,
+    centerfold_is_back: false,
+    centerfold_row: 1,
+    front_cells_ltr: SEXTODECIMO_FRONT_LTR,
+    back_cells_ltr: SEXTODECIMO_BACK_LTR,
+};
+
 impl FoldLayout {
     pub const fn primary_spine_frac(&self, dir: PageDirection) -> f64 {
         match dir {
@@ -827,6 +1084,8 @@ pub enum ImpositionFormat {
     Quarto,
     /// 8-up (3 folds: fore-edge + horizontal head bolt + vertical spines, 16 pages per sheet, 4×2 grid).
     Octavo,
+    /// 16-up (4 right-angle folds, 32 pages per sheet, 4×4 grid).
+    Sextodecimo,
 }
 
 impl ImpositionFormat {
@@ -836,6 +1095,7 @@ impl ImpositionFormat {
             Self::Folio => &FOLIO_LAYOUT,
             Self::Quarto => &QUARTO_LAYOUT,
             Self::Octavo => &OCTAVO_LAYOUT,
+            Self::Sextodecimo => &SEXTODECIMO_LAYOUT,
         }
     }
 
@@ -1100,7 +1360,7 @@ impl SourceRotation {
 pub struct ImpositionSpec {
     pub sheet_width_mm: f64,
     pub sheet_height_mm: f64,
-    /// Folding format: Folio (2-up, 4 pp/sheet), Quarto (4-up, 8 pp/sheet), or Octavo (8-up, 16 pp/sheet).
+    /// Folding format: Folio (2-up, 4 pp/sheet), Quarto (4-up, 8 pp/sheet), Octavo (8-up, 16 pp/sheet), or Sextodecimo (16-up, 32 pp/sheet).
     #[serde(default)]
     pub format: ImpositionFormat,
     pub sheets_per_signature: usize,
@@ -1119,7 +1379,7 @@ pub struct ImpositionSpec {
     /// For `manual_duplex` and `backs_only`, reverse back-side order so re-fed paper stacks match front-to-back.
     #[serde(default = "default_true")]
     pub reverse_manual_backs: bool,
-    /// Total inward creep compensation (mm) from outermost sheet (0) to innermost sheet (`creep_mm`).
+    /// Total inward creep compensation (mm) from outermost bifolium (0) to innermost bifolium (`creep_mm`).
     pub creep_mm: f64,
     /// Back-side registration calibration offsets (mm).
     pub back_offset_x_mm: f64,
@@ -1981,11 +2241,7 @@ pub fn impose_loaded_pdf_with_options(
     let avail_h = avail_h_mm * MM_TO_PT;
 
     let max_sheets_in_sig = plan.sheets_per_sig.iter().copied().max().unwrap_or(1);
-    let creep_step_pt = if max_sheets_in_sig > 1 {
-        spec.creep_mm * MM_TO_PT / (max_sheets_in_sig - 1) as f64
-    } else {
-        0.0
-    };
+    let total_creep_pt = spec.creep_mm * MM_TO_PT;
 
     let mut reported_scale: Option<f64> = None;
     let mut min_scale = f64::INFINITY;
@@ -2013,8 +2269,6 @@ pub fn impose_loaded_pdf_with_options(
     for side in &sides {
         let mut xobjects = Dictionary::new();
         let mut ops = String::with_capacity(512);
-
-        let creep_pt = creep_step_pt * side.sheet_in_sig as f64;
 
         // Back-side registration offset always acts in the back side's upright reading frame
         // (+X right, +Y up when viewing the BACK upright).
@@ -2077,6 +2331,13 @@ pub fn impose_loaded_pdf_with_options(
 
             let clip_x = cell.col as f64 * cell_w;
             let clip_y = cell.row as f64 * cell_h;
+            let creep_pt = cell_creep(
+                total_creep_pt,
+                side.sheet_in_sig,
+                cell.leaf_depth,
+                max_sheets_in_sig,
+                spec.format,
+            );
 
             let (px0, py0) = cell_origin(
                 spec, cell.col, cell.row, rows, cell_w, cell_h, avail_w, avail_h, margin_pt, w, h,
@@ -2879,6 +3140,26 @@ fn primary_spine_fold_x(spec: &ImpositionSpec, sheet_w: f64) -> f64 {
     sheet_w * spec.format.layout().primary_spine_frac(spec.page_direction)
 }
 
+/// Computes the horizontal creep shift (in the same unit as `total_creep`) for a cell at
+/// `(sheet_in_sig, leaf_depth)` inside a signature whose largest gathering has `max_sheets_in_sig`
+/// sheets of `format`. Each nested bifolium inside Quarto, Octavo, and Sextodecimo sheets shifts
+/// individually by its true nesting depth from outside (`0`) to centerfold (`total_bifolia - 1`).
+fn cell_creep(
+    total_creep: f64,
+    sheet_in_sig: usize,
+    leaf_depth: usize,
+    max_sheets_in_sig: usize,
+    format: ImpositionFormat,
+) -> f64 {
+    let layers = format.spine_fold_layers();
+    let total_bifolia = max_sheets_in_sig.max(1) * layers;
+    if total_bifolia <= 1 || total_creep == 0.0 {
+        return 0.0;
+    }
+    let bifolium_idx = sheet_in_sig * layers + leaf_depth;
+    total_creep * bifolium_idx as f64 / (total_bifolia - 1) as f64
+}
+
 /// Computes the unclamped bottom-left `(px0, py0)` placement origin for one cell.
 /// Unit-agnostic (points or millimetres as long as every length shares the same unit) and shared
 /// identically by PDF page placement and `compute_sheet_geometry` so preview and PDF cannot drift.
@@ -2925,8 +3206,10 @@ fn cell_origin(
     let py0 = if rows == 1 {
         margin + (avail_h - placed_h) * 0.5
     } else if spec.page_positioning == PagePositioning::Centered {
-        let safe_y0 = if row == 0 {
-            margin
+        // Mirror across every head fold (even rows upright, odd rows upside-down) so all 2 or 4
+        // rows register head-to-head and foot-to-foot with zero vertical offset when folded.
+        let safe_y0 = if row.is_multiple_of(2) {
+            row as f64 * cell_h + margin
         } else {
             row as f64 * cell_h
         };
@@ -3062,6 +3345,8 @@ pub struct ImpositionSummary {
     pub max_sewing_stations: usize,
     pub back_needs_180: bool,
     pub centerfold_is_back: bool,
+    pub vertical_fold_fracs: Vec<f64>,
+    pub horizontal_fold_fracs: Vec<f64>,
     /// True when placed pages leave less than `trim_min_margin_mm` to the sheet edge, so corner
     /// trim marks would be omitted if `trim_marks` is enabled.
     pub trim_suppressed: bool,
@@ -3106,17 +3391,19 @@ pub struct ImpositionPreviewResult {
     pub summary: ImpositionSummary,
 }
 
-/// Suggested creep (mm) to align fore-edges of the largest signature: every inner sheet wraps
-/// the paper layers outside it, pushing out by roughly one leaf caliper per wrapped spine layer.
+/// Suggested creep (mm) to align fore-edges of the largest signature: the innermost bifolium
+/// wraps `max_sheets_in_sig * spine_fold_layers - 1` outer layers of paper, pushing out by
+/// roughly one leaf caliper per wrapped layer.
 pub fn suggested_creep_mm(
     caliper_mm: f64,
     max_sheets_in_sig: usize,
     format: ImpositionFormat,
 ) -> f64 {
-    if max_sheets_in_sig <= 1 || !caliper_mm.is_finite() || caliper_mm <= 0.0 {
+    let total_bifolia = max_sheets_in_sig * format.spine_fold_layers();
+    if total_bifolia <= 1 || !caliper_mm.is_finite() || caliper_mm <= 0.0 {
         return 0.0;
     }
-    let raw = caliper_mm * (max_sheets_in_sig - 1) as f64 * format.spine_fold_layers() as f64;
+    let raw = caliper_mm * (total_bifolia - 1) as f64;
     ((raw * 20.0).round() / 20.0).min(15.0)
 }
 
@@ -3258,6 +3545,8 @@ pub fn compute_imposition_summary(
         max_sewing_stations: MAX_SEWING_STATIONS,
         back_needs_180: spec.back_needs_180_rotation(),
         centerfold_is_back: layout.centerfold_is_back,
+        vertical_fold_fracs: layout.vertical_fold_fracs.to_vec(),
+        horizontal_fold_fracs: layout.horizontal_fold_fracs.to_vec(),
         trim_suppressed: !trim_room,
         trim_clearance_mm,
         trim_min_margin_mm: TRIM_MIN_MARGIN_MM,
@@ -3639,12 +3928,6 @@ pub fn compute_sheet_geometry(
     let sheets_in_sig = sheets_in_sig.max(1);
     let sheet_in_sig = sheet_in_sig.min(sheets_in_sig - 1);
     let max_sheets_in_sig = max_sheets_in_sig.max(sheets_in_sig);
-    let creep_step = if max_sheets_in_sig > 1 {
-        spec.creep_mm / (max_sheets_in_sig - 1) as f64
-    } else {
-        0.0
-    };
-    let creep = creep_step * sheet_in_sig as f64;
 
     let sig_pages = sheets_in_sig * layout.pages_per_sheet;
     let side_cells = build_side_cells_from_layout(
@@ -3660,6 +3943,13 @@ pub fn compute_sheet_geometry(
         .into_iter()
         .map(|c| {
             let sig_page_1based = c.page.unwrap_or(0) + 1;
+            let creep = cell_creep(
+                spec.creep_mm,
+                sheet_in_sig,
+                c.leaf_depth,
+                max_sheets_in_sig,
+                spec.format,
+            );
             let (px0, py0) = cell_origin(
                 spec, c.col, c.row, rows, cell_w, cell_h, avail_w, avail_h, margin, placed_w,
                 placed_h, creep,
@@ -3856,7 +4146,7 @@ pub fn preview_imposition(
             false,
             0,
             1,
-            1,
+            max_sheets_in_sig,
             0,
             1,
             source_page_mm,
@@ -4879,6 +5169,7 @@ mod tests {
             ImpositionFormat::Folio,
             ImpositionFormat::Quarto,
             ImpositionFormat::Octavo,
+            ImpositionFormat::Sextodecimo,
         ] {
             let l = fmt.layout();
             assert_eq!(l.pages_per_sheet, l.cols * l.rows * 2);

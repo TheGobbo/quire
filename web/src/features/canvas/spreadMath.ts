@@ -62,8 +62,8 @@ export function spreadIndex(page: number, numPages: number): number {
 
 /**
  * Returns the 1-based physical sheet number and side (`'front' | 'back'`) containing 1-based
- * logical `pageNumber` under Folio (4 pp/sheet), Quarto (8 pp/sheet), or Octavo (16 pp/sheet),
- * independent of duplex output filtering, or null if out of range.
+ * logical `pageNumber` under Folio (4 pp/sheet), Quarto (8 pp/sheet), Octavo (16 pp/sheet),
+ * or Sextodecimo (32 pp/sheet), independent of duplex output filtering, or null if out of range.
  */
 export function sheetLocationForPage(
   plan: SignaturePlan,
@@ -107,8 +107,8 @@ export function sheetLocationForPage(
 
 /**
  * Returns the 0-based imposed PDF side index containing 1-based logical `pageNumber`
- * under Folio (4 pp/sheet), Quarto (8 pp/sheet), or Octavo (16 pp/sheet) signature folding
- * and the active `duplexMode`, or null if out of range / not emitted on the chosen side filter.
+ * under Folio (4 pp/sheet), Quarto (8 pp/sheet), Octavo (16 pp/sheet), or Sextodecimo (32 pp/sheet)
+ * signature folding and the active `duplexMode`, or null if out of range / not emitted on the chosen side filter.
  */
 export function sheetIndexForPage(
   plan: SignaturePlan,

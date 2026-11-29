@@ -25,7 +25,7 @@ export type ChapterHeadingStyle = 'centered' | 'left' | 'ornamental';
 export type FolioPosition = 'bottom_center' | 'bottom_outer' | 'top_outer';
 export type TocStyle = 'classic' | 'clean' | 'compact';
 export type FlipEdge = 'short_edge' | 'long_edge';
-export type ImpositionFormat = 'folio' | 'quarto' | 'octavo';
+export type ImpositionFormat = 'folio' | 'quarto' | 'octavo' | 'sextodecimo';
 export type DuplexMode = 'duplex' | 'manual_duplex' | 'fronts_only' | 'backs_only';
 export type ScalingMode = 'original' | 'fit';
 export type PagePositioning = 'spine_aligned' | 'centered';
@@ -601,6 +601,8 @@ export interface ImpositionSummary {
   max_sewing_stations: number;
   back_needs_180: boolean;
   centerfold_is_back: boolean;
+  vertical_fold_fracs: number[];
+  horizontal_fold_fracs: number[];
   trim_suppressed: boolean;
   trim_clearance_mm: number;
   trim_min_margin_mm: number;

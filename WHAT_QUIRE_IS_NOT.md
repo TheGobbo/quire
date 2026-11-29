@@ -31,8 +31,8 @@
 
 ## 7. Deferred Beyond v1 (Intentional Scope Boundaries)
 - **Vertical CJK (`vertical-rl` / `tategaki`) typesetting:** Upstream Typst `0.15.1` does not yet implement vertical text layout (`unimplemented!("vertical text layout")`). Rather than faking vertical Japanese/Chinese with brittle rotated-glyph hacks, Quire v1 supports horizontal CJK, native Japanese `<ruby>` furigana, and right-bound (`rtl`) folio imposition, while detecting CSS `writing-mode: vertical-rl` on EPUB import and warning explicitly that text falls back to horizontal layout until upstream Typst adds native vertical shaping.
-- **Additional input formats** (`TXT`, `Markdown`, `DOCX`, `PDF`): The `Importer` trait boundary is in place, but v1 focuses exclusively on getting `EPUB` right first.
-- **Specialty non-folded bindings** (Japanese stab, saddle-stitch cover wraps, novelty miniature/zines): Quire focuses on traditional sewn signature bookbinding — **Folio (2-up)**, **Quarto (4-up)**, and **Octavo (8-up)** signatures (with balanced or custom schedules, creep/shingling, auto & manual duplex, registration offsets, sewing-station guides, and fold/trim/collation marks).
+- **Additional input formats** (`TXT`, `Markdown`, `DOCX`): The `Importer` trait boundary is in place, while current releases focus on `EPUB` (editable literary typesetting) and `PDF` (pre-typeset direct imposition).
+- **Specialty non-folded bindings** (Japanese stab, saddle-stitch cover wraps, novelty miniature/zines): Quire focuses on traditional sewn signature bookbinding — **Folio (2-up)**, **Quarto (4-up)**, **Octavo (8-up)**, and **Sextodecimo (16-up)** signatures (with balanced or custom schedules, per-leaf creep/shingling, auto & manual duplex, registration offsets, sewing-station guides, and fold/trim/collation marks).
 - **Cover / dust-jacket / case-wrap designer:** Interior textblock and imposed signatures come first.
 - **Silent auto-updaters or telemetry:** Updates will be explicit, user-triggered static version checks only; trace bundles remain local, opt-in, and redacted.
 

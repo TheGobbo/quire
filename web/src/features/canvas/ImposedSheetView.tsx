@@ -140,7 +140,8 @@ export function ImposedSheetView() {
   }
 
   const imp = volumeSettings?.imposition;
-  const format = imp?.format ?? 'folio';
+  const verticalFoldFracs = volumeSettings?.imposition_summary?.vertical_fold_fracs ?? [0.5];
+  const horizontalFoldFracs = volumeSettings?.imposition_summary?.horizontal_fold_fracs ?? [];
   const duplexMode = imp?.duplex_mode ?? 'duplex';
   const reverseManualBacks = imp?.reverse_manual_backs ?? true;
   const totalSheets = plan?.total_sheets ?? Math.max(1, Math.ceil(numPages / 2));
@@ -247,16 +248,20 @@ export function ImposedSheetView() {
                 <PdfPageCanvas doc={doc} pageNumber={clampedIdx + 1} scale={scale} fill />
                 {showPrintGuides && (
                   <span data-testid="sheet-fold-guides" aria-hidden="true">
-                    <span className={`${styles.npGuideLine} ${styles.foldGuide}`} />
-                    {format !== 'folio' && (
-                      <span className={`${styles.npGuideLine} ${styles.foldGuideHoriz}`} />
-                    )}
-                    {format === 'octavo' && (
-                      <>
-                        <span className={`${styles.npGuideLine} ${styles.foldGuideQuarterL}`} />
-                        <span className={`${styles.npGuideLine} ${styles.foldGuideQuarterR}`} />
-                      </>
-                    )}
+                    {verticalFoldFracs.map((f) => (
+                      <span
+                        key={`v-${f}`}
+                        className={`${styles.npGuideLine} ${styles.foldGuide}`}
+                        style={{ left: `${f * 100}%` }}
+                      />
+                    ))}
+                    {horizontalFoldFracs.map((f) => (
+                      <span
+                        key={`h-${f}`}
+                        className={`${styles.npGuideLine} ${styles.foldGuideHoriz}`}
+                        style={{ top: `${(1 - f) * 100}%` }}
+                      />
+                    ))}
                   </span>
                 )}
               </div>

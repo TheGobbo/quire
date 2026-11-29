@@ -46,6 +46,7 @@ const FORMAT_LABEL_KEY = {
   folio: 'impose.preview.formatFolio',
   quarto: 'impose.preview.formatQuarto',
   octavo: 'impose.preview.formatOctavo',
+  sextodecimo: 'impose.preview.formatSextodecimo',
 } as const satisfies Record<ImpositionFormat, string>;
 
 export interface ImposePreviewProps {
@@ -314,7 +315,7 @@ function SheetFace({
     });
 
   const { marks } = model;
-  const labelSize = model.cols >= 4 ? 11 : 14;
+  const labelSize = model.rows >= 4 ? 9.5 : model.cols >= 4 ? 11 : 14;
   const horizontalFolds = model.horizontal_folds;
 
   return (
@@ -726,12 +727,12 @@ function CreepPanel({
 }) {
   const { t } = useI18n();
   const k = Math.max(1, maxSheets);
-  // A folded quarto sheet is 2 nested bifolia, an octavo sheet 4. The engine shifts whole printed
-  // sheets (`creep_step_pt * sheet_in_sig`), so bifolia inside one sheet all move together.
+  // A folded quarto sheet is 2 nested bifolia, octavo 4, sextodecimo 8. The engine compensates
+  // every nested bifolium individually by its physical depth (`sheet * perSheet + leaf_depth`).
   const perSheet = Math.max(1, spineFoldLayers);
   const bifolia = k * perSheet;
   const creep = imp.creep_mm ?? 0;
-  const step = k > 1 ? creep / (k - 1) : 0;
+  const step = bifolia > 1 ? creep / (bifolia - 1) : 0;
   const nDraw = Math.min(k, Math.max(1, Math.floor(MAX_CREEP_BIFOLIA / perSheet)));
   const sheetIdxs = Array.from({ length: nDraw }, (_, j) =>
     nDraw > 1 ? Math.round((j * (k - 1)) / (nDraw - 1)) : 0,
@@ -752,39 +753,46 @@ function CreepPanel({
   const blockOff = Math.min(1.1, g * 0.4);
   const blockW = Math.min(1.6, g * 0.55);
 
-  const leaves = sheetIdxs.flatMap((sheet) =>
-    Array.from({ length: perSheet }, (_, m) => {
-      const j = sheet * perSheet + m;
-      const r = (bifolia - j) * g;
-      const bend = (Math.PI * r) / 2;
-      const end = spineX + halfLen - bend;
-      const shift = Math.min(70, step * sheet * pxPerMm);
-      const b0 = spineX + blockStart - bend - shift;
-      return { key: j, outerOfSheet: m === 0, r, end, b0, b1: b0 + blockLen };
-    }),
-  );
+  const leaves =
+    perSheet >= MAX_CREEP_BIFOLIA && k > 1
+      ? // Multi-sheet 16mo has 8+ bifolia per sheet: sample across the full 0..bifolia-1 range
+        // so the cross-section still shows both outer and innermost (maximum-creep) bifolia.
+        Array.from({ length: MAX_CREEP_BIFOLIA }, (_, idx) => {
+          const j = Math.round((idx * (bifolia - 1)) / (MAX_CREEP_BIFOLIA - 1));
+          const r = (bifolia - j) * g;
+          const bend = (Math.PI * r) / 2;
+          const end = spineX + halfLen - bend;
+          const shift = Math.min(70, step * j * pxPerMm);
+          const b0 = spineX + blockStart - bend - shift;
+          return { key: j, outerOfSheet: j % perSheet === 0, r, end, b0, b1: b0 + blockLen };
+        })
+      : sheetIdxs.flatMap((sheet) =>
+          Array.from({ length: perSheet }, (_, m) => {
+            const j = sheet * perSheet + m;
+            const r = (bifolia - j) * g;
+            const bend = (Math.PI * r) / 2;
+            const end = spineX + halfLen - bend;
+            const shift = Math.min(70, step * j * pxPerMm);
+            const b0 = spineX + blockStart - bend - shift;
+            return { key: j, outerOfSheet: m === 0, r, end, b0, b1: b0 + blockLen };
+          }),
+        );
   const outer = leaves[0];
-  const drawn = k > 1 || perSheet > 1;
+  const drawn = bifolia > 1;
   const fmt = (mm: number) => mm.toFixed(2);
 
-  // What the engine compensates: whole sheets. What it cannot: bifolia folded inside one sheet,
-  // which the hover tip names. With one sheet per signature there is nothing to shift.
   const line = !drawn
     ? null
-    : k > 1 && creep > 0
+    : creep > 0
       ? t('impose.preview.creepLine', { total: creep.toFixed(2), step: step.toFixed(3) })
-      : t('impose.preview.creepNone', { drift: fmt(caliper * ((k > 1 ? bifolia : perSheet) - 1)) });
-  const nestedTip =
-    perSheet > 1 ? t('impose.preview.creepNestedNote', { drift: fmt(caliper * (perSheet - 1)) }) : undefined;
+      : t('impose.preview.creepNone', { drift: fmt(caliper * (bifolia - 1)) });
 
   return (
     <g
       data-testid="impose-preview-creep"
       data-bifolia-per-sheet={perSheet}
       data-drawn-bifolia={leaves.length}
-      data-q-tip={nestedTip}
     >
-      {nestedTip && <TipArea x={0} y={y - 6} w={DUPLEX_VIEW_W} h={144} />}
       <PanelTitle x={6} y={y + 4}>
         {t('impose.preview.creepTitle')}
       </PanelTitle>

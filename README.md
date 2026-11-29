@@ -1,6 +1,6 @@
 # Quire
 
-**Quire** is a local-first craft bookbinding studio that turns **EPUBs** — or **pre-typeset PDFs** laid out elsewhere — into imposed, print-ready **Folio, Quarto, and Octavo** duplex signature PDFs.
+**Quire** is a local-first craft bookbinding studio that turns **EPUBs** — or **pre-typeset PDFs** laid out elsewhere — into imposed, print-ready **Folio, Quarto, Octavo, and Sextodecimo** duplex signature PDFs.
 
 Everything runs on your own machine from a single pure-Rust core:
 
@@ -13,7 +13,7 @@ See [FOUNDATION.md](FOUNDATION.md) for the architecture, CalVer versioning (`YYY
 
 | Path | Purpose |
 |---|---|
-| `crates/quire-core` | Pure-Rust domain model, literary/physical structure, text cleanup, Typst 0.15 typesetting, diagnostics, pure-Rust vector Folio/Quarto/Octavo imposition, calibration sheets, portable `.quire` archives, and privacy-safe trace ring buffer (`wasm32`-clean). |
+| `crates/quire-core` | Pure-Rust domain model, literary/physical structure, text cleanup, Typst 0.15 typesetting, diagnostics, pure-Rust vector Folio/Quarto/Octavo/Sextodecimo imposition, calibration sheets, portable `.quire` archives, and privacy-safe trace ring buffer (`wasm32`-clean). |
 | `crates/quire-import-epub` | Format-specific EPUB 2/3 adapter implementing `quire_core::importer::Importer`. |
 | `crates/quire-wasm` | Thin `wasm-bindgen` adapter wrapping `QuireSession` for browser workers. |
 | `crates/quire-cli` | Native binary (`quire`) embedding the Studio UI, hosting CLI commands, stdio MCP, Streamable HTTP LAN MCP, Local Bookshelf, and the local craft asset library. |

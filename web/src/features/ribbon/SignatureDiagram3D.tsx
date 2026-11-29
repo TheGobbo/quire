@@ -1,4 +1,5 @@
 import { useId, type ReactNode } from 'react';
+import type { ImpositionFormat } from '@/client/types';
 import { useI18n } from '@/i18n';
 
 export interface SignatureDiagram3DProps {
@@ -11,10 +12,10 @@ export interface SignatureDiagram3DProps {
   /** Total physical sheets across the volume. */
   totalSheets: number;
   /** Fold format label & geometry hint. */
-  format: 'folio' | 'quarto' | 'octavo';
-  /** Pages per physical sheet (from engine FoldLayout: 4, 8, or 16). */
+  format: ImpositionFormat;
+  /** Pages per physical sheet (from engine FoldLayout: 4, 8, 16, or 32). */
   pagesPerSheet: number;
-  /** Nested bifolia per printed sheet (from engine FoldLayout: 1, 2, or 4). */
+  /** Nested bifolia per printed sheet (from engine FoldLayout: 1, 2, 4, or 8). */
   spineFoldLayers: number;
   /** Maximum sewing stations supported by the engine (default 12). */
   maxSewingStations?: number;
@@ -341,7 +342,7 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
   const boltPaths = (leaf: Leaf): string[] => {
     if (leaf.bifolium % per === 0) return [];
     const head = across(leaf, H - boltInset, 0.12, 0.97);
-    if (spec.format !== 'octavo') return [head];
+    if (spec.bifoliaPerSheet < 4) return [head];
     const g = cubicAt(leaf.curve, 0.965);
     return [head, `M ${at(project(g[0], g[1], H - boltInset))} L ${at(project(g[0], g[1], H * 0.04))}`];
   };
@@ -557,7 +558,7 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
             fontWeight={600}
             fill={BENCH_INK_2}
           >
-            {spec.format === 'octavo'
+            {spec.bifoliaPerSheet >= 4
               ? t('impose.preview.diagram.uncutBolts')
               : t('impose.preview.diagram.uncutHeadBolt')}
           </text>

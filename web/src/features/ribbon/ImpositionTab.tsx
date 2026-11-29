@@ -172,6 +172,7 @@ export function ImpositionTab() {
                 { value: 'folio', label: t('impose.formatFolioShort') },
                 { value: 'quarto', label: t('impose.formatQuartoShort') },
                 { value: 'octavo', label: t('impose.formatOctavoShort') },
+                { value: 'sextodecimo', label: t('impose.formatSextodecimoShort') },
               ]}
               onChange={(format) => void updateImposition({ format })}
             />

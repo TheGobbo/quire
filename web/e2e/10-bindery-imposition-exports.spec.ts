@@ -200,5 +200,18 @@ test.describe('Pass 3 — Bindery Marks, Test Print, Signatures Map Dialog & Bat
     await expect(gathering).toHaveAttribute('data-drawn-sheets', '2');
     await expect(gathering).toHaveAttribute('data-drawn-bifolia', '4');
     await dialog.getByRole('button', { name: 'Close' }).click();
+    await expect(dialog).toBeHidden();
+
+    // Sextodecimo (16-up), one sheet per signature: 1 sheet folds into 8 nested bifolia and offers per-leaf creep.
+    await setFormat(/Sextodecimo/, '1');
+    await page.getByTestId('impose-preview-folding').click();
+    await expect(gathering).toHaveAttribute('data-bifolia-per-sheet', '8');
+    await expect(gathering).toHaveAttribute('data-drawn-sheets', '1');
+    await expect(gathering).toHaveAttribute('data-drawn-bifolia', '8');
+    await page.getByTestId('impose-preview-duplex').click();
+    await expect(creep).toHaveAttribute('data-bifolia-per-sheet', '8');
+    await expect(creep).toHaveAttribute('data-drawn-bifolia', '8');
+    await expect(page.getByTestId('creep-suggestion')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Close' }).click();
   });
 });
