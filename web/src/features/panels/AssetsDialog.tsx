@@ -98,7 +98,7 @@ function AssetThumb({
 }
 
 export function AssetsDialog() {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const {
     runtime,
     client,
@@ -253,7 +253,7 @@ export function AssetsDialog() {
         ? { mode: 'none' }
         : { mode: 'woodcut_images', assets_by_letter: byLetter, lines: 3, gap_mm: 2.0 },
     });
-    pushToast('ok', woodcutActive ? 'Disabled woodcut drop caps' : 'Enabled woodcut drop caps');
+    pushToast('ok', woodcutActive ? t('assets.woodcutDisabled') : t('assets.woodcutEnabled'));
   };
 
   const commitInitialsUpload = async (items: InitialUploadItem[], overwrite: boolean) => {
@@ -288,7 +288,7 @@ export function AssetsDialog() {
       ornamentId.trim() ||
       file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '-');
     if (!cleanId) {
-      pushToast('warn', 'Enter a short name first');
+      pushToast('warn', t('assets.nameRequired'));
       return;
     }
     if (ornaments.includes(cleanId)) {
@@ -337,13 +337,17 @@ export function AssetsDialog() {
     if (unrecognized.length > 0) {
       pushToast(
         'warn',
-        `Skipped ${unrecognized.length} file(s) without an A–Z letter in filename (e.g. A.png or init-a.svg): ${unrecognized.slice(0, 3).join(', ')}`,
+        tp('assets.skippedUnlettered', unrecognized.length, {
+          files: unrecognized.slice(0, 3).join(', '),
+        }),
       );
     }
     if (duplicateInBatch.length > 0) {
       pushToast(
         'warn',
-        `Ignored duplicate letter file(s) in selection: ${duplicateInBatch.slice(0, 3).join(', ')}`,
+        tp('assets.ignoredDuplicates', duplicateInBatch.length, {
+          files: duplicateInBatch.slice(0, 3).join(', '),
+        }),
       );
     }
     if (items.length === 0) return;
@@ -429,7 +433,7 @@ export function AssetsDialog() {
                       variant="ghost"
                       size="xs"
                       icon={<Trash2 size={12} />}
-                      ariaLabel={`Remove font ${f}`}
+                      ariaLabel={t('assets.removeFontAria', { name: f })}
                       onClick={() => void removeLocalAsset('fonts', f)}
                     >
                       {t('common.remove')}
@@ -458,7 +462,7 @@ export function AssetsDialog() {
                 label={t('assets.ornamentNameLabel')}
                 value={ornamentId}
                 onChange={setOrnamentId}
-                placeholder="e.g. fleuron (optional)"
+                placeholder={t('assets.ornamentNamePlaceholder')}
                 testId="assets-craft-id"
               />
               <input
@@ -499,8 +503,8 @@ export function AssetsDialog() {
                       <div className={styles.ribbonRow}>
                         {structure && isUsed && (
                           <QNumberInput
-                            ariaLabel="Ornament height in mm"
-                            title="Printed height of this scene-break ornament (4–35 mm)"
+                            ariaLabel={t('assets.ornamentHeightAria')}
+                            title={t('assets.ornamentHeightTip')}
                             value={volumeSettings?.layout.scene_break_height_mm ?? 10}
                             min={4}
                             max={35}
@@ -529,7 +533,7 @@ export function AssetsDialog() {
                           <QButton
                             variant="ghost"
                             size="xs"
-                            ariaLabel={`Remove ornament ${id}`}
+                            ariaLabel={t('assets.removeOrnamentAria', { id })}
                             icon={<Trash2 size={12} />}
                             onClick={() => requestRemoveAsset('ornaments', id)}
                           />
@@ -633,7 +637,7 @@ export function AssetsDialog() {
                       <QButton
                         variant="ghost"
                         size="xs"
-                        ariaLabel={`Remove initial ${id}`}
+                        ariaLabel={t('assets.removeInitialAria', { id })}
                         icon={<Trash2 size={12} />}
                         onClick={() => requestRemoveAsset('initials', id)}
                       />

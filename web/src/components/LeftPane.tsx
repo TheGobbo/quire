@@ -409,7 +409,7 @@ export function LeftPane() {
                         {t('pane.pdfSigItem', { sig: item.sig })}
                       </span>
                       <span className={styles.nodeMeta}>
-                        {item.rangeLabel} · {item.sheets} sh
+                        {item.rangeLabel} · {t('pane.sheetsAbbrev', { sheets: item.sheets })}
                       </span>
                     </div>
                   </button>

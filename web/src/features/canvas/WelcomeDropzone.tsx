@@ -1,13 +1,13 @@
 import { ArrowLeft, BookMarked, FileText, FolderOpen, GraduationCap, Upload } from '@/ui/icons';
 import { useRef, useState } from 'react';
-import { useI18n } from '@/i18n';
+import { landingHrefFor, useI18n } from '@/i18n';
 import { TUTORIAL_BOOK_COVER_URL, useStudio } from '@/state/studioStore';
 import { TOUR_STEP_TITLES } from '@/features/panels/GuidedTour';
 import { QButton } from '@/ui';
 import styles from '@/components/studio.module.css';
 
 export function WelcomeDropzone() {
-  const { t, formatDate } = useI18n();
+  const { t, formatDate, locale } = useI18n();
   const {
     runtime,
     recoveredDraft,
@@ -35,7 +35,7 @@ export function WelcomeDropzone() {
       {/* The browser Studio lives under /studio; the overview page at / explains Quire. */}
       {runtime?.mode === 'browser_wasm' && (
         <a
-          href="/"
+          href={landingHrefFor(locale)}
           className={styles.textLink}
           style={{
             alignSelf: 'flex-start',
@@ -94,7 +94,7 @@ export function WelcomeDropzone() {
               size="md"
               icon={<Upload size={15} />}
               testId="welcome-import-epub"
-              ariaLabel="Choose EPUB File"
+              ariaLabel={t('canvas.chooseEpubAria')}
               onClick={() => epubInputRef.current?.click()}
             >
               {t('file.importEpub')}
@@ -104,7 +104,7 @@ export function WelcomeDropzone() {
               size="md"
               icon={<FileText size={15} />}
               testId="welcome-import-pdf"
-              ariaLabel="Choose PDF File"
+              ariaLabel={t('canvas.choosePdfAria')}
               onClick={() => pdfInputRef.current?.click()}
             >
               {t('file.importPdf')}
@@ -114,7 +114,7 @@ export function WelcomeDropzone() {
               size="md"
               icon={<FolderOpen size={15} />}
               testId="welcome-open-archive"
-              ariaLabel="Open .quire File"
+              ariaLabel={t('canvas.openArchiveAria')}
               onClick={() => archiveInputRef.current?.click()}
             >
               {t('file.openArchive')}

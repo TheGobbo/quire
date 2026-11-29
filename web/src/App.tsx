@@ -24,7 +24,7 @@ import { SpotlightLayer } from '@/features/panels/SpotlightLayer';
 import { GuidedTour, TutorialConfirmDialog } from '@/features/panels/GuidedTour';
 import { StatusBar } from '@/features/panels/StatusBar';
 import { Ribbon } from '@/features/ribbon/Ribbon';
-import { I18nProvider, useI18n } from '@/i18n';
+import { I18nProvider, type LocaleMessages, useI18n } from '@/i18n';
 import { StudioProvider, useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import { ThemeProvider } from '@/theme/ThemeProvider';
 import {
@@ -455,7 +455,7 @@ function StudioShell() {
         <BareTopBar />
         <div className={styles.welcomeWrap}>
           <div className={`${styles.banner} ${styles.bannerWarn}`}>
-            <span>Failed to initialize Quire engine: {initError}</span>
+            <span>{t('app.initFailed', { error: initError })}</span>
             <QButton variant="primary" size="sm" testId="btn-retry-init" onClick={retryConnect}>
               {t('common.refresh')}
             </QButton>
@@ -531,7 +531,7 @@ function StudioShell() {
                 <QSplitPanel id="left-nav" defaultSize="260px" minSize="160px" maxSize="420px">
                   <LeftPane />
                 </QSplitPanel>
-                <QSplitHandle orientation="horizontal" ariaLabel="Resize navigation pane" />
+                <QSplitHandle orientation="horizontal" ariaLabel={t('pane.resizeNav')} />
                 <QSplitPanel id="center-canvas" minSize="200px">
                   <CanvasArea />
                 </QSplitPanel>
@@ -573,10 +573,16 @@ function StudioShell() {
   );
 }
 
-export function App() {
+export function App({
+  initialLocale,
+  initialMessages,
+}: {
+  initialLocale?: string;
+  initialMessages?: LocaleMessages | null;
+} = {}) {
   return (
     <ThemeProvider>
-      <I18nProvider>
+      <I18nProvider initialLocale={initialLocale} initialMessages={initialMessages}>
         <StudioProvider>
           <StudioShell />
         </StudioProvider>

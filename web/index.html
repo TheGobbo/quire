@@ -1,23 +1,27 @@
 <!doctype html>
 <html lang="en" dir="ltr">
   <head>
+    <!-- i18n: the copy lives in src/i18n/landing/<locale>.json. quireLandingI18nPlugin
+         (vite.config.ts) fills every data-i18n element and attribute, once per locale. -->
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Quire — Offline Bookbinding Studio (Bookbinder-JS Alternative)</title>
-    <meta name="description" content="Quire turns an EPUB, or a PDF you typeset elsewhere, into Folio, Quarto and Octavo signatures to print, fold and sew. A free bookbinding studio that runs entirely on your own machine, in the browser or as a desktop app." />
+    <title data-i18n="meta.title"></title>
+    <meta name="description" data-i18n-attr="content:meta.description" />
     <link rel="canonical" href="https://quire.magician.party/" />
+    <!-- hreflang -->
+    <script src="/landing-locale.js"></script>
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Quire" />
-    <meta property="og:title" content="Quire — From EPUB to Book" />
-    <meta property="og:description" content="Typeset a book and impose it as signatures to print, fold and sew. Free, and it runs on your own machine." />
+    <meta property="og:title" data-i18n-attr="content:meta.ogTitle" />
+    <meta property="og:description" data-i18n-attr="content:meta.ogDescription" />
     <meta property="og:url" content="https://quire.magician.party/" />
     <meta property="og:image" content="https://quire.magician.party/og-image.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="Quire: from EPUB to book. A typeset facing-page spread ready for imposition." />
+    <meta property="og:image:alt" data-i18n-attr="content:meta.ogImageAlt" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Quire — From EPUB to Book" />
-    <meta name="twitter:description" content="Typeset a book and impose it as signatures to print, fold and sew. Free, and it runs on your own machine." />
+    <meta name="twitter:title" data-i18n-attr="content:meta.twitterTitle" />
+    <meta name="twitter:description" data-i18n-attr="content:meta.twitterDescription" />
     <meta name="twitter:image" content="https://quire.magician.party/og-image.png" />
     <meta name="theme-color" content="#f3eee5" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#1a1613" media="(prefers-color-scheme: dark)" />
@@ -47,12 +51,12 @@
               "price": "0",
               "priceCurrency": "USD"
             },
-            "description": "Quire turns an EPUB, or a PDF you typeset elsewhere, into Folio, Quarto and Octavo signatures to print, fold and sew. A free bookbinding studio that runs entirely on your own machine, in the browser or as a desktop app.",
+            "description": "{{ld.description}}",
             "featureList": [
-              "Runs entirely on your own machine, in the browser or as a desktop app",
-              "Typesets an EPUB as book pages",
-              "Imposes pages as Folio, Quarto and Octavo signatures",
-              "Works offline"
+              "{{ld.feature1}}",
+              "{{ld.feature2}}",
+              "{{ld.feature3}}",
+              "{{ld.feature4}}"
             ],
             "screenshot": "https://quire.magician.party/screenshots/typeset-spread.webp"
           },
@@ -61,34 +65,34 @@
             "mainEntity": [
               {
                 "@type": "Question",
-                "name": "How is Quire different from Bookbinder-JS (bookbinding.js / bookbind.js)?",
+                "name": "{{faq.q1}}",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Bookbinder-JS imposes a PDF you have already laid out. Quire does that too, and can also typeset the pages from an EPUB first."
+                  "text": "{{faq.a1}}"
                 }
               },
               {
                 "@type": "Question",
-                "name": "Does Quire upload my files?",
+                "name": "{{faq.q2}}",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "No. It runs on your machine, in the browser tab or the desktop app. No account, no telemetry."
+                  "text": "{{faq.a2}}"
                 }
               },
               {
                 "@type": "Question",
-                "name": "Does it work offline?",
+                "name": "{{faq.q3}}",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Yes. The browser version installs as an offline app, and the desktop app needs no connection at all."
+                  "text": "{{faq.a3}}"
                 }
               },
               {
                 "@type": "Question",
-                "name": "What kind of binding is it for?",
+                "name": "{{faq.q4}}",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Sewn signatures: Folio, Quarto and Octavo sheets that you print, fold and sew by hand."
+                  "text": "{{faq.a4}}"
                 }
               }
             ]
@@ -263,12 +267,16 @@
       .masthead {
         border-bottom: 1px solid var(--rule);
       }
+      /* It wraps only when a translation is too long for a narrow screen: the buttons then
+         take a second row instead of being cut off. */
       .masthead-in {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
-        gap: 20px;
+        gap: 4px 20px;
         min-height: 64px;
+        padding-block: 8px;
       }
       .brand {
         display: inline-flex;
@@ -291,6 +299,7 @@
         display: flex;
         align-items: center;
         gap: 22px;
+        margin-left: auto;
         font-size: 1.0625rem;
       }
       .theme {
@@ -322,6 +331,84 @@
       }
       .theme .sun {
         display: var(--sun);
+      }
+      /* Language menu: a native <details> of plain links, so it works with no script.
+         landing-locale.js only adds closing on Escape and on a click outside. */
+      .lang-menu {
+        position: relative;
+        margin-left: -14px;
+        margin-right: -6px;
+      }
+      .lang-menu summary {
+        display: grid;
+        place-items: center;
+        width: 36px;
+        height: 36px;
+        border-radius: 3px;
+        color: var(--ink-2);
+        cursor: pointer;
+        list-style: none;
+      }
+      .lang-menu summary::-webkit-details-marker {
+        display: none;
+      }
+      .lang-menu summary:hover,
+      .lang-menu[open] summary {
+        color: var(--ink);
+      }
+      .lang-menu summary:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+        border-radius: 3px;
+      }
+      .lang-list {
+        position: absolute;
+        top: calc(100% + 8px);
+        right: 0;
+        z-index: 30;
+        min-width: 11em;
+        max-width: calc(100vw - 36px);
+        margin: 0;
+        padding: 6px;
+        list-style: none;
+        border: 1px solid var(--rule-strong);
+        border-radius: 4px;
+        background: var(--ground);
+        box-shadow:
+          0 1px 2px light-dark(rgba(40, 30, 18, 0.1), rgba(0, 0, 0, 0.45)),
+          0 10px 28px light-dark(rgba(40, 30, 18, 0.14), rgba(0, 0, 0, 0.5));
+        line-height: 1.3;
+      }
+      .lang-list a {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 7px 14px 8px 10px;
+        border-radius: 3px;
+        color: var(--ink-2);
+        text-decoration: none;
+        white-space: nowrap;
+      }
+      /* The dot marks the language of this page. */
+      .lang-list a::before {
+        content: '';
+        flex: none;
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+      }
+      .lang-list a[aria-current='page'] {
+        color: var(--ink);
+      }
+      .lang-list a[aria-current='page']::before {
+        background: var(--accent);
+      }
+      .lang-list a:hover {
+        background: var(--bench);
+        color: var(--ink);
+      }
+      .lang-list a:focus-visible {
+        outline-offset: -2px;
       }
 
       /* Plates: the two Studio screenshots, mounted on the linen workbench colour */
@@ -1063,9 +1150,31 @@
           margin-inline: -18px;
         }
       }
-      @media (max-width: 440px) {
+      /* At 441–480px the English row (brand, theme, language, Download, Open Studio) wraps, so
+         the quiet Download link goes a little earlier than the tighter spacing below. */
+      @media (max-width: 480px) {
         .masthead-cta .quiet {
           display: none;
+        }
+      }
+      @media (max-width: 440px) {
+        .masthead-in {
+          position: relative;
+          column-gap: 8px;
+        }
+        .masthead-cta {
+          gap: 10px;
+        }
+        /* The list hangs from the right edge of the masthead, so it stays on screen wherever
+           the button lands. */
+        .lang-menu {
+          position: static;
+        }
+        .lang-list {
+          top: calc(100% - 6px);
+        }
+        .masthead-cta .btn-sm {
+          padding-inline: 0.7em;
         }
       }
       @media (prefers-reduced-motion: reduce) {
@@ -1083,8 +1192,8 @@
           <span>Quire</span>
         </a>
         <div class="masthead-cta">
-          <label class="theme" title="Switch light / dark theme">
-            <input type="checkbox" id="theme" aria-label="Switch between light and dark theme" />
+          <label class="theme" data-i18n-attr="title:nav.themeTitle">
+            <input type="checkbox" id="theme" data-i18n-attr="aria-label:nav.themeAria" />
             <svg class="moon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M20 14.4A8.2 8.2 0 0 1 9.6 4 8.2 8.2 0 1 0 20 14.4Z" />
             </svg>
@@ -1093,8 +1202,18 @@
               <path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.5 1.5M17.2 17.2l1.5 1.5M5.3 18.7l1.5-1.5M17.2 6.8l1.5-1.5" />
             </svg>
           </label>
-          <a href="/download" class="quiet">Download</a>
-          <a href="/studio" class="btn btn-sm" data-testid="landing-open-studio-nav">Open Studio</a>
+          <details class="lang-menu" data-testid="landing-lang-switcher">
+            <summary data-i18n-attr="title:nav.langAria; aria-label:nav.langAria">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6" />
+              </svg>
+            </summary>
+            <ul class="lang-list">
+              <!-- lang-switcher -->
+            </ul>
+          </details>
+          <a href="/download" class="quiet" data-i18n="nav.download"></a>
+          <a href="/studio" class="btn btn-sm" data-testid="landing-open-studio-nav" data-i18n="nav.openStudio"></a>
         </div>
       </div>
     </header>
@@ -1102,16 +1221,16 @@
     <main>
       <div class="wrap hero">
         <div>
-          <h1>From EPUB to <em>book</em>.</h1>
-          <p class="lead">Typeset it, impose it, print it, sew it. All on your own machine.</p>
+          <h1 data-i18n-html="hero.h1"></h1>
+          <p class="lead" data-i18n="hero.lead"></p>
           <div class="cta-row">
             <a href="/studio" class="btn" data-testid="landing-open-studio">
-              Open Studio <span aria-hidden="true">→</span>
+              <span data-i18n="hero.openStudio"></span> <span aria-hidden="true">→</span>
             </a>
-            <a href="/studio?tutorial=1" data-testid="landing-try-tutorial">Try the Tutorial</a>
-            <a href="/download" data-testid="landing-download-app">Download App</a>
+            <a href="/studio?tutorial=1" data-testid="landing-try-tutorial" data-i18n="hero.tryTutorial"></a>
+            <a href="/download" data-testid="landing-download-app" data-i18n="hero.downloadApp"></a>
           </div>
-          <p class="label facts">Free · No account · No uploads · Works offline</p>
+          <p class="label facts" data-i18n="hero.facts"></p>
         </div>
         <figure class="hero-fig">
           <div class="fold" aria-hidden="true">
@@ -1136,7 +1255,7 @@
               </div>
             </div>
           </div>
-          <figcaption class="label">One sheet, both sides, two folds, eight pages</figcaption>
+          <figcaption class="label" data-i18n="hero.figCaption"></figcaption>
         </figure>
       </div>
 
@@ -1145,40 +1264,40 @@
           <img
             class="book lift"
             src="/screenshots/typeset-spread.webp"
-            alt="Two facing pages of The Little Gingerbread Man as typeset by Quire, with a colour illustration, running heads and page numbers"
+            data-i18n-attr="alt:plate1.alt"
             width="1400"
             height="989"
             fetchpriority="high"
           />
         </div>
         <figcaption>
-          <span class="label">Typeset pages</span>
-          <span class="plate-cap">A spread from the bundled tutorial book.</span>
+          <span class="label" data-i18n="plate1.label"></span>
+          <span class="plate-cap" data-i18n="plate1.caption"></span>
         </figcaption>
       </figure>
 
       <section class="sec wrap" id="workflow" aria-labelledby="h-workflow">
-        <h2 id="h-workflow">Four steps</h2>
+        <h2 id="h-workflow" data-i18n="workflow.heading"></h2>
         <ol class="steps">
           <li>
             <p class="num" aria-hidden="true">I</p>
-            <h3>Import</h3>
-            <p>Start from an EPUB, or a PDF typeset elsewhere.</p>
+            <h3 data-i18n="workflow.step1Title"></h3>
+            <p data-i18n="workflow.step1Body"></p>
           </li>
           <li>
             <p class="num" aria-hidden="true">II</p>
-            <h3>Edit</h3>
-            <p>Fix the text and the pictures.</p>
+            <h3 data-i18n="workflow.step2Title"></h3>
+            <p data-i18n="workflow.step2Body"></p>
           </li>
           <li>
             <p class="num" aria-hidden="true">III</p>
-            <h3>Typeset</h3>
-            <p>Set it as real book pages.</p>
+            <h3 data-i18n="workflow.step3Title"></h3>
+            <p data-i18n="workflow.step3Body"></p>
           </li>
           <li>
             <p class="num" aria-hidden="true">IV</p>
-            <h3>Impose</h3>
-            <p>Arrange the pages on sheets to fold and sew.</p>
+            <h3 data-i18n="workflow.step4Title"></h3>
+            <p data-i18n="workflow.step4Body"></p>
           </li>
         </ol>
         <figure class="shot-frame">
@@ -1186,82 +1305,75 @@
             <img
               class="lift"
               src="/screenshots/sheet-octavo.webp"
-              alt="An octavo sheet imposed by Quire: sixteen pages of The Little Gingerbread Man, the upper row head-down, with fold guides and sewing marks"
+              data-i18n-attr="alt:plate2.alt"
               width="1480"
               height="1045"
               loading="lazy"
             />
           </div>
           <figcaption>
-            <span class="label">Printed sheet</span>
-            <span class="plate-cap">One side of an octavo sheet, ready to fold and sew.</span>
+            <span class="label" data-i18n="plate2.label"></span>
+            <span class="plate-cap" data-i18n="plate2.caption"></span>
           </figcaption>
         </figure>
       </section>
 
       <section class="sec wrap twin">
         <div id="vs-bookbinder-js">
-          <h2>Quire and Bookbinder-JS</h2>
-          <p>
-            <code>bookbinder-js</code> (often called <em>bookbinding js</em> or
-            <em>bookbind js</em>) imposes a PDF you have already laid out. Quire does that too, and
-            can make the pages first.
-          </p>
+          <h2 data-i18n="vs.heading"></h2>
+          <p data-i18n-html="vs.body"></p>
           <div class="routes">
             <span class="label">Bookbinder-JS</span>
-            <p class="route"><span>PDF</span><i></i><span>Sheets</span></p>
+            <p class="route"><span>PDF</span><i></i><span data-i18n="vs.sheets"></span></p>
             <span class="label ours">Quire</span>
-            <p class="route ours"><span>PDF</span><i></i><span>Sheets</span></p>
+            <p class="route ours"><span>PDF</span><i></i><span data-i18n="vs.sheets"></span></p>
             <span></span>
-            <p class="route ours"><span>EPUB</span><i></i><span>Pages</span><i></i><span>Sheets</span></p>
+            <p class="route ours"><span>EPUB</span><i></i><span data-i18n="vs.pages"></span><i></i><span data-i18n="vs.sheets"></span></p>
           </div>
         </div>
         <div id="runtimes">
-          <h2>Browser or desktop</h2>
-          <p>
-            Open it in a browser tab, or download the desktop app for bigger books. Same engine,
-            same PDFs.
-          </p>
+          <h2 data-i18n="runtimes.heading"></h2>
+          <p data-i18n="runtimes.body"></p>
           <div class="cta-row">
-            <a href="/studio">Open Studio</a>
-            <a href="/download">Download App</a>
+            <a href="/studio" data-i18n="runtimes.openStudio"></a>
+            <a href="/download" data-i18n="runtimes.downloadApp"></a>
           </div>
         </div>
       </section>
 
       <section class="sec wrap" id="faq" aria-labelledby="h-faq">
-        <h2 id="h-faq">Questions</h2>
+        <h2 id="h-faq" data-i18n="faq.heading"></h2>
         <div class="faq">
           <details open>
-            <summary>How is Quire different from Bookbinder-JS (bookbinding.js / bookbind.js)?</summary>
-            <p>Bookbinder-JS imposes a PDF you have already laid out. Quire does that too, and can also typeset the pages from an EPUB first.</p>
+            <summary data-i18n="faq.q1"></summary>
+            <p data-i18n="faq.a1"></p>
           </details>
           <details>
-            <summary>Does Quire upload my files?</summary>
-            <p>No. It runs on your machine, in the browser tab or the desktop app. No account, no telemetry.</p>
+            <summary data-i18n="faq.q2"></summary>
+            <p data-i18n="faq.a2"></p>
           </details>
           <details>
-            <summary>Does it work offline?</summary>
-            <p>Yes. The browser version installs as an offline app, and the desktop app needs no connection at all.</p>
+            <summary data-i18n="faq.q3"></summary>
+            <p data-i18n="faq.a3"></p>
           </details>
           <details>
-            <summary>What kind of binding is it for?</summary>
-            <p>Sewn signatures: Folio, Quarto and Octavo sheets that you print, fold and sew by hand.</p>
+            <summary data-i18n="faq.q4"></summary>
+            <p data-i18n="faq.a4"></p>
           </details>
         </div>
       </section>
     </main>
 
     <footer class="foot wrap">
-      <p>Quire. From EPUB to book, on your own machine.</p>
-      <nav aria-label="Footer">
-        <a href="/studio">Studio</a>
-        <a href="/studio?tutorial=1">Tutorial</a>
-        <a href="/download">Download</a>
+      <p data-i18n="footer.tagline"></p>
+      <nav data-i18n-attr="aria-label:footer.navAria">
+        <a href="/studio" data-i18n="footer.studio"></a>
+        <a href="/studio?tutorial=1" data-i18n="footer.tutorial"></a>
+        <a href="/download" data-i18n="footer.download"></a>
         <!-- github-link -->
-        <a href="%VITE_GITHUB_REPO_URL%" rel="noopener">GitHub</a>
+        <a href="%VITE_GITHUB_REPO_URL%" rel="noopener" data-i18n="footer.github"></a>
         <!-- /github-link -->
-        <a href="https://www.slopmanifesto.com/" target="_blank" rel="noopener noreferrer">No AI Slop Manifesto</a>
+        <a href="https://www.slopmanifesto.com/" target="_blank" rel="noopener noreferrer" data-i18n="footer.manifesto"></a>
       </nav>
     </footer>
   </body>

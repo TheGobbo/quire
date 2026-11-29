@@ -11,10 +11,16 @@ interface CommandItem {
   label: string;
   group: string;
   hint: string;
+  /** English search synonyms; they stay untranslated so bindery terms match in every locale. */
   keywords: string;
   requiresBook?: boolean;
   requiresCapability?: 'can_typeset' | 'can_edit_text' | 'can_edit_structure' | 'can_split_volumes';
   run: () => void;
+}
+
+/** Lowercases and strips diacritics, so `imposicao` finds `Imposição`. */
+function foldSearch(s: string): string {
+  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 }
 
 /**
@@ -586,16 +592,27 @@ export function CommandPalette() {
     pulseSpotlight,
   ]);
 
+  const haystacks = useMemo(
+    () =>
+      new Map(
+        commands.map((cmd) => [
+          cmd.id,
+          foldSearch(`${cmd.label} ${cmd.group} ${cmd.hint} ${cmd.keywords}`),
+        ]),
+      ),
+    [commands],
+  );
+
   const filtered = useMemo(() => {
-    const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const terms = foldSearch(query.trim()).split(/\s+/).filter(Boolean);
     return commands.filter((cmd) => {
       if (cmd.requiresBook && !hasBook) return false;
       if (cmd.requiresCapability && !capabilities[cmd.requiresCapability]) return false;
       if (terms.length === 0) return true;
-      const hay = `${cmd.label} ${cmd.group} ${cmd.hint} ${cmd.keywords}`.toLowerCase();
+      const hay = haystacks.get(cmd.id) ?? '';
       return terms.every((term) => hay.includes(term));
     });
-  }, [commands, query, hasBook, capabilities]);
+  }, [commands, haystacks, query, hasBook, capabilities]);
 
   const clampedIdx = Math.min(activeIdx, Math.max(0, filtered.length - 1));
 

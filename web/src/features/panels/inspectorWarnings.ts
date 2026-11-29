@@ -48,7 +48,7 @@ export function warningActionsFor(
       };
     case 'pages_scaled_down':
       return {
-        text: humanizeWarningText(warn.message),
+        text: humanizeWarningText(warn.message, t),
         actions: [
           {
             label: t('inspector.actTrimSize'),
@@ -98,7 +98,7 @@ export function warningActionsFor(
       };
     case 'creep_excessive':
       return {
-        text: humanizeWarningText(warn.message),
+        text: humanizeWarningText(warn.message, t),
         actions: [
           {
             label: t('inspector.actAdjustCreep'),
@@ -112,7 +112,7 @@ export function warningActionsFor(
     case 'page_range_applied':
     case 'page_range_invalid':
       return {
-        text: humanizeWarningText(warn.message),
+        text: humanizeWarningText(warn.message, t),
         actions: [
           {
             label: t('inspector.actImposeOptions'),
@@ -125,7 +125,7 @@ export function warningActionsFor(
       };
     case 'custom_signatures_mismatch':
       return {
-        text: humanizeWarningText(warn.message),
+        text: humanizeWarningText(warn.message, t),
         actions: [
           {
             label: t('inspector.actImposeOptions'),
@@ -137,7 +137,7 @@ export function warningActionsFor(
         ],
       };
     default:
-      return { text: humanizeWarningText(warn.message), actions: [] };
+      return { text: humanizeWarningText(warn.message, t), actions: [] };
   }
 }
 

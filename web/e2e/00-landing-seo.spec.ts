@@ -1,7 +1,10 @@
 import { expect, test } from './test';
 
 test.describe('SEO Static Landing Page & Route Split', () => {
-  test('serves zero-JS SEO landing page at / with metadata, JSON-LD, screenshots, crawl files, and Studio CTAs (Browser Mode)', async ({
+  // `/` redirects a Portuguese browser to `/pt-br/`; these checks are for the English page.
+  test.use({ locale: 'en-US' });
+
+  test('serves the SEO landing page at / without inline scripts with metadata, JSON-LD, screenshots, crawl files, and Studio CTAs (Browser Mode)', async ({
     page,
     request,
   }, testInfo) => {
@@ -18,6 +21,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     expect(sitemapXml).toContain('https://quire.magician.party/');
     expect(sitemapXml).toContain('https://quire.magician.party/studio');
     expect(sitemapXml).toContain('https://quire.magician.party/download');
+    expect(sitemapXml).toContain('https://quire.magician.party/pt-br/');
 
     const ogResp = await request.get('/og-image.png');
     expect(ogResp.status()).toBe(200);
@@ -39,7 +43,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
       const twitterCard = document.querySelector('meta[name="twitter:card"]')?.getAttribute('content') ?? '';
       const execScripts = Array.from(document.querySelectorAll('script')).filter(
         (s) => s.type !== 'application/ld+json',
-      ).length;
+      );
       const ldRaw = document.querySelector('script[type="application/ld+json"]')?.textContent ?? '';
       const ld = JSON.parse(ldRaw) as { '@graph': Array<{ '@type': string }> };
       return {
@@ -48,7 +52,8 @@ test.describe('SEO Static Landing Page & Route Split', () => {
         ogTitle,
         ogImage,
         twitterCard,
-        execScripts,
+        execScriptSrcs: execScripts.map((s) => s.getAttribute('src')),
+        inlineScripts: execScripts.filter((s) => !s.hasAttribute('src') || s.textContent?.trim()).length,
         ldTypes: ld['@graph'].map((n) => n['@type']),
       };
     });
@@ -58,7 +63,9 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     expect(seoMeta.ogTitle).toContain('Quire');
     expect(seoMeta.ogImage).toBe('https://quire.magician.party/og-image.png');
     expect(seoMeta.twitterCard).toBe('summary_large_image');
-    expect(seoMeta.execScripts).toBe(0);
+    // No inline code (the CSP forbids it); the only script is the same-origin locale glue.
+    expect(seoMeta.inlineScripts).toBe(0);
+    expect(seoMeta.execScriptSrcs).toEqual(['/landing-locale.js']);
     expect(seoMeta.ldTypes).toContain('SoftwareApplication');
     expect(seoMeta.ldTypes).toContain('FAQPage');
 

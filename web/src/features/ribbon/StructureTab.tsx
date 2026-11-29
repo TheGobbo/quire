@@ -102,8 +102,8 @@ export function StructureTab() {
     [structure, selectedNodeId],
   );
   const siblingGroups = useMemo(
-    () => (structure ? collectSiblingGroups(structure.tree) : []),
-    [structure],
+    () => (structure ? collectSiblingGroups(structure.tree, t('structure.topLevel')) : []),
+    [structure, t],
   );
   const activeSiblingGroup = useMemo(
     () => siblingGroups.find((g) => g.parentId === groupParentId) ?? siblingGroups[0] ?? null,

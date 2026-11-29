@@ -53,6 +53,7 @@ const StudioStoreContext = createContext<StoreApi<StudioStore> | null>(null);
 
 /** Browser-only side effects isolated here so StudioProvider itself never re-renders children. */
 function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
+  const { t } = useI18n();
   const { store } = handle;
   const route = useStore(store, (s) => s.route);
   const ready = useStore(store, (s) => s.ready);
@@ -64,14 +65,11 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
   const activeVolumeId = useStore(store, (s) => s.activeVolumeId);
   const tutorialQueryHandledRef = useRef(false);
 
-  // Sync document title with active route.
+  // Sync document title with the active route and locale.
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    document.title =
-      route === 'download'
-        ? 'Download Quire — Local Native Bookbinding App'
-        : 'Quire Studio — Craft Bookbinding & Imposition';
-  }, [route]);
+    document.title = route === 'download' ? t('app.docTitleDownload') : t('app.docTitleStudio');
+  }, [route, t]);
 
   // Follow browser back/forward navigation.
   useEffect(() => {

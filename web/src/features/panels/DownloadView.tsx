@@ -1,5 +1,5 @@
 import { ArrowLeft, Download, ExternalLink, RefreshCw } from '@/ui/icons';
-import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { Fragment, type ReactNode, useEffect, useMemo, useState } from 'react';
 import {
   compareCalVer,
   DEFAULT_RELEASE_MANIFEST_URL,
@@ -9,7 +9,7 @@ import {
 } from '@/client/version';
 import studioStyles from '@/components/studio.module.css';
 import styles from './DownloadView.module.css';
-import { useI18n } from '@/i18n';
+import { landingHrefFor, type MessageKey, useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton } from '@/ui';
 
@@ -18,45 +18,40 @@ type PlatformKey = 'linux_x86_64' | 'macos_arm64' | 'macos_x86_64' | 'windows_x8
 const PLATFORM_CARDS: ReadonlyArray<{
   key: PlatformKey;
   labelKey: 'download.linux' | 'download.macosArm' | 'download.macosIntel' | 'download.windows';
-  note: ReactNode;
+  noteKey: MessageKey;
+  /** Executable name, shown as code inside the translated note's `{file}` slot. */
+  file: string;
 }> = [
-  {
-    key: 'linux_x86_64',
-    labelKey: 'download.linux',
-    note: (
-      <>
-        Single <code>quire</code> binary + desktop launcher &amp; icon
-      </>
-    ),
-  },
+  { key: 'linux_x86_64', labelKey: 'download.linux', noteKey: 'download.noteLinux', file: 'quire' },
   {
     key: 'macos_arm64',
     labelKey: 'download.macosArm',
-    note: (
-      <>
-        Lightweight <code>Quire.app</code> bundle for Apple Silicon Macs
-      </>
-    ),
+    noteKey: 'download.noteMacosArm',
+    file: 'Quire.app',
   },
   {
     key: 'macos_x86_64',
     labelKey: 'download.macosIntel',
-    note: (
-      <>
-        Lightweight <code>Quire.app</code> bundle for Intel Macs
-      </>
-    ),
+    noteKey: 'download.noteMacosIntel',
+    file: 'Quire.app',
   },
   {
     key: 'windows_x86_64',
     labelKey: 'download.windows',
-    note: (
-      <>
-        Single <code>quire.exe</code> — double-click to launch your local Studio
-      </>
-    ),
+    noteKey: 'download.noteWindows',
+    file: 'quire.exe',
   },
 ];
+
+/** Renders a translated template with each `{file}` slot as a `<code>` element, without raw HTML. */
+function renderWithCode(template: string, file: string): ReactNode {
+  return template.split('{file}').map((part, idx) => (
+    <Fragment key={idx}>
+      {idx > 0 && <code>{file}</code>}
+      {part}
+    </Fragment>
+  ));
+}
 
 function detectVisitorPlatform(): PlatformKey | null {
   if (typeof navigator === 'undefined') return null;
@@ -70,7 +65,7 @@ function detectVisitorPlatform(): PlatformKey | null {
 }
 
 export function DownloadView() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { runtime, setRoute } = useStudio();
 
   const [manifest, setManifest] = useState<ReleaseManifest | null>(null);
@@ -158,10 +153,10 @@ export function DownloadView() {
                 size="sm"
                 testId="download-home-link"
                 onClick={() => {
-                  window.location.assign('/');
+                  window.location.assign(landingHrefFor(locale));
                 }}
               >
-                Overview
+                {t('download.overview')}
               </QButton>
             )}
           </div>
@@ -241,7 +236,7 @@ export function DownloadView() {
                   {isRecommended && <QBadge tone="ok">{t('download.recommended')}</QBadge>}
                 </div>
                 <span style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>
-                  {card.note}
+                  {renderWithCode(t(card.noteKey), card.file)}
                 </span>
                 {asset ? (
                   <>

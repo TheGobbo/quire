@@ -27,6 +27,7 @@ function PageArtworkPreview({
   trimH: number;
   rev: number;
 }) {
+  const { t } = useI18n();
   const { client } = useStudio();
   const [url, setUrl] = useState<string | null>(null);
 
@@ -88,7 +89,9 @@ function PageArtworkPreview({
             style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
           />
         ) : (
-          <span style={{ fontSize: 'var(--q-text-xs)', color: '#7a7064' }}>Loading…</span>
+          <span style={{ fontSize: 'var(--q-text-xs)', color: '#7a7064' }}>
+            {t('common.loading')}
+          </span>
         )}
       </div>
       <QBadge tone="accent">{assetId}</QBadge>
@@ -128,6 +131,7 @@ function PageDesignTextForm({
   onToggleTitle: (enabled: boolean) => void;
   onToggleEnd: (enabled: boolean) => void;
 }) {
+  const { t } = useI18n();
   const initialDivider =
     activeTarget.kind === 'divider_page'
       ? (containers.find((c) => c.id === activeTarget.nodeId)?.title ?? activeTarget.title)
@@ -139,9 +143,9 @@ function PageDesignTextForm({
   const [endTitleDraft, setEndTitleDraft] = useState(layout.end_page_title ?? '');
   const [endSubDraft, setEndSubDraft] = useState(layout.end_page_subtitle ?? '');
 
-  const defaultEndTitle = volumeSettings.subtitle?.trim()
-    ? `End of ${volumeSettings.subtitle.trim()}`
-    : `End of ${volumeSettings.title}`;
+  const defaultEndTitle = t('pageDesign.endTitleDefault', {
+    name: volumeSettings.subtitle?.trim() || volumeSettings.title,
+  });
   const defaultEndSub = volumeSettings.subtitle?.trim() ? volumeSettings.title : '';
 
   const submit = () =>
@@ -158,10 +162,10 @@ function PageDesignTextForm({
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div className={styles.blockCardHeader}>
-          <span className={styles.optSectionTitle}>Title Page</span>
+          <span className={styles.optSectionTitle}>{t('pageDesign.titleHeading')}</span>
           <QSwitch
-            label="Include Title page"
-            title="Include a printed Title page at the front of this book"
+            label={t('pageDesign.includeTitle')}
+            title={t('pageDesign.includeTitleTip')}
             checked={layout.include_title_page}
             testId="page-design-toggle-title"
             onChange={onToggleTitle}
@@ -170,26 +174,26 @@ function PageDesignTextForm({
         {layout.include_title_page && !currentAssetId && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <QInput
-              label="Book title"
-              title="Main title printed on the Title page and running headers"
+              label={t('pageDesign.bookTitle')}
+              title={t('pageDesign.bookTitleTip')}
               value={titleDraft}
               testId="page-design-title-input"
               onChange={setTitleDraft}
             />
             <div className={styles.formGrid}>
               <QInput
-                label="Subtitle"
-                title="Optional book or series line under the title (e.g. Book 1)"
+                label={t('pageDesign.subtitle')}
+                title={t('pageDesign.subtitleTip')}
                 value={subtitleDraft}
-                placeholder="e.g. Book 1"
+                placeholder={t('pageDesign.subtitlePlaceholder')}
                 testId="page-design-subtitle-input"
                 onChange={setSubtitleDraft}
               />
               <QInput
-                label="Author line"
-                title="Author name printed on the Title page and verso running headers"
+                label={t('pageDesign.authorLine')}
+                title={t('pageDesign.authorLineTip')}
                 value={authorDraft}
-                placeholder="Author name"
+                placeholder={t('pageDesign.authorPlaceholder')}
                 testId="page-design-author-input"
                 onChange={setAuthorDraft}
               />
@@ -201,7 +205,7 @@ function PageDesignTextForm({
                 testId="page-design-save-text"
                 onClick={submit}
               >
-                Apply text
+                {t('pageDesign.applyText')}
               </QButton>
             </div>
           </div>
@@ -214,16 +218,16 @@ function PageDesignTextForm({
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div className={styles.blockCardHeader}>
-          <span className={styles.optSectionTitle}>Half-Title Divider</span>
+          <span className={styles.optSectionTitle}>{t('pageDesign.dividerHeading')}</span>
           <QBadge tone="neutral">
-            <BookOpen size={11} aria-hidden="true" /> Prints on odd recto page
+            <BookOpen size={11} aria-hidden="true" /> {t('pageDesign.dividerRecto')}
           </QBadge>
         </div>
         <div className={styles.ribbonRow} style={{ alignItems: 'flex-end' }}>
           <div style={{ flex: 1 }}>
             <QInput
-              label="Divider heading"
-              title="Heading printed on this Book/Part half-title divider and shown in the Table of Contents"
+              label={t('pageDesign.dividerTitle')}
+              title={t('pageDesign.dividerTitleTip')}
               value={dividerTitleDraft}
               testId="page-design-divider-title-input"
               onChange={setDividerTitleDraft}
@@ -235,7 +239,7 @@ function PageDesignTextForm({
             testId="page-design-save-text"
             onClick={submit}
           >
-            Rename
+            {t('pageDesign.rename')}
           </QButton>
         </div>
       </div>
@@ -245,10 +249,10 @@ function PageDesignTextForm({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div className={styles.blockCardHeader}>
-        <span className={styles.optSectionTitle}>End-of-Book / Colophon</span>
+        <span className={styles.optSectionTitle}>{t('pageDesign.endHeading')}</span>
         <QSwitch
-          label="Include End-of-Book page"
-          title="Add a printed closing page on a fresh recto page after the final chapter"
+          label={t('pageDesign.includeEnd')}
+          title={t('pageDesign.includeEndTip')}
           checked={Boolean(layout.include_end_page)}
           testId="page-design-toggle-end"
           onChange={onToggleEnd}
@@ -257,18 +261,18 @@ function PageDesignTextForm({
       {layout.include_end_page && !currentAssetId && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <QInput
-            label="Closing heading"
-            title="Primary centered heading on the End-of-Book page (leave blank for automatic default)"
+            label={t('pageDesign.endTitle')}
+            title={t('pageDesign.endTitleTip')}
             value={endTitleDraft}
             placeholder={defaultEndTitle}
             testId="page-design-end-title-input"
             onChange={setEndTitleDraft}
           />
           <QInput
-            label="Subtitle or colophon note"
-            title="Optional second line beneath the closing heading (e.g. series name or bindery note)"
+            label={t('pageDesign.endSubtitle')}
+            title={t('pageDesign.endSubtitleTip')}
             value={endSubDraft}
-            placeholder={defaultEndSub || 'Optional second line or colophon'}
+            placeholder={defaultEndSub || t('pageDesign.endSubtitlePlaceholder')}
             testId="page-design-end-subtitle-input"
             onChange={setEndSubDraft}
           />
@@ -279,7 +283,7 @@ function PageDesignTextForm({
               testId="page-design-save-text"
               onClick={submit}
             >
-              Apply text
+              {t('pageDesign.applyText')}
             </QButton>
           </div>
         </div>
@@ -332,9 +336,12 @@ export function PageDesignDialog() {
         : `div:${activeTarget.nodeId}`;
 
   const slotOptions = [
-    { value: 'title', label: 'Title Page' },
-    ...containers.map((c) => ({ value: `div:${c.id}`, label: `Divider · ${c.title}` })),
-    { value: 'end', label: 'End-of-Book Page' },
+    { value: 'title', label: t('pageDesign.slotTitle') },
+    ...containers.map((c) => ({
+      value: `div:${c.id}`,
+      label: t('pageDesign.slotDivider', { title: c.title }),
+    })),
+    { value: 'end', label: t('pageDesign.slotEnd') },
   ];
 
   const handleSlotChange = (val: string) => {
@@ -414,7 +421,7 @@ export function PageDesignDialog() {
   }) => {
     if (activeTarget.kind === 'title_page') {
       if (!drafts.title.trim()) {
-        pushToast('warn', 'Title cannot be empty');
+        pushToast('warn', t('pageDesign.titleEmpty'));
         return;
       }
       await updateTypography({
@@ -422,11 +429,11 @@ export function PageDesignDialog() {
         subtitle: drafts.subtitle.trim() || null,
         author_line: drafts.author.trim() || null,
       });
-      pushToast('ok', 'Updated Title page text');
+      pushToast('ok', t('pageDesign.titleUpdated'));
     } else if (activeTarget.kind === 'divider_page') {
       const next = drafts.dividerTitle.trim();
       if (!next) {
-        pushToast('warn', 'Divider title cannot be empty');
+        pushToast('warn', t('pageDesign.dividerEmpty'));
         return;
       }
       await updateNode(activeTarget.nodeId, next);
@@ -437,10 +444,12 @@ export function PageDesignDialog() {
         end_page_title: drafts.endTitle.trim() || null,
         end_page_subtitle: drafts.endSub.trim() || null,
       });
-      pushToast('ok', 'Updated End-of-Book page');
+      pushToast('ok', t('pageDesign.endUpdated'));
     }
   };
 
+  const trimWidth = layout.trim_width_mm.toFixed(0);
+  const trimHeight = layout.trim_height_mm.toFixed(0);
   const formKey = `${open ? 'open' : 'closed'}:${slotKey}:${volumeSettings.volume_id}:${volumeSettings.title}:${volumeSettings.subtitle ?? ''}:${layout.end_page_title ?? ''}`;
 
   return (
@@ -449,25 +458,25 @@ export function PageDesignDialog() {
       onOpenChange={(next) => {
         if (!next) setPageDesignTarget(null);
       }}
-      title="Customize Book Pages"
-      description="Edit text or attach external full-page artwork (PNG, JPEG, or SVG) for auto-generated pages."
+      title={t('pageDesign.dialogTitle')}
+      description={t('pageDesign.dialogDescription')}
       size="md"
       testId="page-design-dialog"
       footer={
         <div className={styles.dialogFooterSpread}>
           <span className={styles.optHint}>
-            Trim: {layout.trim_width_mm.toFixed(0)} × {layout.trim_height_mm.toFixed(0)} mm
+            {t('pageDesign.trimSize', { width: trimWidth, height: trimHeight })}
           </span>
           <QButton variant="primary" size="sm" onClick={() => setPageDesignTarget(null)}>
-            Done
+            {t('common.done')}
           </QButton>
         </div>
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <QSelect<string>
-          label="Page to customize"
-          title="Choose which generated page (Title, Book/Part divider, or End-of-Book) to edit"
+          label={t('pageDesign.slotLabel')}
+          title={t('pageDesign.slotTip')}
           value={slotKey}
           testId="page-design-slot-select"
           options={slotOptions}
@@ -498,7 +507,7 @@ export function PageDesignDialog() {
               style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
             >
               <ImageIcon size={12} aria-hidden="true" />
-              External Full-Page Artwork (Optional)
+              {t('pageDesign.artworkHeading')}
             </span>
             <input
               ref={fileInputRef}
@@ -518,7 +527,7 @@ export function PageDesignDialog() {
                 size="xs"
                 icon={<Upload size={12} />}
                 busy={uploading}
-                title="Import a PNG, JPEG, WebP, or SVG designed externally (e.g. Inkscape, Figma, Canva) scaled to fit the trim box"
+                title={t('pageDesign.importArtworkTip')}
                 testId="page-design-upload-artwork"
                 onClick={() => fileInputRef.current?.click()}
               >
@@ -529,11 +538,11 @@ export function PageDesignDialog() {
                   variant="ghost"
                   size="xs"
                   icon={<Trash2 size={12} />}
-                  title="Remove custom artwork and return to clean typographic layout"
+                  title={t('pageDesign.useTypographyTip')}
                   testId="page-design-clear-artwork"
                   onClick={() => void assignArtwork(null)}
                 >
-                  Use typography
+                  {t('pageDesign.useTypography')}
                 </QButton>
               )}
             </div>
@@ -541,12 +550,12 @@ export function PageDesignDialog() {
 
           {allArtworkChoices.length > 0 && (
             <QSelect<string>
-              label="Assigned artwork"
-              title="Pick a saved full-page artwork or choose None to use Quire's built-in typography"
+              label={t('pageDesign.assignedArtwork')}
+              title={t('pageDesign.assignedArtworkTip')}
               value={currentAssetId ?? '__none__'}
               testId="page-design-artwork-select"
               options={[
-                { value: '__none__', label: 'None (built-in typography)' },
+                { value: '__none__', label: t('pageDesign.noArtwork') },
                 ...allArtworkChoices.map((id) => ({ value: id, label: id })),
               ]}
               onChange={(val) => void assignArtwork(val === '__none__' ? null : val)}
@@ -562,9 +571,7 @@ export function PageDesignDialog() {
             />
           ) : (
             <span className={styles.optHint}>
-              Design bespoke artwork at {layout.trim_width_mm.toFixed(0)} ×{' '}
-              {layout.trim_height_mm.toFixed(0)} mm in Inkscape, Figma, or Canva and import it as
-              SVG or 300+ DPI PNG/JPEG. Divider pages still appear in the Table of Contents.
+              {t('pageDesign.artworkHint', { width: trimWidth, height: trimHeight })}
             </span>
           )}
         </div>

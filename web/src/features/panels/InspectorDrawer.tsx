@@ -251,7 +251,7 @@ export function InspectorDrawer() {
   ];
   const seenWarn = new Set<string>();
   const allWarnings = rawWarnings.filter((w) => {
-    const key = humanizeWarningText(w.message);
+    const key = humanizeWarningText(w.message, t);
     if (seenWarn.has(key)) return false;
     seenWarn.add(key);
     return true;
@@ -390,9 +390,14 @@ export function InspectorDrawer() {
             <div className={styles.diagRow} data-testid="nudge-preview-summary">
               <span>
                 {nudgePreview.dry_run ? t('inspector.nudgeDryRun') : t('inspector.nudgeApplied')}{' '}
-                {nudgePreview.before_pages} → {nudgePreview.after_pages} pp · short ends{' '}
-                {nudgePreview.before_short_trailing} → {nudgePreview.after_short_trailing} · sheets{' '}
-                {nudgePreview.before_sheets} → {nudgePreview.after_sheets}
+                {t('inspector.nudgeSummary', {
+                  beforePages: nudgePreview.before_pages,
+                  afterPages: nudgePreview.after_pages,
+                  beforeShort: nudgePreview.before_short_trailing,
+                  afterShort: nudgePreview.after_short_trailing,
+                  beforeSheets: nudgePreview.before_sheets,
+                  afterSheets: nudgePreview.after_sheets,
+                })}
               </span>
               <QBadge
                 tone={
@@ -433,7 +438,7 @@ export function InspectorDrawer() {
                     lines: item.trailing_lines,
                     page: item.page,
                   })}{' '}
-                  ({formatNumber(item.trailing_fill_ratio * 100, 0)}% full)
+                  {t('inspector.trailingFill', { pct: formatNumber(item.trailing_fill_ratio * 100, 0) })}
                 </span>
                 <div className={styles.ribbonRow}>
                   <QButton
@@ -523,7 +528,9 @@ export function InspectorDrawer() {
               return (
                 <div key={`${w.page}-${idx}`} className={styles.diagRow}>
                   <span>
-                    <QBadge tone="warn">{w.kind}</QBadge>{' '}
+                    <QBadge tone="warn">
+                      {w.kind === 'orphan' ? t('inspector.breakOrphan') : t('inspector.breakWidow')}
+                    </QBadge>{' '}
                     {chapterMatch && <strong>{chapterMatch.title}</strong>}
                     {chapterMatch ? ' · ' : ''}
                     <strong>{t('canvas.pageNum', { page: w.page })}</strong> — “{w.snippet}”

@@ -45,17 +45,20 @@ export function ExportPreflightDialog() {
   const warnCount = rawWarnings.length;
 
   const summaryItems: string[] = [];
-  for (const w of rawWarnings) summaryItems.push(humanizeWarningText(w));
+  for (const w of rawWarnings) summaryItems.push(humanizeWarningText(w, t));
   for (const img of imageItems) {
-    const dpi = img.effective_dpi ? `${Math.floor(img.effective_dpi)} DPI` : img.severity;
+    const dpi = img.effective_dpi
+      ? t('images.dpiValue', { dpi: Math.floor(img.effective_dpi) })
+      : img.severity;
     const name = img.asset_id.split('/').pop() ?? img.asset_id;
     summaryItems.push(`${name}: ${dpi}`);
   }
   for (const s of shortItems) {
-    summaryItems.push(`${s.title} ends with ${s.trailing_lines} line(s) on p. ${s.page}`);
+    summaryItems.push(tp('preflight.shortItem', s.trailing_lines, { title: s.title, page: s.page }));
   }
   for (const w of widowItems) {
-    summaryItems.push(`${w.kind} on p. ${w.page}`);
+    const kind = w.kind === 'orphan' ? t('inspector.breakOrphan') : t('inspector.breakWidow');
+    summaryItems.push(t('preflight.breakItem', { kind, page: w.page }));
   }
 
   const shownItems = summaryItems.slice(0, 5);
@@ -126,7 +129,7 @@ export function ExportPreflightDialog() {
                 <li key={i}>{line}</li>
               ))}
               {overflowCount > 0 && (
-                <li className={styles.preflightMore}>+{overflowCount} more in Craft Inspector</li>
+                <li className={styles.preflightMore}>{t('preflight.moreInInspector', { count: overflowCount })}</li>
               )}
             </ul>
           )}

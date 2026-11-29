@@ -3,6 +3,7 @@ const PRECACHE_URLS = [
   '/',
   '/studio',
   '/download',
+  '/landing-locale.js',
   '/favicon.svg',
   '/manifest.webmanifest',
   '/fonts/LiberationSerif-Regular.ttf',

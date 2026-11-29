@@ -58,7 +58,7 @@ export function BookshelfDialog() {
             <QButton
               variant="secondary"
               size="sm"
-              ariaLabel="Refresh Bookshelf"
+              ariaLabel={t('bookshelf.refreshAria')}
               icon={<RefreshCw size={14} />}
               onClick={() => void refreshBookshelf()}
             >
@@ -174,11 +174,18 @@ export function BookshelfDialog() {
                   </div>
 
                   <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>
-                    {entry.authors.join(', ') || 'Unknown author'} ·{' '}
+                    {entry.authors.join(', ') || t('bookshelf.unknownAuthor')} ·{' '}
                     {entry.source_kind === 'pdf'
-                      ? `${formatNumber(entry.page_count ?? 0, 0)} pp`
-                      : `${entry.volume_count} vol · ${formatNumber(entry.total_words, 0)} words`}{' '}
-                    · {Math.max(1, Math.round(entry.archive_bytes / 1024))} KB ·{' '}
+                      ? t('bookshelf.pdfPages', { pages: formatNumber(entry.page_count ?? 0, 0) })
+                      : t('bookshelf.epubSummary', {
+                          volumes: entry.volume_count,
+                          words: formatNumber(entry.total_words, 0),
+                        })}{' '}
+                    ·{' '}
+                    {t('bookshelf.sizeKb', {
+                      size: formatNumber(Math.max(1, Math.round(entry.archive_bytes / 1024)), 0),
+                    })}{' '}
+                    ·{' '}
                     {formatDate(entry.saved_at_unix)}
                   </div>
 

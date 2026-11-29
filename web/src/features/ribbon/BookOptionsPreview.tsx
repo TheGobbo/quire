@@ -61,9 +61,9 @@ function truncateEllipsis(text: string, maxChars: number): string {
   return text.length > maxChars ? `${text.slice(0, maxChars - 1).trimEnd()}…` : text;
 }
 
-function wrapSvgTitle(title: string, maxCharsPerLine = 16): string[] {
+function wrapSvgTitle(title: string, fallback: string, maxCharsPerLine = 16): string[] {
   const words = title.trim().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return ['Untitled Book'];
+  if (words.length === 0) return [fallback];
   const lines: string[] = [];
   let cur = '';
   for (const w of words) {
@@ -194,10 +194,13 @@ export function BookOptionsPreview({
   const RULE = '#d8cfc2';
 
   const authorHeader = truncateEllipsis(
-    structure?.authors?.[0] || structure?.title || 'Author Name',
+    structure?.authors?.[0] || structure?.title || t('bookOpt.previewAuthor'),
     22,
   );
-  const chapterHeader = truncateEllipsis(structure?.title || 'Chapter I', 22);
+  const chapterHeader = truncateEllipsis(
+    structure?.title || t('bookOpt.previewChapterHeading'),
+    22,
+  );
 
   const renderSceneBreak = (pageX: number, centerY: number) => {
     if (layout.scene_break_asset) {
@@ -308,7 +311,7 @@ export function BookOptionsPreview({
             fontStyle="italic"
             fontFamily="Georgia, serif"
           >
-            blank verso
+            {t('bookOpt.previewBlankVerso')}
           </text>
         ) : (
           <>
@@ -359,7 +362,7 @@ export function BookOptionsPreview({
                   fill={INK}
                   fontFamily="Georgia, serif"
                 >
-                  Chapter I
+                  {t('bookOpt.previewChapterHeading')}
                 </text>
 
                 {layout.chapter_heading_style === 'ornamental' && (
@@ -529,11 +532,14 @@ export function BookOptionsPreview({
       ? collectRealTocEntries(structure.tree, toc.depth, diagnostics)
       : [];
     const entries =
-      realEntries.length > 0 ? realEntries : [{ label: 'Chapter I', page: '1', level: 1 }];
+      realEntries.length > 0
+        ? realEntries
+        : [{ label: t('bookOpt.previewChapterHeading'), page: '1', level: 1 }];
 
     const rowStep = toc.style === 'compact' ? 17 : 22;
-    const tocHeading = toc.title.trim() || 'Contents';
-    const titleLines = wrapSvgTitle(structure?.title || 'Untitled Book', 15);
+    const tocHeading = toc.title.trim() || t('bookOpt.previewTocHeading');
+    const untitled = t('app.untitled');
+    const titleLines = wrapSvgTitle(structure?.title || untitled, untitled, 15);
     const titleStartY = 122 - (titleLines.length - 1) * 8;
     const titlePageX = isPageRtl ? 196 : 14;
     const tocPageX = isPageRtl ? 14 : 196;
@@ -593,7 +599,7 @@ export function BookOptionsPreview({
                 fontStyle="italic"
                 fontFamily="Georgia, serif"
               >
-                Title Page
+                {t('bookOpt.previewTitlePage')}
               </text>
             </>
           )
@@ -607,7 +613,7 @@ export function BookOptionsPreview({
             fontStyle="italic"
             fontFamily="Georgia, serif"
           >
-            Title page off
+            {t('bookOpt.previewTitleOff')}
           </text>
         )}
 
@@ -644,7 +650,7 @@ export function BookOptionsPreview({
             fontStyle="italic"
             fontFamily="Georgia, serif"
           >
-            Table of Contents is off
+            {t('bookOpt.previewTocOff')}
           </text>
         ) : (
           entries.map((entry, idx) => {
@@ -767,7 +773,7 @@ export function BookOptionsPreview({
         {layout.include_end_page && <QBadge tone="accent">{t('bookOpt.chipEndPage')}</QBadge>}
         {toc.enabled && (
           <QBadge tone="accent">
-            TOC · {toc.style} · L{toc.depth}
+            {t('bookOpt.chipToc', { style: toc.style, depth: toc.depth })}
           </QBadge>
         )}
         {layout.drop_cap.mode !== 'none' && (

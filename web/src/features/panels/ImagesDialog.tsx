@@ -67,6 +67,7 @@ function FilmstripItem({
   selected: boolean;
   onSelect: () => void;
 }) {
+  const { t } = useI18n();
   const thumbUrl = useAssetObjectUrl(item.asset_id);
   const tone = item.severity === 'critical' ? 'danger' : item.severity === 'low' ? 'warn' : 'ok';
 
@@ -99,10 +100,12 @@ function FilmstripItem({
         </span>
         <span className={styles.imageRailSub}>
           <QBadge tone={tone} testId={`image-dpi-${item.asset_id}`}>
-            {item.effective_dpi ? `${Math.floor(item.effective_dpi)} DPI` : item.severity}
+            {item.effective_dpi
+              ? t('images.dpiValue', { dpi: Math.floor(item.effective_dpi) })
+              : item.severity}
           </QBadge>
-          {item.placement === 'hidden' && <span>Hidden</span>}
-          {item.placement === 'full_page_plate' && <span>Plate</span>}
+          {item.placement === 'hidden' && <span>{t('images.placementHidden')}</span>}
+          {item.placement === 'full_page_plate' && <span>{t('images.placementPlateShort')}</span>}
         </span>
       </span>
     </button>
@@ -380,17 +383,17 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
               {
                 value: 'inline',
                 label: t('images.placementInline'),
-                title: 'Flow inside chapter text',
+                title: t('images.placementInlineTip'),
               },
               {
                 value: 'full_page_plate',
-                label: 'Plate',
-                title: 'Center alone on a full page',
+                label: t('images.placementPlateShort'),
+                title: t('images.placementPlateTip'),
               },
               {
                 value: 'hidden',
                 label: t('images.placementHidden'),
-                title: 'Omit from printed book',
+                title: t('images.placementHiddenTip'),
               },
             ]}
             onChange={(placement) => void configureImage(item.asset_id, { placement })}
@@ -465,14 +468,14 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
               label={t('images.captionOverride')}
               value={caption}
               onChange={setCaptionDraft}
-              placeholder="Optional print caption"
+              placeholder={t('images.captionPlaceholder')}
               title={t('images.captionOverrideTip')}
             />
           </div>
           <QButton
             variant="secondary"
             size="xs"
-            ariaLabel={`Save caption for ${item.asset_id}`}
+            ariaLabel={t('images.saveCaptionAria', { id: item.asset_id })}
             onClick={async () => {
               await configureImage(item.asset_id, {
                 caption_override: caption.trim() || null,
@@ -512,7 +515,7 @@ export function ImagesDialog() {
         <QButton
           variant="primary"
           size="sm"
-          ariaLabel="Close Illustrations"
+          ariaLabel={t('images.closeAria')}
           onClick={() => setImagesModalOpen(false)}
         >
           {t('common.close')}

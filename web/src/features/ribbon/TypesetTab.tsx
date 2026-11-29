@@ -15,10 +15,10 @@ import {
 import { BookOptionsDialog } from './BookOptionsDialog';
 
 const TRIM_PRESETS = [
-  { id: 'a5', label: 'A5 (148 × 210 mm)', w: 148, h: 210 },
-  { id: 'trade', label: 'Trade 6×9" (152 × 229 mm)', w: 152.4, h: 228.6 },
-  { id: 'pocket', label: 'Pocket (110 × 178 mm)', w: 110, h: 178 },
-  { id: 'royal', label: 'Royal (156 × 234 mm)', w: 156, h: 234 },
+  { id: 'a5', labelKey: 'typeset.trimA5', w: 148, h: 210 },
+  { id: 'trade', labelKey: 'typeset.trimTrade', w: 152.4, h: 228.6 },
+  { id: 'pocket', labelKey: 'typeset.trimPocket', w: 110, h: 178 },
+  { id: 'royal', labelKey: 'typeset.trimRoyal', w: 156, h: 234 },
 ] as const;
 
 export function TypesetTab() {
@@ -80,7 +80,7 @@ export function TypesetTab() {
               testId="select-trim-preset"
               fitOptions
               options={[
-                ...TRIM_PRESETS.map((p) => ({ value: p.id, label: p.label })),
+                ...TRIM_PRESETS.map((p) => ({ value: p.id, label: t(p.labelKey) })),
                 { value: 'custom', label: t('common.customMm') },
               ]}
               onChange={(id) => {

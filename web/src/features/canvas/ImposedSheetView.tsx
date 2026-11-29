@@ -168,7 +168,7 @@ export function ImposedSheetView() {
   const showScaleBanner =
     (scaleWarnings.length > 0 || turn !== null) && dismissedScaleKey !== scaleKey;
   const scaleText = [
-    scaleWarnings.map(humanizeWarningText).join(' · '),
+    scaleWarnings.map((w) => humanizeWarningText(w, t)).join(' · '),
     turn ? t('oversize.turnSummary', { pct: Math.round(Math.min(1, turn.turnedScale) * 100) }) : '',
   ]
     .filter(Boolean)
@@ -238,7 +238,11 @@ export function ImposedSheetView() {
               <div
                 className={styles.sheetFrame}
                 role="img"
-                aria-label={`Imposed sheet ${sheetNum} of ${totalSheets} (${side === 'front' ? 'Front' : 'Back'})`}
+                aria-label={t('canvas.imposedSheetAria', {
+                  sheet: sheetNum,
+                  total: totalSheets,
+                  side: side === 'front' ? t('impose.preview.front') : t('impose.preview.back'),
+                })}
                 data-testid={`imposed-side-${clampedIdx + 1}`}
                 style={{
                   width: Math.round(sheetSize.width * scale),
@@ -323,11 +327,13 @@ export function ImposedSheetView() {
           )}
           {duplexMode === 'manual_duplex' && (
             <QBadge tone="neutral">
-              {side === 'front' ? 'Pass 1 · Fronts' : 'Pass 2 · Backs'}
+              {side === 'front' ? t('canvas.passFronts') : t('canvas.passBacks')}
             </QBadge>
           )}
           {isScaled && imposedOutput?.scaleFactor !== undefined && (
-            <QBadge tone="warn">Scale {(imposedOutput.scaleFactor * 100).toFixed(1)}%</QBadge>
+            <QBadge tone="warn">
+              {t('canvas.scaleBadge', { pct: (imposedOutput.scaleFactor * 100).toFixed(1) })}
+            </QBadge>
           )}
           <PillDivider />
           <GuidesToggle />

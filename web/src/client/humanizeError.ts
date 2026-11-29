@@ -1,7 +1,5 @@
 import type { MemoryProfile } from '@/client/types';
-import type { MessageKey, TemplateParams } from '@/i18n';
-
-type Translate = (key: MessageKey, params?: TemplateParams) => string;
+import { defaultTranslator, type Translate } from '@/i18n';
 
 /** Parsed numbers from the engine's single-volume size guard (`SessionError::VolumeTooLarge`). */
 export interface OversizeDetails {
@@ -175,11 +173,12 @@ export function humanizeError(raw: string, t: Translate): HumanError {
 
 /**
  * Turns raw engine warnings (e.g. `page_range selects ...`, `custom_signatures sums to ...`,
- * `trim_marks is enabled ...`) into consistent plain-language bindery notes.
+ * `trim_marks is enabled ...`) into consistent plain-language bindery notes. Without `t` the
+ * notes are English.
  */
-export function humanizeWarningText(raw: string): string {
+export function humanizeWarningText(raw: string, t: Translate = defaultTranslator.t): string {
   if (/trim_marks is enabled/i.test(raw)) {
-    return 'Corner trim marks omitted — pages fill the sheet cell with no trim margin.';
+    return t('warn.trimMarksOmitted');
   }
   const scaleMatch =
     /(?:source pages|trim size|PDF page size) \(([^)]+mm)\)\s+exceeds?\s+(.+?)\s*\(([^)]+mm)\)(?:.*?scaled down to ([\d.]+%))?/i.exec(
@@ -193,8 +192,8 @@ export function humanizeWarningText(raw: string): string {
       ? `${cleanCell.slice(0, -1)}, ${cellDim})`
       : `${cleanCell} (${cellDim})`;
     return pct
-      ? `Pages (${pageDim}) exceed ${cellLabel} and were scaled down to ${pct}.`
-      : `Pages (${pageDim}) exceed ${cellLabel} and will be scaled down to fit.`;
+      ? t('warn.pagesScaledTo', { page: pageDim, cell: cellLabel, pct })
+      : t('warn.pagesWillScale', { page: pageDim, cell: cellLabel });
   }
   const cleaned = stripToolHints(raw)
     .replace(/\bwidth_percent\b/g, 'Width %')

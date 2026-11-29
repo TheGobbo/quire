@@ -57,7 +57,7 @@ export function Ribbon() {
         data-ribbon-collapsed={ribbonCollapsed ? '' : undefined}
       >
         <TopBarStart />
-        <QTabsList ariaLabel="Ribbon tabs">
+        <QTabsList ariaLabel={t('ribbon.tabsAria')}>
           {TABS.map((tab) => {
             // Without a book only File has anything to act on.
             const noBook = !hasStructure && tab.id !== 'file';

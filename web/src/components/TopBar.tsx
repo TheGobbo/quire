@@ -193,7 +193,7 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
       <div className={`${styles.topGroup} ${styles.topGroupEnd}`}>
         {!bare && hasStructure && (
           <QSegmentedControl<CanvasViewMode>
-            ariaLabel="Canvas view"
+            ariaLabel={t('topbar.canvasViewAria')}
             value={canvasView}
             testId="canvas-view-switch"
             collapseLabels

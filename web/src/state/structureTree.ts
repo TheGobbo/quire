@@ -64,9 +64,15 @@ export function collectLeafNodes(
   return out;
 }
 
-/** Sibling lists at the top level and inside every container node. */
-export function collectSiblingGroups(nodes: NodeSummary[]): SiblingGroup[] {
-  const groups: SiblingGroup[] = [{ parentId: null, label: 'Top level', children: nodes }];
+/**
+ * Sibling lists at the top level and inside every container node. `topLevelLabel` names the root
+ * group; callers pass the translated label.
+ */
+export function collectSiblingGroups(
+  nodes: NodeSummary[],
+  topLevelLabel = 'Top level',
+): SiblingGroup[] {
+  const groups: SiblingGroup[] = [{ parentId: null, label: topLevelLabel, children: nodes }];
   const walk = (list: NodeSummary[], prefix: string[]) => {
     for (const n of list) {
       if (n.children.length > 0) {

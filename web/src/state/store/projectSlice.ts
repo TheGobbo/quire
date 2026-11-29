@@ -872,7 +872,7 @@ export function createProjectSlice(
         h.pushToast(
           'ok',
           deps.i18n.t(overwrite ? 'toast.assetReplaced' : 'toast.assetRegistered', {
-            category,
+            category: deps.i18n.t(`assets.category.${category}`),
             id: assetId,
           }),
         );
@@ -906,7 +906,7 @@ export function createProjectSlice(
         if (uploaded.length > 0) {
           const summary = deps.i18n.t(
             overwrite ? 'toast.assetsBatchUpdated' : 'toast.assetsBatchRegistered',
-            { count: uploaded.length, category },
+            { count: uploaded.length, category: deps.i18n.t(`assets.category.${category}`) },
           );
           h.pushToast(
             'ok',

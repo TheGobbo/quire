@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import type { ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, type Plugin, type ResolvedConfig } from 'vite';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const devProxyTarget = process.env.QUIRE_DEV_PROXY;
@@ -112,12 +113,331 @@ function quireLandingGithubLinkPlugin(): Plugin {
   };
 }
 
+// ---------------------------------------------------------------------------------------------
+// Localized landing pages
+// ---------------------------------------------------------------------------------------------
+
+const SITE_ORIGIN = 'https://quire.magician.party';
+const LANDING_DIR = path.join(__dirname, 'src/i18n/landing');
+const LANDING_DEFAULT_LOCALE = 'en';
+
+type LandingMessages = Record<string, string>;
+
+interface LandingLocaleMeta {
+  /** Path of the page, with a trailing slash. Only the default locale lives at `/`. */
+  route: string;
+  /** The language's own name, as the language menu shows it. */
+  label: string;
+  dir: 'ltr' | 'rtl';
+}
+
+/**
+ * Landing pages that can be built. A locale ships once `src/i18n/landing/<code>.json` exists, so
+ * a new language is one line here plus that file (and its routes in `public/_headers` and
+ * `public/sitemap.xml`).
+ */
+const LANDING_LOCALE_META: Record<string, LandingLocaleMeta> = {
+  en: { route: '/', label: 'English', dir: 'ltr' },
+  'pt-BR': { route: '/pt-br/', label: 'Português (Brasil)', dir: 'ltr' },
+};
+
+/** Locales of {@link LANDING_LOCALE_META} whose catalog is on disk, in table order. */
+function discoverLandingLocales(): string[] {
+  return Object.keys(LANDING_LOCALE_META).filter(
+    (code) => code === LANDING_DEFAULT_LOCALE || fs.existsSync(path.join(LANDING_DIR, `${code}.json`)),
+  );
+}
+
+function readLandingCatalog(code: string): LandingMessages {
+  const file = path.join(LANDING_DIR, `${code}.json`);
+  const data: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (
+    data === null ||
+    typeof data !== 'object' ||
+    Array.isArray(data) ||
+    Object.values(data).some((value) => typeof value !== 'string')
+  ) {
+    throw new Error(`${file} must be a flat object of strings.`);
+  }
+  return data as LandingMessages;
+}
+
+/** The inline tags of a message, in an order that ignores where a translation puts them. */
+function inlineTagsOf(text: string): string {
+  return (text.match(/<\/?[a-z][^>]*>/gi) ?? []).sort().join(' ');
+}
+
+/**
+ * The messages of one locale, with English for every key the locale lacks. A translation must
+ * carry exactly the inline tags of its English text. That is the whole rule for markup: a key
+ * may hold HTML only where `en.json` does (`hero.h1`, `vs.body`), and every other key is plain
+ * text.
+ */
+function loadLandingMessages(code: string, warn: (message: string) => void): LandingMessages {
+  const english = readLandingCatalog(LANDING_DEFAULT_LOCALE);
+  if (code === LANDING_DEFAULT_LOCALE) return english;
+
+  const own = readLandingCatalog(code);
+  const missing = Object.keys(english).filter((key) => !Object.hasOwn(own, key));
+  const unknown = Object.keys(own).filter((key) => !Object.hasOwn(english, key));
+  if (missing.length > 0) {
+    warn(`landing/${code}.json: shown in English, key not translated: ${missing.join(', ')}`);
+  }
+  if (unknown.length > 0) {
+    warn(`landing/${code}.json: ignored, key not in en.json: ${unknown.join(', ')}`);
+  }
+
+  const messages: LandingMessages = {};
+  for (const [key, source] of Object.entries(english)) {
+    const text = Object.hasOwn(own, key) ? own[key] : source;
+    if (inlineTagsOf(text) !== inlineTagsOf(source)) {
+      throw new Error(
+        `landing/${code}.json: "${key}" must keep the inline tags of the English text (${inlineTagsOf(source) || 'none'}).`,
+      );
+    }
+    messages[key] = text;
+  }
+  return messages;
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function escapeAttr(text: string): string {
+  return escapeHtml(text).replace(/"/g, '&quot;');
+}
+
+/**
+ * Renders the landing template (`index.html`) for one locale. The template holds structure and
+ * no copy:
+ *
+ * - `data-i18n="key"` on an empty element: the message as escaped text.
+ * - `data-i18n-html="key"` on an empty element: the message as trusted inline HTML.
+ * - `data-i18n-attr="name:key; name:key"`: replaced, in place, by those attributes.
+ * - `"{{key}}"` as a whole JSON-LD string: the message, escaped by `JSON.stringify`.
+ * - `<!-- hreflang -->` and `<!-- lang-switcher -->`: one entry per active locale.
+ *
+ * `<html lang dir>`, the canonical link and `og:url` are set from {@link LANDING_LOCALE_META}.
+ * No `data-i18n*` attribute reaches the output. A key the template uses and the messages lack
+ * is an error.
+ */
+export function renderLandingHtml(
+  templateHtml: string,
+  localeCode: string,
+  messages: LandingMessages,
+  activeLocales: readonly string[],
+): string {
+  const meta = LANDING_LOCALE_META[localeCode];
+  if (!meta) throw new Error(`Landing locale "${localeCode}" is not in LANDING_LOCALE_META.`);
+  const pageUrl = `${SITE_ORIGIN}${meta.route}`;
+
+  const message = (key: string): string => {
+    if (!Object.hasOwn(messages, key)) {
+      throw new Error(`Landing template uses "${key}", which the "${localeCode}" messages lack.`);
+    }
+    return messages[key];
+  };
+  /** Replaces a part the template must contain exactly once. */
+  const replaceOne = (
+    html: string,
+    pattern: RegExp,
+    what: string,
+    replacement: (...groups: string[]) => string,
+  ): string => {
+    let count = 0;
+    const out = html.replace(pattern, (_match, ...groups: string[]) => {
+      count += 1;
+      return replacement(...groups);
+    });
+    if (count !== 1) throw new Error(`Landing template: expected one ${what}, found ${count}.`);
+    return out;
+  };
+
+  let html = templateHtml.replace(/[ \t]*<!-- i18n:[\s\S]*?-->\n?/, '');
+  html = replaceOne(html, /<html\b[^>]*>/g, '<html> tag', () => {
+    return `<html lang="${localeCode}" dir="${meta.dir}">`;
+  });
+  html = replaceOne(html, /(<link rel="canonical" href=")[^"]*"/g, 'canonical link', (head) => {
+    return `${head}${pageUrl}"`;
+  });
+  html = replaceOne(html, /(<meta property="og:url" content=")[^"]*"/g, 'og:url meta', (head) => {
+    return `${head}${pageUrl}"`;
+  });
+  html = replaceOne(html, /^([ \t]*)<!-- hreflang -->/gm, '<!-- hreflang -->', (indent) => {
+    const alternate = (hreflang: string, route: string) =>
+      `${indent}<link rel="alternate" hreflang="${hreflang}" href="${SITE_ORIGIN}${route}" />`;
+    return [
+      ...activeLocales.map((code) => alternate(code, LANDING_LOCALE_META[code].route)),
+      alternate('x-default', LANDING_LOCALE_META[LANDING_DEFAULT_LOCALE].route),
+    ].join('\n');
+  });
+  html = replaceOne(html, /^([ \t]*)<!-- lang-switcher -->/gm, '<!-- lang-switcher -->', (indent) => {
+    return activeLocales
+      .map((code) => {
+        const { route, label } = LANDING_LOCALE_META[code];
+        const current = code === localeCode ? ' aria-current="page"' : '';
+        return `${indent}<li><a href="${route}" hreflang="${code}" lang="${code}" data-locale="${code}"${current}>${escapeHtml(label)}</a></li>`;
+      })
+      .join('\n');
+  });
+
+  // JSON-LD: parse, fill the "{{key}}" strings, serialize again. `<` is escaped so that no
+  // message can close the script element.
+  const fillJson = (node: unknown): unknown => {
+    if (typeof node === 'string') {
+      return node.replace(/^\{\{([\w.-]+)\}\}$/, (_match, key: string) => message(key));
+    }
+    if (Array.isArray(node)) return node.map(fillJson);
+    if (node !== null && typeof node === 'object') {
+      return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, fillJson(v)]));
+    }
+    return node;
+  };
+  html = replaceOne(
+    html,
+    /^([ \t]*)<script type="application\/ld\+json">([\s\S]*?)<\/script>/gm,
+    'JSON-LD script',
+    (indent, json) => {
+      const body = JSON.stringify(fillJson(JSON.parse(json)), null, 2)
+        .replace(/</g, '\\u003c')
+        .replace(/^/gm, `${indent}  `);
+      return `${indent}<script type="application/ld+json">\n${body}\n${indent}</script>`;
+    },
+  );
+
+  html = html.replace(
+    /<([a-z][a-z0-9]*)\b([^<>]*?)\sdata-i18n(-html)?="([^"]*)"([^<>]*)>\s*<\/\1>/g,
+    (_match, tag: string, before: string, asHtml: string | undefined, key: string, after: string) => {
+      const content = asHtml ? message(key) : escapeHtml(message(key));
+      return `<${tag}${before}${after}>${content}</${tag}>`;
+    },
+  );
+  html = html.replace(/(\s)data-i18n-attr="([^"]*)"/g, (_match, space: string, pairs: string) => {
+    return (
+      space +
+      pairs
+        .split(';')
+        .map((pair) => {
+          const [name, key] = pair.split(':').map((part) => part.trim());
+          return `${name}="${escapeAttr(message(key))}"`;
+        })
+        .join(' ')
+    );
+  });
+
+  const leftover = /<[^<>]*\sdata-i18n[^<>]*>|\{\{[\w.-]+\}\}/.exec(html);
+  if (leftover) {
+    throw new Error(
+      `Landing template: not filled: ${leftover[0]} (a data-i18n element must be empty; a {{key}} must be a whole JSON-LD string).`,
+    );
+  }
+  return html;
+}
+
+/**
+ * Builds one static landing page per locale from the same template: `/` in English, and each
+ * other active locale at its own route (`/pt-br/`).
+ *
+ * Rendering comes after Vite's own HTML work, so every locale gets the same processed markup,
+ * including the GitHub link from {@link quireLandingGithubLinkPlugin}.
+ *
+ * - Build: Vite writes the processed template to `dist/index.html`. `closeBundle` then renders
+ *   every locale from that file, English over the template itself. Vite resolves its asset
+ *   placeholders only after the last HTML hook, so a hook cannot render the final markup. This
+ *   plugin must come before {@link quireSwPrecachePlugin} in `plugins`, so the build hash covers
+ *   the rendered pages.
+ * - Dev server: a locale route is rewritten to `/index.html`, and the HTML hook picks the locale
+ *   from the URL that was asked for. Catalogs are read again on every render.
+ */
+function quireLandingI18nPlugin(): Plugin {
+  let config: ResolvedConfig;
+  let templateBuilt = false;
+
+  const render = (template: string, code: string): string =>
+    renderLandingHtml(
+      template,
+      code,
+      loadLandingMessages(code, (message) => config.logger.warnOnce(message)),
+      discoverLandingLocales(),
+    );
+  const localeOfUrl = (url: string): string => {
+    const pathname = url.split(/[?#]/)[0].replace(/\/index\.html$/, '/');
+    const match = discoverLandingLocales().find((code) => LANDING_LOCALE_META[code].route === pathname);
+    return match ?? LANDING_DEFAULT_LOCALE;
+  };
+  /** `/pt-br` redirects to `/pt-br/`, as the static host does. `/pt-br/` is served by `serve`. */
+  const routes =
+    (serve: (req: { url?: string }, query: string) => void) =>
+    (req: { url?: string }, res: ServerResponse, next: () => void) => {
+      const [pathname, search = ''] = (req.url ?? '').split('?');
+      const query = search ? `?${search}` : '';
+      for (const code of discoverLandingLocales()) {
+        const { route } = LANDING_LOCALE_META[code];
+        if (route === '/') continue;
+        if (pathname === route.slice(0, -1)) {
+          res.writeHead(302, { Location: `${route}${query}` });
+          res.end();
+          return;
+        }
+        if (pathname === route || pathname === `${route}index.html`) serve(req, query);
+      }
+      next();
+    };
+
+  return {
+    name: 'quire-landing-i18n',
+    configResolved(resolved) {
+      config = resolved;
+    },
+    configureServer(server) {
+      server.middlewares.use(
+        routes((req, query) => {
+          req.url = `/index.html${query}`;
+        }),
+      );
+      const reload = (file: string) => {
+        if (path.dirname(file) === LANDING_DIR) server.ws.send({ type: 'full-reload' });
+      };
+      server.watcher.on('add', reload).on('change', reload).on('unlink', reload);
+    },
+    configurePreviewServer(server) {
+      // The preview serves `dist/pt-br/index.html` itself.
+      server.middlewares.use(routes(() => {}));
+    },
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, ctx) {
+        if (ctx.path !== '/index.html') return html;
+        if (!ctx.server) {
+          templateBuilt = true;
+          return html;
+        }
+        return render(html, localeOfUrl(ctx.originalUrl ?? '/'));
+      },
+    },
+    closeBundle() {
+      // Without a template from this build there is nothing to render: the build failed early.
+      if (!templateBuilt) return;
+      templateBuilt = false;
+      const outDir = path.resolve(config.root, config.build.outDir);
+      const template = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
+      for (const code of discoverLandingLocales()) {
+        const file = path.join(outDir, LANDING_LOCALE_META[code].route, 'index.html');
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, render(template, code), 'utf8');
+      }
+    },
+  };
+}
+
 export default defineConfig({
   appType: 'mpa',
   plugins: [
     react(),
     quireSpaRoutesPlugin(),
     quireLandingGithubLinkPlugin(),
+    quireLandingI18nPlugin(),
     quireSwPrecachePlugin(),
   ],
   resolve: {

@@ -373,7 +373,7 @@ function ImposeOptionsBody({
             data-testid="impose-options-warnings"
           >
             {planWarnings.map((w, idx) => (
-              <span key={idx}>{humanizeWarningText(w)}</span>
+              <span key={idx}>{humanizeWarningText(w, t)}</span>
             ))}
           </div>
         )}

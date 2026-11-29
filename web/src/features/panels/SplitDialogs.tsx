@@ -44,7 +44,7 @@ function AutoSplitDialog({
     Math.min(1200, Math.max(24, Math.round(suggestedPages ?? DEFAULT_TARGET_PAGES))),
   );
   const [titlePrefix, setTitlePrefix] = useState(structure.title);
-  const [subtitlePattern, setSubtitlePattern] = useState('Book {n}');
+  const [subtitlePattern, setSubtitlePattern] = useState(() => t('structure.subtitlePatternDefault'));
   const [respectContainers, setRespectContainers] = useState(false);
 
   return (
@@ -93,7 +93,7 @@ function AutoSplitDialog({
         <QInput
           label={t('structure.subtitlePattern')}
           value={subtitlePattern}
-          placeholder="Book {n}"
+          placeholder={t('structure.subtitlePatternDefault')}
           testId="auto-split-subtitle-pattern"
           onChange={setSubtitlePattern}
         />
@@ -334,8 +334,8 @@ function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
                 ...prev,
                 {
                   key,
-                  title: structure.title || 'Untitled',
-                  subtitle: `Book ${prev.length + 1}`,
+                  title: structure.title || t('structure.untitledVolume'),
+                  subtitle: t('structure.subtitlePatternDefault', { n: prev.length + 1 }),
                   author_line:
                     prev[prev.length - 1]?.author_line ?? structure.authors[0] ?? '',
                   nodeIds: [],
