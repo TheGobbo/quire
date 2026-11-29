@@ -5,12 +5,14 @@ CARGO_PROFILE_FLAG := $(if $(filter 1 true yes,$(DEV)),,--release)
 BIN := target/$(if $(filter 1 true yes,$(DEV)),debug,release)/quire
 ARGS ?=
 
-.PHONY: help install wasm front back native build all serve serve-lan serve-web dev-web ts-bindings check check-rust check-web e2e e2e-record report
+.PHONY: help list install wasm front back native build all serve serve-lan serve-web dev-web ts-bindings check check-rust check-web e2e e2e-record report
 
 help: ## Show available build, serve, and test targets
 	@awk 'BEGIN {FS = ":.*##"; printf "\n\033[1mQuire Makefile\033[0m\n\n"} \
 		/^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2 } \
 		END { printf "\nOptions:\n  DEV=1          Use debug Rust build (target/debug/quire) instead of --release\n  ARGS=\"...\"     Extra flags passed to quire serve (e.g. ARGS=\"--port 7420 --verbose\")\n\n" }' $(MAKEFILE_LIST)
+
+list: help ## Alias for help (list available make targets)
 
 web/node_modules: web/pnpm-lock.yaml
 	cd web && pnpm install --frozen-lockfile
