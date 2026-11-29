@@ -50,10 +50,13 @@ if (!fs.existsSync(wasmPath)) {
 
 const checkBindgen = spawnSync('wasm-bindgen', ['--version'], { encoding: 'utf8' });
 if (checkBindgen.status !== 0) {
+  const lock = fs.readFileSync(path.join(repoRoot, 'Cargo.lock'), 'utf8');
+  const wbgVer =
+    /\[\[package\]\]\r?\nname = "wasm-bindgen"\r?\nversion = "([^"]+)"/.exec(lock)?.[1] ?? '<version>';
   console.error(
     '[quire-wasm] `wasm-bindgen` CLI not found in PATH.\n' +
       'Install matching version with:\n' +
-      '  cargo install wasm-bindgen-cli --version 0.2.130 --locked',
+      `  cargo install wasm-bindgen-cli --version ${wbgVer} --locked`,
   );
   process.exit(1);
 }
@@ -67,6 +70,9 @@ run('wasm-bindgen', [
   outDir,
   '--out-name',
   'quire_wasm',
+  // The release profile keeps symbol names along with `target_features`; drop them here so the
+  // module stays under the Pages limit even where wasm-opt is not installed.
+  ...(profile === 'dev' ? [] : ['--remove-name-section']),
   wasmPath,
 ]);
 
@@ -87,10 +93,10 @@ if (checkWasmOpt.status === 0) {
     '-Oz',
     '--strip-debug',
     '--strip-producers',
-    '--enable-bulk-memory',
-    '--enable-nontrapping-float-to-int',
-    '--enable-sign-ext',
-    '--enable-mutable-globals',
+    // wasm-opt takes the enabled features from the module's `target_features` section, which
+    // rustc writes and the `wasm-release` profile keeps. Neither a hand-kept `--enable-*` list
+    // (misses new rustc defaults) nor `--all-features` (emits encodings browsers reject) is safe.
+    '--strip-target-features',
     '-o',
     bgWasmPath,
     bgWasmPath,

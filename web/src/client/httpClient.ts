@@ -31,6 +31,7 @@ import type {
   VolumeEstimate,
   VolumeSettingsView,
 } from './types';
+import { APP_VERSION } from './version';
 
 interface JsonRpcResponse {
   jsonrpc: string;
@@ -111,7 +112,7 @@ export class LocalHttpQuireClient implements QuireClient {
     const canOverrideCompileLimit = raw?.can_override_compile_limit ?? !lanEnabled;
     return {
       mode: 'local_native',
-      version: raw?.version ?? '2026.11.25',
+      version: raw?.version ?? APP_VERSION,
       capabilities: {
         bookshelf: true,
         localAssets: true,

@@ -42,8 +42,9 @@ jobs:
           key: wasm-bindgen-cli-${{ runner.os }}-${{ steps.wbg.outputs.version }}
       - name: Generate real WASM bindings for web typecheck
         run: |
-          if ! command -v wasm-bindgen >/dev/null 2>&1; then
-            cargo install --locked wasm-bindgen-cli --version "${{ steps.wbg.outputs.version }}"
+          # rust-cache may restore another version into ~/.cargo/bin; the CLI must match Cargo.lock.
+          if ! wasm-bindgen --version 2>/dev/null | grep -qxF "wasm-bindgen ${{ steps.wbg.outputs.version }}"; then
+            cargo install --locked --force wasm-bindgen-cli --version "${{ steps.wbg.outputs.version }}"
           fi
           QUIRE_WASM_PROFILE=dev QUIRE_WASM_SKIP_OPT=1 node web/scripts/build-wasm.mjs
       - name: Upload generated WASM bindings
@@ -80,5 +81,7 @@ jobs:
           pnpm lint
           pnpm build
           test -f dist/404.html
-          ! grep -qE '^/studio[[:space:]]+/studio\.html' dist/_redirects
-          ! grep -qE '[[:space:]]404[[:space:]]*$' dist/_redirects
+          test -f dist/_redirects
+          # `! cmd` never trips `bash -e`, so each guard exits explicitly.
+          if grep -qE '^/studio[[:space:]]+/studio\.html' dist/_redirects; then exit 1; fi
+          if grep -qE '[[:space:]]404[[:space:]]*$' dist/_redirects; then exit 1; fi

@@ -40,6 +40,7 @@ make serve       # Run ./target/release/quire serve (or make serve-lan for --lan
 make check       # Run all Rust + Web CI checks
 make e2e         # Run dual-runtime Playwright E2E suite (or make e2e-record for videos)
 make report      # Open the Playwright HTML report & recordings
+make release     # Stamp today's CalVer, run make check, commit and tag (DRY_RUN=1, VERSION=, PUSH=1)
 ```
 
 ### Rust Workspace

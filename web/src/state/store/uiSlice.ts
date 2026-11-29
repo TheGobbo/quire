@@ -62,6 +62,7 @@ export type UiSliceActions = Pick<
   | 'setTutorialConfirmOpen'
   | 'setTourStep'
   | 'setDismissedOversize'
+  | 'setLatestRelease'
   | 'pushToast'
   | 'dismissToast'
   | 'openDiagnostics'
@@ -310,6 +311,7 @@ export function createUiSlice(
     setTutorialConfirmOpen: (open: boolean) => set({ tutorialConfirmOpen: open }),
     setTourStep: (step: number | null) => set({ tourStep: step }),
     setDismissedOversize: (key: string | null) => set({ dismissedOversize: key }),
+    setLatestRelease: (manifest) => set({ latestRelease: manifest }),
 
     pushToast: h.pushToast,
     dismissToast: h.dismissToast,

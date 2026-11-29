@@ -1,18 +1,17 @@
+/** ISO CalVer of this build (`YYYY.MM.DD[.N]`), from the workspace `Cargo.toml`. */
+export const APP_VERSION: string = __QUIRE_VERSION__;
+
 /**
- * Parses a Quire CalVer string (`YYYY.MM.DD` or `YYYY.MM.DD.N` same-day hotfix)
- * into a comparable numeric tuple. Returns `null` if malformed.
+ * Parses an ISO CalVer string (`YYYY.MM.DD` or `YYYY.MM.DD.N` same-day hotfix, `N >= 2`) into a
+ * comparable numeric tuple `[Y, M, D, N]` (`N = 0` without a hotfix). Returns `null` if malformed.
  */
 export function parseCalVer(version: string): [number, number, number, number] | null {
-  const trimmed = version.trim().replace(/^v/i, '');
-  const parts = trimmed.split('.');
-  if (parts.length !== 3 && parts.length !== 4) return null;
-  const nums = parts.map((p) => {
-    if (!/^\d+$/.test(p)) return Number.NaN;
-    return Number(p);
-  });
-  if (nums.some((n) => !Number.isFinite(n))) return null;
-  const [y, m, d, h = 0] = nums;
+  const match = /^(\d{4})\.(\d{2})\.(\d{2})(?:\.([1-9]\d*))?$/.exec(version.trim());
+  if (!match) return null;
+  const [y, m, d] = match.slice(1, 4).map(Number);
+  const h = match[4] === undefined ? 0 : Number(match[4]);
   if (y < 2024 || y > 2099 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  if (match[4] !== undefined && h < 2) return null;
   return [y, m, d, h];
 }
 
@@ -49,17 +48,13 @@ export interface ReleaseManifest {
   >;
 }
 
-export const DEFAULT_RELEASE_MANIFEST_URL = 'https://quire.magician.party/release.json';
+/** GitHub repository URL, from `repository` in `Cargo.toml`. */
+export const QUIRE_GITHUB_REPO_URL: string = __QUIRE_REPO_URL__;
 
-/** Optional GitHub repository URL set via `VITE_GITHUB_REPO_URL` (e.g. `https://github.com/owner/quire`). */
-export const QUIRE_GITHUB_REPO_URL: string = (
-  (import.meta.env?.VITE_GITHUB_REPO_URL as string | undefined) ?? ''
-)
-  .trim()
-  .replace(/\/+$/, '');
+/** The public site's manifest, which the native Studio reads on an explicit update check. */
+export const DEFAULT_RELEASE_MANIFEST_URL = `${__QUIRE_SITE_URL__}/release.json`;
 
-export function githubIssuesUrl(repoUrl = QUIRE_GITHUB_REPO_URL): string | null {
-  if (!repoUrl) return null;
+export function githubIssuesUrl(repoUrl = QUIRE_GITHUB_REPO_URL): string {
   return `${repoUrl}/issues/new/choose`;
 }
 

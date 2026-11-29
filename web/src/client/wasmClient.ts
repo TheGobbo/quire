@@ -1,3 +1,4 @@
+import { APP_VERSION } from './version';
 import {
   deleteBrowserAsset,
   loadBrowserAssets,
@@ -71,7 +72,7 @@ export class WasmWorkerQuireClient implements QuireClient {
 
   public info: RuntimeInfo = {
     mode: 'browser_wasm',
-    version: '2026.11.25',
+    version: APP_VERSION,
     capabilities: {
       bookshelf: false,
       localAssets: false,

@@ -1,5 +1,6 @@
 import { LocalHttpQuireClient } from './httpClient';
 import type { QuireClient } from './types';
+import { APP_VERSION } from './version';
 import { WasmWorkerQuireClient } from './wasmClient';
 
 export const AUTH_TOKEN_STORAGE_KEY = 'quire.authToken';
@@ -92,7 +93,7 @@ export async function createQuireClient(explicitToken?: string): Promise<QuireCl
             '',
             {
               mode: data.mode,
-              version: data.version ?? '2026.11.25',
+              version: data.version ?? APP_VERSION,
               can_shutdown: data.can_shutdown,
               can_override_compile_limit: data.can_override_compile_limit,
               lan_enabled: data.lan_enabled,

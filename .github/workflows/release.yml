@@ -12,18 +12,10 @@ permissions:
 jobs:
   build-ui:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - name: Verify release tag matches Cargo.toml version
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: bash
-        run: |
-          TAG_VER="${GITHUB_REF_NAME#v}"
-          CARGO_VER=$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)
-          if [ "$TAG_VER" != "$CARGO_VER" ]; then
-            echo "Error: git tag ($TAG_VER) does not match workspace Cargo.toml version ($CARGO_VER)" >&2
-            exit 1
-          fi
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -32,19 +24,27 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
+      - name: Resolve and verify release version
+        id: meta
+        shell: bash
+        run: |
+          # Cargo.toml stores YYYY.M.D[+N]; tags and release manifests use ISO CalVer YYYY.MM.DD[.N].
+          CALVER_VER=$(node --input-type=module -e "import { readWorkspaceMeta } from './web/scripts/workspace-meta.mjs'; console.log(readWorkspaceMeta().calVer)")
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$CALVER_VER" ]; then
+            echo "Error: git tag ($GITHUB_REF_NAME) does not match workspace Cargo.toml version ($CALVER_VER)" >&2
+            exit 1
+          fi
+          echo "version=$CALVER_VER" >> "$GITHUB_OUTPUT"
       - name: Build frontend assets for native embedding
         working-directory: web
-        env:
-          VITE_GITHUB_REPO_URL: https://github.com/${{ github.repository }}
         run: |
-          CARGO_VER=$(awk -F'"' '/^version =/{print $2; exit}' ../Cargo.toml)
           pnpm install --frozen-lockfile
-          # Native build.rs skips .wasm and browser fonts; provide a lightweight stub so Vite builds cleanly
-          # without compiling wasm32 on every native runner.
+          # Native build.rs skips .wasm and quire.worker; provide a lightweight stub so Vite
+          # builds cleanly without compiling wasm32 on every native runner.
           mkdir -p src/wasm-pkg
-          cat <<EOF > src/wasm-pkg/quire_wasm.js
+          cat <<'EOF' > src/wasm-pkg/quire_wasm.js
           export default async function init() {}
-          export function quire_version() { return '${CARGO_VER}'; }
+          export function quire_version() { return ''; }
           export class WasmQuireSession {}
           EOF
           cat <<'EOF' > src/wasm-pkg/quire_wasm.d.ts
@@ -62,25 +62,27 @@ jobs:
     needs: build-ui
     strategy:
       fail-fast: false
+      # Single source of truth for release targets. Each leg declares its archive filename in
+      # `dist/<key>.asset`, which `publish-release` turns into SHA256SUMS.txt and release.json.
       matrix:
         include:
           - key: linux_x86_64
-            os: ubuntu-22.04
+            # Replaces deprecated ubuntu-22.04 (glibc 2.39+ floor).
+            os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            ext: tar.gz
           - key: macos_arm64
             os: macos-15
             target: aarch64-apple-darwin
-            ext: app.zip
           - key: macos_x86_64
             os: macos-15-intel
             target: x86_64-apple-darwin
-            ext: app.zip
           - key: windows_x86_64
             os: windows-latest
             target: x86_64-pc-windows-msvc
-            ext: zip
     runs-on: ${{ matrix.os }}
+    env:
+      QUIRE_VER: ${{ needs.build-ui.outputs.version }}
+      QUIRE_KEY: ${{ matrix.key }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -95,31 +97,32 @@ jobs:
         run: cargo build --release --target ${{ matrix.target }} -p quire-cli
 
       - name: Package Linux tarball + desktop launcher
-        if: matrix.key == 'linux_x86_64'
+        if: startsWith(matrix.key, 'linux_')
         shell: bash
         run: |
-          VER="${GITHUB_REF_NAME#v}"
-          if [[ ! "$VER" =~ ^20[0-9]{2}\. ]]; then
-            VER=$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)
-          fi
-          STAGE="dist/quire-${VER}-linux-x86_64"
+          ARCH="${QUIRE_KEY#linux_}"
+          DIR="quire-${QUIRE_VER}-linux-${ARCH}"
+          ARCHIVE="${DIR}.tar.gz"
+          STAGE="dist/${DIR}"
           mkdir -p "$STAGE"
           cp "target/${{ matrix.target }}/release/quire" "$STAGE/quire"
           cp packaging/linux/quire.desktop "$STAGE/quire.desktop"
           cp web/public/favicon.svg "$STAGE/quire.svg"
           chmod +x "$STAGE/quire"
-          tar -C dist -czf "dist/quire-${VER}-linux-x86_64.tar.gz" "quire-${VER}-linux-x86_64"
+          tar -C dist -czf "dist/${ARCHIVE}" "$DIR"
+          printf '%s\n' "$ARCHIVE" > "dist/${QUIRE_KEY}.asset"
 
       - name: Package macOS lightweight Quire.app bundle
         if: startsWith(matrix.key, 'macos_')
         shell: bash
         run: |
-          VER="${GITHUB_REF_NAME#v}"
-          if [[ ! "$VER" =~ ^20[0-9]{2}\. ]]; then
-            VER=$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)
-          fi
-          KEY="${{ matrix.key }}"
-          ARCH="${KEY#macos_}"
+          # Info.plist versions are at most three integers. CalVer 2026.12.01.2 becomes the short
+          # version 2026.12.1 and the build 2026.1201.2, which still grows with every release.
+          IFS=. read -r Y M D N <<<"$QUIRE_VER"
+          SHORT_VER="$Y.$((10#$M)).$((10#$D))"
+          BUILD_VER="$Y.$((10#$M$D)).${N:-0}"
+          ARCH="${QUIRE_KEY#macos_}"
+          ARCHIVE="Quire-${QUIRE_VER}-macos-${ARCH}.app.zip"
           APP="dist/Quire.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp "target/${{ matrix.target }}/release/quire" "$APP/Contents/MacOS/quire"
@@ -133,26 +136,26 @@ jobs:
             <key>CFBundleName</key><string>Quire</string>
             <key>CFBundleDisplayName</key><string>Quire</string>
             <key>CFBundleIdentifier</key><string>party.magician.quire</string>
-            <key>CFBundleVersion</key><string>${VER}</string>
-            <key>CFBundleShortVersionString</key><string>${VER}</string>
+            <key>CFBundleVersion</key><string>${BUILD_VER}</string>
+            <key>CFBundleShortVersionString</key><string>${SHORT_VER}</string>
             <key>CFBundleExecutable</key><string>quire</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>LSUIElement</key><true/>
           </dict>
           </plist>
           EOF
-          (cd dist && zip -r "Quire-${VER}-macos-${ARCH}.app.zip" Quire.app)
+          (cd dist && zip -r "$ARCHIVE" Quire.app)
+          printf '%s\n' "$ARCHIVE" > "dist/${QUIRE_KEY}.asset"
 
       - name: Package Windows executable zip
-        if: matrix.key == 'windows_x86_64'
+        if: startsWith(matrix.key, 'windows_')
         shell: pwsh
         run: |
-          $ver = $env:GITHUB_REF_NAME -replace '^v', ''
-          if ($ver -notmatch '^20\d{2}\.') {
-            $ver = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
-          }
+          $arch = $env:QUIRE_KEY -replace '^windows_', ''
+          $archive = "quire-$($env:QUIRE_VER)-windows-$arch.zip"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "target/${{ matrix.target }}/release/quire.exe" -DestinationPath "dist/quire-$ver-windows-x86_64.zip"
+          Compress-Archive -Path "target/${{ matrix.target }}/release/quire.exe" -DestinationPath "dist/$archive"
+          Set-Content -NoNewline -Encoding utf8NoBOM -Path "dist/$($env:QUIRE_KEY).asset" -Value $archive
 
       - uses: actions/upload-artifact@v4
         with:
@@ -160,6 +163,7 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.asset
 
   publish-release:
     needs: build-native
@@ -168,47 +172,143 @@ jobs:
       contents: write
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
-          path: release-files
+          path: ${{ runner.temp }}/release-files
           merge-multiple: true
 
-      - name: Compute SHA-256 checksums and generate release.json
+      - name: Compute checksums, release.json, and release notes
         shell: bash
+        env:
+          FILES_DIR: ${{ runner.temp }}/release-files
+          BODY_PATH: ${{ runner.temp }}/RELEASE_BODY.md
         run: |
-          cd release-files
-          sha256sum *.tar.gz *.zip > SHA256SUMS.txt
           python3 - <<'PY'
-          import json, os, hashlib, datetime
-          ver = os.environ["GITHUB_REF_NAME"].lstrip("v")
-          repo = os.environ["GITHUB_REPOSITORY"]
+          import datetime, glob, hashlib, json, os, subprocess, tomllib
+
           tag = os.environ["GITHUB_REF_NAME"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          files_dir = os.environ["FILES_DIR"]
+          body_path = os.environ["BODY_PATH"]
+
+          with open("Cargo.toml", "rb") as f:
+            homepage = tomllib.load(f)["workspace"]["package"]["homepage"].rstrip("/")
+
+          # Build SHA256SUMS.txt and release.json from the matrix legs' `.asset` markers.
+          markers = sorted(glob.glob(os.path.join(files_dir, "*.asset")))
+          if not markers:
+            raise SystemExit("Error: no .asset markers downloaded from build-native")
+
           base = f"https://github.com/{repo}/releases/download/{tag}"
-          files = {
-            "linux_x86_64": f"quire-{ver}-linux-x86_64.tar.gz",
-            "macos_arm64": f"Quire-{ver}-macos-arm64.app.zip",
-            "macos_x86_64": f"Quire-{ver}-macos-x86_64.app.zip",
-            "windows_x86_64": f"quire-{ver}-windows-x86_64.zip",
-          }
           assets = {}
-          for k, fname in files.items():
-            if os.path.exists(fname):
-              h = hashlib.sha256(open(fname, "rb").read()).hexdigest()
-              assets[k] = {"filename": fname, "url": f"{base}/{fname}", "sha256": h}
+          declared = set()
+          checksum_lines = []
+
+          for marker in markers:
+            key = os.path.basename(marker).removesuffix(".asset")
+            fname = open(marker, encoding="utf-8").read().strip()
+            if not fname or os.path.basename(fname) != fname:
+              raise SystemExit(f"Error: invalid archive name {fname!r} in {marker}")
+            fpath = os.path.join(files_dir, fname)
+            if not os.path.isfile(fpath):
+              raise SystemExit(f"Error: expected release archive {fname} is missing")
+            declared.add(fname)
+            h = hashlib.sha256(open(fpath, "rb").read()).hexdigest()
+            assets[key] = {"filename": fname, "url": f"{base}/{fname}", "sha256": h}
+            checksum_lines.append((fname, h))
+            os.remove(marker)
+
+          actual = {
+            os.path.basename(p)
+            for p in glob.glob(os.path.join(files_dir, "*.tar.gz"))
+            + glob.glob(os.path.join(files_dir, "*.zip"))
+          }
+          if actual != declared:
+            raise SystemExit(f"Error: archive mismatch: actual={sorted(actual)} declared={sorted(declared)}")
+
+          with open(os.path.join(files_dir, "SHA256SUMS.txt"), "w", encoding="utf-8") as f:
+            for fname, h in sorted(checksum_lines):
+              f.write(f"{h}  {fname}\n")
+
           manifest = {
-            "version": ver,
+            "version": tag,
             "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
-            "notes": f"Quire {ver} desktop release — EPUB typesetting and Folio, Quarto & Octavo PDF imposition.",
+            "notes": f"Quire {tag} desktop release — EPUB typesetting and Folio, Quarto, Octavo & Sextodecimo PDF imposition.",
             "assets": assets,
           }
-          with open("release.json", "w") as f:
+          with open(os.path.join(files_dir, "release.json"), "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=2)
+            f.write("\n")
+
+          # Build clean GitHub Release body (optional tag-body highlights + collapsible commit log).
+          def git(*args):
+            r = subprocess.run(["git", *args], capture_output=True, text=True)
+            return r.stdout.strip() if r.returncode == 0 else ""
+
+          tag_body = git("tag", "-l", "--format=%(contents:body)", tag)
+          prev_tag = git(
+            "describe", "--tags", "--abbrev=0",
+            "--match", "20[0-9][0-9].[0-9][0-9].[0-9][0-9]*",
+            f"{tag}^",
+          )
+          rev_range = f"{prev_tag}..{tag}" if prev_tag else tag
+          raw_log = git("log", "--no-merges", "--format=%h\t%s", rev_range)
+          commits = []
+          for line in raw_log.splitlines():
+            if not line:
+              continue
+            sha, subj = line.split("\t", 1)
+            if subj == f"release: {tag}":
+              continue
+            commits.append(f"- `{sha}` {subj}")
+
+          compare_url = (
+            f"https://github.com/{repo}/compare/{prev_tag}...{tag}"
+            if prev_tag
+            else f"https://github.com/{repo}/commits/{tag}"
+          )
+          sections = [
+            f"**Quire {tag}** — Local-first craft bookbinding studio for EPUB typesetting and Folio, Quarto, Octavo & Sextodecimo signature imposition.",
+            "",
+            f"- **Browser app (no install):** {homepage}",
+            f"- **Desktop downloads & checksums:** {homepage}/download",
+          ]
+          if tag_body:
+            sections += ["", tag_body]
+          sections += [
+            "",
+            "> **First-run note (unsigned binaries):** On macOS, right-click `Quire.app` → **Open** (or allow under *System Settings → Privacy & Security*). On Windows SmartScreen, click **More info → Run anyway**. Verify downloads with `sha256sum -c SHA256SUMS.txt`.",
+            "",
+            f"<details>",
+            f"<summary>Full changelog ({len(commits)} {'commit' if len(commits) == 1 else 'commits'})</summary>",
+            "",
+            *(commits or ["- Initial release."]),
+            "",
+            f"**Full Changelog:** {compare_url}",
+            "</details>",
+            "",
+          ]
+          with open(body_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(sections))
           PY
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          files: release-files/*
-          generate_release_notes: true
+          name: Quire ${{ github.ref_name }}
+          body_path: ${{ runner.temp }}/RELEASE_BODY.md
+          files: ${{ runner.temp }}/release-files/*
+          generate_release_notes: false
+
+  sync-pages:
+    needs: publish-release
+    if: startsWith(github.ref, 'refs/tags/')
+    uses: ./.github/workflows/pages.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+    secrets: inherit

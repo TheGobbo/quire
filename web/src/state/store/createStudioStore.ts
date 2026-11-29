@@ -234,6 +234,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       problemLog: initialProblems,
       settingsFocus: null,
       dismissedOversize: null,
+      latestRelease: null,
       memoryProfile: readMemoryProfile(deps.localStorage),
       maxCompilePagesOverride: readCompileLimitOverride(deps.localStorage),
       lastGroupedNode: null,

@@ -1,16 +1,16 @@
 {
   "meta.title": "Quire — Estúdio de encadernação offline (alternativa ao Bookbinder-JS)",
-  "meta.description": "O Quire transforma um EPUB, ou um PDF diagramado em outro programa, em cadernos Fólio, Quarto e Oitavo para imprimir, dobrar e costurar. Um estúdio de encadernação gratuito que roda inteiro na sua máquina, no navegador ou como app de desktop.",
+  "meta.description": "O Quire transforma um EPUB, ou um PDF diagramado em outro programa, em cadernos Fólio, Quarto, Oitavo e Dezesseis-avos para imprimir, dobrar e costurar. Um estúdio de encadernação gratuito que roda inteiro na sua máquina, no navegador ou como app de desktop.",
   "meta.ogTitle": "Quire — Do EPUB ao livro",
   "meta.ogDescription": "Diagrame um livro e imponha as páginas em cadernos para imprimir, dobrar e costurar. Gratuito, e roda na sua máquina.",
   "meta.ogImageAlt": "Quire: do EPUB ao livro. Uma página dupla diagramada, pronta para a imposição.",
   "meta.twitterTitle": "Quire — Do EPUB ao livro",
   "meta.twitterDescription": "Diagrame um livro e imponha as páginas em cadernos para imprimir, dobrar e costurar. Gratuito, e roda na sua máquina.",
 
-  "ld.description": "O Quire transforma um EPUB, ou um PDF diagramado em outro programa, em cadernos Fólio, Quarto e Oitavo para imprimir, dobrar e costurar. Um estúdio de encadernação gratuito que roda inteiro na sua máquina, no navegador ou como app de desktop.",
+  "ld.description": "O Quire transforma um EPUB, ou um PDF diagramado em outro programa, em cadernos Fólio, Quarto, Oitavo e Dezesseis-avos para imprimir, dobrar e costurar. Um estúdio de encadernação gratuito que roda inteiro na sua máquina, no navegador ou como app de desktop.",
   "ld.feature1": "Roda inteiro na sua máquina, no navegador ou como app de desktop",
   "ld.feature2": "Diagrama um EPUB em páginas de livro",
-  "ld.feature3": "Impõe as páginas em cadernos Fólio, Quarto e Oitavo",
+  "ld.feature3": "Impõe as páginas em cadernos Fólio, Quarto, Oitavo e Dezesseis-avos",
   "ld.feature4": "Funciona offline",
 
   "nav.themeTitle": "Alternar tema claro / escuro",
@@ -63,7 +63,7 @@
   "faq.q3": "Funciona offline?",
   "faq.a3": "Sim. A versão do navegador pode ser instalada como app offline, e o app de desktop não precisa de conexão nenhuma.",
   "faq.q4": "Para que tipo de encadernação ele serve?",
-  "faq.a4": "Cadernos costurados: folhas em Fólio, Quarto e Oitavo que você imprime, dobra e costura à mão.",
+  "faq.a4": "Cadernos costurados: folhas em Fólio, Quarto, Oitavo e Dezesseis-avos que você imprime, dobra e costura à mão.",
 
   "footer.tagline": "Quire. Do EPUB ao livro, na sua máquina.",
   "footer.navAria": "Rodapé",

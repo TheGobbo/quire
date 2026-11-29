@@ -12,7 +12,13 @@ pub(super) const SANDBOXED_ASSET_CSP: &str =
 
 /// Baseline CSP for embedded Studio HTML mirroring `web/public/_headers` (also inherited by any
 /// `blob:` URLs created by the Studio UI, blocking inline scripts in SVG blobs).
-pub(super) const STUDIO_HTML_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://quire.magician.party; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+/// `connect-src` allows the public site (`homepage` in the workspace `Cargo.toml`) so the native
+/// Studio can fetch its `/release.json` on an explicit update check.
+pub(super) const STUDIO_HTML_CSP: &str = concat!(
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ",
+    env!("CARGO_PKG_HOMEPAGE"),
+    "; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+);
 
 /// Maximum JSON-RPC request body size accepted by `POST /mcp` (16 MiB). Large binaries belong on
 /// `POST /api/upload`, which accepts up to `MAX_FILE_BYTES`.

@@ -1,11 +1,11 @@
 import { ArrowLeft, Download, ExternalLink, RefreshCw } from '@/ui/icons';
 import { Fragment, type ReactNode, useEffect, useMemo, useState } from 'react';
 import {
+  APP_VERSION,
   compareCalVer,
   DEFAULT_RELEASE_MANIFEST_URL,
   fetchReleaseManifest,
   QUIRE_GITHUB_REPO_URL,
-  type ReleaseManifest,
 } from '@/client/version';
 import studioStyles from '@/components/studio.module.css';
 import styles from './DownloadView.module.css';
@@ -66,20 +66,26 @@ function detectVisitorPlatform(): PlatformKey | null {
 
 export function DownloadView() {
   const { t, locale } = useI18n();
-  const { runtime, setRoute } = useStudio();
+  const { runtime, setRoute, latestRelease: manifest, setLatestRelease } = useStudio();
 
-  const [manifest, setManifest] = useState<ReleaseManifest | null>(null);
   const [manifestFailed, setManifestFailed] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const detectedPlatform = useMemo(() => detectVisitorPlatform(), []);
+  const runtimeMode = runtime?.mode;
+  const isNative = runtimeMode === 'local_native';
+  // The web deploy serves the current manifest itself; the native binary embeds none.
+  const manifestUrl = isNative ? DEFAULT_RELEASE_MANIFEST_URL : '/release.json';
 
+  // In Browser mode, load the same-origin `/release.json` once. In Local Native mode, never phone
+  // home on mount — reuse the manifest fetched by Settings, or wait for an explicit button click.
   useEffect(() => {
+    if (runtimeMode !== 'browser_wasm' || manifest) return;
     let cancelled = false;
     fetchReleaseManifest('/release.json')
       .then((m) => {
         if (!cancelled) {
-          setManifest(m);
+          setLatestRelease(m);
           setManifestFailed(false);
         }
       })
@@ -89,18 +95,16 @@ export function DownloadView() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [runtimeMode, manifest, setLatestRelease]);
 
   const handleCheckUpdates = async () => {
     setChecking(true);
     setStatusMessage(null);
     try {
-      const isNative = runtime?.mode === 'local_native';
-      const url = isNative ? DEFAULT_RELEASE_MANIFEST_URL : '/release.json';
-      const latest = await fetchReleaseManifest(url);
-      setManifest(latest);
+      const latest = await fetchReleaseManifest(manifestUrl);
+      setLatestRelease(latest);
       setManifestFailed(false);
-      const installed = runtime?.version ?? '2026.11.25';
+      const installed = runtime?.version ?? APP_VERSION;
       if (compareCalVer(installed, latest.version) < 0) {
         setStatusMessage(
           isNative
@@ -121,9 +125,7 @@ export function DownloadView() {
     }
   };
 
-  const fallbackReleasesUrl =
-    manifest?.release_url ??
-    (QUIRE_GITHUB_REPO_URL ? `${QUIRE_GITHUB_REPO_URL}/releases/latest` : 'https://github.com/quire-bind/quire/releases/latest');
+  const fallbackReleasesUrl = manifest?.release_url ?? `${QUIRE_GITHUB_REPO_URL}/releases`;
 
   const orderedCards = useMemo(() => {
     if (!detectedPlatform) return PLATFORM_CARDS;

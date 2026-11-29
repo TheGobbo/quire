@@ -12,6 +12,8 @@ version = "2026.11.25"
 edition = "2024"
 license = "MIT"
 authors = ["Quire Contributors"]
+repository = "https://github.com/TheGobbo/quire"
+homepage = "https://quire.magician.party"
 
 [workspace.dependencies]
 quire-core = { path = "crates/quire-core" }
@@ -51,4 +53,6 @@ strip = "symbols"
 inherits = "release"
 opt-level = "z"
 lto = true
-strip = true
+# Not `true`: that also drops the `target_features` section, from which wasm-bindgen and wasm-opt
+# learn the Wasm features rustc used. `web/scripts/build-wasm.mjs` strips the rest after wasm-opt.
+strip = "debuginfo"

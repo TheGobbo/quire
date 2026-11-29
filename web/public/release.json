@@ -1,28 +1,4 @@
 {
   "version": "2026.11.25",
-  "published_at": "2026-11-25T00:00:00Z",
-  "release_url": "https://github.com/quire-bind/quire/releases/tag/2026.11.25",
-  "notes": "Quire 2026.11.25 — Offline EPUB typesetting and Folio, Quarto & Octavo PDF imposition.",
-  "assets": {
-    "linux_x86_64": {
-      "filename": "quire-2026.11.25-linux-x86_64.tar.gz",
-      "url": "https://github.com/quire-bind/quire/releases/download/2026.11.25/quire-2026.11.25-linux-x86_64.tar.gz",
-      "sha256": ""
-    },
-    "macos_arm64": {
-      "filename": "Quire-2026.11.25-macos-arm64.app.zip",
-      "url": "https://github.com/quire-bind/quire/releases/download/2026.11.25/Quire-2026.11.25-macos-arm64.app.zip",
-      "sha256": ""
-    },
-    "macos_x86_64": {
-      "filename": "Quire-2026.11.25-macos-x86_64.app.zip",
-      "url": "https://github.com/quire-bind/quire/releases/download/2026.11.25/Quire-2026.11.25-macos-x86_64.app.zip",
-      "sha256": ""
-    },
-    "windows_x86_64": {
-      "filename": "quire-2026.11.25-windows-x86_64.zip",
-      "url": "https://github.com/quire-bind/quire/releases/download/2026.11.25/quire-2026.11.25-windows-x86_64.zip",
-      "sha256": ""
-    }
-  }
+  "assets": {}
 }

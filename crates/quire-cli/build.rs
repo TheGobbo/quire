@@ -77,7 +77,8 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
 /// Local Native Mode calls the in-process Rust engine directly and uses system/local fonts, so
 /// shipping the ~25 MB WASM module + static browser fonts inside `quire` would be pure dead weight.
 /// The marketing landing page is web-only too: `index.html`, its localized copies
-/// (`pt-br/index.html`) and the locale script they load.
+/// (`pt-br/index.html`) and the locale script they load. `sw.js` is never registered natively, and
+/// a baked-in `release.json` would go stale: the native `/download` view fetches the live one.
 fn should_skip_native_embed(rel_slash: &str) -> bool {
     rel_slash.ends_with(".wasm")
         || rel_slash.starts_with("fonts/")
@@ -92,6 +93,8 @@ fn should_skip_native_embed(rel_slash: &str) -> bool {
         || rel_slash == "sitemap.xml"
         || rel_slash == "_headers"
         || rel_slash == "_redirects"
+        || rel_slash == "release.json"
+        || rel_slash == "sw.js"
 }
 
 fn guess_mime(path: &Path) -> &'static str {

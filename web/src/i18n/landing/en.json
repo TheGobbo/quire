@@ -1,16 +1,16 @@
 {
   "meta.title": "Quire — Offline Bookbinding Studio (Bookbinder-JS Alternative)",
-  "meta.description": "Quire turns an EPUB, or a PDF you typeset elsewhere, into Folio, Quarto and Octavo signatures to print, fold and sew. A free bookbinding studio that runs entirely on your own machine, in the browser or as a desktop app.",
+  "meta.description": "Quire turns an EPUB, or a PDF you typeset elsewhere, into Folio, Quarto, Octavo and Sextodecimo signatures to print, fold and sew. A free bookbinding studio that runs entirely on your own machine, in the browser or as a desktop app.",
   "meta.ogTitle": "Quire — From EPUB to Book",
   "meta.ogDescription": "Typeset a book and impose it as signatures to print, fold and sew. Free, and it runs on your own machine.",
   "meta.ogImageAlt": "Quire: from EPUB to book. A typeset facing-page spread ready for imposition.",
   "meta.twitterTitle": "Quire — From EPUB to Book",
   "meta.twitterDescription": "Typeset a book and impose it as signatures to print, fold and sew. Free, and it runs on your own machine.",
 
-  "ld.description": "Quire turns an EPUB, or a PDF you typeset elsewhere, into Folio, Quarto and Octavo signatures to print, fold and sew. A free bookbinding studio that runs entirely on your own machine, in the browser or as a desktop app.",
+  "ld.description": "Quire turns an EPUB, or a PDF you typeset elsewhere, into Folio, Quarto, Octavo and Sextodecimo signatures to print, fold and sew. A free bookbinding studio that runs entirely on your own machine, in the browser or as a desktop app.",
   "ld.feature1": "Runs entirely on your own machine, in the browser or as a desktop app",
   "ld.feature2": "Typesets an EPUB as book pages",
-  "ld.feature3": "Imposes pages as Folio, Quarto and Octavo signatures",
+  "ld.feature3": "Imposes pages as Folio, Quarto, Octavo and Sextodecimo signatures",
   "ld.feature4": "Works offline",
 
   "nav.themeTitle": "Switch light / dark theme",
@@ -63,7 +63,7 @@
   "faq.q3": "Does it work offline?",
   "faq.a3": "Yes. The browser version installs as an offline app, and the desktop app needs no connection at all.",
   "faq.q4": "What kind of binding is it for?",
-  "faq.a4": "Sewn signatures: Folio, Quarto and Octavo sheets that you print, fold and sew by hand.",
+  "faq.a4": "Sewn signatures: Folio, Quarto, Octavo and Sextodecimo sheets that you print, fold and sew by hand.",
 
   "footer.tagline": "Quire. From EPUB to book, on your own machine.",
   "footer.navAria": "Footer",

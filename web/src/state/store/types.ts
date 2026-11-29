@@ -26,6 +26,7 @@ import type {
   TypographyPatch,
   VolumeSettingsView,
 } from '@/client/types';
+import type { ReleaseManifest } from '@/client/version';
 import type { I18nContextValue } from '@/i18n';
 import type { ToastNotice } from '@/ui';
 
@@ -160,6 +161,8 @@ export interface StudioState {
   settingsFocus: 'diagnostics' | null;
   /** `volumeId:words` of an oversize warning the user dismissed (reappears if the volume changes). */
   dismissedOversize: string | null;
+  /** Last `release.json` fetched this session (Settings update check or `/download`). */
+  latestRelease: ReleaseManifest | null;
   /** User-configurable memory vs speed profile synced to the engine & PDF canvas. */
   memoryProfile: MemoryProfile;
   /** Opt-in single-volume page limit override (`null` = profile default, `0` = unlimited, `> 0` = custom page cap). */
@@ -229,6 +232,7 @@ export interface StudioActions {
   cancelPendingReplace: () => void;
   setTourStep: (step: number | null) => void;
   setDismissedOversize: (key: string | null) => void;
+  setLatestRelease: (manifest: ReleaseManifest | null) => void;
   pushToast: (tone: ToastNotice['tone'], message: string, action?: ToastNotice['action']) => void;
   openDiagnostics: () => void;
   setSettingsFocus: (focus: 'diagnostics' | null) => void;

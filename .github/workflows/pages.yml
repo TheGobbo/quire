@@ -4,19 +4,35 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-
-concurrency:
-  group: pages-deploy
-  cancel-in-progress: true
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Tag whose release.json to deploy (default the latest published release)
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
 
+env:
+  BINARYEN_VERSION: version_133
+  BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
+
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
+    # Job-level so a workflow_call from release.yml shares the lock; cancel-in-progress: false
+    # queues a trailing push instead of cancelling an in-flight release sync.
+    concurrency:
+      group: pages-deploy
+      cancel-in-progress: false
     steps:
+      # Production is always main. A call from release.yml runs on a tag ref, which would
+      # otherwise roll the site back to the tagged tree; those runs only sync release.json.
       - uses: actions/checkout@v4
+        with:
+          ref: main
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -24,11 +40,46 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install binaryen (wasm-opt) and wasm-bindgen-cli matching Cargo.lock
+      - name: Detect wasm-bindgen version
+        id: wbg
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq binaryen
           WBG_VER=$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/, "", $3); print $3; exit}' Cargo.lock)
-          cargo install --locked wasm-bindgen-cli --version "$WBG_VER"
+          echo "version=$WBG_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Cache wasm-bindgen-cli
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-cli-${{ runner.os }}-${{ steps.wbg.outputs.version }}
+
+      - name: Install wasm-bindgen-cli
+        run: |
+          # rust-cache may restore another version into ~/.cargo/bin; the CLI must match Cargo.lock.
+          if ! wasm-bindgen --version 2>/dev/null | grep -qxF "wasm-bindgen ${{ steps.wbg.outputs.version }}"; then
+            cargo install --locked --force wasm-bindgen-cli --version "${{ steps.wbg.outputs.version }}"
+          fi
+
+      - name: Cache Binaryen
+        id: binaryen-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/binaryen
+          key: binaryen-${{ runner.os }}-${{ env.BINARYEN_VERSION }}
+
+      - name: Install Binaryen (wasm-opt)
+        if: steps.binaryen-cache.outputs.cache-hit != 'true'
+        run: |
+          TARBALL="binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$TARBALL" \
+            "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/${TARBALL}"
+          echo "${BINARYEN_SHA256}  $RUNNER_TEMP/$TARBALL" | sha256sum -c -
+          mkdir -p ~/.local/binaryen
+          tar -xzf "$RUNNER_TEMP/$TARBALL" -C ~/.local/binaryen --strip-components=1
+
+      - name: Add Binaryen to PATH
+        run: |
+          echo "$HOME/.local/binaryen/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/binaryen/bin/wasm-opt" --version
 
       - uses: pnpm/action-setup@v4
         with:
@@ -46,47 +97,124 @@ jobs:
 
       - name: Build WASM + Studio PWA
         working-directory: web
-        env:
-          VITE_GITHUB_REPO_URL: https://github.com/${{ github.repository }}
         run: |
           pnpm build:wasm
           pnpm typecheck
+          pnpm test:unit
           pnpm lint
           pnpm build
+
+      - name: Sync release.json from GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          TAG="$RELEASE_TAG"
+          if [ -z "$TAG" ]; then
+            # /releases/latest skips drafts and prereleases. Only its 404 (none published yet)
+            # selects the fallback; any other API error fails the deploy.
+            if OUT=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2>&1); then
+              TAG="$OUT"
+            elif grep -q 'HTTP 404' <<<"$OUT"; then
+              echo "::notice::No published GitHub Release yet; deploying the fallback release.json."
+            else
+              echo "::error::$OUT" >&2
+              exit 1
+            fi
+          fi
+          if [ -n "$TAG" ] && [ -z "$RELEASE_TAG" ]; then
+            ASSETS=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            if ! grep -qx release.json <<<"$ASSETS"; then
+              echo "::notice::Release $TAG has no release.json asset; deploying the fallback."
+              TAG=""
+            fi
+          fi
+          if [ -n "$TAG" ]; then
+            # A release published moments ago may not serve its assets yet.
+            for attempt in 1 2 3 4 5; do
+              if gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern release.json \
+                  --output web/dist/release.json --clobber; then
+                echo "Deploying release.json of GitHub Release $TAG."
+                break
+              fi
+              if [ "$attempt" -eq 5 ]; then
+                echo "::error::Could not download release.json of release $TAG." >&2
+                exit 1
+              fi
+              sleep $((attempt * 5))
+            done
+          fi
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { calVerToSemVer } from "./web/scripts/workspace-meta.mjs";
+            const m = JSON.parse(fs.readFileSync("web/dist/release.json", "utf8"));
+            if (typeof m.version !== "string") throw new Error("release.json version must be a string");
+            calVerToSemVer(m.version);
+            if (!m.assets || typeof m.assets !== "object" || Array.isArray(m.assets)) {
+              throw new Error("release.json assets must be an object");
+            }
+            console.log(`release.json: ${m.version}, ${Object.keys(m.assets).length} asset(s)`);
+          '
 
       - name: Verify Cloudflare Pages bundle constraints
         run: |
           test -f web/dist/404.html
           test -f web/dist/_redirects
-          ! grep -qE '^/studio[[:space:]]+/studio\.html' web/dist/_redirects
-          ! grep -qE '[[:space:]]404[[:space:]]*$' web/dist/_redirects
+          # `! cmd` never trips `bash -e`, so each guard exits explicitly.
+          if grep -qE '^/studio[[:space:]]+/studio\.html' web/dist/_redirects; then
+            echo "::error::_redirects must not rewrite /studio to /studio.html" >&2
+            exit 1
+          fi
+          if grep -qE '[[:space:]]404[[:space:]]*$' web/dist/_redirects; then
+            echo "::error::_redirects must not carry a 404 rule" >&2
+            exit 1
+          fi
           MAX_BYTES=$((25 * 1024 * 1024))
-          for f in $(find web/dist -type f); do
+          while IFS= read -r -d '' f; do
             sz=$(stat -c%s "$f")
             if [ "$sz" -ge "$MAX_BYTES" ]; then
-              echo "Error: $f ($sz bytes) exceeds Cloudflare Pages 25 MiB asset limit" >&2
+              echo "::error::$f ($sz bytes) exceeds the Cloudflare Pages 25 MiB asset limit" >&2
               exit 1
             fi
-          done
+          done < <(find web/dist -type f -print0)
+          {
+            echo "### Cloudflare Pages bundle"
+            echo ""
+            echo "| WASM file | Size (MiB) | Headroom under 25 MiB |"
+            echo "| --- | ---: | ---: |"
+            while IFS= read -r -d '' f; do
+              sz=$(stat -c%s "$f")
+              awk -v f="${f#web/dist/}" -v sz="$sz" -v max="$MAX_BYTES" \
+                'BEGIN { printf "| `%s` | %.2f | %.2f |\n", f, sz / 1048576, (max - sz) / 1048576 }'
+            done < <(find web/dist -type f -name '*.wasm' -print0)
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check Cloudflare deploy secrets
-        if: github.event_name == 'workflow_dispatch'
+        id: cf_secrets
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "Error: CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets are required to deploy." >&2
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "configured=false" >> "$GITHUB_OUTPUT"
+          MSG="CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets are required to deploy."
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "branch" ]; then
+            # Forks build on push without secrets; skip the deploy there. A release (called
+            # from release.yml on a tag push) or manual dispatch must deploy.
+            echo "::warning::$MSG Skipping deploy."
+          else
+            echo "::error::$MSG" >&2
             exit 1
           fi
 
       - name: Deploy to Cloudflare Pages
-        if: ${{ env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != '' }}
-        uses: cloudflare/wrangler-action@v3
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        if: steps.cf_secrets.outputs.configured == 'true'
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy web/dist --project-name=quire
+          # --branch=main: a run on a tag ref (release.yml) still deploys to Production.
+          command: pages deploy web/dist --project-name=quire --branch=main

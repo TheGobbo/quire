@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { buildDiagnosticReport } from '@/client/diagnosticReport';
 import type { MemoryProfile } from '@/client/types';
 import {
+  APP_VERSION,
   compareCalVer,
   DEFAULT_RELEASE_MANIFEST_URL,
   fetchReleaseManifest,
@@ -60,6 +61,7 @@ export function SettingsDialog() {
     setMaxCompilePagesOverride,
     saveCustomThemeCss,
     deleteCustomThemeCss,
+    setLatestRelease,
   } = useStudioShallow((s) => ({
     runtime: s.runtime,
     structure: s.structure,
@@ -78,6 +80,7 @@ export function SettingsDialog() {
     setMaxCompilePagesOverride: s.setMaxCompilePagesOverride,
     saveCustomThemeCss: s.saveCustomThemeCss,
     deleteCustomThemeCss: s.deleteCustomThemeCss,
+    setLatestRelease: s.setLatestRelease,
   }));
 
   const issuesUrl = githubIssuesUrl();
@@ -100,7 +103,7 @@ export function SettingsDialog() {
   // shows the server default, which is the limit in force.
   const compileLimitLocked = isNative && !runtime?.capabilities.canOverrideCompileLimit;
   const effectiveCompileLimit = compileLimitLocked ? null : maxCompilePagesOverride;
-  const currentVersion = runtime?.version ?? '2026.11.25';
+  const currentVersion = runtime?.version ?? APP_VERSION;
   const mcpUrl = runtime?.localMcpUrl ?? 'http://127.0.0.1:7420/mcp';
   const codexCmd = `codex mcp add quire --url ${mcpUrl}`;
   const codexToml = `[mcp_servers.quire]\nurl = "${mcpUrl}"`;
@@ -224,6 +227,7 @@ export function SettingsDialog() {
     try {
       const url = isNative ? DEFAULT_RELEASE_MANIFEST_URL : '/release.json';
       const manifest = await fetchReleaseManifest(url);
+      setLatestRelease(manifest);
       if (compareCalVer(currentVersion, manifest.version) < 0) {
         setUpdateState({ kind: 'available', manifest });
       } else {
@@ -600,23 +604,21 @@ export function SettingsDialog() {
               >
                 {t('settings.saveReport')}
               </QButton>
-              {issuesUrl && (
-                <a
-                  href={issuesUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={{ textDecoration: 'none' }}
+              <a
+                href={issuesUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ textDecoration: 'none' }}
+              >
+                <QButton
+                  variant="secondary"
+                  size="xs"
+                  testId="settings-github-issues"
+                  icon={<ExternalLink size={13} />}
                 >
-                  <QButton
-                    variant="secondary"
-                    size="xs"
-                    testId="settings-github-issues"
-                    icon={<ExternalLink size={13} />}
-                  >
-                    {t('settings.reportOnGithub')}
-                  </QButton>
-                </a>
-              )}
+                  {t('settings.reportOnGithub')}
+                </QButton>
+              </a>
             </div>
           </div>
           <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>

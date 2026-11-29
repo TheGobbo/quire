@@ -26,8 +26,9 @@ pub use work::{
     is_rtl_language, is_short_figure_caption, primary_lang_subtag,
 };
 
-/// CalVer display version (`YYYY.MM.DD`), derived from workspace `Cargo.toml`.
-pub const QUIRE_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// ISO CalVer display version (`YYYY.MM.DD` or `YYYY.MM.DD.N`), derived by `build.rs` from the
+/// workspace `Cargo.toml` version (`YYYY.M.D` or `YYYY.M.D+N`).
+pub const QUIRE_VERSION: &str = env!("QUIRE_CALVER");
 
 /// Default uncoated 80gsm book paper leaf caliper in millimeters (~0.105 mm per leaf).
 pub const DEFAULT_PAPER_CALIPER_MM: f64 = 0.105;
@@ -755,5 +756,20 @@ impl Project {
 
     pub fn volume_mut(&mut self, id: u32) -> Option<&mut PhysicalBook> {
         self.volumes.iter_mut().find(|v| v.id == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::QUIRE_VERSION;
+
+    #[test]
+    fn quire_version_is_iso_calver() {
+        let parts: Vec<&str> = QUIRE_VERSION.split('.').collect();
+        assert!(matches!(parts.len(), 3 | 4), "got {QUIRE_VERSION}");
+        assert_eq!(parts[0].len(), 4);
+        assert_eq!(parts[1].len(), 2);
+        assert_eq!(parts[2].len(), 2);
+        assert!(parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit())));
     }
 }

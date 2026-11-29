@@ -1,11 +1,15 @@
+import { readWorkspaceMeta } from '../scripts/workspace-meta.mjs';
 import { expect, test } from './test';
+
+const { calVer: currentVersion } = readWorkspaceMeta();
+const futureVersion = '2099.01.01';
 
 test.describe('Studio Shell, Theme & Explicit Updates', () => {
   test('boots with zero background phone-home, toggles theme, checks CalVer updates, and renders /download', async ({
     page,
   }, testInfo) => {
     let releaseFetches = 0;
-    let mockVersion = '2026.11.25';
+    let mockVersion = currentVersion;
 
     await page.route('**/release.json', async (route) => {
       releaseFetches++;
@@ -69,9 +73,9 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     await expect(page.getByTestId('settings-update-result')).toContainText(/up to date/i);
     expect(releaseFetches).toBe(1);
 
-    mockVersion = '2027.01.15';
+    mockVersion = futureVersion;
     await page.getByTestId('settings-check-updates').click();
-    await expect(page.getByTestId('settings-update-result')).toContainText('2027.01.15');
+    await expect(page.getByTestId('settings-update-result')).toContainText(futureVersion);
     expect(releaseFetches).toBe(2);
 
     // Navigate to /download, verify all 4 platform cards, and return cleanly to Studio.
@@ -80,6 +84,9 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     for (const key of ['linux_x86_64', 'macos_arm64', 'macos_x86_64', 'windows_x86_64']) {
       await expect(page.getByTestId(`download-card-${key}`)).toBeVisible();
     }
+    // The view reuses the manifest the update check fetched.
+    await expect(page.getByTestId('download-version-badge')).toContainText(futureVersion);
+    expect(releaseFetches).toBe(2);
     await page.getByTestId('download-back-studio').click();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
   });

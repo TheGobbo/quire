@@ -5,9 +5,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin, type ResolvedConfig } from 'vite';
+import { readWorkspaceMeta } from './scripts/workspace-meta.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const devProxyTarget = process.env.QUIRE_DEV_PROXY;
+const workspace = readWorkspaceMeta();
+
+/**
+ * The public site, `homepage` in `Cargo.toml`. There is no override: the native binary's CSP
+ * allows exactly this origin for the update check.
+ */
+const SITE_ORIGIN = workspace.homepage;
 
 /**
  * Stamps a unique per-build cache name and the complete list of emitted `/assets/*` files
@@ -37,7 +45,13 @@ function quireSwPrecachePlugin(): Plugin {
           const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
           if (entry.isDirectory()) {
             walkHash(rel);
-          } else if (entry.isFile() && rel !== 'sw.js' && !rel.endsWith('.map')) {
+          } else if (
+            entry.isFile() &&
+            rel !== 'sw.js' &&
+            // Synced from GitHub Releases after the build; `sw.js` never caches it.
+            rel !== 'release.json' &&
+            !rel.endsWith('.map')
+          ) {
             hasher.update(rel);
             hasher.update(fs.readFileSync(path.join(distDir, rel)));
           }
@@ -86,28 +100,15 @@ function quireSpaRoutesPlugin(): Plugin {
   };
 }
 
-/**
- * The zero-JS landing page links the same repository the Studio does (`VITE_GITHUB_REPO_URL`,
- * normalised as in `src/client/version.ts`). While the variable is unset, everything between
- * `<!-- github-link -->` and `<!-- /github-link -->` is dropped so no dead link ships.
- */
-function quireLandingGithubLinkPlugin(): Plugin {
-  let repoUrl = '';
+/** The landing page links the same repository the Studio does (`repository` in `Cargo.toml`). */
+function quireLandingGithubLinkPlugin(repoUrl: string): Plugin {
+  const href = repoUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
   return {
     name: 'quire-landing-github-link',
-    configResolved(config) {
-      repoUrl = String(config.env.VITE_GITHUB_REPO_URL ?? '')
-        .trim()
-        .replace(/\/+$/, '');
-    },
     transformIndexHtml: {
       order: 'pre',
       handler(html) {
-        if (!repoUrl) {
-          return html.replace(/[ \t]*<!-- github-link -->[\s\S]*?<!-- \/github-link -->\n?/g, '');
-        }
-        const href = repoUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
-        return html.replaceAll('%VITE_GITHUB_REPO_URL%', href);
+        return html.replaceAll('%QUIRE_REPO_URL%', href);
       },
     },
   };
@@ -117,7 +118,6 @@ function quireLandingGithubLinkPlugin(): Plugin {
 // Localized landing pages
 // ---------------------------------------------------------------------------------------------
 
-const SITE_ORIGIN = 'https://quire.magician.party';
 const LANDING_DIR = path.join(__dirname, 'src/i18n/landing');
 const LANDING_DEFAULT_LOCALE = 'en';
 
@@ -433,10 +433,15 @@ function quireLandingI18nPlugin(): Plugin {
 
 export default defineConfig({
   appType: 'mpa',
+  define: {
+    __QUIRE_VERSION__: JSON.stringify(workspace.calVer),
+    __QUIRE_REPO_URL__: JSON.stringify(workspace.repository),
+    __QUIRE_SITE_URL__: JSON.stringify(SITE_ORIGIN),
+  },
   plugins: [
     react(),
     quireSpaRoutesPlugin(),
-    quireLandingGithubLinkPlugin(),
+    quireLandingGithubLinkPlugin(workspace.repository),
     quireLandingI18nPlugin(),
     quireSwPrecachePlugin(),
   ],

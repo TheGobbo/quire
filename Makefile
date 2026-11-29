@@ -4,13 +4,14 @@ DEV ?= 0
 CARGO_PROFILE_FLAG := $(if $(filter 1 true yes,$(DEV)),,--release)
 BIN := target/$(if $(filter 1 true yes,$(DEV)),debug,release)/quire
 ARGS ?=
+VERSION ?=
 
-.PHONY: help list install wasm front back native build all serve serve-lan serve-web dev-web ts-bindings check check-rust check-web e2e e2e-record report
+.PHONY: help list install wasm front back native build all serve serve-lan serve-web dev-web ts-bindings check check-rust check-web e2e e2e-record report release
 
 help: ## Show available build, serve, and test targets
 	@awk 'BEGIN {FS = ":.*##"; printf "\n\033[1mQuire Makefile\033[0m\n\n"} \
 		/^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2 } \
-		END { printf "\nOptions:\n  DEV=1          Use debug Rust build (target/debug/quire) instead of --release\n  ARGS=\"...\"     Extra flags passed to quire serve (e.g. ARGS=\"--port 7420 --verbose\")\n\n" }' $(MAKEFILE_LIST)
+		END { printf "\nOptions:\n  DEV=1          Use debug Rust build (target/debug/quire) instead of --release\n  ARGS=\"...\"     Extra flags passed to quire serve (e.g. ARGS=\"--port 7420 --verbose\")\n  VERSION=...    Release version YYYY.MM.DD[.N] for make release (default: today, UTC)\n  PUSH=1         Push main and the tag to origin after make release\n  DRY_RUN=1      Print what make release would change, without changing anything\n  NO_CHECK=1     Skip make check during make release\n\n" }' $(MAKEFILE_LIST)
 
 list: help ## Alias for help (list available make targets)
 
@@ -78,3 +79,6 @@ e2e-record: front ## Run full dual-runtime E2E suite with video recordings + HTM
 
 report: ## Open the latest Playwright HTML report (with recorded E2E videos)
 	cd web && npx playwright show-report
+
+release: ## Stamp the CalVer version, run checks, commit and tag (VERSION=, PUSH=1, DRY_RUN=1, NO_CHECK=1)
+	node scripts/release.mjs $(VERSION) $(if $(filter 1 true yes,$(PUSH)),--push) $(if $(filter 1 true yes,$(DRY_RUN)),--dry-run) $(if $(filter 1 true yes,$(NO_CHECK)),--no-check)

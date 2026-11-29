@@ -1,4 +1,4 @@
-const CACHE_NAME = /* __QUIRE_CACHE_NAME__ */ 'quire-pwa-v2026.11.25';
+const CACHE_NAME = /* __QUIRE_CACHE_NAME__ */ 'quire-pwa-dev';
 const PRECACHE_URLS = [
   '/',
   '/studio',

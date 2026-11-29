@@ -36,7 +36,11 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    let args: Vec<String> = env::args().skip(1).collect();
+    // macOS LaunchServices passes `-psn_<pid>` to an app opened from Finder on older systems.
+    let args: Vec<String> = env::args()
+        .skip(1)
+        .filter(|arg| !arg.starts_with("-psn_"))
+        .collect();
     if args.is_empty() {
         return run_serve_interactive();
     }
