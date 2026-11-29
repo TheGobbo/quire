@@ -15,11 +15,11 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
         with:
           version: 10
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -53,7 +53,7 @@ jobs:
           export class WasmQuireSession { [key: string]: any; }
           EOF
           pnpm build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: web-dist
           path: web/dist
@@ -84,8 +84,8 @@ jobs:
       QUIRE_VER: ${{ needs.build-ui.outputs.version }}
       QUIRE_KEY: ${{ matrix.key }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: web-dist
           path: web/dist
@@ -157,7 +157,7 @@ jobs:
           Compress-Archive -Path "target/${{ matrix.target }}/release/quire.exe" -DestinationPath "dist/$archive"
           Set-Content -NoNewline -Encoding utf8NoBOM -Path "dist/$($env:QUIRE_KEY).asset" -Value $archive
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.key }}
           path: |
@@ -172,10 +172,10 @@ jobs:
       contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: ${{ runner.temp }}/release-files
@@ -298,7 +298,7 @@ jobs:
           PY
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
         with:
           name: Quire ${{ github.ref_name }}
           body_path: ${{ runner.temp }}/RELEASE_BODY.md

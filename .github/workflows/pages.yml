@@ -30,7 +30,7 @@ jobs:
     steps:
       # Production is always main. A call from release.yml runs on a tag ref, which would
       # otherwise roll the site back to the tagged tree; those runs only sync release.json.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
 
@@ -47,7 +47,7 @@ jobs:
           echo "version=$WBG_VER" >> "$GITHUB_OUTPUT"
 
       - name: Cache wasm-bindgen-cli
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/wasm-bindgen
           key: wasm-bindgen-cli-${{ runner.os }}-${{ steps.wbg.outputs.version }}
@@ -61,7 +61,7 @@ jobs:
 
       - name: Cache Binaryen
         id: binaryen-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.local/binaryen
           key: binaryen-${{ runner.os }}-${{ env.BINARYEN_VERSION }}
@@ -81,11 +81,11 @@ jobs:
           echo "$HOME/.local/binaryen/bin" >> "$GITHUB_PATH"
           "$HOME/.local/binaryen/bin/wasm-opt" --version
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 10
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -212,9 +212,9 @@ jobs:
 
       - name: Deploy to Cloudflare Pages
         if: steps.cf_secrets.outputs.configured == 'true'
-        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           # --branch=main: a run on a tag ref (release.yml) still deploys to Production.
-          command: pages deploy web/dist --project-name=quire --branch=main
+          command: pages deploy web/dist --project-name=quire --branch=main --commit-dirty=true
