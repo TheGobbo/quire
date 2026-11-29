@@ -1,9 +1,44 @@
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::archive::ArchiveError;
 use crate::importer::ImportError;
 use crate::impose::ImposeError;
 use crate::typeset::TypesetError;
+
+/// Stable machine-readable error taxonomy exposed across MCP and HTTP boundaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    NoProject,
+    VolumeNotFound,
+    NodeNotFound,
+    AssetNotFound,
+    EmptyVolume,
+    VolumeTooLarge,
+    NothingToUndo,
+    NothingToRedo,
+    UnsupportedForPdf,
+    InvalidInput,
+    ImportFailed,
+    PdfImportFailed,
+    TypesetFailed,
+    ImposeFailed,
+    ArchiveFailed,
+}
+
+/// Structured error payload accompanying user-readable error messages on transport boundaries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct StructuredError {
+    pub code: ErrorCode,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub causes: Vec<String>,
+}
 
 /// Typed library error returned by `QuireSession` operations.
 ///
@@ -52,6 +87,38 @@ pub enum SessionError {
     Impose(#[from] ImposeError),
     #[error("project archive failed")]
     Archive(#[from] ArchiveError),
+}
+
+impl SessionError {
+    /// Returns the stable machine-readable error code for this session failure.
+    pub const fn code(&self) -> ErrorCode {
+        match self {
+            Self::NoProject => ErrorCode::NoProject,
+            Self::VolumeNotFound(_) => ErrorCode::VolumeNotFound,
+            Self::NodeNotFound(_) => ErrorCode::NodeNotFound,
+            Self::AssetNotFound(_) => ErrorCode::AssetNotFound,
+            Self::EmptyVolume(_) => ErrorCode::EmptyVolume,
+            Self::VolumeTooLarge { .. } => ErrorCode::VolumeTooLarge,
+            Self::NothingToUndo => ErrorCode::NothingToUndo,
+            Self::NothingToRedo => ErrorCode::NothingToRedo,
+            Self::UnsupportedForPdf(_) => ErrorCode::UnsupportedForPdf,
+            Self::InvalidInput(_) => ErrorCode::InvalidInput,
+            Self::Import(_) => ErrorCode::ImportFailed,
+            Self::PdfImport(_) => ErrorCode::PdfImportFailed,
+            Self::Typeset(_) => ErrorCode::TypesetFailed,
+            Self::Impose(_) => ErrorCode::ImposeFailed,
+            Self::Archive(_) => ErrorCode::ArchiveFailed,
+        }
+    }
+
+    /// Converts this error into a transport-ready structured error with full cause chain.
+    pub fn to_structured(&self) -> StructuredError {
+        StructuredError {
+            code: self.code(),
+            message: format_error_chain(self),
+            causes: collect_error_causes(self),
+        }
+    }
 }
 
 /// Formats an error together with its full `Error::source()` cause chain for

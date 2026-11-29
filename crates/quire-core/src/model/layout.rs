@@ -1,0 +1,722 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use super::work::{AssetId, AssetStore, NodeId};
+
+/// Reading / binding progression of physical pages across spreads and signatures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PageDirection {
+    /// Left-bound book (spine on the left; odd pages on the right; pages turn right-to-left).
+    #[default]
+    Ltr,
+    /// Right-bound book (spine on the right; odd pages on the left; pages turn left-to-right).
+    Rtl,
+}
+
+/// Base horizontal writing direction for inline text shaping and paragraph layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TextDirection {
+    #[default]
+    Ltr,
+    Rtl,
+}
+
+/// Writing mode declared or detected in the source document (OPF/XHTML/CSS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SourceWritingMode {
+    #[default]
+    HorizontalLtr,
+    HorizontalRtl,
+    /// Vertical right-to-left (`tategaki`, CSS `writing-mode: vertical-rl` / `tb-rl`).
+    /// Detected and surfaced with an explicit warning until upstream Typst supports vertical layout.
+    VerticalRl,
+}
+
+/// How each chapter begins relative to the preceding page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ChapterStart {
+    /// Classic craft hardcover: always open on an odd (right-hand / recto) page,
+    /// inserting a completely blank verso page whenever needed.
+    #[default]
+    Recto,
+    /// Open on the next available page (recto or verso); saves sheets on chapter-heavy books.
+    NextPage,
+    /// Flow continuously on the same page after `chapter_break_space_mm` vertical padding.
+    SamePage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ChapterHeadingStyle {
+    #[default]
+    Centered,
+    Left,
+    /// Centered chapter title accented with a crisp horizontal rule underneath.
+    Ornamental,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum FolioPosition {
+    #[default]
+    BottomCenter,
+    BottomOuter,
+    /// Classic trade-book folio placed on the outer edge of the running header.
+    TopOuter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TocStyle {
+    /// Dotted leaders connecting chapter titles to right-aligned page numbers.
+    #[default]
+    Classic,
+    /// Clean whitespace gap with right-aligned page numbers (no dotted leaders).
+    Clean,
+    /// Tighter single-spaced entries (9pt) for 40+ chapter webnovel volumes.
+    Compact,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct TocConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_toc_title")]
+    pub title: String,
+    #[serde(default)]
+    pub style: TocStyle,
+    #[serde(default = "default_toc_depth")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = 3)))]
+    pub depth: u8,
+}
+
+fn default_toc_title() -> String {
+    "Contents".to_string()
+}
+
+fn default_toc_depth() -> u8 {
+    1
+}
+
+impl Default for TocConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            title: default_toc_title(),
+            style: TocStyle::Classic,
+            depth: 1,
+        }
+    }
+}
+
+impl TocConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=3).contains(&self.depth) {
+            return Err(format!("toc.depth must be 1, 2, or 3 (got {})", self.depth));
+        }
+        validate_text_field(&self.title, "toc.title", 200)?;
+        Ok(())
+    }
+}
+
+/// Validates a short metadata/typography string: rejects NUL bytes and unbounded lengths
+/// that would break PDF page layout or title-page rendering.
+pub fn validate_text_field(value: &str, field: &str, max_chars: usize) -> Result<(), String> {
+    if value.contains('\0') {
+        return Err(format!("{field} must not contain NUL bytes"));
+    }
+    let count = value.chars().count();
+    if count > max_chars {
+        return Err(format!(
+            "{field} exceeds maximum length of {max_chars} characters (got {count})"
+        ));
+    }
+    Ok(())
+}
+
+/// User-supplied chapter-initial / drop-cap mechanism (no bundled ornament bloat).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DropCapStyle {
+    #[default]
+    None,
+    /// Typographic drop-cap rendered with either the body font or a user-supplied display font.
+    Typographic {
+        #[serde(default)]
+        #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+        font_family: Option<String>,
+        #[serde(default = "default_drop_cap_lines")]
+        #[cfg_attr(feature = "schemars", schemars(range(min = 2, max = 5)))]
+        lines: u8,
+        #[serde(default = "default_drop_cap_gap")]
+        gap_mm: f64,
+    },
+    /// User-supplied woodcut/historiated initial images mapped by uppercase letter (`A`..`Z`).
+    WoodcutImages {
+        #[cfg_attr(feature = "ts-rs", ts(type = "Record<string, AssetId>"))]
+        assets_by_letter: BTreeMap<char, AssetId>,
+        #[serde(default = "default_drop_cap_lines")]
+        #[cfg_attr(feature = "schemars", schemars(range(min = 2, max = 5)))]
+        lines: u8,
+        #[serde(default = "default_drop_cap_gap")]
+        gap_mm: f64,
+    },
+}
+
+impl DropCapStyle {
+    /// Normalizes `WoodcutImages` letter keys to uppercase so lowercase inputs like `'a'`
+    /// match chapter opening initials reliably.
+    pub fn normalize_keys(&mut self) {
+        if let DropCapStyle::WoodcutImages {
+            assets_by_letter, ..
+        } = self
+        {
+            let mut normalized = BTreeMap::new();
+            for (ch, aid) in std::mem::take(assets_by_letter) {
+                let upper = ch.to_uppercase().next().unwrap_or(ch);
+                if ch == upper || !normalized.contains_key(&upper) {
+                    normalized.insert(upper, aid);
+                }
+            }
+            *assets_by_letter = normalized;
+        }
+    }
+}
+
+fn default_drop_cap_lines() -> u8 {
+    3
+}
+
+fn default_drop_cap_gap() -> f64 {
+    2.0
+}
+
+/// Reversible per-chapter typography nudges (e.g. pulling back a 2-line trailing page).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct ChapterOverride {
+    #[serde(default)]
+    pub leading_delta_pt: f64,
+    #[serde(default)]
+    pub tracking_em: f64,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub drop_cap_asset: Option<AssetId>,
+}
+
+/// Print-oriented image placement & B&W laser prep specification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ImagePlacement {
+    #[default]
+    Inline,
+    FullPagePlate,
+    Hidden,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct ImageSpec {
+    #[serde(default)]
+    pub placement: ImagePlacement,
+    /// Convert to 8-bit grayscale for crisp B&W laser printing.
+    #[serde(default)]
+    pub grayscale: bool,
+    /// Linear contrast multiplier (`1.0` = unchanged, `> 1.0` = punchier black/white).
+    #[serde(default = "default_one_f64")]
+    pub contrast: f64,
+    /// Brightness offset in `[-1.0, 1.0]` (`0.0` = unchanged).
+    #[serde(default)]
+    pub brightness: f64,
+    /// Width percentage of body column for `Inline` placement (default `85.0`).
+    #[serde(default = "default_width_percent")]
+    pub width_percent: f64,
+    /// When true (default), inline images are never upscaled below 150 DPI (prevents tiny logos
+    /// or icons from blowing up to 85% column width). Automatically disabled when `width_percent`
+    /// is explicitly set via `configure_image` unless specified.
+    #[serde(default = "default_true")]
+    pub cap_to_natural_size: bool,
+    #[serde(default)]
+    pub caption_override: Option<String>,
+}
+
+fn default_one_f64() -> f64 {
+    1.0
+}
+
+fn default_width_percent() -> f64 {
+    85.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_chapter_top_space() -> f64 {
+    14.0
+}
+
+fn default_chapter_break_space() -> f64 {
+    12.0
+}
+
+fn default_scene_break_height_mm() -> f64 {
+    10.0
+}
+
+/// Deserializes an explicit JSON `null` as `Some(None)` while omitted keys remain `None`,
+/// allowing partial patch structs to distinguish "leave unchanged" from "clear to null".
+pub(crate) fn deserialize_double_option<'de, T, D>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+/// Partial patch for `configure_image` so updating one field (e.g. `brightness`)
+/// preserves unrelated fields (e.g. `grayscale`, `width_percent`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct ImageSpecPatch {
+    pub placement: Option<ImagePlacement>,
+    pub grayscale: Option<bool>,
+    /// Linear contrast multiplier (`1.0` = unchanged, `>1.0` = punchier B&W; `0.1..=5.0`).
+    pub contrast: Option<f64>,
+    /// Brightness offset (`-1.0..=1.0`).
+    pub brightness: Option<f64>,
+    /// Inline width percentage of text column (`5..=100`; default `85`).
+    pub width_percent: Option<f64>,
+    /// Cap inline images so small logos are not upscaled below ~150 DPI (auto-disabled if `width_percent` is set explicitly).
+    pub cap_to_natural_size: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
+    pub caption_override: Option<Option<String>>,
+}
+
+impl ImageSpec {
+    pub fn apply_patch(&mut self, patch: ImageSpecPatch) {
+        if let Some(v) = patch.placement {
+            self.placement = v;
+        }
+        if let Some(v) = patch.grayscale {
+            self.grayscale = v;
+        }
+        if let Some(v) = patch.contrast {
+            self.contrast = v;
+        }
+        if let Some(v) = patch.brightness {
+            self.brightness = v;
+        }
+        if let Some(v) = patch.width_percent {
+            self.width_percent = v;
+            if patch.cap_to_natural_size.is_none() {
+                self.cap_to_natural_size = false;
+            }
+        }
+        if let Some(v) = patch.cap_to_natural_size {
+            self.cap_to_natural_size = v;
+        }
+        if let Some(v) = patch.caption_override {
+            self.caption_override = v;
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.width_percent.is_finite() || !(5.0..=100.0).contains(&self.width_percent) {
+            return Err(format!(
+                "image width_percent must be between 5 and 100 (got {})",
+                self.width_percent
+            ));
+        }
+        if !self.contrast.is_finite() || !(0.1..=5.0).contains(&self.contrast) {
+            return Err(format!(
+                "image contrast must be between 0.1 and 5.0 (got {})",
+                self.contrast
+            ));
+        }
+        if !self.brightness.is_finite() || !(-1.0..=1.0).contains(&self.brightness) {
+            return Err(format!(
+                "image brightness must be between -1.0 and 1.0 (got {})",
+                self.brightness
+            ));
+        }
+        if let Some(ref cap) = self.caption_override {
+            validate_text_field(cap, "caption_override", 500)?;
+        }
+        Ok(())
+    }
+}
+
+impl Default for ImageSpec {
+    fn default() -> Self {
+        Self {
+            placement: ImagePlacement::Inline,
+            grayscale: false,
+            contrast: 1.0,
+            brightness: 0.0,
+            width_percent: 85.0,
+            cap_to_natural_size: true,
+            caption_override: None,
+        }
+    }
+}
+
+/// Craft-first physical typography specification (defaults to A5 trim for A4 folio binding).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct LayoutSpec {
+    pub trim_width_mm: f64,
+    pub trim_height_mm: f64,
+    pub margin_inner_mm: f64,
+    pub margin_outer_mm: f64,
+    pub margin_top_mm: f64,
+    pub margin_bottom_mm: f64,
+    pub font_family: String,
+    pub font_size_pt: f64,
+    pub leading_pt: f64,
+    pub indent_em: f64,
+    #[serde(default)]
+    pub text_direction: TextDirection,
+    #[serde(default)]
+    pub page_direction: PageDirection,
+    #[serde(default)]
+    pub chapter_start: ChapterStart,
+    #[serde(default = "default_chapter_break_space")]
+    pub chapter_break_space_mm: f64,
+    #[serde(default = "default_chapter_top_space")]
+    pub chapter_top_space_mm: f64,
+    #[serde(default)]
+    pub chapter_heading_style: ChapterHeadingStyle,
+    #[serde(default = "default_true")]
+    pub include_title_page: bool,
+    #[serde(default = "default_true")]
+    pub justify: bool,
+    #[serde(default = "default_true")]
+    pub hyphenate: bool,
+    #[serde(default = "default_true")]
+    pub widow_orphan_control: bool,
+    #[serde(default = "default_true")]
+    pub running_headers: bool,
+    #[serde(default)]
+    pub folio_position: FolioPosition,
+    pub scene_break_glyph: String,
+    /// Optional custom fleuron / ornament image asset for scene breaks.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub scene_break_asset: Option<AssetId>,
+    /// Target height in mm for custom scene-break ornament images (default `10.0`, range `4.0..=35.0`).
+    #[serde(default = "default_scene_break_height_mm")]
+    pub scene_break_height_mm: f64,
+    /// Optional external full-page artwork replacing the auto-generated typographic Title page.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub title_page_asset: Option<AssetId>,
+    /// Optional external full-page artwork replacing specific Book/Part/Volume half-title divider pages.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts-rs", ts(type = "Record<string, AssetId>"))]
+    pub divider_page_assets: BTreeMap<NodeId, AssetId>,
+    /// Append a closing / End-of-Volume page after the final chapter (default `false`).
+    #[serde(default)]
+    pub include_end_page: bool,
+    /// Optional heading for the End-of-Volume page (defaults to `End of <subtitle>` or `End of <title>`).
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub end_page_title: Option<String>,
+    /// Optional secondary line / colophon note for the End-of-Volume page.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub end_page_subtitle: Option<String>,
+    /// Optional external full-page artwork replacing the typographic End-of-Volume page.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub end_page_asset: Option<AssetId>,
+    pub drop_cap: DropCapStyle,
+    #[cfg_attr(feature = "ts-rs", ts(type = "Record<string, ChapterOverride>"))]
+    pub chapter_overrides: BTreeMap<NodeId, ChapterOverride>,
+    /// Per-block indices wrapped in Typst `block(sticky: true)` to keep a paragraph, heading,
+    /// or scene break attached to the following block (manual widow/orphan fine-tuning).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts-rs", ts(type = "Record<string, Array<number>>"))]
+    pub keep_with_next_blocks: BTreeMap<NodeId, BTreeSet<usize>>,
+}
+
+impl LayoutSpec {
+    pub fn validate(
+        &self,
+        work_assets: Option<&AssetStore>,
+        custom_assets: Option<&AssetStore>,
+    ) -> Result<(), String> {
+        if !self.trim_width_mm.is_finite() || !(50.0..=500.0).contains(&self.trim_width_mm) {
+            return Err(format!(
+                "trim_width_mm must be between 50 and 500 mm (got {})",
+                self.trim_width_mm
+            ));
+        }
+        if !self.trim_height_mm.is_finite() || !(50.0..=600.0).contains(&self.trim_height_mm) {
+            return Err(format!(
+                "trim_height_mm must be between 50 and 600 mm (got {})",
+                self.trim_height_mm
+            ));
+        }
+        for (name, val) in [
+            ("margin_inner_mm", self.margin_inner_mm),
+            ("margin_outer_mm", self.margin_outer_mm),
+            ("margin_top_mm", self.margin_top_mm),
+            ("margin_bottom_mm", self.margin_bottom_mm),
+        ] {
+            if !val.is_finite() || val < 0.0 {
+                return Err(format!("{name} must be finite and >= 0 (got {val})"));
+            }
+        }
+        if self.margin_inner_mm + self.margin_outer_mm > self.trim_width_mm - 20.0 {
+            return Err(format!(
+                "horizontal margins ({} + {} mm) leave less than 20 mm text width on {} mm trim",
+                self.margin_inner_mm, self.margin_outer_mm, self.trim_width_mm
+            ));
+        }
+        if self.margin_top_mm + self.margin_bottom_mm > self.trim_height_mm - 20.0 {
+            return Err(format!(
+                "vertical margins ({} + {} mm) leave less than 20 mm text height on {} mm trim",
+                self.margin_top_mm, self.margin_bottom_mm, self.trim_height_mm
+            ));
+        }
+        if !self.font_size_pt.is_finite() || !(4.0..=72.0).contains(&self.font_size_pt) {
+            return Err(format!(
+                "font_size_pt must be between 4 and 72 pt (got {})",
+                self.font_size_pt
+            ));
+        }
+        if !self.leading_pt.is_finite()
+            || self.leading_pt < self.font_size_pt
+            || self.leading_pt > self.font_size_pt * 4.0
+        {
+            return Err(format!(
+                "leading_pt ({}) must be between font_size_pt ({}) and 4x font_size_pt",
+                self.leading_pt, self.font_size_pt
+            ));
+        }
+        if !self.indent_em.is_finite() || !(0.0..=10.0).contains(&self.indent_em) {
+            return Err(format!(
+                "indent_em must be between 0 and 10 em (got {})",
+                self.indent_em
+            ));
+        }
+        if !self.chapter_break_space_mm.is_finite()
+            || !(0.0..=100.0).contains(&self.chapter_break_space_mm)
+        {
+            return Err(format!(
+                "chapter_break_space_mm must be between 0 and 100 mm (got {})",
+                self.chapter_break_space_mm
+            ));
+        }
+        if !self.chapter_top_space_mm.is_finite()
+            || !(0.0..=120.0).contains(&self.chapter_top_space_mm)
+        {
+            return Err(format!(
+                "chapter_top_space_mm must be between 0 and 120 mm (got {})",
+                self.chapter_top_space_mm
+            ));
+        }
+        validate_text_field(&self.font_family, "font_family", 160)?;
+        validate_text_field(&self.scene_break_glyph, "scene_break_glyph", 64)?;
+        if !self.scene_break_height_mm.is_finite()
+            || !(4.0..=35.0).contains(&self.scene_break_height_mm)
+        {
+            return Err(format!(
+                "scene_break_height_mm must be between 4 and 35 mm (got {})",
+                self.scene_break_height_mm
+            ));
+        }
+        if let Some(ref end_t) = self.end_page_title {
+            validate_text_field(end_t, "end_page_title", 300)?;
+        }
+        if let Some(ref end_sub) = self.end_page_subtitle {
+            validate_text_field(end_sub, "end_page_subtitle", 500)?;
+        }
+        let asset_exists = |aid: &AssetId| -> bool {
+            work_assets.is_some_and(|s| s.get(aid).is_some())
+                || custom_assets.is_some_and(|s| s.get(aid).is_some())
+        };
+        if let Some(ref aid) = self.scene_break_asset
+            && (work_assets.is_some() || custom_assets.is_some())
+            && !asset_exists(aid)
+        {
+            return Err(format!(
+                "scene_break_asset '{}' not found in project",
+                aid.0
+            ));
+        }
+        if let Some(ref aid) = self.title_page_asset
+            && (work_assets.is_some() || custom_assets.is_some())
+            && !asset_exists(aid)
+        {
+            return Err(format!("title_page_asset '{}' not found in project", aid.0));
+        }
+        if let Some(ref aid) = self.end_page_asset
+            && (work_assets.is_some() || custom_assets.is_some())
+            && !asset_exists(aid)
+        {
+            return Err(format!("end_page_asset '{}' not found in project", aid.0));
+        }
+        if work_assets.is_some() || custom_assets.is_some() {
+            for (nid, aid) in &self.divider_page_assets {
+                if !asset_exists(aid) {
+                    return Err(format!(
+                        "divider_page_assets[{}] asset '{}' not found in project",
+                        nid.0, aid.0
+                    ));
+                }
+            }
+        }
+        match &self.drop_cap {
+            DropCapStyle::None => {}
+            DropCapStyle::Typographic {
+                font_family,
+                lines,
+                gap_mm,
+            } => {
+                if let Some(f) = font_family {
+                    validate_text_field(f, "drop_cap.font_family", 160)?;
+                }
+                if !(2..=5).contains(lines) {
+                    return Err(format!(
+                        "drop_cap.lines must be between 2 and 5 (got {lines})"
+                    ));
+                }
+                if !gap_mm.is_finite() || !(0.0..=20.0).contains(gap_mm) {
+                    return Err(format!(
+                        "drop_cap.gap_mm must be between 0 and 20 mm (got {gap_mm})"
+                    ));
+                }
+            }
+            DropCapStyle::WoodcutImages {
+                assets_by_letter,
+                lines,
+                gap_mm,
+            } => {
+                if !(2..=5).contains(lines) {
+                    return Err(format!(
+                        "drop_cap.lines must be between 2 and 5 (got {lines})"
+                    ));
+                }
+                if !gap_mm.is_finite() || !(0.0..=20.0).contains(gap_mm) {
+                    return Err(format!(
+                        "drop_cap.gap_mm must be between 0 and 20 mm (got {gap_mm})"
+                    ));
+                }
+                if work_assets.is_some() || custom_assets.is_some() {
+                    for (ch, aid) in assets_by_letter {
+                        if !asset_exists(aid) {
+                            return Err(format!(
+                                "drop_cap woodcut asset '{}' for letter '{ch}' not found in project",
+                                aid.0
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for (nid, ov) in &self.chapter_overrides {
+            if !ov.leading_delta_pt.is_finite() || !(-4.0..=4.0).contains(&ov.leading_delta_pt) {
+                return Err(format!(
+                    "chapter_overrides[{}].leading_delta_pt must be between -4 and 4 pt (got {})",
+                    nid.0, ov.leading_delta_pt
+                ));
+            }
+            if !ov.tracking_em.is_finite() || !(-0.1..=0.2).contains(&ov.tracking_em) {
+                return Err(format!(
+                    "chapter_overrides[{}].tracking_em must be between -0.1 and 0.2 em (got {})",
+                    nid.0, ov.tracking_em
+                ));
+            }
+            if let Some(ref aid) = ov.drop_cap_asset
+                && (work_assets.is_some() || custom_assets.is_some())
+                && !asset_exists(aid)
+            {
+                return Err(format!(
+                    "chapter_overrides[{}].drop_cap_asset '{}' not found in project",
+                    nid.0, aid.0
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Default for LayoutSpec {
+    fn default() -> Self {
+        Self {
+            trim_width_mm: 148.0,
+            trim_height_mm: 210.0,
+            margin_inner_mm: 18.0,
+            margin_outer_mm: 14.0,
+            margin_top_mm: 16.0,
+            margin_bottom_mm: 18.0,
+            font_family: "Liberation Serif".to_string(),
+            font_size_pt: 10.0,
+            leading_pt: 13.5,
+            indent_em: 1.2,
+            text_direction: TextDirection::Ltr,
+            page_direction: PageDirection::Ltr,
+            chapter_start: ChapterStart::Recto,
+            chapter_break_space_mm: default_chapter_break_space(),
+            chapter_top_space_mm: default_chapter_top_space(),
+            chapter_heading_style: ChapterHeadingStyle::Centered,
+            include_title_page: true,
+            justify: true,
+            hyphenate: true,
+            widow_orphan_control: true,
+            running_headers: true,
+            folio_position: FolioPosition::BottomCenter,
+            scene_break_glyph: "* * *".to_string(),
+            scene_break_asset: None,
+            scene_break_height_mm: default_scene_break_height_mm(),
+            title_page_asset: None,
+            divider_page_assets: BTreeMap::new(),
+            include_end_page: false,
+            end_page_title: None,
+            end_page_subtitle: None,
+            end_page_asset: None,
+            drop_cap: DropCapStyle::None,
+            chapter_overrides: BTreeMap::new(),
+            keep_with_next_blocks: BTreeMap::new(),
+        }
+    }
+}

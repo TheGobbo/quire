@@ -1,0 +1,1076 @@
+//! Layer 2 typed command bus for `QuireSession`.
+//!
+//! Centralizes request validation, dispatch, and typed outputs so MCP (`quire mcp` /
+//! `quire serve`), HTTP REST routes, and tests share one authoritative command boundary.
+
+use serde::{Deserialize, Serialize};
+
+use crate::diagnostics::{BookDiagnostics, StructuredWarning, classify_warnings};
+use crate::edit::{
+    ChapterView, EditBlockResult, ReplaceOptions, ReplaceReport, SampleWindow, SmartRule,
+    SmartTypographyOptions, TypographyCleanReport,
+};
+use crate::error::SessionError;
+use crate::images::ImageDiagnostic;
+use crate::impose::{
+    ImposedResult, ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSpec,
+    preview_imposition,
+};
+use crate::model::{AssetId, ImageSpec, ImageSpecPatch, NodeId, NodeKind};
+use crate::session::{
+    ImpositionPatch, NudgeReport, QuireSession, RedoReport, StructureReport, TypographyPatch,
+    UndoReport, VolumeSettingsView,
+};
+use crate::structure::{PhysicalSplitSpec, VolumeEstimate};
+use crate::trace::DiagnosticBundle;
+use crate::typeset::{ChapterPreview, MemoryProfile, PreviewFormat};
+
+fn default_tree_limit() -> usize {
+    50
+}
+
+pub fn default_volume_id() -> u32 {
+    1
+}
+
+fn default_read_limit() -> usize {
+    40
+}
+
+fn default_max_leading_delta_pt() -> f64 {
+    0.5
+}
+
+fn default_max_tracking_em() -> f64 {
+    0.01
+}
+
+pub fn default_preview_max_pages() -> usize {
+    4
+}
+
+pub fn default_one_usize() -> usize {
+    1
+}
+
+fn reject_some(action_or_mode: &str, fields: &[(&str, bool)]) -> Result<(), SessionError> {
+    let unexpected: Vec<&str> = fields
+        .iter()
+        .filter_map(|(name, is_some)| is_some.then_some(*name))
+        .collect();
+    if !unexpected.is_empty() {
+        return Err(SessionError::InvalidInput(format!(
+            "unexpected argument(s) for {action_or_mode}: {}",
+            unexpected.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+fn require_positive_volume_id(volume_id: u32) -> Result<u32, SessionError> {
+    if volume_id == 0 {
+        return Err(SessionError::InvalidInput(
+            "invalid 'volume_id': must be >= 1".into(),
+        ));
+    }
+    Ok(volume_id)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct EmptyArgs {}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct InspectStructureArgs {
+    #[serde(default)]
+    pub tree_offset: usize,
+    #[serde(default = "default_tree_limit")]
+    pub tree_limit: usize,
+}
+
+impl Default for InspectStructureArgs {
+    fn default() -> Self {
+        Self {
+            tree_offset: 0,
+            tree_limit: default_tree_limit(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct GetVolumeSettingsArgs {
+    #[serde(default = "default_volume_id")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
+    pub volume_id: u32,
+}
+
+impl Default for GetVolumeSettingsArgs {
+    fn default() -> Self {
+        Self { volume_id: 1 }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum OrganizeLiteraryAction {
+    Group,
+    Ungroup,
+    Update,
+}
+
+#[derive(Debug, Clone)]
+pub enum OrganizeLiteraryCommand {
+    Group {
+        kind: NodeKind,
+        title: String,
+        member_ids: Vec<NodeId>,
+    },
+    Ungroup {
+        node_id: NodeId,
+    },
+    Update {
+        node_id: NodeId,
+        title: Option<String>,
+        kind: Option<NodeKind>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SplitMode {
+    #[default]
+    Explicit,
+    Auto,
+}
+
+#[derive(Debug, Clone)]
+pub enum PhysicalSplitsCommand {
+    Explicit {
+        splits: Vec<PhysicalSplitSpec>,
+    },
+    Auto {
+        node_ids: Option<Vec<NodeId>>,
+        target_pages: usize,
+        title_prefix: Option<String>,
+        subtitle_pattern: Option<String>,
+        respect_containers: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ToggleNodeExcludedArgs {
+    /// Literary node ID to exclude from (or restore into) physical print volumes.
+    pub node_id: NodeId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ReadChapterArgs {
+    pub node_id: NodeId,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default = "default_read_limit")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 200)))]
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum EditTextAction {
+    EditBlock,
+    DeleteBlock,
+    DeleteBlocks,
+    Replace,
+    SmartTypography,
+}
+
+#[derive(Debug, Clone)]
+pub enum EditTextCommand {
+    EditBlock {
+        node_id: NodeId,
+        block_index: usize,
+        new_text: String,
+    },
+    DeleteBlock {
+        node_id: NodeId,
+        block_index: usize,
+    },
+    DeleteBlocks {
+        node_id: NodeId,
+        block_indices: Vec<usize>,
+    },
+    Replace {
+        scope_node_ids: Option<Vec<NodeId>>,
+        find: String,
+        replace: String,
+        options: ReplaceOptions,
+        dry_run: bool,
+    },
+    SmartTypography {
+        scope_node_ids: Option<Vec<NodeId>>,
+        options: SmartTypographyOptions,
+        dry_run: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct InspectImagesArgs {
+    #[serde(default = "default_volume_id")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
+    pub volume_id: u32,
+}
+
+impl Default for InspectImagesArgs {
+    fn default() -> Self {
+        Self { volume_id: 1 }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ConfigureImageArgs {
+    pub asset_id: AssetId,
+    pub spec: ImageSpecPatch,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SetTypographyArgs {
+    #[serde(default = "default_volume_id")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
+    pub volume_id: u32,
+    #[serde(default)]
+    pub patch: TypographyPatch,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SetImpositionArgs {
+    #[serde(default = "default_volume_id")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
+    pub volume_id: u32,
+    #[serde(default)]
+    pub patch: ImpositionPatch,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PreviewImpositionArgs {
+    pub spec: ImpositionSpec,
+    #[serde(default)]
+    pub query: ImpositionPreviewQuery,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct NudgeTrailingPagesArgs {
+    #[serde(default = "default_volume_id")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
+    pub volume_id: u32,
+    #[serde(default = "default_max_leading_delta_pt")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 3.0)))]
+    pub max_leading_delta_pt: f64,
+    #[serde(default = "default_max_tracking_em")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 0.05)))]
+    pub max_tracking_em: f64,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+impl Default for NudgeTrailingPagesArgs {
+    fn default() -> Self {
+        Self {
+            volume_id: 1,
+            max_leading_delta_pt: default_max_leading_delta_pt(),
+            max_tracking_em: default_max_tracking_em(),
+            dry_run: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PreviewChapterArgs {
+    #[serde(default = "default_volume_id")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
+    pub volume_id: u32,
+    /// Optional chapter `node_id` (defaults to the first chapter in the volume).
+    #[serde(default)]
+    pub node_id: Option<NodeId>,
+    #[serde(default = "default_preview_max_pages")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = 20)))]
+    pub max_pages: usize,
+    /// Zero-based starting page offset for sliding-window browsing through longer chapters.
+    #[serde(default)]
+    pub page_offset: usize,
+    /// Allow previewing an excluded/unassigned chapter using the volume's typography settings.
+    #[serde(default)]
+    pub allow_unassigned: bool,
+    #[serde(default)]
+    pub format: PreviewFormat,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct CompileBookArgs {
+    #[serde(default = "default_volume_id")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
+    pub volume_id: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ImposePdfArgs {
+    #[serde(default = "default_volume_id")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
+    pub volume_id: u32,
+    /// Optional 1-based signature number to export just that signature while keeping global page numbers and collation step.
+    #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
+    pub signature_index: Option<usize>,
+    /// Export every individual signature as separate PDFs bundled into one `.zip` archive.
+    #[serde(default)]
+    pub all_signatures_zip: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ExportTestPrintArgs {
+    #[serde(default = "default_volume_id")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
+    pub volume_id: u32,
+    /// Optional chapter `node_id` for EPUB test prints (defaults to the first chapter in the volume).
+    #[serde(default)]
+    pub node_id: Option<NodeId>,
+    /// 1-based starting page to sample (default: `1`).
+    #[serde(default = "default_one_usize")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
+    pub page: usize,
+    /// If `true`, impose a 1-sheet physical sample using the volume's imposition settings; if `false`, emit a 2-page reading spread.
+    #[serde(default)]
+    pub imposed_sheet: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct GenerateCalibrationSheetArgs {
+    #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
+    pub volume_id: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SetMemoryProfileArgs {
+    /// Memory vs. speed profile (`low_memory`, `balanced`, or `fast`).
+    pub profile: MemoryProfile,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SetCompileLimitArgs {
+    /// Estimated page ceiling override: `null` resets to profile default, `0` disables the ceiling (at user's own risk), or a positive integer raises the cap.
+    #[serde(default)]
+    pub max_pages: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct GetTracesArgs {
+    /// Clear the ring buffer after returning the report.
+    #[serde(default)]
+    pub clear: bool,
+}
+
+/// Flat helper payload used by MCP clients for `organize_literary`, validated into `OrganizeLiteraryCommand`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct OrganizeLiteraryMcpArgs {
+    pub action: OrganizeLiteraryAction,
+    #[serde(default)]
+    pub kind: Option<NodeKind>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub member_ids: Option<Vec<NodeId>>,
+    #[serde(default)]
+    pub node_id: Option<NodeId>,
+}
+
+impl TryFrom<OrganizeLiteraryMcpArgs> for OrganizeLiteraryCommand {
+    type Error = SessionError;
+
+    fn try_from(args: OrganizeLiteraryMcpArgs) -> Result<Self, Self::Error> {
+        match args.action {
+            OrganizeLiteraryAction::Group => {
+                reject_some("action 'group'", &[("node_id", args.node_id.is_some())])?;
+                let kind = args.kind.ok_or_else(|| {
+                    SessionError::InvalidInput("missing required field 'kind'".into())
+                })?;
+                let title = args.title.ok_or_else(|| {
+                    SessionError::InvalidInput("missing required string field 'title'".into())
+                })?;
+                let member_ids = args.member_ids.ok_or_else(|| {
+                    SessionError::InvalidInput("missing required field 'member_ids'".into())
+                })?;
+                Ok(Self::Group {
+                    kind,
+                    title,
+                    member_ids,
+                })
+            }
+            OrganizeLiteraryAction::Ungroup => {
+                reject_some(
+                    "action 'ungroup'",
+                    &[
+                        ("kind", args.kind.is_some()),
+                        ("title", args.title.is_some()),
+                        ("member_ids", args.member_ids.is_some()),
+                    ],
+                )?;
+                let node_id = args.node_id.ok_or_else(|| {
+                    SessionError::InvalidInput("missing required integer field 'node_id'".into())
+                })?;
+                Ok(Self::Ungroup { node_id })
+            }
+            OrganizeLiteraryAction::Update => {
+                reject_some(
+                    "action 'update'",
+                    &[("member_ids", args.member_ids.is_some())],
+                )?;
+                let node_id = args.node_id.ok_or_else(|| {
+                    SessionError::InvalidInput("missing required integer field 'node_id'".into())
+                })?;
+                Ok(Self::Update {
+                    node_id,
+                    title: args.title,
+                    kind: args.kind,
+                })
+            }
+        }
+    }
+}
+
+/// Flat helper payload used by MCP clients for `set_physical_splits`, validated into `PhysicalSplitsCommand`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SetPhysicalSplitsMcpArgs {
+    #[serde(default)]
+    pub mode: SplitMode,
+    #[serde(default)]
+    pub splits: Option<Vec<PhysicalSplitSpec>>,
+    /// Optional list of node or container IDs to split (`mode='auto'` only; omitted keeps currently included chapters).
+    #[serde(default)]
+    pub node_ids: Option<Vec<NodeId>>,
+    /// Target estimated pages per physical volume in `mode='auto'` (default: `300`, range `24..=1200`).
+    #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 24, max = 1200)))]
+    pub target_pages: Option<usize>,
+    /// Base title for generated volumes in `mode='auto'` (defaults to book title).
+    #[serde(default)]
+    pub title_prefix: Option<String>,
+    /// Subtitle template supporting `{n}`, `{total}`, and `{volume}` placeholders (default: `"Book {n}"`).
+    #[serde(default)]
+    pub subtitle_pattern: Option<String>,
+    /// Keep top-level Part/Volume containers intact when auto-splitting (default: `false`).
+    #[serde(default)]
+    pub respect_containers: Option<bool>,
+}
+
+impl TryFrom<SetPhysicalSplitsMcpArgs> for PhysicalSplitsCommand {
+    type Error = SessionError;
+
+    fn try_from(args: SetPhysicalSplitsMcpArgs) -> Result<Self, Self::Error> {
+        match args.mode {
+            SplitMode::Explicit => {
+                if args.node_ids.is_some() {
+                    return Err(SessionError::InvalidInput(
+                        "mode 'explicit' expects 'splits: [{ title, node_ids }]' (pass mode: 'auto' to auto-split top-level 'node_ids')"
+                            .into(),
+                    ));
+                }
+                reject_some(
+                    "mode 'explicit'",
+                    &[
+                        ("target_pages", args.target_pages.is_some()),
+                        ("title_prefix", args.title_prefix.is_some()),
+                        ("subtitle_pattern", args.subtitle_pattern.is_some()),
+                        ("respect_containers", args.respect_containers.is_some()),
+                    ],
+                )?;
+                let splits = args.splits.ok_or_else(|| {
+                    SessionError::InvalidInput("missing required field 'splits'".into())
+                })?;
+                Ok(Self::Explicit { splits })
+            }
+            SplitMode::Auto => {
+                reject_some("mode 'auto'", &[("splits", args.splits.is_some())])?;
+                Ok(Self::Auto {
+                    node_ids: args.node_ids,
+                    target_pages: args.target_pages.unwrap_or(300),
+                    title_prefix: args.title_prefix,
+                    subtitle_pattern: args.subtitle_pattern,
+                    respect_containers: args.respect_containers.unwrap_or(false),
+                })
+            }
+        }
+    }
+}
+
+/// Flat helper payload used by MCP clients for `edit_text`, validated into `EditTextCommand`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct EditTextMcpArgs {
+    pub action: EditTextAction,
+    #[serde(default)]
+    pub node_id: Option<NodeId>,
+    #[serde(default)]
+    pub block_index: Option<usize>,
+    /// Block indices for atomic multi-block deletion (`delete_blocks`).
+    #[serde(default)]
+    pub block_indices: Option<Vec<usize>>,
+    #[serde(default)]
+    pub new_text: Option<String>,
+    /// Optional node or container IDs to scope `replace` / `smart_typography`.
+    #[serde(default)]
+    pub scope_node_ids: Option<Vec<NodeId>>,
+    #[serde(default)]
+    pub find: Option<String>,
+    #[serde(default)]
+    pub replace: Option<String>,
+    /// Case-sensitive `replace` matching (default: `true`).
+    #[serde(default)]
+    pub case_sensitive: Option<bool>,
+    /// Match `replace` only where the find text does not continue a word on either edge (default: `false`).
+    #[serde(default)]
+    pub whole_word: Option<bool>,
+    /// Also apply `replace` to chapter/node titles (default: `false`).
+    #[serde(default)]
+    pub include_titles: Option<bool>,
+    /// `smart_typography` rules to run (omit for all).
+    #[serde(default)]
+    pub rules: Option<Vec<SmartRule>>,
+    /// Which changed items to return as samples (default: first 20 of the scope).
+    #[serde(default)]
+    pub samples: Option<SampleWindow>,
+    /// Preview `replace` or `smart_typography` diffs without modifying text (default: `false`).
+    #[serde(default)]
+    pub dry_run: Option<bool>,
+}
+
+impl TryFrom<EditTextMcpArgs> for EditTextCommand {
+    type Error = SessionError;
+
+    fn try_from(args: EditTextMcpArgs) -> Result<Self, Self::Error> {
+        match args.action {
+            EditTextAction::EditBlock => {
+                reject_some(
+                    "action 'edit_block'",
+                    &[
+                        ("block_indices", args.block_indices.is_some()),
+                        ("scope_node_ids", args.scope_node_ids.is_some()),
+                        ("find", args.find.is_some()),
+                        ("replace", args.replace.is_some()),
+                        ("case_sensitive", args.case_sensitive.is_some()),
+                        ("whole_word", args.whole_word.is_some()),
+                        ("include_titles", args.include_titles.is_some()),
+                        ("rules", args.rules.is_some()),
+                        ("samples", args.samples.is_some()),
+                        ("dry_run", args.dry_run.is_some()),
+                    ],
+                )?;
+                let node_id = args.node_id.ok_or_else(|| {
+                    SessionError::InvalidInput("missing required integer field 'node_id'".into())
+                })?;
+                let block_index = args.block_index.ok_or_else(|| {
+                    SessionError::InvalidInput(
+                        "missing required integer field 'block_index'".into(),
+                    )
+                })?;
+                let new_text = args.new_text.ok_or_else(|| {
+                    SessionError::InvalidInput("missing required string field 'new_text'".into())
+                })?;
+                Ok(Self::EditBlock {
+                    node_id,
+                    block_index,
+                    new_text,
+                })
+            }
+            EditTextAction::DeleteBlock => {
+                reject_some(
+                    "action 'delete_block'",
+                    &[
+                        ("block_indices", args.block_indices.is_some()),
+                        ("new_text", args.new_text.is_some()),
+                        ("scope_node_ids", args.scope_node_ids.is_some()),
+                        ("find", args.find.is_some()),
+                        ("replace", args.replace.is_some()),
+                        ("case_sensitive", args.case_sensitive.is_some()),
+                        ("whole_word", args.whole_word.is_some()),
+                        ("include_titles", args.include_titles.is_some()),
+                        ("rules", args.rules.is_some()),
+                        ("samples", args.samples.is_some()),
+                        ("dry_run", args.dry_run.is_some()),
+                    ],
+                )?;
+                let node_id = args.node_id.ok_or_else(|| {
+                    SessionError::InvalidInput("missing required integer field 'node_id'".into())
+                })?;
+                let block_index = args.block_index.ok_or_else(|| {
+                    SessionError::InvalidInput(
+                        "missing required integer field 'block_index'".into(),
+                    )
+                })?;
+                Ok(Self::DeleteBlock {
+                    node_id,
+                    block_index,
+                })
+            }
+            EditTextAction::DeleteBlocks => {
+                reject_some(
+                    "action 'delete_blocks'",
+                    &[
+                        ("block_index", args.block_index.is_some()),
+                        ("new_text", args.new_text.is_some()),
+                        ("scope_node_ids", args.scope_node_ids.is_some()),
+                        ("find", args.find.is_some()),
+                        ("replace", args.replace.is_some()),
+                        ("case_sensitive", args.case_sensitive.is_some()),
+                        ("whole_word", args.whole_word.is_some()),
+                        ("include_titles", args.include_titles.is_some()),
+                        ("rules", args.rules.is_some()),
+                        ("samples", args.samples.is_some()),
+                        ("dry_run", args.dry_run.is_some()),
+                    ],
+                )?;
+                let node_id = args.node_id.ok_or_else(|| {
+                    SessionError::InvalidInput("missing required integer field 'node_id'".into())
+                })?;
+                let block_indices = args.block_indices.ok_or_else(|| {
+                    SessionError::InvalidInput("missing required field 'block_indices'".into())
+                })?;
+                Ok(Self::DeleteBlocks {
+                    node_id,
+                    block_indices,
+                })
+            }
+            EditTextAction::Replace => {
+                reject_some(
+                    "action 'replace'",
+                    &[
+                        ("node_id", args.node_id.is_some()),
+                        ("block_index", args.block_index.is_some()),
+                        ("block_indices", args.block_indices.is_some()),
+                        ("new_text", args.new_text.is_some()),
+                        ("rules", args.rules.is_some()),
+                    ],
+                )?;
+                let find = args.find.ok_or_else(|| {
+                    SessionError::InvalidInput("missing required string field 'find'".into())
+                })?;
+                let replace = args.replace.ok_or_else(|| {
+                    SessionError::InvalidInput("missing required string field 'replace'".into())
+                })?;
+                Ok(Self::Replace {
+                    scope_node_ids: args.scope_node_ids,
+                    find,
+                    replace,
+                    options: ReplaceOptions {
+                        case_sensitive: args.case_sensitive.unwrap_or(true),
+                        include_titles: args.include_titles.unwrap_or(false),
+                        whole_word: args.whole_word.unwrap_or(false),
+                        samples: args.samples.unwrap_or_default(),
+                    },
+                    dry_run: args.dry_run.unwrap_or(false),
+                })
+            }
+            EditTextAction::SmartTypography => {
+                reject_some(
+                    "action 'smart_typography'",
+                    &[
+                        ("node_id", args.node_id.is_some()),
+                        ("block_index", args.block_index.is_some()),
+                        ("block_indices", args.block_indices.is_some()),
+                        ("new_text", args.new_text.is_some()),
+                        ("find", args.find.is_some()),
+                        ("replace", args.replace.is_some()),
+                        ("case_sensitive", args.case_sensitive.is_some()),
+                        ("whole_word", args.whole_word.is_some()),
+                        ("include_titles", args.include_titles.is_some()),
+                    ],
+                )?;
+                Ok(Self::SmartTypography {
+                    scope_node_ids: args.scope_node_ids,
+                    options: SmartTypographyOptions {
+                        rules: args.rules,
+                        samples: args.samples.unwrap_or_default(),
+                    },
+                    dry_run: args.dry_run.unwrap_or(false),
+                })
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToggleExcludeReport {
+    pub node_id: NodeId,
+    pub excluded: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryProfileReport {
+    pub profile: MemoryProfile,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompileLimitReport {
+    pub max_pages: Option<usize>,
+    pub effective_max_pages: Option<usize>,
+    pub effective_max_words: Option<usize>,
+}
+
+/// Complete typed Layer 2 command enum executed by `QuireSession::execute`.
+#[derive(Debug, Clone)]
+pub enum CoreCommand {
+    InspectStructure(InspectStructureArgs),
+    GetVolumeSettings(GetVolumeSettingsArgs),
+    OrganizeLiterary(OrganizeLiteraryCommand),
+    SetPhysicalSplits(PhysicalSplitsCommand),
+    ToggleNodeExcluded(ToggleNodeExcludedArgs),
+    ReadChapter(ReadChapterArgs),
+    EditText(EditTextCommand),
+    Undo,
+    Redo,
+    InspectImages(InspectImagesArgs),
+    ConfigureImage(ConfigureImageArgs),
+    SetTypography(Box<SetTypographyArgs>),
+    SetImposition(Box<SetImpositionArgs>),
+    NudgeTrailingPages(NudgeTrailingPagesArgs),
+    PreviewChapter(PreviewChapterArgs),
+    CompileBook(CompileBookArgs),
+    ImposePdf(ImposePdfArgs),
+    ExportTestPrint(ExportTestPrintArgs),
+    GenerateCalibrationSheet(GenerateCalibrationSheetArgs),
+    SetMemoryProfile(SetMemoryProfileArgs),
+    SetCompileLimit(SetCompileLimitArgs),
+    GetTraces(GetTracesArgs),
+}
+
+/// Typed result payload returned by `QuireSession::execute`.
+pub enum CoreOutput {
+    Structure(StructureReport),
+    VolumeSettings(Box<VolumeSettingsView>),
+    LiteraryGrouped {
+        created_node_id: NodeId,
+    },
+    LiteraryUngrouped {
+        node_id: NodeId,
+        restored_children: usize,
+    },
+    LiteraryUpdated {
+        node_id: NodeId,
+    },
+    PhysicalSplits(Vec<VolumeEstimate>),
+    ToggleExcluded(ToggleExcludeReport),
+    Chapter(ChapterView),
+    BlockEdited(EditBlockResult),
+    BlockDeleted,
+    BlocksDeleted {
+        deleted: usize,
+    },
+    TextReplaced(ReplaceReport),
+    SmartTypography(TypographyCleanReport),
+    Undone(UndoReport),
+    Redone(RedoReport),
+    Images(Vec<ImageDiagnostic>),
+    ImageConfigured {
+        asset_id: AssetId,
+        spec: ImageSpec,
+    },
+    Nudged(NudgeReport),
+    ChapterPreview(ChapterPreview),
+    BookCompiled(BookDiagnostics),
+    ImposedPdf {
+        imposed: ImposedResult,
+        structured_warnings: Vec<StructuredWarning>,
+    },
+    ImposedSignaturesZip {
+        zip_bytes: Vec<u8>,
+        signature_count: usize,
+    },
+    TestPrintPdf {
+        pdf_bytes: Vec<u8>,
+    },
+    CalibrationSheetPdf {
+        pdf_bytes: Vec<u8>,
+    },
+    MemoryProfileSet(MemoryProfileReport),
+    CompileLimitSet(CompileLimitReport),
+    Traces(DiagnosticBundle),
+}
+
+/// Executes a stateless imposition geometry preview with full validation.
+pub fn execute_preview_imposition(
+    args: &PreviewImpositionArgs,
+) -> Result<ImpositionPreviewResult, SessionError> {
+    preview_imposition(&args.spec, &args.query).map_err(SessionError::InvalidInput)
+}
+
+impl QuireSession {
+    /// Executes a typed Layer 2 command against this session, validating arguments and returning
+    /// a strongly typed `CoreOutput`.
+    pub fn execute(&mut self, cmd: CoreCommand) -> Result<CoreOutput, SessionError> {
+        match cmd {
+            CoreCommand::InspectStructure(args) => Ok(CoreOutput::Structure(
+                self.inspect_structure(args.tree_offset, args.tree_limit)?,
+            )),
+            CoreCommand::GetVolumeSettings(args) => {
+                let vid = require_positive_volume_id(args.volume_id)?;
+                Ok(CoreOutput::VolumeSettings(Box::new(
+                    self.get_volume_settings(vid)?,
+                )))
+            }
+            CoreCommand::OrganizeLiterary(sub) => match sub {
+                OrganizeLiteraryCommand::Group {
+                    kind,
+                    title,
+                    member_ids,
+                } => {
+                    let created_node_id = self.group_literary(kind, title, &member_ids)?;
+                    Ok(CoreOutput::LiteraryGrouped { created_node_id })
+                }
+                OrganizeLiteraryCommand::Ungroup { node_id } => {
+                    let restored_children = self.ungroup_literary(node_id)?;
+                    Ok(CoreOutput::LiteraryUngrouped {
+                        node_id,
+                        restored_children,
+                    })
+                }
+                OrganizeLiteraryCommand::Update {
+                    node_id,
+                    title,
+                    kind,
+                } => {
+                    self.update_node(node_id, title, kind)?;
+                    Ok(CoreOutput::LiteraryUpdated { node_id })
+                }
+            },
+            CoreCommand::SetPhysicalSplits(sub) => match sub {
+                PhysicalSplitsCommand::Explicit { splits } => Ok(CoreOutput::PhysicalSplits(
+                    self.set_physical_splits(splits)?,
+                )),
+                PhysicalSplitsCommand::Auto {
+                    node_ids,
+                    target_pages,
+                    title_prefix,
+                    subtitle_pattern,
+                    respect_containers,
+                } => Ok(CoreOutput::PhysicalSplits(self.auto_split_volumes(
+                    node_ids,
+                    target_pages,
+                    title_prefix.as_deref(),
+                    subtitle_pattern.as_deref(),
+                    respect_containers,
+                )?)),
+            },
+            CoreCommand::ToggleNodeExcluded(args) => {
+                let excluded = self.toggle_node_excluded(args.node_id)?;
+                Ok(CoreOutput::ToggleExcluded(ToggleExcludeReport {
+                    node_id: args.node_id,
+                    excluded,
+                }))
+            }
+            CoreCommand::ReadChapter(args) => Ok(CoreOutput::Chapter(self.read_chapter(
+                args.node_id,
+                args.offset,
+                args.limit,
+            )?)),
+            CoreCommand::EditText(sub) => match sub {
+                EditTextCommand::EditBlock {
+                    node_id,
+                    block_index,
+                    new_text,
+                } => Ok(CoreOutput::BlockEdited(self.edit_block(
+                    node_id,
+                    block_index,
+                    new_text,
+                )?)),
+                EditTextCommand::DeleteBlock {
+                    node_id,
+                    block_index,
+                } => {
+                    self.delete_block(node_id, block_index)?;
+                    Ok(CoreOutput::BlockDeleted)
+                }
+                EditTextCommand::DeleteBlocks {
+                    node_id,
+                    block_indices,
+                } => {
+                    let deleted = self.delete_blocks(node_id, &block_indices)?;
+                    Ok(CoreOutput::BlocksDeleted { deleted })
+                }
+                EditTextCommand::Replace {
+                    scope_node_ids,
+                    find,
+                    replace,
+                    options,
+                    dry_run,
+                } => Ok(CoreOutput::TextReplaced(self.replace_text_with(
+                    scope_node_ids.as_deref(),
+                    &find,
+                    &replace,
+                    &options,
+                    dry_run,
+                )?)),
+                EditTextCommand::SmartTypography {
+                    scope_node_ids,
+                    options,
+                    dry_run,
+                } => Ok(CoreOutput::SmartTypography(
+                    self.apply_smart_typography_with(scope_node_ids.as_deref(), dry_run, &options)?,
+                )),
+            },
+            CoreCommand::Undo => Ok(CoreOutput::Undone(self.undo()?)),
+            CoreCommand::Redo => Ok(CoreOutput::Redone(self.redo()?)),
+            CoreCommand::InspectImages(args) => {
+                let vid = require_positive_volume_id(args.volume_id)?;
+                Ok(CoreOutput::Images(self.inspect_images(vid)?))
+            }
+            CoreCommand::ConfigureImage(args) => {
+                let spec = self.configure_image(args.asset_id.clone(), args.spec)?;
+                Ok(CoreOutput::ImageConfigured {
+                    asset_id: args.asset_id,
+                    spec,
+                })
+            }
+            CoreCommand::SetTypography(args) => {
+                let vid = require_positive_volume_id(args.volume_id)?;
+                Ok(CoreOutput::VolumeSettings(Box::new(
+                    self.set_typography(vid, args.patch)?,
+                )))
+            }
+            CoreCommand::SetImposition(args) => {
+                let vid = require_positive_volume_id(args.volume_id)?;
+                Ok(CoreOutput::VolumeSettings(Box::new(
+                    self.set_imposition(vid, args.patch)?,
+                )))
+            }
+            CoreCommand::NudgeTrailingPages(args) => {
+                let vid = require_positive_volume_id(args.volume_id)?;
+                Ok(CoreOutput::Nudged(self.nudge_trailing_pages(
+                    vid,
+                    args.max_leading_delta_pt,
+                    args.max_tracking_em,
+                    args.dry_run,
+                )?))
+            }
+            CoreCommand::PreviewChapter(args) => {
+                let vid = require_positive_volume_id(args.volume_id)?;
+                Ok(CoreOutput::ChapterPreview(self.preview_chapter_window(
+                    vid,
+                    args.node_id,
+                    args.max_pages,
+                    args.page_offset,
+                    args.allow_unassigned,
+                    args.format,
+                )?))
+            }
+            CoreCommand::CompileBook(args) => {
+                let vid = require_positive_volume_id(args.volume_id)?;
+                Ok(CoreOutput::BookCompiled(self.compile_and_inspect(vid)?))
+            }
+            CoreCommand::ImposePdf(args) => {
+                let vid = require_positive_volume_id(args.volume_id)?;
+                if args.signature_index == Some(0) {
+                    return Err(SessionError::InvalidInput(
+                        "signature_index must be >= 1".into(),
+                    ));
+                }
+                if args.all_signatures_zip && args.signature_index.is_some() {
+                    return Err(SessionError::InvalidInput(
+                        "cannot combine all_signatures_zip with signature_index".into(),
+                    ));
+                }
+                if args.all_signatures_zip {
+                    let (zip_bytes, signature_count) = self.export_all_signatures_zip(vid)?;
+                    Ok(CoreOutput::ImposedSignaturesZip {
+                        zip_bytes,
+                        signature_count,
+                    })
+                } else {
+                    let imposed = self.impose_volume_signature(vid, args.signature_index)?;
+                    let structured_warnings = classify_warnings(&imposed.warnings);
+                    Ok(CoreOutput::ImposedPdf {
+                        imposed,
+                        structured_warnings,
+                    })
+                }
+            }
+            CoreCommand::ExportTestPrint(args) => {
+                let vid = require_positive_volume_id(args.volume_id)?;
+                let pdf_bytes =
+                    self.export_test_print_pdf(vid, args.node_id, args.page, args.imposed_sheet)?;
+                Ok(CoreOutput::TestPrintPdf { pdf_bytes })
+            }
+            CoreCommand::GenerateCalibrationSheet(args) => {
+                if let Some(vid) = args.volume_id {
+                    require_positive_volume_id(vid)?;
+                }
+                let pdf_bytes = self.generate_calibration_sheet(args.volume_id)?;
+                Ok(CoreOutput::CalibrationSheetPdf { pdf_bytes })
+            }
+            CoreCommand::SetMemoryProfile(args) => {
+                self.set_memory_profile(args.profile);
+                Ok(CoreOutput::MemoryProfileSet(MemoryProfileReport {
+                    profile: args.profile,
+                }))
+            }
+            CoreCommand::SetCompileLimit(args) => {
+                self.set_max_compile_pages_override(args.max_pages);
+                let (eff_words, eff_pages) = self.effective_compile_limits_info();
+                Ok(CoreOutput::CompileLimitSet(CompileLimitReport {
+                    max_pages: args.max_pages,
+                    effective_max_pages: (eff_pages != usize::MAX).then_some(eff_pages),
+                    effective_max_words: (eff_words != usize::MAX).then_some(eff_words),
+                }))
+            }
+            CoreCommand::GetTraces(args) => {
+                let bundle = self.export_trace_report();
+                if args.clear {
+                    self.clear_traces();
+                }
+                Ok(CoreOutput::Traces(bundle))
+            }
+        }
+    }
+}

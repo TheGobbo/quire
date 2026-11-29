@@ -5,7 +5,7 @@ CARGO_PROFILE_FLAG := $(if $(filter 1 true yes,$(DEV)),,--release)
 BIN := target/$(if $(filter 1 true yes,$(DEV)),debug,release)/quire
 ARGS ?=
 
-.PHONY: help install wasm front back native build all serve serve-lan serve-web dev-web check check-rust check-web e2e e2e-record report
+.PHONY: help install wasm front back native build all serve serve-lan serve-web dev-web ts-bindings check check-rust check-web e2e e2e-record report
 
 help: ## Show available build, serve, and test targets
 	@awk 'BEGIN {FS = ":.*##"; printf "\n\033[1mQuire Makefile\033[0m\n\n"} \
@@ -50,10 +50,15 @@ serve-web: front ## Serve the Browser WASM web bundle (landing page, /studio, /d
 dev-web: web/node_modules ## Run Vite dev server for Studio frontend
 	cd web && pnpm dev
 
-check-rust: ## Run Rust fmt check, clippy (-D warnings), tests, and wasm32 check
+ts-bindings: ## Regenerate TypeScript contracts in web/src/client/generated/core.ts from quire-core
+	QUIRE_UPDATE_TS_BINDINGS=1 cargo test -p quire-core --features ts-rs --test ts_bindings
+
+check-rust: ## Run Rust fmt check, clippy (-D warnings), tests, TS contract check, and wasm32 check
 	cargo fmt --all -- --check
 	cargo clippy --all --workspace --all-targets -- -D warnings
+	cargo clippy -p quire-core --features ts-rs,schemars --all-targets -- -D warnings
 	cargo test --all --workspace
+	cargo test -p quire-core --features ts-rs --test ts_bindings
 	cargo check --target wasm32-unknown-unknown -p quire-wasm
 
 check-web: web/node_modules ## Run TypeScript typecheck and ESLint

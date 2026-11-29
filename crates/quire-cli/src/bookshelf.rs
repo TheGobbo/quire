@@ -68,12 +68,12 @@ pub(crate) fn save_to_bookshelf_in(
     let (source_kind, page_count, title, authors, volume_count, total_words) = {
         let p = session.project().map_err(|e| format_error_chain(&e))?;
         (
-            p.source_kind,
-            p.pdf_source.as_ref().map(|info| info.page_count),
-            p.work.metadata.title.clone(),
-            p.work.metadata.authors.clone(),
+            p.source_kind(),
+            p.pdf_source().map(|info| info.page_count),
+            p.title().to_string(),
+            p.authors().to_vec(),
             p.volumes.len(),
-            p.work.total_words(),
+            p.work().map_or(0, |w| w.total_words()),
         )
     };
 

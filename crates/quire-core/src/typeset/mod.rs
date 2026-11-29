@@ -1,0 +1,970 @@
+pub mod fonts;
+pub mod markup;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::num::NonZeroUsize;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use typst::foundations::Smart;
+use typst::layout::PageRanges;
+use typst::utils::LazyHash;
+use typst::{Library, LibraryExt};
+use typst_layout::PagedDocument;
+use typst_pdf::PdfOptions;
+use typst_svg::SvgOptions;
+
+use crate::diagnostics::{BookDiagnostics, analyze_document, detect_line_overflows};
+use crate::impose::ImpositionSpec;
+use crate::model::{AssetId, AssetStore, ImageSpec, LiteraryNode, NodeId, PhysicalBook, Work};
+
+pub use fonts::FontRegistry;
+use fonts::{QuireWorld, collect_content_warnings};
+pub use markup::{PreparedAsset, generate_typst_source};
+use markup::{
+    collect_book_needed_assets, collect_needed_assets, emit_divider_page,
+    generate_typst_source_with_options, prepare_virtual_assets,
+};
+
+/// Default pre-compile single-volume word ceiling for Balanced / Fast profiles.
+pub const MAX_COMPILE_WORDS: usize = 450_000;
+/// Default pre-compile estimated single-volume page ceiling for Balanced / Fast profiles.
+pub const MAX_COMPILE_EST_PAGES: usize = 1_500;
+/// Hard post-layout page cap protecting both native servers and the 4 GiB wasm32 heap
+/// against pathological layout combinations that bypass pre-compile heuristics.
+pub const MAX_ACTUAL_COMPILE_PAGES: usize = 2_200;
+const LOW_MEMORY_MAX_ACTUAL_COMPILE_PAGES: usize = 750;
+const MAX_PREVIEW_WORDS: usize = 25_000;
+const MAX_PREVIEW_BLOCKS: usize = 500;
+
+/// User-configurable memory vs. speed profile for typesetting and layout caching.
+///
+/// - `LowMemory`: tighter single-volume ceiling (~500 est. / 750 actual pages) and aggressive
+///   cache eviction after every compile/preview so low-RAM laptops and mobile browsers avoid OOM.
+/// - `Balanced` (default): standard ~1,500 est. / 2,200 actual page ceiling with full cache eviction
+///   between compiles so RAM stays flat across long sessions.
+/// - `Fast`: keeps recent Typst `comemo` memoization frames alive across incremental edits for
+///   faster re-previews and re-compiles at higher peak memory usage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryProfile {
+    LowMemory,
+    #[default]
+    Balanced,
+    Fast,
+}
+
+impl MemoryProfile {
+    pub fn from_str_opt(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "low_memory" | "low-memory" | "low" => Some(Self::LowMemory),
+            "balanced" | "default" => Some(Self::Balanced),
+            "fast" | "high_memory" | "high" => Some(Self::Fast),
+            _ => None,
+        }
+    }
+
+    pub fn max_compile_words(self) -> usize {
+        match self {
+            Self::LowMemory => 150_000,
+            Self::Balanced | Self::Fast => MAX_COMPILE_WORDS,
+        }
+    }
+
+    pub fn max_compile_est_pages(self) -> usize {
+        match self {
+            Self::LowMemory => 500,
+            Self::Balanced | Self::Fast => MAX_COMPILE_EST_PAGES,
+        }
+    }
+
+    pub fn max_actual_compile_pages(self) -> usize {
+        match self {
+            Self::LowMemory => LOW_MEMORY_MAX_ACTUAL_COMPILE_PAGES,
+            Self::Balanced | Self::Fast => MAX_ACTUAL_COMPILE_PAGES,
+        }
+    }
+
+    pub fn evict_typst_cache(self) {
+        match self {
+            Self::LowMemory | Self::Balanced => comemo::evict(0),
+            Self::Fast => comemo::evict(10),
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum TypesetError {
+    #[error("no fonts loaded in font registry")]
+    NoFonts,
+    #[error("typst compile failed: {0}")]
+    Compile(String),
+    #[error("typst pdf export failed: {0}")]
+    PdfExport(String),
+    #[error(
+        "compiled volume exceeds hard page ceiling ({pages} pages > {max_pages} max); split into smaller physical volumes or increase trim / reduce font size"
+    )]
+    PageLimitExceeded { pages: usize, max_pages: usize },
+}
+
+/// Evicts Typst's process-global `comemo` memoization cache so compiled frames do not
+/// accumulate unboundedly across native HTTP sessions or exhaust wasm32's 4 GiB memory space.
+pub fn evict_typst_cache() {
+    comemo::evict(0);
+}
+
+/// Builds a reusable Typst standard library handle so sessions avoid
+/// re-initializing the stdlib on every compile or chapter preview.
+pub fn new_library() -> LazyHash<Library> {
+    LazyHash::new(Library::default())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewFormat {
+    #[default]
+    Svg,
+    Pdf,
+}
+
+/// Fast single-chapter preview rendered with the active volume's exact typography settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct ChapterPreview {
+    pub node_id: NodeId,
+    pub title: String,
+    pub format: PreviewFormat,
+    /// Zero-based starting page offset of this preview window within the chapter.
+    #[serde(default)]
+    pub page_offset: usize,
+    pub total_chapter_pages: usize,
+    pub rendered_pages: usize,
+    /// `true` when the chapter has more pages past this window or was truncated to fit preview budgets.
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub svgs: Vec<String>,
+    #[serde(skip)]
+    pub pdf_bytes: Option<Vec<u8>>,
+    pub warnings: Vec<String>,
+}
+
+/// Result of compiling a single physical book through Typst.
+#[derive(Clone)]
+pub struct CompiledBook {
+    pub pdf_bytes: Vec<u8>,
+    pub diagnostics: BookDiagnostics,
+    pub warnings: Vec<String>,
+    pub typst_compile_pages: usize,
+}
+
+/// Options controlling full-book compilation (reused Typst library, memory/speed profile,
+/// optional page-cap override, and containers continued from earlier physical volumes).
+pub struct CompileOptions<'a> {
+    pub library: &'a LazyHash<Library>,
+    pub memory_profile: MemoryProfile,
+    /// `Some(0)` disables the actual-page ceiling; `Some(n)` overrides it; `None` uses the profile default.
+    pub max_actual_pages_override: Option<usize>,
+    /// Literary containers opened in an earlier physical volume whose half-title divider is suppressed here.
+    pub continued_containers: &'a BTreeSet<NodeId>,
+}
+
+/// Compiles a `PhysicalBook` directly via embedded Rust `typst`, extracts exact
+/// layout diagnostics from the `PagedDocument`, and exports PDF bytes.
+pub fn compile_book(
+    work: &Work,
+    book: &PhysicalBook,
+    fonts: &FontRegistry,
+    extra_assets: &AssetStore,
+    imposition: &ImpositionSpec,
+) -> Result<CompiledBook, TypesetError> {
+    let library = new_library();
+    let continued = BTreeSet::new();
+    compile_book_with_options(
+        work,
+        book,
+        fonts,
+        extra_assets,
+        &BTreeMap::new(),
+        imposition,
+        &CompileOptions {
+            library: &library,
+            memory_profile: MemoryProfile::Balanced,
+            max_actual_pages_override: None,
+            continued_containers: &continued,
+        },
+    )
+}
+
+/// Fast single-chapter sliding-window preview starting at 0-based `page_offset`
+/// and honoring the caller's `MemoryProfile` cache policy.
+#[allow(clippy::too_many_arguments)]
+pub fn preview_chapter_window(
+    work: &Work,
+    book: &PhysicalBook,
+    node: &LiteraryNode,
+    fonts: &FontRegistry,
+    library: &LazyHash<Library>,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    max_pages: usize,
+    page_offset: usize,
+    format: PreviewFormat,
+    memory_profile: MemoryProfile,
+) -> Result<ChapterPreview, TypesetError> {
+    if fonts.face_count() == 0 {
+        return Err(TypesetError::NoFonts);
+    }
+
+    let mut preview_layout = book.layout.clone();
+    preview_layout.include_title_page = false;
+
+    let preview_book = PhysicalBook {
+        id: book.id,
+        title: book.title.clone(),
+        subtitle: book.subtitle.clone(),
+        author_line: book.author_line.clone(),
+        node_ids: vec![node.id],
+        toc: Default::default(),
+        layout: preview_layout,
+        imposition: book.imposition.clone(),
+        paper_caliper_mm: book.paper_caliper_mm,
+    };
+
+    // Guard against giant monolithic single-chapter EPUBs (e.g. a 2.7M-word XHTML) so
+    // `preview_chapter` never OOMs, while preserving exact stable page counts for normal
+    // chapters (up to MAX_PREVIEW_BLOCKS / MAX_PREVIEW_WORDS) and sliding forward cleanly
+    // when a giant chapter is browsed past its opening blocks.
+    let target_pages_clamped = max_pages.clamp(1, 20);
+    let end_target = page_offset.saturating_add(target_pages_clamped);
+    let est_full_pages = crate::structure::estimate_node_pages(node, &preview_book.layout);
+    let exceeds_single_shot_budget =
+        node.blocks.len() > MAX_PREVIEW_BLOCKS || node.word_count() > MAX_PREVIEW_WORDS;
+    let (sliced_node_owned, was_truncated, approx_page_base, stable_total_est) =
+        if exceeds_single_shot_budget {
+            let body_h_pt = ((preview_book.layout.trim_height_mm
+                - preview_book.layout.margin_top_mm
+                - preview_book.layout.margin_bottom_mm)
+                * (72.0 / 25.4))
+                .max(12.0);
+            let line_step = preview_book
+                .layout
+                .leading_pt
+                .max(preview_book.layout.font_size_pt)
+                .max(4.0);
+            let lines_per_page = (body_h_pt / line_step).max(1.0);
+            // Keep 2 pages of lead-in before `page_offset` so page breaks settle before the window.
+            let skip_pages_goal = page_offset.saturating_sub(2);
+            let skip_line_goal = skip_pages_goal as f64 * lines_per_page;
+
+            let mut start_idx = 0usize;
+            let mut skipped_lines = 0.0f64;
+            if skip_pages_goal > 0 {
+                for (i, blk) in node.blocks.iter().enumerate() {
+                    let blk_lines =
+                        crate::structure::estimate_block_lines(blk, &preview_book.layout);
+                    if skipped_lines + blk_lines > skip_line_goal {
+                        start_idx = i;
+                        break;
+                    }
+                    skipped_lines += blk_lines;
+                    start_idx = i + 1;
+                }
+                if start_idx >= node.blocks.len() {
+                    start_idx = node.blocks.len().saturating_sub(1);
+                }
+            }
+            let page_base = if start_idx == 0 {
+                0
+            } else {
+                (skipped_lines / lines_per_page).floor() as usize
+            };
+            let window_line_budget =
+                ((end_target.saturating_sub(page_base)) as f64 + 6.0) * lines_per_page;
+
+            let mut kept_blocks = Vec::new();
+            let mut acc_lines = 0.0f64;
+            let mut acc_words = 0usize;
+            for blk in &node.blocks[start_idx..] {
+                if !kept_blocks.is_empty()
+                    && (kept_blocks.len() >= MAX_PREVIEW_BLOCKS
+                        || acc_words >= MAX_PREVIEW_WORDS
+                        || (kept_blocks.len() >= 12 && acc_lines >= window_line_budget))
+                {
+                    break;
+                }
+                acc_lines += crate::structure::estimate_block_lines(blk, &preview_book.layout);
+                acc_words = acc_words.saturating_add(blk.word_count());
+                kept_blocks.push(blk.clone());
+            }
+            let truncated = start_idx > 0 || kept_blocks.len() < node.blocks.len();
+            let stable_est = (est_full_pages.ceil() as usize).max(1);
+            (
+                Some(LiteraryNode {
+                    id: node.id,
+                    kind: node.kind,
+                    title: node.title.clone(),
+                    blocks: kept_blocks,
+                    children: Vec::new(),
+                }),
+                truncated,
+                page_base,
+                Some(stable_est),
+            )
+        } else {
+            (None, false, 0, None)
+        };
+    let effective_node = sliced_node_owned.as_ref().unwrap_or(node);
+
+    let needed = collect_needed_assets(effective_node, &preview_book.layout);
+    let (virtual_files, prepared_assets, bad_assets) =
+        prepare_virtual_assets(&work.assets, extra_assets, image_overrides, Some(&needed));
+
+    // Never spend preview pages on outer Volume/Part half-title dividers; preview the chapter itself.
+    let markup = generate_typst_source_with_options(
+        work,
+        &preview_book,
+        &[effective_node],
+        &prepared_assets,
+        image_overrides,
+        false,
+        Some(fonts),
+        &BTreeSet::new(),
+    );
+    let world = QuireWorld::new(library, markup, fonts, virtual_files);
+    let warned = typst::compile::<PagedDocument>(&world);
+    let mut warnings = collect_content_warnings(
+        work,
+        &preview_book,
+        &[effective_node],
+        false,
+        fonts,
+        image_overrides,
+        &bad_assets,
+    );
+    if was_truncated {
+        warnings.push(format!(
+            "chapter exceeded preview budget and was truncated to its opening {} blocks for fast preview",
+            effective_node.blocks.len()
+        ));
+    }
+    let mut seen_typst_warnings = HashSet::new();
+    for w in warned.warnings {
+        let msg = w.message.to_string();
+        if seen_typst_warnings.insert(msg.clone()) {
+            warnings.push(msg);
+        }
+    }
+    let document = match warned.output {
+        Ok(doc) => doc,
+        Err(errs) => {
+            evict_typst_cache();
+            let joined = errs
+                .into_iter()
+                .map(|e| e.message.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Err(TypesetError::Compile(joined));
+        }
+    };
+
+    detect_line_overflows(&document, &preview_book.layout, &mut warnings);
+
+    let slice_pages = document.pages().len();
+    let total_chapter_pages = stable_total_est
+        .map(|est| est.max(approx_page_base.saturating_add(slice_pages)))
+        .unwrap_or(slice_pages);
+    let local_offset = if slice_pages == 0 {
+        0
+    } else {
+        page_offset
+            .saturating_sub(approx_page_base)
+            .min(slice_pages.saturating_sub(1))
+    };
+    let effective_offset = approx_page_base.saturating_add(local_offset);
+    let remaining = slice_pages.saturating_sub(local_offset);
+    let limit = target_pages_clamped.min(remaining.max(1));
+
+    let res = match format {
+        PreviewFormat::Svg => {
+            let opts = SvgOptions::default();
+            let pages: Vec<String> = document
+                .pages()
+                .iter()
+                .skip(local_offset)
+                .take(limit)
+                .map(|page| typst_svg::svg(page, &opts))
+                .collect();
+            let count = pages.len();
+            Ok((pages, None, count))
+        }
+        PreviewFormat::Pdf => {
+            let start_1 = NonZeroUsize::new(local_offset + 1);
+            let end_1 = NonZeroUsize::new((local_offset + limit).min(slice_pages.max(1)));
+            let pdf_options = PdfOptions {
+                ident: Smart::Auto,
+                creator: Smart::Custom(Some(format!("Quire {}", crate::model::QUIRE_VERSION))),
+                page_ranges: Some(PageRanges::new(vec![start_1..=end_1])),
+                tagged: false,
+                ..PdfOptions::default()
+            };
+            typst_pdf::pdf(&document, &pdf_options)
+                .map(|bytes| (Vec::new(), Some(bytes), remaining.min(limit)))
+                .map_err(|errs| {
+                    let joined = errs
+                        .into_iter()
+                        .map(|e| e.message.to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    TypesetError::PdfExport(joined)
+                })
+        }
+    };
+    drop(document);
+    memory_profile.evict_typst_cache();
+    let (svgs, pdf_bytes, rendered_pages) = res?;
+
+    Ok(ChapterPreview {
+        node_id: node.id,
+        title: node.title.clone(),
+        format,
+        page_offset: effective_offset,
+        total_chapter_pages,
+        rendered_pages,
+        truncated: was_truncated
+            || effective_offset.saturating_add(rendered_pages) < total_chapter_pages,
+        svgs,
+        pdf_bytes,
+        warnings,
+    })
+}
+
+/// Fast single-page preview of a literary container's printed half-title divider page
+/// (Book / Part / Volume), honoring custom `divider_page_assets` when configured.
+#[allow(clippy::too_many_arguments)]
+pub fn preview_divider_page(
+    work: &Work,
+    book: &PhysicalBook,
+    container: &LiteraryNode,
+    fonts: &FontRegistry,
+    library: &LazyHash<Library>,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    format: PreviewFormat,
+    memory_profile: MemoryProfile,
+) -> Result<ChapterPreview, TypesetError> {
+    if fonts.face_count() == 0 {
+        return Err(TypesetError::NoFonts);
+    }
+    let mut preview_layout = book.layout.clone();
+    preview_layout.include_title_page = false;
+    preview_layout.include_end_page = false;
+    let preview_book = PhysicalBook {
+        id: book.id,
+        title: book.title.clone(),
+        subtitle: book.subtitle.clone(),
+        author_line: book.author_line.clone(),
+        node_ids: vec![container.id],
+        toc: Default::default(),
+        layout: preview_layout,
+        imposition: book.imposition.clone(),
+        paper_caliper_mm: book.paper_caliper_mm,
+    };
+
+    let mut needed = HashSet::new();
+    if let Some(aid) = preview_book.layout.divider_page_assets.get(&container.id) {
+        needed.insert(aid.clone());
+    }
+    let (virtual_files, prepared_assets, bad_assets) =
+        prepare_virtual_assets(&work.assets, extra_assets, image_overrides, Some(&needed));
+
+    let depth = (work.ancestor_containers(container.id).len() + 1).min(2);
+    let mut markup = generate_typst_source_with_options(
+        work,
+        &preview_book,
+        &[],
+        &prepared_assets,
+        image_overrides,
+        false,
+        Some(fonts),
+        &BTreeSet::new(),
+    );
+    emit_divider_page(
+        &mut markup,
+        container.id,
+        &container.title,
+        depth,
+        false,
+        &preview_book.layout,
+        &prepared_assets,
+        "",
+    );
+
+    let world = QuireWorld::new(library, markup, fonts, virtual_files);
+    let warned = typst::compile::<PagedDocument>(&world);
+    let mut warnings = Vec::new();
+    if let Some(aid) = preview_book.layout.divider_page_assets.get(&container.id)
+        && let Some(reason) = bad_assets.get(aid)
+    {
+        warnings.push(format!(
+            "unreadable divider_page_asset '{}' ({reason}); fell back to typographic divider",
+            aid.0
+        ));
+    }
+    let mut seen_typst_warnings = HashSet::new();
+    for w in warned.warnings {
+        let msg = w.message.to_string();
+        if seen_typst_warnings.insert(msg.clone()) {
+            warnings.push(msg);
+        }
+    }
+    let document = match warned.output {
+        Ok(doc) => doc,
+        Err(errs) => {
+            evict_typst_cache();
+            let joined = errs
+                .into_iter()
+                .map(|e| e.message.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Err(TypesetError::Compile(joined));
+        }
+    };
+
+    let res = match format {
+        PreviewFormat::Svg => {
+            let opts = SvgOptions::default();
+            let pages: Vec<String> = document
+                .pages()
+                .iter()
+                .take(1)
+                .map(|page| typst_svg::svg(page, &opts))
+                .collect();
+            let count = pages.len();
+            Ok((pages, None, count))
+        }
+        PreviewFormat::Pdf => {
+            let pdf_options = PdfOptions {
+                ident: Smart::Auto,
+                creator: Smart::Custom(Some(format!("Quire {}", crate::model::QUIRE_VERSION))),
+                page_ranges: Some(PageRanges::new(vec![
+                    NonZeroUsize::new(1)..=NonZeroUsize::new(1),
+                ])),
+                tagged: false,
+                ..PdfOptions::default()
+            };
+            typst_pdf::pdf(&document, &pdf_options)
+                .map(|bytes| (Vec::new(), Some(bytes), 1))
+                .map_err(|errs| {
+                    let joined = errs
+                        .into_iter()
+                        .map(|e| e.message.to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    TypesetError::PdfExport(joined)
+                })
+        }
+    };
+    drop(document);
+    memory_profile.evict_typst_cache();
+    let (svgs, pdf_bytes, rendered_pages) = res?;
+
+    Ok(ChapterPreview {
+        node_id: container.id,
+        title: container.title.clone(),
+        format,
+        page_offset: 0,
+        total_chapter_pages: rendered_pages.max(1),
+        rendered_pages,
+        truncated: false,
+        svgs,
+        pdf_bytes,
+        warnings,
+    })
+}
+
+/// Full compilation entrypoint allowing an explicit actual-page ceiling override
+/// (`Some(0)` = unlimited; `Some(n)` = cap at `n` pages; `None` = profile default).
+/// `continued_containers` lists literary containers this book continues from an earlier
+/// volume (see `Project::containers_continued_in`); their divider pages are not repeated.
+#[allow(clippy::too_many_arguments)]
+pub fn compile_book_with_options(
+    work: &Work,
+    book: &PhysicalBook,
+    fonts: &FontRegistry,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    imposition: &ImpositionSpec,
+    options: &CompileOptions<'_>,
+) -> Result<CompiledBook, TypesetError> {
+    let (document, diagnostics, warnings) = compile_document_with_options(
+        work,
+        book,
+        fonts,
+        extra_assets,
+        image_overrides,
+        imposition,
+        options,
+    )?;
+
+    let pdf_options = PdfOptions {
+        ident: Smart::Auto,
+        creator: Smart::Custom(Some(format!("Quire {}", crate::model::QUIRE_VERSION))),
+        tagged: false,
+        ..PdfOptions::default()
+    };
+    let pdf_res = typst_pdf::pdf(&document, &pdf_options).map_err(|errs| {
+        let joined = errs
+            .into_iter()
+            .map(|e| e.message.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        TypesetError::PdfExport(joined)
+    });
+
+    let typst_compile_pages = document.pages().len();
+    drop(document);
+    options.memory_profile.evict_typst_cache();
+    let pdf_bytes = pdf_res?;
+    Ok(CompiledBook {
+        pdf_bytes,
+        diagnostics,
+        warnings,
+        typst_compile_pages,
+    })
+}
+
+/// Compiles to a Typst `PagedDocument` and runs frame diagnostics (also usable by tests to inspect
+/// exact laid-out text baselines, coordinates, and spacing directly).
+pub fn compile_document_with_library(
+    work: &Work,
+    book: &PhysicalBook,
+    fonts: &FontRegistry,
+    library: &LazyHash<Library>,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    imposition: &ImpositionSpec,
+) -> Result<(PagedDocument, BookDiagnostics, Vec<String>), TypesetError> {
+    let continued = BTreeSet::new();
+    compile_document_with_options(
+        work,
+        book,
+        fonts,
+        extra_assets,
+        image_overrides,
+        imposition,
+        &CompileOptions {
+            library,
+            memory_profile: MemoryProfile::Balanced,
+            max_actual_pages_override: None,
+            continued_containers: &continued,
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compile_document_with_options(
+    work: &Work,
+    book: &PhysicalBook,
+    fonts: &FontRegistry,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    imposition: &ImpositionSpec,
+    options: &CompileOptions<'_>,
+) -> Result<(PagedDocument, BookDiagnostics, Vec<String>), TypesetError> {
+    let library = options.library;
+    let memory_profile = options.memory_profile;
+    let max_actual_pages_override = options.max_actual_pages_override;
+    let continued_containers = options.continued_containers;
+    if fonts.face_count() == 0 {
+        return Err(TypesetError::NoFonts);
+    }
+
+    let expanded_ids = work
+        .expand_node_ids(&book.node_ids)
+        .unwrap_or_else(|_| book.node_ids.clone());
+    let mut titles_by_id: HashMap<NodeId, String> = HashMap::new();
+    let mut nodes: Vec<&LiteraryNode> = Vec::with_capacity(expanded_ids.len());
+    for id in expanded_ids {
+        if let Some(node) = work.find_node(id) {
+            titles_by_id.insert(id, node.title.clone());
+            nodes.push(node);
+        }
+    }
+
+    let needed_assets = collect_book_needed_assets(book, &nodes);
+    let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets(
+        &work.assets,
+        extra_assets,
+        image_overrides,
+        Some(&needed_assets),
+    );
+
+    let markup = generate_typst_source_with_options(
+        work,
+        book,
+        &nodes,
+        &prepared_assets,
+        image_overrides,
+        true,
+        Some(fonts),
+        continued_containers,
+    );
+    let world = QuireWorld::new(library, markup, fonts, virtual_files);
+    let warned = typst::compile::<PagedDocument>(&world);
+
+    let mut warnings = collect_content_warnings(
+        work,
+        book,
+        &nodes,
+        true,
+        fonts,
+        image_overrides,
+        &bad_assets,
+    );
+    let mut seen_typst_warnings = HashSet::new();
+    for w in warned.warnings {
+        let msg = w.message.to_string();
+        if seen_typst_warnings.insert(msg.clone()) {
+            warnings.push(msg);
+        }
+    }
+
+    let document = match warned.output {
+        Ok(doc) => doc,
+        Err(errs) => {
+            evict_typst_cache();
+            let joined = errs
+                .into_iter()
+                .map(|e| e.message.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Err(TypesetError::Compile(joined));
+        }
+    };
+
+    let max_actual_pages = match max_actual_pages_override {
+        Some(0) => usize::MAX,
+        Some(limit) => limit,
+        None => memory_profile.max_actual_compile_pages(),
+    };
+    if document.pages().len() > max_actual_pages {
+        let pages = document.pages().len();
+        drop(document);
+        evict_typst_cache();
+        return Err(TypesetError::PageLimitExceeded {
+            pages,
+            max_pages: max_actual_pages,
+        });
+    }
+
+    let diagnostics = analyze_document(
+        &document,
+        book,
+        &nodes,
+        &titles_by_id,
+        &work.assets,
+        image_overrides,
+        imposition,
+        warnings.clone(),
+    );
+    Ok((document, diagnostics, warnings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fonts::{build_font_list_expr, collect_cjk_ext_b_chars};
+    use super::*;
+    use crate::model::{Block, Inline};
+
+    #[test]
+    fn font_fallback_skips_competing_same_script_families_when_primary_covers_script() {
+        let mut reg = FontRegistry::new();
+        let loaded_serif =
+            std::fs::read("/usr/share/fonts/truetype/noto/NotoSerifThai-Regular.ttf")
+                .map(|b| reg.add_font_bytes(b))
+                .unwrap_or(0);
+        let loaded_sans = std::fs::read("/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf")
+            .or_else(|_| std::fs::read("/usr/share/fonts/truetype/noto/NotoLoopedThai-Regular.ttf"))
+            .map(|b| reg.add_font_bytes(b))
+            .unwrap_or(0);
+        let loaded_latin =
+            std::fs::read("/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf")
+                .map(|b| reg.add_font_bytes(b))
+                .unwrap_or(0);
+        if loaded_serif == 0 || loaded_sans == 0 || loaded_latin == 0 {
+            return;
+        }
+
+        // Primary covers Thai -> competing Sans/Looped Thai fallback must NOT be appended.
+        let expr_primary_thai =
+            build_font_list_expr("Noto Serif Thai", Some("th"), Some(&reg), &[]);
+        assert!(expr_primary_thai.contains("Noto Serif Thai"));
+        assert!(
+            !expr_primary_thai.contains("Noto Sans Thai")
+                && !expr_primary_thai.contains("Noto Looped Thai"),
+            "competing same-script fallback should not be appended when primary covers script: {expr_primary_thai}"
+        );
+
+        // Primary is Latin (lacks Thai) -> appends ONLY the first preferred Thai fallback, not multiple.
+        let expr_latin = build_font_list_expr("Liberation Serif", Some("th"), Some(&reg), &[]);
+        assert!(expr_latin.contains("Noto Serif Thai"));
+        assert!(
+            !expr_latin.contains("Noto Sans Thai") && !expr_latin.contains("Noto Looped Thai"),
+            "fallback list should stop after first loaded same-script family: {expr_latin}"
+        );
+    }
+
+    /// Rewrites a TrueType font's `cmap` table with a valid Format 12 subtable covering ASCII
+    /// plus CJK Unified Ideographs Extension B (`U+20000..=U+2A6DF`) so `typst::text::Font`
+    /// recognizes real Plane-2 coverage in tests without requiring external system Ext-B fonts.
+    fn patch_ttf_with_ext_b_cmap(src: &[u8]) -> Option<Vec<u8>> {
+        if src.len() < 12 {
+            return None;
+        }
+        let num_tables = u16::from_be_bytes([src[4], src[5]]) as usize;
+        if src.len() < 12 + num_tables * 16 {
+            return None;
+        }
+        let mut cmap_rec_offset = None;
+        for i in 0..num_tables {
+            let rec = 12 + i * 16;
+            if &src[rec..rec + 4] == b"cmap" {
+                cmap_rec_offset = Some(rec);
+                break;
+            }
+        }
+        let rec = cmap_rec_offset?;
+
+        // Build minimal cmap table: 1 encoding record (Platform 3, Encoding 10 = Windows UCS-4)
+        // pointing to a Format 12 subtable with 2 groups: ASCII 0x20..=0x7E and Ext-B 0x20000..=0x2A6DF.
+        let mut cmap = Vec::new();
+        cmap.extend_from_slice(&0u16.to_be_bytes()); // version
+        cmap.extend_from_slice(&1u16.to_be_bytes()); // numTables
+        cmap.extend_from_slice(&3u16.to_be_bytes()); // platformID = Windows
+        cmap.extend_from_slice(&10u16.to_be_bytes()); // encodingID = Unicode full repertoire
+        cmap.extend_from_slice(&12u32.to_be_bytes()); // subtable offset = 12
+
+        // Format 12 header (16 bytes) + 2 SequentialMapGroups (24 bytes) = 40 bytes
+        cmap.extend_from_slice(&12u16.to_be_bytes()); // format = 12
+        cmap.extend_from_slice(&0u16.to_be_bytes()); // reserved
+        cmap.extend_from_slice(&40u32.to_be_bytes()); // length
+        cmap.extend_from_slice(&0u32.to_be_bytes()); // language
+        cmap.extend_from_slice(&2u32.to_be_bytes()); // numGroups
+        // Group 1: ASCII
+        cmap.extend_from_slice(&0x0020u32.to_be_bytes());
+        cmap.extend_from_slice(&0x007Eu32.to_be_bytes());
+        cmap.extend_from_slice(&1u32.to_be_bytes());
+        // Group 2: CJK Extension B (U+20000..=U+2A6DF)
+        cmap.extend_from_slice(&0x20000u32.to_be_bytes());
+        cmap.extend_from_slice(&0x2A6DFu32.to_be_bytes());
+        cmap.extend_from_slice(&1u32.to_be_bytes());
+
+        let mut out = src.to_vec();
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let new_offset = out.len() as u32;
+        let new_len = cmap.len() as u32;
+        out.extend_from_slice(&cmap);
+        out[rec + 8..rec + 12].copy_from_slice(&new_offset.to_be_bytes());
+        out[rec + 12..rec + 16].copy_from_slice(&new_len.to_be_bytes());
+        Some(out)
+    }
+
+    #[test]
+    fn cjk_ext_b_fallback_appends_plane2_font_when_primary_lacks_ext_b() {
+        let mut reg = FontRegistry::new();
+        let Ok(latin_bytes) =
+            std::fs::read("/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf")
+        else {
+            return;
+        };
+        let Ok(dejavu_bytes) = std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf")
+        else {
+            return;
+        };
+        assert!(reg.add_font_bytes(latin_bytes) > 0);
+        let ext_b_bytes = patch_ttf_with_ext_b_cmap(&dejavu_bytes).expect("patched cmap");
+        assert!(reg.add_font_bytes(ext_b_bytes) > 0);
+
+        let has_noto_cjk = std::fs::read("/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc")
+            .map(|b| reg.add_font_bytes(b) > 0)
+            .unwrap_or(false);
+
+        assert!(!reg.family_covers_cjk_ext_b("Liberation Serif"));
+        assert!(reg.family_covers_cjk_ext_b("DejaVu Serif"));
+
+        // Non-CJK book with actual Plane-2 Ext-B glyph ('𠀀') dynamically pulls in the Ext-B family.
+        let node = LiteraryNode {
+            id: NodeId(1),
+            kind: crate::model::NodeKind::Chapter,
+            title: "Philology".into(),
+            blocks: vec![Block::Paragraph(vec![Inline::Text(
+                "Rare glyph: \u{20000} and \u{20B9F}.".into(),
+            )])],
+            children: vec![],
+        };
+        let found_ext_b = collect_cjk_ext_b_chars(&[&node]);
+        assert_eq!(found_ext_b, vec!['\u{20000}', '\u{20B9F}']);
+
+        let en_with_ext_b =
+            build_font_list_expr("Liberation Serif", Some("en"), Some(&reg), &found_ext_b);
+        assert!(
+            en_with_ext_b.contains("DejaVu Serif"),
+            "expected Ext-B covering family in fallback tuple: {en_with_ext_b}"
+        );
+
+        if has_noto_cjk {
+            // Noto Serif CJK covers U+20B9F but NOT full Ext-B (U+20000..U+2A000).
+            assert!(
+                !reg.family_covers_cjk_ext_b("Noto Serif CJK SC"),
+                "BMP Noto Serif CJK must not be mistaken for full Ext-B coverage"
+            );
+            // zh-HK prefers Noto Serif CJK HK and still appends the Ext-B fallback family.
+            let hk_expr = build_font_list_expr("Liberation Serif", Some("zh-HK"), Some(&reg), &[]);
+            assert!(
+                hk_expr.contains("Noto Serif CJK HK") && hk_expr.contains("DejaVu Serif"),
+                "zh-HK stack should prioritize Noto Serif CJK HK + Ext-B fallback: {hk_expr}"
+            );
+        }
+    }
+
+    #[test]
+    fn prepare_virtual_assets_respects_filter_and_work_asset_precedence() {
+        let mut work_assets = AssetStore::default();
+        let mut extra_assets = AssetStore::default();
+        let work_svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>"#;
+        let extra_svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="99" height="99"></svg>"#;
+
+        let shared_id = work_assets.insert("shared-fig", "image/svg+xml", work_svg.to_vec());
+        extra_assets.insert("shared-fig", "image/svg+xml", extra_svg.to_vec());
+        let unused_corrupt_id =
+            work_assets.insert("other-vol-bad", "image/png", b"not-a-valid-png".to_vec());
+        let extra_only_id = extra_assets.insert("ornament-1", "image/svg+xml", extra_svg.to_vec());
+
+        let mut filter = HashSet::new();
+        filter.insert(shared_id.clone());
+        filter.insert(extra_only_id.clone());
+
+        let (vfiles, prepared, bad) =
+            prepare_virtual_assets(&work_assets, &extra_assets, &BTreeMap::new(), Some(&filter));
+
+        assert!(
+            !bad.contains_key(&unused_corrupt_id),
+            "filtered-out assets in other volumes must not be decoded or flagged as bad"
+        );
+        assert!(prepared.contains_key(&shared_id));
+        assert!(prepared.contains_key(&extra_only_id));
+        let shared_bytes = &vfiles[&prepared[&shared_id].vpath];
+        assert_eq!(
+            shared_bytes.as_slice(),
+            work_svg,
+            "work_assets must take precedence over extra_assets, matching QuireSession::get_asset"
+        );
+    }
+}

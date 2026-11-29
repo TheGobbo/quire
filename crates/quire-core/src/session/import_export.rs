@@ -1,0 +1,493 @@
+use std::io::{Cursor, Write};
+
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+use crate::archive::{export_project_archive_with_stores, import_project_archive};
+use crate::error::SessionError;
+use crate::importer::{Importer, ImporterRegistry, SniffedSource};
+use crate::impose::{
+    ImposedResult, extract_pdf_pages, generate_calibration_sheet_pdf,
+    impose_loaded_pdf_with_options, impose_pdf_with_options, inspect_pdf, load_pdf_for_imposition,
+    parse_page_range, plan_signatures_for_document, sheet_size_slug,
+};
+use crate::model::{AssetStore, NodeId, Project, ProjectSource};
+use crate::trace::Stopwatch;
+use crate::typeset::PreviewFormat;
+
+use super::{QuireSession, StructureReport, ascii_slug, engine_imposition};
+
+impl QuireSession {
+    /// Sniffs `bytes` (and optional `filename`) through `registry`, dispatching to either
+    /// pre-typeset PDF import or the matching registered literary [`Importer`], and recording
+    /// privacy-safe (filename-free) pre-parse rejections into the trace buffer.
+    pub fn import_with_registry(
+        &mut self,
+        registry: &ImporterRegistry,
+        filename: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> Result<StructureReport, SessionError> {
+        match registry.sniff(filename, &bytes) {
+            Ok(SniffedSource::Pdf) => self.import_pdf(filename, bytes),
+            Ok(SniffedSource::Literary(imp)) => self.import_source(imp, &bytes),
+            Err(rej) => {
+                self.record_trace_error(rej.op, &SessionError::InvalidInput(rej.trace_message));
+                Err(SessionError::InvalidInput(rej.user_message))
+            }
+        }
+    }
+
+    pub fn import_source(
+        &mut self,
+        importer: &dyn Importer,
+        bytes: &[u8],
+    ) -> Result<StructureReport, SessionError> {
+        let sw = Stopwatch::start();
+        let format_id = importer.format_id();
+        let input_bytes = bytes.len();
+        let res = (|| {
+            let work = importer.import(bytes)?;
+            self.replace_project(Project::from_work(work), AssetStore::default());
+            self.inspect_structure(0, 40)
+        })();
+        self.record_result("import_source", &sw, res, |r| {
+            format!(
+                "format={format_id} input={input_bytes}B chapters={} words={} assets={}",
+                r.chapter_count, r.total_words, r.asset_count
+            )
+        })
+    }
+
+    /// Imports a pre-typeset PDF directly for signature imposition without re-typesetting.
+    pub fn import_pdf(
+        &mut self,
+        filename: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> Result<StructureReport, SessionError> {
+        let sw = Stopwatch::start();
+        let input_bytes = bytes.len();
+        let res = (|| {
+            let inspected = inspect_pdf(&bytes, filename).map_err(SessionError::PdfImport)?;
+            let project = Project::from_pdf(
+                inspected.title,
+                inspected.authors,
+                inspected.page_direction,
+                inspected.warnings,
+                inspected.info,
+                bytes,
+            );
+            self.replace_project(project, AssetStore::default());
+            self.inspect_structure(0, 40)
+        })();
+        self.record_result("import_pdf", &sw, res, |r| {
+            let (pages, w, h) = r.pdf_source.as_ref().map_or((0, 0.0, 0.0), |p| {
+                (p.page_count, p.page_width_mm, p.page_height_mm)
+            });
+            format!("input={input_bytes}B pages={pages} size={w:.1}x{h:.1}mm")
+        })
+    }
+
+    pub fn load_project_archive(&mut self, bytes: &[u8]) -> Result<StructureReport, SessionError> {
+        let sw = Stopwatch::start();
+        let input_bytes = bytes.len();
+        let res = (|| {
+            let mut project = import_project_archive(bytes)?;
+            for vol in &mut project.volumes {
+                vol.layout.drop_cap.normalize_keys();
+            }
+            if let ProjectSource::PreTypesetPdf(ref mut pdf) = project.source {
+                let inspected =
+                    inspect_pdf(&pdf.bytes, Some(&pdf.title)).map_err(SessionError::PdfImport)?;
+                pdf.info = inspected.info;
+                pdf.import_warnings = inspected.warnings;
+                if let Some(vol) = project.volumes.first()
+                    && let Some(raw_range) = vol.imposition.page_range.as_deref()
+                    && !raw_range.trim().is_empty()
+                {
+                    parse_page_range(raw_range, pdf.info.page_count)
+                        .map_err(SessionError::InvalidInput)?;
+                }
+            }
+            project.validate().map_err(SessionError::InvalidInput)?;
+            let embedded_fonts = std::mem::take(&mut project.custom_fonts);
+            self.replace_project(project, embedded_fonts);
+            self.inspect_structure(0, 40)
+        })();
+        self.record_result("load_project_archive", &sw, res, |r| {
+            format!(
+                "archive={input_bytes}B volumes={} chapters={} words={}",
+                r.volumes.len(),
+                r.chapter_count,
+                r.total_words
+            )
+        })
+    }
+
+    pub fn export_project_archive(&mut self) -> Result<Vec<u8>, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            let project = self.project()?;
+            let ref_assets = project.referenced_custom_asset_ids();
+            let mut filtered_custom_assets = AssetStore::default();
+            for (id, asset) in &project.custom_assets.items {
+                if ref_assets.contains(id) {
+                    filtered_custom_assets.insert(
+                        id.0.clone(),
+                        asset.mime.clone(),
+                        asset.bytes.clone(),
+                    );
+                }
+            }
+
+            let ref_families = project.referenced_font_families();
+            let mut embedded_fonts = AssetStore::default();
+            for (fname, entry) in self.user_fonts.iter().chain(&self.archive_fonts) {
+                if entry
+                    .families_lower
+                    .iter()
+                    .any(|fam| ref_families.contains(fam))
+                {
+                    embedded_fonts.insert(fname.clone(), entry.mime.clone(), entry.bytes.clone());
+                }
+            }
+
+            Ok(export_project_archive_with_stores(
+                project,
+                &filtered_custom_assets,
+                &embedded_fonts,
+            )?)
+        })();
+        self.record_result("export_project_archive", &sw, res, |b| {
+            format!("exported {} bytes", b.len())
+        })
+    }
+
+    pub fn compiled_pdf(&self, volume_id: u32) -> Option<&[u8]> {
+        if let Some(project) = self.project.as_ref()
+            && project.is_pdf()
+        {
+            return project.volume(volume_id).and(project.source_pdf_bytes());
+        }
+        self.compiled_cache
+            .get(&volume_id)
+            .map(|c| c.pdf_bytes.as_slice())
+    }
+
+    pub fn impose_volume(&mut self, volume_id: u32) -> Result<ImposedResult, SessionError> {
+        self.impose_volume_signature(volume_id, None)
+    }
+
+    pub fn impose_volume_signature(
+        &mut self,
+        volume_id: u32,
+        signature_index: Option<usize>,
+    ) -> Result<ImposedResult, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            let is_pdf = self.project()?.is_pdf();
+            if is_pdf {
+                let project = self.project()?;
+                let vol = project
+                    .volume(volume_id)
+                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                let imp_spec = vol.imposition.clone();
+                imp_spec.validate().map_err(SessionError::InvalidInput)?;
+                let raw_pdf = project
+                    .source_pdf_bytes()
+                    .ok_or_else(|| SessionError::InvalidInput("missing source PDF bytes".into()))?;
+                return Ok(impose_pdf_with_options(
+                    raw_pdf,
+                    &imp_spec,
+                    signature_index,
+                )?);
+            }
+
+            if !self.compiled_cache.contains_key(&volume_id) {
+                self.compile_and_inspect(volume_id)?;
+            }
+            let (imp_spec, margin_inner_mm) = {
+                let vol = self
+                    .project()?
+                    .volume(volume_id)
+                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                (
+                    engine_imposition(&vol.imposition, false),
+                    vol.layout.margin_inner_mm,
+                )
+            };
+            imp_spec.validate().map_err(SessionError::InvalidInput)?;
+            let raw_pdf = &self
+                .compiled_cache
+                .get(&volume_id)
+                .ok_or_else(|| SessionError::InvalidInput("missing compiled book in cache".into()))?
+                .pdf_bytes;
+
+            let mut imposed = impose_pdf_with_options(raw_pdf, &imp_spec, signature_index)?;
+            if imp_spec.creep_mm > 0.0 && imp_spec.creep_mm >= margin_inner_mm - 2.0 {
+                imposed.warnings.push(format!(
+                    "creep_mm ({:.1} mm) approaches or exceeds margin_inner_mm ({:.1} mm); innermost sheets are clipped at the spine fold and text near the gutter may clip",
+                    imp_spec.creep_mm, margin_inner_mm
+                ));
+            }
+            Ok(imposed)
+        })();
+        self.record_result("impose_pdf", &sw, res, |r| {
+            format!(
+                "vol={volume_id} sig={:?} sides={} sheets={} bytes={}",
+                signature_index,
+                r.output_pdf_pages,
+                r.plan.total_sheets,
+                r.pdf_bytes.len()
+            )
+        })
+    }
+
+    pub fn generate_calibration_sheet(
+        &mut self,
+        volume_id: Option<u32>,
+    ) -> Result<Vec<u8>, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            let spec = match (&self.project, volume_id) {
+                (Some(p), Some(vid)) => p
+                    .volume(vid)
+                    .ok_or(SessionError::VolumeNotFound(vid))?
+                    .imposition
+                    .clone(),
+                (None, Some(vid)) => return Err(SessionError::VolumeNotFound(vid)),
+                (Some(p), None) => p
+                    .volumes
+                    .first()
+                    .map(|v| v.imposition.clone())
+                    .unwrap_or_default(),
+                (None, None) => Default::default(),
+            };
+            spec.validate().map_err(SessionError::InvalidInput)?;
+            Ok(generate_calibration_sheet_pdf(&spec)?)
+        })();
+        self.record_result("generate_calibration_sheet", &sw, res, |b| {
+            format!("generated {} bytes (2 pages)", b.len())
+        })
+    }
+
+    /// Exports every individual signature of `volume_id` as separate zero-padded PDF files
+    /// bundled into a single uncompressed (Stored) ZIP archive for one-click batch printing.
+    pub fn export_all_signatures_zip(
+        &mut self,
+        volume_id: u32,
+    ) -> Result<(Vec<u8>, usize), SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            let is_pdf = self.project()?.is_pdf();
+            if !is_pdf && !self.compiled_cache.contains_key(&volume_id) {
+                self.compile_and_inspect(volume_id)?;
+            }
+            let (imp_spec, title_slug) = {
+                let project = self.project()?;
+                let vol = project
+                    .volume(volume_id)
+                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                let slug = ascii_slug(&vol.title);
+                (engine_imposition(&vol.imposition, is_pdf), slug)
+            };
+            imp_spec.validate().map_err(SessionError::InvalidInput)?;
+
+            let loaded = {
+                let raw_pdf: &[u8] = if is_pdf {
+                    self.project()?.source_pdf_bytes().ok_or_else(|| {
+                        SessionError::InvalidInput("missing source PDF bytes".into())
+                    })?
+                } else {
+                    self.compiled_cache
+                        .get(&volume_id)
+                        .ok_or_else(|| {
+                            SessionError::InvalidInput("missing compiled book in cache".into())
+                        })?
+                        .pdf_bytes
+                        .as_slice()
+                };
+                load_pdf_for_imposition(raw_pdf)?
+            };
+
+            let plan = plan_signatures_for_document(loaded.page_count(), &imp_spec);
+            let num_sigs = plan.sheets_per_sig.len().max(1);
+            let pad_w = num_sigs.to_string().len().max(2);
+            let sheet_tag = sheet_size_slug(&imp_spec);
+
+            let mut cursor = Cursor::new(Vec::new());
+            {
+                let mut writer = ZipWriter::new(&mut cursor);
+                let opts =
+                    SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+                for sig in 1..=num_sigs {
+                    let imposed = impose_loaded_pdf_with_options(&loaded, &imp_spec, Some(sig))?;
+                    let fname = format!(
+                        "{title_slug}-vol{volume_id}-sig-{sig:0pad_w$}-of-{num_sigs:0pad_w$}-{sheet_tag}.pdf"
+                    );
+                    writer
+                        .start_file(fname, opts)
+                        .map_err(|e| SessionError::InvalidInput(format!("zip write error: {e}")))?;
+                    writer
+                        .write_all(&imposed.pdf_bytes)
+                        .map_err(|e| SessionError::InvalidInput(format!("zip write error: {e}")))?;
+                }
+                writer
+                    .finish()
+                    .map_err(|e| SessionError::InvalidInput(format!("zip finalize error: {e}")))?;
+            }
+            Ok((cursor.into_inner(), num_sigs))
+        })();
+        self.record_result("export_all_signatures_zip", &sw, res, |(b, n)| {
+            format!("vol={volume_id} sigs={n} bytes={}", b.len())
+        })
+    }
+
+    /// Exports a fast 1-page (trim-size) or 1-sheet (imposed 1:1 on the configured print sheet)
+    /// test-print PDF for checking font size, margins, and paper feel without printing a full book.
+    ///
+    /// Mode rules:
+    /// - When `node_id` is `Some(nid)`, `page_1based` is explicitly interpreted as a 1-based page
+    ///   within that chapter (works for both included and excluded chapters, never silently
+    ///   redirected to the compiled volume cache).
+    /// - When `node_id` is `None` and the project is a PDF or `volume_id` is compiled,
+    ///   `page_1based` is a 1-based page of the volume/PDF.
+    /// - When `imposed_sheet` is `true`, pages are aligned to the sheet boundary
+    ///   `((page - 1) / pages_per_sheet) * pages_per_sheet + 1` so recto/verso margin parity is
+    ///   preserved across Folio (4 pp), Quarto (8 pp), Octavo (16 pp), and Sextodecimo (32 pp).
+    pub fn export_test_print_pdf(
+        &mut self,
+        volume_id: u32,
+        node_id: Option<NodeId>,
+        page_1based: usize,
+        imposed_sheet: bool,
+    ) -> Result<Vec<u8>, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            if page_1based == 0 {
+                return Err(SessionError::InvalidInput(
+                    "test print page number must be >= 1".into(),
+                ));
+            }
+            let is_pdf = self.project()?.is_pdf();
+            if is_pdf && node_id.is_some() {
+                return Err(SessionError::InvalidInput(
+                    "node_id cannot be specified for PDF-imported projects".into(),
+                ));
+            }
+            let (imp_spec, real_max_sheets) = {
+                let project = self.project()?;
+                let vol = project
+                    .volume(volume_id)
+                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                let imp = engine_imposition(&vol.imposition, is_pdf);
+                let real_max = self
+                    .compiled_cache
+                    .get(&volume_id)
+                    .map(|c| c.diagnostics.signature_plan.sheets_per_sig.clone())
+                    .or_else(|| {
+                        project.pdf_source().map(|p| {
+                            plan_signatures_for_document(p.page_count, &imp).sheets_per_sig
+                        })
+                    })
+                    .and_then(|sigs| sigs.into_iter().max())
+                    .unwrap_or_else(|| {
+                        imp.custom_signatures
+                            .as_ref()
+                            .and_then(|c| c.iter().copied().max())
+                            .unwrap_or(imp.sheets_per_signature)
+                    })
+                    .max(1);
+                (imp, real_max)
+            };
+            imp_spec.validate().map_err(SessionError::InvalidInput)?;
+
+            // Scale creep for the single-sheet test print so its nested bifolia match the
+            // outer sheet of the real signature instead of absorbing the full book's creep.
+            let layers = imp_spec.format.spine_fold_layers();
+            let real_bifolia = real_max_sheets * layers;
+            let mut test_imp = imp_spec.clone();
+            test_imp.sheets_per_signature = 1;
+            test_imp.creep_mm = if layers > 1 && real_bifolia > 1 {
+                imp_spec.creep_mm * (layers - 1) as f64 / (real_bifolia - 1) as f64
+            } else {
+                0.0
+            };
+            test_imp.balance_signatures = false;
+            test_imp.uniform_signatures = false;
+            test_imp.custom_signatures = None;
+            test_imp.front_flyleaves = 0;
+            test_imp.back_flyleaves = 0;
+            test_imp.page_range = None;
+
+            let pps = test_imp.format.pages_per_sheet();
+
+            // Explicit `node_id` ALWAYS renders that chapter directly (even if the volume is
+            // compiled), preventing excluded-chapter test prints from exporting the wrong page.
+            if node_id.is_none() && (is_pdf || self.compiled_cache.contains_key(&volume_id)) {
+                let raw_pdf: &[u8] = if is_pdf {
+                    self.project()?.source_pdf_bytes().ok_or_else(|| {
+                        SessionError::InvalidInput("missing source PDF bytes".into())
+                    })?
+                } else {
+                    self.compiled_cache
+                        .get(&volume_id)
+                        .ok_or_else(|| {
+                            SessionError::InvalidInput("missing compiled book in cache".into())
+                        })?
+                        .pdf_bytes
+                        .as_slice()
+                };
+                let total = inspect_pdf(raw_pdf, None)?.info.page_count;
+                if page_1based > total {
+                    return Err(SessionError::InvalidInput(format!(
+                        "page {page_1based} is out of bounds for volume {volume_id} ({total} page(s))"
+                    )));
+                }
+                if !imposed_sheet {
+                    return Ok(extract_pdf_pages(raw_pdf, &[page_1based])?);
+                }
+                // Align to sheet boundary so odd pages always land on recto and even pages on verso.
+                let sheet_start = ((page_1based - 1) / pps) * pps + 1;
+                let end = sheet_start.saturating_add(pps - 1).min(total);
+                let pages: Vec<usize> = (sheet_start..=end).collect();
+                let subset = extract_pdf_pages(raw_pdf, &pages)?;
+                return Ok(impose_pdf_with_options(&subset, &test_imp, None)?.pdf_bytes);
+            }
+
+            // Explicit chapter or uncompiled EPUB: typeset ONLY the parity-aligned chapter window.
+            let (start_page, sample_count) = if imposed_sheet {
+                (((page_1based - 1) / pps) * pps + 1, pps)
+            } else {
+                (page_1based, 1)
+            };
+            let preview = self.preview_chapter_window(
+                volume_id,
+                node_id,
+                sample_count,
+                start_page.saturating_sub(1),
+                true,
+                PreviewFormat::Pdf,
+            )?;
+            if page_1based > preview.total_chapter_pages {
+                return Err(SessionError::InvalidInput(format!(
+                    "page {page_1based} is out of bounds for chapter {} ({} page(s))",
+                    preview.node_id.0, preview.total_chapter_pages
+                )));
+            }
+            let preview_pdf = preview.pdf_bytes.ok_or_else(|| {
+                SessionError::InvalidInput("preview did not produce PDF bytes".into())
+            })?;
+            if !imposed_sheet {
+                Ok(preview_pdf)
+            } else {
+                Ok(impose_pdf_with_options(&preview_pdf, &test_imp, None)?.pdf_bytes)
+            }
+        })();
+        self.record_result("export_test_print_pdf", &sw, res, |b| {
+            format!(
+                "vol={volume_id} node={node_id:?} page={page_1based} imposed_sheet={imposed_sheet} bytes={}",
+                b.len()
+            )
+        })
+    }
+}

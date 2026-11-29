@@ -156,19 +156,51 @@ pub struct ProjectDiagnosticSummary {
 
 impl ProjectDiagnosticSummary {
     pub fn from_project(project: &Project) -> Self {
-        let work = &project.work;
-        let pdf_bytes = project.source_pdf.as_ref().map_or(0, Vec::len);
+        let (
+            pdf_page_count,
+            title_chars,
+            author_count,
+            language,
+            total_nodes,
+            chapter_count,
+            total_words,
+            asset_count,
+            asset_bytes,
+        ) = match &project.source {
+            crate::model::ProjectSource::Literary(work) => (
+                None,
+                work.metadata.title.chars().count(),
+                work.metadata.authors.len(),
+                work.metadata.language.clone(),
+                work.total_nodes(),
+                work.chapter_nodes().len(),
+                work.total_words(),
+                work.assets.len(),
+                work.assets.total_bytes(),
+            ),
+            crate::model::ProjectSource::PreTypesetPdf(pdf) => (
+                Some(pdf.info.page_count),
+                pdf.title.chars().count(),
+                pdf.authors.len(),
+                None,
+                0,
+                0,
+                0,
+                0,
+                pdf.bytes.len(),
+            ),
+        };
         Self {
-            source_kind: project.source_kind,
-            pdf_page_count: project.pdf_source.as_ref().map(|p| p.page_count),
-            title_chars: work.metadata.title.chars().count(),
-            author_count: work.metadata.authors.len(),
-            language: work.metadata.language.clone(),
-            total_nodes: work.total_nodes(),
-            chapter_count: work.chapter_nodes().len(),
-            total_words: work.total_words(),
-            asset_count: work.assets.len(),
-            asset_bytes: work.assets.total_bytes().saturating_add(pdf_bytes),
+            source_kind: project.source_kind(),
+            pdf_page_count,
+            title_chars,
+            author_count,
+            language,
+            total_nodes,
+            chapter_count,
+            total_words,
+            asset_count,
+            asset_bytes,
             custom_asset_count: project.custom_assets.len(),
             image_override_count: project.image_overrides.len(),
             volumes: project

@@ -6,7 +6,7 @@ use quire_core::diagnostics::classify_warnings;
 use quire_core::edit::{ReplaceOptions, SampleWindow, SmartTypographyOptions};
 use quire_core::error::{SessionError, format_error_chain};
 use quire_core::images::validate_image_bytes;
-use quire_core::importer::Importer;
+use quire_core::importer::ImporterRegistry;
 use quire_core::impose::{
     ImpositionPreviewQuery, ImpositionSpec, is_pdf_bytes, preview_imposition,
 };
@@ -181,7 +181,7 @@ impl WasmQuireSession {
             .ok_or_else(|| session_err(SessionError::AssetNotFound(asset_id.to_string())))
     }
 
-    pub fn import_epub(&mut self, epub_bytes: &[u8]) -> Result<String, JsValue> {
+    pub fn import_epub(&mut self, epub_bytes: Vec<u8>) -> Result<String, JsValue> {
         self.import_epub_named("book.epub", epub_bytes)
     }
 
@@ -190,38 +190,19 @@ impl WasmQuireSession {
     pub fn import_epub_named(
         &mut self,
         filename: &str,
-        epub_bytes: &[u8],
+        epub_bytes: Vec<u8>,
     ) -> Result<String, JsValue> {
-        let head = &epub_bytes[..epub_bytes.len().min(64)];
-        let epub = EpubImporter;
-        if !epub.can_import(filename, head) {
-            let is_epub_ext = filename.to_ascii_lowercase().ends_with(".epub");
-            let trace_msg = if is_epub_ext {
-                "source file named .epub is not a valid ZIP/EPUB archive"
-            } else {
-                "unsupported source format (supports .epub and .pdf)"
-            };
-            self.inner.record_trace_error(
-                "import_source",
-                &SessionError::InvalidInput(trace_msg.to_string()),
-            );
-            let user_msg = if is_epub_ext {
-                format!("file '{filename}' is named .epub but is not a valid ZIP/EPUB archive")
-            } else {
-                format!("unsupported source format for '{filename}' (supports .epub and .pdf)")
-            };
-            return Err(session_err(SessionError::InvalidInput(user_msg)));
-        }
         self.last_imposed = None;
+        let registry = ImporterRegistry::new().with_importer(EpubImporter);
         let report = self
             .inner
-            .import_source(&epub, epub_bytes)
+            .import_with_registry(&registry, Some(filename), epub_bytes)
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    pub fn import_pdf(&mut self, pdf_bytes: &[u8]) -> Result<String, JsValue> {
-        if !is_pdf_bytes(pdf_bytes) {
+    pub fn import_pdf(&mut self, pdf_bytes: Vec<u8>) -> Result<String, JsValue> {
+        if !is_pdf_bytes(&pdf_bytes) {
             let err = SessionError::InvalidInput("file is not a valid PDF document".into());
             self.inner.record_trace_error("import_pdf", &err);
             return Err(session_err(err));
@@ -229,7 +210,7 @@ impl WasmQuireSession {
         self.last_imposed = None;
         let report = self
             .inner
-            .import_pdf(None, pdf_bytes.to_vec())
+            .import_pdf(None, pdf_bytes)
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -239,9 +220,9 @@ impl WasmQuireSession {
     pub fn import_pdf_named(
         &mut self,
         filename: &str,
-        pdf_bytes: &[u8],
+        pdf_bytes: Vec<u8>,
     ) -> Result<String, JsValue> {
-        if !is_pdf_bytes(pdf_bytes) {
+        if !is_pdf_bytes(&pdf_bytes) {
             self.inner.record_trace_error(
                 "import_pdf",
                 &SessionError::InvalidInput("source file is not a valid PDF document".into()),
@@ -252,7 +233,7 @@ impl WasmQuireSession {
         self.last_imposed = None;
         let report = self
             .inner
-            .import_pdf(Some(filename), pdf_bytes.to_vec())
+            .import_pdf(Some(filename), pdf_bytes)
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -703,7 +684,11 @@ pub fn compile_and_impose_epub(
         .import_source(&EpubImporter, epub_bytes)
         .map_err(session_err)?;
 
-    let chapters = session.project().map_err(session_err)?.work.chapter_nodes();
+    let project = session.project().map_err(session_err)?;
+    let chapters = project
+        .work()
+        .ok_or_else(|| session_err(SessionError::UnsupportedForPdf("compile_and_impose_epub")))?
+        .chapter_nodes();
     let end = chapter_start
         .saturating_add(chapter_count)
         .min(chapters.len());
@@ -711,13 +696,7 @@ pub fn compile_and_impose_epub(
         .iter()
         .map(|n| n.id)
         .collect();
-    let title = session
-        .project()
-        .map_err(session_err)?
-        .work
-        .metadata
-        .title
-        .clone();
+    let title = project.title().to_string();
 
     session
         .set_physical_splits(vec![PhysicalSplitSpec {

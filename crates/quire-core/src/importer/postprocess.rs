@@ -1,0 +1,453 @@
+use crate::model::{Block, Inline, LiteraryNode, NodeId, NodeKind, Work};
+
+pub fn normalize_inlines(mut inlines: Vec<Inline>) -> Vec<Inline> {
+    if let Some(Inline::Text(first)) = inlines.first_mut() {
+        *first = first.trim_start().to_string();
+    }
+    if let Some(Inline::Text(last)) = inlines.last_mut() {
+        *last = last.trim_end().to_string();
+    }
+    inlines.retain(|i| !matches!(i, Inline::Text(s) if s.is_empty()));
+    inlines
+}
+
+/// Removes a redundant literal bullet (`• ` or `· `) at the start of an HTML `<li>` item
+/// so Quire's list renderer never prints a doubled bullet (`• • item`).
+pub fn strip_leading_list_bullet(inlines: &mut Vec<Inline>) {
+    let has_more = inlines.len() > 1;
+    if let Some(Inline::Text(first)) = inlines.first_mut() {
+        let trimmed = first.trim_start();
+        if let Some(rest) = trimmed
+            .strip_prefix('•')
+            .or_else(|| trimmed.strip_prefix('·'))
+            .or_else(|| trimmed.strip_prefix('▪'))
+        {
+            let after = rest.trim_start();
+            if !after.is_empty() || has_more {
+                *first = after.to_string();
+            }
+        }
+    }
+    inlines.retain(|i| !matches!(i, Inline::Text(s) if s.is_empty()));
+}
+
+pub fn block_heading_plain_text(block: &Block, max_paragraph_chars: usize) -> Option<String> {
+    match block {
+        Block::Heading { content, .. } => {
+            let mut h = String::new();
+            for i in content {
+                i.plain_text(&mut h);
+            }
+            Some(h)
+        }
+        Block::Paragraph(content) => {
+            let mut h = String::new();
+            for i in content {
+                i.plain_text(&mut h);
+            }
+            (h.chars().count() <= max_paragraph_chars).then_some(h)
+        }
+        _ => None,
+    }
+}
+
+pub fn looks_like_section_heading(title: &str) -> bool {
+    let low = title.trim().to_ascii_lowercase();
+    let prefixes = [
+        "chapter ",
+        "chap.",
+        "book ",
+        "part ",
+        "volume ",
+        "prologue",
+        "preface",
+        "introduction",
+        "foreword",
+        "contents",
+        "epilogue",
+        "appendix",
+    ];
+    prefixes.iter().any(|p| low.starts_with(p))
+}
+
+pub fn strip_duplicate_leading_heading(mut blocks: Vec<Block>, title: &str) -> Vec<Block> {
+    let norm_title = normalize_heading_compare(title);
+    if norm_title.is_empty() {
+        return blocks;
+    }
+
+    // 1. Handle split 2-line chapter headings (e.g. `<h1>Chapter I.</h1><h2>Down the Rabbit-Hole</h2>`
+    //    when the TOC title is `"Chapter I: Down the Rabbit-Hole"`).
+    if blocks.len() >= 2
+        && let Some(first) = block_heading_plain_text(&blocks[0], 120)
+        && let Some(second) = block_heading_plain_text(&blocks[1], 140)
+    {
+        let combined = normalize_heading_compare(&format!("{first} {second}"));
+        if !combined.is_empty() && combined == norm_title {
+            blocks.drain(0..2);
+            return blocks;
+        }
+    }
+
+    // 2. Strip a matching leading Heading or short Paragraph, plus a consecutive duplicate Heading
+    //    (e.g. `<h1>Chapter 1</h1><h2>Chapter 1</h2>`). Also strip a leading Heading whose text
+    //    duplicates the subtitle suffix of a numbered TOC label (e.g. TOC `"Chapter 1: Loomings"`
+    //    or `"I. Loomings"` followed by `<h1>Loomings</h1>`).
+    let mut removed_first = false;
+    if let Some(first_block) = blocks.first()
+        && let Some(first) = block_heading_plain_text(first_block, 200)
+    {
+        let norm_first = normalize_heading_compare(&first);
+        let is_exact = !norm_first.is_empty() && norm_first == norm_title;
+        let is_heading_suffix = !is_exact
+            && matches!(first_block, Block::Heading { .. })
+            && heading_matches_numbered_title_suffix(&norm_first, title);
+        if is_exact || is_heading_suffix {
+            blocks.remove(0);
+            removed_first = true;
+        }
+    }
+    if removed_first && let Some(Block::Heading { content, .. }) = blocks.first() {
+        let mut h = String::new();
+        for i in content {
+            i.plain_text(&mut h);
+        }
+        let norm_next = normalize_heading_compare(&h);
+        if !norm_next.is_empty()
+            && (norm_next == norm_title || heading_matches_numbered_title_suffix(&norm_next, title))
+        {
+            blocks.remove(0);
+        }
+    } else if !removed_first {
+        // Also strip a duplicate `Block::Heading` appearing immediately after chapter-opening
+        // epigraphs or illustrations (e.g. `<blockquote class="epigraph">...</blockquote><h1 id="h1">Chapter 1</h1>`).
+        let first_non_opener = blocks
+            .iter()
+            .position(|b| !matches!(b, Block::BlockQuote(_) | Block::Image { .. }));
+        if let Some(idx) = first_non_opener
+            && idx > 0
+            && let Block::Heading { content, .. } = &blocks[idx]
+        {
+            let mut h = String::new();
+            for i in content {
+                i.plain_text(&mut h);
+            }
+            let norm_h = normalize_heading_compare(&h);
+            if !norm_h.is_empty()
+                && (norm_h == norm_title || heading_matches_numbered_title_suffix(&norm_h, title))
+            {
+                blocks.remove(idx);
+            }
+        }
+    }
+    blocks
+}
+
+pub fn heading_matches_numbered_title_suffix(norm_heading: &str, toc_title: &str) -> bool {
+    if norm_heading.chars().count() < 3 {
+        return false;
+    }
+    for sep in [":", "—", "–", " - ", ". "] {
+        if let Some((prefix, suffix)) = toc_title.split_once(sep) {
+            let norm_suffix = normalize_heading_compare(suffix);
+            if norm_suffix == norm_heading && looks_like_chapter_number_prefix(prefix) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn looks_like_chapter_number_prefix(prefix: &str) -> bool {
+    let trimmed = prefix.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if looks_like_section_heading(&low) {
+        return true;
+    }
+    // Pure digits ("1", "12") or Roman numerals ("I", "IV", "XII")
+    trimmed.chars().all(|c| c.is_ascii_digit())
+        || (trimmed.len() <= 8
+            && trimmed.chars().all(|c| {
+                matches!(
+                    c.to_ascii_uppercase(),
+                    'I' | 'V' | 'X' | 'L' | 'C' | 'D' | 'M'
+                )
+            }))
+}
+
+pub fn normalize_heading_compare(s: &str) -> String {
+    let unified: String = s
+        .chars()
+        .map(|ch| match ch {
+            '’' | '‘' => '\'',
+            '“' | '”' => '"',
+            ':' | '.' | ';' | '-' | '–' | '—' | '·' | '|' | '/' | ',' | '!' | '?' => ' ',
+            _ => ch,
+        })
+        .collect();
+    collapse_ws(&unified).to_lowercase()
+}
+
+/// Splits a single-file EPUB whose entire prose landed in one `NodeKind::Chapter` node
+/// (because the TOC had no fragment anchors) on `<h2>` headings (or `<h1>` if <2 `<h2>`s).
+/// Multi-chapter EPUBs (`chapter_count != 1`) are left completely untouched so subheadings
+/// inside normal chapters are never falsely split.
+pub fn split_single_file_heading_chapters(work: &mut Work) {
+    let chapter_positions: Vec<usize> = work
+        .tree
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, n)| {
+            (n.kind == NodeKind::Chapter && n.children.is_empty()).then_some(idx)
+        })
+        .collect();
+    if chapter_positions.len() != 1 {
+        return;
+    }
+
+    let target_idx = chapter_positions[0];
+    let find_split_indices = |blocks: &[Block], target_level: u8| -> Vec<usize> {
+        blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| match b {
+                Block::Heading { level, content } if *level == target_level => {
+                    let mut h = String::new();
+                    for inl in content {
+                        inl.plain_text(&mut h);
+                    }
+                    (!collapse_ws(&h).is_empty()).then_some(i)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    let split_indices = {
+        let blocks = &work.tree[target_idx].blocks;
+        let h2 = find_split_indices(blocks, 2);
+        if h2.len() >= 2 {
+            h2
+        } else {
+            let h1 = find_split_indices(blocks, 1);
+            if h1.len() >= 2 { h1 } else { return }
+        }
+    };
+
+    // Require at least 2 heading slices to contain actual non-heading body blocks so a
+    // bare list of headings / TOC outline is never shattered into empty chapters.
+    let blocks_ref = &work.tree[target_idx].blocks;
+    let substantive_slices = split_indices
+        .iter()
+        .enumerate()
+        .filter(|(k, start)| {
+            let end = split_indices
+                .get(k + 1)
+                .copied()
+                .unwrap_or(blocks_ref.len());
+            blocks_ref[*start + 1..end]
+                .iter()
+                .any(|b| !matches!(b, Block::Heading { .. }))
+        })
+        .count();
+    if substantive_slices < 2 {
+        return;
+    }
+
+    let original = work.tree.remove(target_idx);
+    let mut blocks = original.blocks;
+    let mut replacement: Vec<LiteraryNode> = Vec::with_capacity(split_indices.len() + 1);
+
+    // Slice from back to front using `split_off` so zero blocks are cloned.
+    let mut tail_slices: Vec<(String, Vec<Block>)> = Vec::with_capacity(split_indices.len());
+    for &start in split_indices.iter().rev() {
+        let mut chunk = blocks.split_off(start);
+        let heading_block = chunk.remove(0);
+        let heading_title = collapse_ws(&heading_block.plain_text());
+        let cleaned_blocks = strip_duplicate_leading_heading(chunk, &heading_title);
+        tail_slices.push((heading_title, cleaned_blocks));
+    }
+    tail_slices.reverse();
+
+    // Handle preamble blocks appearing before the first split heading.
+    if !blocks.is_empty() {
+        let preamble_words: usize = blocks.iter().map(Block::word_count).sum();
+        let preamble_title = match blocks.first() {
+            Some(Block::Heading { .. }) => {
+                let t = collapse_ws(&blocks[0].plain_text());
+                if !t.is_empty() {
+                    t
+                } else {
+                    original.title.clone()
+                }
+            }
+            _ => original.title.clone(),
+        };
+        let preamble_kind = if blocks.len() <= 4 && preamble_words <= 120 {
+            NodeKind::FrontMatter
+        } else {
+            classify_node("", &preamble_title, true)
+        };
+        let cleaned_pre = strip_duplicate_leading_heading(blocks, &preamble_title);
+        if !cleaned_pre.is_empty() {
+            replacement.push(LiteraryNode {
+                id: NodeId(0),
+                kind: preamble_kind,
+                title: preamble_title,
+                blocks: cleaned_pre,
+                children: Vec::new(),
+            });
+        }
+    }
+
+    for (title, sec_blocks) in tail_slices {
+        let kind = classify_node("", &title, false);
+        replacement.push(LiteraryNode {
+            id: NodeId(0),
+            kind,
+            title,
+            blocks: sec_blocks,
+            children: Vec::new(),
+        });
+    }
+
+    work.tree.splice(target_idx..target_idx, replacement);
+
+    // Re-number node IDs sequentially in tree order.
+    fn assign_ids(nodes: &mut [LiteraryNode], next: &mut u32) {
+        for n in nodes {
+            n.id = NodeId(*next);
+            *next += 1;
+            assign_ids(&mut n.children, next);
+        }
+    }
+    let mut seq = 1u32;
+    assign_ids(&mut work.tree, &mut seq);
+}
+
+/// Recognizes standalone typographic scene-break paragraphs such as `* * *`, `***`,
+/// `— — —`, `~~~`, `• • •`, `---`, or a lone asterism/ornament (`⁂`, `*`, `❦`, `✦`).
+pub fn is_text_scene_break(plain: &str) -> bool {
+    let trimmed = plain.trim();
+    if trimmed.is_empty() || trimmed.len() > 40 {
+        return false;
+    }
+    let mut glyph_count = 0usize;
+    let mut first_glyph: Option<char> = None;
+    for ch in trimmed.chars() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        if matches!(
+            ch,
+            '*' | '•'
+                | '·'
+                | '~'
+                | '-'
+                | '–'
+                | '—'
+                | '§'
+                | '◊'
+                | '✦'
+                | '✧'
+                | '❦'
+                | '⁂'
+                | '⁑'
+                | '⁎'
+                | '#'
+                | '+'
+        ) {
+            if first_glyph.is_none() {
+                first_glyph = Some(ch);
+            }
+            glyph_count += 1;
+        } else {
+            return false;
+        }
+    }
+    glyph_count >= 3
+        || (glyph_count == 1
+            && matches!(
+                first_glyph,
+                Some('⁂' | '⁑' | '⁎' | '*' | '❦' | '✦' | '✧' | '◊' | '§')
+            ))
+}
+
+pub fn is_toc_title(title: &str) -> bool {
+    matches!(
+        title.trim().to_ascii_lowercase().as_str(),
+        "table of contents" | "contents" | "indice" | "índice" | "sumario" | "sumário"
+    )
+}
+
+pub fn classify_node(path: &str, title: &str, is_first: bool) -> NodeKind {
+    let p = path.to_ascii_lowercase();
+    let t = title.to_ascii_lowercase();
+
+    if p.contains("cover")
+        || p.contains("title")
+        || p.contains("toc")
+        || p.contains("table-of-contents")
+        || t == "cover"
+        || t == "\"cover\""
+        || t == "half title"
+        || t == "title page"
+        || t == "information"
+        || is_toc_title(&t)
+        || (t.contains("gutenberg") && t.contains("header"))
+        || t.contains("preface")
+        || t.contains("author’s note")
+        || t.contains("author's note")
+        || (is_first && p.contains("wrap"))
+    {
+        return NodeKind::FrontMatter;
+    }
+
+    if p.contains("notes.html")
+        || t == "notes"
+        || t.contains("gutenberg")
+        || t.contains("license")
+        || t == "index"
+        || t == "glossary"
+        || t == "appendix"
+        || t.starts_with("appendix ")
+        || t.starts_with("appendix:")
+        || t.contains("transcriber")
+    {
+        return NodeKind::BackMatter;
+    }
+
+    NodeKind::Chapter
+}
+
+pub fn is_invisible_junk(ch: char) -> bool {
+    ch == '\u{FEFF}' || (ch.is_control() && !ch.is_whitespace())
+}
+
+pub fn collapse_ws(s: &str) -> String {
+    let cleaned: String = s.chars().filter(|&c| !is_invisible_junk(c)).collect();
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn collapse_inline_ws(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_ws = false;
+    for ch in s.chars() {
+        if is_invisible_junk(ch) {
+            continue;
+        }
+        if ch.is_whitespace() && ch != '\u{00a0}' {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+    }
+    out
+}

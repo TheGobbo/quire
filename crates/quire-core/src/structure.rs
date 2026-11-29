@@ -11,6 +11,8 @@ use crate::model::{
 const MM_TO_PT: f64 = 72.0 / 25.4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub struct PhysicalSplitSpec {
     pub title: String,
@@ -22,15 +24,19 @@ pub struct PhysicalSplitSpec {
     #[serde(default)]
     pub include_toc: Option<bool>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(optional, type = "Partial<TocConfig>"))]
     pub toc: Option<TocConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct VolumeEstimate {
     pub volume_id: u32,
     pub title: String,
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub subtitle: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub author_line: Option<String>,
     /// Number of `NodeKind::Chapter` nodes assigned to this volume (matches `StructureReport.chapter_count` sums).
     pub chapter_count: usize,
@@ -40,7 +46,9 @@ pub struct VolumeEstimate {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub node_ids: Vec<NodeId>,
     pub word_count: usize,
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub first_node: Option<NodeId>,
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub last_node: Option<NodeId>,
     /// Literary containers spanned (e.g. `["Volume 1: Clown"]`, showing mid-volume splits clearly).
     pub literary_containers: Vec<String>,
@@ -270,9 +278,11 @@ pub fn set_physical_splits(
     if specs.is_empty() {
         return Err("at least one physical volume split is required".into());
     }
+    let Some(work) = project.work() else {
+        return Err("physical volume splits are only available for literary projects".into());
+    };
 
-    let reading_pos: std::collections::HashMap<NodeId, usize> = project
-        .work
+    let reading_pos: std::collections::HashMap<NodeId, usize> = work
         .reading_order_nodes()
         .into_iter()
         .enumerate()
@@ -283,9 +293,7 @@ pub fn set_physical_splits(
     let prev_leaves: Vec<HashSet<NodeId>> = prev_volumes
         .iter()
         .map(|v| {
-            project
-                .work
-                .expand_node_ids(&v.node_ids)
+            work.expand_node_ids(&v.node_ids)
                 .unwrap_or_else(|_| v.node_ids.clone())
                 .into_iter()
                 .collect()
@@ -322,7 +330,7 @@ pub fn set_physical_splits(
         if spec.node_ids.is_empty() {
             return Err(format!("physical book {} has empty node_ids", idx + 1));
         }
-        let expanded_ids = project.work.expand_node_ids(&spec.node_ids)?;
+        let expanded_ids = work.expand_node_ids(&spec.node_ids)?;
         if expanded_ids.is_empty() {
             return Err(format!(
                 "physical book {} resolved to zero content nodes",
@@ -399,7 +407,7 @@ pub fn set_physical_splits(
             subtitle: spec.subtitle,
             author_line: spec
                 .author_line
-                .or_else(|| project.work.metadata.authors.first().cloned()),
+                .or_else(|| work.metadata.authors.first().cloned()),
             node_ids: expanded_ids,
             toc,
             layout: prev
@@ -417,6 +425,9 @@ pub fn set_physical_splits(
 
     // Surface an explicit warning when non-boilerplate nodes were skipped inside a volume's span
     // or left out of every physical book, so gaps like `[17, 19]` never drop chapters silently.
+    let Some(work) = project.work() else {
+        return Ok(estimates);
+    };
     for (v_idx, vol) in project.volumes.iter().enumerate() {
         let positions: Vec<usize> = vol
             .node_ids
@@ -425,8 +436,7 @@ pub fn set_physical_splits(
             .collect();
         if let (Some(&min_p), Some(&max_p)) = (positions.first(), positions.last()) {
             let in_vol: HashSet<NodeId> = vol.node_ids.iter().copied().collect();
-            let skipped: Vec<u32> = project
-                .work
+            let skipped: Vec<u32> = work
                 .reading_order_nodes()
                 .into_iter()
                 .enumerate()
@@ -434,7 +444,7 @@ pub fn set_physical_splits(
                     *p > min_p
                         && *p < max_p
                         && !in_vol.contains(&n.id)
-                        && !crate::edit::is_auto_excluded_boilerplate(n)
+                        && !crate::model::is_auto_excluded_boilerplate(n)
                 })
                 .map(|(_, n)| n.id.0)
                 .collect();
@@ -473,17 +483,18 @@ pub fn set_physical_splits(
 
 /// Returns IDs of non-boilerplate default-book nodes that are not assigned to any physical volume.
 pub fn unassigned_non_boilerplate_nodes(project: &Project) -> Vec<u32> {
+    let Some(work) = project.work() else {
+        return Vec::new();
+    };
     let mut assigned: HashSet<NodeId> = HashSet::new();
     for vol in &project.volumes {
-        if let Ok(expanded) = project.work.expand_node_ids(&vol.node_ids) {
+        if let Ok(expanded) = work.expand_node_ids(&vol.node_ids) {
             assigned.extend(expanded);
         } else {
             assigned.extend(vol.node_ids.iter().copied());
         }
     }
-    project
-        .work
-        .default_book_node_ids()
+    work.default_book_node_ids()
         .into_iter()
         .filter(|id| !assigned.contains(id))
         .map(|id| id.0)
@@ -696,8 +707,11 @@ pub fn auto_split_physical_books(
     if node_ids.is_empty() {
         return Err("node_ids must not be empty".into());
     }
+    let Some(work) = project.work() else {
+        return Err("auto-splitting is only available for literary projects".into());
+    };
 
-    let expanded = project.work.expand_node_ids(node_ids)?;
+    let expanded = work.expand_node_ids(node_ids)?;
     if expanded.is_empty() {
         return Err("node_ids resolved to zero content nodes".into());
     }
@@ -716,13 +730,12 @@ pub fn auto_split_physical_books(
     type SplitSegment = (Option<String>, Vec<(NodeId, f64)>);
     let mut segments: Vec<SplitSegment> = Vec::new();
     for &id in &expanded {
-        let node = project
-            .work
+        let node = work
             .find_node(id)
             .ok_or_else(|| format!("unknown node_id {}", id.0))?;
         let p = estimate_node_pages(node, &layout) * scale;
         let container_key = if respect_containers {
-            project.work.ancestor_titles(id).into_iter().next()
+            work.ancestor_titles(id).into_iter().next()
         } else {
             None
         };
@@ -791,7 +804,7 @@ pub fn auto_split_physical_books(
     let total_books = chunks.len();
     let base_title = title_prefix
         .filter(|s| !s.is_empty())
-        .unwrap_or(&project.work.metadata.title);
+        .unwrap_or(&work.metadata.title);
     let sub_pat = subtitle_pattern.unwrap_or("Book {n}");
 
     let specs: Vec<PhysicalSplitSpec> = chunks
@@ -801,7 +814,7 @@ pub fn auto_split_physical_books(
             let vol_label = seg_container
                 .or_else(|| {
                     ids.first()
-                        .and_then(|&id| project.work.ancestor_titles(id).into_iter().next())
+                        .and_then(|&id| work.ancestor_titles(id).into_iter().next())
                 })
                 .unwrap_or_default();
             let subtitle = sub_pat
@@ -811,7 +824,7 @@ pub fn auto_split_physical_books(
             PhysicalSplitSpec {
                 title: base_title.to_string(),
                 subtitle: Some(subtitle),
-                author_line: project.work.metadata.authors.first().cloned(),
+                author_line: work.metadata.authors.first().cloned(),
                 node_ids: ids,
                 include_toc: None,
                 toc: None,
@@ -848,12 +861,12 @@ pub fn summarize_volumes(project: &Project) -> Vec<VolumeEstimate> {
 }
 
 pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<VolumeEstimate> {
-    if let Some(ref pdf_info) = project.pdf_source {
-        return project
+    match &project.source {
+        crate::model::ProjectSource::PreTypesetPdf(pdf) => project
             .volumes
             .iter()
             .map(|vol| {
-                let exact_pages = pdf_info.page_count;
+                let exact_pages = pdf.info.page_count;
                 let est_sig_plan = plan_signatures_for_document(exact_pages, &vol.imposition);
                 let spine_mm =
                     estimate_spine_thickness_mm(est_sig_plan.padded_pages, vol.paper_caliper_mm);
@@ -881,51 +894,49 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                     warnings,
                 }
             })
-            .collect();
+            .collect(),
+        crate::model::ProjectSource::Literary(work) => project
+            .volumes
+            .iter()
+            .map(|vol| {
+                let (words, est_pages, containers, expanded) =
+                    estimate_volume_metrics(work, vol, scale);
+                let est_sig_plan = plan_signatures_for_document(est_pages, &vol.imposition);
+                let spine_mm =
+                    estimate_spine_thickness_mm(est_sig_plan.padded_pages, vol.paper_caliper_mm);
+                let mut warnings = Vec::new();
+                if spine_mm > 40.0 {
+                    warnings.push(format!(
+                        "estimated spine thickness ({spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; consider splitting into smaller physical volumes"
+                    ));
+                }
+                let chapter_count = expanded
+                    .iter()
+                    .filter(|&&id| {
+                        work.find_node(id)
+                            .is_some_and(|n| n.kind == NodeKind::Chapter)
+                    })
+                    .count();
+                VolumeEstimate {
+                    volume_id: vol.id,
+                    title: vol.title.clone(),
+                    subtitle: vol.subtitle.clone(),
+                    author_line: vol.author_line.clone(),
+                    chapter_count,
+                    node_count: expanded.len(),
+                    word_count: words,
+                    first_node: expanded.first().copied(),
+                    last_node: expanded.last().copied(),
+                    node_ids: expanded,
+                    literary_containers: containers,
+                    estimated_pages: est_pages,
+                    estimated_spine_mm: spine_mm,
+                    estimated_signature_plan: est_sig_plan,
+                    warnings,
+                }
+            })
+            .collect(),
     }
-    project
-        .volumes
-        .iter()
-        .map(|vol| {
-            let (words, est_pages, containers, expanded) =
-                estimate_volume_metrics(&project.work, vol, scale);
-            let est_sig_plan = plan_signatures_for_document(est_pages, &vol.imposition);
-            let spine_mm =
-                estimate_spine_thickness_mm(est_sig_plan.padded_pages, vol.paper_caliper_mm);
-            let mut warnings = Vec::new();
-            if spine_mm > 40.0 {
-                warnings.push(format!(
-                    "estimated spine thickness ({spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; consider splitting into smaller physical volumes"
-                ));
-            }
-            let chapter_count = expanded
-                .iter()
-                .filter(|&&id| {
-                    project
-                        .work
-                        .find_node(id)
-                        .is_some_and(|n| n.kind == NodeKind::Chapter)
-                })
-                .count();
-            VolumeEstimate {
-                volume_id: vol.id,
-                title: vol.title.clone(),
-                subtitle: vol.subtitle.clone(),
-                author_line: vol.author_line.clone(),
-                chapter_count,
-                node_count: expanded.len(),
-                word_count: words,
-                first_node: expanded.first().copied(),
-                last_node: expanded.last().copied(),
-                node_ids: expanded,
-                literary_containers: containers,
-                estimated_pages: est_pages,
-                estimated_spine_mm: spine_mm,
-                estimated_signature_plan: est_sig_plan,
-                warnings,
-            }
-        })
-        .collect()
 }
 
 /// Computes estimated text-block spine thickness (mm) from padded page count and leaf caliper.

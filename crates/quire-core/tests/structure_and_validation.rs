@@ -68,7 +68,7 @@ fn literary_grouping_nesting_ungroup_and_strict_rejection() {
         .group_literary(NodeKind::Part, "Part A".into(), &[NodeId(1), NodeId(2)])
         .expect("nested group inside volume 1");
 
-    let tree = &session.project().unwrap().work.tree;
+    let tree = &session.project().unwrap().work().unwrap().tree;
     assert_eq!(tree[0].id, vol1);
     assert_eq!(tree[0].children[0].id, part_a);
     assert_eq!(tree[0].children[0].children.len(), 2);
@@ -89,7 +89,7 @@ fn literary_grouping_nesting_ungroup_and_strict_rejection() {
     // Ungroup Part A restores Ch 1 and Ch 2 directly into Volume 1 in exact order.
     let restored = session.ungroup_literary(part_a).expect("ungroup part_a");
     assert_eq!(restored, 2);
-    let vol1_children: Vec<NodeId> = session.project().unwrap().work.tree[0]
+    let vol1_children: Vec<NodeId> = session.project().unwrap().work().unwrap().tree[0]
         .children
         .iter()
         .map(|n| n.id)

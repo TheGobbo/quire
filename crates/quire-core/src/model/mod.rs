@@ -1,0 +1,759 @@
+pub mod imposition;
+pub mod layout;
+pub mod work;
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+pub use imposition::{
+    BlankPlacement, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, MAX_CUSTOM_SIGNATURES,
+    MAX_FLYLEAVES, MAX_PAGE_RANGE_PAGES, MAX_PREVIEW_LOGICAL_PAGES, MAX_SEWING_STATIONS,
+    MAX_SHEETS_PER_SIGNATURE, MAX_SOURCE_PDF_BYTES, MarkLineStyle, MarkTone, PagePositioning,
+    ScalingMode, SewingMarkStyle, SewingMarksMode, SewingMarksSpec, SignaturePlan, SourceRotation,
+    TRIM_MIN_MARGIN_MM, validate_page_range_syntax,
+};
+pub(crate) use layout::deserialize_double_option;
+pub use layout::{
+    ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, FolioPosition,
+    ImagePlacement, ImageSpec, ImageSpecPatch, LayoutSpec, PageDirection, SourceWritingMode,
+    TextDirection, TocConfig, TocStyle, validate_text_field,
+};
+pub(crate) use work::is_cover_title;
+pub use work::{
+    Asset, AssetId, AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Work, WorkMetadata,
+    count_script_words, is_auto_excluded_boilerplate, is_cjk_traditionally_vertical_language,
+    is_rtl_language, is_short_figure_caption, primary_lang_subtag,
+};
+
+/// CalVer display version (`YYYY.MM.DD`), derived from workspace `Cargo.toml`.
+pub const QUIRE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Default uncoated 80gsm book paper leaf caliper in millimeters (~0.105 mm per leaf).
+pub const DEFAULT_PAPER_CALIPER_MM: f64 = 0.105;
+
+/// One physical bindable volume — strictly decoupled from the literary hierarchy.
+/// Can span any chosen subset of literary nodes (including splitting inside a literary volume).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PhysicalBook {
+    pub id: u32,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub author_line: Option<String>,
+    pub node_ids: Vec<NodeId>,
+    #[serde(default)]
+    pub toc: TocConfig,
+    pub layout: LayoutSpec,
+    #[serde(default)]
+    pub imposition: ImpositionSpec,
+    #[serde(default = "default_caliper")]
+    pub paper_caliper_mm: f64,
+}
+
+fn default_caliper() -> f64 {
+    DEFAULT_PAPER_CALIPER_MM
+}
+
+/// Origin format of the loaded project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    /// Reflowable literary source (e.g. EPUB) supporting full structure, text editing,
+    /// typesetting, and signature imposition.
+    #[default]
+    Epub,
+    /// Pre-typeset PDF imported directly for signature imposition and print preparation.
+    Pdf,
+}
+
+/// Declarative capability flags for the active project source.
+///
+/// Returned inside `StructureReport` so Studio UI and MCP clients can gate actions
+/// cleanly without branching on `source_kind === 'pdf'`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct ProjectCapabilities {
+    pub can_edit_structure: bool,
+    pub can_edit_text: bool,
+    pub can_typeset: bool,
+    pub can_impose: bool,
+    pub can_configure_images: bool,
+    pub can_split_volumes: bool,
+    pub can_preview_chapter: bool,
+    pub can_nudge_trailing_pages: bool,
+}
+
+impl ProjectCapabilities {
+    pub const fn for_literary() -> Self {
+        Self {
+            can_edit_structure: true,
+            can_edit_text: true,
+            can_typeset: true,
+            can_impose: true,
+            can_configure_images: true,
+            can_split_volumes: true,
+            can_preview_chapter: true,
+            can_nudge_trailing_pages: true,
+        }
+    }
+
+    pub const fn for_pdf() -> Self {
+        Self {
+            can_edit_structure: false,
+            can_edit_text: false,
+            can_typeset: false,
+            can_impose: true,
+            can_configure_images: false,
+            can_split_volumes: false,
+            can_preview_chapter: false,
+            can_nudge_trailing_pages: false,
+        }
+    }
+}
+
+/// Inspected page geometry of an imported pre-typeset PDF.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct PdfSourceInfo {
+    pub page_count: usize,
+    pub page_width_mm: f64,
+    pub page_height_mm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub max_page_width_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub max_page_height_mm: Option<f64>,
+    #[serde(default)]
+    pub mixed_page_sizes: bool,
+}
+
+impl PdfSourceInfo {
+    /// Maximum effective page width across all pages in the source PDF.
+    pub fn effective_max_width_mm(&self) -> f64 {
+        self.max_page_width_mm
+            .unwrap_or(self.page_width_mm)
+            .max(self.page_width_mm)
+    }
+
+    /// Maximum effective page height across all pages in the source PDF.
+    pub fn effective_max_height_mm(&self) -> f64 {
+        self.max_page_height_mm
+            .unwrap_or(self.page_height_mm)
+            .max(self.page_height_mm)
+    }
+}
+
+/// Pre-typeset PDF source held by `ProjectSource::PreTypesetPdf`.
+#[derive(Debug, Clone)]
+pub struct PdfProject {
+    pub title: String,
+    pub authors: Vec<String>,
+    pub info: PdfSourceInfo,
+    pub source_page_direction: Option<PageDirection>,
+    pub import_warnings: Vec<String>,
+    pub bytes: Vec<u8>,
+}
+
+/// Discriminated project source: literary reflowable document vs. pre-typeset PDF.
+#[derive(Debug, Clone)]
+pub enum ProjectSource {
+    Literary(Work),
+    PreTypesetPdf(PdfProject),
+}
+
+impl ProjectSource {
+    pub fn kind(&self) -> SourceKind {
+        match self {
+            Self::Literary(_) => SourceKind::Epub,
+            Self::PreTypesetPdf(_) => SourceKind::Pdf,
+        }
+    }
+
+    pub const fn capabilities(&self) -> ProjectCapabilities {
+        match self {
+            Self::Literary(_) => ProjectCapabilities::for_literary(),
+            Self::PreTypesetPdf(_) => ProjectCapabilities::for_pdf(),
+        }
+    }
+
+    pub fn is_pdf(&self) -> bool {
+        matches!(self, Self::PreTypesetPdf(_))
+    }
+
+    pub fn title(&self) -> &str {
+        match self {
+            Self::Literary(w) => &w.metadata.title,
+            Self::PreTypesetPdf(p) => &p.title,
+        }
+    }
+
+    pub fn authors(&self) -> &[String] {
+        match self {
+            Self::Literary(w) => &w.metadata.authors,
+            Self::PreTypesetPdf(p) => &p.authors,
+        }
+    }
+
+    pub fn import_warnings(&self) -> &[String] {
+        match self {
+            Self::Literary(w) => &w.import_warnings,
+            Self::PreTypesetPdf(p) => &p.import_warnings,
+        }
+    }
+
+    pub fn source_page_direction(&self) -> Option<PageDirection> {
+        match self {
+            Self::Literary(w) => w.source_page_direction,
+            Self::PreTypesetPdf(p) => p.source_page_direction,
+        }
+    }
+}
+
+/// Complete portable Quire project (literary tree or pre-typeset PDF + physical volumes + craft overrides).
+#[derive(Debug, Clone)]
+pub struct Project {
+    pub version: String,
+    pub source: ProjectSource,
+    pub volumes: Vec<PhysicalBook>,
+    pub custom_assets: AssetStore,
+    /// User-registered font files referenced by this project's typography (populated on `.quire`
+    /// archive export so archives remain portable across Native and Browser WASM without bundling
+    /// system/default fonts).
+    pub custom_fonts: AssetStore,
+    pub image_overrides: BTreeMap<AssetId, ImageSpec>,
+}
+
+fn is_supported_archive_version(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let hotfix_ok = match parts.next() {
+        None => true,
+        Some(h) => !h.is_empty() && h.chars().all(|c| c.is_ascii_digit()) && parts.next().is_none(),
+    };
+    if !hotfix_ok {
+        return false;
+    }
+    let Ok(year) = y.parse::<u32>() else {
+        return false;
+    };
+    let Ok(month) = m.parse::<u32>() else {
+        return false;
+    };
+    let Ok(day) = d.parse::<u32>() else {
+        return false;
+    };
+    (2024..=2040).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day)
+}
+
+impl Project {
+    /// Initializes a single-volume default project containing all non-boilerplate reading-order
+    /// nodes (preserving real Preface, Author's Note, Glossary, Afterword, and Chapters).
+    pub fn from_work(work: Work) -> Self {
+        let node_ids = work.default_book_node_ids();
+        let eff_lang = work.effective_language().unwrap_or("");
+        let (text_direction, page_direction) = if work.source_writing_mode
+            == Some(SourceWritingMode::HorizontalRtl)
+            || is_rtl_language(eff_lang)
+        {
+            (TextDirection::Rtl, PageDirection::Rtl)
+        } else if work.source_page_direction == Some(PageDirection::Rtl) {
+            (TextDirection::Ltr, PageDirection::Rtl)
+        } else {
+            (TextDirection::Ltr, PageDirection::Ltr)
+        };
+        let layout = LayoutSpec {
+            text_direction,
+            page_direction,
+            ..LayoutSpec::default()
+        };
+        let imposition = ImpositionSpec {
+            page_direction,
+            ..ImpositionSpec::default()
+        };
+        let default_book = PhysicalBook {
+            id: 1,
+            title: work.metadata.title.clone(),
+            subtitle: None,
+            author_line: work.metadata.authors.first().cloned(),
+            node_ids,
+            toc: TocConfig::default(),
+            layout,
+            imposition,
+            paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
+        };
+        Self {
+            version: QUIRE_VERSION.to_string(),
+            source: ProjectSource::Literary(work),
+            volumes: vec![default_book],
+            custom_assets: AssetStore::default(),
+            custom_fonts: AssetStore::default(),
+            image_overrides: BTreeMap::new(),
+        }
+    }
+
+    /// Initializes a single-volume imposition project from an imported pre-typeset PDF.
+    pub fn from_pdf(
+        title: String,
+        authors: Vec<String>,
+        page_direction: Option<PageDirection>,
+        import_warnings: Vec<String>,
+        pdf_info: PdfSourceInfo,
+        pdf_bytes: Vec<u8>,
+    ) -> Self {
+        let eff_dir = page_direction.unwrap_or(PageDirection::Ltr);
+        let layout = LayoutSpec {
+            page_direction: eff_dir,
+            ..LayoutSpec::default()
+        };
+        let imposition = ImpositionSpec {
+            page_direction: eff_dir,
+            ..ImpositionSpec::default()
+        };
+        let default_book = PhysicalBook {
+            id: 1,
+            title: title.clone(),
+            subtitle: None,
+            author_line: authors.first().cloned(),
+            node_ids: Vec::new(),
+            toc: TocConfig::default(),
+            layout,
+            imposition,
+            paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
+        };
+        Self {
+            version: QUIRE_VERSION.to_string(),
+            source: ProjectSource::PreTypesetPdf(PdfProject {
+                title,
+                authors,
+                info: pdf_info,
+                source_page_direction: page_direction,
+                import_warnings,
+                bytes: pdf_bytes,
+            }),
+            volumes: vec![default_book],
+            custom_assets: AssetStore::default(),
+            custom_fonts: AssetStore::default(),
+            image_overrides: BTreeMap::new(),
+        }
+    }
+
+    pub fn source_kind(&self) -> SourceKind {
+        self.source.kind()
+    }
+
+    pub const fn capabilities(&self) -> ProjectCapabilities {
+        self.source.capabilities()
+    }
+
+    pub fn is_pdf(&self) -> bool {
+        self.source.is_pdf()
+    }
+
+    pub fn title(&self) -> &str {
+        self.source.title()
+    }
+
+    pub fn authors(&self) -> &[String] {
+        self.source.authors()
+    }
+
+    pub fn work(&self) -> Option<&Work> {
+        match &self.source {
+            ProjectSource::Literary(w) => Some(w),
+            ProjectSource::PreTypesetPdf(_) => None,
+        }
+    }
+
+    pub fn work_mut(&mut self) -> Option<&mut Work> {
+        match &mut self.source {
+            ProjectSource::Literary(w) => Some(w),
+            ProjectSource::PreTypesetPdf(_) => None,
+        }
+    }
+
+    pub fn pdf_project(&self) -> Option<&PdfProject> {
+        match &self.source {
+            ProjectSource::PreTypesetPdf(p) => Some(p),
+            ProjectSource::Literary(_) => None,
+        }
+    }
+
+    pub fn pdf_project_mut(&mut self) -> Option<&mut PdfProject> {
+        match &mut self.source {
+            ProjectSource::PreTypesetPdf(p) => Some(p),
+            ProjectSource::Literary(_) => None,
+        }
+    }
+
+    pub fn pdf_source(&self) -> Option<&PdfSourceInfo> {
+        self.pdf_project().map(|p| &p.info)
+    }
+
+    pub fn source_pdf_bytes(&self) -> Option<&[u8]> {
+        self.pdf_project().map(|p| p.bytes.as_slice())
+    }
+
+    /// Returns the set of `AssetId`s actually referenced by this project's volumes, blocks,
+    /// or `image_overrides` so `.quire` archive export omits unused local library assets.
+    pub fn referenced_custom_asset_ids(&self) -> HashSet<AssetId> {
+        fn collect_block_images(blocks: &[Block], out: &mut HashSet<AssetId>) {
+            for b in blocks {
+                match b {
+                    Block::Image { asset_id, .. } => {
+                        out.insert(asset_id.clone());
+                    }
+                    Block::BlockQuote(inner) => collect_block_images(inner, out),
+                    _ => {}
+                }
+            }
+        }
+        fn walk_tree(nodes: &[LiteraryNode], out: &mut HashSet<AssetId>) {
+            for n in nodes {
+                collect_block_images(&n.blocks, out);
+                walk_tree(&n.children, out);
+            }
+        }
+
+        let mut refs = HashSet::new();
+        if let Some(work) = self.work() {
+            walk_tree(&work.tree, &mut refs);
+        }
+        for aid in self.image_overrides.keys() {
+            if self.custom_assets.get(aid).is_some() {
+                refs.insert(aid.clone());
+            }
+        }
+        for vol in &self.volumes {
+            if let Some(ref aid) = vol.layout.scene_break_asset {
+                refs.insert(aid.clone());
+            }
+            if let Some(ref aid) = vol.layout.title_page_asset {
+                refs.insert(aid.clone());
+            }
+            if let Some(ref aid) = vol.layout.end_page_asset {
+                refs.insert(aid.clone());
+            }
+            for aid in vol.layout.divider_page_assets.values() {
+                refs.insert(aid.clone());
+            }
+            if let DropCapStyle::WoodcutImages {
+                assets_by_letter, ..
+            } = &vol.layout.drop_cap
+            {
+                for aid in assets_by_letter.values() {
+                    refs.insert(aid.clone());
+                }
+            }
+            for ov in vol.layout.chapter_overrides.values() {
+                if let Some(ref aid) = ov.drop_cap_asset {
+                    refs.insert(aid.clone());
+                }
+            }
+        }
+        refs
+    }
+
+    /// Returns the lowercased set of font families referenced by any volume's body typography
+    /// or typographic drop cap.
+    pub fn referenced_font_families(&self) -> HashSet<String> {
+        let mut fams = HashSet::new();
+        for vol in &self.volumes {
+            let body = vol.layout.font_family.trim();
+            if !body.is_empty() {
+                fams.insert(body.to_ascii_lowercase());
+            }
+            if let DropCapStyle::Typographic {
+                font_family: Some(ref dc_font),
+                ..
+            } = vol.layout.drop_cap
+            {
+                let trimmed = dc_font.trim();
+                if !trimmed.is_empty() {
+                    fams.insert(trimmed.to_ascii_lowercase());
+                }
+            }
+        }
+        fams
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !is_supported_archive_version(&self.version) {
+            return Err(format!(
+                "unsupported or invalid project archive version '{}' (expected CalVer YYYY.MM.DD)",
+                self.version
+            ));
+        }
+        if self.volumes.is_empty() {
+            return Err("project must contain at least one physical volume".into());
+        }
+
+        let work_assets = self.work().map(|w| &w.assets);
+        match &self.source {
+            ProjectSource::PreTypesetPdf(pdf) => {
+                if self.volumes.len() != 1 {
+                    return Err(format!(
+                        "PDF project must contain exactly one physical volume (got {})",
+                        self.volumes.len()
+                    ));
+                }
+                let info = &pdf.info;
+                if info.page_count == 0 || info.page_count > MAX_PAGE_RANGE_PAGES {
+                    return Err(format!(
+                        "PDF project page_count must be between 1 and {MAX_PAGE_RANGE_PAGES} (got {})",
+                        info.page_count
+                    ));
+                }
+                if !info.page_width_mm.is_finite()
+                    || info.page_width_mm <= 0.0
+                    || !info.page_height_mm.is_finite()
+                    || info.page_height_mm <= 0.0
+                    || info
+                        .max_page_width_mm
+                        .is_some_and(|v| !v.is_finite() || v <= 0.0)
+                    || info
+                        .max_page_height_mm
+                        .is_some_and(|v| !v.is_finite() || v <= 0.0)
+                {
+                    return Err("PDF project page dimensions must be finite and positive".into());
+                }
+                if pdf.bytes.is_empty() {
+                    return Err("PDF project is missing source PDF bytes".into());
+                }
+            }
+            ProjectSource::Literary(work) => {
+                fn check_unique_node_ids(
+                    nodes: &[LiteraryNode],
+                    seen: &mut HashSet<NodeId>,
+                ) -> Result<(), String> {
+                    for node in nodes {
+                        if !seen.insert(node.id) {
+                            return Err(format!("duplicate node_id {} in work tree", node.id.0));
+                        }
+                        check_unique_node_ids(&node.children, seen)?;
+                    }
+                    Ok(())
+                }
+                let mut seen_tree_ids = HashSet::new();
+                check_unique_node_ids(&work.tree, &mut seen_tree_ids)?;
+            }
+        }
+
+        for (aid, spec) in &self.image_overrides {
+            let in_work = work_assets.is_some_and(|a| a.get(aid).is_some());
+            if !in_work && self.custom_assets.get(aid).is_none() {
+                return Err(format!(
+                    "image_overrides references unknown asset '{}'",
+                    aid.0
+                ));
+            }
+            spec.validate()?;
+        }
+
+        let mut seen_vol_ids = HashSet::with_capacity(self.volumes.len());
+        let mut seen_across_books = HashSet::new();
+        for vol in &self.volumes {
+            if !seen_vol_ids.insert(vol.id) {
+                return Err(format!("duplicate physical volume id {}", vol.id));
+            }
+            if !vol.paper_caliper_mm.is_finite() || !(0.04..=0.4).contains(&vol.paper_caliper_mm) {
+                return Err(format!(
+                    "volume {} paper_caliper_mm must be between 0.04 and 0.4 mm (got {})",
+                    vol.id, vol.paper_caliper_mm
+                ));
+            }
+            vol.toc.validate()?;
+            vol.layout
+                .validate(work_assets, Some(&self.custom_assets))?;
+            vol.imposition.validate()?;
+            match &self.source {
+                ProjectSource::PreTypesetPdf(_) => {
+                    if let Some(&nid) = vol.layout.chapter_overrides.keys().next() {
+                        return Err(format!(
+                            "volume {} chapter_overrides references unknown node_id {}",
+                            vol.id, nid.0
+                        ));
+                    }
+                    if let Some(&nid) = vol.layout.divider_page_assets.keys().next() {
+                        return Err(format!(
+                            "volume {} divider_page_assets references unknown node_id {}",
+                            vol.id, nid.0
+                        ));
+                    }
+                    if let Some(&nid) = vol.layout.keep_with_next_blocks.keys().next() {
+                        return Err(format!(
+                            "volume {} keep_with_next_blocks references unknown node_id {}",
+                            vol.id, nid.0
+                        ));
+                    }
+                    if !vol.node_ids.is_empty() {
+                        return Err(format!(
+                            "PDF volume {} must not reference literary node_ids",
+                            vol.id
+                        ));
+                    }
+                }
+                ProjectSource::Literary(work) => {
+                    for &nid in vol.layout.chapter_overrides.keys() {
+                        if work.find_node(nid).is_none() {
+                            return Err(format!(
+                                "volume {} chapter_overrides references unknown node_id {}",
+                                vol.id, nid.0
+                            ));
+                        }
+                    }
+                    for &nid in vol.layout.divider_page_assets.keys() {
+                        if work.find_node(nid).is_none() {
+                            return Err(format!(
+                                "volume {} divider_page_assets references unknown node_id {}",
+                                vol.id, nid.0
+                            ));
+                        }
+                    }
+                    for (&nid, indices) in &vol.layout.keep_with_next_blocks {
+                        let Some(node) = work.find_node(nid) else {
+                            return Err(format!(
+                                "volume {} keep_with_next_blocks references unknown node_id {}",
+                                vol.id, nid.0
+                            ));
+                        };
+                        for &idx in indices {
+                            if idx >= node.blocks.len() {
+                                return Err(format!(
+                                    "volume {} keep_with_next_blocks node {} block index {} out of bounds (len {})",
+                                    vol.id,
+                                    nid.0,
+                                    idx,
+                                    node.blocks.len()
+                                ));
+                            }
+                        }
+                    }
+                    if vol.node_ids.is_empty() {
+                        return Err(format!("volume {} has empty node_ids", vol.id));
+                    }
+                    let expanded = work.expand_node_ids(&vol.node_ids)?;
+                    if expanded.is_empty() {
+                        return Err(format!("volume {} resolved to zero content nodes", vol.id));
+                    }
+                    let mut seen_in_vol = HashSet::with_capacity(expanded.len());
+                    for nid in expanded {
+                        if !seen_in_vol.insert(nid) {
+                            return Err(format!(
+                                "volume {} contains duplicate node_id {}",
+                                vol.id, nid.0
+                            ));
+                        }
+                        if !seen_across_books.insert(nid) {
+                            return Err(format!(
+                                "node_id {} appears in more than one physical volume (overlapping splits)",
+                                nid.0
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn volume(&self, id: u32) -> Option<&PhysicalBook> {
+        self.volumes.iter().find(|v| v.id == id)
+    }
+
+    /// Leaf nodes printed in any physical volume, in reading order.
+    pub fn included_leaf_ids(&self) -> Vec<NodeId> {
+        let Some(work) = self.work() else {
+            return Vec::new();
+        };
+        let included = self.included_leaf_set(work);
+        work.reading_order_nodes()
+            .into_iter()
+            .map(|n| n.id)
+            .filter(|id| included.contains(id))
+            .collect()
+    }
+
+    fn included_leaf_set(&self, work: &Work) -> HashSet<NodeId> {
+        self.volumes
+            .iter()
+            .flat_map(|v| {
+                work.expand_node_ids(&v.node_ids)
+                    .unwrap_or_else(|_| v.node_ids.clone())
+            })
+            .collect()
+    }
+
+    /// Literary containers (Volume / Part / Book) that `volume_id` continues instead of opening.
+    /// A container opens in the volume that holds its first included leaf in reading order. Any
+    /// other volume that holds part of it is a continuation and must not repeat its half-title
+    /// divider page. Leaves excluded from every volume are ignored.
+    pub fn containers_continued_in(&self, volume_id: u32) -> BTreeSet<NodeId> {
+        fn walk(
+            nodes: &[LiteraryNode],
+            included: &HashSet<NodeId>,
+            in_book: &HashSet<NodeId>,
+            path: &mut Vec<NodeId>,
+            first_leaf: &mut BTreeMap<NodeId, NodeId>,
+            touched: &mut BTreeSet<NodeId>,
+        ) {
+            for node in nodes {
+                let is_leaf = !node.blocks.is_empty() || node.children.is_empty();
+                if is_leaf && included.contains(&node.id) {
+                    // A container with its own text is a leaf of itself.
+                    let owner = (!node.children.is_empty()).then_some(node.id);
+                    for &container in path.iter().chain(owner.iter()) {
+                        first_leaf.entry(container).or_insert(node.id);
+                        if in_book.contains(&node.id) {
+                            touched.insert(container);
+                        }
+                    }
+                }
+                path.push(node.id);
+                walk(&node.children, included, in_book, path, first_leaf, touched);
+                path.pop();
+            }
+        }
+
+        let Some(work) = self.work() else {
+            return BTreeSet::new();
+        };
+        let Some(book) = self.volume(volume_id) else {
+            return BTreeSet::new();
+        };
+        let in_book: HashSet<NodeId> = work
+            .expand_node_ids(&book.node_ids)
+            .unwrap_or_else(|_| book.node_ids.clone())
+            .into_iter()
+            .collect();
+        let included = self.included_leaf_set(work);
+        let mut first_leaf = BTreeMap::new();
+        let mut touched = BTreeSet::new();
+        walk(
+            &work.tree,
+            &included,
+            &in_book,
+            &mut Vec::new(),
+            &mut first_leaf,
+            &mut touched,
+        );
+        touched
+            .into_iter()
+            .filter(|c| {
+                first_leaf
+                    .get(c)
+                    .is_some_and(|leaf| !in_book.contains(leaf))
+            })
+            .collect()
+    }
+
+    pub fn volume_mut(&mut self, id: u32) -> Option<&mut PhysicalBook> {
+        self.volumes.iter_mut().find(|v| v.id == id)
+    }
+}

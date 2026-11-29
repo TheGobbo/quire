@@ -1104,10 +1104,11 @@ fn handle_connection(
                 .unwrap_or("");
             let Some(profile) = quire_core::typeset::MemoryProfile::from_str_opt(raw_profile)
             else {
-                return write_json(
+                return write_session_error(
                     &mut stream,
-                    "400 Bad Request",
-                    &json!({ "error": "invalid profile; expected 'low_memory', 'balanced', or 'fast'" }),
+                    &quire_core::error::SessionError::InvalidInput(
+                        "invalid profile; expected 'low_memory', 'balanced', or 'fast'".into(),
+                    ),
                     Some(sid),
                     cors_origin,
                 );
@@ -1121,14 +1122,21 @@ fn handle_connection(
                     cors_origin,
                 );
             };
-            guard.session.set_memory_profile(profile);
-            write_json(
-                &mut stream,
-                "200 OK",
-                &json!({ "profile": profile }),
-                Some(sid),
-                cors_origin,
-            )
+            match guard
+                .session
+                .execute(quire_core::command::CoreCommand::SetMemoryProfile(
+                    quire_core::command::SetMemoryProfileArgs { profile },
+                )) {
+                Ok(quire_core::command::CoreOutput::MemoryProfileSet(report)) => write_json(
+                    &mut stream,
+                    "200 OK",
+                    &json!(report),
+                    Some(sid),
+                    cors_origin,
+                ),
+                Ok(_) => unreachable!(),
+                Err(err) => write_session_error(&mut stream, &err, Some(sid), cors_origin),
+            }
         }
         ("POST", "/api/compile-limit") => {
             if !can_override_compile_limit {
@@ -1158,32 +1166,19 @@ fn handle_connection(
                     cors_origin,
                 );
             };
-            let parsed = match serde_json::from_slice::<serde_json::Value>(&body) {
-                Ok(v) if v.is_object() => v,
-                _ => {
-                    return write_json(
+            let args: quire_core::command::SetCompileLimitArgs = match serde_json::from_slice(&body)
+            {
+                Ok(v) => v,
+                Err(_) => {
+                    return write_session_error(
                         &mut stream,
-                        "400 Bad Request",
-                        &json!({ "error": "request body must be a JSON object" }),
+                        &quire_core::error::SessionError::InvalidInput(
+                            "max_pages must be null or a non-negative integer".into(),
+                        ),
                         Some(sid),
                         cors_origin,
                     );
                 }
-            };
-            let max_pages = match parsed.get("max_pages") {
-                None | Some(serde_json::Value::Null) => None,
-                Some(v) => match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
-                    Some(n) => Some(n),
-                    None => {
-                        return write_json(
-                            &mut stream,
-                            "400 Bad Request",
-                            &json!({ "error": "max_pages must be null or a non-negative integer" }),
-                            Some(sid),
-                            cors_origin,
-                        );
-                    }
-                },
             };
             let Ok(mut guard) = srv.lock() else {
                 return write_json(
@@ -1194,19 +1189,20 @@ fn handle_connection(
                     cors_origin,
                 );
             };
-            guard.session.set_max_compile_pages_override(max_pages);
-            let (eff_words, eff_pages) = guard.session.effective_compile_limits_info();
-            write_json(
-                &mut stream,
-                "200 OK",
-                &json!({
-                    "max_pages": max_pages,
-                    "effective_max_pages": if eff_pages == usize::MAX { serde_json::Value::Null } else { json!(eff_pages) },
-                    "effective_max_words": if eff_words == usize::MAX { serde_json::Value::Null } else { json!(eff_words) },
-                }),
-                Some(sid),
-                cors_origin,
-            )
+            match guard
+                .session
+                .execute(quire_core::command::CoreCommand::SetCompileLimit(args))
+            {
+                Ok(quire_core::command::CoreOutput::CompileLimitSet(report)) => write_json(
+                    &mut stream,
+                    "200 OK",
+                    &json!(report),
+                    Some(sid),
+                    cors_origin,
+                ),
+                Ok(_) => unreachable!(),
+                Err(err) => write_session_error(&mut stream, &err, Some(sid), cors_origin),
+            }
         }
         ("POST", "/api/structure/toggle-exclude") => {
             let Some(sid) = req_session_id.as_deref() else {
@@ -1227,31 +1223,20 @@ fn handle_connection(
                     cors_origin,
                 );
             };
-            let parsed = match serde_json::from_slice::<serde_json::Value>(&body) {
-                Ok(v) if v.is_object() => v,
-                _ => {
-                    return write_json(
-                        &mut stream,
-                        "400 Bad Request",
-                        &json!({ "error": "request body must be a JSON object" }),
-                        Some(sid),
-                        cors_origin,
-                    );
-                }
-            };
-            let Some(node_id) = parsed
-                .get("node_id")
-                .and_then(|v| v.as_u64())
-                .and_then(|n| u32::try_from(n).ok())
-            else {
-                return write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &json!({ "error": "node_id must be a valid u32 integer" }),
-                    Some(sid),
-                    cors_origin,
-                );
-            };
+            let args: quire_core::command::ToggleNodeExcludedArgs =
+                match serde_json::from_slice(&body) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        return write_session_error(
+                            &mut stream,
+                            &quire_core::error::SessionError::InvalidInput(
+                                "node_id must be a valid u32 integer".into(),
+                            ),
+                            Some(sid),
+                            cors_origin,
+                        );
+                    }
+                };
             let Ok(mut guard) = srv.lock() else {
                 return write_json(
                     &mut stream,
@@ -1263,22 +1248,17 @@ fn handle_connection(
             };
             match guard
                 .session
-                .toggle_node_excluded(quire_core::model::NodeId(node_id))
+                .execute(quire_core::command::CoreCommand::ToggleNodeExcluded(args))
             {
-                Ok(excluded) => write_json(
+                Ok(quire_core::command::CoreOutput::ToggleExcluded(report)) => write_json(
                     &mut stream,
                     "200 OK",
-                    &json!({ "node_id": node_id, "excluded": excluded }),
+                    &json!(report),
                     Some(sid),
                     cors_origin,
                 ),
-                Err(err) => write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &json!({ "error": quire_core::error::format_error_chain(&err) }),
-                    Some(sid),
-                    cors_origin,
-                ),
+                Ok(_) => unreachable!(),
+                Err(err) => write_session_error(&mut stream, &err, Some(sid), cors_origin),
             }
         }
         ("POST", "/api/test-print") => {
@@ -1300,67 +1280,20 @@ fn handle_connection(
                     cors_origin,
                 );
             };
-            let parsed = match serde_json::from_slice::<serde_json::Value>(&body) {
-                Ok(v) if v.is_object() => v,
-                _ => {
-                    return write_json(
+            let args: quire_core::command::ExportTestPrintArgs = match serde_json::from_slice(&body)
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    return write_session_error(
                         &mut stream,
-                        "400 Bad Request",
-                        &json!({ "error": "request body must be a JSON object" }),
+                        &quire_core::error::SessionError::InvalidInput(format!(
+                            "invalid test print request: {e}"
+                        )),
                         Some(sid),
                         cors_origin,
                     );
                 }
             };
-            let volume_id = match parsed.get("volume_id") {
-                None | Some(serde_json::Value::Null) => 1u32,
-                Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
-                    Some(n) => n,
-                    None => {
-                        return write_json(
-                            &mut stream,
-                            "400 Bad Request",
-                            &json!({ "error": "volume_id must be a valid u32 integer" }),
-                            Some(sid),
-                            cors_origin,
-                        );
-                    }
-                },
-            };
-            let node_id = match parsed.get("node_id") {
-                None | Some(serde_json::Value::Null) => None,
-                Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
-                    Some(n) => Some(quire_core::model::NodeId(n)),
-                    None => {
-                        return write_json(
-                            &mut stream,
-                            "400 Bad Request",
-                            &json!({ "error": "node_id must be null or a valid u32 integer" }),
-                            Some(sid),
-                            cors_origin,
-                        );
-                    }
-                },
-            };
-            let page_1based = match parsed.get("page") {
-                None | Some(serde_json::Value::Null) => 1usize,
-                Some(v) => match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
-                    Some(n) if n >= 1 => n,
-                    _ => {
-                        return write_json(
-                            &mut stream,
-                            "400 Bad Request",
-                            &json!({ "error": "page must be an integer >= 1" }),
-                            Some(sid),
-                            cors_origin,
-                        );
-                    }
-                },
-            };
-            let imposed_sheet = parsed
-                .get("imposed_sheet")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
             let Ok(mut guard) = srv.lock() else {
                 return write_json(
                     &mut stream,
@@ -1370,60 +1303,45 @@ fn handle_connection(
                     cors_origin,
                 );
             };
-            match guard.session.export_test_print_pdf(
-                volume_id,
-                node_id,
-                page_1based,
-                imposed_sheet,
-            ) {
-                Ok(pdf_bytes) => write_response_with_cache(
-                    &mut stream,
-                    "200 OK",
-                    Some("application/pdf"),
-                    &pdf_bytes,
-                    Some(sid),
-                    None,
-                    Some("no-store"),
-                    cors_origin,
-                ),
-                Err(err) => write_json(
-                    &mut stream,
-                    "400 Bad Request",
-                    &json!({ "error": quire_core::error::format_error_chain(&err) }),
-                    Some(sid),
-                    cors_origin,
-                ),
+            match guard
+                .session
+                .execute(quire_core::command::CoreCommand::ExportTestPrint(args))
+            {
+                Ok(quire_core::command::CoreOutput::TestPrintPdf { pdf_bytes }) => {
+                    write_response_with_cache(
+                        &mut stream,
+                        "200 OK",
+                        Some("application/pdf"),
+                        &pdf_bytes,
+                        Some(sid),
+                        None,
+                        Some("no-store"),
+                        cors_origin,
+                    )
+                }
+                Ok(_) => unreachable!(),
+                Err(err) => write_session_error(&mut stream, &err, Some(sid), cors_origin),
             }
         }
         ("POST", "/api/impose/preview") => {
-            #[derive(serde::Deserialize)]
-            struct PreviewRequest {
-                spec: quire_core::impose::ImpositionSpec,
-                #[serde(default)]
-                query: quire_core::impose::ImpositionPreviewQuery,
-            }
-            let req: PreviewRequest = match serde_json::from_slice(&body) {
+            let req: quire_core::command::PreviewImpositionArgs =
+                match serde_json::from_slice(&body) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return write_session_error(
+                            &mut stream,
+                            &quire_core::error::SessionError::InvalidInput(format!(
+                                "invalid imposition preview request: {e}"
+                            )),
+                            None,
+                            cors_origin,
+                        );
+                    }
+                };
+            let result = match quire_core::command::execute_preview_imposition(&req) {
                 Ok(v) => v,
-                Err(e) => {
-                    return write_json(
-                        &mut stream,
-                        "400 Bad Request",
-                        &json!({ "error": format!("invalid imposition preview request: {e}") }),
-                        None,
-                        cors_origin,
-                    );
-                }
-            };
-            let result = match quire_core::impose::preview_imposition(&req.spec, &req.query) {
-                Ok(v) => v,
-                Err(e) => {
-                    return write_json(
-                        &mut stream,
-                        "400 Bad Request",
-                        &json!({ "error": e }),
-                        None,
-                        cors_origin,
-                    );
+                Err(err) => {
+                    return write_session_error(&mut stream, &err, None, cors_origin);
                 }
             };
             match serde_json::to_value(&result) {
@@ -1696,6 +1614,7 @@ fn handle_connection(
             let http_ctx = HttpContext {
                 base_url,
                 files: Arc::clone(&state.files),
+                can_override_compile_limit,
             };
             let reply = {
                 let mut guard = match srv.lock() {
@@ -2162,6 +2081,22 @@ fn hex_nibble(b: u8) -> Option<u8> {
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
+}
+
+fn write_session_error(
+    stream: &mut TcpStream,
+    err: &quire_core::error::SessionError,
+    session_id: Option<&str>,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    let se = err.to_structured();
+    write_json(
+        stream,
+        "400 Bad Request",
+        &json!({ "error": se.message, "code": se.code, "causes": se.causes }),
+        session_id,
+        cors_origin,
+    )
 }
 
 fn write_json(

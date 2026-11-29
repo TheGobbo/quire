@@ -4,15 +4,23 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use serde_json::{Value, json};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 
-use quire_core::edit::{ReplaceOptions, SmartTypographyOptions};
-use quire_core::error::{SessionError, format_error_chain};
-use quire_core::importer::Importer;
-use quire_core::impose::is_pdf_bytes;
-use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
+use quire_core::command::{
+    CompileBookArgs, ConfigureImageArgs, CoreCommand, CoreOutput, EditTextCommand, EditTextMcpArgs,
+    EmptyArgs, ExportTestPrintArgs, GenerateCalibrationSheetArgs, GetTracesArgs,
+    GetVolumeSettingsArgs, ImposePdfArgs, InspectImagesArgs, InspectStructureArgs,
+    NudgeTrailingPagesArgs, OrganizeLiteraryCommand, OrganizeLiteraryMcpArgs,
+    PhysicalSplitsCommand, PreviewChapterArgs, ReadChapterArgs, SetCompileLimitArgs,
+    SetImpositionArgs, SetMemoryProfileArgs, SetPhysicalSplitsMcpArgs, SetTypographyArgs,
+    ToggleNodeExcludedArgs, default_one_usize, default_preview_max_pages, default_volume_id,
+};
+use quire_core::error::{SessionError, StructuredError, format_error_chain};
+use quire_core::importer::ImporterRegistry;
+use quire_core::model::{AssetId, NodeId, QUIRE_VERSION};
 use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch};
-use quire_core::structure::PhysicalSplitSpec;
 use quire_core::typeset::PreviewFormat;
 use quire_import_epub::EpubImporter;
 
@@ -36,11 +44,11 @@ imposed, print-ready Folio, Quarto, Octavo, or Sextodecimo signature PDFs.
 Recommended workflow:
 1. Import a book with `import_source` (.epub for full typesetting, or .pdf for direct signature imposition — stdio: local `path` or `base64_data`; HTTP: `upload_id` from `POST /api/upload` or `base64_data` + `filename`), or resume a saved book from the local `bookshelf` (`list`/`open`).
 2. Inspect structure & boilerplate with `inspect_structure` and `get_volume_settings`. Note: for imported PDFs (`source_kind: 'pdf'`), skip steps 3–6 and configure imposition directly with `set_imposition`, `compile_book`, and `impose_pdf`.
-3. Optionally group/ungroup chapters into literary containers (`organize_literary`: `group`, `ungroup`, `update`) and split into bindable physical books (`set_physical_splits` — `explicit` expands container IDs and enforces reading order; `auto` uses layout-aware page estimates and supports `respect_containers: true`).
+3. Optionally group/ungroup chapters into literary containers (`organize_literary`: `group`, `ungroup`, `update`), exclude/restore individual leaf nodes (`toggle_node_excluded`), and split into bindable physical books (`set_physical_splits` — `explicit` expands container IDs and enforces reading order; `auto` uses layout-aware page estimates and supports `respect_containers: true`).
 4. Clean text (`edit_text`: `edit_block`, `delete_block`, `delete_blocks`, `replace` with `dry_run`/`include_titles`/`whole_word`, or `smart_typography` with `dry_run: true` and optional `rules`; page samples per chapter with `samples`) and check image print DPI (`inspect_images`, `configure_image` partial patches). Revert or reapply edits anytime with `undo` / `redo`.
 5. Customize craft typography (`set_typography`: `text_direction` = ltr|rtl, `page_direction` = ltr|rtl for left/right-bound books, `chapter_start` = recto|next_page|same_page, `toc`, `chapter_heading_style`, `folio_position`, margins, fonts, `drop_cap`, `clear_chapter_overrides`) and imposition (`set_imposition`: `page_direction`, creep, flip_edge, marks, calibration offsets).
-6. For instant before/after typography checks, use `preview_chapter` (compiles only 1 chapter, 1..=20 pages as vector SVG or compact PDF) before compiling the full volume.
-7. Compile & diagnose (`compile_book`) for exact pages, spine thickness, blank versos, short 1-4 line trailing pages, layout/glyph/gutter warnings, and signature fit. Use `nudge_trailing_pages` (supports `dry_run: true`) to pull back short trailing pages cleanly.
+6. For instant before/after typography checks, use `preview_chapter` (compiles only 1 chapter, 1..=20 pages as vector SVG or compact PDF) or `export_test_print` (2-page reading spread or 1-sheet physical sample) before compiling the full volume.
+7. Compile & diagnose (`compile_book`) for exact pages, spine thickness, blank versos, short 1-4 line trailing pages, layout/glyph/gutter warnings, and signature fit. Tune memory/cache behavior with `set_memory_profile` (and host-only `set_compile_limit` if needed). Use `nudge_trailing_pages` (supports `dry_run: true`) to pull back short trailing pages cleanly.
 8. Export imposed sheets with `impose_pdf` (returns `scale_factor` & `warnings`) and a 1-sheet registration test with `generate_calibration_sheet`. Over HTTP (`quire serve`), host filesystem paths are disabled and outputs include direct `download_url` links.
 9. Persist work across restarts on the local `bookshelf` (`save`/`open`/`list`/`delete` with rolling checkpoints), export a portable `.quire` archive via `project_archive`, and inspect privacy-safe execution traces via `get_traces`.
 
@@ -57,8 +65,52 @@ pub fn env_verbose_enabled() -> bool {
         .unwrap_or(false)
 }
 
-fn err_str(err: SessionError) -> String {
-    format_error_chain(&err)
+#[derive(Debug)]
+struct McpToolError {
+    message: String,
+    structured: Option<StructuredError>,
+}
+
+impl McpToolError {
+    fn from_session(err: SessionError) -> Self {
+        Self {
+            message: format_error_chain(&err),
+            structured: Some(err.to_structured()),
+        }
+    }
+
+    fn invalid_input(msg: impl Into<String>) -> Self {
+        Self::from_session(SessionError::InvalidInput(msg.into()))
+    }
+
+    #[cfg(test)]
+    fn contains(&self, pat: &str) -> bool {
+        self.message.contains(pat)
+    }
+}
+
+impl From<SessionError> for McpToolError {
+    fn from(err: SessionError) -> Self {
+        Self::from_session(err)
+    }
+}
+
+impl From<String> for McpToolError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            structured: None,
+        }
+    }
+}
+
+impl From<&str> for McpToolError {
+    fn from(message: &str) -> Self {
+        Self {
+            message: message.to_string(),
+            structured: None,
+        }
+    }
 }
 
 /// Optional HTTP transport context allowing LAN upload/download without server filesystem paths.
@@ -66,6 +118,235 @@ fn err_str(err: SessionError) -> String {
 pub struct HttpContext {
     pub base_url: String,
     pub files: Arc<FileStore>,
+    /// Whether `set_compile_limit` is permitted (true for loopback/host; false for remote LAN peers).
+    pub can_override_compile_limit: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ImportSourceMcpArgs {
+    /// Local file path (stdio mode only; disabled over HTTP).
+    #[serde(default)]
+    path: Option<String>,
+    /// Token returned by `POST /api/upload` (recommended over HTTP/LAN).
+    #[serde(default)]
+    upload_id: Option<String>,
+    /// Base64-encoded file contents for remote import without HTTP upload.
+    #[serde(default)]
+    base64_data: Option<String>,
+    /// Filename hint (e.g. `'book.epub'` or `'book.pdf'`) when using `base64_data`.
+    #[serde(default)]
+    filename: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SetTypographyMcpArgs {
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    volume_id: Option<u32>,
+    #[serde(default)]
+    patch: Option<TypographyPatch>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SetImpositionMcpArgs {
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    volume_id: Option<u32>,
+    #[serde(default)]
+    patch: Option<ImpositionPatch>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PreviewChapterMcpArgs {
+    #[serde(default = "default_volume_id")]
+    #[schemars(range(min = 1))]
+    volume_id: u32,
+    /// Optional chapter `node_id` (defaults to the first chapter in the volume).
+    #[serde(default)]
+    node_id: Option<NodeId>,
+    #[serde(default = "default_preview_max_pages")]
+    #[schemars(range(min = 1, max = 20))]
+    max_pages: usize,
+    /// Zero-based starting page offset for sliding-window browsing through longer chapters.
+    #[serde(default)]
+    page_offset: usize,
+    /// Allow previewing an excluded/unassigned chapter using the volume's typography settings.
+    #[serde(default)]
+    allow_unassigned: bool,
+    #[serde(default)]
+    format: PreviewFormat,
+    /// Local file/dir path (stdio mode only; disabled over HTTP).
+    #[serde(default)]
+    output_path: Option<String>,
+    /// When `format='svg'`, include raw SVG XML inline in JSON (defaults to false when HTTP download URLs or `output_path` are used).
+    #[serde(default)]
+    inline_svg: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CompileBookMcpArgs {
+    #[serde(default = "default_volume_id")]
+    #[schemars(range(min = 1))]
+    volume_id: u32,
+    /// Local path to save the un-imposed reading PDF (stdio mode only; disabled over HTTP).
+    #[serde(default)]
+    write_raw_pdf_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ImposePdfMcpArgs {
+    #[serde(default = "default_volume_id")]
+    #[schemars(range(min = 1))]
+    volume_id: u32,
+    /// Optional 1-based signature number to export just that signature while keeping global page numbers and collation step.
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    signature_index: Option<usize>,
+    /// Export every individual signature as separate PDFs bundled into one `.zip` archive.
+    #[serde(default)]
+    all_signatures_zip: bool,
+    /// Local output path (required in stdio mode; disabled over HTTP).
+    #[serde(default)]
+    output_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ExportTestPrintMcpArgs {
+    #[serde(default = "default_volume_id")]
+    #[schemars(range(min = 1))]
+    volume_id: u32,
+    /// Optional chapter `node_id` for EPUB test prints (defaults to the first chapter in the volume).
+    #[serde(default)]
+    node_id: Option<NodeId>,
+    /// 1-based starting page to sample (default: `1`).
+    #[serde(default = "default_one_usize")]
+    #[schemars(range(min = 1))]
+    page: usize,
+    /// If `true`, impose a 1-sheet physical sample using the volume's imposition settings; if `false`, emit a 2-page reading spread.
+    #[serde(default)]
+    imposed_sheet: bool,
+    /// Local output path (required in stdio mode; disabled over HTTP).
+    #[serde(default)]
+    output_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GenerateCalibrationSheetMcpArgs {
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    volume_id: Option<u32>,
+    /// Local output path (required in stdio mode; disabled over HTTP).
+    #[serde(default)]
+    output_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ProjectArchiveAction {
+    Save,
+    Load,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ProjectArchiveMcpArgs {
+    action: ProjectArchiveAction,
+    /// Local archive path (stdio mode only; disabled over HTTP).
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    upload_id: Option<String>,
+    #[serde(default)]
+    base64_data: Option<String>,
+    #[serde(default)]
+    filename: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum BookshelfAction {
+    #[default]
+    List,
+    Save,
+    Open,
+    Delete,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BookshelfMcpArgs {
+    #[serde(default)]
+    action: BookshelfAction,
+    /// Stable project slug (1..=80 ASCII alphanumeric, `-`, `_`, not starting with `-`; defaults to active bookshelf project or slug of book title on save).
+    #[serde(default)]
+    project_id: Option<String>,
+    /// Optional short checkpoint tag when overwriting an existing saved project.
+    #[serde(default)]
+    label: Option<String>,
+    /// Optional checkpoint filename from `list` to restore an earlier revision on `open`.
+    #[serde(default)]
+    checkpoint: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum LocalAssetsAction {
+    #[default]
+    List,
+    RegisterFont,
+    RegisterAsset,
+    Remove,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum LocalAssetsCategory {
+    Fonts,
+    Initials,
+    Ornaments,
+    Pages,
+}
+
+impl LocalAssetsCategory {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fonts => "fonts",
+            Self::Initials => "initials",
+            Self::Ornaments => "ornaments",
+            Self::Pages => "pages",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LocalAssetsMcpArgs {
+    #[serde(default)]
+    action: LocalAssetsAction,
+    #[serde(default)]
+    category: Option<LocalAssetsCategory>,
+    #[serde(default)]
+    asset_id: Option<String>,
+    /// Allow replacing an existing asset with the same id/filename (default: `false`).
+    #[serde(default)]
+    overwrite: Option<bool>,
+    /// Local path (stdio mode only; disabled over HTTP).
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    upload_id: Option<String>,
+    #[serde(default)]
+    base64_data: Option<String>,
+    #[serde(default)]
+    filename: Option<String>,
 }
 
 /// Headless MCP Server wrapping a single `QuireSession` command bus.
@@ -181,11 +462,16 @@ impl McpServer {
                     None | Some(Value::Null) => json!({}),
                     Some(v) if v.is_object() => v.clone(),
                     Some(_) => {
+                        let se = SessionError::InvalidInput(
+                            "invalid 'arguments': expected JSON object".into(),
+                        )
+                        .to_structured();
                         return Some(json_rpc_ok(
                             id,
                             json!({
-                                "content": [{ "type": "text", "text": "invalid 'arguments': expected JSON object" }],
-                                "isError": true
+                                "content": [{ "type": "text", "text": se.message }],
+                                "isError": true,
+                                "_meta": { "quire_error": se }
                             }),
                         ));
                     }
@@ -205,13 +491,18 @@ impl McpServer {
                             }),
                         ))
                     }
-                    Ok(Err(err)) => Some(json_rpc_ok(
-                        id,
-                        json!({
-                            "content": [{ "type": "text", "text": err }],
+                    Ok(Err(err)) => {
+                        let mut result = json!({
+                            "content": [{ "type": "text", "text": err.message }],
                             "isError": true
-                        }),
-                    )),
+                        });
+                        if let Some(structured) = err.structured
+                            && let Some(obj) = result.as_object_mut()
+                        {
+                            obj.insert("_meta".into(), json!({ "quire_error": structured }));
+                        }
+                        Some(json_rpc_ok(id, result))
+                    }
                     Err(panic_payload) => {
                         let detail = panic_payload
                             .downcast_ref::<&str>()
@@ -252,7 +543,7 @@ impl McpServer {
                             v.title.clone()
                         }
                     })
-                    .or_else(|| Some(p.work.metadata.title.clone()))
+                    .or_else(|| Some(p.title().to_string()))
             })
             .unwrap_or_else(|| format!("book-{volume_id}"));
         slug_download_name(&title, suffix)
@@ -263,7 +554,7 @@ impl McpServer {
             .session
             .project()
             .ok()
-            .map(|p| p.work.metadata.title.as_str())
+            .map(|p| p.title())
             .unwrap_or("project");
         slug_download_name(title, suffix)
     }
@@ -273,196 +564,95 @@ impl McpServer {
         name: &str,
         args: &Value,
         http_ctx: Option<&HttpContext>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, McpToolError> {
         match name {
             "import_source" => {
-                reject_unknown_keys(args, &["path", "upload_id", "base64_data", "filename"])?;
-                let (filename_opt, bytes) = resolve_input_bytes_opt(args, http_ctx, None)?;
-                let filename_display = filename_opt.as_deref().unwrap_or("uploaded file");
-                let lower = filename_opt
-                    .as_deref()
-                    .map(str::to_ascii_lowercase)
-                    .unwrap_or_default();
-                let is_zip_magic = bytes.starts_with(b"PK\x03\x04")
-                    || bytes.starts_with(b"PK\x05\x06")
-                    || bytes.starts_with(b"PK\x07\x08");
-                let is_epub_name = lower.ends_with(".epub");
-                let is_pdf_name = lower.ends_with(".pdf");
-                let is_pdf_magic = !is_zip_magic && is_pdf_bytes(&bytes);
-                let report = if !is_zip_magic && (is_pdf_name || is_pdf_magic) {
-                    if !is_pdf_magic {
-                        self.session.record_trace_error(
-                            "import_pdf",
-                            &quire_core::error::SessionError::InvalidInput(
-                                "source file named .pdf is not a valid PDF document".into(),
-                            ),
-                        );
-                        return Err(format!(
-                            "file '{filename_display}' is named .pdf but is not a valid PDF document"
-                        ));
-                    }
+                let parsed: ImportSourceMcpArgs = parse_args(args)?;
+                let (filename_opt, bytes) = resolve_input_bytes_opt(
+                    parsed.path.as_deref(),
+                    parsed.upload_id.as_deref(),
+                    parsed.base64_data.as_deref(),
+                    parsed.filename.as_deref(),
+                    http_ctx,
+                    None,
+                )?;
+                let registry = ImporterRegistry::new().with_importer(EpubImporter);
+                let report =
                     self.session
-                        .import_pdf(filename_opt.as_deref(), bytes)
-                        .map_err(err_str)?
-                } else {
-                    let head = &bytes[..bytes.len().min(64)];
-                    let epub = EpubImporter;
-                    let epub_probe_name = filename_opt.as_deref().unwrap_or("book.epub");
-                    let importer: &dyn Importer = if epub.can_import(epub_probe_name, head) {
-                        &epub
-                    } else {
-                        let trace_msg = if is_epub_name {
-                            "source file named .epub is not a valid ZIP/EPUB archive"
-                        } else {
-                            "unsupported source format (supports .epub and .pdf)"
-                        };
-                        self.session.record_trace_error(
-                            "import_source",
-                            &quire_core::error::SessionError::InvalidInput(trace_msg.into()),
-                        );
-                        let user_msg = if is_epub_name {
-                            format!(
-                                "file '{filename_display}' is named .epub but is not a valid ZIP/EPUB archive"
-                            )
-                        } else {
-                            format!(
-                                "unsupported source format for '{filename_display}' (supports .epub and .pdf)"
-                            )
-                        };
-                        return Err(user_msg);
-                    };
-                    self.session
-                        .import_source(importer, &bytes)
-                        .map_err(err_str)?
-                };
+                        .import_with_registry(&registry, filename_opt.as_deref(), bytes)?;
                 self.active_bookshelf_id = None;
                 self.cached_source_pdf_token = None;
                 let _ = load_local_craft_assets(&mut self.session);
-                serde_json::to_value(report).map_err(|e| e.to_string())
+                to_json(report)
             }
             "inspect_structure" => {
-                reject_unknown_keys(args, &["tree_offset", "tree_limit"])?;
-                let offset = opt_usize(args, "tree_offset", 0)?;
-                let limit = opt_usize(args, "tree_limit", 50)?;
-                let report = self
+                let parsed: InspectStructureArgs = parse_args(args)?;
+                match self
                     .session
-                    .inspect_structure(offset, limit)
-                    .map_err(err_str)?;
-                serde_json::to_value(report).map_err(|e| e.to_string())
+                    .execute(CoreCommand::InspectStructure(parsed))?
+                {
+                    CoreOutput::Structure(report) => to_json(report),
+                    _ => unreachable!(),
+                }
             }
             "get_volume_settings" => {
-                reject_unknown_keys(args, &["volume_id"])?;
-                let volume_id = opt_volume_id(args, "volume_id", 1)?;
-                let view = self
+                let parsed: GetVolumeSettingsArgs = parse_args(args)?;
+                match self
                     .session
-                    .get_volume_settings(volume_id)
-                    .map_err(err_str)?;
-                serde_json::to_value(view).map_err(|e| e.to_string())
+                    .execute(CoreCommand::GetVolumeSettings(parsed))?
+                {
+                    CoreOutput::VolumeSettings(view) => to_json(*view),
+                    _ => unreachable!(),
+                }
             }
             "organize_literary" => {
-                let action = req_str(args, "action")?;
-                match action {
-                    "group" => {
-                        reject_unknown_keys(args, &["action", "kind", "title", "member_ids"])?;
-                        let kind: NodeKind = parse_field(args, "kind")?;
-                        let title = req_str(args, "title")?.to_string();
-                        let member_ids: Vec<NodeId> = parse_field(args, "member_ids")?;
-                        let new_id = self
-                            .session
-                            .group_literary(kind, title, &member_ids)
-                            .map_err(err_str)?;
-                        Ok(json!({ "created_node_id": new_id.0 }))
+                let parsed: OrganizeLiteraryMcpArgs = parse_args(args)?;
+                let cmd = OrganizeLiteraryCommand::try_from(parsed)?;
+                match self.session.execute(CoreCommand::OrganizeLiterary(cmd))? {
+                    CoreOutput::LiteraryGrouped { created_node_id } => {
+                        Ok(json!({ "created_node_id": created_node_id.0 }))
                     }
-                    "ungroup" => {
-                        reject_unknown_keys(args, &["action", "node_id"])?;
-                        let node_id = NodeId(req_u32(args, "node_id")?);
-                        let restored = self.session.ungroup_literary(node_id).map_err(err_str)?;
-                        Ok(json!({ "ungrouped": node_id.0, "restored_children": restored }))
-                    }
-                    "update" => {
-                        reject_unknown_keys(args, &["action", "node_id", "title", "kind"])?;
-                        let node_id = NodeId(req_u32(args, "node_id")?);
-                        let title = opt_str(args, "title")?.map(String::from);
-                        let kind: Option<NodeKind> = opt_field(args, "kind")?;
-                        self.session
-                            .update_node(node_id, title, kind)
-                            .map_err(err_str)?;
-                        Ok(json!({ "updated": node_id.0 }))
-                    }
-                    _ => Err("action must be 'group', 'ungroup', or 'update'".into()),
+                    CoreOutput::LiteraryUngrouped {
+                        node_id,
+                        restored_children,
+                    } => Ok(json!({
+                        "ungrouped": node_id.0,
+                        "restored_children": restored_children
+                    })),
+                    CoreOutput::LiteraryUpdated { node_id } => Ok(json!({ "updated": node_id.0 })),
+                    _ => unreachable!(),
                 }
             }
             "set_physical_splits" => {
-                let mode = opt_str(args, "mode")?.unwrap_or("explicit");
-                let summary = match mode {
-                    "explicit" => {
-                        if args.get("node_ids").is_some() {
-                            return Err(
-                                "mode 'explicit' expects 'splits: [{ title, node_ids }]' (pass mode: 'auto' to auto-split top-level 'node_ids')"
-                                    .into(),
-                            );
-                        }
-                        reject_unknown_keys(args, &["mode", "splits"])?;
-                        let specs: Vec<PhysicalSplitSpec> = parse_field(args, "splits")?;
-                        self.session.set_physical_splits(specs).map_err(err_str)?
-                    }
-                    "auto" => {
-                        reject_unknown_keys(
-                            args,
-                            &[
-                                "mode",
-                                "node_ids",
-                                "target_pages",
-                                "title_prefix",
-                                "subtitle_pattern",
-                                "respect_containers",
-                            ],
-                        )?;
-                        let node_ids: Option<Vec<NodeId>> = opt_field(args, "node_ids")?;
-                        let target_pages = opt_usize(args, "target_pages", 300)?;
-                        let title_prefix = opt_str(args, "title_prefix")?;
-                        let subtitle_pattern = opt_str(args, "subtitle_pattern")?;
-                        let respect_containers = opt_bool(args, "respect_containers", false)?;
-                        self.session
-                            .auto_split_volumes(
-                                node_ids,
-                                target_pages,
-                                title_prefix,
-                                subtitle_pattern,
-                                respect_containers,
-                            )
-                            .map_err(err_str)?
-                    }
-                    _ => return Err("mode must be 'explicit' or 'auto'".into()),
-                };
-                serde_json::to_value(summary).map_err(|e| e.to_string())
+                let parsed: SetPhysicalSplitsMcpArgs = parse_args(args)?;
+                let cmd = PhysicalSplitsCommand::try_from(parsed)?;
+                match self.session.execute(CoreCommand::SetPhysicalSplits(cmd))? {
+                    CoreOutput::PhysicalSplits(summary) => to_json(summary),
+                    _ => unreachable!(),
+                }
+            }
+            "toggle_node_excluded" => {
+                let parsed: ToggleNodeExcludedArgs = parse_args(args)?;
+                match self
+                    .session
+                    .execute(CoreCommand::ToggleNodeExcluded(parsed))?
+                {
+                    CoreOutput::ToggleExcluded(report) => to_json(report),
+                    _ => unreachable!(),
+                }
             }
             "read_chapter" => {
-                reject_unknown_keys(args, &["node_id", "offset", "limit"])?;
-                let node_id = NodeId(req_u32(args, "node_id")?);
-                let offset = opt_usize(args, "offset", 0)?;
-                let limit = opt_usize(args, "limit", 40)?;
-                let view = self
-                    .session
-                    .read_chapter(node_id, offset, limit)
-                    .map_err(err_str)?;
-                serde_json::to_value(view).map_err(|e| e.to_string())
+                let parsed: ReadChapterArgs = parse_args(args)?;
+                match self.session.execute(CoreCommand::ReadChapter(parsed))? {
+                    CoreOutput::Chapter(view) => to_json(view),
+                    _ => unreachable!(),
+                }
             }
             "edit_text" => {
-                let action = req_str(args, "action")?;
-                match action {
-                    "edit_block" => {
-                        reject_unknown_keys(
-                            args,
-                            &["action", "node_id", "block_index", "new_text"],
-                        )?;
-                        let node_id = NodeId(req_u32(args, "node_id")?);
-                        let block_index = req_u32(args, "block_index")? as usize;
-                        let new_text = req_str(args, "new_text")?.to_string();
-                        let res = self
-                            .session
-                            .edit_block(node_id, block_index, new_text)
-                            .map_err(err_str)?;
+                let parsed: EditTextMcpArgs = parse_args(args)?;
+                let cmd = EditTextCommand::try_from(parsed)?;
+                match self.session.execute(CoreCommand::EditText(cmd))? {
+                    CoreOutput::BlockEdited(res) => {
                         let mut out = json!({ "ok": true, "changed": res.changed });
                         if !res.warnings.is_empty()
                             && let Some(obj) = out.as_object_mut()
@@ -471,206 +661,115 @@ impl McpServer {
                         }
                         Ok(out)
                     }
-                    "delete_block" => {
-                        reject_unknown_keys(args, &["action", "node_id", "block_index"])?;
-                        let node_id = NodeId(req_u32(args, "node_id")?);
-                        let block_index = req_u32(args, "block_index")? as usize;
-                        self.session
-                            .delete_block(node_id, block_index)
-                            .map_err(err_str)?;
-                        Ok(json!({ "ok": true }))
-                    }
-                    "delete_blocks" => {
-                        reject_unknown_keys(args, &["action", "node_id", "block_indices"])?;
-                        let node_id = NodeId(req_u32(args, "node_id")?);
-                        let indices: Vec<usize> = parse_field(args, "block_indices")?;
-                        let deleted = self
-                            .session
-                            .delete_blocks(node_id, &indices)
-                            .map_err(err_str)?;
-                        Ok(json!({ "deleted": deleted }))
-                    }
-                    "replace" => {
-                        reject_unknown_keys(
-                            args,
-                            &[
-                                "action",
-                                "scope_node_ids",
-                                "find",
-                                "replace",
-                                "case_sensitive",
-                                "dry_run",
-                                "include_titles",
-                                "whole_word",
-                                "samples",
-                            ],
-                        )?;
-                        let scope: Option<Vec<NodeId>> = opt_field(args, "scope_node_ids")?;
-                        let find = req_str(args, "find")?;
-                        let replace = req_str(args, "replace")?;
-                        let opts = ReplaceOptions {
-                            case_sensitive: opt_bool(args, "case_sensitive", true)?,
-                            include_titles: opt_bool(args, "include_titles", false)?,
-                            whole_word: opt_bool(args, "whole_word", false)?,
-                            samples: opt_field(args, "samples")?.unwrap_or_default(),
-                        };
-                        let dry_run = opt_bool(args, "dry_run", false)?;
-                        let report = self
-                            .session
-                            .replace_text_with(scope.as_deref(), find, replace, &opts, dry_run)
-                            .map_err(err_str)?;
-                        serde_json::to_value(report).map_err(|e| e.to_string())
-                    }
-                    "smart_typography" => {
-                        reject_unknown_keys(
-                            args,
-                            &["action", "scope_node_ids", "dry_run", "rules", "samples"],
-                        )?;
-                        let scope: Option<Vec<NodeId>> = opt_field(args, "scope_node_ids")?;
-                        let dry_run = opt_bool(args, "dry_run", false)?;
-                        let opts = SmartTypographyOptions {
-                            rules: opt_field(args, "rules")?,
-                            samples: opt_field(args, "samples")?.unwrap_or_default(),
-                        };
-                        let report = self
-                            .session
-                            .apply_smart_typography_with(scope.as_deref(), dry_run, &opts)
-                            .map_err(err_str)?;
-                        serde_json::to_value(report).map_err(|e| e.to_string())
-                    }
-                    _ => Err(
-                        "action must be 'edit_block', 'delete_block', 'delete_blocks', 'replace', or 'smart_typography'"
-                            .into(),
-                    ),
+                    CoreOutput::BlockDeleted => Ok(json!({ "ok": true })),
+                    CoreOutput::BlocksDeleted { deleted } => Ok(json!({ "deleted": deleted })),
+                    CoreOutput::TextReplaced(report) => to_json(report),
+                    CoreOutput::SmartTypography(report) => to_json(report),
+                    _ => unreachable!(),
                 }
             }
             "undo" => {
-                reject_unknown_keys(args, &[])?;
-                let report = self.session.undo().map_err(err_str)?;
-                serde_json::to_value(report).map_err(|e| e.to_string())
+                let _: EmptyArgs = parse_args(args)?;
+                match self.session.execute(CoreCommand::Undo)? {
+                    CoreOutput::Undone(report) => to_json(report),
+                    _ => unreachable!(),
+                }
             }
             "redo" => {
-                reject_unknown_keys(args, &[])?;
-                let report = self.session.redo().map_err(err_str)?;
-                serde_json::to_value(report).map_err(|e| e.to_string())
+                let _: EmptyArgs = parse_args(args)?;
+                match self.session.execute(CoreCommand::Redo)? {
+                    CoreOutput::Redone(report) => to_json(report),
+                    _ => unreachable!(),
+                }
             }
             "inspect_images" => {
-                reject_unknown_keys(args, &["volume_id"])?;
-                let volume_id = opt_volume_id(args, "volume_id", 1)?;
-                let imgs = self.session.inspect_images(volume_id).map_err(err_str)?;
-                serde_json::to_value(imgs).map_err(|e| e.to_string())
+                let parsed: InspectImagesArgs = parse_args(args)?;
+                match self.session.execute(CoreCommand::InspectImages(parsed))? {
+                    CoreOutput::Images(imgs) => to_json(imgs),
+                    _ => unreachable!(),
+                }
             }
             "configure_image" => {
-                reject_unknown_keys(args, &["asset_id", "spec"])?;
-                let asset_id = AssetId(req_str(args, "asset_id")?.to_string());
-                let patch: ImageSpecPatch = parse_field(args, "spec")?;
-                let updated = self
-                    .session
-                    .configure_image(asset_id.clone(), patch)
-                    .map_err(err_str)?;
-                Ok(json!({ "configured": asset_id.0, "spec": updated }))
+                let parsed: ConfigureImageArgs = parse_args(args)?;
+                match self.session.execute(CoreCommand::ConfigureImage(parsed))? {
+                    CoreOutput::ImageConfigured { asset_id, spec } => {
+                        Ok(json!({ "configured": asset_id.0, "spec": spec }))
+                    }
+                    _ => unreachable!(),
+                }
             }
             "set_typography" => {
-                if args.get("patch").is_some() {
-                    reject_unknown_keys(args, &["volume_id", "patch"])?;
+                let (volume_id, patch) = if args.get("patch").is_some() {
+                    let parsed: SetTypographyMcpArgs = parse_args(args)?;
+                    (
+                        parsed.volume_id.unwrap_or_else(default_volume_id),
+                        parsed.patch.unwrap_or_default(),
+                    )
+                } else {
+                    parse_flat_volume_patch::<TypographyPatch>(args, "typography")?
+                };
+                match self.session.execute(CoreCommand::SetTypography(Box::new(
+                    SetTypographyArgs { volume_id, patch },
+                )))? {
+                    CoreOutput::VolumeSettings(updated) => to_json(*updated),
+                    _ => unreachable!(),
                 }
-                let volume_id = opt_volume_id(args, "volume_id", 1)?;
-                let patch_val = extract_patch_object(args);
-                let patch: TypographyPatch = serde_json::from_value(patch_val)
-                    .map_err(|e| format!("invalid typography patch: {e}"))?;
-                let updated = self
-                    .session
-                    .set_typography(volume_id, patch)
-                    .map_err(err_str)?;
-                serde_json::to_value(updated).map_err(|e| e.to_string())
             }
             "set_imposition" => {
-                if args.get("patch").is_some() {
-                    reject_unknown_keys(args, &["volume_id", "patch"])?;
+                let (volume_id, patch) = if args.get("patch").is_some() {
+                    let parsed: SetImpositionMcpArgs = parse_args(args)?;
+                    (
+                        parsed.volume_id.unwrap_or_else(default_volume_id),
+                        parsed.patch.unwrap_or_default(),
+                    )
+                } else {
+                    parse_flat_volume_patch::<ImpositionPatch>(args, "imposition")?
+                };
+                match self.session.execute(CoreCommand::SetImposition(Box::new(
+                    SetImpositionArgs { volume_id, patch },
+                )))? {
+                    CoreOutput::VolumeSettings(updated) => to_json(*updated),
+                    _ => unreachable!(),
                 }
-                let volume_id = opt_volume_id(args, "volume_id", 1)?;
-                let patch_val = extract_patch_object(args);
-                let patch: ImpositionPatch = serde_json::from_value(patch_val)
-                    .map_err(|e| format!("invalid imposition patch: {e}"))?;
-                let updated = self
-                    .session
-                    .set_imposition(volume_id, patch)
-                    .map_err(err_str)?;
-                serde_json::to_value(updated).map_err(|e| e.to_string())
             }
             "nudge_trailing_pages" => {
-                reject_unknown_keys(
-                    args,
-                    &[
-                        "volume_id",
-                        "max_leading_delta_pt",
-                        "max_tracking_em",
-                        "dry_run",
-                    ],
-                )?;
-                let volume_id = opt_volume_id(args, "volume_id", 1)?;
-                let max_leading = opt_f64(args, "max_leading_delta_pt", 0.5)?;
-                let max_tracking = opt_f64(args, "max_tracking_em", 0.01)?;
-                if !(0.0..=3.0).contains(&max_leading) {
-                    return Err("max_leading_delta_pt must be between 0.0 and 3.0".into());
-                }
-                if !(0.0..=0.05).contains(&max_tracking) {
-                    return Err("max_tracking_em must be between 0.0 and 0.05".into());
-                }
-                let dry_run = opt_bool(args, "dry_run", false)?;
-                let report = self
+                let parsed: NudgeTrailingPagesArgs = parse_args(args)?;
+                match self
                     .session
-                    .nudge_trailing_pages(volume_id, max_leading, max_tracking, dry_run)
-                    .map_err(err_str)?;
-                serde_json::to_value(report).map_err(|e| e.to_string())
+                    .execute(CoreCommand::NudgeTrailingPages(parsed))?
+                {
+                    CoreOutput::Nudged(report) => to_json(report),
+                    _ => unreachable!(),
+                }
             }
             "preview_chapter" => {
-                reject_unknown_keys(
-                    args,
-                    &[
-                        "volume_id",
-                        "node_id",
-                        "max_pages",
-                        "page_offset",
-                        "allow_unassigned",
-                        "format",
-                        "output_path",
-                        "inline_svg",
-                    ],
-                )?;
-                let volume_id = opt_volume_id(args, "volume_id", 1)?;
-                let node_id = opt_u32_opt(args, "node_id")?.map(NodeId);
-                let max_pages = opt_usize(args, "max_pages", 4)?;
-                if !(1..=20).contains(&max_pages) {
-                    return Err("max_pages must be between 1 and 20".into());
+                let parsed: PreviewChapterMcpArgs = parse_args(args)?;
+                if parsed.output_path.is_some() && http_ctx.is_some() {
+                    return Err(McpToolError::invalid_input(
+                        "server filesystem 'output_path' is disabled over HTTP; download via returned download_url / page_download_urls",
+                    ));
                 }
-                let page_offset = opt_usize(args, "page_offset", 0)?;
-                let allow_unassigned = opt_bool(args, "allow_unassigned", false)?;
-                let format: PreviewFormat = opt_field(args, "format")?.unwrap_or_default();
-                let output_path = opt_str(args, "output_path")?;
-                if output_path.is_some() && http_ctx.is_some() {
-                    return Err(
-                        "server filesystem 'output_path' is disabled over HTTP; download via returned download_url / page_download_urls"
-                            .into(),
-                    );
-                }
-                let inline_svg = opt_bool(
-                    args,
-                    "inline_svg",
-                    http_ctx.is_none() && output_path.is_none(),
-                )?;
+                let inline_svg = parsed
+                    .inline_svg
+                    .unwrap_or(http_ctx.is_none() && parsed.output_path.is_none());
+                let format = parsed.format;
+                let volume_id = parsed.volume_id;
+                let output_path = parsed.output_path.as_deref();
 
-                let preview = self
-                    .session
-                    .preview_chapter_window(
-                        volume_id,
-                        node_id,
-                        max_pages,
-                        page_offset,
-                        allow_unassigned,
-                        format,
-                    )
-                    .map_err(err_str)?;
+                let preview =
+                    match self
+                        .session
+                        .execute(CoreCommand::PreviewChapter(PreviewChapterArgs {
+                            volume_id,
+                            node_id: parsed.node_id,
+                            max_pages: parsed.max_pages,
+                            page_offset: parsed.page_offset,
+                            allow_unassigned: parsed.allow_unassigned,
+                            format,
+                        }))? {
+                        CoreOutput::ChapterPreview(preview) => preview,
+                        _ => unreachable!(),
+                    };
 
                 match format {
                     PreviewFormat::Pdf => {
@@ -771,21 +870,23 @@ impl McpServer {
                 }
             }
             "compile_book" => {
-                reject_unknown_keys(args, &["volume_id", "write_raw_pdf_path"])?;
-                let volume_id = opt_volume_id(args, "volume_id", 1)?;
-                let write_raw_pdf_path = opt_str(args, "write_raw_pdf_path")?;
+                let parsed: CompileBookMcpArgs = parse_args(args)?;
+                let volume_id = parsed.volume_id;
+                let write_raw_pdf_path = parsed.write_raw_pdf_path.as_deref();
                 // Fail fast before compiling if HTTP client requests a server filesystem path.
                 if write_raw_pdf_path.is_some() && http_ctx.is_some() {
-                    return Err(
-                        "server filesystem 'write_raw_pdf_path' is disabled over HTTP; use the returned reading_pdf_download_url"
-                            .into(),
-                    );
+                    return Err(McpToolError::invalid_input(
+                        "server filesystem 'write_raw_pdf_path' is disabled over HTTP; use the returned reading_pdf_download_url",
+                    ));
                 }
-                let diag = self
+                let diag = match self
                     .session
-                    .compile_and_inspect(volume_id)
-                    .map_err(err_str)?;
-                let mut val = serde_json::to_value(&diag).map_err(|e| e.to_string())?;
+                    .execute(CoreCommand::CompileBook(CompileBookArgs { volume_id }))?
+                {
+                    CoreOutput::BookCompiled(diag) => diag,
+                    _ => unreachable!(),
+                };
+                let mut val = to_json(&diag)?;
                 if let Some(pdf) = self.session.compiled_pdf(volume_id) {
                     if let Some(out_path) = write_raw_pdf_path {
                         ensure_parent_dir(out_path)?;
@@ -827,122 +928,158 @@ impl McpServer {
                 Ok(val)
             }
             "impose_pdf" => {
-                reject_unknown_keys(
-                    args,
-                    &[
-                        "volume_id",
-                        "output_path",
-                        "signature_index",
-                        "all_signatures_zip",
-                    ],
-                )?;
-                let volume_id = opt_volume_id(args, "volume_id", 1)?;
-                let output_path = opt_str(args, "output_path")?;
-                let all_signatures_zip = opt_bool(args, "all_signatures_zip", false)?;
-                let signature_index = match args.get("signature_index") {
-                    None => None,
-                    Some(v) => {
-                        let n = v.as_u64().ok_or_else(|| {
-                            "signature_index must be a positive integer".to_string()
-                        })?;
-                        if n == 0 {
-                            return Err("signature_index must be >= 1".into());
-                        }
-                        Some(n as usize)
-                    }
-                };
-                if all_signatures_zip && signature_index.is_some() {
-                    return Err("cannot combine all_signatures_zip with signature_index".into());
-                }
+                let parsed: ImposePdfMcpArgs = parse_args(args)?;
+                let volume_id = parsed.volume_id;
+                let output_path = parsed.output_path.as_deref();
                 if output_path.is_some() && http_ctx.is_some() {
-                    return Err(
-                        "server filesystem 'output_path' is disabled over HTTP; download via returned download_url"
-                            .into(),
-                    );
+                    return Err(McpToolError::invalid_input(
+                        "server filesystem 'output_path' is disabled over HTTP; download via returned download_url",
+                    ));
                 }
                 if output_path.is_none() && http_ctx.is_none() {
-                    return Err("output_path is required in stdio mode".into());
+                    return Err(McpToolError::invalid_input(
+                        "output_path is required in stdio mode",
+                    ));
                 }
-                if all_signatures_zip {
-                    let (zip_bytes, signature_count) = self
-                        .session
-                        .export_all_signatures_zip(volume_id)
-                        .map_err(err_str)?;
-                    if let Some(path) = output_path {
-                        ensure_parent_dir(path)?;
-                        fs::write(path, &zip_bytes).map_err(|e| format!("write '{path}': {e}"))?;
+                match self.session.execute(CoreCommand::ImposePdf(ImposePdfArgs {
+                    volume_id,
+                    signature_index: parsed.signature_index,
+                    all_signatures_zip: parsed.all_signatures_zip,
+                }))? {
+                    CoreOutput::ImposedSignaturesZip {
+                        zip_bytes,
+                        signature_count,
+                    } => {
+                        if let Some(path) = output_path {
+                            ensure_parent_dir(path)?;
+                            fs::write(path, &zip_bytes)
+                                .map_err(|e| format!("write '{path}': {e}"))?;
+                        }
+                        let download_url = if let Some(ctx) = http_ctx {
+                            let fname = self.volume_download_slug(volume_id, "signatures.zip");
+                            let (token, _) =
+                                ctx.files.put(&fname, "application/zip", &zip_bytes)?;
+                            Some(format!("{}/api/files/{token}", ctx.base_url))
+                        } else {
+                            None
+                        };
+                        Ok(json!({
+                            "output_path": output_path,
+                            "download_url": download_url,
+                            "bytes": zip_bytes.len(),
+                            "signature_count": signature_count
+                        }))
                     }
-                    let download_url = if let Some(ctx) = http_ctx {
-                        let fname = self.volume_download_slug(volume_id, "signatures.zip");
-                        let (token, _) = ctx.files.put(&fname, "application/zip", &zip_bytes)?;
-                        Some(format!("{}/api/files/{token}", ctx.base_url))
-                    } else {
-                        None
-                    };
-                    return Ok(json!({
-                        "output_path": output_path,
-                        "download_url": download_url,
-                        "bytes": zip_bytes.len(),
-                        "signature_count": signature_count
-                    }));
+                    CoreOutput::ImposedPdf {
+                        imposed,
+                        structured_warnings,
+                    } => {
+                        if let Some(path) = output_path {
+                            ensure_parent_dir(path)?;
+                            fs::write(path, &imposed.pdf_bytes)
+                                .map_err(|e| format!("write '{path}': {e}"))?;
+                        }
+                        let download_url = if let Some(ctx) = http_ctx {
+                            let sheet_tag = self
+                                .session
+                                .get_volume_settings(volume_id)
+                                .map(|v| quire_core::impose::sheet_size_slug(&v.imposition))
+                                .unwrap_or_else(|_| "a4".into());
+                            let suffix = match parsed.signature_index {
+                                Some(sig) => format!("imposed-sig-{sig}-{sheet_tag}.pdf"),
+                                None => format!("imposed-{sheet_tag}.pdf"),
+                            };
+                            let fname = self.volume_download_slug(volume_id, &suffix);
+                            let (token, _) =
+                                ctx.files
+                                    .put(&fname, "application/pdf", &imposed.pdf_bytes)?;
+                            Some(format!("{}/api/files/{token}", ctx.base_url))
+                        } else {
+                            None
+                        };
+                        Ok(json!({
+                            "output_path": output_path,
+                            "download_url": download_url,
+                            "bytes": imposed.pdf_bytes.len(),
+                            "output_pdf_pages": imposed.output_pdf_pages,
+                            "scale_factor": imposed.scale_factor,
+                            "warnings": imposed.warnings,
+                            "structured_warnings": structured_warnings,
+                            "plan": imposed.plan
+                        }))
+                    }
+                    _ => unreachable!(),
                 }
-                let imposed = self
-                    .session
-                    .impose_volume_signature(volume_id, signature_index)
-                    .map_err(err_str)?;
+            }
+            "export_test_print" => {
+                let parsed: ExportTestPrintMcpArgs = parse_args(args)?;
+                let output_path = parsed.output_path.as_deref();
+                if output_path.is_some() && http_ctx.is_some() {
+                    return Err(McpToolError::invalid_input(
+                        "server filesystem 'output_path' is disabled over HTTP; download via returned download_url",
+                    ));
+                }
+                if output_path.is_none() && http_ctx.is_none() {
+                    return Err(McpToolError::invalid_input(
+                        "output_path is required in stdio mode",
+                    ));
+                }
+                let volume_id = parsed.volume_id;
+                let imposed_sheet = parsed.imposed_sheet;
+                let pdf_bytes = match self.session.execute(CoreCommand::ExportTestPrint(
+                    ExportTestPrintArgs {
+                        volume_id,
+                        node_id: parsed.node_id,
+                        page: parsed.page,
+                        imposed_sheet,
+                    },
+                ))? {
+                    CoreOutput::TestPrintPdf { pdf_bytes } => pdf_bytes,
+                    _ => unreachable!(),
+                };
                 if let Some(path) = output_path {
                     ensure_parent_dir(path)?;
-                    fs::write(path, &imposed.pdf_bytes)
-                        .map_err(|e| format!("write '{path}': {e}"))?;
+                    fs::write(path, &pdf_bytes).map_err(|e| format!("write '{path}': {e}"))?;
                 }
                 let download_url = if let Some(ctx) = http_ctx {
-                    let sheet_tag = self
-                        .session
-                        .get_volume_settings(volume_id)
-                        .map(|v| quire_core::impose::sheet_size_slug(&v.imposition))
-                        .unwrap_or_else(|_| "a4".into());
-                    let suffix = match signature_index {
-                        Some(sig) => format!("imposed-sig-{sig}-{sheet_tag}.pdf"),
-                        None => format!("imposed-{sheet_tag}.pdf"),
+                    let suffix = if imposed_sheet {
+                        "test-sheet.pdf"
+                    } else {
+                        "test-spread.pdf"
                     };
-                    let fname = self.volume_download_slug(volume_id, &suffix);
-                    let (token, _) =
-                        ctx.files
-                            .put(&fname, "application/pdf", &imposed.pdf_bytes)?;
+                    let fname = self.volume_download_slug(volume_id, suffix);
+                    let (token, _) = ctx.files.put(&fname, "application/pdf", &pdf_bytes)?;
                     Some(format!("{}/api/files/{token}", ctx.base_url))
                 } else {
                     None
                 };
-                let structured_warnings =
-                    quire_core::diagnostics::classify_warnings(&imposed.warnings);
                 Ok(json!({
                     "output_path": output_path,
                     "download_url": download_url,
-                    "bytes": imposed.pdf_bytes.len(),
-                    "output_pdf_pages": imposed.output_pdf_pages,
-                    "scale_factor": imposed.scale_factor,
-                    "warnings": imposed.warnings,
-                    "structured_warnings": structured_warnings,
-                    "plan": imposed.plan
+                    "bytes": pdf_bytes.len(),
+                    "imposed_sheet": imposed_sheet
                 }))
             }
             "generate_calibration_sheet" => {
-                reject_unknown_keys(args, &["volume_id", "output_path"])?;
-                let volume_id = opt_volume_id_opt(args, "volume_id")?;
-                let output_path = opt_str(args, "output_path")?;
+                let parsed: GenerateCalibrationSheetMcpArgs = parse_args(args)?;
+                let volume_id = parsed.volume_id;
+                let output_path = parsed.output_path.as_deref();
                 if output_path.is_some() && http_ctx.is_some() {
-                    return Err(
-                        "server filesystem 'output_path' is disabled over HTTP; download via returned download_url"
-                            .into(),
-                    );
+                    return Err(McpToolError::invalid_input(
+                        "server filesystem 'output_path' is disabled over HTTP; download via returned download_url",
+                    ));
                 }
                 if output_path.is_none() && http_ctx.is_none() {
-                    return Err("output_path is required in stdio mode".into());
+                    return Err(McpToolError::invalid_input(
+                        "output_path is required in stdio mode",
+                    ));
                 }
-                let pdf = self
-                    .session
-                    .generate_calibration_sheet(volume_id)
-                    .map_err(err_str)?;
+                let pdf = match self.session.execute(CoreCommand::GenerateCalibrationSheet(
+                    GenerateCalibrationSheetArgs { volume_id },
+                ))? {
+                    CoreOutput::CalibrationSheetPdf { pdf_bytes } => pdf_bytes,
+                    _ => unreachable!(),
+                };
                 if let Some(path) = output_path {
                     ensure_parent_dir(path)?;
                     fs::write(path, &pdf).map_err(|e| format!("write '{path}': {e}"))?;
@@ -966,22 +1103,55 @@ impl McpServer {
                     "pages": 2
                 }))
             }
+            "set_memory_profile" => {
+                let parsed: SetMemoryProfileArgs = parse_args(args)?;
+                match self
+                    .session
+                    .execute(CoreCommand::SetMemoryProfile(parsed))?
+                {
+                    CoreOutput::MemoryProfileSet(report) => to_json(report),
+                    _ => unreachable!(),
+                }
+            }
+            "set_compile_limit" => {
+                if let Some(ctx) = http_ctx
+                    && !ctx.can_override_compile_limit
+                {
+                    return Err(
+                        "Compile-limit override is restricted to the host machine in --lan mode."
+                            .into(),
+                    );
+                }
+                let parsed: SetCompileLimitArgs = parse_args(args)?;
+                match self.session.execute(CoreCommand::SetCompileLimit(parsed))? {
+                    CoreOutput::CompileLimitSet(report) => to_json(report),
+                    _ => unreachable!(),
+                }
+            }
             "project_archive" => {
-                let action = req_str(args, "action")?;
-                match action {
-                    "save" => {
-                        reject_unknown_keys(args, &["action", "path"])?;
-                        let path = opt_str(args, "path")?;
+                let parsed: ProjectArchiveMcpArgs = parse_args(args)?;
+                match parsed.action {
+                    ProjectArchiveAction::Save => {
+                        reject_some_mcp(
+                            "action 'save'",
+                            &[
+                                ("upload_id", parsed.upload_id.is_some()),
+                                ("base64_data", parsed.base64_data.is_some()),
+                                ("filename", parsed.filename.is_some()),
+                            ],
+                        )?;
+                        let path = parsed.path.as_deref();
                         if path.is_some() && http_ctx.is_some() {
-                            return Err(
-                                "server filesystem 'path' is disabled over HTTP; use the returned download_url"
-                                    .into(),
-                            );
+                            return Err(McpToolError::invalid_input(
+                                "server filesystem 'path' is disabled over HTTP; use the returned download_url",
+                            ));
                         }
                         if path.is_none() && http_ctx.is_none() {
-                            return Err("path is required in stdio mode".into());
+                            return Err(McpToolError::invalid_input(
+                                "path is required in stdio mode",
+                            ));
                         }
-                        let bytes = self.session.export_project_archive().map_err(err_str)?;
+                        let bytes = self.session.export_project_archive()?;
                         if let Some(p) = path {
                             ensure_parent_dir(p)?;
                             fs::write(p, &bytes).map_err(|e| format!("write '{p}': {e}"))?;
@@ -1000,72 +1170,112 @@ impl McpServer {
                             "bytes": bytes.len()
                         }))
                     }
-                    "load" => {
-                        reject_unknown_keys(
-                            args,
-                            &["action", "path", "upload_id", "base64_data", "filename"],
+                    ProjectArchiveAction::Load => {
+                        let (_, bytes) = resolve_input_bytes(
+                            parsed.path.as_deref(),
+                            parsed.upload_id.as_deref(),
+                            parsed.base64_data.as_deref(),
+                            parsed.filename.as_deref(),
+                            http_ctx,
+                            "project.quire",
                         )?;
-                        let (_, bytes) = resolve_input_bytes(args, http_ctx, "project.quire")?;
-                        let report = self.session.load_project_archive(&bytes).map_err(err_str)?;
+                        let report = self.session.load_project_archive(&bytes)?;
                         self.active_bookshelf_id = None;
                         self.cached_source_pdf_token = None;
                         let _ = load_local_craft_assets(&mut self.session);
-                        serde_json::to_value(report).map_err(|e| e.to_string())
+                        to_json(report)
                     }
-                    _ => Err("action must be 'save' or 'load'".into()),
                 }
             }
             "bookshelf" => {
-                let action = opt_str(args, "action")?.unwrap_or("list");
+                let parsed: BookshelfMcpArgs = parse_args(args)?;
                 let root = self.resolve_bookshelf_root();
-                match action {
-                    "list" => {
-                        reject_unknown_keys(args, &["action"])?;
+                match parsed.action {
+                    BookshelfAction::List => {
+                        reject_some_mcp(
+                            "action 'list'",
+                            &[
+                                ("project_id", parsed.project_id.is_some()),
+                                ("label", parsed.label.is_some()),
+                                ("checkpoint", parsed.checkpoint.is_some()),
+                            ],
+                        )?;
                         let entries = list_bookshelf_in(&root);
                         Ok(json!({ "projects": entries }))
                     }
-                    "save" => {
-                        reject_unknown_keys(args, &["action", "project_id", "label"])?;
-                        let project_id = opt_str(args, "project_id")?;
-                        let label = opt_str(args, "label")?;
-                        let effective_id = project_id.or(self.active_bookshelf_id.as_deref());
-                        let entry =
-                            save_to_bookshelf_in(&root, &mut self.session, effective_id, label)?;
+                    BookshelfAction::Save => {
+                        reject_some_mcp(
+                            "action 'save'",
+                            &[("checkpoint", parsed.checkpoint.is_some())],
+                        )?;
+                        let effective_id = parsed
+                            .project_id
+                            .as_deref()
+                            .or(self.active_bookshelf_id.as_deref());
+                        let entry = save_to_bookshelf_in(
+                            &root,
+                            &mut self.session,
+                            effective_id,
+                            parsed.label.as_deref(),
+                        )?;
                         self.active_bookshelf_id = Some(entry.project_id.clone());
-                        serde_json::to_value(entry).map_err(|e| e.to_string())
+                        to_json(entry)
                     }
-                    "open" => {
-                        reject_unknown_keys(args, &["action", "project_id", "checkpoint"])?;
-                        let project_id = req_str(args, "project_id")?;
-                        let checkpoint = opt_str(args, "checkpoint")?;
+                    BookshelfAction::Open => {
+                        reject_some_mcp("action 'open'", &[("label", parsed.label.is_some())])?;
+                        let project_id = parsed.project_id.as_deref().ok_or_else(|| {
+                            McpToolError::invalid_input(
+                                "missing required string field 'project_id'",
+                            )
+                        })?;
                         let report = open_from_bookshelf_in(
                             &root,
                             &mut self.session,
                             project_id,
-                            checkpoint,
+                            parsed.checkpoint.as_deref(),
                         )?;
                         self.active_bookshelf_id = Some(project_id.to_string());
                         self.cached_source_pdf_token = None;
                         let _ = load_local_craft_assets(&mut self.session);
-                        serde_json::to_value(report).map_err(|e| e.to_string())
+                        to_json(report)
                     }
-                    "delete" => {
-                        reject_unknown_keys(args, &["action", "project_id"])?;
-                        let project_id = req_str(args, "project_id")?;
+                    BookshelfAction::Delete => {
+                        reject_some_mcp(
+                            "action 'delete'",
+                            &[
+                                ("label", parsed.label.is_some()),
+                                ("checkpoint", parsed.checkpoint.is_some()),
+                            ],
+                        )?;
+                        let project_id = parsed.project_id.as_deref().ok_or_else(|| {
+                            McpToolError::invalid_input(
+                                "missing required string field 'project_id'",
+                            )
+                        })?;
                         let deleted = delete_from_bookshelf_in(&root, project_id)?;
                         if deleted && self.active_bookshelf_id.as_deref() == Some(project_id) {
                             self.active_bookshelf_id = None;
                         }
                         Ok(json!({ "project_id": project_id, "deleted": deleted }))
                     }
-                    _ => Err("action must be 'list', 'save', 'open', or 'delete'".into()),
                 }
             }
             "local_assets" => {
-                let action = opt_str(args, "action")?.unwrap_or("list");
-                match action {
-                    "list" => {
-                        reject_unknown_keys(args, &["action"])?;
+                let parsed: LocalAssetsMcpArgs = parse_args(args)?;
+                match parsed.action {
+                    LocalAssetsAction::List => {
+                        reject_some_mcp(
+                            "action 'list'",
+                            &[
+                                ("category", parsed.category.is_some()),
+                                ("asset_id", parsed.asset_id.is_some()),
+                                ("overwrite", parsed.overwrite.is_some()),
+                                ("path", parsed.path.is_some()),
+                                ("upload_id", parsed.upload_id.is_some()),
+                                ("base64_data", parsed.base64_data.is_some()),
+                                ("filename", parsed.filename.is_some()),
+                            ],
+                        )?;
                         let listing = list_local_assets();
                         let library = if http_ctx.is_some() {
                             json!({
@@ -1075,37 +1285,35 @@ impl McpServer {
                                 "pages": listing.pages
                             })
                         } else {
-                            serde_json::to_value(listing).map_err(|e| e.to_string())?
+                            to_json(listing)?
                         };
                         Ok(json!({
                             "library": library,
                             "loaded_font_families": self.session.font_families()
                         }))
                     }
-                    "register_font" => {
-                        reject_unknown_keys(
-                            args,
-                            &[
-                                "action",
-                                "category",
-                                "path",
-                                "upload_id",
-                                "base64_data",
-                                "filename",
-                                "overwrite",
-                            ],
+                    LocalAssetsAction::RegisterFont => {
+                        reject_some_mcp(
+                            "action 'register_font'",
+                            &[("asset_id", parsed.asset_id.is_some())],
                         )?;
-                        if let Some(cat) = opt_str(args, "category")?
-                            && cat != "fonts"
+                        if let Some(cat) = parsed.category
+                            && cat != LocalAssetsCategory::Fonts
                         {
-                            return Err(
-                                "category must be 'fonts' for action 'register_font'".into()
-                            );
+                            return Err(McpToolError::invalid_input(
+                                "category must be 'fonts' for action 'register_font'",
+                            ));
                         }
-                        let overwrite = opt_bool(args, "overwrite", false)?;
+                        let overwrite = parsed.overwrite.unwrap_or(false);
                         let (saved, stored_name, faces) = if http_ctx.is_some() {
-                            let (filename, bytes) =
-                                resolve_input_bytes(args, http_ctx, "font.ttf")?;
+                            let (filename, bytes) = resolve_input_bytes(
+                                parsed.path.as_deref(),
+                                parsed.upload_id.as_deref(),
+                                parsed.base64_data.as_deref(),
+                                parsed.filename.as_deref(),
+                                http_ctx,
+                                "font.ttf",
+                            )?;
                             let (dst_path, faces) = install_local_font_bytes(
                                 &mut self.session,
                                 &filename,
@@ -1118,9 +1326,14 @@ impl McpServer {
                                 .map(String::from);
                             (None, stored, faces)
                         } else {
-                            let path = Path::new(req_str(args, "path")?);
-                            let (saved, faces) =
-                                install_local_font(&mut self.session, path, overwrite)?;
+                            let path_str = parsed.path.as_deref().ok_or_else(|| {
+                                McpToolError::invalid_input("missing required string field 'path'")
+                            })?;
+                            let (saved, faces) = install_local_font(
+                                &mut self.session,
+                                Path::new(path_str),
+                                overwrite,
+                            )?;
                             let stored = Path::new(&saved)
                                 .file_name()
                                 .and_then(|n| n.to_str())
@@ -1134,26 +1347,28 @@ impl McpServer {
                             "loaded_font_families": self.session.font_families()
                         }))
                     }
-                    "register_asset" => {
-                        reject_unknown_keys(
-                            args,
-                            &[
-                                "action",
-                                "category",
-                                "asset_id",
-                                "path",
-                                "upload_id",
-                                "base64_data",
-                                "filename",
-                                "overwrite",
-                            ],
-                        )?;
-                        let category = req_str(args, "category")?;
-                        let asset_id = req_str(args, "asset_id")?;
-                        let overwrite = opt_bool(args, "overwrite", false)?;
+                    LocalAssetsAction::RegisterAsset => {
+                        let category = parsed
+                            .category
+                            .ok_or_else(|| {
+                                McpToolError::invalid_input(
+                                    "missing required string field 'category'",
+                                )
+                            })?
+                            .as_str();
+                        let asset_id = parsed.asset_id.as_deref().ok_or_else(|| {
+                            McpToolError::invalid_input("missing required string field 'asset_id'")
+                        })?;
+                        let overwrite = parsed.overwrite.unwrap_or(false);
                         let saved = if http_ctx.is_some() {
-                            let (filename, bytes) =
-                                resolve_input_bytes(args, http_ctx, "asset.png")?;
+                            let (filename, bytes) = resolve_input_bytes(
+                                parsed.path.as_deref(),
+                                parsed.upload_id.as_deref(),
+                                parsed.base64_data.as_deref(),
+                                parsed.filename.as_deref(),
+                                http_ctx,
+                                "asset.png",
+                            )?;
                             let _ = install_local_craft_asset_bytes(
                                 &mut self.session,
                                 category,
@@ -1164,21 +1379,41 @@ impl McpServer {
                             )?;
                             None
                         } else {
-                            let path = Path::new(req_str(args, "path")?);
+                            let path_str = parsed.path.as_deref().ok_or_else(|| {
+                                McpToolError::invalid_input("missing required string field 'path'")
+                            })?;
                             Some(install_local_craft_asset(
                                 &mut self.session,
                                 category,
                                 asset_id,
-                                path,
+                                Path::new(path_str),
                                 overwrite,
                             )?)
                         };
                         Ok(json!({ "saved_path": saved, "asset_id": asset_id }))
                     }
-                    "remove" => {
-                        reject_unknown_keys(args, &["action", "category", "asset_id"])?;
-                        let category = req_str(args, "category")?;
-                        let asset_id = req_str(args, "asset_id")?;
+                    LocalAssetsAction::Remove => {
+                        reject_some_mcp(
+                            "action 'remove'",
+                            &[
+                                ("overwrite", parsed.overwrite.is_some()),
+                                ("path", parsed.path.is_some()),
+                                ("upload_id", parsed.upload_id.is_some()),
+                                ("base64_data", parsed.base64_data.is_some()),
+                                ("filename", parsed.filename.is_some()),
+                            ],
+                        )?;
+                        let category = parsed
+                            .category
+                            .ok_or_else(|| {
+                                McpToolError::invalid_input(
+                                    "missing required string field 'category'",
+                                )
+                            })?
+                            .as_str();
+                        let asset_id = parsed.asset_id.as_deref().ok_or_else(|| {
+                            McpToolError::invalid_input("missing required string field 'asset_id'")
+                        })?;
                         let removed = remove_local_asset(category, asset_id)?;
                         if removed && category == "fonts" {
                             let _ = reload_session_fonts(&mut self.session);
@@ -1202,22 +1437,18 @@ impl McpServer {
                         }
                         Ok(out)
                     }
-                    _ => Err(
-                        "action must be 'list', 'register_font', 'register_asset', or 'remove'"
-                            .into(),
-                    ),
                 }
             }
             "get_traces" => {
-                reject_unknown_keys(args, &["clear"])?;
-                let clear = opt_bool(args, "clear", false)?;
-                let bundle = self.session.export_trace_report();
-                if clear {
-                    self.session.clear_traces();
+                let parsed: GetTracesArgs = parse_args(args)?;
+                match self.session.execute(CoreCommand::GetTraces(parsed))? {
+                    CoreOutput::Traces(bundle) => to_json(bundle),
+                    _ => unreachable!(),
                 }
-                serde_json::to_value(bundle).map_err(|e| e.to_string())
             }
-            other => Err(format!("unknown tool: {other}")),
+            other => Err(McpToolError::invalid_input(format!(
+                "unknown tool: {other}"
+            ))),
         }
     }
 }
@@ -1268,6 +1499,48 @@ pub fn run_stdio(verbose: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn to_json<T: serde::Serialize>(val: T) -> Result<Value, McpToolError> {
+    serde_json::to_value(val).map_err(|e| McpToolError::from(e.to_string()))
+}
+
+fn parse_args<T: serde::de::DeserializeOwned>(args: &Value) -> Result<T, McpToolError> {
+    serde_json::from_value(args.clone()).map_err(|e| McpToolError::invalid_input(e.to_string()))
+}
+
+/// Parses legacy flat `{ "volume_id"?: 1, ...patch_fields }` when `"patch"` is omitted,
+/// accepting `volume_id: null` as the default volume `1` and rejecting any unknown patch key.
+fn parse_flat_volume_patch<P: serde::de::DeserializeOwned>(
+    args: &Value,
+    label: &str,
+) -> Result<(u32, P), McpToolError> {
+    let mut obj = args
+        .as_object()
+        .cloned()
+        .ok_or_else(|| McpToolError::invalid_input("arguments must be a JSON object"))?;
+    let volume_id = match obj.remove("volume_id") {
+        None | Some(Value::Null) => default_volume_id(),
+        Some(v) => serde_json::from_value::<u32>(v)
+            .map_err(|e| McpToolError::invalid_input(format!("invalid 'volume_id': {e}")))?,
+    };
+    let patch: P = serde_json::from_value(Value::Object(obj))
+        .map_err(|e| McpToolError::invalid_input(format!("invalid {label} patch: {e}")))?;
+    Ok((volume_id, patch))
+}
+
+fn reject_some_mcp(action: &str, fields: &[(&str, bool)]) -> Result<(), McpToolError> {
+    let unexpected: Vec<&str> = fields
+        .iter()
+        .filter_map(|(name, is_some)| is_some.then_some(*name))
+        .collect();
+    if !unexpected.is_empty() {
+        return Err(McpToolError::invalid_input(format!(
+            "unexpected argument(s) for {action}: {}",
+            unexpected.join(", ")
+        )));
+    }
+    Ok(())
+}
+
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
     for &b in bytes {
@@ -1279,11 +1552,21 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 
 /// Resolves binary input from `upload_id` (HTTP `POST /api/upload`), `base64_data`, or server `path`.
 fn resolve_input_bytes(
-    args: &Value,
+    path: Option<&str>,
+    upload_id: Option<&str>,
+    base64_data: Option<&str>,
+    filename: Option<&str>,
     http_ctx: Option<&HttpContext>,
     default_filename: &str,
-) -> Result<(String, Vec<u8>), String> {
-    let (fname_opt, bytes) = resolve_input_bytes_opt(args, http_ctx, Some(default_filename))?;
+) -> Result<(String, Vec<u8>), McpToolError> {
+    let (fname_opt, bytes) = resolve_input_bytes_opt(
+        path,
+        upload_id,
+        base64_data,
+        filename,
+        http_ctx,
+        Some(default_filename),
+    )?;
     Ok((
         fname_opt.unwrap_or_else(|| default_filename.to_string()),
         bytes,
@@ -1291,17 +1574,21 @@ fn resolve_input_bytes(
 }
 
 fn resolve_input_bytes_opt(
-    args: &Value,
+    path: Option<&str>,
+    upload_id: Option<&str>,
+    base64_data: Option<&str>,
+    filename: Option<&str>,
     http_ctx: Option<&HttpContext>,
     default_filename: Option<&str>,
-) -> Result<(Option<String>, Vec<u8>), String> {
-    let filename_override = opt_str(args, "filename")?
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+) -> Result<(Option<String>, Vec<u8>), McpToolError> {
+    let filename_override = filename.map(str::trim).filter(|s| !s.is_empty());
 
-    if let Some(upload_id) = opt_str(args, "upload_id")? {
-        let ctx = http_ctx
-            .ok_or("upload_id is only available when connected via HTTP (`quire serve`)")?;
+    if let Some(upload_id) = upload_id {
+        let ctx = http_ctx.ok_or_else(|| {
+            McpToolError::invalid_input(
+                "upload_id is only available when connected via HTTP (`quire serve`)",
+            )
+        })?;
         let (entry, bytes) = ctx.files.read_bytes(upload_id)?;
         let fname = filename_override
             .map(ToString::to_string)
@@ -1309,24 +1596,25 @@ fn resolve_input_bytes_opt(
         return Ok((Some(fname), bytes));
     }
 
-    if let Some(b64) = opt_str(args, "base64_data")? {
+    if let Some(b64) = base64_data {
         let trimmed = b64.trim();
         if trimmed.is_empty() {
-            return Err("base64_data must not be empty".into());
+            return Err(McpToolError::invalid_input("base64_data must not be empty"));
         }
         if trimmed
             .as_bytes()
             .get(..5)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"data:"))
         {
-            return Err(
-                "base64_data must be raw base64 bytes (strip any 'data:...;base64,' URI prefix)"
-                    .into(),
-            );
+            return Err(McpToolError::invalid_input(
+                "base64_data must be raw base64 bytes (strip any 'data:...;base64,' URI prefix)",
+            ));
         }
-        let bytes = decode_base64(trimmed)?;
+        let bytes = decode_base64(trimmed).map_err(McpToolError::invalid_input)?;
         if bytes.is_empty() {
-            return Err("base64_data decoded to 0 bytes".into());
+            return Err(McpToolError::invalid_input(
+                "base64_data decoded to 0 bytes",
+            ));
         }
         let fname = filename_override
             .or(default_filename)
@@ -1334,13 +1622,13 @@ fn resolve_input_bytes_opt(
         return Ok((fname, bytes));
     }
 
-    if let Some(path) = opt_str(args, "path")? {
+    if let Some(path) = path {
         if let Some(ctx) = http_ctx {
             let hint = default_filename.unwrap_or("book.epub");
-            return Err(format!(
+            return Err(McpToolError::invalid_input(format!(
                 "server filesystem 'path' is disabled over HTTP for security. Upload your file via `POST {}/api/upload?filename={hint}` and pass the returned `upload_id`, or pass `base64_data`.",
                 ctx.base_url
-            ));
+            )));
         }
         let bytes = fs::read(path).map_err(|e| format!("read '{path}': {e}"))?;
         let fname = filename_override.unwrap_or(path).to_string();
@@ -1348,15 +1636,13 @@ fn resolve_input_bytes_opt(
     }
 
     if http_ctx.is_some() {
-        Err(
-            "provide 'upload_id' (from POST /api/upload) or 'base64_data' (+ optional 'filename')"
-                .into(),
-        )
+        Err(McpToolError::invalid_input(
+            "provide 'upload_id' (from POST /api/upload) or 'base64_data' (+ optional 'filename')",
+        ))
     } else {
-        Err(
-            "provide one of: 'path' (local file path) or 'base64_data' (+ optional 'filename')"
-                .into(),
-        )
+        Err(McpToolError::invalid_input(
+            "provide one of: 'path' (local file path) or 'base64_data' (+ optional 'filename')",
+        ))
     }
 }
 
@@ -1381,40 +1667,6 @@ fn slug_download_name(title: &str, suffix: &str) -> String {
     } else {
         format!("{clean}-{suffix}")
     }
-}
-
-/// Accepts either `{ "volume_id": 1, "patch": { ... } }` or flat `{ "volume_id": 1, "font_size_pt": 10.5 }`,
-/// removing only `volume_id` so `#[serde(deny_unknown_fields)]` still catches every invalid setting key.
-fn extract_patch_object(args: &Value) -> Value {
-    if let Some(p) = args.get("patch") {
-        return p.clone();
-    }
-    let mut obj = args.as_object().cloned().unwrap_or_default();
-    obj.remove("volume_id");
-    Value::Object(obj)
-}
-
-fn reject_unknown_keys(v: &Value, allowed: &[&str]) -> Result<(), String> {
-    let Some(obj) = v.as_object() else {
-        return Err("arguments must be a JSON object".into());
-    };
-    let unknown: Vec<&str> = obj
-        .keys()
-        .map(String::as_str)
-        .filter(|k| !allowed.contains(k))
-        .collect();
-    if !unknown.is_empty() {
-        return Err(format!(
-            "unknown argument(s): {}; allowed: {}",
-            unknown.join(", "),
-            if allowed.is_empty() {
-                "(none)".to_string()
-            } else {
-                allowed.join(", ")
-            }
-        ));
-    }
-    Ok(())
 }
 
 fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
@@ -1451,100 +1703,6 @@ fn ensure_parent_dir(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn req_str<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
-    match v.get(key) {
-        Some(Value::String(s)) => Ok(s.as_str()),
-        Some(_) => Err(format!("invalid '{key}': expected string")),
-        None => Err(format!("missing required string field '{key}'")),
-    }
-}
-
-fn opt_str<'a>(v: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
-    match v.get(key) {
-        None => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s.as_str())),
-        Some(_) => Err(format!("invalid '{key}': expected string")),
-    }
-}
-
-fn req_u32(v: &Value, key: &str) -> Result<u32, String> {
-    match v.get(key) {
-        Some(val) => val
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or_else(|| format!("invalid '{key}': expected non-negative 32-bit integer")),
-        None => Err(format!("missing required integer field '{key}'")),
-    }
-}
-
-fn opt_volume_id(v: &Value, key: &str, default: u32) -> Result<u32, String> {
-    let val = opt_volume_id_opt(v, key)?.unwrap_or(default);
-    Ok(val)
-}
-
-fn opt_volume_id_opt(v: &Value, key: &str) -> Result<Option<u32>, String> {
-    let parsed = opt_u32_opt(v, key)?;
-    if parsed == Some(0) {
-        return Err(format!("invalid '{key}': must be >= 1"));
-    }
-    Ok(parsed)
-}
-
-fn opt_u32_opt(v: &Value, key: &str) -> Result<Option<u32>, String> {
-    match v.get(key) {
-        None => Ok(None),
-        Some(val) => val
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .map(Some)
-            .ok_or_else(|| format!("invalid '{key}': expected non-negative 32-bit integer")),
-    }
-}
-
-fn opt_usize(v: &Value, key: &str, default: usize) -> Result<usize, String> {
-    match v.get(key) {
-        None => Ok(default),
-        Some(val) => val
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .ok_or_else(|| format!("invalid '{key}': expected non-negative integer")),
-    }
-}
-
-fn opt_f64(v: &Value, key: &str, default: f64) -> Result<f64, String> {
-    match v.get(key) {
-        None => Ok(default),
-        Some(val) => match val.as_f64() {
-            Some(n) if n.is_finite() => Ok(n),
-            _ => Err(format!("invalid '{key}': expected finite number")),
-        },
-    }
-}
-
-fn opt_bool(v: &Value, key: &str, default: bool) -> Result<bool, String> {
-    match v.get(key) {
-        None => Ok(default),
-        Some(Value::Bool(b)) => Ok(*b),
-        Some(_) => Err(format!("invalid '{key}': expected boolean")),
-    }
-}
-
-fn parse_field<T: serde::de::DeserializeOwned>(v: &Value, key: &str) -> Result<T, String> {
-    let raw = v
-        .get(key)
-        .ok_or_else(|| format!("missing required field '{key}'"))?;
-    serde_json::from_value(raw.clone()).map_err(|e| format!("invalid '{key}': {e}"))
-}
-
-fn opt_field<T: serde::de::DeserializeOwned>(v: &Value, key: &str) -> Result<Option<T>, String> {
-    match v.get(key) {
-        None => Ok(None),
-        Some(val) => serde_json::from_value(val.clone())
-            .map(Some)
-            .map_err(|e| format!("invalid '{key}': {e}")),
-    }
-}
-
 fn json_rpc_ok(id: Value, result: Value) -> Value {
     json!({
         "jsonrpc": "2.0",
@@ -1564,498 +1722,437 @@ fn json_rpc_error(id: Value, code: i32, message: &str) -> Value {
     })
 }
 
-fn tool_definitions() -> Value {
-    serde_json::from_str(r#"[
-        {
-            "name": "import_source",
-            "description": "Import a source book file (.epub for full typesetting, or .pdf for direct signature imposition). Over stdio pass `path` or `base64_data` + `filename`; over HTTP (`quire serve`) pass `upload_id` (from POST /api/upload) or `base64_data` + `filename` (host `path` is disabled over HTTP). Returns literary structure (for EPUB) or PDF page geometry (for PDF).",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "path": { "type": "string", "description": "Local file path (stdio mode only; disabled over HTTP)" },
-                    "upload_id": { "type": "string", "description": "Token returned by POST /api/upload (recommended over HTTP/LAN)" },
-                    "base64_data": { "type": "string", "description": "Base64-encoded file contents for remote import without HTTP upload" },
-                    "filename": { "type": "string", "description": "Filename hint (e.g. 'book.epub') when using base64_data" }
-                }
-            }
-        },
-        {
-            "name": "inspect_structure",
-            "description": "Inspect the active project's literary tree, physical volume splits, layout-aware page & spine estimates, undo depth, loaded fonts, and boilerplate candidates.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "tree_offset": { "type": "integer", "minimum": 0, "default": 0 },
-                    "tree_limit": { "type": "integer", "minimum": 0, "default": 50 }
-                }
-            }
-        },
-        {
-            "name": "get_volume_settings",
-            "description": "Read the exact current typography, TOC, imposition, and paper caliper settings for a physical volume.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "volume_id": { "type": "integer", "minimum": 1, "default": 1 }
-                }
-            }
-        },
-        {
-            "name": "organize_literary",
-            "description": "Group contiguous sibling nodes into literary containers (volume, part, book), dissolve a container (`ungroup`), or rename/reclassify a node without altering physical splits.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "action": { "type": "string", "enum": ["group", "ungroup", "update"] },
-                    "kind": { "type": "string", "enum": ["front_matter", "part", "volume", "book", "chapter", "back_matter"] },
-                    "title": { "type": "string" },
-                    "member_ids": { "type": "array", "items": { "type": "integer" } },
-                    "node_id": { "type": "integer" }
-                },
-                "required": ["action"]
-            }
-        },
-        {
-            "name": "set_physical_splits",
-            "description": "Partition literary nodes into physical bindable books (`explicit` splits or `auto` split calibrated against active Typst layout). Container IDs automatically expand to their leaf descendants; per-volume settings are preserved across re-splits.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "mode": { "type": "string", "enum": ["explicit", "auto"], "default": "explicit" },
-                    "splits": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "properties": {
-                                "title": { "type": "string" },
-                                "subtitle": { "type": "string" },
-                                "author_line": { "type": "string" },
-                                "node_ids": { "type": "array", "items": { "type": "integer" } },
-                                "include_toc": { "type": "boolean" },
-                                "toc": {
-                                    "type": "object",
-                                    "additionalProperties": false,
-                                    "properties": {
-                                        "enabled": { "type": "boolean" },
-                                        "title": { "type": "string" },
-                                        "style": { "type": "string", "enum": ["classic", "clean", "compact"] },
-                                        "depth": { "type": "integer", "minimum": 1, "maximum": 3 }
-                                    }
-                                }
-                            },
-                            "required": ["title", "node_ids"]
-                        }
-                    },
-                    "node_ids": { "type": "array", "items": { "type": "integer" }, "description": "Optional list of node or container IDs to split (mode='auto' only; omitted = the chapters currently printed in any volume, so manual exclusions are kept; for mode='explicit', pass splits: [{ title, node_ids }])" },
-                    "target_pages": { "type": "integer", "minimum": 24, "maximum": 1200, "default": 300 },
-                    "title_prefix": { "type": "string", "description": "Base title for generated volumes in mode='auto' (defaults to book title; volume numbering is formatted via subtitle_pattern)" },
-                    "subtitle_pattern": { "type": "string", "default": "Book {n}", "description": "Supports {n}, {total}, and {volume} placeholders" },
-                    "respect_containers": { "type": "boolean", "default": false, "description": "Keep top-level Part/Volume containers intact when splitting" }
-                }
-            }
-        },
-        {
-            "name": "read_chapter",
-            "description": "Read numbered blocks (paragraphs, headings, tables, images, scene breaks) of a literary node for inspection and targeted editing.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "node_id": { "type": "integer" },
-                    "offset": { "type": "integer", "minimum": 0, "default": 0 },
-                    "limit": { "type": "integer", "minimum": 0, "maximum": 200, "default": 40 }
-                },
-                "required": ["node_id"]
-            }
-        },
-        {
-            "name": "edit_text",
-            "description": "Edit a block, delete one or multiple boilerplate blocks (`delete_block`/`delete_blocks`), run find/replace (`dry_run`, `include_titles`, `whole_word`), or run craft smart-typography cleanup (`dry_run: true` previews; `rules` limits the pass to some rules). Reports carry true totals (`replacements`, or `substitutions` plus `by_rule`), `by_node` counts in reading order, and `samples`: changed blocks with every change in context (`segments`, `count`, `rules`). Page samples per chapter with `samples: { node_id, offset, limit }`; `samples_total` is how many the window selects from.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "action": { "type": "string", "enum": ["edit_block", "delete_block", "delete_blocks", "replace", "smart_typography"] },
-                    "node_id": { "type": "integer" },
-                    "block_index": { "type": "integer" },
-                    "block_indices": { "type": "array", "items": { "type": "integer" }, "description": "Block indices for atomic multi-block deletion (`delete_blocks`)" },
-                    "new_text": { "type": "string" },
-                    "scope_node_ids": { "type": "array", "items": { "type": "integer" }, "description": "Optional node or container IDs to scope replace/smart_typography" },
-                    "find": { "type": "string" },
-                    "replace": { "type": "string" },
-                    "case_sensitive": { "type": "boolean", "default": true },
-                    "whole_word": { "type": "boolean", "default": false, "description": "`replace` only where the find text does not continue a word (letters, digits, `_`) on either edge" },
-                    "include_titles": { "type": "boolean", "default": false, "description": "Also apply `replace` to chapter/node titles" },
-                    "rules": {
-                        "type": "array",
-                        "items": { "type": "string", "enum": ["ellipsis", "dashes", "double_quotes", "single_quotes", "primes", "hebrew", "spaces"] },
-                        "description": "`smart_typography` rules to run (omit for all): ellipsis `...`→`…`; dashes `--`→`—`; double_quotes `\"`/`''`→language quotes; single_quotes `'`→`‘’`, elisions, contractions; primes `12\"`→`12″`, `5'`→`5′`; hebrew gershayim/geresh; spaces collapse runs. Any subset is idempotent and later subsets complete the same result."
-                    },
-                    "samples": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "description": "Which changed items to return as samples (default: first 20 of the scope)",
-                        "properties": {
-                            "node_id": { "type": "integer", "description": "Only this node's items" },
-                            "offset": { "type": "integer", "minimum": 0, "default": 0 },
-                            "limit": { "type": "integer", "minimum": 0, "maximum": 200, "default": 20 }
-                        }
-                    },
-                    "dry_run": { "type": "boolean", "default": false, "description": "Preview `replace` or `smart_typography` diffs without modifying text" }
-                },
-                "required": ["action"]
-            }
-        },
-        {
-            "name": "undo",
-            "description": "Revert the most recent mutating text, structure, split, typography, imposition, image, or nudge operation (up to 30 steps).",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {}
-            }
-        },
-        {
-            "name": "redo",
-            "description": "Reapply the most recently undone operation.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {}
-            }
-        },
-        {
-            "name": "inspect_images",
-            "description": "List all imported images with pixel dimensions, effective print DPI at current trim/margins, and low-DPI warnings.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": { "volume_id": { "type": "integer", "minimum": 1, "default": 1 } }
-            }
-        },
-        {
-            "name": "configure_image",
-            "description": "Partially update an image's print placement, B&W laser grayscale conversion, contrast/brightness levels, width_percent, natural-size DPI cap, or caption. Omitted fields keep their current values; unknown fields are rejected.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "asset_id": { "type": "string" },
-                    "spec": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                            "placement": { "type": "string", "enum": ["inline", "full_page_plate", "hidden"] },
-                            "grayscale": { "type": "boolean" },
-                            "contrast": { "type": "number", "description": "1.0 = unchanged, >1.0 = punchier B&W (0.1..=5.0)" },
-                            "brightness": { "type": "number", "description": "-1.0..=1.0 offset" },
-                            "width_percent": { "type": "number", "description": "Inline width % of text column (5..=100; default 85)" },
-                            "cap_to_natural_size": { "type": "boolean", "description": "Cap inline images so small logos are not upscaled below ~150 DPI (auto-disabled if width_percent is set explicitly)" },
-                            "caption_override": { "type": ["string", "null"] }
-                        }
-                    }
-                },
-                "required": ["asset_id", "spec"]
-            }
-        },
-        {
-            "name": "set_typography",
-            "description": "Update a physical volume's typography and craft layout settings. Returns the full updated VolumeSettingsView. Unknown fields are strictly rejected.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "volume_id": { "type": "integer", "minimum": 1, "default": 1 },
-                    "patch": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                            "trim_width_mm": { "type": "number", "description": "Page trim width in mm (A5 default: 148)" },
-                            "trim_height_mm": { "type": "number", "description": "Page trim height in mm (A5 default: 210)" },
-                            "margin_inner_mm": { "type": "number", "description": "Spine gutter margin in mm (default: 18)" },
-                            "margin_outer_mm": { "type": "number", "description": "Fore-edge margin in mm (default: 14)" },
-                            "margin_top_mm": { "type": "number", "description": "Top margin in mm (default: 16)" },
-                            "margin_bottom_mm": { "type": "number", "description": "Bottom margin in mm (default: 18)" },
-                            "font_family": { "type": "string" },
-                            "font_size_pt": { "type": "number" },
-                            "leading_pt": { "type": "number", "description": "Exact baseline-to-baseline leading in pt (default: 13.5)" },
-                            "indent_em": { "type": "number" },
-                            "text_direction": { "type": "string", "enum": ["ltr", "rtl"], "description": "Horizontal writing direction ('rtl' for Arabic/Hebrew/Persian/Urdu; auto-detected on EPUB import)" },
-                            "page_direction": { "type": "string", "enum": ["ltr", "rtl"], "description": "Physical binding/page progression ('ltr' = left-bound, 'rtl' = right-bound; kept in sync with imposition.page_direction)" },
-                            "chapter_start": { "type": "string", "enum": ["recto", "next_page", "same_page"], "description": "Where new chapters begin (recto inserts fully blank verso; next_page uses next page; same_page flows after chapter_break_space_mm)" },
-                            "chapter_break_space_mm": { "type": "number", "description": "Vertical padding in mm before chapters when chapter_start='same_page' (default: 12)" },
-                            "chapter_top_space_mm": { "type": "number", "description": "Top sink above chapter heading on fresh pages in mm (default: 14)" },
-                            "chapter_heading_style": { "type": "string", "enum": ["centered", "left", "ornamental"] },
-                            "include_title_page": { "type": "boolean", "default": true },
-                            "justify": { "type": "boolean", "default": true },
-                            "hyphenate": { "type": "boolean", "default": true },
-                            "widow_orphan_control": { "type": "boolean", "default": true },
-                            "running_headers": { "type": "boolean", "default": true },
-                            "folio_position": { "type": "string", "enum": ["bottom_center", "bottom_outer", "top_outer"] },
-                            "include_toc": { "type": "boolean", "description": "Shorthand to enable/disable Table of Contents" },
-                            "toc": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "properties": {
-                                    "enabled": { "type": "boolean" },
-                                    "title": { "type": "string", "description": "TOC heading (default: 'Contents')" },
-                                    "style": { "type": "string", "enum": ["classic", "clean", "compact"] },
-                                    "depth": { "type": "integer", "minimum": 1, "maximum": 3 }
-                                }
-                            },
-                            "scene_break_glyph": { "type": "string" },
-                            "scene_break_asset": { "type": ["string", "null"] },
-                            "scene_break_height_mm": { "type": "number", "description": "Height in mm for custom scene-break ornament image (4..=35; default 10)" },
-                            "title": { "type": "string", "description": "Physical volume title printed on the Title page and running headers" },
-                            "subtitle": { "type": ["string", "null"], "description": "Physical volume subtitle printed on the Title page (null clears)" },
-                            "author_line": { "type": ["string", "null"], "description": "Physical volume author line printed on the Title page and running headers (null clears)" },
-                            "title_page_asset": { "type": ["string", "null"], "description": "Optional full-page custom artwork asset_id replacing the auto-generated Title page (null clears)" },
-                            "divider_page_assets": {
-                                "type": "object",
-                                "description": "Map of literary container node_id (string) -> custom artwork asset_id replacing its printed half-title divider page (null clears)",
-                                "additionalProperties": { "type": ["string", "null"] }
-                            },
-                            "include_end_page": { "type": "boolean", "default": false, "description": "Append a closing / End-of-Volume page on a recto page after the final chapter" },
-                            "end_page_title": { "type": ["string", "null"], "description": "Optional heading for the End-of-Volume page (null resets to default)" },
-                            "end_page_subtitle": { "type": ["string", "null"], "description": "Optional subtitle/colophon line for the End-of-Volume page (null clears)" },
-                            "end_page_asset": { "type": ["string", "null"], "description": "Optional full-page custom artwork asset_id replacing the typographic End-of-Volume page (null clears)" },
-                            "drop_cap": {
-                                "type": "object",
-                                "description": "Tagged by `mode`: {mode:'none'}, {mode:'typographic', lines?:3, font_family?:null}, or {mode:'woodcut_images', assets_by_letter:{'A':'asset-id'}, lines?:3, gap_mm?:2.0}",
-                                "properties": {
-                                    "mode": { "type": "string", "enum": ["none", "typographic", "woodcut_images"] },
-                                    "lines": { "type": "integer", "minimum": 2, "maximum": 5 },
-                                    "font_family": { "type": ["string", "null"] },
-                                    "assets_by_letter": { "type": "object", "additionalProperties": { "type": "string" } },
-                                    "gap_mm": { "type": "number" }
-                                },
-                                "required": ["mode"]
-                            },
-                            "clear_chapter_overrides": { "type": "boolean", "description": "Remove all existing per-chapter overrides before applying `chapter_overrides`" },
-                            "chapter_overrides": {
-                                "type": "object",
-                                "description": "Map of node_id string -> partial patch { leading_delta_pt?, tracking_em?, drop_cap_asset? } merged onto existing override (omitted fields stay unchanged; null deletes that chapter's override)",
-                                "additionalProperties": {
-                                    "type": ["object", "null"],
-                                    "additionalProperties": false,
-                                    "properties": {
-                                        "leading_delta_pt": { "type": "number" },
-                                        "tracking_em": { "type": "number" },
-                                        "drop_cap_asset": { "type": ["string", "null"] }
-                                    }
-                                }
-                            },
-                            "keep_with_next_blocks": {
-                                "type": "object",
-                                "description": "Map of node_id (string) -> array of 0-based paragraph, heading, scene-break, or image block indices kept attached to the next block (null or [] clears)",
-                                "additionalProperties": {
-                                    "type": ["array", "null"],
-                                    "items": { "type": "integer", "minimum": 0 }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        {
-            "name": "set_imposition",
-            "description": "Update physical imposition settings for a volume and return updated VolumeSettingsView. Unknown fields are strictly rejected.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "volume_id": { "type": "integer", "minimum": 1, "default": 1 },
-                    "patch": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                            "sheet_width_mm": { "type": "number", "minimum": 100, "maximum": 1000, "description": "Print sheet width in mm (A4 landscape default: 297)" },
-                            "sheet_height_mm": { "type": "number", "minimum": 100, "maximum": 1000, "description": "Print sheet height in mm (A4 landscape default: 210)" },
-                            "format": { "type": "string", "enum": ["folio", "quarto", "octavo", "sextodecimo"], "description": "Folding layout: folio (2-up, 4 pp/sheet), quarto (4-up, 8 pp/sheet), octavo (8-up, 16 pp/sheet), or sextodecimo (16-up, 32 pp/sheet)" },
-                            "sheets_per_signature": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Folded sheets per signature (default: 4)" },
-                            "balance_signatures": { "type": "boolean", "default": true },
-                            "uniform_signatures": { "type": "boolean", "default": false, "description": "Pad the final signature with blank sheets so all signatures share the exact same sheet count" },
-                            "custom_signatures": { "type": ["array", "null"], "minItems": 1, "items": { "type": "integer", "minimum": 1, "maximum": 64 }, "description": "Explicit non-empty sheets-per-signature list (e.g. [4, 4, 3]); pass null to return to automatic signatures. If the sum is smaller than needed, the last signature size repeats with a warning; if larger, extra blank sheets are added with a warning." },
-                            "flip_edge": { "type": "string", "enum": ["short_edge", "long_edge"] },
-                            "duplex_mode": { "type": "string", "enum": ["duplex", "manual_duplex", "fronts_only", "backs_only"], "description": "Duplex interleaving or single-sided manual duplex output order" },
-                            "reverse_manual_backs": { "type": "boolean", "default": true, "description": "Reverse back-side order for manual_duplex / backs_only paper re-feeding" },
-                            "creep_mm": { "type": "number", "minimum": 0, "maximum": 15, "description": "Total inward creep compensation (mm) from outermost to innermost bifolium" },
-                            "back_offset_x_mm": { "type": "number", "minimum": -25, "maximum": 25, "description": "Duplex back-side horizontal registration offset (mm) measured upright on BACK" },
-                            "back_offset_y_mm": { "type": "number", "minimum": -25, "maximum": 25, "description": "Duplex back-side vertical registration offset (mm) measured upright on BACK" },
-                            "sheet_margin_mm": { "type": "number", "minimum": 0, "maximum": 40, "description": "Outer non-printing perimeter margin inset (mm) on the printer sheet" },
-                            "scaling_mode": { "type": "string", "enum": ["original", "fit"], "description": "'original' prints 1:1 (shrinking only if oversized); 'fit' scales proportionally to fill each cell" },
-                            "page_positioning": { "type": "string", "enum": ["spine_aligned", "centered"], "description": "Hug spine/head folds or center each page in its cell" },
-                            "fold_marks": { "type": "boolean" },
-                            "trim_marks": { "type": "boolean" },
-                            "collation_marks": { "type": "boolean" },
-                            "spine_bounds_marks": { "type": "boolean", "description": "Print subtle head/tail boundary ticks on the outer spine fold" },
-                            "mark_tone": { "type": "string", "enum": ["black", "dark_gray", "light_gray"], "description": "Ink tone for bindery marks (black = sharpest on laser, dark_gray / light_gray = subtler)" },
-                            "mark_line_style": { "type": "string", "enum": ["solid", "dashed", "dotted"], "description": "Stroke pattern for fold, trim, and spine-bound lines (dashed/dotted stay visually light without halftoning)" },
-                            "sewing_marks": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "description": "Kettle-stitch and needle-station piercing guides along the signature fold",
-                                "properties": {
-                                    "mode": { "type": "string", "enum": ["none", "spine_outside", "signature_center", "all_folios"], "description": "Where sewing marks appear: off ('none'), outer spine ('spine_outside'), inner signature centerfold ('signature_center'), or every sheet ('all_folios')" },
-                                    "stations": { "type": "integer", "minimum": 2, "maximum": 12, "description": "Total sewing stations along the spine (outer 2 are kettle stitches)" },
-                                    "margin_mm": { "type": "number", "minimum": 2, "maximum": 60, "description": "Head and tail inset (mm) from the trimmed page edges to the outer kettle-stitch marks" },
-                                    "tape_width_mm": { "type": "number", "minimum": 0, "maximum": 25, "description": "Linen sewing tape width (mm); 0 prints single piercing holes, >0 splits inner stations into paired holes straddling each tape" },
-                                    "style": { "type": "string", "enum": ["crosshair", "tick", "micro_dot"], "description": "Visual style for sewing station guides ('crosshair', 'tick', or 'micro_dot')" }
-                                }
-                            },
-                            "page_direction": { "type": "string", "enum": ["ltr", "rtl"], "description": "Physical folding direction ('ltr' = left-bound, 'rtl' = right-bound; kept in sync with layout.page_direction)" },
-                            "blank_placement": { "type": "string", "enum": ["all_at_back", "split", "more_in_front", "more_in_back", "all_at_front"], "description": "Where printer padding blank pages are placed relative to text (default: all_at_back)" },
-                            "front_flyleaves": { "type": "integer", "minimum": 0, "maximum": 8, "description": "Extra blank endleaves (1 leaf = 2 pages) before the first page" },
-                            "back_flyleaves": { "type": "integer", "minimum": 0, "maximum": 8, "description": "Extra blank endleaves (1 leaf = 2 pages) after the last page" },
-                            "page_range": { "type": ["string", "null"], "description": "Optional 1-based source page range filter (e.g. '1-16' or '1-8, 25-32'); pass null for all pages" },
-                            "source_rotation": { "type": "string", "enum": ["none", "cw90", "ccw90", "odd_cw_even_ccw", "odd_ccw_even_cw"], "description": "Quarter turn applied to every imported PDF page before placement (default: none). cw90 / ccw90 turn all pages; odd_cw_even_ccw / odd_ccw_even_cw turn odd and even source page numbers opposite ways (page_range does not renumber). Use it to print a landscape PDF 1:1 on a portrait cell (calendars, top-bound pads). Ignored for EPUB projects." },
-                            "paper_caliper_mm": { "type": "number", "minimum": 0.04, "maximum": 0.4, "description": "Single leaf thickness in mm (80gsm default: 0.105)" }
-                        }
-                    }
-                }
-            }
-        },
-        {
-            "name": "nudge_trailing_pages",
-            "description": "Explicit, reversible helper that computes subtle per-chapter leading/tracking overrides for chapters ending with 1-4 trailing lines, re-compiles to verify exact impact, drops no-op overrides, and supports `dry_run: true`.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "volume_id": { "type": "integer", "minimum": 1, "default": 1 },
-                    "max_leading_delta_pt": { "type": "number", "minimum": 0, "maximum": 3, "default": 0.5 },
-                    "max_tracking_em": { "type": "number", "minimum": 0, "maximum": 0.05, "default": 0.01 },
-                    "dry_run": { "type": "boolean", "default": false }
-                }
-            }
-        },
-        {
-            "name": "preview_chapter",
-            "description": "Fast single-chapter preview (default: first chapter of volume, 1..=20 pages) using the volume's exact typography settings. Exports vector SVGs (default, ideal for instant visual checks) or a compact preview PDF without compiling the whole book.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "volume_id": { "type": "integer", "minimum": 1, "default": 1 },
-                    "node_id": { "type": "integer", "description": "Optional chapter node_id (defaults to the first chapter in the volume)" },
-                    "max_pages": { "type": "integer", "default": 4, "minimum": 1, "maximum": 20 },
-                    "page_offset": { "type": "integer", "default": 0, "minimum": 0, "description": "Zero-based starting page offset for sliding-window browsing through longer chapters" },
-                    "allow_unassigned": { "type": "boolean", "default": false, "description": "Allow previewing an excluded/unassigned chapter using the volume's typography settings" },
-                    "format": { "type": "string", "enum": ["svg", "pdf"], "default": "svg" },
-                    "output_path": { "type": "string", "description": "Local file/dir path (stdio mode only; disabled over HTTP)" },
-                    "inline_svg": { "type": "boolean", "description": "When format='svg', include raw SVG XML inline in JSON (defaults to false when HTTP download URLs or output_path are used)" }
-                }
-            }
-        },
-        {
-            "name": "compile_book",
-            "description": "Typeset a physical volume through embedded Rust Typst and return exact pages, blank verso pages, spine thickness, short 1-4 line trailing chapter pages, layout warnings (missing fonts, overfull lines, thick spine), verified widows/orphans, image DPI warnings, signature plan, and HTTP `reading_pdf_download_url`.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "volume_id": { "type": "integer", "minimum": 1, "default": 1 },
-                    "write_raw_pdf_path": { "type": "string", "description": "Local path to save the un-imposed reading PDF (stdio mode only; disabled over HTTP)" }
-                }
-            }
-        },
-        {
-            "name": "impose_pdf",
-            "description": "Impose a compiled physical volume into a print-ready vector Folio/Quarto/Octavo/Sextodecimo signature PDF (with scale_factor and warnings if trim pages are scaled). Pass optional 1-based `signature_index` to export a single signature. Over HTTP (`quire serve`), omit `output_path` and use the returned `download_url`.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "volume_id": { "type": "integer", "minimum": 1, "default": 1 },
-                    "signature_index": { "type": "integer", "minimum": 1, "description": "Optional 1-based signature number to export just that signature while keeping global page numbers and collation step" },
-                    "all_signatures_zip": { "type": "boolean", "default": false, "description": "Export every individual signature as separate PDFs bundled into one .zip archive" },
-                    "output_path": { "type": "string", "description": "Local output path (required in stdio mode; disabled over HTTP)" }
-                }
-            }
-        },
-        {
-            "name": "generate_calibration_sheet",
-            "description": "Generate a 1-sheet (2-page Front+Back) duplex alignment calibration PDF sized to the volume's configured sheet size (default A4) with graduated 0.5mm BACK crosshairs (±10mm) and asymmetric flip-edge check wedges. Returns `download_url` over HTTP.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "volume_id": { "type": "integer", "minimum": 1 },
-                    "output_path": { "type": "string", "description": "Local output path (required in stdio mode; disabled over HTTP)" }
-                }
-            }
-        },
-        {
-            "name": "project_archive",
-            "description": "Save or load a portable single-file `.quire` project archive. Over HTTP, `save` returns `download_url` and `load` accepts `upload_id` or `base64_data` (host `path` is stdio-only). Loading an archive replaces the active session project and clears the in-memory undo/redo stack.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "action": { "type": "string", "enum": ["save", "load"] },
-                    "path": { "type": "string", "description": "Local archive path (stdio mode only; disabled over HTTP)" },
-                    "upload_id": { "type": "string" },
-                    "base64_data": { "type": "string" },
-                    "filename": { "type": "string" }
-                },
-                "required": ["action"]
-            }
-        },
-        {
-            "name": "bookshelf",
-            "description": "Persist, list, resume, roll back checkpoints, or delete book projects in the local `.quire`-backed Bookshelf so work survives restarts without losing edits. Opening a project or checkpoint replaces the active session project and clears the in-memory undo/redo stack.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "action": { "type": "string", "enum": ["list", "save", "open", "delete"], "default": "list" },
-                    "project_id": { "type": "string", "description": "Stable project slug (1..=80 ASCII alphanumeric, '-', '_', not starting with '-'; defaults to active bookshelf project or slug of book title on save)" },
-                    "label": { "type": "string", "description": "Optional short checkpoint tag when overwriting an existing saved project" },
-                    "checkpoint": { "type": "string", "description": "Optional checkpoint filename from `list` to restore an earlier revision on `open`" }
-                }
-            }
-        },
-        {
-            "name": "local_assets",
-            "description": "List, install, or remove persistent local fonts, woodcut initials, ornaments, and custom full-page artwork in the local Quire asset library. Saved initials, ornaments, and pages load automatically into new projects by `asset_id`. Over HTTP use `upload_id` or `base64_data` (+ `filename`); host `path` is stdio-only.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "action": { "type": "string", "enum": ["list", "register_font", "register_asset", "remove"], "default": "list" },
-                    "category": { "type": "string", "enum": ["fonts", "initials", "ornaments", "pages"] },
-                    "asset_id": { "type": "string" },
-                    "overwrite": { "type": "boolean", "default": false, "description": "Allow replacing an existing asset with the same id/filename" },
-                    "path": { "type": "string", "description": "Local path (stdio mode only; disabled over HTTP)" },
-                    "upload_id": { "type": "string" },
-                    "base64_data": { "type": "string" },
-                    "filename": { "type": "string" }
-                }
-            }
-        },
-        {
-            "name": "get_traces",
-            "description": "Export a privacy-safe diagnostic trace bundle (Quire version, target, loaded fonts, project counts/settings, and recent operation timings & error cause chains — zero book text or file paths) for debugging and bug reports.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "clear": { "type": "boolean", "default": false, "description": "Clear the ring buffer after returning the report" }
-                }
+/// Normalizes schemars Draft-07 output into the universal subset supported by every MCP client:
+/// - Converts single-string `const` into `{ type: "string", enum: [...] }`.
+/// - Collapses `oneOf` of string constants into a plain `{ type: "string", enum: [...] }`.
+/// - Collapses tagged-object `oneOf` unions (e.g. `DropCapStyle`) into one flat object schema
+///   with discriminator `enum`.
+/// - Unwraps 2-branch nullable `anyOf: [T, { type: "null" }]` into `type: [t, "null"]`.
+/// - Rewrites `patternProperties` + `additionalProperties: false` (from `BTreeMap<NodeId, V>`)
+///   into plain `additionalProperties: V`.
+fn normalize_mcp_schema(val: &mut Value) {
+    match val {
+        Value::Array(arr) => {
+            for item in arr {
+                normalize_mcp_schema(item);
             }
         }
-    ]"#)
-    .expect("valid static MCP tool schema JSON")
+        Value::Object(map) => {
+            for v in map.values_mut() {
+                normalize_mcp_schema(v);
+            }
+
+            // 1. Convert single-string `const` -> `{ type: "string", enum: [s] }`.
+            if let Some(Value::String(s)) = map.get("const").cloned() {
+                map.remove("const");
+                map.entry("type".to_string())
+                    .or_insert_with(|| Value::String("string".into()));
+                map.insert("enum".to_string(), Value::Array(vec![Value::String(s)]));
+            }
+
+            // 2. Collapse `oneOf`: either string-const enum or tagged-object union (shared discriminator).
+            if let Some(Value::Array(variants)) = map.get("oneOf").cloned()
+                && !variants.is_empty()
+            {
+                let mut enum_vals = Vec::with_capacity(variants.len());
+                let mut all_string_consts = true;
+                for item in &variants {
+                    let Some(obj) = item.as_object() else {
+                        all_string_consts = false;
+                        break;
+                    };
+                    let is_str_enum = obj.get("type").and_then(Value::as_str) == Some("string")
+                        && obj
+                            .get("enum")
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_string))
+                        && obj.keys().all(|k| {
+                            matches!(k.as_str(), "type" | "enum" | "description" | "title")
+                        });
+                    if is_str_enum {
+                        if let Some(arr) = obj.get("enum").and_then(Value::as_array) {
+                            enum_vals.extend(arr.iter().cloned());
+                        }
+                    } else {
+                        all_string_consts = false;
+                        break;
+                    }
+                }
+                if all_string_consts {
+                    map.remove("oneOf");
+                    map.insert("type".to_string(), Value::String("string".into()));
+                    map.insert("enum".to_string(), Value::Array(enum_vals));
+                } else if let Some(merged) = try_flatten_tagged_object_one_of(&variants) {
+                    map.remove("oneOf");
+                    for (k, v) in merged {
+                        if matches!(k.as_str(), "description" | "default") && map.contains_key(&k) {
+                            continue;
+                        }
+                        map.insert(k, v);
+                    }
+                }
+            }
+
+            // 3. Unwrap 2-branch `anyOf: [inner, { type: "null" }]` into nullable `type: [t, "null"]`.
+            if let Some(Value::Array(branches)) = map.get("anyOf")
+                && branches.len() == 2
+            {
+                let is_null_branch = |v: &Value| {
+                    v.as_object().is_some_and(|o| {
+                        o.len() == 1 && o.get("type").and_then(Value::as_str) == Some("null")
+                    })
+                };
+                let inner_opt = if is_null_branch(&branches[0]) {
+                    Some(branches[1].clone())
+                } else if is_null_branch(&branches[1]) {
+                    Some(branches[0].clone())
+                } else {
+                    None
+                };
+                if let Some(Value::Object(mut inner)) = inner_opt
+                    && let Some(Value::String(ty)) = inner.get("type").cloned()
+                {
+                    map.remove("anyOf");
+                    inner.insert(
+                        "type".to_string(),
+                        Value::Array(vec![Value::String(ty), Value::String("null".into())]),
+                    );
+                    for (k, v) in inner {
+                        if matches!(k.as_str(), "description" | "default") && map.contains_key(&k) {
+                            continue;
+                        }
+                        map.insert(k, v);
+                    }
+                }
+            }
+
+            // 4. Rewrite single-entry `patternProperties` + `additionalProperties: false`
+            //    (generated for `BTreeMap<NodeId, V>`) into plain `additionalProperties: V`.
+            if map.get("additionalProperties") == Some(&Value::Bool(false))
+                && let Some(Value::Object(pp)) = map.get("patternProperties")
+                && pp.len() == 1
+                && let Some(val_schema) = pp.values().next().cloned()
+            {
+                map.remove("patternProperties");
+                map.insert("additionalProperties".to_string(), val_schema);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn try_flatten_tagged_object_one_of(variants: &[Value]) -> Option<Map<String, Value>> {
+    let objects: Vec<&Map<String, Value>> = variants
+        .iter()
+        .map(Value::as_object)
+        .collect::<Option<Vec<_>>>()?;
+    if objects.iter().any(|o| {
+        o.get("type").and_then(Value::as_str) != Some("object")
+            || !o.get("properties").is_some_and(Value::is_object)
+    }) {
+        return None;
+    }
+
+    // Find a tag property that every variant defines as a single-element string enum.
+    let first_props = objects[0].get("properties")?.as_object()?;
+    let tag_key = first_props.keys().find(|k| {
+        objects.iter().all(|o| {
+            o.get("properties")
+                .and_then(Value::as_object)
+                .and_then(|p| p.get(*k))
+                .and_then(Value::as_object)
+                .is_some_and(|prop| {
+                    prop.get("type").and_then(Value::as_str) == Some("string")
+                        && prop
+                            .get("enum")
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| a.len() == 1 && a[0].is_string())
+                })
+        })
+    })?;
+
+    let mut tag_values = Vec::with_capacity(objects.len());
+    let mut merged_props = Map::new();
+    for obj in &objects {
+        let props = obj.get("properties")?.as_object()?;
+        for (k, v) in props {
+            if k == tag_key {
+                tag_values.push(v["enum"][0].clone());
+            } else {
+                merged_props.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+    }
+    merged_props.insert(
+        tag_key.clone(),
+        json!({ "type": "string", "enum": tag_values }),
+    );
+
+    let mut out = Map::new();
+    out.insert("type".into(), Value::String("object".into()));
+    out.insert("properties".into(), Value::Object(merged_props));
+    out.insert(
+        "required".into(),
+        Value::Array(vec![Value::String(tag_key.clone())]),
+    );
+    out.insert("additionalProperties".into(), Value::Bool(false));
+    Some(out)
+}
+
+fn schema_for_tool<T: JsonSchema>() -> Value {
+    let mut settings = schemars::generate::SchemaSettings::draft07();
+    settings.inline_subschemas = true;
+    settings.meta_schema = None;
+    let generator = schemars::SchemaGenerator::new(settings);
+    let schema = generator.into_root_schema_for::<T>();
+    let mut val = serde_json::to_value(schema).expect("schemars tool schema serialization");
+    normalize_mcp_schema(&mut val);
+    if let Some(obj) = val.as_object_mut() {
+        obj.remove("title");
+        obj.remove("definitions");
+        obj.entry("properties".to_string())
+            .or_insert_with(|| json!({}));
+    }
+    val
+}
+
+fn tool_def<T: JsonSchema>(name: &str, description: &str) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": schema_for_tool::<T>()
+    })
+}
+
+fn tool_definitions() -> Value {
+    Value::Array(vec![
+        tool_def::<ImportSourceMcpArgs>(
+            "import_source",
+            "Import a source book file (.epub for full typesetting, or .pdf for direct signature imposition). Over stdio pass `path` or `base64_data` + `filename`; over HTTP (`quire serve`) pass `upload_id` (from POST /api/upload) or `base64_data` + `filename` (host `path` is disabled over HTTP). Returns literary structure (for EPUB) or PDF page geometry (for PDF).",
+        ),
+        tool_def::<InspectStructureArgs>(
+            "inspect_structure",
+            "Inspect the active project's literary tree, capabilities, physical volume splits, layout-aware page & spine estimates, undo depth, loaded fonts, and boilerplate candidates.",
+        ),
+        tool_def::<GetVolumeSettingsArgs>(
+            "get_volume_settings",
+            "Read the exact current typography, TOC, imposition, and paper caliper settings for a physical volume.",
+        ),
+        tool_def::<OrganizeLiteraryMcpArgs>(
+            "organize_literary",
+            "Group contiguous sibling nodes into literary containers (volume, part, book), dissolve a container (`ungroup`), or rename/reclassify a node without altering physical splits.",
+        ),
+        tool_def::<SetPhysicalSplitsMcpArgs>(
+            "set_physical_splits",
+            "Partition literary nodes into physical bindable books (`explicit` splits or `auto` split calibrated against active Typst layout). Container IDs automatically expand to their leaf descendants; per-volume settings are preserved across re-splits.",
+        ),
+        tool_def::<ToggleNodeExcludedArgs>(
+            "toggle_node_excluded",
+            "Exclude a leaf literary node (chapter, front matter, or back matter) from physical print volumes, or restore an excluded leaf node back into reading order. Container nodes are rejected.",
+        ),
+        tool_def::<ReadChapterArgs>(
+            "read_chapter",
+            "Read numbered blocks (paragraphs, headings, tables, images, scene breaks) of a literary node for inspection and targeted editing.",
+        ),
+        tool_def::<EditTextMcpArgs>(
+            "edit_text",
+            "Edit a block, delete one or multiple boilerplate blocks (`delete_block`/`delete_blocks`), run find/replace (`dry_run`, `include_titles`, `whole_word`), or run craft smart-typography cleanup (`dry_run: true` previews; `rules` limits the pass to some rules). Reports carry true totals (`replacements`, or `substitutions` plus `by_rule`), `by_node` counts in reading order, and `samples`: changed blocks with every change in context (`segments`, `count`, `rules`). Page samples per chapter with `samples: { node_id, offset, limit }`; `samples_total` is how many the window selects from.",
+        ),
+        tool_def::<EmptyArgs>(
+            "undo",
+            "Revert the most recent mutating text, structure, split, typography, imposition, image, or nudge operation (up to 30 steps).",
+        ),
+        tool_def::<EmptyArgs>("redo", "Reapply the most recently undone operation."),
+        tool_def::<InspectImagesArgs>(
+            "inspect_images",
+            "List all imported images with pixel dimensions, effective print DPI at current trim/margins, and low-DPI warnings.",
+        ),
+        tool_def::<ConfigureImageArgs>(
+            "configure_image",
+            "Partially update an image's print placement, B&W laser grayscale conversion, contrast/brightness levels, width_percent, natural-size DPI cap, or caption. Omitted fields keep their current values; unknown fields are rejected.",
+        ),
+        tool_def::<SetTypographyMcpArgs>(
+            "set_typography",
+            "Update a physical volume's typography and craft layout settings. Returns the full updated VolumeSettingsView. Unknown fields are strictly rejected.",
+        ),
+        tool_def::<SetImpositionMcpArgs>(
+            "set_imposition",
+            "Update physical imposition settings for a volume and return updated VolumeSettingsView. Unknown fields are strictly rejected.",
+        ),
+        tool_def::<NudgeTrailingPagesArgs>(
+            "nudge_trailing_pages",
+            "Explicit, reversible helper that computes subtle per-chapter leading/tracking overrides for chapters ending with 1-4 trailing lines, re-compiles to verify exact impact, drops no-op overrides, and supports `dry_run: true`.",
+        ),
+        tool_def::<PreviewChapterMcpArgs>(
+            "preview_chapter",
+            "Fast single-chapter preview (default: first chapter of volume, 1..=20 pages) using the volume's exact typography settings. Exports vector SVGs (default, ideal for instant visual checks) or a compact preview PDF without compiling the whole book.",
+        ),
+        tool_def::<CompileBookMcpArgs>(
+            "compile_book",
+            "Typeset a physical volume through embedded Rust Typst and return exact pages, blank verso pages, spine thickness, short 1-4 line trailing chapter pages, layout warnings (missing fonts, overfull lines, thick spine), verified widows/orphans, image DPI warnings, signature plan, and HTTP `reading_pdf_download_url`.",
+        ),
+        tool_def::<ImposePdfMcpArgs>(
+            "impose_pdf",
+            "Impose a compiled physical volume into a print-ready vector Folio/Quarto/Octavo/Sextodecimo signature PDF (with scale_factor and warnings if trim pages are scaled). Pass optional 1-based `signature_index` to export a single signature. Over HTTP (`quire serve`), omit `output_path` and use the returned `download_url`.",
+        ),
+        tool_def::<ExportTestPrintMcpArgs>(
+            "export_test_print",
+            "Generate a fast 2-page reading spread or 1-sheet physically imposed test print PDF to check paper grain, font size, margins, and registration before printing a full book.",
+        ),
+        tool_def::<GenerateCalibrationSheetMcpArgs>(
+            "generate_calibration_sheet",
+            "Generate a 1-sheet (2-page Front+Back) duplex alignment calibration PDF sized to the volume's configured sheet size (default A4) with graduated 0.5mm BACK crosshairs (±10mm) and asymmetric flip-edge check wedges. Returns `download_url` over HTTP.",
+        ),
+        tool_def::<SetMemoryProfileArgs>(
+            "set_memory_profile",
+            "Switch the session's Typst memory/caching profile (`low_memory`, `balanced`, or `fast`).",
+        ),
+        tool_def::<SetCompileLimitArgs>(
+            "set_compile_limit",
+            "Override the single-volume estimated page compile ceiling (`null` resets to profile default, `0` disables the ceiling, positive integer raises the cap). Restricted to the host machine in `--lan` mode.",
+        ),
+        tool_def::<ProjectArchiveMcpArgs>(
+            "project_archive",
+            "Save or load a portable single-file `.quire` project archive. Over HTTP, `save` returns `download_url` and `load` accepts `upload_id` or `base64_data` (host `path` is stdio-only). Loading an archive replaces the active session project and clears the in-memory undo/redo stack.",
+        ),
+        tool_def::<BookshelfMcpArgs>(
+            "bookshelf",
+            "Persist, list, resume, roll back checkpoints, or delete book projects in the local `.quire`-backed Bookshelf so work survives restarts without losing edits. Opening a project or checkpoint replaces the active session project and clears the in-memory undo/redo stack.",
+        ),
+        tool_def::<LocalAssetsMcpArgs>(
+            "local_assets",
+            "List, install, or remove persistent local fonts, woodcut initials, ornaments, and custom full-page artwork in the local Quire asset library. Saved initials, ornaments, and pages load automatically into new projects by `asset_id`. Over HTTP use `upload_id` or `base64_data` (+ `filename`); host `path` is stdio-only.",
+        ),
+        tool_def::<GetTracesArgs>(
+            "get_traces",
+            "Export a privacy-safe diagnostic trace bundle (Quire version, target, loaded fonts, project counts/settings, and recent operation timings & error cause chains — zero book text or file paths) for debugging and bug reports.",
+        ),
+    ])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_clean_mcp_schema(val: &Value, path: &str) {
+        match val {
+            Value::Object(map) => {
+                for forbidden in [
+                    "$ref",
+                    "$schema",
+                    "definitions",
+                    "const",
+                    "oneOf",
+                    "anyOf",
+                    "patternProperties",
+                ] {
+                    assert!(
+                        !map.contains_key(forbidden),
+                        "unexpected '{forbidden}' keyword in MCP schema at {path}: {val}"
+                    );
+                }
+                for (k, v) in map {
+                    assert_clean_mcp_schema(v, &format!("{path}.{k}"));
+                }
+            }
+            Value::Array(arr) => {
+                for (idx, item) in arr.iter().enumerate() {
+                    assert_clean_mcp_schema(item, &format!("{path}[{idx}]"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn prop_allows_null(schema: &Value) -> bool {
+        schema
+            .get("type")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().any(|t| t == "null"))
+    }
+
+    #[test]
+    fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls() {
+        let mut srv = McpServer::new_with_verbose(false);
+        let resp = srv
+            .handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, None)
+            .expect("tools/list response");
+        let tools = resp["result"]["tools"].as_array().expect("tools array");
+        assert_eq!(tools.len(), 26, "expected 26 unified MCP tools");
+
+        let files = Arc::new(FileStore::new().unwrap());
+        let http_ctx = HttpContext {
+            base_url: "http://127.0.0.1:7420".into(),
+            files: files.clone(),
+            can_override_compile_limit: true,
+        };
+
+        for tool in tools {
+            let name = tool["name"].as_str().expect("tool name");
+            let schema = &tool["inputSchema"];
+            assert_eq!(
+                schema["type"], "object",
+                "tool '{name}' top-level inputSchema must have type=object: {schema}"
+            );
+            let props = schema["properties"]
+                .as_object()
+                .expect("tool inputSchema must have properties object");
+            assert_clean_mcp_schema(schema, name);
+
+            // Build a schema-valid payload that fills EVERY nullable optional property with `null`
+            // (as strict function-calling clients do) alongside minimal valid required fields.
+            let mut null_args = Map::new();
+            for (k, prop_schema) in props {
+                if prop_allows_null(prop_schema) {
+                    null_args.insert(k.clone(), Value::Null);
+                }
+            }
+            match name {
+                "organize_literary" => {
+                    null_args.insert("action".into(), json!("ungroup"));
+                    null_args.insert("node_id".into(), json!(1));
+                }
+                "set_physical_splits" => {
+                    null_args.insert("mode".into(), json!("auto"));
+                }
+                "toggle_node_excluded" | "read_chapter" => {
+                    null_args.insert("node_id".into(), json!(1));
+                }
+                "edit_text" => {
+                    null_args.insert("action".into(), json!("smart_typography"));
+                }
+                "configure_image" => {
+                    null_args.insert("asset_id".into(), json!("img-1"));
+                    null_args.insert("spec".into(), json!({}));
+                }
+                "set_memory_profile" => {
+                    null_args.insert("profile".into(), json!("balanced"));
+                }
+                "project_archive" => {
+                    null_args.insert("action".into(), json!("save"));
+                }
+                "import_source" => {
+                    null_args.insert("base64_data".into(), json!("QUFB"));
+                }
+                _ => {}
+            }
+
+            if let Err(err) = srv.dispatch_tool(name, &Value::Object(null_args), Some(&http_ctx)) {
+                assert!(
+                    !err.message.starts_with("unknown tool:"),
+                    "tool '{name}' is listed in tools/list but missing from dispatch_tool"
+                );
+                assert!(
+                    !err.message.contains("invalid type: null")
+                        && !err.message.contains("unexpected argument")
+                        && !err.message.contains("unknown field"),
+                    "tool '{name}' rejected schema-advertised null optional property: {}",
+                    err.message
+                );
+            }
+        }
+        files.cleanup();
+    }
 
     #[test]
     fn mcp_strict_arg_validation_batch_rejection_and_http_path_guards() {
@@ -2067,7 +2164,7 @@ mod tests {
             .expect("batch must return error response");
         assert_eq!(batch["error"]["code"], -32600);
 
-        // Wrong type on top-level volume_id ("1" or -1) is strictly rejected.
+        // Wrong type on top-level volume_id ("1" or -1) is strictly rejected with invalid_input code.
         let bad_type = srv
             .handle_message(
                 r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_volume_settings","arguments":{"volume_id":"1"}}}"#,
@@ -2079,7 +2176,11 @@ mod tests {
             bad_type["result"]["content"][0]["text"]
                 .as_str()
                 .unwrap()
-                .contains("non-negative 32-bit integer")
+                .contains("invalid type")
+        );
+        assert_eq!(
+            bad_type["result"]["_meta"]["quire_error"]["code"],
+            "invalid_input"
         );
 
         let neg_id = srv
@@ -2090,7 +2191,7 @@ mod tests {
             .unwrap();
         assert_eq!(neg_id["result"]["isError"], true);
 
-        // Unknown top-level argument is strictly rejected.
+        // Unknown top-level argument is strictly rejected with invalid_input code.
         let unknown = srv
             .handle_message(
                 r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"inspect_structure","arguments":{"bogus_flag":true}}}"#,
@@ -2102,7 +2203,11 @@ mod tests {
             unknown["result"]["content"][0]["text"]
                 .as_str()
                 .unwrap()
-                .contains("unknown argument(s): bogus_flag")
+                .contains("bogus_flag")
+        );
+        assert_eq!(
+            unknown["result"]["_meta"]["quire_error"]["code"],
+            "invalid_input"
         );
 
         // Over HTTP, host filesystem paths are refused BEFORE doing any work.
@@ -2110,6 +2215,7 @@ mod tests {
         let http_ctx = HttpContext {
             base_url: "http://127.0.0.1:7420".into(),
             files,
+            can_override_compile_limit: true,
         };
         let import_path = srv
             .handle_message(
@@ -2139,7 +2245,7 @@ mod tests {
                 .contains("disabled over HTTP")
         );
 
-        // Explicit `null` on typed optional args (like `dry_run: null`) is strictly rejected.
+        // Explicit `null` on non-nullable defaulted args (like `dry_run: null`) is strictly rejected.
         let null_bool = srv
             .handle_message(
                 r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"nudge_trailing_pages","arguments":{"volume_id":1,"dry_run":null}}}"#,
@@ -2154,7 +2260,7 @@ mod tests {
                 .contains("boolean")
         );
 
-        // `redo` returns a clean tool error when nothing is on the redo stack.
+        // `redo` returns a clean structured tool error when no project is loaded.
         let empty_redo = srv
             .handle_message(
                 r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"redo","arguments":{}}}"#,
@@ -2162,6 +2268,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(empty_redo["result"]["isError"], true);
+        assert_eq!(
+            empty_redo["result"]["_meta"]["quire_error"]["code"],
+            "no_project"
+        );
 
         // `bookshelf` tool is registered and validates unknown actions cleanly.
         let bad_shelf = srv
@@ -2172,7 +2282,7 @@ mod tests {
             .unwrap();
         assert_eq!(bad_shelf["result"]["isError"], true);
 
-        // volume_id 0 is rejected as < 1 (matching schema minimum: 1), empty base64_data and data: URI fail clearly.
+        // volume_id 0 is rejected as < 1 with structured error code `invalid_input`.
         let vol0 = srv
             .handle_message(
                 r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"get_volume_settings","arguments":{"volume_id":0}}}"#,
@@ -2185,6 +2295,10 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains(">= 1")
+        );
+        assert_eq!(
+            vol0["result"]["_meta"]["quire_error"]["code"],
+            "invalid_input"
         );
 
         let empty_b64 = srv
@@ -2263,6 +2377,131 @@ mod tests {
                 .unwrap()
                 .contains("category must be 'fonts'")
         );
+
+        // Unified `set_memory_profile` and `set_compile_limit` enforce host-only guard in LAN mode.
+        let mem = srv
+            .dispatch_tool(
+                "set_memory_profile",
+                &json!({ "profile": "low_memory" }),
+                None,
+            )
+            .expect("set_memory_profile");
+        assert_eq!(mem["profile"], "low_memory");
+
+        let lim = srv
+            .dispatch_tool(
+                "set_compile_limit",
+                &json!({ "max_pages": 1200 }),
+                Some(&http_ctx),
+            )
+            .expect("host set_compile_limit");
+        assert_eq!(lim["max_pages"], 1200);
+
+        let lan_ctx = HttpContext {
+            base_url: "http://192.168.1.10:7420".into(),
+            files: Arc::clone(&http_ctx.files),
+            can_override_compile_limit: false,
+        };
+        let lan_err = srv
+            .dispatch_tool(
+                "set_compile_limit",
+                &json!({ "max_pages": 0 }),
+                Some(&lan_ctx),
+            )
+            .expect_err("remote LAN set_compile_limit must be refused");
+        assert!(lan_err.contains("restricted to the host machine"));
+    }
+
+    #[test]
+    fn mcp_unified_toggle_exclude_and_export_test_print() {
+        use quire_core::archive::export_project_archive;
+        use quire_core::model::{
+            AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
+        };
+
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Unified Bus Test".into(),
+                ..Default::default()
+            },
+            tree: vec![
+                LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter 1".into(),
+                    blocks: vec![Block::Paragraph(vec![Inline::Text(
+                        "Opening paragraph for test print.".into(),
+                    )])],
+                    children: Vec::new(),
+                },
+                LiteraryNode {
+                    id: NodeId(2),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter 2".into(),
+                    blocks: vec![Block::Paragraph(vec![Inline::Text(
+                        "Second chapter body.".into(),
+                    )])],
+                    children: Vec::new(),
+                },
+            ],
+            assets: AssetStore::default(),
+            ..Default::default()
+        };
+        let archive = export_project_archive(&Project::from_work(work)).unwrap();
+
+        let mut srv = McpServer::new_with_verbose(false);
+        srv.session.load_project_archive(&archive).unwrap();
+
+        let empty_redo = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":100,"method":"tools/call","params":{"name":"redo","arguments":{}}}"#,
+                None,
+            )
+            .unwrap();
+        assert_eq!(empty_redo["result"]["isError"], true);
+        assert_eq!(
+            empty_redo["result"]["_meta"]["quire_error"]["code"],
+            "nothing_to_redo"
+        );
+
+        let toggled = srv
+            .dispatch_tool("toggle_node_excluded", &json!({ "node_id": 2 }), None)
+            .expect("toggle_node_excluded");
+        assert_eq!(toggled["node_id"], 2);
+        assert_eq!(toggled["excluded"], true);
+
+        let restored = srv
+            .dispatch_tool("toggle_node_excluded", &json!({ "node_id": 2 }), None)
+            .expect("restore excluded node");
+        assert_eq!(restored["excluded"], false);
+
+        // Schema-advertised `null` values on set_typography (volume_id: null, patch: null) work cleanly.
+        let noop_typo = srv
+            .dispatch_tool(
+                "set_typography",
+                &json!({ "volume_id": null, "patch": null }),
+                None,
+            )
+            .expect("set_typography with null volume_id and patch");
+        assert_eq!(noop_typo["volume_id"], 1);
+
+        let files = Arc::new(FileStore::new().unwrap());
+        let http_ctx = HttpContext {
+            base_url: "http://127.0.0.1:7420".into(),
+            files: files.clone(),
+            can_override_compile_limit: true,
+        };
+        let tp = srv
+            .dispatch_tool(
+                "export_test_print",
+                &json!({ "volume_id": 1, "page": 1, "imposed_sheet": true }),
+                Some(&http_ctx),
+            )
+            .expect("export_test_print over HTTP");
+        assert_eq!(tp["imposed_sheet"], true);
+        assert!(tp["bytes"].as_u64().unwrap_or(0) > 100);
+        assert!(tp["download_url"].as_str().unwrap().contains("/api/files/"));
+        files.cleanup();
     }
 
     #[test]
@@ -2433,10 +2672,12 @@ mod tests {
             )
             .expect("import pdf via mcp");
         assert_eq!(report["source_kind"], "pdf");
+        assert_eq!(report["capabilities"]["can_impose"], true);
+        assert_eq!(report["capabilities"]["can_typeset"], false);
         assert_eq!(report["title"], "pamphlet draft");
         assert_eq!(report["pdf_source"]["page_count"], 2);
 
-        // EPUB-only tools return an explicit UnsupportedForPdf error.
+        // EPUB-only tools return an explicit UnsupportedForPdf structured error.
         let typo_err = srv
             .dispatch_tool(
                 "set_typography",
@@ -2445,6 +2686,10 @@ mod tests {
             )
             .expect_err("set_typography must fail on PDF");
         assert!(typo_err.contains("only available for EPUB"));
+        assert_eq!(
+            typo_err.structured.as_ref().map(|s| s.code),
+            Some(quire_core::error::ErrorCode::UnsupportedForPdf)
+        );
 
         // Imposition + compile + bookshelf save/reopen succeed cleanly.
         let imp = srv
@@ -2535,6 +2780,7 @@ mod tests {
         let http_ctx = HttpContext {
             base_url: "http://127.0.0.1:9999".into(),
             files: store.clone(),
+            can_override_compile_limit: true,
         };
         let c1 = srv3
             .dispatch_tool("compile_book", &json!({ "volume_id": 1 }), Some(&http_ctx))

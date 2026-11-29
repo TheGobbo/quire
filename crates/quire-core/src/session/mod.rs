@@ -1,0 +1,721 @@
+pub mod editing;
+pub mod import_export;
+pub mod layout_ops;
+pub mod patches;
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use typst::Library;
+use typst::utils::LazyHash;
+
+use crate::error::SessionError;
+use crate::images::validate_image_bytes;
+use crate::impose::{ImpositionSpec, SourceRotation};
+use crate::model::{AssetId, AssetStore, ImageSpec, LiteraryNode, NodeId, PhysicalBook, Project};
+use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
+use crate::typeset::{CompiledBook, FontRegistry, MemoryProfile, evict_typst_cache, new_library};
+pub use crate::typeset::{MAX_COMPILE_EST_PAGES, MAX_COMPILE_WORDS};
+
+pub use patches::{
+    ChapterOverridePatch, ImpositionPatch, NodeSummary, NudgeAction, NudgeReport, RedoReport,
+    SewingMarksPatch, StructureReport, TocPatch, TypographyPatch, UndoReport, VolumeSettingsView,
+};
+
+pub const MAX_READ_CHAPTER_BLOCKS: usize = 200;
+const MAX_UNDO_DEPTH: usize = 30;
+
+/// Delta-compressed literary tree delta so non-text edits (typography, imposition, splits,
+/// image overrides, nudges) clone zero bytes of book text and single-chapter edits clone only
+/// the modified node.
+enum TreeSnapshot {
+    Unchanged,
+    Nodes(Vec<(NodeId, LiteraryNode)>),
+    Full(Vec<LiteraryNode>),
+}
+
+/// Lightweight project state snapshot for undo (omits binary `AssetStore` buffers and unchanged text).
+struct ProjectSnapshot {
+    action: String,
+    tree: TreeSnapshot,
+    volumes: Vec<PhysicalBook>,
+    image_overrides: BTreeMap<AssetId, ImageSpec>,
+}
+
+/// User-registered font buffer tracked separately from system/bundled fallback fonts
+/// so `.quire` archives embed ONLY referenced user fonts for Native ↔ Browser WASM portability.
+struct UserFontEntry {
+    mime: String,
+    face_count: usize,
+    families_lower: Vec<String>,
+    bytes: Vec<u8>,
+}
+
+/// Layer 2 stateful command bus serving MCP, CLI, tests, and the browser WASM worker.
+/// Zero duplicated domain logic across presentation layers.
+pub struct QuireSession {
+    project: Option<Project>,
+    /// Every face Typst can use: `base_fonts` followed by `archive_fonts` of the active project.
+    fonts: FontRegistry,
+    /// System, bundled, and user-library faces. These survive project replacement.
+    base_fonts: FontRegistry,
+    /// User-library fonts (host font folder or uploads). Embedded on export when referenced.
+    user_fonts: BTreeMap<String, UserFontEntry>,
+    /// Fonts embedded in the active `.quire` archive that the user library does not already
+    /// hold. Evicted when another project replaces the active one.
+    archive_fonts: BTreeMap<String, UserFontEntry>,
+    library: LazyHash<Library>,
+    compiled_cache: BTreeMap<u32, CompiledBook>,
+    memory_profile: MemoryProfile,
+    /// Optional user override for the single-volume page ceiling (`None` = profile default,
+    /// `Some(0)` = unlimited at user's own risk, `Some(n)` = cap at `n` estimated pages).
+    max_compile_pages_override: Option<usize>,
+    undo_stack: VecDeque<ProjectSnapshot>,
+    redo_stack: VecDeque<ProjectSnapshot>,
+    traces: TraceBuffer,
+}
+
+impl Default for QuireSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for QuireSession {
+    fn drop(&mut self) {
+        if !self.compiled_cache.is_empty() || self.project.is_some() {
+            self.compiled_cache.clear();
+            evict_typst_cache();
+        }
+    }
+}
+
+impl QuireSession {
+    pub fn new() -> Self {
+        Self {
+            project: None,
+            fonts: FontRegistry::new(),
+            base_fonts: FontRegistry::new(),
+            user_fonts: BTreeMap::new(),
+            archive_fonts: BTreeMap::new(),
+            library: new_library(),
+            compiled_cache: BTreeMap::new(),
+            memory_profile: MemoryProfile::Balanced,
+            max_compile_pages_override: None,
+            undo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
+            redo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
+            traces: TraceBuffer::default(),
+        }
+    }
+
+    pub fn memory_profile(&self) -> MemoryProfile {
+        self.memory_profile
+    }
+
+    pub fn set_memory_profile(&mut self, profile: MemoryProfile) {
+        self.memory_profile = profile;
+        if profile == MemoryProfile::LowMemory {
+            self.compiled_cache.clear();
+        }
+        profile.evict_typst_cache();
+    }
+
+    pub fn max_compile_pages_override(&self) -> Option<usize> {
+        self.max_compile_pages_override
+    }
+
+    /// Sets an opt-in single-volume page ceiling override (`None` = profile default,
+    /// `Some(0)` = unlimited, `Some(n)` = raise ceiling to at least `n` estimated pages,
+    /// never lowering below the active memory profile's default ceiling).
+    pub fn set_max_compile_pages_override(&mut self, max_pages: Option<usize>) {
+        self.max_compile_pages_override = max_pages;
+    }
+
+    /// Returns the effective `(max_words, max_est_pages)` compile guard currently enforced
+    /// for this session (`usize::MAX` when unlimited).
+    pub fn effective_compile_limits_info(&self) -> (usize, usize) {
+        let (words, pages, _) = self.effective_compile_limits();
+        (words, pages)
+    }
+
+    fn effective_compile_limits(&self) -> (usize, usize, Option<usize>) {
+        let base_words = self.memory_profile.max_compile_words();
+        let base_pages = self.memory_profile.max_compile_est_pages();
+        match self.max_compile_pages_override {
+            None => (base_words, base_pages, None),
+            Some(0) => (usize::MAX, usize::MAX, Some(0)),
+            Some(n) => {
+                let est_pages = n.max(base_pages);
+                let max_words = est_pages.saturating_mul(350).max(base_words);
+                let actual_pages = est_pages
+                    .saturating_mul(3)
+                    .saturating_div(2)
+                    .max(est_pages.saturating_add(500));
+                (max_words, est_pages, Some(actual_pages))
+            }
+        }
+    }
+
+    pub fn set_verbose_logging(&mut self, enabled: bool) {
+        self.traces.set_verbose_stderr(enabled);
+    }
+
+    pub fn is_verbose_logging(&self) -> bool {
+        self.traces.is_verbose_stderr()
+    }
+
+    pub fn undo_depth(&self) -> usize {
+        self.undo_stack.len()
+    }
+
+    pub fn redo_depth(&self) -> usize {
+        self.redo_stack.len()
+    }
+
+    /// Returns `true` if a project is currently loaded in this session.
+    pub fn has_project(&self) -> bool {
+        self.project.is_some()
+    }
+
+    /// Looks up raw binary asset bytes (imported EPUB image or custom initial/ornament)
+    /// by `AssetId`, returning `(mime, bytes)` for thumbnail previews and client inspection.
+    pub fn get_asset(&self, id: &AssetId) -> Option<(&str, &[u8])> {
+        let project = self.project.as_ref()?;
+        project
+            .work()
+            .and_then(|w| w.assets.get(id))
+            .or_else(|| project.custom_assets.get(id))
+            .map(|a| (a.mime.as_str(), a.bytes.as_slice()))
+    }
+
+    /// Returns the sorted list of custom craft asset IDs (initials/ornaments) available
+    /// in the active project.
+    pub fn custom_asset_ids(&self) -> Vec<String> {
+        let Some(project) = self.project.as_ref() else {
+            return Vec::new();
+        };
+        project
+            .custom_assets
+            .items
+            .keys()
+            .map(|id| id.0.clone())
+            .collect()
+    }
+
+    /// Inserts a reusable craft asset into the active project only if that `AssetId`
+    /// is not already present (used to make persistent local initials/ornaments available
+    /// across projects without clobbering archive-embedded custom assets).
+    pub fn ensure_custom_asset(
+        &mut self,
+        id: impl Into<String>,
+        mime: impl Into<String>,
+        bytes: Vec<u8>,
+    ) {
+        if let Some(project) = self.project.as_mut() {
+            if project.is_pdf() {
+                return;
+            }
+            let key = AssetId(id.into());
+            if project.custom_assets.get(&key).is_none() {
+                project.custom_assets.insert(key.0, mime, bytes);
+            }
+        }
+    }
+
+    /// Removes a custom craft asset from the active project if present and invalidates
+    /// compiled caches so subsequent previews/compiles reflect the removal.
+    pub fn remove_custom_asset(&mut self, id: &AssetId) -> bool {
+        let Some(project) = self.project.as_mut() else {
+            return false;
+        };
+        let removed = project.custom_assets.items.remove(id).is_some();
+        if removed {
+            self.compiled_cache.clear();
+        }
+        removed
+    }
+
+    /// Records a host-level validation or pre-parse failure into the privacy-safe trace buffer
+    /// (e.g. non-EPUB upload rejection before calling `import_source`).
+    pub fn record_trace_error(&mut self, op: &str, err: &SessionError) {
+        self.traces.record_err(op, None, "failed", err);
+    }
+
+    /// Exports a privacy-safe diagnostic bundle (version, target, font count, project counts/settings,
+    /// and recent trace events — ZERO book text, titles, or file paths).
+    pub fn export_trace_report(&self) -> DiagnosticBundle {
+        self.traces
+            .build_bundle(self.fonts.face_count(), self.project.as_ref())
+    }
+
+    pub fn clear_traces(&mut self) {
+        self.traces.clear();
+    }
+
+    /// Registers a system or bundled fallback font (never embedded inside `.quire` archives).
+    pub fn add_font_bytes(&mut self, bytes: Vec<u8>) -> usize {
+        self.compiled_cache.clear();
+        let mut parsed = FontRegistry::new();
+        let added = parsed.add_font_bytes(bytes);
+        self.add_base_fonts(&parsed);
+        if added > 0 {
+            self.traces.record_ok(
+                "add_font_bytes",
+                None,
+                format!("registered {added} font face(s)"),
+            );
+        }
+        added
+    }
+
+    /// Registers a shared pre-parsed system/fallback `FontRegistry` using cheap `Arc` clones
+    /// (zero extra font buffer allocation across concurrent HTTP sessions; never embedded in `.quire`).
+    pub fn add_shared_fonts(&mut self, shared: &FontRegistry) -> usize {
+        self.compiled_cache.clear();
+        let added = self.add_base_fonts(shared);
+        if added > 0 {
+            self.traces.record_ok(
+                "add_shared_fonts",
+                None,
+                format!("attached {added} shared system font face(s)"),
+            );
+        }
+        added
+    }
+
+    /// Clears all loaded fonts (both user and shared system fonts) and invalidates compiled caches,
+    /// allowing the host to reload the current font library cleanly after removing a user font.
+    /// Fonts embedded in the active project's archive stay registered.
+    pub fn clear_fonts(&mut self) {
+        self.compiled_cache.clear();
+        self.user_fonts.clear();
+        self.base_fonts = FontRegistry::new();
+        self.rebuild_fonts();
+    }
+
+    /// Appends faces to the persistent base set and to the active registry. Shares the
+    /// `Arc`-backed font buffers, so no font bytes are copied.
+    fn add_base_fonts(&mut self, parsed: &FontRegistry) -> usize {
+        self.base_fonts.extend_from(parsed);
+        self.fonts.extend_from(parsed)
+    }
+
+    /// Rebuilds the active registry from the base set plus the active archive's fonts.
+    fn rebuild_fonts(&mut self) {
+        let mut fonts = self.base_fonts.clone();
+        for entry in self.archive_fonts.values() {
+            fonts.add_font_bytes(entry.bytes.clone());
+        }
+        self.fonts = fonts;
+    }
+
+    /// Each volume's containers continued from an earlier volume, keyed by volume id.
+    fn continuation_snapshot(project: &Project) -> Vec<(u32, BTreeSet<NodeId>)> {
+        project
+            .volumes
+            .iter()
+            .map(|v| (v.id, project.containers_continued_in(v.id)))
+            .collect()
+    }
+
+    /// Drops cached compiles of volumes whose continued containers differ from `before`.
+    fn evict_changed_continuations(&mut self, before: &[(u32, BTreeSet<NodeId>)]) {
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        for (vid, continued) in before {
+            if project.containers_continued_in(*vid) != *continued {
+                self.compiled_cache.remove(vid);
+            }
+        }
+    }
+
+    /// Makes `project` the active project. Fonts embedded in the previous archive are evicted,
+    /// and `embedded_fonts` (from the new archive, if any) are registered in their place.
+    fn replace_project(&mut self, project: Project, embedded_fonts: AssetStore) {
+        self.project = Some(project);
+        self.compiled_cache.clear();
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        if self.archive_fonts.is_empty() && embedded_fonts.items.is_empty() {
+            return;
+        }
+        self.archive_fonts.clear();
+        for (id, font_asset) in embedded_fonts.items {
+            // A font the user library already holds is used from there.
+            if self
+                .user_fonts
+                .values()
+                .any(|e| e.bytes == font_asset.bytes)
+                || self
+                    .archive_fonts
+                    .values()
+                    .any(|e| e.bytes == font_asset.bytes)
+            {
+                continue;
+            }
+            let mut probe = FontRegistry::new();
+            let (face_count, families_lower) =
+                probe.add_font_bytes_with_families(font_asset.bytes.clone());
+            if face_count > 0 {
+                self.archive_fonts.insert(
+                    id.0,
+                    UserFontEntry {
+                        mime: font_asset.mime,
+                        face_count,
+                        families_lower,
+                        bytes: font_asset.bytes,
+                    },
+                );
+            }
+        }
+        self.rebuild_fonts();
+    }
+
+    /// Registers a user-supplied font file (`.ttf`/`.otf`/`.ttc`). When exporting a `.quire`
+    /// archive, any user font whose family is referenced by a volume's typography is embedded
+    /// automatically so the archive stays self-contained across Native and Browser WASM.
+    pub fn add_user_font_bytes(&mut self, name: impl Into<String>, bytes: Vec<u8>) -> usize {
+        let name = name.into();
+        if let Some(existing) = self.user_fonts.get(&name)
+            && existing.bytes == bytes
+        {
+            return existing.face_count;
+        }
+        // Deduplicate identical font payloads across filenames so duplicate files on disk
+        // never register redundant faces into Typst's `FontBook`.
+        if let Some(existing) = self.user_fonts.values().find(|e| e.bytes == bytes) {
+            let face_count = existing.face_count;
+            let families_lower = existing.families_lower.clone();
+            let mime = guess_font_mime(&name).to_string();
+            self.user_fonts.insert(
+                name,
+                UserFontEntry {
+                    mime,
+                    face_count,
+                    families_lower,
+                    bytes,
+                },
+            );
+            return face_count;
+        }
+        self.compiled_cache.clear();
+        let mut parsed = FontRegistry::new();
+        let (added, families_lower) = parsed.add_font_bytes_with_families(bytes.clone());
+        self.add_base_fonts(&parsed);
+        if added > 0 {
+            // The library now owns this font; drop the archive copy so its faces aren't doubled.
+            let archive_len = self.archive_fonts.len();
+            self.archive_fonts.retain(|_, e| e.bytes != bytes);
+            if self.archive_fonts.len() != archive_len {
+                self.rebuild_fonts();
+            }
+            let mime = guess_font_mime(&name).to_string();
+            self.user_fonts.insert(
+                name,
+                UserFontEntry {
+                    mime,
+                    face_count: added,
+                    families_lower,
+                    bytes,
+                },
+            );
+            self.traces.record_ok(
+                "add_user_font_bytes",
+                None,
+                format!("registered {added} user font face(s)"),
+            );
+        }
+        added
+    }
+
+    pub fn font_families(&self) -> Vec<String> {
+        self.fonts.families()
+    }
+
+    pub fn project(&self) -> Result<&Project, SessionError> {
+        self.project.as_ref().ok_or(SessionError::NoProject)
+    }
+
+    fn project_mut(&mut self) -> Result<&mut Project, SessionError> {
+        self.project.as_mut().ok_or(SessionError::NoProject)
+    }
+
+    fn require_editable_work(&self, op: &'static str) -> Result<(), SessionError> {
+        if self.project()?.is_pdf() {
+            return Err(SessionError::UnsupportedForPdf(op));
+        }
+        Ok(())
+    }
+
+    fn capture_meta_snapshot(&self, action: impl Into<String>) -> Option<ProjectSnapshot> {
+        let p = self.project.as_ref()?;
+        Some(ProjectSnapshot {
+            action: action.into(),
+            tree: TreeSnapshot::Unchanged,
+            volumes: p.volumes.clone(),
+            image_overrides: p.image_overrides.clone(),
+        })
+    }
+
+    fn capture_node_snapshot(
+        &self,
+        action: impl Into<String>,
+        node_id: NodeId,
+    ) -> Option<ProjectSnapshot> {
+        let p = self.project.as_ref()?;
+        let tree = match p.work().and_then(|w| w.find_node(node_id)) {
+            Some(node) => TreeSnapshot::Nodes(vec![(node_id, node.clone())]),
+            None => TreeSnapshot::Unchanged,
+        };
+        Some(ProjectSnapshot {
+            action: action.into(),
+            tree,
+            volumes: p.volumes.clone(),
+            image_overrides: p.image_overrides.clone(),
+        })
+    }
+
+    fn capture_full_snapshot(&self, action: impl Into<String>) -> Option<ProjectSnapshot> {
+        let p = self.project.as_ref()?;
+        let tree = match p.work() {
+            Some(w) => TreeSnapshot::Full(w.tree.clone()),
+            None => TreeSnapshot::Unchanged,
+        };
+        Some(ProjectSnapshot {
+            action: action.into(),
+            tree,
+            volumes: p.volumes.clone(),
+            image_overrides: p.image_overrides.clone(),
+        })
+    }
+
+    fn push_snapshot(&mut self, snap: ProjectSnapshot) {
+        if self.undo_stack.len() == MAX_UNDO_DEPTH {
+            self.undo_stack.pop_front();
+        }
+        self.undo_stack.push_back(snap);
+        self.redo_stack.clear();
+    }
+
+    fn swap_snapshot(
+        &mut self,
+        snap: ProjectSnapshot,
+    ) -> Result<(String, ProjectSnapshot), SessionError> {
+        let project = self.project.as_mut().ok_or(SessionError::NoProject)?;
+        let action = snap.action;
+        let inverse_tree = match snap.tree {
+            TreeSnapshot::Unchanged => TreeSnapshot::Unchanged,
+            TreeSnapshot::Nodes(saved_nodes) => {
+                let mut inv = Vec::with_capacity(saved_nodes.len());
+                if let Some(work) = project.work_mut() {
+                    for (nid, saved_node) in saved_nodes {
+                        if let Some(slot) = work.find_node_mut(nid) {
+                            let prev = std::mem::replace(slot, saved_node);
+                            inv.push((nid, prev));
+                        }
+                    }
+                }
+                TreeSnapshot::Nodes(inv)
+            }
+            TreeSnapshot::Full(saved_tree) => match project.work_mut() {
+                Some(work) => TreeSnapshot::Full(std::mem::replace(&mut work.tree, saved_tree)),
+                None => TreeSnapshot::Unchanged,
+            },
+        };
+        let inverse_volumes = std::mem::replace(&mut project.volumes, snap.volumes);
+        let inverse_images = std::mem::replace(&mut project.image_overrides, snap.image_overrides);
+        self.compiled_cache.clear();
+        Ok((
+            action.clone(),
+            ProjectSnapshot {
+                action,
+                tree: inverse_tree,
+                volumes: inverse_volumes,
+                image_overrides: inverse_images,
+            },
+        ))
+    }
+
+    /// Reverts the most recent mutating text, structure, split, typography, imposition, or image edit.
+    pub fn undo(&mut self) -> Result<UndoReport, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            if self.project.is_none() {
+                return Err(SessionError::NoProject);
+            }
+            let snap = self
+                .undo_stack
+                .pop_back()
+                .ok_or(SessionError::NothingToUndo)?;
+            let (action, redo_snap) = self.swap_snapshot(snap)?;
+            if self.redo_stack.len() == MAX_UNDO_DEPTH {
+                self.redo_stack.pop_front();
+            }
+            self.redo_stack.push_back(redo_snap);
+            Ok(UndoReport {
+                reverted_action: action,
+                remaining_undo_depth: self.undo_stack.len(),
+                redo_depth: self.redo_stack.len(),
+            })
+        })();
+        self.record_result("undo", &sw, res, |r| {
+            format!(
+                "reverted={} remaining={}",
+                r.reverted_action, r.remaining_undo_depth
+            )
+        })
+    }
+
+    /// Reapplies the most recently undone edit.
+    pub fn redo(&mut self) -> Result<RedoReport, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            if self.project.is_none() {
+                return Err(SessionError::NoProject);
+            }
+            let snap = self
+                .redo_stack
+                .pop_back()
+                .ok_or(SessionError::NothingToRedo)?;
+            let (action, undo_snap) = self.swap_snapshot(snap)?;
+            if self.undo_stack.len() == MAX_UNDO_DEPTH {
+                self.undo_stack.pop_front();
+            }
+            self.undo_stack.push_back(undo_snap);
+            Ok(RedoReport {
+                reapplied_action: action,
+                undo_depth: self.undo_stack.len(),
+                remaining_redo_depth: self.redo_stack.len(),
+            })
+        })();
+        self.record_result("redo", &sw, res, |r| {
+            format!(
+                "reapplied={} remaining={}",
+                r.reapplied_action, r.remaining_redo_depth
+            )
+        })
+    }
+
+    fn record_result<T>(
+        &mut self,
+        op: &str,
+        sw: &Stopwatch,
+        res: Result<T, SessionError>,
+        ok_summary: impl FnOnce(&T) -> String,
+    ) -> Result<T, SessionError> {
+        let elapsed = sw.elapsed_ms();
+        match &res {
+            Ok(val) => self.traces.record_ok(op, elapsed, ok_summary(val)),
+            Err(err) => self.traces.record_err(op, elapsed, "failed", err),
+        }
+        res
+    }
+
+    pub fn add_custom_asset(
+        &mut self,
+        id: impl Into<String>,
+        mime: impl Into<String>,
+        bytes: Vec<u8>,
+    ) -> Result<AssetId, SessionError> {
+        let sw = Stopwatch::start();
+        let byte_len = bytes.len();
+        let mime = mime.into();
+        let res = (|| {
+            self.require_editable_work("add_custom_asset")?;
+            validate_image_bytes(&mime, &bytes).map_err(SessionError::InvalidInput)?;
+            let project = self.project_mut()?;
+            let aid = project.custom_assets.insert(id, mime, bytes);
+            self.compiled_cache.clear();
+            Ok(aid)
+        })();
+        self.record_result("add_custom_asset", &sw, res, |_| {
+            format!("stored custom asset ({byte_len} bytes)")
+        })
+    }
+}
+
+/// The imposition spec handed to the engine. `source_rotation` turns imported PDF pages only;
+/// EPUB pages are typeset upright, so their value is ignored rather than rejected.
+fn engine_imposition(spec: &ImpositionSpec, is_pdf: bool) -> ImpositionSpec {
+    let mut spec = spec.clone();
+    if !is_pdf {
+        spec.source_rotation = SourceRotation::None;
+    }
+    spec
+}
+
+fn ascii_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    let trimmed = out.trim_end_matches('-').to_string();
+    if trimmed.is_empty() {
+        "quire".to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn remap_keep_with_next_after_delete(
+    volumes: &mut [PhysicalBook],
+    node_id: NodeId,
+    deleted: &[usize],
+) {
+    if deleted.is_empty() {
+        return;
+    }
+    let mut sorted_deleted: Vec<usize> = deleted.to_vec();
+    sorted_deleted.sort_unstable();
+    sorted_deleted.dedup();
+    for vol in volumes {
+        let Some(existing) = vol.layout.keep_with_next_blocks.get(&node_id) else {
+            continue;
+        };
+        let mut next = BTreeSet::new();
+        for &idx in existing {
+            if sorted_deleted.binary_search(&idx).is_ok() {
+                continue;
+            }
+            let shift = sorted_deleted.partition_point(|&d| d < idx);
+            next.insert(idx - shift);
+        }
+        if next.is_empty() {
+            vol.layout.keep_with_next_blocks.remove(&node_id);
+        } else {
+            vol.layout.keep_with_next_blocks.insert(node_id, next);
+        }
+    }
+}
+
+fn guess_font_mime(name: &str) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".otf") {
+        "font/otf"
+    } else if lower.ends_with(".ttc") {
+        "font/collection"
+    } else {
+        "font/ttf"
+    }
+}
+
+fn summarize_node(node: &LiteraryNode) -> NodeSummary {
+    NodeSummary {
+        id: node.id,
+        kind: node.kind,
+        title: node.title.clone(),
+        word_count: node.word_count(),
+        block_count: node.blocks.len(),
+        children: node.children.iter().map(summarize_node).collect(),
+    }
+}

@@ -1,0 +1,243 @@
+pub mod calibration;
+pub mod fold;
+pub mod geometry;
+pub mod plan;
+pub mod render;
+
+pub(crate) const MM_TO_PT: f64 = 72.0 / 25.4;
+
+pub use crate::model::{
+    BlankPlacement, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, MAX_CUSTOM_SIGNATURES,
+    MAX_FLYLEAVES, MAX_PAGE_RANGE_PAGES, MAX_PREVIEW_LOGICAL_PAGES, MAX_SEWING_STATIONS,
+    MAX_SHEETS_PER_SIGNATURE, MAX_SOURCE_PDF_BYTES, MarkLineStyle, MarkTone, PageDirection,
+    PagePositioning, ScalingMode, SewingMarkStyle, SewingMarksMode, SewingMarksSpec, SignaturePlan,
+    SourceRotation, TRIM_MIN_MARGIN_MM, validate_page_range_syntax,
+};
+pub use crate::pdf::{
+    ImposeError, InspectedPdf, LoadedPdf, extract_pdf_pages, inspect_pdf, is_pdf_bytes,
+    load_pdf_for_imposition,
+};
+pub use calibration::generate_calibration_sheet_pdf;
+pub use fold::{
+    FoldCellTemplate, FoldLayout, SheetCell, SheetHalf, SheetSide, build_sheet_sides,
+    order_sides_for_output,
+};
+pub use geometry::{
+    FeedToken, FeedTokenKind, ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSummary,
+    MarkBox, MarkLine, PlacedCellGeometry, SheetGeometry, SheetMarksGeometry, SourceTurnSuggestion,
+    compute_feed_order, compute_imposition_summary, compute_sheet_geometry, preview_imposition,
+    suggested_creep_mm,
+};
+pub use plan::{
+    effective_logical_pages, imposition_plan_warnings, parse_page_range, plan_signatures,
+    plan_signatures_for_document, plan_signatures_for_spec, sheet_size_slug,
+};
+pub use render::{
+    ImposedResult, impose_folio_pdf, impose_loaded_pdf_with_options, impose_pdf_with_options,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pdf::dominant_page_size_pt;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn signature_balancing_avoids_one_sheet_stubs() {
+        let p = plan_signatures(50, 4, true);
+        assert_eq!(p.total_sheets, 13);
+        assert_eq!(p.padded_pages, 52);
+        assert_eq!(p.blank_pages, 2);
+        assert_eq!(p.pages_per_sheet, 4);
+        assert_eq!(p.sheets_per_sig, vec![4, 3, 3, 3]);
+    }
+
+    #[test]
+    fn uniform_signatures_pads_final_gathering_to_exact_sheet_count() {
+        let spec = ImpositionSpec {
+            sheets_per_signature: 4,
+            uniform_signatures: true,
+            ..Default::default()
+        };
+        let p = plan_signatures_for_spec(476, &spec);
+        assert_eq!(p.total_sheets, 120);
+        assert_eq!(p.padded_pages, 480);
+        assert_eq!(p.blank_pages, 4);
+        assert_eq!(p.sheets_per_sig, vec![4; 30]);
+    }
+
+    #[test]
+    fn folio_sheet_order_for_8_page_signature() {
+        let plan = plan_signatures(8, 2, true);
+        let sides = build_sheet_sides(&plan, ImpositionFormat::Folio, PageDirection::Ltr);
+        assert_eq!(sides.len(), 4);
+        // Outer sheet: front [8 | 1], back [2 | 7] (0-indexed: [7 | 0], [1 | 6])
+        assert_eq!(
+            (sides[0].cells[0].page, sides[0].cells[1].page),
+            (Some(7), Some(0))
+        );
+        assert_eq!(
+            (sides[1].cells[0].page, sides[1].cells[1].page),
+            (Some(1), Some(6))
+        );
+        // Inner sheet: front [6 | 3], back [4 | 5] (0-indexed: [5 | 2], [3 | 4])
+        assert_eq!(
+            (sides[2].cells[0].page, sides[2].cells[1].page),
+            (Some(5), Some(2))
+        );
+        assert_eq!(
+            (sides[3].cells[0].page, sides[3].cells[1].page),
+            (Some(3), Some(4))
+        );
+    }
+
+    #[test]
+    fn preview_imposition_matches_fold_layout_and_suggests_source_rotation() {
+        // Landscape PDF on portrait A4 Folio cells -> suggests 90° turn.
+        let spec = ImpositionSpec {
+            sheet_width_mm: 297.0,
+            sheet_height_mm: 210.0,
+            format: ImpositionFormat::Folio,
+            sheets_per_signature: 4,
+            trim_marks: true,
+            ..Default::default()
+        };
+        let preview = preview_imposition(
+            &spec,
+            &ImpositionPreviewQuery {
+                is_back: false,
+                sheet_in_sig: 0,
+                sig_index: 0,
+                logical_pages: Some(32),
+                source_page_w_mm: Some(210.0),
+                source_page_h_mm: Some(148.0),
+                upright_source: false,
+                caliper_mm: Some(0.105),
+                include_registration_front: true,
+            },
+        )
+        .expect("valid preview query");
+        assert_eq!(preview.sheet.cells.len(), 2);
+        assert_eq!(preview.plan.sheets_per_sig, vec![4, 4]);
+        let turn = preview
+            .summary
+            .source_turn_suggestion
+            .expect("landscape PDF on portrait A5 cell should suggest 90° turn");
+        assert!(turn.turned_scale > turn.scale + 0.1);
+        assert!(preview.registration_front.is_some());
+    }
+
+    #[test]
+    fn preview_imposition_rejects_invalid_dimensions_and_extreme_page_counts() {
+        // Negative / zero sheet dimensions must return Err instead of panicking on clamp().
+        for bad_w in [-1.0, 0.0, f64::NAN] {
+            let bad_spec = ImpositionSpec {
+                sheet_width_mm: bad_w,
+                sheet_margin_mm: 10.0,
+                trim_marks: true,
+                page_positioning: PagePositioning::Centered,
+                ..Default::default()
+            };
+            assert!(
+                preview_imposition(&bad_spec, &ImpositionPreviewQuery::default()).is_err(),
+                "expected Err for sheet_width_mm={bad_w}"
+            );
+        }
+
+        // Extreme logical_pages must fail validation instead of exhausting memory.
+        let valid_spec = ImpositionSpec {
+            duplex_mode: DuplexMode::ManualDuplex,
+            ..Default::default()
+        };
+        assert!(
+            preview_imposition(
+                &valid_spec,
+                &ImpositionPreviewQuery {
+                    logical_pages: Some(2_000_000_000),
+                    ..Default::default()
+                },
+            )
+            .is_err()
+        );
+
+        // `compute_feed_order` stays O(1) even for huge sheet counts.
+        let tokens = compute_feed_order(&valid_spec, 1_000_000_000);
+        assert_eq!(tokens.len(), 9);
+        assert_eq!(
+            tokens[0],
+            FeedToken {
+                kind: FeedTokenKind::Front,
+                n: 1
+            }
+        );
+        assert_eq!(
+            tokens[3],
+            FeedToken {
+                kind: FeedTokenKind::Front,
+                n: 1_000_000_000
+            }
+        );
+        assert_eq!(
+            tokens[5],
+            FeedToken {
+                kind: FeedTokenKind::Back,
+                n: 1_000_000_000
+            }
+        );
+        assert_eq!(
+            tokens[8],
+            FeedToken {
+                kind: FeedTokenKind::Back,
+                n: 1
+            }
+        );
+
+        // Modal reference page size ignores a single odd-sized cover page.
+        let modal = dominant_page_size_pt([
+            (612.0, 792.0), // 1 Letter cover
+            (419.5, 595.3), // 7 A5 body pages
+            (419.5, 595.3),
+            (419.5, 595.3),
+            (419.5, 595.3),
+            (419.5, 595.3),
+            (419.5, 595.3),
+            (419.5, 595.3),
+        ]);
+        assert_eq!(modal, Some((419.5, 595.3)));
+    }
+
+    #[test]
+    fn fold_layout_tables_are_internally_consistent() {
+        for fmt in [
+            ImpositionFormat::Folio,
+            ImpositionFormat::Quarto,
+            ImpositionFormat::Octavo,
+            ImpositionFormat::Sextodecimo,
+        ] {
+            let l = fmt.layout();
+            assert_eq!(fmt.grid_dims(), (l.cols, l.rows));
+            assert_eq!(fmt.pages_per_sheet(), l.pages_per_sheet);
+            assert_eq!(fmt.spine_fold_layers(), l.spine_fold_layers);
+            assert_eq!(l.pages_per_sheet, l.cols * l.rows * 2);
+            assert_eq!(l.spine_fold_layers, l.pages_per_sheet / 4);
+            assert_eq!(l.front_cells_ltr.len(), l.cols * l.rows);
+            assert_eq!(l.back_cells_ltr.len(), l.cols * l.rows);
+            assert!(l.centerfold_row < l.rows);
+            assert_eq!(l.spine_fold_fracs.len(), l.cols / 2);
+
+            let mut seen_pages = BTreeSet::new();
+            for side in [l.front_cells_ltr, l.back_cells_ltr] {
+                let mut seen_pos = BTreeSet::new();
+                for c in side {
+                    assert!(c.col < l.cols && c.row < l.rows);
+                    assert!(seen_pos.insert((c.col, c.row)), "duplicate cell in {fmt:?}");
+                    assert!(c.leaf_depth(l.pages_per_sheet) < l.spine_fold_layers);
+                    let p = c.sig_page(l.pages_per_sheet, l.pages_per_sheet, 0);
+                    assert!(p < l.pages_per_sheet);
+                    assert!(seen_pages.insert(p), "duplicate sig_page in {fmt:?}");
+                }
+            }
+            assert_eq!(seen_pages.len(), l.pages_per_sheet);
+        }
+    }
+}

@@ -1,0 +1,968 @@
+use std::collections::{BTreeMap, HashMap};
+
+use crate::diagnostics::{analyze_pdf_document, classify_warnings};
+use crate::edit::{
+    ChapterView, EditBlockResult, ReplaceOptions, ReplaceReport, SampleWindow,
+    SmartTypographyOptions, TypographyCleanReport, apply_smart_typography, delete_block,
+    delete_blocks, detect_boilerplate, edit_block_text, read_chapter, replace_text,
+};
+use crate::error::SessionError;
+use crate::images::{ImageDiagnostic, inspect_image_with_caption};
+use crate::impose::{
+    compute_imposition_summary, imposition_plan_warnings, plan_signatures_for_document,
+};
+use crate::model::{
+    AssetId, Block, ImagePlacement, ImageSpec, ImageSpecPatch, NodeId, NodeKind, PageDirection,
+    ProjectSource, QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection,
+    is_cjk_traditionally_vertical_language, is_rtl_language, is_short_figure_caption,
+};
+use crate::structure::{
+    PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, estimate_volume_metrics,
+    group_literary_nodes, set_physical_splits, summarize_volumes, unassigned_non_boilerplate_nodes,
+    ungroup_literary_node, update_node_metadata,
+};
+use crate::trace::Stopwatch;
+
+use super::{
+    MAX_READ_CHAPTER_BLOCKS, QuireSession, StructureReport, VolumeSettingsView,
+    remap_keep_with_next_after_delete, summarize_node,
+};
+
+impl QuireSession {
+    pub fn inspect_structure(
+        &self,
+        tree_offset: usize,
+        tree_limit: usize,
+    ) -> Result<StructureReport, SessionError> {
+        let project = self.project()?;
+        let mut warnings = Vec::new();
+        let any_vol_is_ltr_cjk = project.volumes.iter().any(|v| {
+            v.layout.page_direction == PageDirection::Ltr
+                && v.layout.text_direction == TextDirection::Ltr
+        });
+
+        match &project.source {
+            ProjectSource::PreTypesetPdf(pdf) => Ok(StructureReport {
+                quire_version: QUIRE_VERSION,
+                source_kind: SourceKind::Pdf,
+                capabilities: project.capabilities(),
+                pdf_source: Some(pdf.info.clone()),
+                title: pdf.title.clone(),
+                authors: pdf.authors.clone(),
+                language: None,
+                detected_language: None,
+                source_page_direction: pdf.source_page_direction,
+                source_writing_mode: None,
+                total_nodes: 0,
+                chapter_count: 0,
+                total_words: 0,
+                asset_count: 0,
+                asset_bytes: pdf.bytes.len(),
+                loaded_font_families: self.fonts.families(),
+                undo_depth: self.undo_stack.len(),
+                redo_depth: self.redo_stack.len(),
+                volumes: summarize_volumes(project),
+                boilerplate_candidates: Vec::new(),
+                import_warnings: pdf.import_warnings.clone(),
+                warnings,
+                tree_truncated: false,
+                tree: Vec::new(),
+            }),
+            ProjectSource::Literary(work) => {
+                let total_top = work.tree.len();
+                let slice_end = tree_offset.saturating_add(tree_limit).min(total_top);
+                let slice = if tree_offset >= total_top {
+                    &[][..]
+                } else {
+                    &work.tree[tree_offset..slice_end]
+                };
+
+                let unassigned = unassigned_non_boilerplate_nodes(project);
+                if !unassigned.is_empty() {
+                    let sample: Vec<String> =
+                        unassigned.iter().take(5).map(u32::to_string).collect();
+                    warnings.push(format!(
+                        "{} non-boilerplate chapter(s) are not assigned to any physical volume (e.g. node_id: {})",
+                        unassigned.len(),
+                        sample.join(", ")
+                    ));
+                }
+
+                let eff_lang = work.effective_language().unwrap_or("");
+                if is_rtl_language(eff_lang) {
+                    for vol in &project.volumes {
+                        if vol.layout.text_direction == TextDirection::Ltr
+                            || vol.layout.page_direction == PageDirection::Ltr
+                        {
+                            warnings.push(format!(
+                                "book language '{eff_lang}' is right-to-left, but volume {} is set to text_direction='{}', page_direction='{}'; update with set_typography if loaded from an older archive",
+                                vol.id,
+                                if vol.layout.text_direction == TextDirection::Rtl { "rtl" } else { "ltr" },
+                                if vol.layout.page_direction == PageDirection::Rtl { "rtl" } else { "ltr" },
+                            ));
+                        }
+                    }
+                }
+                if is_cjk_traditionally_vertical_language(eff_lang)
+                    && work.source_writing_mode != Some(SourceWritingMode::VerticalRl)
+                    && work.source_page_direction.is_none()
+                    && any_vol_is_ltr_cjk
+                {
+                    warnings.push(format!(
+                        "book language '{eff_lang}' has no OPF page-progression-direction or vertical CSS; defaulting to horizontal left-bound (LTR) layout — set page_direction: 'rtl' if you prefer right-bound pages"
+                    ));
+                }
+
+                let import_warnings: Vec<String> = work
+                    .import_warnings
+                    .iter()
+                    .filter(|w| {
+                        !(w.contains("has no OPF page-progression-direction")
+                            && !any_vol_is_ltr_cjk)
+                    })
+                    .cloned()
+                    .collect();
+
+                Ok(StructureReport {
+                    quire_version: QUIRE_VERSION,
+                    source_kind: SourceKind::Epub,
+                    capabilities: project.capabilities(),
+                    pdf_source: None,
+                    title: work.metadata.title.clone(),
+                    authors: work.metadata.authors.clone(),
+                    language: work.metadata.language.clone(),
+                    detected_language: work.detected_language.clone(),
+                    source_page_direction: work.source_page_direction,
+                    source_writing_mode: work.source_writing_mode,
+                    total_nodes: work.total_nodes(),
+                    chapter_count: work.chapter_nodes().len(),
+                    total_words: work.total_words(),
+                    asset_count: work.assets.len(),
+                    asset_bytes: work.assets.total_bytes(),
+                    loaded_font_families: self.fonts.families(),
+                    undo_depth: self.undo_stack.len(),
+                    redo_depth: self.redo_stack.len(),
+                    volumes: summarize_volumes(project),
+                    boilerplate_candidates: detect_boilerplate(work),
+                    import_warnings,
+                    warnings,
+                    tree_truncated: slice_end < total_top,
+                    tree: slice.iter().map(summarize_node).collect(),
+                })
+            }
+        }
+    }
+
+    pub fn get_volume_settings(&self, volume_id: u32) -> Result<VolumeSettingsView, SessionError> {
+        let project = self.project()?;
+        let vol = project
+            .volume(volume_id)
+            .ok_or(SessionError::VolumeNotFound(volume_id))?;
+        let compiled = self.compiled_cache.get(&volume_id);
+        let (
+            chapter_count,
+            node_count,
+            page_basis,
+            warnings,
+            compiled_signature_plan,
+            compiled_spine_mm,
+            compiled_warnings,
+            compiled_structured_warnings,
+            source_page_mm,
+            upright_source,
+        ) = match &project.source {
+            ProjectSource::PreTypesetPdf(pdf) => {
+                let page_basis = pdf.info.page_count;
+                let mut warnings = imposition_plan_warnings(page_basis, &vol.imposition);
+                if let Some(w) =
+                    crate::diagnostics::pdf_oversize_warning(&pdf.info, &vol.imposition)
+                {
+                    warnings.push(w);
+                }
+                // A PDF source is its own compiled book: its page count is exact, so its diagnostics are
+                // known without a compile (the same ones `compile_and_inspect` reports for it).
+                let diag =
+                    analyze_pdf_document(&pdf.info, vol, &vol.imposition, &pdf.import_warnings);
+                (
+                    0,
+                    0,
+                    page_basis,
+                    warnings,
+                    Some(diag.signature_plan),
+                    Some(diag.estimated_spine_mm),
+                    Some(diag.warnings),
+                    Some(diag.structured_warnings),
+                    Some((pdf.info.page_width_mm, pdf.info.page_height_mm)),
+                    false,
+                )
+            }
+            ProjectSource::Literary(work) => {
+                let expanded = work
+                    .expand_node_ids(&vol.node_ids)
+                    .unwrap_or_else(|_| vol.node_ids.clone());
+                let chapter_count = expanded
+                    .iter()
+                    .filter_map(|&id| work.find_node(id))
+                    .filter(|n| n.kind == NodeKind::Chapter)
+                    .count();
+                let page_basis = compiled
+                    .map(|c| c.diagnostics.total_pages)
+                    .unwrap_or_else(|| estimate_volume_metrics(work, vol, 1.0).1);
+                let warnings = imposition_plan_warnings(page_basis, &vol.imposition);
+                (
+                    chapter_count,
+                    expanded.len(),
+                    page_basis,
+                    warnings,
+                    compiled.map(|c| c.diagnostics.signature_plan.clone()),
+                    compiled.map(|c| c.diagnostics.estimated_spine_mm),
+                    compiled.map(|c| c.diagnostics.warnings.clone()),
+                    compiled.map(|c| c.diagnostics.structured_warnings.clone()),
+                    Some((vol.layout.trim_width_mm, vol.layout.trim_height_mm)),
+                    true,
+                )
+            }
+        };
+        let active_plan = compiled_signature_plan
+            .clone()
+            .unwrap_or_else(|| plan_signatures_for_document(page_basis, &vol.imposition));
+        let max_sheets_in_sig = active_plan
+            .sheets_per_sig
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let imposition_summary = compute_imposition_summary(
+            &vol.imposition,
+            source_page_mm,
+            upright_source,
+            vol.paper_caliper_mm,
+            max_sheets_in_sig,
+        );
+        let structured_warnings = classify_warnings(&warnings);
+        Ok(VolumeSettingsView {
+            volume_id: vol.id,
+            title: vol.title.clone(),
+            subtitle: vol.subtitle.clone(),
+            author_line: vol.author_line.clone(),
+            chapter_count,
+            node_count,
+            toc: vol.toc.clone(),
+            layout: vol.layout.clone(),
+            imposition: vol.imposition.clone(),
+            paper_caliper_mm: vol.paper_caliper_mm,
+            warnings,
+            structured_warnings,
+            imposition_summary,
+            compiled_signature_plan,
+            compiled_spine_mm,
+            compiled_warnings,
+            compiled_structured_warnings,
+        })
+    }
+
+    pub fn group_literary(
+        &mut self,
+        kind: NodeKind,
+        title: String,
+        member_ids: &[NodeId],
+    ) -> Result<NodeId, SessionError> {
+        let sw = Stopwatch::start();
+        let count = member_ids.len();
+        let mut snap = None;
+        let res = (|| {
+            self.require_editable_work("group_literary")?;
+            if member_ids.is_empty() {
+                return Err(SessionError::InvalidInput(
+                    "member_ids must not be empty".into(),
+                ));
+            }
+            snap = self.capture_full_snapshot("group_literary");
+            let project = self.project_mut()?;
+            let work = project
+                .work_mut()
+                .ok_or(SessionError::UnsupportedForPdf("group_literary"))?;
+            let id = group_literary_nodes(work, kind, title, member_ids)
+                .map_err(SessionError::InvalidInput)?;
+            self.compiled_cache.clear();
+            Ok(id)
+        })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("group_literary", &sw, res, |id| {
+            format!("grouped {count} nodes into node {}", id.0)
+        })
+    }
+
+    pub fn ungroup_literary(&mut self, container_id: NodeId) -> Result<usize, SessionError> {
+        let sw = Stopwatch::start();
+        let mut snap = None;
+        let res = (|| {
+            self.require_editable_work("ungroup_literary")?;
+            if self
+                .project()?
+                .work()
+                .and_then(|w| w.find_node(container_id))
+                .is_none()
+            {
+                return Err(SessionError::NodeNotFound(container_id.0));
+            }
+            snap = self.capture_full_snapshot("ungroup_literary");
+            let project = self.project_mut()?;
+            let work = project
+                .work_mut()
+                .ok_or(SessionError::UnsupportedForPdf("ungroup_literary"))?;
+            let restored =
+                ungroup_literary_node(work, container_id).map_err(SessionError::InvalidInput)?;
+            for vol in &mut project.volumes {
+                vol.layout.divider_page_assets.remove(&container_id);
+            }
+            self.compiled_cache.clear();
+            Ok(restored)
+        })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("ungroup_literary", &sw, res, |n| {
+            format!("ungrouped node {} ({n} children restored)", container_id.0)
+        })
+    }
+
+    pub fn update_node(
+        &mut self,
+        node_id: NodeId,
+        title: Option<String>,
+        kind: Option<NodeKind>,
+    ) -> Result<(), SessionError> {
+        let sw = Stopwatch::start();
+        let mut snap = None;
+        let mut changed = false;
+        let res = (|| {
+            self.require_editable_work("update_node")?;
+            snap = self.capture_node_snapshot("update_node", node_id);
+            let project = self.project_mut()?;
+            let work = project
+                .work_mut()
+                .ok_or(SessionError::UnsupportedForPdf("update_node"))?;
+            changed = update_node_metadata(work, node_id, title, kind)
+                .map_err(SessionError::InvalidInput)?;
+            if changed {
+                self.compiled_cache.clear();
+            }
+            Ok(())
+        })();
+        if res.is_ok()
+            && changed
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("update_node", &sw, res, |_| {
+            format!("updated node {}", node_id.0)
+        })
+    }
+
+    pub fn set_physical_splits(
+        &mut self,
+        specs: Vec<PhysicalSplitSpec>,
+    ) -> Result<Vec<VolumeEstimate>, SessionError> {
+        let sw = Stopwatch::start();
+        let mut snap = None;
+        let mut changed = false;
+        let res = (|| {
+            self.require_editable_work("set_physical_splits")?;
+            let project = self.project_mut()?;
+            let before_vols = project.volumes.clone();
+            let before_images = project.image_overrides.clone();
+            let out = set_physical_splits(project, specs).map_err(SessionError::InvalidInput)?;
+            changed = project.volumes != before_vols;
+            if changed {
+                snap = Some(super::ProjectSnapshot {
+                    action: "set_physical_splits".into(),
+                    tree: super::TreeSnapshot::Unchanged,
+                    volumes: before_vols,
+                    image_overrides: before_images,
+                });
+                self.compiled_cache.clear();
+            }
+            Ok(out)
+        })();
+        if res.is_ok()
+            && changed
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("set_physical_splits", &sw, res, |vols| {
+            format!("configured {} physical volume(s)", vols.len())
+        })
+    }
+
+    /// Toggles whether a single leaf chapter `node_id` is excluded from print.
+    ///
+    /// Uses the canonical document reading order in `project.work`, preserves every surviving
+    /// physical volume's own layout/imposition/TOC/caliper settings (never shifting Volume 2's
+    /// settings onto Volume 1), and refuses to exclude the last printed chapter in the book.
+    /// Returns `Ok(true)` if the chapter is now excluded, `Ok(false)` if re-included.
+    pub fn toggle_node_excluded(&mut self, node_id: NodeId) -> Result<bool, SessionError> {
+        let sw = Stopwatch::start();
+        let mut snap = None;
+        let res = (|| {
+            self.require_editable_work("toggle_node_excluded")?;
+            snap = self.capture_meta_snapshot("toggle_node_excluded");
+            let project = self.project_mut()?;
+            let work = project
+                .work()
+                .ok_or(SessionError::UnsupportedForPdf("toggle_node_excluded"))?;
+            let Some(target) = work.find_node(node_id) else {
+                return Err(SessionError::NodeNotFound(node_id.0));
+            };
+            if !target.children.is_empty() {
+                return Err(SessionError::InvalidInput(format!(
+                    "node {} is a container; toggle exclusion on individual leaf chapters",
+                    node_id.0
+                )));
+            }
+
+            let all_leaves: Vec<NodeId> = work
+                .reading_order_nodes()
+                .into_iter()
+                .map(|n| n.id)
+                .collect();
+            let order_pos: HashMap<NodeId, usize> = all_leaves
+                .iter()
+                .enumerate()
+                .map(|(i, &id)| (id, i))
+                .collect();
+            let Some(&target_pos) = order_pos.get(&node_id) else {
+                return Err(SessionError::NodeNotFound(node_id.0));
+            };
+
+            // Expand every volume's node_ids to canonical leaf lists.
+            let mut vol_leaves: Vec<Vec<NodeId>> = Vec::with_capacity(project.volumes.len());
+            for vol in &project.volumes {
+                let expanded = work
+                    .expand_node_ids(&vol.node_ids)
+                    .map_err(SessionError::InvalidInput)?;
+                vol_leaves.push(expanded);
+            }
+            let continued_before = Self::continuation_snapshot(project);
+
+            let owner_idx = vol_leaves.iter().position(|ids| ids.contains(&node_id));
+            let now_excluded = if let Some(v_idx) = owner_idx {
+                let total_assigned: usize = vol_leaves.iter().map(Vec::len).sum();
+                if total_assigned <= 1 {
+                    return Err(SessionError::InvalidInput(
+                        "cannot exclude the only printed chapter in the book".into(),
+                    ));
+                }
+                vol_leaves[v_idx].retain(|&id| id != node_id);
+                if vol_leaves[v_idx].is_empty() {
+                    // Drop the emptied volume cleanly while preserving each surviving volume's
+                    // exact settings, then re-number IDs sequentially 1..=N.
+                    project.volumes.remove(v_idx);
+                    for (idx, vol) in project.volumes.iter_mut().enumerate() {
+                        vol.id = (idx + 1) as u32;
+                    }
+                    self.compiled_cache.clear();
+                } else {
+                    let vol = &mut project.volumes[v_idx];
+                    vol.node_ids = vol_leaves[v_idx].clone();
+                    let vid = vol.id;
+                    self.compiled_cache.remove(&vid);
+                }
+                true
+            } else {
+                if project.volumes.is_empty() {
+                    return Err(SessionError::InvalidInput(
+                        "no physical volumes available to include chapter".into(),
+                    ));
+                }
+                // Pick the last volume whose first leaf starts at or before `target_pos`
+                // so volumes remain strictly monotonically ordered in reading order.
+                let mut dest_idx = 0usize;
+                for (i, ids) in vol_leaves.iter().enumerate() {
+                    if let Some(min_pos) = ids.iter().filter_map(|id| order_pos.get(id)).min()
+                        && *min_pos <= target_pos
+                    {
+                        dest_idx = i;
+                    }
+                }
+                let mut next_ids = vol_leaves[dest_idx].clone();
+                next_ids.push(node_id);
+                next_ids.sort_by_key(|id| order_pos.get(id).copied().unwrap_or(usize::MAX));
+                next_ids.dedup();
+                let vol = &mut project.volumes[dest_idx];
+                vol.node_ids = next_ids;
+                let vid = vol.id;
+                self.compiled_cache.remove(&vid);
+                false
+            };
+            // Moving a chapter can change which volume opens a Volume/Part in a neighbour.
+            self.evict_changed_continuations(&continued_before);
+
+            Ok(now_excluded)
+        })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("toggle_node_excluded", &sw, res, |excluded| {
+            format!(
+                "node {} {}",
+                node_id.0,
+                if *excluded { "excluded" } else { "included" }
+            )
+        })
+    }
+
+    /// Auto-splits into balanced physical books targeting `target_pages` each using
+    /// the layout-aware page estimator (zero sample-compile overhead or giant-chapter OOM risk).
+    /// With `node_ids: None`, splits the chapters the volumes print now, so manual exclusions and
+    /// re-inclusions survive a re-split; the default chapter set is used only when none are.
+    pub fn auto_split_volumes(
+        &mut self,
+        node_ids: Option<Vec<NodeId>>,
+        target_pages: usize,
+        title_prefix: Option<&str>,
+        subtitle_pattern: Option<&str>,
+        respect_containers: bool,
+    ) -> Result<Vec<VolumeEstimate>, SessionError> {
+        let sw = Stopwatch::start();
+        let mut snap = None;
+        let mut changed = false;
+        let res = (|| {
+            self.require_editable_work("auto_split_volumes")?;
+            let project = self.project_mut()?;
+            let before_vols = project.volumes.clone();
+            let before_images = project.image_overrides.clone();
+            let raw_ids = node_ids.unwrap_or_else(|| {
+                let included = project.included_leaf_ids();
+                if included.is_empty() {
+                    project
+                        .work()
+                        .map(|w| w.default_book_node_ids())
+                        .unwrap_or_default()
+                } else {
+                    included
+                }
+            });
+            let ids = project
+                .work()
+                .ok_or(SessionError::UnsupportedForPdf("auto_split_volumes"))?
+                .expand_node_ids(&raw_ids)
+                .map_err(SessionError::InvalidInput)?;
+            let out = auto_split_physical_books(
+                project,
+                &ids,
+                target_pages,
+                title_prefix,
+                subtitle_pattern,
+                None,
+                respect_containers,
+            )
+            .map_err(SessionError::InvalidInput)?;
+            changed = project.volumes != before_vols;
+            if changed {
+                snap = Some(super::ProjectSnapshot {
+                    action: "auto_split_volumes".into(),
+                    tree: super::TreeSnapshot::Unchanged,
+                    volumes: before_vols,
+                    image_overrides: before_images,
+                });
+                self.compiled_cache.clear();
+            }
+            Ok(out)
+        })();
+        if res.is_ok()
+            && changed
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("auto_split_volumes", &sw, res, |vols| {
+            format!(
+                "target={target_pages}pp respect_containers={respect_containers} -> {} physical volume(s)",
+                vols.len()
+            )
+        })
+    }
+
+    pub fn read_chapter(
+        &self,
+        node_id: NodeId,
+        offset: usize,
+        limit: usize,
+    ) -> Result<ChapterView, SessionError> {
+        self.require_editable_work("read_chapter")?;
+        if limit > MAX_READ_CHAPTER_BLOCKS {
+            return Err(SessionError::InvalidInput(format!(
+                "read_chapter limit must be <= {MAX_READ_CHAPTER_BLOCKS} blocks per call (got {limit}; paginate with offset)"
+            )));
+        }
+        let project = self.project()?;
+        let work = project
+            .work()
+            .ok_or(SessionError::UnsupportedForPdf("read_chapter"))?;
+        read_chapter(work, node_id, offset, limit).ok_or(SessionError::NodeNotFound(node_id.0))
+    }
+
+    pub fn edit_block(
+        &mut self,
+        node_id: NodeId,
+        block_index: usize,
+        new_text: String,
+    ) -> Result<EditBlockResult, SessionError> {
+        let sw = Stopwatch::start();
+        let mut snap = None;
+        let res = (|| {
+            self.require_editable_work("edit_block")?;
+            snap = self.capture_node_snapshot("edit_block", node_id);
+            let project = self.project_mut()?;
+            let work = project
+                .work_mut()
+                .ok_or(SessionError::UnsupportedForPdf("edit_block"))?;
+            let edit_res = edit_block_text(work, node_id, block_index, new_text)
+                .map_err(SessionError::InvalidInput)?;
+            if edit_res.changed {
+                self.compiled_cache.clear();
+            }
+            Ok(edit_res)
+        })();
+        if let Ok(ref edit_res) = res
+            && edit_res.changed
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("edit_block", &sw, res, |r| {
+            format!(
+                "edited node {} block {block_index} (changed={})",
+                node_id.0, r.changed
+            )
+        })
+    }
+
+    pub fn delete_block(
+        &mut self,
+        node_id: NodeId,
+        block_index: usize,
+    ) -> Result<(), SessionError> {
+        let sw = Stopwatch::start();
+        let mut snap = None;
+        let res = (|| {
+            self.require_editable_work("delete_block")?;
+            snap = self.capture_node_snapshot("delete_block", node_id);
+            let project = self.project_mut()?;
+            let work = project
+                .work_mut()
+                .ok_or(SessionError::UnsupportedForPdf("delete_block"))?;
+            delete_block(work, node_id, block_index).map_err(SessionError::InvalidInput)?;
+            remap_keep_with_next_after_delete(&mut project.volumes, node_id, &[block_index]);
+            self.compiled_cache.clear();
+            Ok(())
+        })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("delete_block", &sw, res, |_| {
+            format!("deleted node {} block {block_index}", node_id.0)
+        })
+    }
+
+    pub fn delete_blocks(
+        &mut self,
+        node_id: NodeId,
+        block_indices: &[usize],
+    ) -> Result<usize, SessionError> {
+        let sw = Stopwatch::start();
+        let mut snap = None;
+        let res = (|| {
+            self.require_editable_work("delete_blocks")?;
+            if block_indices.is_empty() {
+                return Err(SessionError::InvalidInput(
+                    "block_indices must not be empty".into(),
+                ));
+            }
+            snap = self.capture_node_snapshot("delete_blocks", node_id);
+            let project = self.project_mut()?;
+            let work = project
+                .work_mut()
+                .ok_or(SessionError::UnsupportedForPdf("delete_blocks"))?;
+            let n =
+                delete_blocks(work, node_id, block_indices).map_err(SessionError::InvalidInput)?;
+            remap_keep_with_next_after_delete(&mut project.volumes, node_id, block_indices);
+            self.compiled_cache.clear();
+            Ok(n)
+        })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("delete_blocks", &sw, res, |n| {
+            format!("deleted {n} block(s) from node {}", node_id.0)
+        })
+    }
+
+    pub fn replace_text(
+        &mut self,
+        scope: Option<&[NodeId]>,
+        find: &str,
+        replace: &str,
+        case_sensitive: bool,
+        dry_run: bool,
+        include_titles: bool,
+    ) -> Result<ReplaceReport, SessionError> {
+        let opts = ReplaceOptions {
+            case_sensitive,
+            include_titles,
+            whole_word: false,
+            samples: SampleWindow::default(),
+        };
+        self.replace_text_with(scope, find, replace, &opts, dry_run)
+    }
+
+    /// Find & Replace with every option: whole-word matching and a sample window.
+    pub fn replace_text_with(
+        &mut self,
+        scope: Option<&[NodeId]>,
+        find: &str,
+        replace: &str,
+        opts: &ReplaceOptions,
+        dry_run: bool,
+    ) -> Result<ReplaceReport, SessionError> {
+        let sw = Stopwatch::start();
+        let mut snap = None;
+        let res = (|| {
+            self.require_editable_work("replace_text")?;
+            if find.is_empty() {
+                return Err(SessionError::InvalidInput(
+                    "find text must not be empty".into(),
+                ));
+            }
+            if opts.case_sensitive && find == replace {
+                return Ok(ReplaceReport {
+                    dry_run,
+                    replacements: 0,
+                    affected_nodes: Vec::new(),
+                    by_node: Vec::new(),
+                    samples_total: 0,
+                    samples: Vec::new(),
+                });
+            }
+            if !dry_run {
+                snap = self.capture_full_snapshot("replace_text");
+            }
+            let project = self.project_mut()?;
+            let work = project
+                .work_mut()
+                .ok_or(SessionError::UnsupportedForPdf("replace_text"))?;
+            let report = replace_text(work, scope, find, replace, opts, dry_run)
+                .map_err(SessionError::InvalidInput)?;
+            if !dry_run && report.replacements > 0 {
+                self.compiled_cache.clear();
+            }
+            Ok(report)
+        })();
+        if let Ok(ref r) = res
+            && !dry_run
+            && r.replacements > 0
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("replace_text", &sw, res, |r| {
+            format!(
+                "dry_run={dry_run} replacements={} affected_nodes={}",
+                r.replacements,
+                r.affected_nodes.len()
+            )
+        })
+    }
+
+    pub fn apply_smart_typography(
+        &mut self,
+        scope: Option<&[NodeId]>,
+        dry_run: bool,
+    ) -> Result<TypographyCleanReport, SessionError> {
+        self.apply_smart_typography_with(scope, dry_run, &SmartTypographyOptions::default())
+    }
+
+    /// Smart Typography with every option: a rules filter and a sample window.
+    pub fn apply_smart_typography_with(
+        &mut self,
+        scope: Option<&[NodeId]>,
+        dry_run: bool,
+        opts: &SmartTypographyOptions,
+    ) -> Result<TypographyCleanReport, SessionError> {
+        let sw = Stopwatch::start();
+        let mut snap = None;
+        let res = (|| {
+            self.require_editable_work("apply_smart_typography")?;
+            if !dry_run {
+                snap = self.capture_full_snapshot("apply_smart_typography");
+            }
+            let project = self.project_mut()?;
+            let work = project
+                .work_mut()
+                .ok_or(SessionError::UnsupportedForPdf("apply_smart_typography"))?;
+            let report = apply_smart_typography(work, scope, dry_run, opts)
+                .map_err(SessionError::InvalidInput)?;
+            if !dry_run && (report.blocks_modified > 0 || report.titles_modified > 0) {
+                self.compiled_cache.clear();
+            }
+            Ok(report)
+        })();
+        if let Ok(ref r) = res
+            && !dry_run
+            && (r.blocks_modified > 0 || r.titles_modified > 0)
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("apply_smart_typography", &sw, res, |r| {
+            format!(
+                "dry_run={dry_run} titles={} blocks={} substitutions={}",
+                r.titles_modified, r.blocks_modified, r.substitutions
+            )
+        })
+    }
+
+    pub fn inspect_images(&self, volume_id: u32) -> Result<Vec<ImageDiagnostic>, SessionError> {
+        let project = self.project()?;
+        let vol = project
+            .volume(volume_id)
+            .ok_or(SessionError::VolumeNotFound(volume_id))?;
+        if project.is_pdf() {
+            return Ok(Vec::new());
+        }
+
+        // Track whether each image renders with an inline or paired figure caption so the
+        // inline height budget matches `compile_book` identically.
+        let mut has_caption_by_id: HashMap<AssetId, bool> = HashMap::new();
+        fn collect_captions(
+            blocks: &[Block],
+            overrides: &BTreeMap<AssetId, ImageSpec>,
+            out: &mut HashMap<AssetId, bool>,
+        ) {
+            for (bi, block) in blocks.iter().enumerate() {
+                match block {
+                    Block::Image {
+                        asset_id, caption, ..
+                    } => {
+                        let spec = overrides.get(asset_id);
+                        let hidden = spec.is_some_and(|s| s.placement == ImagePlacement::Hidden);
+                        let has_inline_cap =
+                            caption.as_deref().is_some_and(|c| !c.trim().is_empty());
+                        let has_ov_cap = spec
+                            .and_then(|s| s.caption_override.as_deref())
+                            .is_some_and(|c| !c.trim().is_empty());
+                        let has_paired_cap = !hidden
+                            && !has_inline_cap
+                            && !has_ov_cap
+                            && blocks.get(bi + 1).is_some_and(|next| {
+                                matches!(next, Block::Paragraph(_))
+                                    && is_short_figure_caption(&next.plain_text())
+                            });
+                        if has_inline_cap || has_ov_cap || has_paired_cap {
+                            out.insert(asset_id.clone(), true);
+                        }
+                    }
+                    Block::BlockQuote(inner) => collect_captions(inner, overrides, out),
+                    _ => {}
+                }
+            }
+        }
+        let Some(work) = project.work() else {
+            return Ok(Vec::new());
+        };
+        let expanded = work
+            .expand_node_ids(&vol.node_ids)
+            .unwrap_or_else(|_| vol.node_ids.clone());
+        for nid in expanded {
+            if let Some(node) = work.find_node(nid) {
+                collect_captions(
+                    &node.blocks,
+                    &project.image_overrides,
+                    &mut has_caption_by_id,
+                );
+            }
+        }
+
+        let mut out = Vec::with_capacity(work.assets.len());
+        for (id, asset) in &work.assets.items {
+            let spec = project.image_overrides.get(id).cloned().unwrap_or_default();
+            let block_has_caption = has_caption_by_id.get(id).copied().unwrap_or(false);
+            out.push(inspect_image_with_caption(
+                id,
+                asset,
+                &spec,
+                &vol.layout,
+                block_has_caption,
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Merges a partial `ImageSpecPatch` into the asset's existing print configuration
+    /// and validates all bounds before committing.
+    pub fn configure_image(
+        &mut self,
+        asset_id: AssetId,
+        patch: ImageSpecPatch,
+    ) -> Result<ImageSpec, SessionError> {
+        let sw = Stopwatch::start();
+        let mut snap = None;
+        let mut changed = false;
+        let res = (|| {
+            self.require_editable_work("configure_image")?;
+            let project = self.project_mut()?;
+            if project
+                .work()
+                .is_none_or(|w| w.assets.get(&asset_id).is_none())
+                && project.custom_assets.get(&asset_id).is_none()
+            {
+                return Err(SessionError::AssetNotFound(asset_id.0));
+            }
+            let current = project
+                .image_overrides
+                .get(&asset_id)
+                .cloned()
+                .unwrap_or_default();
+            let mut merged = current.clone();
+            merged.apply_patch(patch);
+            merged.validate().map_err(SessionError::InvalidInput)?;
+            if merged != current {
+                snap = Some(super::ProjectSnapshot {
+                    action: "configure_image".into(),
+                    tree: super::TreeSnapshot::Unchanged,
+                    volumes: project.volumes.clone(),
+                    image_overrides: project.image_overrides.clone(),
+                });
+                project.image_overrides.insert(asset_id, merged.clone());
+                self.compiled_cache.clear();
+                changed = true;
+            }
+            Ok(merged)
+        })();
+        if res.is_ok()
+            && changed
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("configure_image", &sw, res, |_| {
+            "updated image print spec".to_string()
+        })
+    }
+}

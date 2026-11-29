@@ -73,7 +73,8 @@ fn smart_typography_dry_run_idempotency_and_container_scope() {
         session
             .project()
             .unwrap()
-            .work
+            .work()
+            .unwrap()
             .find_node(NodeId(1))
             .unwrap()
             .title
@@ -90,7 +91,8 @@ fn smart_typography_dry_run_idempotency_and_container_scope() {
     let ch1 = session
         .project()
         .unwrap()
-        .work
+        .work()
+        .unwrap()
         .find_node(NodeId(1))
         .unwrap();
     let Block::Paragraph(inlines) = &ch1.blocks[0] else {
@@ -325,7 +327,8 @@ fn replace_text_dry_run_titles_unicode_boundaries_and_undo() {
         session
             .project()
             .unwrap()
-            .work
+            .work()
+            .unwrap()
             .find_node(NodeId(1))
             .unwrap()
             .title
@@ -342,7 +345,8 @@ fn replace_text_dry_run_titles_unicode_boundaries_and_undo() {
         session
             .project()
             .unwrap()
-            .work
+            .work()
+            .unwrap()
             .find_node(NodeId(1))
             .unwrap()
             .title
@@ -376,7 +380,8 @@ fn replace_text_dry_run_titles_unicode_boundaries_and_undo() {
         session
             .project()
             .unwrap()
-            .work
+            .work()
+            .unwrap()
             .find_node(NodeId(1))
             .unwrap()
             .blocks
@@ -390,7 +395,8 @@ fn replace_text_dry_run_titles_unicode_boundaries_and_undo() {
         session
             .project()
             .unwrap()
-            .work
+            .work()
+            .unwrap()
             .find_node(NodeId(1))
             .unwrap()
             .blocks
@@ -403,7 +409,8 @@ fn replace_text_dry_run_titles_unicode_boundaries_and_undo() {
         session
             .project()
             .unwrap()
-            .work
+            .work()
+            .unwrap()
             .find_node(NodeId(1))
             .unwrap()
             .blocks
@@ -419,7 +426,8 @@ fn replace_text_dry_run_titles_unicode_boundaries_and_undo() {
         session
             .project()
             .unwrap()
-            .work
+            .work()
+            .unwrap()
             .find_node(NodeId(1))
             .unwrap()
             .title

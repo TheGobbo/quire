@@ -1,0 +1,626 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use super::layout::{PageDirection, SourceWritingMode};
+
+/// Stable identifier for a node in the literary hierarchy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(transparent))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct NodeId(pub u32);
+
+/// Stable identifier for a binary asset (image, woodcut initial, ornament).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(transparent))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct AssetId(pub String);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Asset {
+    pub mime: String,
+    #[serde(skip)]
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct AssetStore {
+    pub items: BTreeMap<AssetId, Asset>,
+}
+
+impl AssetStore {
+    pub fn insert(
+        &mut self,
+        id: impl Into<String>,
+        mime: impl Into<String>,
+        bytes: Vec<u8>,
+    ) -> AssetId {
+        let key = AssetId(id.into());
+        self.items.insert(
+            key.clone(),
+            Asset {
+                mime: mime.into(),
+                bytes,
+            },
+        );
+        key
+    }
+
+    pub fn get(&self, id: &AssetId) -> Option<&Asset> {
+        self.items.get(id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn total_bytes(&self) -> usize {
+        self.items.values().map(|a| a.bytes.len()).sum()
+    }
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct WorkMetadata {
+    pub title: String,
+    pub authors: Vec<String>,
+    pub language: Option<String>,
+    pub identifier: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum NodeKind {
+    FrontMatter,
+    Part,
+    Volume,
+    Book,
+    Chapter,
+    BackMatter,
+}
+
+/// Returns `true` when a BCP-47 language tag's primary subtag is a right-to-left script language.
+pub fn is_rtl_language(lang: &str) -> bool {
+    let primary = primary_lang_subtag(lang);
+    matches!(
+        primary.as_str(),
+        "ar" | "ara"
+            | "he"
+            | "heb"
+            | "iw"
+            | "fa"
+            | "fas"
+            | "per"
+            | "ur"
+            | "urd"
+            | "yi"
+            | "yid"
+            | "ji"
+            | "ps"
+            | "pus"
+            | "sd"
+            | "snd"
+            | "ug"
+            | "uig"
+            | "ckb"
+            | "dv"
+            | "div"
+            | "syr"
+    )
+}
+
+/// Returns `true` for Japanese and Chinese, where books are traditionally vertical/right-bound
+/// or horizontal/left-bound depending on edition.
+pub fn is_cjk_traditionally_vertical_language(lang: &str) -> bool {
+    let primary = primary_lang_subtag(lang);
+    matches!(primary.as_str(), "ja" | "jpn" | "zh" | "zho" | "chi")
+}
+
+/// Extracts the lowercased primary language subtag from a BCP-47 tag (e.g. `"zh-TW"` -> `"zh"`).
+pub fn primary_lang_subtag(lang: &str) -> String {
+    lang.trim()
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum Inline {
+    Text(String),
+    Emphasis(Vec<Inline>),
+    Strong(Vec<Inline>),
+    Superscript(String),
+    Subscript(String),
+    Ruby { base: String, annotation: String },
+    Footnote(Vec<Inline>),
+    LineBreak,
+}
+
+impl Inline {
+    pub fn plain_text(&self, out: &mut String) {
+        match self {
+            Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => out.push_str(s),
+            Inline::Ruby { base, .. } => out.push_str(base),
+            Inline::Emphasis(children) | Inline::Strong(children) => {
+                for c in children {
+                    c.plain_text(out);
+                }
+            }
+            Inline::Footnote(children) => {
+                out.push_str(" [");
+                for c in children {
+                    c.plain_text(out);
+                }
+                out.push(']');
+            }
+            Inline::LineBreak => out.push(' '),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum Block {
+    Paragraph(Vec<Inline>),
+    Heading {
+        level: u8,
+        content: Vec<Inline>,
+    },
+    SceneBreak,
+    BlockQuote(Vec<Block>),
+    List {
+        ordered: bool,
+        items: Vec<Vec<Inline>>,
+    },
+    Table {
+        headers: Vec<Vec<Inline>>,
+        rows: Vec<Vec<Vec<Inline>>>,
+    },
+    Image {
+        asset_id: AssetId,
+        alt: String,
+        caption: Option<String>,
+    },
+}
+
+/// Script-aware word count: counts whitespace-delimited tokens normally for spaced scripts,
+/// and estimates word-equivalents for space-less scripts (~2 CJK ideographs/kana ≈ 1 word,
+/// ~5 Thai/Lao/Khmer/Myanmar characters ≈ 1 word) so CJK/Thai counts and compile guardrails
+/// stay proportional to real book length.
+pub fn count_script_words(text: &str) -> usize {
+    let mut words = 0usize;
+    for tok in text.split_whitespace() {
+        let mut cjk_chars = 0usize;
+        let mut sea_chars = 0usize;
+        let mut other_alnum = false;
+        for ch in tok.chars() {
+            let cp = ch as u32;
+            if matches!(
+                cp,
+                0x3040..=0x30FF
+                    | 0x3400..=0x4DBF
+                    | 0x4E00..=0x9FFF
+                    | 0xF900..=0xFAFF
+                    | 0x20000..=0x2FA1F
+            ) {
+                cjk_chars += 1;
+            } else if matches!(
+                cp,
+                0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF
+            ) {
+                sea_chars += 1;
+            } else if ch.is_alphanumeric() {
+                other_alnum = true;
+            }
+        }
+        if cjk_chars > 0 || sea_chars > 0 {
+            words += cjk_chars.div_ceil(2) + sea_chars.div_ceil(5) + usize::from(other_alnum);
+        } else {
+            words += 1;
+        }
+    }
+    words
+}
+
+impl Block {
+    pub fn plain_text(&self) -> String {
+        let mut buf = String::new();
+        match self {
+            Block::Paragraph(inlines)
+            | Block::Heading {
+                content: inlines, ..
+            } => {
+                for i in inlines {
+                    i.plain_text(&mut buf);
+                }
+            }
+            Block::SceneBreak => buf.push_str("* * *"),
+            Block::BlockQuote(blocks) => {
+                for (idx, b) in blocks.iter().enumerate() {
+                    if idx > 0 {
+                        buf.push('\n');
+                    }
+                    buf.push_str(&b.plain_text());
+                }
+            }
+            Block::List { ordered, items } => {
+                for (idx, item) in items.iter().enumerate() {
+                    if idx > 0 {
+                        buf.push('\n');
+                    }
+                    if *ordered {
+                        buf.push_str(&format!("{}. ", idx + 1));
+                    } else {
+                        buf.push_str("• ");
+                    }
+                    for i in item {
+                        i.plain_text(&mut buf);
+                    }
+                }
+            }
+            Block::Table { headers, rows } => {
+                let format_row = |cells: &[Vec<Inline>], dst: &mut String| {
+                    for (ci, cell) in cells.iter().enumerate() {
+                        if ci > 0 {
+                            dst.push_str(" | ");
+                        }
+                        for i in cell {
+                            i.plain_text(dst);
+                        }
+                    }
+                };
+                if !headers.is_empty() {
+                    format_row(headers, &mut buf);
+                    if !rows.is_empty() {
+                        buf.push('\n');
+                    }
+                }
+                for (ri, row) in rows.iter().enumerate() {
+                    if ri > 0 {
+                        buf.push('\n');
+                    }
+                    format_row(row, &mut buf);
+                }
+            }
+            Block::Image {
+                asset_id,
+                alt,
+                caption,
+            } => {
+                buf.push_str(&format!("[Image: {}]", asset_id.0));
+                if let Some(c) = caption {
+                    buf.push_str(" — ");
+                    buf.push_str(c);
+                } else if !alt.is_empty() {
+                    buf.push_str(" (alt: ");
+                    buf.push_str(alt);
+                    buf.push(')');
+                }
+            }
+        }
+        buf
+    }
+
+    pub fn word_count(&self) -> usize {
+        match self {
+            Block::Paragraph(inlines)
+            | Block::Heading {
+                content: inlines, ..
+            } => {
+                let mut buf = String::new();
+                for i in inlines {
+                    i.plain_text(&mut buf);
+                }
+                count_script_words(&buf)
+            }
+            Block::SceneBreak => 0,
+            Block::BlockQuote(blocks) => blocks.iter().map(Block::word_count).sum(),
+            Block::List { items, .. } => items
+                .iter()
+                .map(|item| {
+                    let mut buf = String::new();
+                    for i in item {
+                        i.plain_text(&mut buf);
+                    }
+                    count_script_words(&buf)
+                })
+                .sum(),
+            Block::Table { headers, rows } => {
+                let count_cells = |cells: &[Vec<Inline>]| -> usize {
+                    let mut buf = String::new();
+                    for cell in cells {
+                        for i in cell {
+                            i.plain_text(&mut buf);
+                        }
+                        buf.push(' ');
+                    }
+                    count_script_words(&buf)
+                };
+                count_cells(headers) + rows.iter().map(|r| count_cells(r)).sum::<usize>()
+            }
+            Block::Image { caption, .. } => caption.as_deref().map(count_script_words).unwrap_or(0),
+        }
+    }
+}
+
+/// Format-agnostic literary structure node.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiteraryNode {
+    pub id: NodeId,
+    pub kind: NodeKind,
+    pub title: String,
+    pub blocks: Vec<Block>,
+    pub children: Vec<LiteraryNode>,
+}
+
+impl LiteraryNode {
+    pub fn word_count(&self) -> usize {
+        let own: usize = self.blocks.iter().map(Block::word_count).sum();
+        let nested: usize = self.children.iter().map(LiteraryNode::word_count).sum();
+        own + nested
+    }
+}
+
+/// Canonical, format-agnostic literary work produced by any `Importer`.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct Work {
+    pub metadata: WorkMetadata,
+    pub tree: Vec<LiteraryNode>,
+    pub assets: AssetStore,
+    /// Page progression direction declared in source metadata (e.g. EPUB OPF `<spine page-progression-direction>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_page_direction: Option<PageDirection>,
+    /// Writing mode declared or detected in source chapters / stylesheets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_writing_mode: Option<SourceWritingMode>,
+    /// Content language detected from chapter markup when OPF `dc:language` is missing or misdeclared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_language: Option<String>,
+    /// Non-fatal warnings recorded during source ingestion (encoding fallbacks, missing/remote
+    /// images, DRM declarations, duplicate spine entries, etc.) so nothing is dropped silently.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub import_warnings: Vec<String>,
+}
+
+impl Work {
+    /// Returns the effective language tag, preferring content-detected language when it overrides
+    /// missing or misdeclared package metadata.
+    pub fn effective_language(&self) -> Option<&str> {
+        self.detected_language
+            .as_deref()
+            .or(self.metadata.language.as_deref())
+    }
+    /// Flattens all content-bearing nodes in reading order.
+    pub fn reading_order_nodes(&self) -> Vec<&LiteraryNode> {
+        fn walk<'a>(nodes: &'a [LiteraryNode], out: &mut Vec<&'a LiteraryNode>) {
+            for node in nodes {
+                if !node.blocks.is_empty() || node.children.is_empty() {
+                    out.push(node);
+                }
+                walk(&node.children, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.tree, &mut out);
+        out
+    }
+
+    pub fn chapter_nodes(&self) -> Vec<&LiteraryNode> {
+        self.reading_order_nodes()
+            .into_iter()
+            .filter(|n| n.kind == NodeKind::Chapter)
+            .collect()
+    }
+
+    /// Expands a list of `NodeId`s (which may include `Volume`/`Part`/`Book` containers)
+    /// into their constituent leaf reading-order nodes, rejecting unknown IDs.
+    pub fn expand_node_ids(&self, ids: &[NodeId]) -> Result<Vec<NodeId>, String> {
+        fn collect_leaves(node: &LiteraryNode, out: &mut Vec<NodeId>) {
+            if !node.blocks.is_empty() || node.children.is_empty() {
+                out.push(node.id);
+            }
+            for child in &node.children {
+                collect_leaves(child, out);
+            }
+        }
+        let mut expanded = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let node = self
+                .find_node(id)
+                .ok_or_else(|| format!("unknown node_id {}", id.0))?;
+            collect_leaves(node, &mut expanded);
+        }
+        Ok(expanded)
+    }
+
+    /// Returns the default reading-order node IDs for a newly imported work:
+    /// preserves real FrontMatter (Preface, Author's Note) and BackMatter (Glossary, Afterword, Index)
+    /// while skipping only unmistakable non-content boilerplate wrappers (cover-only wrappers,
+    /// source HTML TOC pages, scraper colophons, and pure Gutenberg license pages).
+    pub fn default_book_node_ids(&self) -> Vec<NodeId> {
+        let kept: Vec<NodeId> = self
+            .reading_order_nodes()
+            .into_iter()
+            .filter(|n| !is_auto_excluded_boilerplate(n))
+            .map(|n| n.id)
+            .collect();
+        if kept.is_empty() {
+            self.reading_order_nodes()
+                .into_iter()
+                .map(|n| n.id)
+                .collect()
+        } else {
+            kept
+        }
+    }
+
+    pub fn find_node(&self, id: NodeId) -> Option<&LiteraryNode> {
+        fn walk(nodes: &[LiteraryNode], id: NodeId) -> Option<&LiteraryNode> {
+            for node in nodes {
+                if node.id == id {
+                    return Some(node);
+                }
+                if let Some(found) = walk(&node.children, id) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        walk(&self.tree, id)
+    }
+
+    pub fn find_node_mut(&mut self, id: NodeId) -> Option<&mut LiteraryNode> {
+        fn walk(nodes: &mut [LiteraryNode], id: NodeId) -> Option<&mut LiteraryNode> {
+            for node in nodes {
+                if node.id == id {
+                    return Some(node);
+                }
+                if let Some(found) = walk(&mut node.children, id) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        walk(&mut self.tree, id)
+    }
+
+    /// Returns the literary ancestor trail as `(NodeId, title)` pairs (e.g. `[(NodeId(42), "Book 1")]`).
+    pub fn ancestor_containers(&self, target: NodeId) -> Vec<(NodeId, String)> {
+        fn walk(nodes: &[LiteraryNode], target: NodeId, path: &mut Vec<(NodeId, String)>) -> bool {
+            for node in nodes {
+                if node.id == target {
+                    return true;
+                }
+                path.push((node.id, node.title.clone()));
+                if walk(&node.children, target, path) {
+                    return true;
+                }
+                path.pop();
+            }
+            false
+        }
+        let mut path = Vec::new();
+        walk(&self.tree, target, &mut path);
+        path
+    }
+
+    /// Returns the literary ancestor trail (e.g. `["Volume 1: Clown"]`) for a node.
+    pub fn ancestor_titles(&self, target: NodeId) -> Vec<String> {
+        self.ancestor_containers(target)
+            .into_iter()
+            .map(|(_, title)| title)
+            .collect()
+    }
+
+    pub fn max_node_id(&self) -> u32 {
+        fn walk(nodes: &[LiteraryNode]) -> u32 {
+            nodes
+                .iter()
+                .map(|n| n.id.0.max(walk(&n.children)))
+                .max()
+                .unwrap_or(0)
+        }
+        walk(&self.tree)
+    }
+
+    pub fn total_words(&self) -> usize {
+        self.tree.iter().map(LiteraryNode::word_count).sum()
+    }
+
+    pub fn total_nodes(&self) -> usize {
+        fn count(nodes: &[LiteraryNode]) -> usize {
+            nodes.iter().map(|n| 1 + count(&n.children)).sum()
+        }
+        count(&self.tree)
+    }
+}
+
+pub(crate) fn is_cover_title(title_low: &str) -> bool {
+    let trimmed = title_low.trim_matches(|c: char| matches!(c, '"' | '\'' | '“' | '”'));
+    trimmed == "cover"
+        || trimmed == "cover page"
+        || trimmed == "title page"
+        || trimmed.ends_with("-cover")
+        || trimmed.ends_with("_cover")
+}
+
+/// Returns `true` ONLY for unmistakable non-story wrapper / colophon / license nodes
+/// that should be omitted from default volumes (preserving real Preface, Author's Note,
+/// Glossary, Index, Epilogue, Afterword, and illustrated Frontispiece plates).
+pub fn is_auto_excluded_boilerplate(node: &LiteraryNode) -> bool {
+    let title_low = node.title.trim().to_ascii_lowercase();
+    let has_images = node.blocks.iter().any(|b| matches!(b, Block::Image { .. }));
+    let sample: String = node
+        .blocks
+        .iter()
+        .take(5)
+        .map(Block::plain_text)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+
+    // Pure cover wrapper or tiny non-illustrated navigation/copyright shell
+    if node.kind == NodeKind::FrontMatter
+        && node.word_count() < 15
+        && (!has_images || is_cover_title(&title_low))
+    {
+        return true;
+    }
+    // Auxiliary click-to-zoom lightbox image wrapper pages (e.g. Gutenberg *.wrap-*.xhtml)
+    if node.kind == NodeKind::BackMatter
+        && node.word_count() <= 3
+        && (title_low.starts_with("image wrapper:") || title_low.contains("gutenberg"))
+    {
+        return true;
+    }
+    // Source HTML table of contents (Quire generates a print TOC with exact page numbers)
+    if matches!(
+        title_low.as_str(),
+        "table of contents" | "contents" | "indice" | "índice" | "sumario" | "sumário"
+    ) {
+        return true;
+    }
+    // Transcriber's note (flagged in detect_boilerplate too)
+    if title_low.contains("transcriber") {
+        return true;
+    }
+    // Scraper colophon / information page
+    if (title_low == "information" || title_low == "notes" || node.word_count() < 120)
+        && (sample.contains("9kafe.com") || sample.contains("ebook from "))
+    {
+        return true;
+    }
+    // Dedicated Project Gutenberg full license / header block (never exclude real image plates)
+    if !has_images
+        && (title_low.contains("gutenberg")
+            || sample.contains("full project gutenberg")
+            || sample.contains("project gutenberg license")
+            || sample.contains("this ebook is for the use of anyone"))
+    {
+        return true;
+    }
+    false
+}
+
+pub fn is_short_figure_caption(plain: &str) -> bool {
+    let trimmed = plain.trim();
+    if trimmed.is_empty() || trimmed.split_whitespace().count() > 35 {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    low.starts_with("fig.")
+        || low.starts_with("fig ")
+        || low.starts_with("figure ")
+        || low.starts_with("plate ")
+        || low.starts_with("diagram ")
+        || low.starts_with("illus.")
+}

@@ -1,0 +1,806 @@
+use std::collections::{BTreeMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::{Block, Inline, LiteraryNode, NodeId, Work, primary_lang_subtag};
+
+use super::replace::{
+    DiffSegment, SampleCursor, SampleWindow, TypographyDiffSample, sample_from_segments,
+};
+
+/// One rule of the smart-typography pass. Each substitution belongs to exactly one rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SmartRule {
+    /// Exact `...` → `…` (4+ dot leaders stay).
+    Ellipsis,
+    /// `--` / `---` → `—`.
+    Dashes,
+    /// `"` and doubled `''` → the language's double quotes.
+    DoubleQuotes,
+    /// `'` → `‘` `’`, leading elisions (`’tis`), stray curly quotes in contractions.
+    SingleQuotes,
+    /// `"` / `'` after a digit → `″` / `′`.
+    Primes,
+    /// Hebrew gershayim (`״`) and geresh (`׳`).
+    Hebrew,
+    /// Runs of spaces collapse to one.
+    Spaces,
+}
+
+impl SmartRule {
+    pub const ALL: [SmartRule; 7] = [
+        SmartRule::Ellipsis,
+        SmartRule::Dashes,
+        SmartRule::DoubleQuotes,
+        SmartRule::SingleQuotes,
+        SmartRule::Primes,
+        SmartRule::Hebrew,
+        SmartRule::Spaces,
+    ];
+
+    pub(super) fn bit(self) -> u8 {
+        1 << (self as u8)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmartTypographyOptions {
+    /// Rules to run; `None` runs every rule.
+    #[serde(default)]
+    pub rules: Option<Vec<SmartRule>>,
+    #[serde(default)]
+    pub samples: SampleWindow,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct TypographyCleanReport {
+    pub dry_run: bool,
+    pub blocks_modified: usize,
+    pub titles_modified: usize,
+    /// Every substitution the run makes (or would make), titles included.
+    #[serde(default)]
+    pub substitutions: usize,
+    /// Substitutions per rule that ran.
+    #[serde(default)]
+    pub by_rule: BTreeMap<SmartRule, usize>,
+    /// Changed nodes in reading order.
+    #[serde(default)]
+    pub by_node: Vec<NodeTypographyCount>,
+    /// Changed items (titles and blocks) the sample window selects from.
+    #[serde(default)]
+    pub samples_total: usize,
+    pub samples: Vec<TypographyDiffSample>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct NodeTypographyCount {
+    pub node_id: NodeId,
+    /// The title as it reads before this run.
+    pub title: String,
+    /// Blocks changed (the title is not counted here).
+    pub blocks: usize,
+    pub substitutions: usize,
+}
+
+/// Applies (or previews when `dry_run = true`) craft bookbinding smart typography cleanup.
+/// Expands container IDs in `scope`, runs only `opts.rules` when given, and guarantees strict
+/// idempotency for every subset of rules.
+pub fn apply_smart_typography(
+    work: &mut Work,
+    scope: Option<&[NodeId]>,
+    dry_run: bool,
+    opts: &SmartTypographyOptions,
+) -> Result<TypographyCleanReport, String> {
+    let expanded_scope: Option<HashSet<NodeId>> = match scope {
+        Some(ids) => Some(work.expand_node_ids(ids)?.into_iter().collect()),
+        None => None,
+    };
+
+    let mut report = TypographyCleanReport {
+        dry_run,
+        blocks_modified: 0,
+        titles_modified: 0,
+        substitutions: 0,
+        by_rule: BTreeMap::new(),
+        by_node: Vec::new(),
+        samples_total: 0,
+        samples: Vec::new(),
+    };
+
+    let lang = work.effective_language().map(str::to_string);
+    let mut pass = SmartPass::new(lang.as_deref(), RuleMask::from_rules(opts.rules.as_deref()));
+    pass.write = !dry_run;
+    let mut cursor = SampleCursor::new(opts.samples);
+
+    fn walk(
+        nodes: &mut [LiteraryNode],
+        scope: Option<&HashSet<NodeId>>,
+        pass: &mut SmartPass,
+        cursor: &mut SampleCursor,
+        report: &mut TypographyCleanReport,
+    ) {
+        for node in nodes {
+            let in_scope = scope.map(|s| s.contains(&node.id)).unwrap_or(true);
+            if in_scope {
+                let mut node_subs = 0usize;
+                let mut node_blocks = 0usize;
+
+                let title_before = pass.write.then(|| node.title.clone());
+                pass.begin(cursor.wants(node.id));
+                let n = pass.leaf(&mut node.title);
+                if n > 0 {
+                    let (rules, segs) = pass.finish();
+                    if let Some(segs) = segs {
+                        report
+                            .samples
+                            .push(sample_from_segments(node.id, None, n, rules, segs));
+                    }
+                    cursor.count(node.id);
+                    report.titles_modified += 1;
+                    node_subs += n;
+                }
+
+                for (bidx, block) in node.blocks.iter_mut().enumerate() {
+                    pass.begin(cursor.wants(node.id));
+                    let n = smarten_block(block, pass);
+                    if n == 0 {
+                        continue;
+                    }
+                    let (rules, segs) = pass.finish();
+                    if let Some(segs) = segs {
+                        report.samples.push(sample_from_segments(
+                            node.id,
+                            Some(bidx),
+                            n,
+                            rules,
+                            segs,
+                        ));
+                    }
+                    cursor.count(node.id);
+                    node_blocks += 1;
+                    node_subs += n;
+                }
+
+                if node_subs > 0 {
+                    report.blocks_modified += node_blocks;
+                    report.substitutions += node_subs;
+                    report.by_node.push(NodeTypographyCount {
+                        node_id: node.id,
+                        title: title_before.unwrap_or_else(|| node.title.clone()),
+                        blocks: node_blocks,
+                        substitutions: node_subs,
+                    });
+                }
+            }
+            walk(&mut node.children, scope, pass, cursor, report);
+        }
+    }
+
+    walk(
+        &mut work.tree,
+        expanded_scope.as_ref(),
+        &mut pass,
+        &mut cursor,
+        &mut report,
+    );
+    report.samples_total = cursor.seen;
+    for rule in SmartRule::ALL {
+        let n = pass.by_rule[rule as usize];
+        if n > 0 {
+            report.by_rule.insert(rule, n);
+        }
+    }
+    Ok(report)
+}
+
+/// The set of rules a pass runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RuleMask(u8);
+
+impl RuleMask {
+    pub(super) const ALL: RuleMask = RuleMask(0x7f);
+
+    pub(super) fn from_rules(rules: Option<&[SmartRule]>) -> Self {
+        match rules {
+            None => Self::ALL,
+            Some(list) => RuleMask(list.iter().fold(0, |m, r| m | r.bit())),
+        }
+    }
+
+    fn has(self, rule: SmartRule) -> bool {
+        self.0 & rule.bit() != 0
+    }
+}
+
+/// One smart-typography walk over text leaves: counts substitutions per rule, writes the result
+/// back when `write` is set, and records the current block's changes when tracing.
+pub(super) struct SmartPass {
+    open_dq: char,
+    close_dq: char,
+    rules: RuleMask,
+    pub(super) write: bool,
+    by_rule: [usize; SmartRule::ALL.len()],
+    /// Rules that changed the current block.
+    block_rules: u8,
+    /// The current block's text as unchanged runs and changes, when it may become a sample.
+    trace: Option<Vec<DiffSegment>>,
+}
+
+impl SmartPass {
+    pub(super) fn new(lang: Option<&str>, rules: RuleMask) -> Self {
+        let (open_dq, close_dq) = quote_pair_for_lang(lang);
+        Self {
+            open_dq,
+            close_dq,
+            rules,
+            write: true,
+            by_rule: [0; SmartRule::ALL.len()],
+            block_rules: 0,
+            trace: None,
+        }
+    }
+
+    /// Starts a new block (or title), tracing its text when it may become a sample.
+    pub(super) fn begin(&mut self, trace: bool) {
+        self.block_rules = 0;
+        self.trace = trace.then(Vec::new);
+    }
+
+    /// The rules and traced segments of the block started by the last `begin`.
+    pub(super) fn finish(&mut self) -> (Vec<SmartRule>, Option<Vec<DiffSegment>>) {
+        let rules = SmartRule::ALL
+            .into_iter()
+            .filter(|r| self.block_rules & r.bit() != 0)
+            .collect();
+        (rules, self.trace.take())
+    }
+
+    /// Text shown in a sample but never changed (separators, ruby bases, alt text).
+    fn literal(&mut self, text: &str) {
+        if let Some(trace) = self.trace.as_mut() {
+            push_same(trace, text);
+        }
+    }
+
+    /// Smartens one text leaf in place (when writing) and returns its substitution count.
+    pub(super) fn leaf(&mut self, s: &mut String) -> usize {
+        let mut out = String::with_capacity(s.len() + 8);
+        let n = self.smarten(s, &mut out);
+        if n > 0 && self.write {
+            *s = out;
+        }
+        n
+    }
+
+    fn record(&mut self, src: &str, emitted: &str, rule: SmartRule) {
+        self.by_rule[rule as usize] += 1;
+        self.block_rules |= rule.bit();
+        if let Some(trace) = self.trace.as_mut() {
+            trace.push(DiffSegment {
+                text: src.to_string(),
+                after: Some(emitted.to_string()),
+                rule: Some(rule),
+            });
+        }
+    }
+
+    /// Runs the language-aware normalizer over `input` into `out`, returning substitutions.
+    ///
+    /// Every decision (quote direction, prime vs quote, collapsed space) is made on the text as
+    /// the full pass would see it, whatever rules are enabled. A disabled rule then only puts the
+    /// source characters back. So a subset never makes a choice that the full pass would not, and
+    /// running subsets one after another lands on the full pass's result.
+    pub(super) fn smarten(&mut self, input: &str, out: &mut String) -> usize {
+        let mut st = LeafState::default();
+        let mut subs = 0usize;
+        let mut pos = 0usize;
+        while pos < input.len() {
+            // URL spans (`http://...`, `https://...`, `www....`) are copied untouched so dashes,
+            // ellipses, and apostrophes inside links are never corrupted.
+            let (prose_end, url) = match find_next_url_span(input, pos) {
+                Some((start, end)) => (start, Some((start, end))),
+                None => (input.len(), None),
+            };
+            if prose_end > pos {
+                subs += self.prose(&input[pos..prose_end], out, &mut st);
+            }
+            match url {
+                Some((start, end)) => {
+                    let link = &input[start..end];
+                    out.push_str(link);
+                    self.literal(link);
+                    st.last = link.chars().next_back();
+                    pos = end;
+                }
+                None => break,
+            }
+        }
+        subs
+    }
+
+    fn prose(&mut self, input: &str, out: &mut String, st: &mut LeafState) -> usize {
+        let units = pre_pass_units(input);
+        let chars: Vec<char> = units.iter().map(|u| u.ch).collect();
+        let (open_dq, close_dq) = (self.open_dq, self.close_dq);
+        let mut subs = 0usize;
+
+        for (i, unit) in units.iter().enumerate() {
+            let ch = chars[i];
+            let prev = i.checked_sub(1).map(|p| chars[p]);
+            let next = chars.get(i + 1).copied();
+            let rest = &chars[i + 1..];
+
+            let outcome = match ch {
+                // Fix stray curly quote trapped inside an English contraction (e.g. `Person“s` ->
+                // `Person’s`), ONLY when the trailing word is a real contraction suffix (`s`, `t`,
+                // `d`, `m`, `re`, `ve`, `ll`), so malformed titles like `Mysterious”Philosopher”`
+                // stay idempotent instead of degrading.
+                '“' | '”'
+                    if prev.is_some_and(|c| c.is_ascii_alphabetic())
+                        && is_contraction_suffix(rest) =>
+                {
+                    Outcome::Sub(SmartRule::SingleQuotes, '’')
+                }
+                '“' => {
+                    st.double_open = close_dq != '“';
+                    Outcome::Keep
+                }
+                '”' | '»' => {
+                    st.double_open = false;
+                    Outcome::Keep
+                }
+                '«' | '„' => {
+                    st.double_open = true;
+                    Outcome::Keep
+                }
+                '‘' => {
+                    st.single_open = true;
+                    Outcome::Keep
+                }
+                '’' => {
+                    st.single_open = false;
+                    Outcome::Keep
+                }
+                '"' => {
+                    if prev.is_some_and(is_hebrew_letter) && next.is_some_and(is_hebrew_letter) {
+                        // Hebrew acronym gershayim (e.g. צה"ל -> צה״ל).
+                        Outcome::Sub(SmartRule::Hebrew, '\u{05F4}')
+                    } else if !st.double_open
+                        && is_measurement_base(prev)
+                        && !next.is_some_and(char::is_alphanumeric)
+                    {
+                        Outcome::Sub(SmartRule::Primes, '″')
+                    } else {
+                        let next_closes = next.is_none_or(|n| {
+                            n.is_whitespace()
+                                || matches!(
+                                    n,
+                                    '.' | ','
+                                        | ';'
+                                        | ':'
+                                        | '!'
+                                        | '?'
+                                        | ')'
+                                        | ']'
+                                        | '」'
+                                        | '』'
+                                        | '、'
+                                        | '。'
+                                )
+                        });
+                        let open = !next_closes
+                            && prev.is_none_or(|p| {
+                                p.is_whitespace()
+                                    || is_cjk_open_boundary(p)
+                                    || matches!(
+                                        p,
+                                        '(' | '[' | '{' | '—' | '–' | '‘' | ':' | '=' | '/'
+                                    )
+                                    || (!p.is_alphanumeric()
+                                        && !matches!(
+                                            p,
+                                            '.' | ','
+                                                | ';'
+                                                | '!'
+                                                | '?'
+                                                | ')'
+                                                | ']'
+                                                | '}'
+                                                | '’'
+                                                | '”'
+                                        ))
+                            });
+                        st.double_open = open;
+                        Outcome::Sub(
+                            SmartRule::DoubleQuotes,
+                            if open { open_dq } else { close_dq },
+                        )
+                    }
+                }
+                '\'' => {
+                    let is_compound_measurement = is_measurement_base(prev)
+                        && next.is_some_and(|n| n.is_ascii_digit())
+                        && rest
+                            .iter()
+                            .find(|c| !c.is_ascii_digit())
+                            .is_some_and(|&c| matches!(c, '"' | '″'));
+                    if is_measurement_base(prev)
+                        && (!next.is_some_and(char::is_alphanumeric) || is_compound_measurement)
+                    {
+                        Outcome::Sub(SmartRule::Primes, '′')
+                    } else if !st.single_open && prev.is_some_and(is_hebrew_letter) {
+                        // Hebrew abbreviation / letter geresh (e.g. ר' -> ר׳, ג' -> ג׳).
+                        Outcome::Sub(SmartRule::Hebrew, '\u{05F3}')
+                    } else {
+                        let open_pos = prev.is_none_or(|p| {
+                            p.is_whitespace()
+                                || is_cjk_open_boundary(p)
+                                || matches!(p, '(' | '[' | '{' | '—' | '–' | '“' | '«' | '„')
+                        });
+                        if open_pos && is_leading_elision(rest) {
+                            Outcome::Sub(SmartRule::SingleQuotes, '’')
+                        } else if open_pos {
+                            st.single_open = true;
+                            Outcome::Sub(SmartRule::SingleQuotes, '‘')
+                        } else {
+                            st.single_open = false;
+                            Outcome::Sub(SmartRule::SingleQuotes, '’')
+                        }
+                    }
+                }
+                ' ' if st.last == Some(' ') => Outcome::Drop(SmartRule::Spaces),
+                _ => Outcome::Keep,
+            };
+
+            // What the full pass emits, which drives the next decisions.
+            match outcome {
+                Outcome::Sub(_, c) => st.last = Some(c),
+                Outcome::Keep => st.last = Some(ch),
+                Outcome::Drop(_) => {}
+            }
+
+            // What this pass emits: the latest enabled stage, else the source characters.
+            let src = &input[unit.src.clone()];
+            let mut buf = [0u8; 4];
+            let emitted: Option<(&str, SmartRule)> = match outcome {
+                Outcome::Sub(rule, c) if self.rules.has(rule) => {
+                    Some((c.encode_utf8(&mut buf), rule))
+                }
+                Outcome::Drop(rule) if self.rules.has(rule) => Some(("", rule)),
+                _ => match unit.pre {
+                    Some(rule) if self.rules.has(rule) => Some((ch.encode_utf8(&mut buf), rule)),
+                    _ => None,
+                },
+            };
+            match emitted {
+                Some((text, rule)) if text != src => {
+                    out.push_str(text);
+                    self.record(src, text, rule);
+                    subs += 1;
+                }
+                _ => {
+                    out.push_str(src);
+                    if let Some(trace) = self.trace.as_mut() {
+                        push_same(trace, src);
+                    }
+                }
+            }
+        }
+        subs
+    }
+}
+
+#[derive(Default)]
+struct LeafState {
+    double_open: bool,
+    single_open: bool,
+    /// Last character the full pass emitted in this leaf.
+    last: Option<char>,
+}
+
+enum Outcome {
+    Keep,
+    Sub(SmartRule, char),
+    Drop(SmartRule),
+}
+
+/// A character of the text as the character pass sees it, with the source bytes it came from
+/// and the rule of the pre-pass that produced it (`...`, `--`, `---`, `''`).
+struct Unit {
+    src: std::ops::Range<usize>,
+    ch: char,
+    pre: Option<SmartRule>,
+}
+
+fn pre_pass_units(input: &str) -> Vec<Unit> {
+    let cs: Vec<(usize, char)> = input.char_indices().collect();
+    let end_of = |k: usize| cs.get(k).map_or(input.len(), |&(b, _)| b);
+    let mut units = Vec::with_capacity(cs.len());
+    let mut k = 0usize;
+    while k < cs.len() {
+        let (b, c) = cs[k];
+        let at = |o: usize| cs.get(k + o).map(|&(_, c)| c);
+        let (len, ch, pre) = match c {
+            '.' => {
+                let run = cs[k..].iter().take_while(|&&(_, c)| c == '.').count();
+                if run == 3 {
+                    (3, '…', Some(SmartRule::Ellipsis))
+                } else {
+                    // Keep 4+ dot leaders (e.g. Arabic poetry dividers) as plain dots.
+                    for j in 0..run {
+                        units.push(Unit {
+                            src: cs[k + j].0..end_of(k + j + 1),
+                            ch: '.',
+                            pre: None,
+                        });
+                    }
+                    k += run;
+                    continue;
+                }
+            }
+            '-' if at(1) == Some('-') && at(2) == Some('-') => (3, '—', Some(SmartRule::Dashes)),
+            '-' if at(1) == Some('-') => (2, '—', Some(SmartRule::Dashes)),
+            '\'' if at(1) == Some('\'') => (2, '"', Some(SmartRule::DoubleQuotes)),
+            _ => (1, c, None),
+        };
+        units.push(Unit {
+            src: b..end_of(k + len),
+            ch,
+            pre,
+        });
+        k += len;
+    }
+    units
+}
+
+fn push_same(trace: &mut Vec<DiffSegment>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    match trace.last_mut() {
+        Some(last) if last.after.is_none() => last.text.push_str(text),
+        _ => trace.push(DiffSegment {
+            text: text.to_string(),
+            after: None,
+            rule: None,
+        }),
+    }
+}
+
+/// Smartens every text leaf of `block`, visiting them in `Block::plain_text` order so a traced
+/// sample reads like the Text view. Returns the substitution count.
+fn smarten_block(block: &mut Block, pass: &mut SmartPass) -> usize {
+    match block {
+        Block::Paragraph(inlines)
+        | Block::Heading {
+            content: inlines, ..
+        } => smarten_inlines(inlines, pass),
+        Block::SceneBreak => 0,
+        Block::BlockQuote(blocks) => {
+            let mut n = 0;
+            for (idx, b) in blocks.iter_mut().enumerate() {
+                if idx > 0 {
+                    pass.literal("\n");
+                }
+                n += smarten_block(b, pass);
+            }
+            n
+        }
+        Block::List { ordered, items } => {
+            let mut n = 0;
+            for (idx, item) in items.iter_mut().enumerate() {
+                if idx > 0 {
+                    pass.literal("\n");
+                }
+                if *ordered {
+                    pass.literal(&format!("{}. ", idx + 1));
+                } else {
+                    pass.literal("• ");
+                }
+                n += smarten_inlines(item, pass);
+            }
+            n
+        }
+        Block::Table { headers, rows } => {
+            let row_n = |cells: &mut [Vec<Inline>], pass: &mut SmartPass| {
+                let mut n = 0;
+                for (ci, cell) in cells.iter_mut().enumerate() {
+                    if ci > 0 {
+                        pass.literal(" | ");
+                    }
+                    n += smarten_inlines(cell, pass);
+                }
+                n
+            };
+            let mut n = 0;
+            if !headers.is_empty() {
+                n += row_n(headers, pass);
+                if !rows.is_empty() {
+                    pass.literal("\n");
+                }
+            }
+            for (ri, row) in rows.iter_mut().enumerate() {
+                if ri > 0 {
+                    pass.literal("\n");
+                }
+                n += row_n(row, pass);
+            }
+            n
+        }
+        Block::Image {
+            asset_id,
+            alt,
+            caption,
+        } => {
+            pass.literal(&format!("[Image: {}]", asset_id.0));
+            if let Some(c) = caption {
+                pass.literal(" — ");
+                pass.leaf(c)
+            } else {
+                if !alt.is_empty() {
+                    pass.literal(&format!(" (alt: {alt})"));
+                }
+                0
+            }
+        }
+    }
+}
+
+fn smarten_inlines(inlines: &mut [Inline], pass: &mut SmartPass) -> usize {
+    inlines.iter_mut().map(|i| smarten_inline(i, pass)).sum()
+}
+
+fn smarten_inline(inline: &mut Inline, pass: &mut SmartPass) -> usize {
+    match inline {
+        Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => pass.leaf(s),
+        Inline::Emphasis(children) | Inline::Strong(children) => smarten_inlines(children, pass),
+        Inline::Footnote(children) => {
+            pass.literal(" [");
+            let n = smarten_inlines(children, pass);
+            pass.literal("]");
+            n
+        }
+        Inline::Ruby { base, .. } => {
+            pass.literal(base);
+            0
+        }
+        Inline::LineBreak => {
+            pass.literal(" ");
+            0
+        }
+    }
+}
+
+fn quote_pair_for_lang(lang: Option<&str>) -> (char, char) {
+    let primary = lang.map(primary_lang_subtag).unwrap_or_default();
+    match primary.as_str() {
+        "el" | "ell" | "gre" | "ar" | "ara" | "fa" | "fas" | "per" | "fr" | "fra" | "fre"
+        | "ru" | "rus" => ('«', '»'),
+        "pl" | "pol" => ('„', '”'),
+        "de" | "deu" | "ger" | "cs" | "ces" | "cze" | "sk" | "slk" | "slo" => ('„', '“'),
+        _ => ('“', '”'),
+    }
+}
+
+fn is_hebrew_letter(ch: char) -> bool {
+    matches!(ch as u32, 0x05D0..=0x05EA)
+}
+
+fn is_cjk_open_boundary(ch: char) -> bool {
+    matches!(
+        ch,
+        '「' | '『' | '（' | '【' | '〈' | '《' | '〔' | '、' | '。' | '：' | '；' | '・'
+    )
+}
+
+/// Craft smart-typography normalizer (default English/Latin quote style).
+/// - Converts `--`/`---` → `—` and exact `...` → `…` (leaving URLs and 4+ dot leaders untouched)
+/// - Converts doubled ASCII apostrophes `''` → `"` before curling
+/// - Preserves measurements after digits (`12"` → `12″`, `5'` → `5′`, `5'11"` → `5′11″`)
+/// - Converts Hebrew acronym quotes (`צה"ל` → `צה״ל`) and geresh (`ר'` → `ר׳`) cleanly
+/// - Recognizes leading elision apostrophes (`'90s`, `'tis`, `'twas`, `'twixt`, `'em`, `'n'`, `'til`, `'cause`)
+/// - Fixes stray curly quotes inside contractions (`Person“s` → `Person’s`)
+/// - Guaranteed idempotent: `smarten_text(&smarten_text(s)) == smarten_text(s)`
+pub fn smarten_text(input: &str) -> String {
+    smarten_text_for_lang(input, None)
+}
+
+/// Language-aware craft smart-typography normalizer (`«»` for Greek/Arabic/French/Russian,
+/// `„”` for Polish, `„“` for German/Czech/Slovak, `“”` default, Hebrew gershayim/geresh).
+pub fn smarten_text_for_lang(input: &str, lang: Option<&str>) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    SmartPass::new(lang, RuleMask::ALL).smarten(input, &mut out);
+    out
+}
+
+fn find_next_url_span(s: &str, from: usize) -> Option<(usize, usize)> {
+    let tail = &s[from..];
+    let mut best: Option<usize> = None;
+    for prefix in ["https://", "http://", "www."] {
+        if let Some(rel) = tail.find(prefix) {
+            let abs = from + rel;
+            // Require start of string or non-alphanumeric boundary before URL prefix.
+            let boundary_ok = abs == 0
+                || s[..abs]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !c.is_alphanumeric());
+            if boundary_ok && best.is_none_or(|b| abs < b) {
+                best = Some(abs);
+            }
+        }
+    }
+    let start = best?;
+    let mut end = start;
+    for (rel, ch) in s[start..].char_indices() {
+        if ch.is_whitespace() || matches!(ch, '<' | '>' | '"' | '“' | '”' | ')' | ']' | '}') {
+            break;
+        }
+        end = start + rel + ch.len_utf8();
+    }
+    // Trim trailing sentence punctuation (`.`, `,`, `;`, `!`, `?`) outside the URL.
+    while end > start {
+        let last = s[start..end].chars().next_back()?;
+        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?') {
+            end -= last.len_utf8();
+        } else {
+            break;
+        }
+    }
+    (end > start).then_some((start, end))
+}
+
+fn is_measurement_base(prev: Option<char>) -> bool {
+    prev.is_some_and(|c| {
+        c.is_ascii_digit() || matches!(c, '½' | '¼' | '¾' | '⅓' | '⅔' | '⅛' | '⅜' | '⅝' | '⅞')
+    })
+}
+
+fn is_contraction_suffix(rest: &[char]) -> bool {
+    let word: String = rest.iter().take_while(|c| c.is_alphabetic()).collect();
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "s" | "t" | "d" | "m" | "re" | "ve" | "ll"
+    )
+}
+
+fn is_leading_elision(rest: &[char]) -> bool {
+    // Decades / years: `'90s`, `'05`
+    if rest.len() >= 2 && rest[0].is_ascii_digit() && rest[1].is_ascii_digit() {
+        return true;
+    }
+    // Common English leading-apostrophe elisions: `'tis`, `'twas`, `'twixt`, `'em`, `'til`, `'cause`, `'round`, `'n'`
+    let word: String = rest.iter().take_while(|c| c.is_alphabetic()).collect();
+    let low = word.to_ascii_lowercase();
+    if low == "n" && rest.get(1) == Some(&'\'') {
+        return true;
+    }
+    matches!(
+        low.as_str(),
+        "tis"
+            | "twas"
+            | "twere"
+            | "twill"
+            | "twould"
+            | "twixt"
+            | "gainst"
+            | "mongst"
+            | "bove"
+            | "fore"
+            | "mid"
+            | "midst"
+            | "scuse"
+            | "spec"
+            | "em"
+            | "til"
+            | "cause"
+            | "round"
+            | "neath"
+    )
+}

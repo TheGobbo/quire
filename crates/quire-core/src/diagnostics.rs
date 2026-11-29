@@ -20,6 +20,7 @@ use crate::structure::estimate_spine_thickness_mm;
 const MM_TO_PT: f64 = 72.0 / 25.4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct ChapterMetrics {
     pub node_id: NodeId,
     pub title: String,
@@ -33,6 +34,7 @@ pub struct ChapterMetrics {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct ShortTrailingPage {
     pub node_id: NodeId,
     pub title: String,
@@ -42,6 +44,7 @@ pub struct ShortTrailingPage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum BreakIssueKind {
     /// Last line of a paragraph stranded alone at the top of a page.
@@ -51,6 +54,7 @@ pub enum BreakIssueKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct WidowOrphanIssue {
     pub page: usize,
     pub kind: BreakIssueKind,
@@ -58,6 +62,7 @@ pub struct WidowOrphanIssue {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SpecialPageKind {
     TitlePage,
@@ -66,10 +71,12 @@ pub enum SpecialPageKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct SpecialPageMarker {
     pub kind: SpecialPageKind,
     pub page: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
     pub node_id: Option<NodeId>,
     pub title: String,
 }
@@ -77,6 +84,7 @@ pub struct SpecialPageMarker {
 /// Machine-readable warning classification emitted alongside human-readable warning strings
 /// so the Studio UI and MCP agents can route fixes and i18n without fragile English regexes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum WarningCode {
     TrimMarksSuppressed,
@@ -99,6 +107,7 @@ pub enum WarningCode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct StructuredWarning {
     pub code: WarningCode,
     pub message: String,
@@ -177,6 +186,7 @@ fn is_imposition_dependent_warning(code: WarningCode) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct BookDiagnostics {
     pub total_pages: usize,
     pub blank_verso_pages: Vec<usize>,
@@ -193,6 +203,7 @@ pub struct BookDiagnostics {
     pub image_warnings: Vec<ImageDiagnostic>,
     pub signature_plan: SignaturePlan,
     /// If non-zero, the book spills past an exact multiple of full signatures by 1..=4 pages.
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub signature_overflow_pages: Option<usize>,
     /// Actionable layout, font, overflow, and binding-thickness warnings surfaced during compilation.
     #[serde(default)]
@@ -805,7 +816,7 @@ fn collect_node_images(blocks: &[Block], out: &mut Vec<(AssetId, bool)>) {
                 let has_paired_cap = !has_inline_cap
                     && blocks.get(idx + 1).is_some_and(|next| {
                         matches!(next, Block::Paragraph(_))
-                            && crate::typeset::is_short_figure_caption(&next.plain_text())
+                            && crate::model::is_short_figure_caption(&next.plain_text())
                     });
                 out.push((asset_id.clone(), has_inline_cap || has_paired_cap));
             }

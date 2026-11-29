@@ -1,19 +1,20 @@
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::model::{
-    AssetId, AssetStore, ImageSpec, PdfSourceInfo, PhysicalBook, Project, SourceKind, Work,
+    AssetId, AssetStore, ImageSpec, MAX_SOURCE_PDF_BYTES, PdfProject, PdfSourceInfo, PhysicalBook,
+    Project, ProjectSource, SourceKind, Work, WorkMetadata,
 };
 
 /// Per-entry decompressed byte limit for manifest and asset entries in `.quire` archives (64 MiB).
 pub const MAX_ARCHIVE_ENTRY_BYTES: usize = 64 * 1024 * 1024;
 /// Dedicated byte limit for `source.pdf` inside a PDF `.quire` archive (128 MiB, matching upload cap).
-pub const MAX_ARCHIVE_SOURCE_PDF_BYTES: usize = crate::impose::MAX_SOURCE_PDF_BYTES;
+pub const MAX_ARCHIVE_SOURCE_PDF_BYTES: usize = MAX_SOURCE_PDF_BYTES;
 /// Total decompressed byte budget across an entire `.quire` archive (256 MiB).
 pub const MAX_ARCHIVE_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
@@ -32,6 +33,8 @@ pub enum ArchiveError {
     MissingAsset,
     #[error("missing source.pdf in PDF project archive")]
     MissingSourcePdf,
+    #[error("PDF project archive is missing pdf_source metadata")]
+    MissingPdfMetadata,
     #[error("unsafe or disallowed archive entry path '{0}'")]
     InvalidEntryPath(String),
     #[error("archive exceeds decompressed size limit ({0} bytes)")]
@@ -42,6 +45,8 @@ fn is_epub_source(kind: &SourceKind) -> bool {
     *kind == SourceKind::Epub
 }
 
+/// Wire manifest stored as `project.json` inside `.quire` archives.
+/// Keeps 100% backward compatibility with archives written by earlier Quire releases.
 #[derive(Serialize)]
 struct ExportManifest<'a> {
     version: &'a str,
@@ -57,8 +62,26 @@ struct ExportManifest<'a> {
     image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
 }
 
-/// Exports a complete `Project` (literary tree, physical splits, typography/imposition specs,
-/// imported book assets, custom craft assets, and custom fonts) as a portable `.quire` ZIP archive.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportManifest {
+    version: String,
+    #[serde(default)]
+    source_kind: SourceKind,
+    #[serde(default)]
+    pdf_source: Option<PdfSourceInfo>,
+    work: Work,
+    volumes: Vec<PhysicalBook>,
+    custom_assets: AssetStore,
+    #[serde(default)]
+    custom_fonts: AssetStore,
+    #[serde(default)]
+    image_overrides: BTreeMap<AssetId, ImageSpec>,
+}
+
+/// Exports a complete `Project` (literary tree or pre-typeset PDF, physical splits,
+/// typography/imposition specs, imported book assets, custom craft assets, and custom fonts)
+/// as a portable `.quire` ZIP archive.
 pub fn export_project_archive(project: &Project) -> Result<Vec<u8>, ArchiveError> {
     export_project_archive_with_stores(project, &project.custom_assets, &project.custom_fonts)
 }
@@ -76,11 +99,42 @@ pub(crate) fn export_project_archive_with_stores(
     let json_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let bin_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
 
+    // For PDF projects, materialize the lightweight compatibility Work shell only for project.json.
+    let pdf_compat_work;
+    let (work_ref, pdf_source_ref, source_pdf_bytes): (
+        &Work,
+        Option<&PdfSourceInfo>,
+        Option<&[u8]>,
+    ) = match &project.source {
+        ProjectSource::Literary(work) => (work, None, None),
+        ProjectSource::PreTypesetPdf(pdf) => {
+            pdf_compat_work = Work {
+                metadata: WorkMetadata {
+                    title: pdf.title.clone(),
+                    authors: pdf.authors.clone(),
+                    language: None,
+                    identifier: None,
+                },
+                tree: Vec::new(),
+                assets: AssetStore::default(),
+                source_page_direction: pdf.source_page_direction,
+                source_writing_mode: None,
+                detected_language: None,
+                import_warnings: pdf.import_warnings.clone(),
+            };
+            (
+                &pdf_compat_work,
+                Some(&pdf.info),
+                Some(pdf.bytes.as_slice()),
+            )
+        }
+    };
+
     let manifest_view = ExportManifest {
         version: &project.version,
-        source_kind: project.source_kind,
-        pdf_source: project.pdf_source.as_ref(),
-        work: &project.work,
+        source_kind: project.source_kind(),
+        pdf_source: pdf_source_ref,
+        work: work_ref,
         volumes: &project.volumes,
         custom_assets,
         custom_fonts,
@@ -90,7 +144,7 @@ pub(crate) fn export_project_archive_with_stores(
     writer.start_file("project.json", json_opts)?;
     writer.write_all(&manifest)?;
 
-    if let Some(ref pdf_bytes) = project.source_pdf {
+    if let Some(pdf_bytes) = source_pdf_bytes {
         if pdf_bytes.len() > MAX_ARCHIVE_SOURCE_PDF_BYTES {
             return Err(ArchiveError::SizeLimitExceeded(
                 MAX_ARCHIVE_SOURCE_PDF_BYTES,
@@ -100,10 +154,12 @@ pub(crate) fn export_project_archive_with_stores(
         writer.write_all(pdf_bytes)?;
     }
 
-    for (id, asset) in &project.work.assets.items {
-        let entry = format!("assets/{}", encode_asset_key(id));
-        writer.start_file(entry, bin_opts)?;
-        writer.write_all(&asset.bytes)?;
+    if let ProjectSource::Literary(work) = &project.source {
+        for (id, asset) in &work.assets.items {
+            let entry = format!("assets/{}", encode_asset_key(id));
+            writer.start_file(entry, bin_opts)?;
+            writer.write_all(&asset.bytes)?;
+        }
     }
 
     for (id, asset) in &custom_assets.items {
@@ -136,32 +192,52 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
         Err(err) => return Err(ArchiveError::Zip(err)),
     };
 
-    let mut project: Project = serde_json::from_slice(&manifest_bytes)?;
+    let mut manifest: ImportManifest = serde_json::from_slice(&manifest_bytes)?;
 
-    for (id, asset) in &mut project.work.assets.items {
+    for (id, asset) in &mut manifest.work.assets.items {
         asset.bytes = read_archive_asset(&mut archive, "assets", id, &mut remaining_total)?;
     }
 
-    for (id, asset) in &mut project.custom_assets.items {
+    for (id, asset) in &mut manifest.custom_assets.items {
         asset.bytes = read_archive_asset(&mut archive, "custom_assets", id, &mut remaining_total)?;
     }
 
-    for (id, font) in &mut project.custom_fonts.items {
+    for (id, font) in &mut manifest.custom_fonts.items {
         font.bytes = read_archive_asset(&mut archive, "custom_fonts", id, &mut remaining_total)?;
     }
 
-    if project.source_kind == SourceKind::Pdf {
-        let pdf_bytes = match archive.by_name("source.pdf") {
-            Ok(f) => read_bounded(f, MAX_ARCHIVE_SOURCE_PDF_BYTES, &mut remaining_total)?,
-            Err(zip::result::ZipError::FileNotFound) => {
-                return Err(ArchiveError::MissingSourcePdf);
-            }
-            Err(err) => return Err(ArchiveError::Zip(err)),
-        };
-        project.source_pdf = Some(pdf_bytes);
-    }
+    let source = match manifest.source_kind {
+        SourceKind::Epub => ProjectSource::Literary(manifest.work),
+        SourceKind::Pdf => {
+            let info = manifest
+                .pdf_source
+                .ok_or(ArchiveError::MissingPdfMetadata)?;
+            let pdf_bytes = match archive.by_name("source.pdf") {
+                Ok(f) => read_bounded(f, MAX_ARCHIVE_SOURCE_PDF_BYTES, &mut remaining_total)?,
+                Err(zip::result::ZipError::FileNotFound) => {
+                    return Err(ArchiveError::MissingSourcePdf);
+                }
+                Err(err) => return Err(ArchiveError::Zip(err)),
+            };
+            ProjectSource::PreTypesetPdf(PdfProject {
+                title: manifest.work.metadata.title,
+                authors: manifest.work.metadata.authors,
+                info,
+                source_page_direction: manifest.work.source_page_direction,
+                import_warnings: manifest.work.import_warnings,
+                bytes: pdf_bytes,
+            })
+        }
+    };
 
-    Ok(project)
+    Ok(Project {
+        version: manifest.version,
+        source,
+        volumes: manifest.volumes,
+        custom_assets: manifest.custom_assets,
+        custom_fonts: manifest.custom_fonts,
+        image_overrides: manifest.image_overrides,
+    })
 }
 
 fn validate_archive_entry_paths<R: Read + std::io::Seek>(

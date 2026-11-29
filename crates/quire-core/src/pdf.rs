@@ -1,0 +1,866 @@
+use std::collections::{BTreeMap, HashSet};
+
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
+use thiserror::Error;
+
+use crate::model::{MAX_PAGE_RANGE_PAGES, MAX_SOURCE_PDF_BYTES, PageDirection, PdfSourceInfo};
+
+const MM_TO_PT: f64 = 72.0 / 25.4;
+
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum ImposeError {
+    #[error("file is not a valid PDF document")]
+    NotAPdf,
+    #[error("source PDF is encrypted or password-protected")]
+    EncryptedDocument,
+    #[error("failed to parse source PDF")]
+    Pdf(#[from] lopdf::Error),
+    #[error("invalid PDF structure: {0}")]
+    InvalidStructure(String),
+    #[error("source PDF contains no pages")]
+    EmptyDocument,
+    #[error("invalid imposition option: {0}")]
+    InvalidOption(String),
+    #[error("failed to serialize imposed PDF")]
+    Io(#[from] std::io::Error),
+}
+
+/// Summary extracted by inspecting an arbitrary user-supplied PDF before import.
+#[derive(Debug, Clone)]
+pub struct InspectedPdf {
+    pub title: String,
+    pub authors: Vec<String>,
+    pub page_direction: Option<PageDirection>,
+    pub info: PdfSourceInfo,
+    pub warnings: Vec<String>,
+}
+
+/// Returns `true` if `bytes` starts with a `%PDF-` signature within the first 1,024 bytes
+/// (matching the PDF specification allowance for leading junk bytes) and is not a ZIP archive
+/// (preventing an EPUB storing an uncompressed PDF attachment in its first 1 KB from being
+/// misclassified as a PDF).
+pub fn is_pdf_bytes(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"PK\x03\x04")
+        || bytes.starts_with(b"PK\x05\x06")
+        || bytes.starts_with(b"PK\x07\x08")
+    {
+        return false;
+    }
+    let head = &bytes[..bytes.len().min(1024)];
+    head.windows(5).any(|w| w == b"%PDF-")
+}
+
+/// Loads a PDF from memory, rejecting non-PDF files and password-protected documents while
+/// automatically unlocking owner-only restriction PDFs that use an empty user password.
+pub(crate) fn load_and_decrypt_pdf(bytes: &[u8]) -> Result<Document, ImposeError> {
+    if !is_pdf_bytes(bytes) {
+        return Err(ImposeError::NotAPdf);
+    }
+    let mut doc = Document::load_mem(bytes)?;
+    if doc.is_encrypted() && (doc.decrypt("").is_err() || doc.is_encrypted()) {
+        return Err(ImposeError::EncryptedDocument);
+    }
+    Ok(doc)
+}
+
+pub(crate) fn effective_page_size_pt(
+    doc: &Document,
+    page_id: ObjectId,
+) -> Result<(f64, f64), ImposeError> {
+    let vis_box = resolve_visible_box(doc, page_id)?;
+    let rot = resolve_page_rotate(doc, page_id);
+    let user_unit = resolve_page_user_unit(doc, page_id);
+    let raw_w_pt = (vis_box[2] - vis_box[0]).abs().max(1.0) * user_unit;
+    let raw_h_pt = (vis_box[3] - vis_box[1]).abs().max(1.0) * user_unit;
+    if rot == 90 || rot == 270 {
+        Ok((raw_h_pt, raw_w_pt))
+    } else {
+        Ok((raw_w_pt, raw_h_pt))
+    }
+}
+
+/// Picks the modal (most frequent) page size in points across a sequence of `(w_pt, h_pt)` pairs
+/// (1 pt tolerance), breaking ties by larger page area and then earlier occurrence.
+pub(crate) fn dominant_page_size_pt(
+    dims: impl IntoIterator<Item = (f64, f64)>,
+) -> Option<(f64, f64)> {
+    let mut counts: BTreeMap<(i64, i64), (usize, usize, f64, f64)> = BTreeMap::new();
+    for (order_idx, (w_pt, h_pt)) in dims.into_iter().enumerate() {
+        let key = (w_pt.round() as i64, h_pt.round() as i64);
+        counts
+            .entry(key)
+            .and_modify(|entry| entry.0 += 1)
+            .or_insert((1, order_idx, w_pt, h_pt));
+    }
+    counts
+        .into_values()
+        .max_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| (a.2 * a.3).total_cmp(&(b.2 * b.3)))
+                .then_with(|| b.1.cmp(&a.1))
+        })
+        .map(|(_, _, w_pt, h_pt)| (w_pt, h_pt))
+}
+
+/// Inspects an arbitrary PDF for direct imposition import: validates PDF size, structure, and
+/// encryption, resolves every page's visible `/TrimBox` / `/CropBox` / `/MediaBox`, `/UserUnit`,
+/// and inherited `/Rotate`, reads `/Info` metadata and `/ViewerPreferences /Direction`, and
+/// surfaces non-fatal notices (such as mixed page sizes or damaged/truncated streams).
+pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf, ImposeError> {
+    if bytes.len() > MAX_SOURCE_PDF_BYTES {
+        let mib = (bytes.len() as f64 / (1024.0 * 1024.0) * 10.0).ceil() / 10.0;
+        return Err(ImposeError::InvalidStructure(format!(
+            "source PDF is too large ({mib:.1} MiB; maximum is {} MiB)",
+            MAX_SOURCE_PDF_BYTES / (1024 * 1024)
+        )));
+    }
+    let doc = load_and_decrypt_pdf(bytes)?;
+    let page_map: BTreeMap<u32, ObjectId> = doc.get_pages();
+    if page_map.is_empty() {
+        return Err(ImposeError::EmptyDocument);
+    }
+    let page_count = page_map.len();
+    if page_count > MAX_PAGE_RANGE_PAGES {
+        return Err(ImposeError::InvalidStructure(format!(
+            "source PDF has {page_count} pages, exceeding the {MAX_PAGE_RANGE_PAGES}-page limit"
+        )));
+    }
+
+    let mut first_dims_mm: Option<(f64, f64)> = None;
+    let mut all_dims_pt: Vec<(f64, f64)> = Vec::with_capacity(page_count);
+    let mut mixed_page_sizes = false;
+    let mut min_w = f64::INFINITY;
+    let mut max_w = 0.0f64;
+    let mut min_h = f64::INFINITY;
+    let mut max_h = 0.0f64;
+    let mut pages_with_missing_contents = 0usize;
+
+    for page_id in page_map.into_values() {
+        let (eff_w_pt, eff_h_pt) = effective_page_size_pt(&doc, page_id)?;
+        all_dims_pt.push((eff_w_pt, eff_h_pt));
+        let w_mm = eff_w_pt / MM_TO_PT;
+        let h_mm = eff_h_pt / MM_TO_PT;
+        min_w = min_w.min(w_mm);
+        max_w = max_w.max(w_mm);
+        min_h = min_h.min(h_mm);
+        max_h = max_h.max(h_mm);
+        if let Some((fw, fh)) = first_dims_mm {
+            if (w_mm - fw).abs() > 1.0 || (h_mm - fh).abs() > 1.0 {
+                mixed_page_sizes = true;
+            }
+        } else {
+            first_dims_mm = Some((w_mm, h_mm));
+        }
+        if page_has_dangling_contents(&doc, page_id) {
+            pages_with_missing_contents += 1;
+        }
+    }
+
+    let (page_width_mm, page_height_mm) = dominant_page_size_pt(all_dims_pt)
+        .map(|(w_pt, h_pt)| (w_pt / MM_TO_PT, h_pt / MM_TO_PT))
+        .or(first_dims_mm)
+        .unwrap_or((148.0, 210.0));
+    let round_tenth = |v: f64| (v * 10.0).round() / 10.0;
+    let page_width_mm = round_tenth(page_width_mm);
+    let page_height_mm = round_tenth(page_height_mm);
+    let max_page_width_mm = round_tenth(max_w.max(page_width_mm));
+    let max_page_height_mm = round_tenth(max_h.max(page_height_mm));
+
+    let mut warnings = Vec::new();
+    let tail = &bytes[bytes.len().saturating_sub(2048)..];
+    let missing_eof = !tail.windows(5).any(|w| w == b"%%EOF");
+    if missing_eof || pages_with_missing_contents > 0 {
+        let detail = match (missing_eof, pages_with_missing_contents) {
+            (true, n) if n > 0 => format!(
+                "missing %%EOF marker and {n} page(s) reference missing content objects (those pages will render blank)"
+            ),
+            (true, _) => {
+                "missing %%EOF marker; cross-reference table was reconstructed and trailing pages may be incomplete"
+                    .to_string()
+            }
+            (false, n) => format!(
+                "{n} page(s) reference missing content objects and will render blank"
+            ),
+        };
+        warnings.push(format!("source PDF appears damaged or truncated: {detail}"));
+    }
+    if mixed_page_sizes {
+        warnings.push(format!(
+            "source PDF contains mixed page sizes ({min_w:.1}–{max_w:.1} × {min_h:.1}–{max_h:.1} mm); each page will be scaled/placed individually inside its sheet cell"
+        ));
+    }
+
+    let (meta_title, meta_author) = read_pdf_info_metadata(&doc);
+    let title = meta_title
+        .filter(|s| !s.is_empty())
+        .or_else(|| filename.and_then(title_from_pdf_filename))
+        .unwrap_or_else(|| "Untitled PDF".to_string());
+    let authors = meta_author.into_iter().collect();
+    let page_direction = read_pdf_viewer_direction(&doc);
+
+    Ok(InspectedPdf {
+        title,
+        authors,
+        page_direction,
+        info: PdfSourceInfo {
+            page_count,
+            page_width_mm,
+            page_height_mm,
+            max_page_width_mm: Some(max_page_width_mm),
+            max_page_height_mm: Some(max_page_height_mm),
+            mixed_page_sizes,
+        },
+        warnings,
+    })
+}
+
+fn page_has_dangling_contents(doc: &Document, page_id: ObjectId) -> bool {
+    let Ok(dict) = doc.get_dictionary(page_id) else {
+        return false;
+    };
+    let Ok(contents) = dict.get(b"Contents") else {
+        return false;
+    };
+    match contents {
+        Object::Reference(id) => match doc.objects.get(id) {
+            None => true,
+            Some(Object::Array(items)) => items
+                .iter()
+                .any(|it| matches!(it, Object::Reference(r) if !doc.objects.contains_key(r))),
+            _ => false,
+        },
+        Object::Array(items) => items
+            .iter()
+            .any(|it| matches!(it, Object::Reference(r) if !doc.objects.contains_key(r))),
+        _ => false,
+    }
+}
+
+fn title_from_pdf_filename(filename: &str) -> Option<String> {
+    let base = filename
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(filename)
+        .trim();
+    if base.is_empty() || base.eq_ignore_ascii_case(".pdf") {
+        return None;
+    }
+    // Strip only known document/archive extensions (e.g. `.pdf`, `.PDF`, `.epub`, `.bin`) safely
+    // on char boundaries so versioned/dotted titles like `"Report v1.2"`, `"Notes.final"`, and
+    // `"Dr. Jekyll"` are preserved intact.
+    let stem = match base.rsplit_once('.') {
+        Some((prefix, ext))
+            if !prefix.is_empty()
+                && matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "pdf"
+                        | "epub"
+                        | "quire"
+                        | "bin"
+                        | "dat"
+                        | "tmp"
+                        | "txt"
+                        | "zip"
+                        | "ps"
+                        | "eps"
+                        | "xps"
+                ) =>
+        {
+            prefix
+        }
+        _ => base,
+    };
+    let cleaned = sanitize_pdf_text(stem.replace('_', " ").as_str(), 500);
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+fn read_pdf_info_metadata(doc: &Document) -> (Option<String>, Option<String>) {
+    let Ok(info_obj) = doc.trailer.get(b"Info") else {
+        return (None, None);
+    };
+    let info_dict = match info_obj {
+        Object::Dictionary(d) => d,
+        Object::Reference(r) => match doc.get_dictionary(*r) {
+            Ok(d) => d,
+            Err(_) => return (None, None),
+        },
+        _ => return (None, None),
+    };
+    let title = info_dict
+        .get(b"Title")
+        .ok()
+        .and_then(|o| decode_pdf_string_obj(doc, o))
+        .map(|s| sanitize_pdf_text(&s, 500))
+        .filter(|s| !s.is_empty());
+    let author = info_dict
+        .get(b"Author")
+        .ok()
+        .and_then(|o| decode_pdf_string_obj(doc, o))
+        .map(|s| sanitize_pdf_text(&s, 300))
+        .filter(|s| !s.is_empty());
+    (title, author)
+}
+
+/// Decodes a single byte according to ISO 32000-1 Annex D.2 (PDFDocEncoding).
+fn decode_pdf_doc_encoding_byte(b: u8) -> Option<char> {
+    match b {
+        0x18 => Some('\u{02D8}'),
+        0x19 => Some('\u{02C7}'),
+        0x1A => Some('\u{02C6}'),
+        0x1B => Some('\u{02D9}'),
+        0x1C => Some('\u{02DD}'),
+        0x1D => Some('\u{02DB}'),
+        0x1E => Some('\u{02DA}'),
+        0x1F => Some('\u{02DC}'),
+        0x80 => Some('\u{2022}'),
+        0x81 => Some('\u{2020}'),
+        0x82 => Some('\u{2021}'),
+        0x83 => Some('\u{2026}'),
+        0x84 => Some('\u{2014}'),
+        0x85 => Some('\u{2013}'),
+        0x86 => Some('\u{0192}'),
+        0x87 => Some('\u{2044}'),
+        0x88 => Some('\u{2039}'),
+        0x89 => Some('\u{203A}'),
+        0x8A => Some('\u{2212}'),
+        0x8B => Some('\u{2030}'),
+        0x8C => Some('\u{201E}'),
+        0x8D => Some('\u{201C}'),
+        0x8E => Some('\u{201D}'),
+        0x8F => Some('\u{2018}'),
+        0x90 => Some('\u{2019}'),
+        0x91 => Some('\u{201A}'),
+        0x92 => Some('\u{2122}'),
+        0x93 => Some('\u{FB01}'),
+        0x94 => Some('\u{FB02}'),
+        0x95 => Some('\u{0141}'),
+        0x96 => Some('\u{0152}'),
+        0x97 => Some('\u{0160}'),
+        0x98 => Some('\u{0178}'),
+        0x99 => Some('\u{017D}'),
+        0x9A => Some('\u{0131}'),
+        0x9B => Some('\u{0142}'),
+        0x9C => Some('\u{0153}'),
+        0x9D => Some('\u{0161}'),
+        0x9E => Some('\u{017E}'),
+        0x9F | 0xAD => None,
+        0xA0 => Some('\u{20AC}'),
+        other => Some(other as char),
+    }
+}
+
+fn decode_pdf_string_obj(doc: &Document, obj: &Object) -> Option<String> {
+    let resolved = match obj {
+        Object::Reference(r) => doc.get_object(*r).ok()?,
+        other => other,
+    };
+    let Object::String(bytes, _) = resolved else {
+        return None;
+    };
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_be_bytes(c))
+            .collect();
+        let decoded: String = char::decode_utf16(units)
+            .map(|r| r.unwrap_or('\u{FFFD}'))
+            .collect();
+        return Some(decoded);
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .collect();
+        let decoded: String = char::decode_utf16(units)
+            .map(|r| r.unwrap_or('\u{FFFD}'))
+            .collect();
+        return Some(decoded);
+    }
+    if let Some(utf8_bom) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return Some(String::from_utf8_lossy(utf8_bom).into_owned());
+    }
+    if let Ok(utf8) = std::str::from_utf8(bytes) {
+        return Some(utf8.to_string());
+    }
+    Some(
+        bytes
+            .iter()
+            .filter_map(|&b| decode_pdf_doc_encoding_byte(b))
+            .collect(),
+    )
+}
+
+fn sanitize_pdf_text(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut prev_ws = true;
+    for ch in raw.chars() {
+        if ch == '\0' || (ch.is_control() && !ch.is_whitespace()) {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+        if out.chars().count() >= max_chars {
+            break;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn read_pdf_viewer_direction(doc: &Document) -> Option<PageDirection> {
+    let catalog_id = doc
+        .trailer
+        .get(b"Root")
+        .and_then(Object::as_reference)
+        .ok()?;
+    let catalog = doc.get_dictionary(catalog_id).ok()?;
+    let vp_obj = catalog.get(b"ViewerPreferences").ok()?;
+    let vp_dict = match vp_obj {
+        Object::Dictionary(d) => d,
+        Object::Reference(r) => doc.get_dictionary(*r).ok()?,
+        _ => return None,
+    };
+    let dir_name = vp_dict.get(b"Direction").ok()?.as_name().ok()?;
+    match dir_name {
+        b"R2L" => Some(PageDirection::Rtl),
+        b"L2R" => Some(PageDirection::Ltr),
+        _ => None,
+    }
+}
+
+/// Pre-parsed and sanitized source PDF ready for repeated single-signature or full-book
+/// imposition without re-parsing compressed streams and cross-reference tables on every call.
+pub struct LoadedPdf {
+    pub(crate) doc: Document,
+    pub(crate) all_source_page_ids: Vec<ObjectId>,
+    pub(crate) dominant_page_size_pt: Option<(f64, f64)>,
+    pub(crate) dangling_content_pages: HashSet<usize>,
+    pub(crate) sanitized_object_ids: HashSet<ObjectId>,
+    pub(crate) raw_len: usize,
+    pub(crate) missing_eof: bool,
+}
+
+impl LoadedPdf {
+    pub fn page_count(&self) -> usize {
+        self.all_source_page_ids.len()
+    }
+}
+
+/// Loads, decrypts, and sanitizes a PDF once so callers (such as batch signature ZIP export)
+/// can impose multiple signatures without re-parsing the full source PDF `N` times.
+pub fn load_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf, ImposeError> {
+    let mut doc = load_and_decrypt_pdf(source_pdf)?;
+    let page_map: BTreeMap<u32, ObjectId> = doc.get_pages();
+    if page_map.is_empty() {
+        return Err(ImposeError::EmptyDocument);
+    }
+
+    let initial_page_ids: Vec<ObjectId> = page_map.into_values().collect();
+    // Snapshot original object IDs, detect dangling /Contents refs for warnings, and rewrite
+    // every dangling indirect reference across the document to Null (ISO 32000-1 §7.3.10)
+    // BEFORE allocating any Form XObjects so damaged PDFs never collide with new objects or
+    // overflow `max_id` on huge dangling references (e.g. `u32::MAX 0 R`).
+    let original_object_ids: HashSet<ObjectId> = doc.objects.keys().copied().collect();
+    let dangling_content_pages: HashSet<usize> = initial_page_ids
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &pid)| page_has_dangling_contents(&doc, pid).then_some(idx))
+        .collect();
+    nullify_dangling_references(&mut doc, &original_object_ids);
+    let all_source_page_ids = if doc.max_id >= 1_000_000 {
+        doc.renumber_objects();
+        doc.get_pages().into_values().collect::<Vec<ObjectId>>()
+    } else {
+        doc.max_id = doc.objects.keys().map(|&(n, _)| n).max().unwrap_or(0);
+        initial_page_ids
+    };
+    let sanitized_object_ids: HashSet<ObjectId> = doc.objects.keys().copied().collect();
+    let dominant_page_size_pt = dominant_page_size_pt(
+        all_source_page_ids
+            .iter()
+            .filter_map(|&pid| effective_page_size_pt(&doc, pid).ok()),
+    );
+    let tail = &source_pdf[source_pdf.len().saturating_sub(2048)..];
+    let missing_eof = !tail.windows(5).any(|w| w == b"%%EOF");
+
+    Ok(LoadedPdf {
+        doc,
+        all_source_page_ids,
+        dominant_page_size_pt,
+        dangling_content_pages,
+        sanitized_object_ids,
+        raw_len: source_pdf.len(),
+        missing_eof,
+    })
+}
+
+/// Shared catalog cleanup used by both imposition and single-page extraction so stale
+/// `/Outlines`, `/Dests`, `/Names -> /Dests`, `/OpenAction`, and `/AcroForm` references
+/// can never keep pruned pages alive in the output PDF.
+pub(crate) fn reparent_and_prune_catalog(
+    doc: &mut Document,
+    pages_root_id: ObjectId,
+    viewer_prefs: Option<Dictionary>,
+) -> Result<(), ImposeError> {
+    let catalog_id = doc
+        .trailer
+        .get(b"Root")
+        .and_then(Object::as_reference)
+        .map_err(|e| ImposeError::InvalidStructure(format!("missing PDF catalog: {e}")))?;
+    let mut names_ref_to_strip: Option<ObjectId> = None;
+    if let Ok(catalog) = doc.get_dictionary_mut(catalog_id) {
+        catalog.set("Pages", Object::Reference(pages_root_id));
+        if let Some(vp) = viewer_prefs {
+            catalog.set("ViewerPreferences", Object::Dictionary(vp));
+        }
+        catalog.remove(b"Outlines");
+        catalog.remove(b"StructTreeRoot");
+        catalog.remove(b"PageLabels");
+        catalog.remove(b"Dests");
+        catalog.remove(b"OpenAction");
+        catalog.remove(b"AcroForm");
+        match catalog.get_mut(b"Names") {
+            Ok(Object::Dictionary(names_dict)) => {
+                names_dict.remove(b"Dests");
+                if names_dict.is_empty() {
+                    catalog.remove(b"Names");
+                }
+            }
+            Ok(Object::Reference(id)) => {
+                names_ref_to_strip = Some(*id);
+            }
+            _ => {}
+        }
+    }
+    if let Some(names_id) = names_ref_to_strip {
+        let mut names_empty = false;
+        if let Ok(names_dict) = doc.get_dictionary_mut(names_id) {
+            names_dict.remove(b"Dests");
+            names_empty = names_dict.is_empty();
+        }
+        if names_empty && let Ok(catalog) = doc.get_dictionary_mut(catalog_id) {
+            catalog.remove(b"Names");
+        }
+    }
+    Ok(())
+}
+
+/// Extracts an ordered subset of distinct 1-based pages from a PDF into a compact standalone PDF,
+/// preserving exact trim/media boxes, fonts, images, and vector streams for single-page test prints.
+pub fn extract_pdf_pages(
+    source_pdf: &[u8],
+    pages_1based: &[usize],
+) -> Result<Vec<u8>, ImposeError> {
+    if pages_1based.is_empty() {
+        return Err(ImposeError::InvalidOption(
+            "pages_1based must contain at least one page".into(),
+        ));
+    }
+    let loaded = load_pdf_for_imposition(source_pdf)?;
+    let mut doc = loaded.doc;
+    let all_page_ids = loaded.all_source_page_ids;
+    let total = all_page_ids.len();
+
+    let mut seen = HashSet::with_capacity(pages_1based.len());
+    let mut kept_ids = Vec::with_capacity(pages_1based.len());
+    for &p in pages_1based {
+        if p == 0 || p > total {
+            return Err(ImposeError::InvalidOption(format!(
+                "page {p} is out of bounds for document with {total} page(s)"
+            )));
+        }
+        if !seen.insert(p) {
+            return Err(ImposeError::InvalidOption(format!(
+                "duplicate page {p} in pages_1based"
+            )));
+        }
+        kept_ids.push(all_page_ids[p - 1]);
+    }
+
+    let pages_root_id = doc.new_object_id();
+    for &pid in &kept_ids {
+        // Materialize inherited /MediaBox, /CropBox, /Resources, /Rotate before reparenting,
+        // and drop interactive /Annots links that could pull pruned pages back into the file.
+        let inherited_media = resolve_inherited_obj(&doc, pid, b"MediaBox");
+        let inherited_crop = resolve_inherited_obj(&doc, pid, b"CropBox");
+        let inherited_res = resolve_inherited_obj(&doc, pid, b"Resources");
+        let inherited_rot = resolve_inherited_obj(&doc, pid, b"Rotate");
+        if let Ok(page_dict) = doc.get_dictionary_mut(pid) {
+            page_dict.set("Parent", Object::Reference(pages_root_id));
+            page_dict.remove(b"Annots");
+            if page_dict.get(b"MediaBox").is_err()
+                && let Some(v) = inherited_media
+            {
+                page_dict.set("MediaBox", v);
+            }
+            if page_dict.get(b"CropBox").is_err()
+                && let Some(v) = inherited_crop
+            {
+                page_dict.set("CropBox", v);
+            }
+            if page_dict.get(b"Resources").is_err()
+                && let Some(v) = inherited_res
+            {
+                page_dict.set("Resources", v);
+            }
+            if page_dict.get(b"Rotate").is_err()
+                && let Some(v) = inherited_rot
+            {
+                page_dict.set("Rotate", v);
+            }
+        }
+    }
+
+    let mut pages_dict = Dictionary::new();
+    pages_dict.set("Type", Object::Name(b"Pages".to_vec()));
+    pages_dict.set(
+        "Kids",
+        Object::Array(kept_ids.iter().copied().map(Object::Reference).collect()),
+    );
+    pages_dict.set("Count", Object::Integer(kept_ids.len() as i64));
+    doc.objects
+        .insert(pages_root_id, Object::Dictionary(pages_dict));
+
+    reparent_and_prune_catalog(&mut doc, pages_root_id, None)?;
+
+    doc.prune_objects();
+    doc.renumber_objects();
+
+    let mut out = Vec::with_capacity(16_384);
+    doc.save_to(&mut out)?;
+    Ok(out)
+}
+
+fn nullify_dangling_references(doc: &mut Document, existing: &HashSet<ObjectId>) {
+    fn rewrite(obj: &mut Object, existing: &HashSet<ObjectId>, depth: usize) {
+        if depth > 64 {
+            return;
+        }
+        match obj {
+            Object::Reference(id) if !existing.contains(id) => {
+                *obj = Object::Null;
+            }
+            Object::Array(items) => {
+                for item in items {
+                    rewrite(item, existing, depth + 1);
+                }
+            }
+            Object::Dictionary(dict) => {
+                for (_, val) in dict.iter_mut() {
+                    rewrite(val, existing, depth + 1);
+                }
+            }
+            Object::Stream(st) => {
+                for (_, val) in st.dict.iter_mut() {
+                    rewrite(val, existing, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    for obj in doc.objects.values_mut() {
+        rewrite(obj, existing, 0);
+    }
+    for (_, val) in doc.trailer.iter_mut() {
+        rewrite(val, existing, 0);
+    }
+}
+
+pub(crate) fn resolve_int_obj(
+    doc: &Document,
+    obj: &Object,
+    original_object_ids: &HashSet<ObjectId>,
+) -> Option<i64> {
+    match obj {
+        Object::Integer(v) => Some(*v),
+        Object::Reference(r) if original_object_ids.contains(r) => {
+            doc.get_object(*r).ok().and_then(|o| o.as_i64().ok())
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn resolve_name_obj<'a>(
+    doc: &'a Document,
+    obj: &'a Object,
+    original_object_ids: &HashSet<ObjectId>,
+) -> Option<&'a [u8]> {
+    match obj {
+        Object::Name(n) => Some(n.as_slice()),
+        Object::Reference(r) if original_object_ids.contains(r) => {
+            doc.get_object(*r).ok().and_then(|o| o.as_name().ok())
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn clone_passthrough_stream(st: Stream) -> Stream {
+    let mut dict = Dictionary::new();
+    if let Ok(f) = st.dict.get(b"Filter") {
+        dict.set("Filter", f.clone());
+    }
+    if let Ok(dp) = st.dict.get(b"DecodeParms") {
+        dict.set("DecodeParms", dp.clone());
+    }
+    Stream::new(dict, st.content)
+}
+
+pub(crate) fn resolve_inherited_obj(
+    doc: &Document,
+    mut id: ObjectId,
+    key: &[u8],
+) -> Option<Object> {
+    let mut visited = HashSet::new();
+    while visited.insert(id) && visited.len() <= 256 {
+        let dict = doc.get_dictionary(id).ok()?;
+        if let Ok(val) = dict.get(key) {
+            return Some(val.clone());
+        }
+        id = dict.get(b"Parent").ok()?.as_reference().ok()?;
+    }
+    None
+}
+
+pub(crate) fn parse_pdf_rect(
+    doc: &Document,
+    obj: Object,
+    name: &str,
+) -> Result<[f64; 4], ImposeError> {
+    let arr = match obj {
+        Object::Array(a) => a,
+        Object::Reference(r) => doc.get_object(r).and_then(Object::as_array)?.clone(),
+        _ => {
+            return Err(ImposeError::InvalidStructure(format!(
+                "invalid {name} object"
+            )));
+        }
+    };
+    if arr.len() != 4 {
+        return Err(ImposeError::InvalidStructure(format!(
+            "{name} must have 4 elements"
+        )));
+    }
+    let mut out = [0.0; 4];
+    for (i, item) in arr.iter().enumerate() {
+        let resolved = match item {
+            Object::Reference(r) => doc.get_object(*r)?,
+            other => other,
+        };
+        out[i] = match resolved {
+            Object::Real(v) => f64::from(*v),
+            Object::Integer(v) => *v as f64,
+            _ => {
+                return Err(ImposeError::InvalidStructure(format!(
+                    "non-numeric {name} value"
+                )));
+            }
+        };
+    }
+    let x0 = out[0].min(out[2]);
+    let y0 = out[1].min(out[3]);
+    let x1 = out[0].max(out[2]);
+    let y1 = out[1].max(out[3]);
+    if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+        return Err(ImposeError::InvalidStructure(format!(
+            "non-finite {name} coordinates"
+        )));
+    }
+    Ok([x0, y0, x1, y1])
+}
+
+pub(crate) fn intersect_rects(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
+    let ix0 = a[0].max(b[0]);
+    let iy0 = a[1].max(b[1]);
+    let ix1 = a[2].min(b[2]);
+    let iy1 = a[3].min(b[3]);
+    (ix1 - ix0 > 0.5 && iy1 - iy0 > 0.5).then_some([ix0, iy0, ix1, iy1])
+}
+
+/// Resolves the page's visible finished-trim rectangle: prefers page `/TrimBox` (clipped inside
+/// inherited `/CropBox` ∩ `/MediaBox`) so print-ready PDFs with bleed impose at true trim size,
+/// falling back to `/CropBox` ∩ `/MediaBox` and finally `/MediaBox`.
+pub(crate) fn resolve_visible_box(
+    doc: &Document,
+    page_id: ObjectId,
+) -> Result<[f64; 4], ImposeError> {
+    let media_obj = resolve_inherited_obj(doc, page_id, b"MediaBox")
+        .ok_or_else(|| ImposeError::InvalidStructure("page missing MediaBox".into()))?;
+    let mut visible = parse_pdf_rect(doc, media_obj, "MediaBox")?;
+    if let Some(crop_obj) = resolve_inherited_obj(doc, page_id, b"CropBox")
+        && let Ok(crop) = parse_pdf_rect(doc, crop_obj, "CropBox")
+        && let Some(inter) = intersect_rects(visible, crop)
+    {
+        visible = inter;
+    }
+    if let Ok(page_dict) = doc.get_dictionary(page_id)
+        && let Ok(trim_obj) = page_dict.get(b"TrimBox")
+        && let Ok(trim) = parse_pdf_rect(doc, trim_obj.clone(), "TrimBox")
+        && let Some(inter) = intersect_rects(visible, trim)
+    {
+        visible = inter;
+    }
+    Ok(visible)
+}
+
+/// Resolves the page's optional `/UserUnit` scale factor (ISO 32000-1 Table 30; default `1.0`).
+pub(crate) fn resolve_page_user_unit(doc: &Document, page_id: ObjectId) -> f64 {
+    let Ok(dict) = doc.get_dictionary(page_id) else {
+        return 1.0;
+    };
+    let Ok(obj) = dict.get(b"UserUnit") else {
+        return 1.0;
+    };
+    let resolved = match obj {
+        Object::Reference(r) => match doc.get_object(*r) {
+            Ok(o) => o,
+            Err(_) => return 1.0,
+        },
+        other => other,
+    };
+    let val = match resolved {
+        Object::Real(v) => f64::from(*v),
+        Object::Integer(v) => *v as f64,
+        _ => return 1.0,
+    };
+    if val.is_finite() && (0.001..=75_000.0).contains(&val) {
+        val
+    } else {
+        1.0
+    }
+}
+
+/// Resolves inherited `/Rotate` normalized to `0`, `90`, `180`, or `270` degrees clockwise.
+pub(crate) fn resolve_page_rotate(doc: &Document, page_id: ObjectId) -> i64 {
+    let Some(obj) = resolve_inherited_obj(doc, page_id, b"Rotate") else {
+        return 0;
+    };
+    let resolved = match obj {
+        Object::Reference(r) => match doc.get_object(r) {
+            Ok(o) => o,
+            Err(_) => return 0,
+        },
+        ref other => other,
+    };
+    let deg = match resolved {
+        Object::Integer(v) => *v,
+        Object::Real(v) => v.round() as i64,
+        _ => return 0,
+    };
+    let norm = deg.rem_euclid(360);
+    match norm {
+        90 | 180 | 270 => norm,
+        _ => 0,
+    }
+}

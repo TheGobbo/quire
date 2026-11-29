@@ -11,8 +11,9 @@ path = "src/main.rs"
 [dependencies]
 ctrlc = { version = "3.5.3", features = ["termination"] }
 mimalloc = "0.1.52"
-quire-core.workspace = true
+quire-core = { workspace = true, features = ["schemars"] }
 quire-import-epub.workspace = true
+schemars = "1.2.3"
 serde.workspace = true
 serde_json.workspace = true
 

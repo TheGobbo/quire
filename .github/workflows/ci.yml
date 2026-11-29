@@ -22,11 +22,13 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - name: Format, Clippy, Tests & WASM Check
+      - name: Format, Clippy, Tests, TS Contracts & WASM Check
         run: |
           cargo fmt --all -- --check
           cargo clippy --all --workspace --all-targets -- -D warnings
+          cargo clippy -p quire-core --features ts-rs,schemars --all-targets -- -D warnings
           cargo test --all --workspace
+          cargo test -p quire-core --features ts-rs --test ts_bindings
           cargo check --target wasm32-unknown-unknown -p quire-wasm
       - name: Detect wasm-bindgen version
         id: wbg

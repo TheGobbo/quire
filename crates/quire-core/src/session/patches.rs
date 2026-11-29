@@ -1,0 +1,385 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::diagnostics::StructuredWarning;
+use crate::edit::BoilerplateCandidate;
+use crate::impose::{
+    BlankPlacement, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, ImpositionSummary,
+    MarkLineStyle, MarkTone, PagePositioning, ScalingMode, SewingMarkStyle, SewingMarksMode,
+    SignaturePlan, SourceRotation,
+};
+use crate::model::{
+    AssetId, ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition, LayoutSpec, NodeId,
+    NodeKind, PageDirection, PdfSourceInfo, ProjectCapabilities, SourceKind, SourceWritingMode,
+    TextDirection, TocConfig, TocStyle,
+};
+use crate::structure::VolumeEstimate;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct NodeSummary {
+    pub id: NodeId,
+    pub kind: NodeKind,
+    pub title: String,
+    pub word_count: usize,
+    pub block_count: usize,
+    pub children: Vec<NodeSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct StructureReport {
+    pub quire_version: &'static str,
+    #[serde(default)]
+    pub source_kind: SourceKind,
+    pub capabilities: ProjectCapabilities,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub pdf_source: Option<PdfSourceInfo>,
+    pub title: String,
+    pub authors: Vec<String>,
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub detected_language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub source_page_direction: Option<PageDirection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub source_writing_mode: Option<SourceWritingMode>,
+    pub total_nodes: usize,
+    pub chapter_count: usize,
+    pub total_words: usize,
+    pub asset_count: usize,
+    pub asset_bytes: usize,
+    pub loaded_font_families: Vec<String>,
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+    pub volumes: Vec<VolumeEstimate>,
+    pub boilerplate_candidates: Vec<BoilerplateCandidate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub import_warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    pub tree_truncated: bool,
+    pub tree: Vec<NodeSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct VolumeSettingsView {
+    pub volume_id: u32,
+    pub title: String,
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub subtitle: Option<String>,
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub author_line: Option<String>,
+    pub chapter_count: usize,
+    pub node_count: usize,
+    pub toc: TocConfig,
+    pub layout: LayoutSpec,
+    pub imposition: ImpositionSpec,
+    pub paper_caliper_mm: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structured_warnings: Vec<StructuredWarning>,
+    /// Precomputed imposition geometry summary so UI controls read engine truth directly.
+    pub imposition_summary: ImpositionSummary,
+    /// Signature plan of the compiled book under the current imposition, from the compiled page
+    /// count. A PDF project always has one (its source page count is exact); an EPUB volume has
+    /// `None` until it is compiled, and callers then fall back to the estimate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub compiled_signature_plan: Option<SignaturePlan>,
+    /// Spine thickness for `compiled_signature_plan` at the current paper caliper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub compiled_spine_mm: Option<f64>,
+    /// The compiled book's diagnostics warnings with the imposition-dependent ones (page range,
+    /// custom signatures, spine, oversize) refreshed for the current imposition. Same presence rule
+    /// as `compiled_signature_plan`; callers replace their compiled warnings with this list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub compiled_warnings: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub compiled_structured_warnings: Option<Vec<StructuredWarning>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct UndoReport {
+    pub reverted_action: String,
+    pub remaining_undo_depth: usize,
+    pub redo_depth: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct RedoReport {
+    pub reapplied_action: String,
+    pub undo_depth: usize,
+    pub remaining_redo_depth: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct TocPatch {
+    pub enabled: Option<bool>,
+    /// TOC heading (default: `'Contents'`).
+    pub title: Option<String>,
+    pub style: Option<TocStyle>,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = 3)))]
+    pub depth: Option<u8>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct TypographyPatch {
+    /// Page trim width in mm (A5 default: 148).
+    pub trim_width_mm: Option<f64>,
+    /// Page trim height in mm (A5 default: 210).
+    pub trim_height_mm: Option<f64>,
+    /// Spine gutter margin in mm (default: 18).
+    pub margin_inner_mm: Option<f64>,
+    /// Fore-edge margin in mm (default: 14).
+    pub margin_outer_mm: Option<f64>,
+    /// Top margin in mm (default: 16).
+    pub margin_top_mm: Option<f64>,
+    /// Bottom margin in mm (default: 18).
+    pub margin_bottom_mm: Option<f64>,
+    pub font_family: Option<String>,
+    pub font_size_pt: Option<f64>,
+    /// Exact baseline-to-baseline leading in pt (default: 13.5).
+    pub leading_pt: Option<f64>,
+    pub indent_em: Option<f64>,
+    /// Base horizontal text direction (`"ltr"` or `"rtl"`).
+    pub text_direction: Option<TextDirection>,
+    /// Physical page/binding progression (`"ltr"` = left-bound or `"rtl"` = right-bound).
+    /// Kept synchronized with `imposition.page_direction`.
+    pub page_direction: Option<PageDirection>,
+    /// Controls how chapters start: `"recto"` (odd page), `"next_page"`, or `"same_page"`.
+    pub chapter_start: Option<ChapterStart>,
+    /// Vertical padding in mm before chapters when `chapter_start='same_page'` (default: 12).
+    pub chapter_break_space_mm: Option<f64>,
+    /// Top sink above chapter heading on fresh pages in mm (default: 14).
+    pub chapter_top_space_mm: Option<f64>,
+    pub chapter_heading_style: Option<ChapterHeadingStyle>,
+    pub include_title_page: Option<bool>,
+    pub justify: Option<bool>,
+    pub hyphenate: Option<bool>,
+    pub widow_orphan_control: Option<bool>,
+    pub running_headers: Option<bool>,
+    pub folio_position: Option<FolioPosition>,
+    /// Shorthand for `toc.enabled`.
+    pub include_toc: Option<bool>,
+    /// Full TOC customization (`enabled`, `title`, `style`, `depth`).
+    pub toc: Option<TocPatch>,
+    pub scene_break_glyph: Option<String>,
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<AssetId>"))]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
+    pub scene_break_asset: Option<Option<AssetId>>,
+    /// Height in mm for custom scene-break ornament image (`4..=35`; default `10`).
+    pub scene_break_height_mm: Option<f64>,
+    /// Optional volume metadata updates (applied to the PhysicalBook's title page & headers).
+    pub title: Option<String>,
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
+    pub subtitle: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
+    pub author_line: Option<Option<String>>,
+    /// Full-page custom artwork replacing the auto-generated Title page (`null` clears).
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<AssetId>"))]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
+    pub title_page_asset: Option<Option<AssetId>>,
+    /// Map of container `NodeId` -> full-page custom divider artwork (`null` clears that divider).
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "ts-rs",
+        ts(optional, type = "Record<string, AssetId | null>")
+    )]
+    pub divider_page_assets: BTreeMap<NodeId, Option<AssetId>>,
+    /// Toggle optional End-of-Volume / Colophon closing page.
+    pub include_end_page: Option<bool>,
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
+    pub end_page_title: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
+    pub end_page_subtitle: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<AssetId>"))]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
+    pub end_page_asset: Option<Option<AssetId>>,
+    pub drop_cap: Option<DropCapStyle>,
+    /// Clears all existing `chapter_overrides` before applying any new entries below.
+    #[serde(default)]
+    pub clear_chapter_overrides: Option<bool>,
+    /// Per-chapter nudges merged into `layout.chapter_overrides` (`null` removes an entry; omitted fields keep prior values).
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "ts-rs",
+        ts(optional, type = "Record<string, ChapterOverridePatch | null>")
+    )]
+    pub chapter_overrides: BTreeMap<NodeId, Option<ChapterOverridePatch>>,
+    /// Per-chapter block indices kept attached to the following block (`null` or `[]` clears that node).
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "ts-rs",
+        ts(optional, type = "Record<string, Array<number> | null>")
+    )]
+    pub keep_with_next_blocks: BTreeMap<NodeId, Option<Vec<usize>>>,
+}
+
+/// Partial patch merged onto an existing `ChapterOverride` entry (omitted fields stay unchanged).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct ChapterOverridePatch {
+    pub leading_delta_pt: Option<f64>,
+    pub tracking_em: Option<f64>,
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<AssetId>"))]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
+    pub drop_cap_asset: Option<Option<AssetId>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct SewingMarksPatch {
+    pub mode: Option<SewingMarksMode>,
+    /// Total sewing stations along the spine (`2..=12`; outer 2 are kettle stitches).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 2, max = 12)))]
+    pub stations: Option<usize>,
+    /// Head and tail inset (mm) from the trimmed page edges to the outer kettle-stitch marks (`2..=60`).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 2.0, max = 60.0)))]
+    pub margin_mm: Option<f64>,
+    /// Linen sewing tape width (mm); `0` prints single holes, `>0` prints paired holes straddling each tape (`0..=25`).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 25.0)))]
+    pub tape_width_mm: Option<f64>,
+    pub style: Option<SewingMarkStyle>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct ImpositionPatch {
+    /// Print sheet width in mm (A4 landscape default: 297).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 100.0, max = 1000.0)))]
+    pub sheet_width_mm: Option<f64>,
+    /// Print sheet height in mm (A4 landscape default: 210).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 100.0, max = 1000.0)))]
+    pub sheet_height_mm: Option<f64>,
+    /// Folding layout: folio (2-up, 4 pp/sheet), quarto (4-up, 8 pp/sheet), octavo (8-up, 16 pp/sheet), or sextodecimo (16-up, 32 pp/sheet).
+    pub format: Option<ImpositionFormat>,
+    /// Folded sheets per signature (default: 4).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = 64)))]
+    pub sheets_per_signature: Option<usize>,
+    pub balance_signatures: Option<bool>,
+    /// Pad the final signature with blank sheets so all signatures share the exact same sheet count.
+    pub uniform_signatures: Option<bool>,
+    /// Explicit non-empty sheets-per-signature list (e.g. `[4, 4, 3]`); pass `null` to return to automatic signatures.
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<Vec<usize>>"))]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "Array<number> | null"))]
+    pub custom_signatures: Option<Option<Vec<usize>>>,
+    pub flip_edge: Option<FlipEdge>,
+    /// Duplex interleaving or single-sided manual duplex output order.
+    pub duplex_mode: Option<DuplexMode>,
+    /// Reverse back-side order for `manual_duplex` / `backs_only` paper re-feeding.
+    pub reverse_manual_backs: Option<bool>,
+    /// Total inward creep compensation (mm) from outermost to innermost bifolium (`0..=15`).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 15.0)))]
+    pub creep_mm: Option<f64>,
+    /// Duplex back-side horizontal registration offset (mm) measured upright on BACK (`-25..=25`).
+    #[cfg_attr(feature = "schemars", schemars(range(min = -25.0, max = 25.0)))]
+    pub back_offset_x_mm: Option<f64>,
+    /// Duplex back-side vertical registration offset (mm) measured upright on BACK (`-25..=25`).
+    #[cfg_attr(feature = "schemars", schemars(range(min = -25.0, max = 25.0)))]
+    pub back_offset_y_mm: Option<f64>,
+    /// Outer non-printing perimeter margin inset (mm) on the printer sheet (`0..=40`).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 40.0)))]
+    pub sheet_margin_mm: Option<f64>,
+    /// `'original'` prints 1:1 (shrinking only if oversized); `'fit'` scales proportionally to fill each cell.
+    pub scaling_mode: Option<ScalingMode>,
+    /// Hug spine/head folds or center each page in its cell.
+    pub page_positioning: Option<PagePositioning>,
+    pub fold_marks: Option<bool>,
+    pub trim_marks: Option<bool>,
+    pub collation_marks: Option<bool>,
+    /// Print subtle head/tail boundary ticks on the outer spine fold.
+    pub spine_bounds_marks: Option<bool>,
+    /// Ink tone for bindery marks (`black`, `dark_gray`, `light_gray`).
+    pub mark_tone: Option<MarkTone>,
+    /// Stroke pattern for fold, trim, and spine-bound lines (`solid`, `dashed`, `dotted`).
+    pub mark_line_style: Option<MarkLineStyle>,
+    /// Kettle-stitch and needle-station piercing guides along the signature fold.
+    pub sewing_marks: Option<SewingMarksPatch>,
+    /// Physical page/binding progression (`"ltr"` = left-bound or `"rtl"` = right-bound).
+    /// Kept synchronized with `layout.page_direction`.
+    pub page_direction: Option<PageDirection>,
+    /// Where printer padding blank pages are placed relative to text.
+    pub blank_placement: Option<BlankPlacement>,
+    /// Extra blank endleaves (1 leaf = 2 pages) before the first page (`0..=8`).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 8)))]
+    pub front_flyleaves: Option<usize>,
+    /// Extra blank endleaves (1 leaf = 2 pages) after the last page (`0..=8`).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 8)))]
+    pub back_flyleaves: Option<usize>,
+    /// Optional 1-based source page range filter (e.g. `'1-16'` or `'1-8, 25-32'`); pass `null` for all pages.
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
+    pub page_range: Option<Option<String>>,
+    /// Quarter turn for imported PDF source pages (ignored for EPUB projects).
+    pub source_rotation: Option<SourceRotation>,
+    /// Single leaf thickness in mm (80gsm default: `0.105`; `0.04..=0.4`).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.04, max = 0.4)))]
+    pub paper_caliper_mm: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct NudgeAction {
+    pub node_id: NodeId,
+    pub title: String,
+    pub before_trailing_lines: usize,
+    pub leading_delta_pt: f64,
+    pub tracking_em: f64,
+    pub resolved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct NudgeReport {
+    pub dry_run: bool,
+    pub volume_id: u32,
+    pub before_pages: usize,
+    pub after_pages: usize,
+    pub before_short_trailing: usize,
+    pub after_short_trailing: usize,
+    pub before_sheets: usize,
+    pub after_sheets: usize,
+    pub actions: Vec<NudgeAction>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}

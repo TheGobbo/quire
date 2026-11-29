@@ -247,9 +247,9 @@ fn import_pdf_imposes_roundtrips_archive_and_supports_undo_redo() {
     // `.quire` archive export + reload preserves PDF bytes and imposition settings losslessly.
     let archive_bytes = session.export_project_archive().expect("export pdf quire");
     let parsed_project = import_project_archive(&archive_bytes).expect("parse pdf archive");
-    assert_eq!(parsed_project.source_kind, SourceKind::Pdf);
+    assert_eq!(parsed_project.source_kind(), SourceKind::Pdf);
     assert_eq!(
-        parsed_project.source_pdf.as_deref(),
+        parsed_project.source_pdf_bytes(),
         Some(pdf_bytes.as_slice())
     );
 

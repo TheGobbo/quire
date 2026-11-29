@@ -1,0 +1,737 @@
+// This file is auto-generated from Rust types in `crates/quire-core` via `ts-rs`.
+// Do not edit manually; run `make ts-bindings` to regenerate.
+
+export type NodeId = number;
+
+export type AssetId = string;
+
+export type SourceKind = "epub" | "pdf";
+
+export type ProjectCapabilities = { can_edit_structure: boolean, can_edit_text: boolean, can_typeset: boolean, can_impose: boolean, can_configure_images: boolean, can_split_volumes: boolean, can_preview_chapter: boolean, can_nudge_trailing_pages: boolean, };
+
+export type PdfSourceInfo = { page_count: number, page_width_mm: number, page_height_mm: number, max_page_width_mm?: number, max_page_height_mm?: number, mixed_page_sizes: boolean, };
+
+export type NodeKind = "front_matter" | "part" | "volume" | "book" | "chapter" | "back_matter";
+
+export type PageDirection = "ltr" | "rtl";
+
+export type TextDirection = "ltr" | "rtl";
+
+export type SourceWritingMode = "horizontal_ltr" | "horizontal_rtl" | "vertical_rl";
+
+export type ChapterStart = "recto" | "next_page" | "same_page";
+
+export type ChapterHeadingStyle = "centered" | "left" | "ornamental";
+
+export type FolioPosition = "bottom_center" | "bottom_outer" | "top_outer";
+
+export type TocStyle = "classic" | "clean" | "compact";
+
+export type TocConfig = { enabled: boolean, title: string, style: TocStyle, depth: number, };
+
+export type DropCapStyle = { "mode": "none" } | { "mode": "typographic", font_family?: string | null, lines: number, gap_mm: number, } | { "mode": "woodcut_images", assets_by_letter: Record<string, AssetId>, lines: number, gap_mm: number, };
+
+export type ChapterOverride = { leading_delta_pt: number, tracking_em: number, drop_cap_asset?: AssetId | null, };
+
+export type ImagePlacement = "inline" | "full_page_plate" | "hidden";
+
+export type ImageSpec = { placement: ImagePlacement, 
+/**
+ * Convert to 8-bit grayscale for crisp B&W laser printing.
+ */
+grayscale: boolean, 
+/**
+ * Linear contrast multiplier (`1.0` = unchanged, `> 1.0` = punchier black/white).
+ */
+contrast: number, 
+/**
+ * Brightness offset in `[-1.0, 1.0]` (`0.0` = unchanged).
+ */
+brightness: number, 
+/**
+ * Width percentage of body column for `Inline` placement (default `85.0`).
+ */
+width_percent: number, 
+/**
+ * When true (default), inline images are never upscaled below 150 DPI (prevents tiny logos
+ * or icons from blowing up to 85% column width). Automatically disabled when `width_percent`
+ * is explicitly set via `configure_image` unless specified.
+ */
+cap_to_natural_size: boolean, caption_override: string | null, };
+
+export type ImageSpecPatch = { placement?: ImagePlacement, grayscale?: boolean, 
+/**
+ * Linear contrast multiplier (`1.0` = unchanged, `>1.0` = punchier B&W; `0.1..=5.0`).
+ */
+contrast?: number, 
+/**
+ * Brightness offset (`-1.0..=1.0`).
+ */
+brightness?: number, 
+/**
+ * Inline width percentage of text column (`5..=100`; default `85`).
+ */
+width_percent?: number, 
+/**
+ * Cap inline images so small logos are not upscaled below ~150 DPI (auto-disabled if `width_percent` is set explicitly).
+ */
+cap_to_natural_size?: boolean, caption_override?: string | null, };
+
+export type LayoutSpec = { trim_width_mm: number, trim_height_mm: number, margin_inner_mm: number, margin_outer_mm: number, margin_top_mm: number, margin_bottom_mm: number, font_family: string, font_size_pt: number, leading_pt: number, indent_em: number, text_direction: TextDirection, page_direction: PageDirection, chapter_start: ChapterStart, chapter_break_space_mm: number, chapter_top_space_mm: number, chapter_heading_style: ChapterHeadingStyle, include_title_page: boolean, justify: boolean, hyphenate: boolean, widow_orphan_control: boolean, running_headers: boolean, folio_position: FolioPosition, scene_break_glyph: string, 
+/**
+ * Optional custom fleuron / ornament image asset for scene breaks.
+ */
+scene_break_asset?: AssetId | null, 
+/**
+ * Target height in mm for custom scene-break ornament images (default `10.0`, range `4.0..=35.0`).
+ */
+scene_break_height_mm: number, 
+/**
+ * Optional external full-page artwork replacing the auto-generated typographic Title page.
+ */
+title_page_asset?: AssetId | null, 
+/**
+ * Optional external full-page artwork replacing specific Book/Part/Volume half-title divider pages.
+ */
+divider_page_assets?: Record<string, AssetId>, 
+/**
+ * Append a closing / End-of-Volume page after the final chapter (default `false`).
+ */
+include_end_page: boolean, 
+/**
+ * Optional heading for the End-of-Volume page (defaults to `End of <subtitle>` or `End of <title>`).
+ */
+end_page_title?: string | null, 
+/**
+ * Optional secondary line / colophon note for the End-of-Volume page.
+ */
+end_page_subtitle?: string | null, 
+/**
+ * Optional external full-page artwork replacing the typographic End-of-Volume page.
+ */
+end_page_asset?: AssetId | null, drop_cap: DropCapStyle, chapter_overrides: Record<string, ChapterOverride>, 
+/**
+ * Per-block indices wrapped in Typst `block(sticky: true)` to keep a paragraph, heading,
+ * or scene break attached to the following block (manual widow/orphan fine-tuning).
+ */
+keep_with_next_blocks?: Record<string, Array<number>>, };
+
+export type ImpositionFormat = "folio" | "quarto" | "octavo" | "sextodecimo";
+
+export type FlipEdge = "short_edge" | "long_edge";
+
+export type DuplexMode = "duplex" | "manual_duplex" | "fronts_only" | "backs_only";
+
+export type ScalingMode = "original" | "fit";
+
+export type PagePositioning = "spine_aligned" | "centered";
+
+export type MarkTone = "black" | "dark_gray" | "light_gray";
+
+export type MarkLineStyle = "solid" | "dashed" | "dotted";
+
+export type SewingMarkStyle = "crosshair" | "tick" | "micro_dot";
+
+export type SewingMarksMode = "none" | "spine_outside" | "signature_center" | "all_folios";
+
+export type SewingMarksSpec = { mode: SewingMarksMode, 
+/**
+ * Total sewing stations along the spine (2..=12; outer 2 are kettle-stitch stations).
+ */
+stations: number, 
+/**
+ * Distance (mm) from head and tail of the trimmed page to the outer kettle-stitch marks.
+ */
+margin_mm: number, 
+/**
+ * Width of linen sewing tapes (mm). `0.0` prints single holes; `> 0` prints paired holes straddling each inner tape.
+ */
+tape_width_mm: number, 
+/**
+ * Visual glyph style for sewing station marks (`crosshair`, `tick`, or `micro_dot`).
+ */
+style: SewingMarkStyle, };
+
+export type BlankPlacement = "all_at_back" | "split" | "more_in_front" | "more_in_back" | "all_at_front";
+
+export type SourceRotation = "none" | "cw90" | "ccw90" | "odd_cw_even_ccw" | "odd_ccw_even_cw";
+
+export type ImpositionSpec = { sheet_width_mm: number, sheet_height_mm: number, 
+/**
+ * Folding format: Folio (2-up, 4 pp/sheet), Quarto (4-up, 8 pp/sheet), Octavo (8-up, 16 pp/sheet), or Sextodecimo (16-up, 32 pp/sheet).
+ */
+format: ImpositionFormat, sheets_per_signature: number, balance_signatures: boolean, 
+/**
+ * Pad the final signature with blank sheets so every signature has the exact same
+ * `sheets_per_signature` count (e.g. `30 × 4` sheets instead of `29 × 4 + 1 × 3`).
+ */
+uniform_signatures: boolean, 
+/**
+ * Optional explicit sheets-per-signature schedule (e.g. `[4, 4, 4, 3]`), overriding `sheets_per_signature` + `balance_signatures`.
+ */
+custom_signatures?: Array<number> | null, flip_edge: FlipEdge, 
+/**
+ * Duplex vs manual single-sided printing order.
+ */
+duplex_mode: DuplexMode, 
+/**
+ * For `manual_duplex` and `backs_only`, reverse back-side order so re-fed paper stacks match front-to-back.
+ */
+reverse_manual_backs: boolean, 
+/**
+ * Total inward creep compensation (mm) from outermost bifolium (0) to innermost bifolium (`creep_mm`).
+ */
+creep_mm: number, 
+/**
+ * Back-side registration calibration offsets (mm).
+ */
+back_offset_x_mm: number, back_offset_y_mm: number, 
+/**
+ * Outer non-printing margin inset (mm) around the sheet perimeter.
+ */
+sheet_margin_mm: number, 
+/**
+ * True 1:1 (`original`) vs proportional cell fit (`fit`).
+ */
+scaling_mode: ScalingMode, 
+/**
+ * Hug spine/head folds (`spine_aligned`) vs center inside each cell (`centered`).
+ */
+page_positioning: PagePositioning, fold_marks: boolean, trim_marks: boolean, collation_marks: boolean, 
+/**
+ * Print subtle head/tail spine boundary ticks along the outer spine fold.
+ */
+spine_bounds_marks: boolean, 
+/**
+ * Ink tone/strength for bindery marks (`black`, `dark_gray`, or `light_gray`).
+ */
+mark_tone: MarkTone, 
+/**
+ * Stroke style for fold, trim, and spine-bound guide lines (`solid`, `dashed`, or `dotted`).
+ */
+mark_line_style: MarkLineStyle, 
+/**
+ * Needle-station and kettle-stitch sewing guides along the signature fold.
+ */
+sewing_marks: SewingMarksSpec, 
+/**
+ * Physical page progression direction (`ltr` = left-bound, `rtl` = right-bound).
+ */
+page_direction: PageDirection, 
+/**
+ * Where printer padding blank pages are placed relative to the book's text.
+ */
+blank_placement: BlankPlacement, 
+/**
+ * Extra blank flyleaves (1 leaf = 2 pages) placed at the very front of the first signature.
+ */
+front_flyleaves: number, 
+/**
+ * Extra blank flyleaves (1 leaf = 2 pages) placed at the very back of the last signature.
+ */
+back_flyleaves: number, 
+/**
+ * Optional 1-based source page range filter for test prints or reprints (e.g. `"1-16"` or `"1-8, 25-32"`).
+ */
+page_range?: string | null, 
+/**
+ * Quarter turn applied to imported PDF source pages before placement (ignored for EPUB).
+ */
+source_rotation: SourceRotation, };
+
+export type SignaturePlan = { logical_pages: number, padded_pages: number, blank_pages: number, pages_per_sheet: number, front_flyleaf_pages: number, back_flyleaf_pages: number, leading_blank_pages: number, trailing_blank_pages: number, total_sheets: number, 
+/**
+ * Number of folded sheets per signature (each sheet = `pages_per_sheet` pages: 4 Folio, 8 Quarto, 16 Octavo).
+ */
+sheets_per_sig: Array<number>, };
+
+export type MarkLine = { x1: number, y1: number, x2: number, y2: number, 
+/**
+ * Stroke width in PDF points.
+ */
+width_pt: number, 
+/**
+ * Whether the PDF applies `mark_line_style` dashing to this stroke.
+ */
+styled: boolean, };
+
+export type MarkBox = { x: number, y: number, w: number, h: number, };
+
+export type SheetMarksGeometry = { fold: Array<MarkLine>, trim: Array<MarkLine>, spine_bounds: Array<MarkLine>, collation: Array<MarkBox>, sewing_lines: Array<MarkLine>, sewing_dots: Array<MarkBox>, };
+
+export type PlacedCellGeometry = { col: number, row: number, rotate_180: boolean, 
+/**
+ * `source_rotation` turn of this page (`-1` = 90° CCW, `0` = upright, `1` = 90° CW).
+ */
+quarter_turn: -1 | 0 | 1, 
+/**
+ * 1-based page number within the signature.
+ */
+label: number, 
+/**
+ * Placed page rectangle, already clipped to its cell.
+ */
+x: number, y: number, w: number, h: number, };
+
+export type SheetGeometry = { sheet_w: number, sheet_h: number, cols: number, rows: number, margin: number, cells: Array<PlacedCellGeometry>, 
+/**
+ * Whole side is turned 180° in the PDF (`back_needs_180_rotation`).
+ */
+rotate_180: boolean, off_x: number, off_y: number, vertical_folds: Array<number>, horizontal_folds: Array<number>, marks: SheetMarksGeometry, };
+
+export type FeedTokenKind = "front" | "back" | "gap";
+
+export type FeedToken = { kind: FeedTokenKind, n: number, };
+
+export type SourceTurnSuggestion = { scale: number, turned_scale: number, };
+
+export type ImpositionSummary = { pages_per_sheet: number, spine_fold_layers: number, max_sewing_stations: number, back_needs_180: boolean, centerfold_is_back: boolean, vertical_fold_fracs: Array<number>, horizontal_fold_fracs: Array<number>, 
+/**
+ * True when placed pages leave less than `trim_min_margin_mm` to the sheet edge, so corner
+ * trim marks would be omitted if `trim_marks` is enabled.
+ */
+trim_suppressed: boolean, trim_clearance_mm: number, trim_min_margin_mm: number, suggested_creep_mm: number, source_turn_suggestion?: SourceTurnSuggestion | null, };
+
+export type ImpositionPreviewQuery = { is_back?: boolean, sheet_in_sig?: number, sig_index?: number, logical_pages?: number | null, source_page_w_mm?: number | null, source_page_h_mm?: number | null, upright_source?: boolean, caliper_mm?: number | null, include_registration_front?: boolean, };
+
+export type ImpositionPreviewResult = { sheet: SheetGeometry, registration_front?: SheetGeometry | null, plan: SignaturePlan, feed_order: Array<FeedToken>, summary: ImpositionSummary, };
+
+export type PhysicalSplitSpec = { title: string, subtitle?: string, author_line?: string, node_ids: Array<NodeId>, include_toc?: boolean, toc?: Partial<TocConfig>, };
+
+export type VolumeEstimate = { volume_id: number, title: string, subtitle?: string | null, author_line?: string | null, 
+/**
+ * Number of `NodeKind::Chapter` nodes assigned to this volume (matches `StructureReport.chapter_count` sums).
+ */
+chapter_count: number, 
+/**
+ * Total assigned reading-order nodes (including any FrontMatter / BackMatter).
+ */
+node_count: number, 
+/**
+ * Exact assigned content node IDs in reading order (preserves gapped/explicit splits).
+ */
+node_ids?: Array<NodeId>, word_count: number, first_node?: NodeId | null, last_node?: NodeId | null, 
+/**
+ * Literary containers spanned (e.g. `["Volume 1: Clown"]`, showing mid-volume splits clearly).
+ */
+literary_containers: Array<string>, 
+/**
+ * Layout-aware page estimate computed from actual trim, margins, font size, leading, and paragraph density.
+ */
+estimated_pages: number, estimated_spine_mm: number, 
+/**
+ * Pre-compile signature estimate from `estimated_pages` and this volume's imposition settings
+ * so binders can inspect signature count and blank padding before running a full compile.
+ */
+estimated_signature_plan: SignaturePlan, warnings?: Array<string>, };
+
+export type BoilerplateCandidate = { node_id: NodeId, title: string, kind: NodeKind, word_count: number, reason: string, };
+
+export type NodeSummary = { id: NodeId, kind: NodeKind, title: string, word_count: number, block_count: number, children: Array<NodeSummary>, };
+
+export type StructureReport = { quire_version: string, source_kind: SourceKind, capabilities: ProjectCapabilities, pdf_source?: PdfSourceInfo | null, title: string, authors: Array<string>, language?: string | null, detected_language?: string | null, source_page_direction?: PageDirection | null, source_writing_mode?: SourceWritingMode | null, total_nodes: number, chapter_count: number, total_words: number, asset_count: number, asset_bytes: number, loaded_font_families: Array<string>, undo_depth: number, redo_depth: number, volumes: Array<VolumeEstimate>, boilerplate_candidates: Array<BoilerplateCandidate>, import_warnings?: Array<string>, warnings?: Array<string>, tree_truncated: boolean, tree: Array<NodeSummary>, };
+
+export type ReadableBlock = { index: number, kind: string, text: string, asset_id?: AssetId | null, caption?: string | null, alt?: string | null, };
+
+export type ChapterView = { node_id: NodeId, kind: NodeKind, title: string, word_count: number, total_blocks: number, blocks: Array<ReadableBlock>, };
+
+export type EditBlockResult = { changed: boolean, warnings?: Array<string>, };
+
+export type SmartRule = "ellipsis" | "dashes" | "double_quotes" | "single_quotes" | "primes" | "hebrew" | "spaces";
+
+export type SampleWindow = { 
+/**
+ * Only this node's items.
+ */
+node_id?: NodeId, offset?: number, limit?: number, };
+
+export type DiffSegment = { text: string, after?: string, rule?: SmartRule, };
+
+export type TypographyDiffSample = { node_id: NodeId, 
+/**
+ * `None` means the node's title; `Some(idx)` means block index `idx`.
+ */
+block_index?: number | null, before: string, after: string, 
+/**
+ * Substitutions (smart typography) or matches (replace) in the whole block.
+ */
+count: number, 
+/**
+ * Smart-typography rules that change this block.
+ */
+rules?: Array<SmartRule>, 
+/**
+ * Every change in the block with word-aligned context; `before`/`after` are this flattened.
+ */
+segments?: Array<DiffSegment>, };
+
+export type NodeMatchCount = { node_id: NodeId, 
+/**
+ * The title as it reads before this run.
+ */
+title: string, count: number, };
+
+export type ReplaceReport = { dry_run: boolean, 
+/**
+ * Every match in scope (titles included when asked), not only the sampled ones.
+ */
+replacements: number, affected_nodes: Array<NodeId>, 
+/**
+ * Matches per node, in reading order.
+ */
+by_node: Array<NodeMatchCount>, 
+/**
+ * Changed items (titles and blocks) the sample window selects from.
+ */
+samples_total: number, samples: Array<TypographyDiffSample>, };
+
+export type NodeTypographyCount = { node_id: NodeId, 
+/**
+ * The title as it reads before this run.
+ */
+title: string, 
+/**
+ * Blocks changed (the title is not counted here).
+ */
+blocks: number, substitutions: number, };
+
+export type TypographyCleanReport = { dry_run: boolean, blocks_modified: number, titles_modified: number, 
+/**
+ * Every substitution the run makes (or would make), titles included.
+ */
+substitutions: number, 
+/**
+ * Substitutions per rule that ran.
+ */
+by_rule: { [key in SmartRule]?: number }, 
+/**
+ * Changed nodes in reading order.
+ */
+by_node: Array<NodeTypographyCount>, 
+/**
+ * Changed items (titles and blocks) the sample window selects from.
+ */
+samples_total: number, samples: Array<TypographyDiffSample>, };
+
+export type UndoReport = { reverted_action: string, remaining_undo_depth: number, redo_depth: number, };
+
+export type RedoReport = { reapplied_action: string, undo_depth: number, remaining_redo_depth: number, };
+
+export type DpiSeverity = "ok" | "low" | "critical";
+
+export type ImageDiagnostic = { asset_id: AssetId, mime: string, size_bytes: number, width_px?: number | null, height_px?: number | null, placement: ImagePlacement, grayscale: boolean, contrast: number, brightness: number, width_percent: number, cap_to_natural_size: boolean, caption_override?: string | null, effective_dpi?: number | null, severity: DpiSeverity, note?: string | null, };
+
+export type TocPatch = { enabled?: boolean, 
+/**
+ * TOC heading (default: `'Contents'`).
+ */
+title?: string, style?: TocStyle, depth?: number, };
+
+export type ChapterOverridePatch = { leading_delta_pt?: number, tracking_em?: number, drop_cap_asset?: AssetId | null, };
+
+export type TypographyPatch = { 
+/**
+ * Page trim width in mm (A5 default: 148).
+ */
+trim_width_mm?: number, 
+/**
+ * Page trim height in mm (A5 default: 210).
+ */
+trim_height_mm?: number, 
+/**
+ * Spine gutter margin in mm (default: 18).
+ */
+margin_inner_mm?: number, 
+/**
+ * Fore-edge margin in mm (default: 14).
+ */
+margin_outer_mm?: number, 
+/**
+ * Top margin in mm (default: 16).
+ */
+margin_top_mm?: number, 
+/**
+ * Bottom margin in mm (default: 18).
+ */
+margin_bottom_mm?: number, font_family?: string, font_size_pt?: number, 
+/**
+ * Exact baseline-to-baseline leading in pt (default: 13.5).
+ */
+leading_pt?: number, indent_em?: number, 
+/**
+ * Base horizontal text direction (`"ltr"` or `"rtl"`).
+ */
+text_direction?: TextDirection, 
+/**
+ * Physical page/binding progression (`"ltr"` = left-bound or `"rtl"` = right-bound).
+ * Kept synchronized with `imposition.page_direction`.
+ */
+page_direction?: PageDirection, 
+/**
+ * Controls how chapters start: `"recto"` (odd page), `"next_page"`, or `"same_page"`.
+ */
+chapter_start?: ChapterStart, 
+/**
+ * Vertical padding in mm before chapters when `chapter_start='same_page'` (default: 12).
+ */
+chapter_break_space_mm?: number, 
+/**
+ * Top sink above chapter heading on fresh pages in mm (default: 14).
+ */
+chapter_top_space_mm?: number, chapter_heading_style?: ChapterHeadingStyle, include_title_page?: boolean, justify?: boolean, hyphenate?: boolean, widow_orphan_control?: boolean, running_headers?: boolean, folio_position?: FolioPosition, 
+/**
+ * Shorthand for `toc.enabled`.
+ */
+include_toc?: boolean, 
+/**
+ * Full TOC customization (`enabled`, `title`, `style`, `depth`).
+ */
+toc?: TocPatch, scene_break_glyph?: string, scene_break_asset?: AssetId | null, 
+/**
+ * Height in mm for custom scene-break ornament image (`4..=35`; default `10`).
+ */
+scene_break_height_mm?: number, 
+/**
+ * Optional volume metadata updates (applied to the PhysicalBook's title page & headers).
+ */
+title?: string, subtitle?: string | null, author_line?: string | null, 
+/**
+ * Full-page custom artwork replacing the auto-generated Title page (`null` clears).
+ */
+title_page_asset?: AssetId | null, 
+/**
+ * Map of container `NodeId` -> full-page custom divider artwork (`null` clears that divider).
+ */
+divider_page_assets?: Record<string, AssetId | null>, 
+/**
+ * Toggle optional End-of-Volume / Colophon closing page.
+ */
+include_end_page?: boolean, end_page_title?: string | null, end_page_subtitle?: string | null, end_page_asset?: AssetId | null, drop_cap?: DropCapStyle, 
+/**
+ * Clears all existing `chapter_overrides` before applying any new entries below.
+ */
+clear_chapter_overrides?: boolean, 
+/**
+ * Per-chapter nudges merged into `layout.chapter_overrides` (`null` removes an entry; omitted fields keep prior values).
+ */
+chapter_overrides?: Record<string, ChapterOverridePatch | null>, 
+/**
+ * Per-chapter block indices kept attached to the following block (`null` or `[]` clears that node).
+ */
+keep_with_next_blocks?: Record<string, Array<number> | null>, };
+
+export type SewingMarksPatch = { mode?: SewingMarksMode, 
+/**
+ * Total sewing stations along the spine (`2..=12`; outer 2 are kettle stitches).
+ */
+stations?: number, 
+/**
+ * Head and tail inset (mm) from the trimmed page edges to the outer kettle-stitch marks (`2..=60`).
+ */
+margin_mm?: number, 
+/**
+ * Linen sewing tape width (mm); `0` prints single holes, `>0` prints paired holes straddling each tape (`0..=25`).
+ */
+tape_width_mm?: number, style?: SewingMarkStyle, };
+
+export type ImpositionPatch = { 
+/**
+ * Print sheet width in mm (A4 landscape default: 297).
+ */
+sheet_width_mm?: number, 
+/**
+ * Print sheet height in mm (A4 landscape default: 210).
+ */
+sheet_height_mm?: number, 
+/**
+ * Folding layout: folio (2-up, 4 pp/sheet), quarto (4-up, 8 pp/sheet), octavo (8-up, 16 pp/sheet), or sextodecimo (16-up, 32 pp/sheet).
+ */
+format?: ImpositionFormat, 
+/**
+ * Folded sheets per signature (default: 4).
+ */
+sheets_per_signature?: number, balance_signatures?: boolean, 
+/**
+ * Pad the final signature with blank sheets so all signatures share the exact same sheet count.
+ */
+uniform_signatures?: boolean, 
+/**
+ * Explicit non-empty sheets-per-signature list (e.g. `[4, 4, 3]`); pass `null` to return to automatic signatures.
+ */
+custom_signatures?: Array<number> | null, flip_edge?: FlipEdge, 
+/**
+ * Duplex interleaving or single-sided manual duplex output order.
+ */
+duplex_mode?: DuplexMode, 
+/**
+ * Reverse back-side order for `manual_duplex` / `backs_only` paper re-feeding.
+ */
+reverse_manual_backs?: boolean, 
+/**
+ * Total inward creep compensation (mm) from outermost to innermost bifolium (`0..=15`).
+ */
+creep_mm?: number, 
+/**
+ * Duplex back-side horizontal registration offset (mm) measured upright on BACK (`-25..=25`).
+ */
+back_offset_x_mm?: number, 
+/**
+ * Duplex back-side vertical registration offset (mm) measured upright on BACK (`-25..=25`).
+ */
+back_offset_y_mm?: number, 
+/**
+ * Outer non-printing perimeter margin inset (mm) on the printer sheet (`0..=40`).
+ */
+sheet_margin_mm?: number, 
+/**
+ * `'original'` prints 1:1 (shrinking only if oversized); `'fit'` scales proportionally to fill each cell.
+ */
+scaling_mode?: ScalingMode, 
+/**
+ * Hug spine/head folds or center each page in its cell.
+ */
+page_positioning?: PagePositioning, fold_marks?: boolean, trim_marks?: boolean, collation_marks?: boolean, 
+/**
+ * Print subtle head/tail boundary ticks on the outer spine fold.
+ */
+spine_bounds_marks?: boolean, 
+/**
+ * Ink tone for bindery marks (`black`, `dark_gray`, `light_gray`).
+ */
+mark_tone?: MarkTone, 
+/**
+ * Stroke pattern for fold, trim, and spine-bound lines (`solid`, `dashed`, `dotted`).
+ */
+mark_line_style?: MarkLineStyle, 
+/**
+ * Kettle-stitch and needle-station piercing guides along the signature fold.
+ */
+sewing_marks?: SewingMarksPatch, 
+/**
+ * Physical page/binding progression (`"ltr"` = left-bound or `"rtl"` = right-bound).
+ * Kept synchronized with `layout.page_direction`.
+ */
+page_direction?: PageDirection, 
+/**
+ * Where printer padding blank pages are placed relative to text.
+ */
+blank_placement?: BlankPlacement, 
+/**
+ * Extra blank endleaves (1 leaf = 2 pages) before the first page (`0..=8`).
+ */
+front_flyleaves?: number, 
+/**
+ * Extra blank endleaves (1 leaf = 2 pages) after the last page (`0..=8`).
+ */
+back_flyleaves?: number, 
+/**
+ * Optional 1-based source page range filter (e.g. `'1-16'` or `'1-8, 25-32'`); pass `null` for all pages.
+ */
+page_range?: string | null, 
+/**
+ * Quarter turn for imported PDF source pages (ignored for EPUB projects).
+ */
+source_rotation?: SourceRotation, 
+/**
+ * Single leaf thickness in mm (80gsm default: `0.105`; `0.04..=0.4`).
+ */
+paper_caliper_mm?: number, };
+
+export type VolumeSettingsView = { volume_id: number, title: string, subtitle?: string | null, author_line?: string | null, chapter_count: number, node_count: number, toc: TocConfig, layout: LayoutSpec, imposition: ImpositionSpec, paper_caliper_mm: number, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, 
+/**
+ * Precomputed imposition geometry summary so UI controls read engine truth directly.
+ */
+imposition_summary: ImpositionSummary, 
+/**
+ * Signature plan of the compiled book under the current imposition, from the compiled page
+ * count. A PDF project always has one (its source page count is exact); an EPUB volume has
+ * `None` until it is compiled, and callers then fall back to the estimate.
+ */
+compiled_signature_plan?: SignaturePlan | null, 
+/**
+ * Spine thickness for `compiled_signature_plan` at the current paper caliper.
+ */
+compiled_spine_mm?: number | null, 
+/**
+ * The compiled book's diagnostics warnings with the imposition-dependent ones (page range,
+ * custom signatures, spine, oversize) refreshed for the current imposition. Same presence rule
+ * as `compiled_signature_plan`; callers replace their compiled warnings with this list.
+ */
+compiled_warnings?: Array<string> | null, compiled_structured_warnings?: Array<StructuredWarning> | null, };
+
+export type NudgeAction = { node_id: NodeId, title: string, before_trailing_lines: number, leading_delta_pt: number, tracking_em: number, resolved: boolean, };
+
+export type NudgeReport = { dry_run: boolean, volume_id: number, before_pages: number, after_pages: number, before_short_trailing: number, after_short_trailing: number, before_sheets: number, after_sheets: number, actions: Array<NudgeAction>, warnings?: Array<string>, };
+
+export type ChapterMetrics = { node_id: NodeId, title: string, start_page: number, end_page: number, page_span: number, 
+/**
+ * Exact count of body text lines laid out on this chapter's final page.
+ */
+trailing_lines: number, 
+/**
+ * Fraction of body text height filled on this chapter's final page (0.0..=1.0).
+ */
+trailing_fill_ratio: number, };
+
+export type ShortTrailingPage = { node_id: NodeId, title: string, page: number, trailing_lines: number, trailing_fill_ratio: number, };
+
+export type BreakIssueKind = "widow" | "orphan";
+
+export type WidowOrphanIssue = { page: number, kind: BreakIssueKind, snippet: string, };
+
+export type SpecialPageKind = "title_page" | "divider_page" | "end_page";
+
+export type SpecialPageMarker = { kind: SpecialPageKind, page: number, node_id?: NodeId, title: string, };
+
+export type WarningCode = "trim_marks_suppressed" | "pages_scaled_down" | "inner_gutter_narrow" | "outer_margins_narrow" | "missing_glyphs" | "creep_excessive" | "page_range_applied" | "page_range_invalid" | "custom_signatures_mismatch" | "spine_thick" | "collation_marks_dense" | "vertical_writing_fallback" | "static_index_pages" | "line_overflow" | "source_pdf_damaged" | "mixed_page_sizes" | "general";
+
+export type StructuredWarning = { code: WarningCode, message: string, };
+
+export type ErrorCode = "no_project" | "volume_not_found" | "node_not_found" | "asset_not_found" | "empty_volume" | "volume_too_large" | "nothing_to_undo" | "nothing_to_redo" | "unsupported_for_pdf" | "invalid_input" | "import_failed" | "pdf_import_failed" | "typeset_failed" | "impose_failed" | "archive_failed";
+
+export type StructuredError = { code: ErrorCode, message: string, causes?: Array<string>, };
+
+export type BookDiagnostics = { total_pages: number, blank_verso_pages: Array<number>, estimated_spine_mm: number, chapters: Array<ChapterMetrics>, 
+/**
+ * Auto-generated / customizable book chrome pages (Title page, Book/Part dividers, End page).
+ */
+special_pages?: Array<SpecialPageMarker>, 
+/**
+ * Multi-page chapters whose final page has 1..=4 trailing lines.
+ */
+short_trailing_pages: Array<ShortTrailingPage>, 
+/**
+ * Genuine single-line widows and orphans verified across page boundaries.
+ */
+widows_and_orphans: Array<WidowOrphanIssue>, 
+/**
+ * Images with low or critical effective print DPI (< 200 DPI).
+ */
+image_warnings: Array<ImageDiagnostic>, signature_plan: SignaturePlan, 
+/**
+ * If non-zero, the book spills past an exact multiple of full signatures by 1..=4 pages.
+ */
+signature_overflow_pages?: number | null, 
+/**
+ * Actionable layout, font, overflow, and binding-thickness warnings surfaced during compilation.
+ */
+warnings: Array<string>, 
+/**
+ * Machine-readable counterpart to `warnings` with stable `WarningCode` tags.
+ */
+structured_warnings?: Array<StructuredWarning>, };
+
+export type MemoryProfile = "low_memory" | "balanced" | "fast";
+
+export type PreviewFormat = "svg" | "pdf";
+
+export type ChapterPreview = { node_id: NodeId, title: string, format: PreviewFormat, 
+/**
+ * Zero-based starting page offset of this preview window within the chapter.
+ */
+page_offset: number, total_chapter_pages: number, rendered_pages: number, 
+/**
+ * `true` when the chapter has more pages past this window or was truncated to fit preview budgets.
+ */
+truncated: boolean, svgs?: Array<string>, warnings: Array<string>, };
+

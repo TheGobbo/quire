@@ -1,0 +1,1019 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::diagnostics::{
+    BookDiagnostics, WarningCode, analyze_pdf_document, refresh_imposition_diagnostics,
+};
+use crate::error::SessionError;
+use crate::impose::{ImpositionSpec, parse_page_range};
+use crate::model::{Block, ChapterStart, DropCapStyle, NodeId, ProjectSource};
+use crate::structure::{estimate_volume_metrics, unassigned_non_boilerplate_nodes};
+use crate::trace::Stopwatch;
+use crate::typeset::{
+    ChapterPreview, CompileOptions, MemoryProfile, PreviewFormat, compile_book_with_options,
+    preview_chapter_window, preview_divider_page,
+};
+
+use super::{
+    ImpositionPatch, NudgeAction, NudgeReport, QuireSession, TypographyPatch, VolumeSettingsView,
+};
+
+impl QuireSession {
+    pub fn set_typography(
+        &mut self,
+        volume_id: u32,
+        patch: TypographyPatch,
+    ) -> Result<VolumeSettingsView, SessionError> {
+        let sw = Stopwatch::start();
+        let mut snap = None;
+        let mut changed = false;
+        let res = (|| {
+            self.require_editable_work("set_typography")?;
+            {
+                let project = self.project_mut()?;
+                let vol = project
+                    .volume(volume_id)
+                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
+
+                let mut next_title = vol.title.clone();
+                let mut next_subtitle = vol.subtitle.clone();
+                let mut next_author_line = vol.author_line.clone();
+                let mut next_layout = vol.layout.clone();
+                let mut next_toc = vol.toc.clone();
+
+                if let Some(v) = patch.title {
+                    let trimmed = v.trim().to_string();
+                    if trimmed.is_empty() || trimmed.chars().count() > 300 {
+                        return Err(SessionError::InvalidInput(
+                            "volume title must be between 1 and 300 characters".into(),
+                        ));
+                    }
+                    if trimmed.chars().any(|c| c.is_control()) {
+                        return Err(SessionError::InvalidInput(
+                            "volume title must not contain control characters".into(),
+                        ));
+                    }
+                    next_title = trimmed;
+                }
+                if let Some(v) = patch.subtitle {
+                    let cleaned = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                    if let Some(ref s) = cleaned
+                        && (s.chars().count() > 500 || s.chars().any(|c| c.is_control()))
+                    {
+                        return Err(SessionError::InvalidInput(
+                            "volume subtitle must be <= 500 non-control characters".into(),
+                        ));
+                    }
+                    next_subtitle = cleaned;
+                }
+                if let Some(v) = patch.author_line {
+                    let cleaned = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                    if let Some(ref s) = cleaned
+                        && (s.chars().count() > 300 || s.chars().any(|c| c.is_control()))
+                    {
+                        return Err(SessionError::InvalidInput(
+                            "volume author_line must be <= 300 non-control characters".into(),
+                        ));
+                    }
+                    next_author_line = cleaned;
+                }
+
+                if let Some(v) = patch.trim_width_mm {
+                    next_layout.trim_width_mm = v;
+                }
+                if let Some(v) = patch.trim_height_mm {
+                    next_layout.trim_height_mm = v;
+                }
+                if let Some(v) = patch.margin_inner_mm {
+                    next_layout.margin_inner_mm = v;
+                }
+                if let Some(v) = patch.margin_outer_mm {
+                    next_layout.margin_outer_mm = v;
+                }
+                if let Some(v) = patch.margin_top_mm {
+                    next_layout.margin_top_mm = v;
+                }
+                if let Some(v) = patch.margin_bottom_mm {
+                    next_layout.margin_bottom_mm = v;
+                }
+                if let Some(v) = patch.font_family {
+                    next_layout.font_family = v.trim().to_string();
+                }
+                if let Some(v) = patch.font_size_pt {
+                    next_layout.font_size_pt = v;
+                }
+                if let Some(v) = patch.leading_pt {
+                    next_layout.leading_pt = v;
+                }
+                if let Some(v) = patch.indent_em {
+                    next_layout.indent_em = v;
+                }
+                if let Some(v) = patch.text_direction {
+                    next_layout.text_direction = v;
+                }
+                if let Some(v) = patch.page_direction {
+                    next_layout.page_direction = v;
+                }
+                if let Some(v) = patch.chapter_start {
+                    next_layout.chapter_start = v;
+                }
+                if let Some(v) = patch.chapter_break_space_mm {
+                    next_layout.chapter_break_space_mm = v;
+                }
+                if let Some(v) = patch.chapter_top_space_mm {
+                    next_layout.chapter_top_space_mm = v;
+                }
+                if let Some(v) = patch.chapter_heading_style {
+                    next_layout.chapter_heading_style = v;
+                }
+                if let Some(v) = patch.include_title_page {
+                    next_layout.include_title_page = v;
+                }
+                if let Some(v) = patch.justify {
+                    next_layout.justify = v;
+                }
+                if let Some(v) = patch.hyphenate {
+                    next_layout.hyphenate = v;
+                }
+                if let Some(v) = patch.widow_orphan_control {
+                    next_layout.widow_orphan_control = v;
+                }
+                if let Some(v) = patch.running_headers {
+                    next_layout.running_headers = v;
+                }
+                if let Some(v) = patch.folio_position {
+                    next_layout.folio_position = v;
+                }
+                if let Some(v) = patch.include_toc {
+                    next_toc.enabled = v;
+                }
+                if let Some(tp) = patch.toc {
+                    if let Some(e) = tp.enabled {
+                        next_toc.enabled = e;
+                    }
+                    if let Some(t) = tp.title {
+                        next_toc.title = t;
+                    }
+                    if let Some(s) = tp.style {
+                        next_toc.style = s;
+                    }
+                    if let Some(d) = tp.depth {
+                        next_toc.depth = d;
+                    }
+                }
+                if let Some(v) = patch.scene_break_glyph {
+                    next_layout.scene_break_glyph = v;
+                }
+                if let Some(v) = patch.scene_break_asset {
+                    next_layout.scene_break_asset = v;
+                }
+                if let Some(v) = patch.scene_break_height_mm {
+                    next_layout.scene_break_height_mm = v;
+                }
+                if let Some(v) = patch.title_page_asset {
+                    next_layout.title_page_asset = v;
+                }
+                let work = project
+                    .work()
+                    .ok_or(SessionError::UnsupportedForPdf("set_typography"))?;
+                for (nid, maybe_asset) in patch.divider_page_assets {
+                    if work.find_node(nid).is_none() {
+                        return Err(SessionError::NodeNotFound(nid.0));
+                    }
+                    match maybe_asset {
+                        Some(aid) => {
+                            next_layout.divider_page_assets.insert(nid, aid);
+                        }
+                        None => {
+                            next_layout.divider_page_assets.remove(&nid);
+                        }
+                    }
+                }
+                if let Some(v) = patch.include_end_page {
+                    next_layout.include_end_page = v;
+                }
+                if let Some(v) = patch.end_page_title {
+                    next_layout.end_page_title =
+                        v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                }
+                if let Some(v) = patch.end_page_subtitle {
+                    next_layout.end_page_subtitle =
+                        v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                }
+                if let Some(v) = patch.end_page_asset {
+                    next_layout.end_page_asset = v;
+                }
+                if let Some(mut v) = patch.drop_cap {
+                    v.normalize_keys();
+                    if let DropCapStyle::Typographic {
+                        ref mut font_family,
+                        ..
+                    } = v
+                        && let Some(f) = font_family.as_mut()
+                    {
+                        let trimmed = f.trim().to_string();
+                        if trimmed.is_empty() {
+                            *font_family = None;
+                        } else {
+                            *f = trimmed;
+                        }
+                    }
+                    next_layout.drop_cap = v;
+                }
+                if patch.clear_chapter_overrides == Some(true) {
+                    next_layout.chapter_overrides.clear();
+                }
+                for (nid, maybe_ov) in patch.chapter_overrides {
+                    if work.find_node(nid).is_none() {
+                        return Err(SessionError::NodeNotFound(nid.0));
+                    }
+                    match maybe_ov {
+                        Some(ov_patch) => {
+                            let mut merged = next_layout
+                                .chapter_overrides
+                                .get(&nid)
+                                .cloned()
+                                .unwrap_or_default();
+                            if let Some(ld) = ov_patch.leading_delta_pt {
+                                merged.leading_delta_pt = ld;
+                            }
+                            if let Some(tr) = ov_patch.tracking_em {
+                                merged.tracking_em = tr;
+                            }
+                            if let Some(dc) = ov_patch.drop_cap_asset {
+                                merged.drop_cap_asset = dc;
+                            }
+                            let is_noop = merged.leading_delta_pt.abs() < 1e-9
+                                && merged.tracking_em.abs() < 1e-9
+                                && merged.drop_cap_asset.is_none();
+                            if is_noop {
+                                next_layout.chapter_overrides.remove(&nid);
+                            } else {
+                                next_layout.chapter_overrides.insert(nid, merged);
+                            }
+                        }
+                        None => {
+                            next_layout.chapter_overrides.remove(&nid);
+                        }
+                    }
+                }
+                for (nid, maybe_indices) in patch.keep_with_next_blocks {
+                    let Some(node) = work.find_node(nid) else {
+                        return Err(SessionError::NodeNotFound(nid.0));
+                    };
+                    match maybe_indices {
+                        Some(indices) if !indices.is_empty() => {
+                            let mut set = BTreeSet::new();
+                            for idx in indices {
+                                let Some(blk) = node.blocks.get(idx) else {
+                                    return Err(SessionError::InvalidInput(format!(
+                                        "keep_with_next block index {idx} out of bounds for node {} (len {})",
+                                        nid.0,
+                                        node.blocks.len()
+                                    )));
+                                };
+                                if !matches!(
+                                    blk,
+                                    Block::Paragraph(_)
+                                        | Block::Heading { .. }
+                                        | Block::SceneBreak
+                                        | Block::Image { .. }
+                                ) {
+                                    return Err(SessionError::InvalidInput(format!(
+                                        "keep_with_next block index {idx} on node {} must be a paragraph, heading, scene break, or image",
+                                        nid.0
+                                    )));
+                                }
+                                set.insert(idx);
+                            }
+                            next_layout.keep_with_next_blocks.insert(nid, set);
+                        }
+                        _ => {
+                            next_layout.keep_with_next_blocks.remove(&nid);
+                        }
+                    }
+                }
+
+                // Validate candidate settings strictly BEFORE mutating live volume.
+                next_toc.validate().map_err(SessionError::InvalidInput)?;
+                next_layout
+                    .validate(Some(&work.assets), Some(&project.custom_assets))
+                    .map_err(SessionError::InvalidInput)?;
+
+                let will_change = {
+                    let vol_ref = project
+                        .volume(volume_id)
+                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                    let dir_sync = patch.page_direction.is_some()
+                        && vol_ref.imposition.page_direction != next_layout.page_direction;
+                    vol_ref.title != next_title
+                        || vol_ref.subtitle != next_subtitle
+                        || vol_ref.author_line != next_author_line
+                        || vol_ref.layout != next_layout
+                        || vol_ref.toc != next_toc
+                        || dir_sync
+                };
+                if will_change {
+                    snap = Some(super::ProjectSnapshot {
+                        action: "set_typography".into(),
+                        tree: super::TreeSnapshot::Unchanged,
+                        volumes: project.volumes.clone(),
+                        image_overrides: project.image_overrides.clone(),
+                    });
+                    let vol_mut = project
+                        .volume_mut(volume_id)
+                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                    if patch.page_direction.is_some() {
+                        vol_mut.imposition.page_direction = next_layout.page_direction;
+                    }
+                    vol_mut.title = next_title;
+                    vol_mut.subtitle = next_subtitle;
+                    vol_mut.author_line = next_author_line;
+                    vol_mut.layout = next_layout;
+                    vol_mut.toc = next_toc;
+                    changed = true;
+                }
+            }
+
+            if changed {
+                self.compiled_cache.remove(&volume_id);
+            }
+            self.get_volume_settings(volume_id)
+        })();
+        if res.is_ok()
+            && changed
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("set_typography", &sw, res, |v| {
+            format!(
+                "vol={} size={}pt leading={}pt",
+                v.volume_id, v.layout.font_size_pt, v.layout.leading_pt
+            )
+        })
+    }
+
+    pub fn set_imposition(
+        &mut self,
+        volume_id: u32,
+        patch: ImpositionPatch,
+    ) -> Result<VolumeSettingsView, SessionError> {
+        let sw = Stopwatch::start();
+        let mut snap = None;
+        let mut changed = false;
+        let mut invalidate_pdf = false;
+        let res = (|| {
+            let mut updated_imposition: Option<(ImpositionSpec, f64)> = None;
+            let compiled_total_pages = self
+                .project
+                .as_ref()
+                .and_then(|p| p.pdf_source().map(|i| i.page_count))
+                .or_else(|| {
+                    self.compiled_cache
+                        .get(&volume_id)
+                        .map(|c| c.diagnostics.total_pages)
+                });
+            {
+                let project = self.project_mut()?;
+                let vol = project
+                    .volume(volume_id)
+                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                let mut next_imp = vol.imposition.clone();
+                let mut next_caliper = vol.paper_caliper_mm;
+
+                if let Some(v) = patch.sheet_width_mm {
+                    next_imp.sheet_width_mm = v;
+                }
+                if let Some(v) = patch.sheet_height_mm {
+                    next_imp.sheet_height_mm = v;
+                }
+                if let Some(v) = patch.format {
+                    next_imp.format = v;
+                }
+                if let Some(v) = patch.sheets_per_signature {
+                    next_imp.sheets_per_signature = v;
+                }
+                if let Some(v) = patch.balance_signatures {
+                    next_imp.balance_signatures = v;
+                }
+                if let Some(v) = patch.uniform_signatures {
+                    next_imp.uniform_signatures = v;
+                }
+                if let Some(v) = patch.custom_signatures {
+                    next_imp.custom_signatures = v;
+                }
+                if let Some(v) = patch.flip_edge {
+                    next_imp.flip_edge = v;
+                }
+                if let Some(v) = patch.duplex_mode {
+                    next_imp.duplex_mode = v;
+                }
+                if let Some(v) = patch.reverse_manual_backs {
+                    next_imp.reverse_manual_backs = v;
+                }
+                if let Some(v) = patch.creep_mm {
+                    next_imp.creep_mm = v;
+                }
+                if let Some(v) = patch.back_offset_x_mm {
+                    next_imp.back_offset_x_mm = v;
+                }
+                if let Some(v) = patch.back_offset_y_mm {
+                    next_imp.back_offset_y_mm = v;
+                }
+                if let Some(v) = patch.sheet_margin_mm {
+                    next_imp.sheet_margin_mm = v;
+                }
+                if let Some(v) = patch.scaling_mode {
+                    next_imp.scaling_mode = v;
+                }
+                if let Some(v) = patch.page_positioning {
+                    next_imp.page_positioning = v;
+                }
+                if let Some(v) = patch.fold_marks {
+                    next_imp.fold_marks = v;
+                }
+                if let Some(v) = patch.trim_marks {
+                    next_imp.trim_marks = v;
+                }
+                if let Some(v) = patch.collation_marks {
+                    next_imp.collation_marks = v;
+                }
+                if let Some(v) = patch.spine_bounds_marks {
+                    next_imp.spine_bounds_marks = v;
+                }
+                if let Some(v) = patch.mark_tone {
+                    next_imp.mark_tone = v;
+                }
+                if let Some(v) = patch.mark_line_style {
+                    next_imp.mark_line_style = v;
+                }
+                if let Some(sm) = patch.sewing_marks {
+                    if let Some(m) = sm.mode {
+                        next_imp.sewing_marks.mode = m;
+                    }
+                    if let Some(s) = sm.stations {
+                        next_imp.sewing_marks.stations = s;
+                    }
+                    if let Some(mm) = sm.margin_mm {
+                        next_imp.sewing_marks.margin_mm = mm;
+                    }
+                    if let Some(tw) = sm.tape_width_mm {
+                        next_imp.sewing_marks.tape_width_mm = tw;
+                    }
+                    if let Some(st) = sm.style {
+                        next_imp.sewing_marks.style = st;
+                    }
+                }
+                if let Some(v) = patch.page_direction {
+                    next_imp.page_direction = v;
+                }
+                if let Some(v) = patch.blank_placement {
+                    next_imp.blank_placement = v;
+                }
+                if let Some(v) = patch.front_flyleaves {
+                    next_imp.front_flyleaves = v;
+                }
+                if let Some(v) = patch.back_flyleaves {
+                    next_imp.back_flyleaves = v;
+                }
+                if let Some(v) = patch.page_range {
+                    next_imp.page_range = v.and_then(|s| {
+                        let t = s.trim().to_string();
+                        (!t.is_empty()).then_some(t)
+                    });
+                }
+                if let Some(v) = patch.source_rotation {
+                    next_imp.source_rotation = v;
+                }
+                if let Some(v) = patch.paper_caliper_mm {
+                    if !v.is_finite() || !(0.04..=0.4).contains(&v) {
+                        return Err(SessionError::InvalidInput(format!(
+                            "paper_caliper_mm must be between 0.04 and 0.4 mm (got {v})"
+                        )));
+                    }
+                    next_caliper = v;
+                }
+
+                next_imp.validate().map_err(SessionError::InvalidInput)?;
+                if let (Some(raw_range), Some(total_pages)) =
+                    (next_imp.page_range.as_deref(), compiled_total_pages)
+                {
+                    parse_page_range(raw_range, total_pages).map_err(SessionError::InvalidInput)?;
+                }
+
+                let is_pdf = project.is_pdf();
+                let (will_change, layout_dir_sync) = {
+                    let vol_ref = project
+                        .volume(volume_id)
+                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                    let dir_sync = patch.page_direction.is_some()
+                        && vol_ref.layout.page_direction != next_imp.page_direction;
+                    let differs = vol_ref.imposition != next_imp
+                        || (vol_ref.paper_caliper_mm - next_caliper).abs() > 1e-9
+                        || dir_sync;
+                    (differs, dir_sync)
+                };
+                if will_change {
+                    snap = Some(super::ProjectSnapshot {
+                        action: "set_imposition".into(),
+                        tree: super::TreeSnapshot::Unchanged,
+                        volumes: project.volumes.clone(),
+                        image_overrides: project.image_overrides.clone(),
+                    });
+                    let vol_mut = project
+                        .volume_mut(volume_id)
+                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                    if patch.page_direction.is_some() {
+                        vol_mut.layout.page_direction = next_imp.page_direction;
+                    }
+                    vol_mut.imposition = next_imp.clone();
+                    vol_mut.paper_caliper_mm = next_caliper;
+                    changed = true;
+                    invalidate_pdf = layout_dir_sync && !is_pdf;
+                    updated_imposition = Some((next_imp, next_caliper));
+                }
+            }
+
+            if changed {
+                if invalidate_pdf {
+                    self.compiled_cache.remove(&volume_id);
+                } else if let (Some(cached), Some((imp, caliper))) =
+                    (self.compiled_cache.get_mut(&volume_id), updated_imposition)
+                    && let Some(project) = self.project.as_ref()
+                    && let Some(vol) = project.volume(volume_id)
+                {
+                    refresh_imposition_diagnostics(
+                        &mut cached.diagnostics,
+                        &vol.layout,
+                        project.pdf_source(),
+                        &imp,
+                        caliper,
+                    );
+                }
+            }
+            self.get_volume_settings(volume_id)
+        })();
+        if res.is_ok()
+            && changed
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("set_imposition", &sw, res, |v| {
+            format!(
+                "vol={} sig_sheets={} creep={}mm",
+                v.volume_id, v.imposition.sheets_per_signature, v.imposition.creep_mm
+            )
+        })
+    }
+
+    /// Explicit, reversible helper that applies subtle per-chapter `leading_delta_pt` / `tracking_em`
+    /// overrides strictly to chapters flagged with 1–4 line trailing pages, re-compiles to verify
+    /// exact impact, keeps ONLY overrides that actually resolved their chapter, and leaves live
+    /// state completely untouched on `dry_run = true` or compile error.
+    pub fn nudge_trailing_pages(
+        &mut self,
+        volume_id: u32,
+        max_leading_delta_pt: f64,
+        max_tracking_em: f64,
+        dry_run: bool,
+    ) -> Result<NudgeReport, SessionError> {
+        let sw = Stopwatch::start();
+        let mut snap = None;
+        let mut committed_any = false;
+        let res = (|| {
+            self.require_editable_work("nudge_trailing_pages")?;
+            if !max_leading_delta_pt.is_finite() || !(0.0..=3.0).contains(&max_leading_delta_pt) {
+                return Err(SessionError::InvalidInput(format!(
+                    "max_leading_delta_pt must be between 0.0 and 3.0 (got {max_leading_delta_pt})"
+                )));
+            }
+            if !max_tracking_em.is_finite() || !(0.0..=0.05).contains(&max_tracking_em) {
+                return Err(SessionError::InvalidInput(format!(
+                    "max_tracking_em must be between 0.0 and 0.05 (got {max_tracking_em})"
+                )));
+            }
+            let before = self.compile_and_inspect(volume_id)?;
+            let is_same_page = self
+                .project()?
+                .volume(volume_id)
+                .ok_or(SessionError::VolumeNotFound(volume_id))?
+                .layout
+                .chapter_start
+                == ChapterStart::SamePage;
+
+            let max_lead = max_leading_delta_pt.abs().clamp(0.0, 1.2);
+            let max_track = max_tracking_em.abs().clamp(0.0, 0.025);
+
+            // Look up chapter page lengths so long chapters receive a proportionally gentler nudge.
+            let pages_by_chapter: BTreeMap<NodeId, usize> = before
+                .chapters
+                .iter()
+                .map(|c| (c.node_id, c.end_page.saturating_sub(c.start_page) + 1))
+                .collect();
+
+            let mut planned: Vec<(NodeId, String, usize, f64, f64)> = Vec::new();
+            if max_lead > 1e-6 || max_track > 1e-6 {
+                for stp in &before.short_trailing_pages {
+                    let ch_pages = pages_by_chapter
+                        .get(&stp.node_id)
+                        .copied()
+                        .unwrap_or(4)
+                        .max(2) as f64;
+                    let raw_lead = (stp.trailing_lines as f64 * 0.65) / ch_pages;
+                    let (lead_delta, frac) = if max_lead > 1e-6 {
+                        let min_lead = 0.12_f64.min(max_lead);
+                        let needed_lead = raw_lead.clamp(min_lead, max_lead);
+                        let f = (needed_lead / max_lead).clamp(0.25, 1.0);
+                        (-((needed_lead * 100.0).round() / 100.0), f)
+                    } else {
+                        (0.0, (raw_lead / 0.5).clamp(0.25, 1.0))
+                    };
+                    let track_delta = -((max_track * frac * 10000.0).round() / 10000.0);
+                    if lead_delta.abs() > 1e-6 || track_delta.abs() > 1e-6 {
+                        planned.push((
+                            stp.node_id,
+                            stp.title.clone(),
+                            stp.trailing_lines,
+                            lead_delta,
+                            track_delta,
+                        ));
+                    }
+                }
+            }
+
+            if planned.is_empty() {
+                return Ok(NudgeReport {
+                    dry_run,
+                    volume_id,
+                    before_pages: before.total_pages,
+                    after_pages: before.total_pages,
+                    before_short_trailing: before.short_trailing_pages.len(),
+                    after_short_trailing: before.short_trailing_pages.len(),
+                    before_sheets: before.signature_plan.total_sheets,
+                    after_sheets: before.signature_plan.total_sheets,
+                    actions: Vec::new(),
+                    warnings: Vec::new(),
+                });
+            }
+
+            let compiled_candidate = {
+                let project = self.project()?;
+                let mut candidate_vol = project
+                    .volume(volume_id)
+                    .ok_or(SessionError::VolumeNotFound(volume_id))?
+                    .clone();
+                for &(nid, _, _, ld, td) in &planned {
+                    let entry = candidate_vol
+                        .layout
+                        .chapter_overrides
+                        .entry(nid)
+                        .or_default();
+                    entry.leading_delta_pt = ld;
+                    entry.tracking_em = td;
+                }
+                let (_, _, max_actual_pages_override) = self.effective_compile_limits();
+                let work = project
+                    .work()
+                    .ok_or(SessionError::UnsupportedForPdf("nudge_trailing_pages"))?;
+                let continued = project.containers_continued_in(volume_id);
+                compile_book_with_options(
+                    work,
+                    &candidate_vol,
+                    &self.fonts,
+                    &project.custom_assets,
+                    &project.image_overrides,
+                    &candidate_vol.imposition,
+                    &CompileOptions {
+                        library: &self.library,
+                        memory_profile: self.memory_profile,
+                        max_actual_pages_override,
+                        continued_containers: &continued,
+                    },
+                )?
+            };
+
+            let after_pass1 = compiled_candidate.diagnostics.clone();
+            let remaining_ids: std::collections::HashSet<NodeId> = after_pass1
+                .short_trailing_pages
+                .iter()
+                .map(|s| s.node_id)
+                .collect();
+
+            let mut actions: Vec<NudgeAction> = planned
+                .iter()
+                .map(|(nid, title, lines, ld, td)| NudgeAction {
+                    node_id: *nid,
+                    title: title.clone(),
+                    before_trailing_lines: *lines,
+                    leading_delta_pt: *ld,
+                    tracking_em: *td,
+                    resolved: !remaining_ids.contains(nid),
+                })
+                .collect();
+
+            let mut warnings = Vec::new();
+            // Under `chapter_start = same_page`, tightening earlier chapters reflows downstream chapters
+            // and can create as many new short pages as it removes. Guard against non-improving churn.
+            let same_page_no_net_gain = is_same_page
+                && after_pass1.short_trailing_pages.len() >= before.short_trailing_pages.len();
+            if same_page_no_net_gain {
+                warnings.push(format!(
+                    "chapter_start is 'same_page' and nudging did not reduce total short trailing pages ({} -> {}); skipped committing overrides to avoid reshuffling downstream chapters",
+                    before.short_trailing_pages.len(),
+                    after_pass1.short_trailing_pages.len()
+                ));
+                for act in &mut actions {
+                    act.resolved = false;
+                }
+            }
+
+            let resolved_actions: Vec<&NudgeAction> =
+                actions.iter().filter(|a| a.resolved).collect();
+            let had_unresolved = resolved_actions.len() < actions.len();
+
+            // Commit ONLY overrides that actually resolved a short trailing page (never leave useless no-op overrides).
+            let final_after = if !dry_run {
+                if !resolved_actions.is_empty() {
+                    snap = self.capture_meta_snapshot("nudge_trailing_pages");
+                    let project = self.project_mut()?;
+                    let vol = project
+                        .volume_mut(volume_id)
+                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                    for act in &resolved_actions {
+                        let entry = vol.layout.chapter_overrides.entry(act.node_id).or_default();
+                        entry.leading_delta_pt = act.leading_delta_pt;
+                        entry.tracking_em = act.tracking_em;
+                    }
+                    committed_any = true;
+                    if had_unresolved {
+                        self.compiled_cache.remove(&volume_id);
+                        self.compile_and_inspect(volume_id)?
+                    } else {
+                        self.compiled_cache.insert(volume_id, compiled_candidate);
+                        after_pass1
+                    }
+                } else {
+                    before.clone()
+                }
+            } else if same_page_no_net_gain {
+                before.clone()
+            } else {
+                after_pass1
+            };
+
+            Ok(NudgeReport {
+                dry_run,
+                volume_id,
+                before_pages: before.total_pages,
+                after_pages: final_after.total_pages,
+                before_short_trailing: before.short_trailing_pages.len(),
+                after_short_trailing: final_after.short_trailing_pages.len(),
+                before_sheets: before.signature_plan.total_sheets,
+                after_sheets: final_after.signature_plan.total_sheets,
+                actions,
+                warnings,
+            })
+        })();
+        if res.is_ok() {
+            if !dry_run
+                && committed_any
+                && let Some(s) = snap
+            {
+                self.push_snapshot(s);
+            }
+        } else if committed_any
+            && let Some(s) = snap
+            && let Some(project) = self.project.as_mut()
+        {
+            project.volumes = s.volumes;
+            self.compiled_cache.remove(&volume_id);
+        }
+        self.record_result("nudge_trailing_pages", &sw, res, |r| {
+            format!(
+                "vol={volume_id} dry_run={dry_run} pages={}->{} short={}->{}",
+                r.before_pages, r.after_pages, r.before_short_trailing, r.after_short_trailing
+            )
+        })
+    }
+
+    /// Fast single-chapter preview (default 1st chapter of `volume_id`, up to `max_pages` pages)
+    /// rendered with the active volume's exact layout settings for rapid visual iteration.
+    pub fn preview_chapter(
+        &mut self,
+        volume_id: u32,
+        node_id: Option<NodeId>,
+        max_pages: usize,
+        format: PreviewFormat,
+    ) -> Result<ChapterPreview, SessionError> {
+        self.preview_chapter_window(volume_id, node_id, max_pages, 0, false, format)
+    }
+
+    /// Sliding-window single-chapter preview starting at 0-based `page_offset`.
+    /// When `allow_unassigned` is `true`, excluded/boilerplate chapters can also be previewed
+    /// using `volume_id`'s typography settings.
+    pub fn preview_chapter_window(
+        &mut self,
+        volume_id: u32,
+        node_id: Option<NodeId>,
+        max_pages: usize,
+        page_offset: usize,
+        allow_unassigned: bool,
+        format: PreviewFormat,
+    ) -> Result<ChapterPreview, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            self.require_editable_work("preview_chapter")?;
+            if !(1..=20).contains(&max_pages) {
+                return Err(SessionError::InvalidInput(format!(
+                    "max_pages must be between 1 and 20 (got {max_pages})"
+                )));
+            }
+            let project = self.project()?;
+            let work = project
+                .work()
+                .ok_or(SessionError::UnsupportedForPdf("preview_chapter"))?;
+            let vol = project
+                .volume(volume_id)
+                .ok_or(SessionError::VolumeNotFound(volume_id))?;
+            let vol_expanded = work
+                .expand_node_ids(&vol.node_ids)
+                .map_err(SessionError::InvalidInput)?;
+            let container = node_id.and_then(|id| {
+                work.find_node(id)
+                    .filter(|n| !n.children.is_empty() && n.blocks.is_empty())
+                    .map(|n| (id, n))
+            });
+            // A container continued from an earlier book prints no divider here (compile
+            // suppresses it), so its first chapter in this book is previewed instead.
+            let mut continued_leaf = None;
+            if let Some((id, raw_node)) = container {
+                let expanded = work
+                    .expand_node_ids(&[id])
+                    .map_err(SessionError::InvalidInput)?;
+                if project.containers_continued_in(volume_id).contains(&id) {
+                    continued_leaf = expanded
+                        .iter()
+                        .copied()
+                        .find(|leaf| vol_expanded.contains(leaf));
+                }
+                if continued_leaf.is_none() {
+                    if !allow_unassigned && !expanded.iter().any(|leaf| vol_expanded.contains(leaf))
+                    {
+                        return Err(SessionError::InvalidInput(format!(
+                            "node {} is not assigned to physical volume {volume_id}",
+                            id.0
+                        )));
+                    }
+                    let preview = preview_divider_page(
+                        work,
+                        vol,
+                        raw_node,
+                        &self.fonts,
+                        &self.library,
+                        &project.custom_assets,
+                        &project.image_overrides,
+                        format,
+                        self.memory_profile,
+                    )?;
+                    return Ok(preview);
+                }
+            }
+            let target_id = match continued_leaf.or(node_id) {
+                Some(id) => {
+                    let expanded = work
+                        .expand_node_ids(&[id])
+                        .map_err(SessionError::InvalidInput)?;
+                    let first = *expanded.first().ok_or(SessionError::NodeNotFound(id.0))?;
+                    if !allow_unassigned && !vol_expanded.contains(&first) {
+                        return Err(SessionError::InvalidInput(format!(
+                            "node {} is not assigned to physical volume {volume_id}",
+                            id.0
+                        )));
+                    }
+                    first
+                }
+                None => *vol_expanded
+                    .first()
+                    .ok_or(SessionError::EmptyVolume(volume_id))?,
+            };
+            let node = work
+                .find_node(target_id)
+                .ok_or(SessionError::NodeNotFound(target_id.0))?;
+
+            let preview = preview_chapter_window(
+                work,
+                vol,
+                node,
+                &self.fonts,
+                &self.library,
+                &project.custom_assets,
+                &project.image_overrides,
+                max_pages,
+                page_offset,
+                format,
+                self.memory_profile,
+            )?;
+            Ok(preview)
+        })();
+        self.record_result("preview_chapter", &sw, res, |p| {
+            format!(
+                "vol={volume_id} node={} offset={} format={:?} pages={}/{}",
+                p.node_id.0, p.page_offset, p.format, p.rendered_pages, p.total_chapter_pages
+            )
+        })
+    }
+
+    pub fn compile_and_inspect(&mut self, volume_id: u32) -> Result<BookDiagnostics, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            let (max_words, max_pages, max_actual_pages_override) = self.effective_compile_limits();
+            let project = self.project.as_ref().ok_or(SessionError::NoProject)?;
+            let vol = project
+                .volume(volume_id)
+                .ok_or(SessionError::VolumeNotFound(volume_id))?;
+
+            vol.imposition
+                .validate()
+                .map_err(SessionError::InvalidInput)?;
+
+            let work = match &project.source {
+                ProjectSource::PreTypesetPdf(pdf) => {
+                    return Ok(analyze_pdf_document(
+                        &pdf.info,
+                        vol,
+                        &vol.imposition,
+                        &pdf.import_warnings,
+                    ));
+                }
+                ProjectSource::Literary(w) => w,
+            };
+
+            vol.layout
+                .validate(Some(&work.assets), Some(&project.custom_assets))
+                .map_err(SessionError::InvalidInput)?;
+            vol.toc.validate().map_err(SessionError::InvalidInput)?;
+
+            // Pre-compile memory/size guardrail using the exact same volume estimator as `inspect_structure`
+            // so compiling an unsplit 2.7M-word webnovel or pathological trim/font returns an actionable error.
+            let (total_words, est_pages_rounded, _, _) = estimate_volume_metrics(work, vol, 1.0);
+            if total_words > max_words || est_pages_rounded > max_pages {
+                return Err(SessionError::VolumeTooLarge {
+                    volume_id,
+                    words: total_words,
+                    estimated_pages: est_pages_rounded,
+                    max_words,
+                    max_pages,
+                });
+            }
+
+            if self.memory_profile == MemoryProfile::LowMemory {
+                // Keep at most the active volume's compiled PDF in memory under LowMemory mode.
+                self.compiled_cache.clear();
+            }
+
+            let continued = project.containers_continued_in(volume_id);
+            let mut compiled = compile_book_with_options(
+                work,
+                vol,
+                &self.fonts,
+                &project.custom_assets,
+                &project.image_overrides,
+                &vol.imposition,
+                &CompileOptions {
+                    library: &self.library,
+                    memory_profile: self.memory_profile,
+                    max_actual_pages_override,
+                    continued_containers: &continued,
+                },
+            )?;
+
+            let unassigned = unassigned_non_boilerplate_nodes(project);
+            if !unassigned.is_empty() {
+                let sample: Vec<String> = unassigned.iter().take(5).map(u32::to_string).collect();
+                compiled.diagnostics.push_warning(
+                    WarningCode::General,
+                    format!(
+                        "{} non-boilerplate chapter(s) are not assigned to any physical volume (e.g. node_id: {})",
+                        unassigned.len(),
+                        sample.join(", ")
+                    ),
+                );
+            }
+
+            let diag = compiled.diagnostics.clone();
+            self.compiled_cache.insert(volume_id, compiled);
+            Ok(diag)
+        })();
+        self.record_result("compile_book", &sw, res, |d| {
+            format!(
+                "vol={volume_id} pages={} sheets={} blank_versos={} short_trailing={} widows={}",
+                d.total_pages,
+                d.signature_plan.total_sheets,
+                d.blank_verso_pages.len(),
+                d.short_trailing_pages.len(),
+                d.widows_and_orphans.len()
+            )
+        })
+    }
+}

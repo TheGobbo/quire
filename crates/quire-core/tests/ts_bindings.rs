@@ -1,0 +1,182 @@
+#![cfg(feature = "ts-rs")]
+
+use std::fs;
+use std::path::PathBuf;
+
+use ts_rs::{Config, TS};
+
+use quire_core::diagnostics::{
+    BookDiagnostics, BreakIssueKind, ChapterMetrics, ShortTrailingPage, SpecialPageKind,
+    SpecialPageMarker, StructuredWarning, WarningCode, WidowOrphanIssue,
+};
+use quire_core::edit::{
+    BoilerplateCandidate, ChapterView, DiffSegment, EditBlockResult, NodeMatchCount,
+    NodeTypographyCount, ReadableBlock, ReplaceReport, SampleWindow, SmartRule,
+    TypographyCleanReport, TypographyDiffSample,
+};
+use quire_core::error::{ErrorCode, StructuredError};
+use quire_core::images::{DpiSeverity, ImageDiagnostic};
+use quire_core::impose::{
+    BlankPlacement, DuplexMode, FeedToken, FeedTokenKind, FlipEdge, ImpositionFormat,
+    ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSpec, ImpositionSummary, MarkBox,
+    MarkLine, MarkLineStyle, MarkTone, PagePositioning, PlacedCellGeometry, ScalingMode,
+    SewingMarkStyle, SewingMarksMode, SewingMarksSpec, SheetGeometry, SheetMarksGeometry,
+    SignaturePlan, SourceRotation, SourceTurnSuggestion,
+};
+use quire_core::model::{
+    AssetId, ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, FolioPosition,
+    ImagePlacement, ImageSpec, ImageSpecPatch, LayoutSpec, NodeId, NodeKind, PageDirection,
+    PdfSourceInfo, ProjectCapabilities, SourceKind, SourceWritingMode, TextDirection, TocConfig,
+    TocStyle,
+};
+use quire_core::session::{
+    ChapterOverridePatch, ImpositionPatch, NodeSummary, NudgeAction, NudgeReport, RedoReport,
+    SewingMarksPatch, StructureReport, TocPatch, TypographyPatch, UndoReport, VolumeSettingsView,
+};
+use quire_core::structure::{PhysicalSplitSpec, VolumeEstimate};
+use quire_core::typeset::{ChapterPreview, MemoryProfile, PreviewFormat};
+
+fn export_decl<T: TS>(cfg: &Config, out: &mut String) {
+    let decl = T::decl(cfg);
+    out.push_str("export ");
+    out.push_str(&decl);
+    if !decl.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push('\n');
+}
+
+fn render_core_ts() -> String {
+    let cfg = Config::default().with_large_int("number");
+    let mut out = String::from(
+        "// This file is auto-generated from Rust types in `crates/quire-core` via `ts-rs`.\n\
+         // Do not edit manually; run `make ts-bindings` to regenerate.\n\n",
+    );
+
+    // Core identifiers & source model
+    export_decl::<NodeId>(&cfg, &mut out);
+    export_decl::<AssetId>(&cfg, &mut out);
+    export_decl::<SourceKind>(&cfg, &mut out);
+    export_decl::<ProjectCapabilities>(&cfg, &mut out);
+    export_decl::<PdfSourceInfo>(&cfg, &mut out);
+    export_decl::<NodeKind>(&cfg, &mut out);
+
+    // Layout & typography specs
+    export_decl::<PageDirection>(&cfg, &mut out);
+    export_decl::<TextDirection>(&cfg, &mut out);
+    export_decl::<SourceWritingMode>(&cfg, &mut out);
+    export_decl::<ChapterStart>(&cfg, &mut out);
+    export_decl::<ChapterHeadingStyle>(&cfg, &mut out);
+    export_decl::<FolioPosition>(&cfg, &mut out);
+    export_decl::<TocStyle>(&cfg, &mut out);
+    export_decl::<TocConfig>(&cfg, &mut out);
+    export_decl::<DropCapStyle>(&cfg, &mut out);
+    export_decl::<ChapterOverride>(&cfg, &mut out);
+    export_decl::<ImagePlacement>(&cfg, &mut out);
+    export_decl::<ImageSpec>(&cfg, &mut out);
+    export_decl::<ImageSpecPatch>(&cfg, &mut out);
+    export_decl::<LayoutSpec>(&cfg, &mut out);
+
+    // Imposition specs & preview geometry
+    export_decl::<ImpositionFormat>(&cfg, &mut out);
+    export_decl::<FlipEdge>(&cfg, &mut out);
+    export_decl::<DuplexMode>(&cfg, &mut out);
+    export_decl::<ScalingMode>(&cfg, &mut out);
+    export_decl::<PagePositioning>(&cfg, &mut out);
+    export_decl::<MarkTone>(&cfg, &mut out);
+    export_decl::<MarkLineStyle>(&cfg, &mut out);
+    export_decl::<SewingMarkStyle>(&cfg, &mut out);
+    export_decl::<SewingMarksMode>(&cfg, &mut out);
+    export_decl::<SewingMarksSpec>(&cfg, &mut out);
+    export_decl::<BlankPlacement>(&cfg, &mut out);
+    export_decl::<SourceRotation>(&cfg, &mut out);
+    export_decl::<ImpositionSpec>(&cfg, &mut out);
+    export_decl::<SignaturePlan>(&cfg, &mut out);
+    export_decl::<MarkLine>(&cfg, &mut out);
+    export_decl::<MarkBox>(&cfg, &mut out);
+    export_decl::<SheetMarksGeometry>(&cfg, &mut out);
+    export_decl::<PlacedCellGeometry>(&cfg, &mut out);
+    export_decl::<SheetGeometry>(&cfg, &mut out);
+    export_decl::<FeedTokenKind>(&cfg, &mut out);
+    export_decl::<FeedToken>(&cfg, &mut out);
+    export_decl::<SourceTurnSuggestion>(&cfg, &mut out);
+    export_decl::<ImpositionSummary>(&cfg, &mut out);
+    export_decl::<ImpositionPreviewQuery>(&cfg, &mut out);
+    export_decl::<ImpositionPreviewResult>(&cfg, &mut out);
+
+    // Structure, editing, smart typography & image diagnostics
+    export_decl::<PhysicalSplitSpec>(&cfg, &mut out);
+    export_decl::<VolumeEstimate>(&cfg, &mut out);
+    export_decl::<BoilerplateCandidate>(&cfg, &mut out);
+    export_decl::<NodeSummary>(&cfg, &mut out);
+    export_decl::<StructureReport>(&cfg, &mut out);
+    export_decl::<ReadableBlock>(&cfg, &mut out);
+    export_decl::<ChapterView>(&cfg, &mut out);
+    export_decl::<EditBlockResult>(&cfg, &mut out);
+    export_decl::<SmartRule>(&cfg, &mut out);
+    export_decl::<SampleWindow>(&cfg, &mut out);
+    export_decl::<DiffSegment>(&cfg, &mut out);
+    export_decl::<TypographyDiffSample>(&cfg, &mut out);
+    export_decl::<NodeMatchCount>(&cfg, &mut out);
+    export_decl::<ReplaceReport>(&cfg, &mut out);
+    export_decl::<NodeTypographyCount>(&cfg, &mut out);
+    export_decl::<TypographyCleanReport>(&cfg, &mut out);
+    export_decl::<UndoReport>(&cfg, &mut out);
+    export_decl::<RedoReport>(&cfg, &mut out);
+    export_decl::<DpiSeverity>(&cfg, &mut out);
+    export_decl::<ImageDiagnostic>(&cfg, &mut out);
+
+    // Patches & session views
+    export_decl::<TocPatch>(&cfg, &mut out);
+    export_decl::<ChapterOverridePatch>(&cfg, &mut out);
+    export_decl::<TypographyPatch>(&cfg, &mut out);
+    export_decl::<SewingMarksPatch>(&cfg, &mut out);
+    export_decl::<ImpositionPatch>(&cfg, &mut out);
+    export_decl::<VolumeSettingsView>(&cfg, &mut out);
+    export_decl::<NudgeAction>(&cfg, &mut out);
+    export_decl::<NudgeReport>(&cfg, &mut out);
+
+    // Diagnostics, errors & typesetting
+    export_decl::<ChapterMetrics>(&cfg, &mut out);
+    export_decl::<ShortTrailingPage>(&cfg, &mut out);
+    export_decl::<BreakIssueKind>(&cfg, &mut out);
+    export_decl::<WidowOrphanIssue>(&cfg, &mut out);
+    export_decl::<SpecialPageKind>(&cfg, &mut out);
+    export_decl::<SpecialPageMarker>(&cfg, &mut out);
+    export_decl::<WarningCode>(&cfg, &mut out);
+    export_decl::<StructuredWarning>(&cfg, &mut out);
+    export_decl::<ErrorCode>(&cfg, &mut out);
+    export_decl::<StructuredError>(&cfg, &mut out);
+    export_decl::<BookDiagnostics>(&cfg, &mut out);
+    export_decl::<MemoryProfile>(&cfg, &mut out);
+    export_decl::<PreviewFormat>(&cfg, &mut out);
+    export_decl::<ChapterPreview>(&cfg, &mut out);
+
+    out
+}
+
+#[test]
+fn ts_bindings_are_up_to_date() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let target = manifest_dir.join("../../web/src/client/generated/core.ts");
+    let generated = render_core_ts();
+
+    if std::env::var("QUIRE_UPDATE_TS_BINDINGS").as_deref() == Ok("1") {
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).expect("create web/src/client/generated");
+        }
+        fs::write(&target, &generated).expect("write web/src/client/generated/core.ts");
+        return;
+    }
+
+    let existing = fs::read_to_string(&target).unwrap_or_else(|e| {
+        panic!(
+            "failed to read {}: {e}. Run `make ts-bindings` to generate TypeScript contracts.",
+            target.display()
+        )
+    });
+    assert_eq!(
+        existing, generated,
+        "web/src/client/generated/core.ts is out of date with crates/quire-core; run `make ts-bindings`"
+    );
+}

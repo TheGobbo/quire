@@ -160,7 +160,8 @@ fn archive_collision_free_keys_missing_asset_rejection_and_deterministic_pdf() {
     let restored = import_project_archive(&zip_bytes).expect("import must restore both assets");
     assert_eq!(
         restored
-            .work
+            .work()
+            .unwrap()
             .assets
             .get(&AssetId("images/a.png".into()))
             .unwrap()
@@ -169,7 +170,8 @@ fn archive_collision_free_keys_missing_asset_rejection_and_deterministic_pdf() {
     );
     assert_eq!(
         restored
-            .work
+            .work()
+            .unwrap()
             .assets
             .get(&AssetId("images_a.png".into()))
             .unwrap()
@@ -178,12 +180,18 @@ fn archive_collision_free_keys_missing_asset_rejection_and_deterministic_pdf() {
     );
 
     // Missing asset blob in manifest must return Err, never silently zero-fill.
+    let manifest = {
+        let mut zr = zip::ZipArchive::new(Cursor::new(&zip_bytes)).unwrap();
+        let mut f = zr.by_name("project.json").unwrap();
+        let mut buf = Vec::new();
+        std::io::Read::read_to_end(&mut f, &mut buf).unwrap();
+        buf
+    };
     let mut cursor = Cursor::new(Vec::new());
     {
         let mut zw = zip::ZipWriter::new(&mut cursor);
         zw.start_file("project.json", zip::write::SimpleFileOptions::default())
             .unwrap();
-        let manifest = serde_json::to_vec(&project).unwrap();
         std::io::Write::write_all(&mut zw, &manifest).unwrap();
         zw.finish().unwrap();
     }

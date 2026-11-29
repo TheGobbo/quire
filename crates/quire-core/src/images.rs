@@ -9,6 +9,7 @@ use crate::model::{Asset, AssetId, ImagePlacement, ImageSpec, LayoutSpec};
 const MM_PER_INCH: f64 = 25.4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum DpiSeverity {
     Ok,
@@ -17,11 +18,14 @@ pub enum DpiSeverity {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct ImageDiagnostic {
     pub asset_id: AssetId,
     pub mime: String,
     pub size_bytes: usize,
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub width_px: Option<u32>,
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub height_px: Option<u32>,
     pub placement: ImagePlacement,
     pub grayscale: bool,
@@ -30,9 +34,12 @@ pub struct ImageDiagnostic {
     pub width_percent: f64,
     pub cap_to_natural_size: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub caption_override: Option<String>,
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub effective_dpi: Option<f64>,
     pub severity: DpiSeverity,
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub note: Option<String>,
 }
 

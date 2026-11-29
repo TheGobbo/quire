@@ -1910,10 +1910,10 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
     let vol_nodes: Vec<&LiteraryNode> = proj.volumes[0]
         .node_ids
         .iter()
-        .filter_map(|&id| proj.work.find_node(id))
+        .filter_map(|&id| proj.work().unwrap().find_node(id))
         .collect();
     let generated_markup = quire_core::typeset::generate_typst_source(
-        &proj.work,
+        proj.work().unwrap(),
         &proj.volumes[0],
         &vol_nodes,
         &std::collections::HashMap::new(),
@@ -2128,11 +2128,12 @@ fn custom_pages_ornament_height_toc_bold_and_scene_break_sticky() {
     let proj = session.project().unwrap();
     let vol = proj.volume(1).unwrap();
     let nodes: Vec<&LiteraryNode> = proj
-        .work
+        .work()
+        .unwrap()
         .expand_node_ids(&vol.node_ids)
         .unwrap()
         .into_iter()
-        .filter_map(|id| proj.work.find_node(id))
+        .filter_map(|id| proj.work().unwrap().find_node(id))
         .collect();
     let mut prepared = std::collections::HashMap::new();
     prepared.insert(
@@ -2144,7 +2145,7 @@ fn custom_pages_ornament_height_toc_bold_and_scene_break_sticky() {
         },
     );
     let typst_src = quire_core::typeset::generate_typst_source(
-        &proj.work,
+        proj.work().unwrap(),
         vol,
         &nodes,
         &prepared,
@@ -2386,7 +2387,7 @@ fn image_keep_with_next_is_sticky_and_moves_with_following_paragraph() {
         .expect("keep_with_next accepts an image block");
     let proj = session.project().unwrap();
     let vol = proj.volume(1).unwrap();
-    let nodes: Vec<&LiteraryNode> = vec![proj.work.find_node(NodeId(1)).unwrap()];
+    let nodes: Vec<&LiteraryNode> = vec![proj.work().unwrap().find_node(NodeId(1)).unwrap()];
     let mut prepared = std::collections::HashMap::new();
     prepared.insert(
         AssetId("fig".into()),
@@ -2397,7 +2398,7 @@ fn image_keep_with_next_is_sticky_and_moves_with_following_paragraph() {
         },
     );
     let src = quire_core::typeset::generate_typst_source(
-        &proj.work,
+        proj.work().unwrap(),
         vol,
         &nodes,
         &prepared,
@@ -2418,7 +2419,7 @@ fn image_keep_with_next_is_sticky_and_moves_with_following_paragraph() {
         },
     );
     let plate_src = quire_core::typeset::generate_typst_source(
-        &proj.work,
+        proj.work().unwrap(),
         vol,
         &nodes,
         &prepared,

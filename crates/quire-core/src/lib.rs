@@ -1,4 +1,5 @@
 pub mod archive;
+pub mod command;
 pub mod diagnostics;
 pub mod edit;
 pub mod error;
@@ -6,6 +7,7 @@ pub mod images;
 pub mod importer;
 pub mod impose;
 pub mod model;
+pub mod pdf;
 pub mod session;
 pub mod structure;
 pub mod trace;
