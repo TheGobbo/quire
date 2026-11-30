@@ -186,7 +186,12 @@ export function StructureTab() {
 
   return (
     <>
-      <QToolbar ariaLabel={t('ribbon.tab.structure')} testId="ribbon-panel-structure">
+      <QToolbar
+        ariaLabel={t('ribbon.tab.structure')}
+        testId="ribbon-panel-structure"
+        scrollLeftLabel={t('ribbon.scrollLeft')}
+        scrollRightLabel={t('ribbon.scrollRight')}
+      >
         <QToolbarGroup label={t('structure.group.splits')} disabled={!hasProject}>
           <QButton
             variant="ribbon"

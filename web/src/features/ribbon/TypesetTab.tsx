@@ -68,7 +68,12 @@ export function TypesetTab() {
 
   return (
     <>
-      <QToolbar ariaLabel={t('ribbon.tab.typeset')} testId="ribbon-panel-typeset">
+      <QToolbar
+        ariaLabel={t('ribbon.tab.typeset')}
+        testId="ribbon-panel-typeset"
+        scrollLeftLabel={t('ribbon.scrollLeft')}
+        scrollRightLabel={t('ribbon.scrollRight')}
+      >
         <QToolbarGroup label={t('typeset.group.page')} disabled={disabled}>
           <div className={styles.ribbonCol}>
             <QSelect

@@ -9,7 +9,6 @@ Priority fixes and verified defects, ordered by severity.
 ### High
 
 - **No dirty-change guards in dialogs, and inconsistent keep-vs-discard exits.** In `typeset-craft-dialog`, `impose-options-dialog`, and `signatures-dialog`, X / Close / `Tab`+Escape / `Enter`+Escape keep edited numeric values while a backdrop click or focused Escape silently discards them. Apply/Save text-field dialogs (Page Design subtitle on "Done"/X/Escape, Images caption on Close/Escape, custom signatures, Assets craft ID, Rename, Group, Auto Split, Explicit Splits) silently drop unsaved input on every exit with no prompt.
-- **Top bar ribbon tabs overlap controls and steal clicks at narrow widths.** At `760x700` across both runtimes and locales, ribbon tabs cover `toggle-left-pane`, `btn-undo`, `btn-redo`, and (Native pt-BR) `btn-close-book-home` so clicking Undo or the nav toggle switches ribbon tabs instead, while `btn-settings` clips past the right viewport edge. At `1024x768` Native pt-BR, `btn-redo` overlaps `ribbon-tab-file` by 2 px and the book title truncates to a few characters. Extend `web/e2e/13-ribbon-layout.spec.ts` to cover narrow viewports.
 
 ### Medium
 
@@ -21,7 +20,6 @@ Priority fixes and verified defects, ordered by severity.
 - **Warning counts and DPI threshold copy disagree across UI surfaces.** The status bar includes image DPI items in `"3 warnings"` while Inspector's `"Warnings (0)"` tab says `"No warnings"` (listing them under `"Image DPI (3)"`). A 150 DPI image is described with conflicting thresholds across Inspector (`300 DPI recommended`), Illustrations (`150-199 DPI; 200+ DPI recommended`, plus two different borderline strings), and Reading PDF preflight (`Low DPI`).
 - **Guided Tour card covers live previews in Book Options, Impose Options, and Illustrations.** On steps 4 to 6 (`1366x768` and `1024x768`), the bottom-right tour card overlaps `[data-agent-watch]` previews (`typeset-craft-dialog`, `impose-options-dialog`, `images-dialog`), hiding the TOC preview/Title Page chip, cutting the Impose summary chip, and covering the Illustrations DPI hint at 1024.
 - **Zooming Spread view on single page 1 frames the empty verso slot and pushes page 1 off-screen.** Pressing Zoom in 3 to 4 times on page 1 leaves only ~2% of page 1 visible at the right edge (double spreads like pages 2-3 zoom cleanly).
-- **Impose Options pt-BR label overflows into the next column at `1024x768`.** `"Sequência de cadernos personalizada"` (`scrollWidth: 224`, `clientWidth: 206`) runs into `"Intervalo de páginas da origem"`.
 - **Text below WCAG AA (4.5:1) across several tokens in Light and Dark themes.** Light muted `rgb(120,110,98)` (tree word counts 3.69-4.32, Book Options "Live Preview" 3.84, split/group pickers 3.81, diff/signature labels 4.47, Smart Typography count 4.32); Dark accent `rgb(224,122,85)` on tinted badges/pills (3.98-4.41); Amber warning `rgb(148,86,11)` (`status-warnings` 4.38, `image-dpi-*` 4.07-4.27); Dark muted `rgb(150,139,125)` (3.91-4.11).
 - **Custom Pages closes Book Options immediately instead of returning to it.** Clicking `book-options-customize-pages` calls `setBookOptionsOpen(false)` (`BookOptionsDialog.tsx:515`), so pressing Escape or Done in Page Design drops back to the canvas instead of Book Options.
 - **Smart Typography rule subsets and touching quotes.** When quote marks touch (`'''`, `"'`) or a quote touches a URL, a run with only some rules ticked can give a different result than a run with all rules. A fix changes the all-rules output, so it needs new expected results in `crates/quire-core/src/edit.rs` tests.
@@ -30,7 +28,6 @@ Priority fixes and verified defects, ordered by severity.
 
 ### Low
 
-- **Pinned Build group overlaps ribbon controls at `760x700` until scrolled.** `btn-more-typeset-options` overlaps `ribbon-compile-book` (33 px, also hiding Justify/Hyphenate/Widow guard labels) and `ribbon-signatures-map` overlaps `ribbon-calibration-btn`, with no visible horizontal scroll cue.
 - **Typed numeric values silently snap to step.** Typing `41` in Book Options `input-chapter-top-space` (`step={2}`) stores `42` with no feedback.
 - **Developer jargon in bookbinder-facing copy.** Labels and toasts say `"Edit Literary Node"`, `"Node title"`, `"Node kind"`, `"Updated literary node"` (pt-BR `"Editar nó literário"`), and `"Smart typography updated 3 block(s) and 0 title(s)"`.
 - **Download page brand, version pill parity, and back button copy.** Header shows plain `"Quire"` text without the logo; Local Native omits the version pill shown on WASM; arriving from `/` still labels the main button `"Back to Studio"`.

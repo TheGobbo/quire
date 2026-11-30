@@ -54,6 +54,8 @@
   "ribbon.collapse": "Collapse ribbon",
   "ribbon.pdfOnlyEpub": "Requires an EPUB. Imported PDFs are pre-typeset and ready for imposition",
   "ribbon.tabsAria": "Ribbon tabs",
+  "ribbon.scrollLeft": "Scroll ribbon left",
+  "ribbon.scrollRight": "Scroll ribbon right",
 
   "file.group.open": "Open",
   "file.group.book": "Book",

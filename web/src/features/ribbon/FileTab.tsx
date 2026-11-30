@@ -46,7 +46,12 @@ export function FileTab() {
   const archiveRef = useRef<HTMLInputElement | null>(null);
 
   return (
-    <QToolbar ariaLabel={t('ribbon.tab.file')} testId="ribbon-panel-file">
+    <QToolbar
+      ariaLabel={t('ribbon.tab.file')}
+      testId="ribbon-panel-file"
+      scrollLeftLabel={t('ribbon.scrollLeft')}
+      scrollRightLabel={t('ribbon.scrollRight')}
+    >
       <input
         ref={epubRef}
         type="file"

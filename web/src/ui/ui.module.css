@@ -218,7 +218,8 @@
   font-size: var(--q-text-sm);
   color: var(--q-ink-primary);
   font-weight: 550;
-  white-space: nowrap;
+  line-height: 1.3;
+  overflow-wrap: break-word;
 }
 
 .field[data-disabled] .fieldLabel {
@@ -824,10 +825,79 @@
   padding-block: 5px 3px;
   padding-inline: 8px;
   background: var(--q-bg-ribbon);
+  overflow: hidden;
+  height: var(--q-ribbon-panel-h);
+}
+
+/* Groups that fit leave the track at its content width, so a pinned group after it sits one
+   separator space away exactly as it would inside the track. Groups that do not fit scroll in the
+   track, with a scroll button at each hidden edge outside it. */
+.toolbarTrackWrap {
+  display: flex;
+  align-items: stretch;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.toolbarTrack {
+  display: flex;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
-  scrollbar-width: thin;
-  height: var(--q-ribbon-panel-h);
+  scrollbar-width: none;
+}
+.toolbarTrack::-webkit-scrollbar {
+  display: none;
+}
+
+.toolbarScroll {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  margin-block: 2px 6px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--q-radius-sm);
+  background: transparent;
+  color: var(--q-ink-secondary);
+  cursor: pointer;
+}
+.toolbarScroll:hover {
+  background: var(--q-bg-hover);
+  color: var(--q-ink-primary);
+}
+.toolbarScroll:focus-visible {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: -2px;
+}
+.toolbarScroll:dir(rtl) svg {
+  transform: scaleX(-1);
+}
+
+/* Commands fade out at an edge that has more to scroll to. The mask only sets opacity, so it
+   works on every theme and never takes pointer events. */
+.toolbarTrackWrap[data-scroll-start] > .toolbarTrack {
+  --q-ribbon-fade-start: 16px;
+}
+.toolbarTrackWrap[data-scroll-end] > .toolbarTrack {
+  --q-ribbon-fade-end: 16px;
+}
+.toolbarTrackWrap:is([data-scroll-start], [data-scroll-end]) > .toolbarTrack {
+  --q-ribbon-fade-dir: to right;
+  mask-image: linear-gradient(
+    var(--q-ribbon-fade-dir),
+    transparent,
+    black var(--q-ribbon-fade-start, 0px),
+    black calc(100% - var(--q-ribbon-fade-end, 0px)),
+    transparent
+  );
+}
+.toolbarTrackWrap:is([data-scroll-start], [data-scroll-end]) > .toolbarTrack:dir(rtl) {
+  --q-ribbon-fade-dir: to left;
 }
 
 .toolbarGroup {
@@ -845,16 +915,6 @@
 
 .toolbarGroup[data-disabled] .toolbarGroupLabel {
   opacity: var(--q-disabled-opacity);
-}
-
-/* The output group stays at the trailing edge when the ribbon scrolls; its shadow masks the
-   commands that slide under it without touching the separator's clear space. */
-.toolbarGroupPinned {
-  position: sticky;
-  inset-inline-end: 0;
-  z-index: 2;
-  background: var(--q-bg-ribbon);
-  box-shadow: -6px 0 0 var(--q-bg-ribbon);
 }
 
 /* Commands, field blocks and switch stacks sit centred in the one body height. */
@@ -921,7 +981,7 @@
 }
 
 /* Compact ribbon (e.g. 1024px): tighter spacing, type and field widths so every tab still fits
-   with one-line labels. A tab that cannot fit scrolls with its output group pinned; it never wraps. */
+   with one-line labels. A tab that cannot fit scrolls its track beside the pinned output group; it never wraps. */
 @media (max-width: 1180px) {
   .toolbar {
     --q-ribbon-sep-space: 8px;

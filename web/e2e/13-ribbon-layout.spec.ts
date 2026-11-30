@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, type Page, test } from './test';
 import { openStudio } from './helpers';
 
@@ -65,16 +66,30 @@ function measureTab(page: Page, tab: string): Promise<TabMetrics> {
         return controls.length < 2 && !outputCommand;
       })
       .map((g) => g.querySelector('[data-q-slot="ribbon-group-label"]')?.textContent ?? '');
+    // Groups that do not fit scroll inside the track; a pinned group follows the track outside it.
+    const track = toolbar.querySelector<HTMLElement>('[data-q-slot="ribbon-track"]');
+    const overflow = track ? track.scrollWidth - track.clientWidth : toolbar.scrollWidth - toolbar.clientWidth;
+    // The separator before a pinned group follows the track; while the track fits its groups, the
+    // space is measured from the last group in it, as for any other separator.
+    const before = (sep: Element) => {
+      const prev = sep.previousElementSibling!;
+      if (prev.matches('[data-q-slot="ribbon-track-wrap"]') && overflow <= 0) {
+        return [...prev.querySelectorAll('[data-q-slot="ribbon-group"]')].at(-1)!;
+      }
+      return prev;
+    };
     const separators = [...toolbar.querySelectorAll('[data-q-slot="ribbon-separator"]')].map((sep) => {
       const s = rect(sep);
       return {
-        before: s.left - rect(sep.previousElementSibling!).right,
+        before: s.left - rect(before(sep)).right,
         after: rect(sep.nextElementSibling!).left - s.right,
       };
     });
     // Visible ink of a group body: a plain (unfilled) button draws only its icon and label; a
     // filled button, a field and a switch row draw their box.
     const inkEdges = (group: Element) => {
+      // A track that scrolls ends at its own edge (or its scroll button).
+      if (group.matches('[data-q-slot="ribbon-track-wrap"]')) return rect(group);
       const rects: DOMRect[] = [];
       group.querySelector('[data-q-slot="ribbon-group-body"]')!.querySelectorAll<HTMLElement>(controlSelector).forEach((el) => {
         if (el.dataset.qSlot === 'button' && el.parentElement?.closest('[data-q-slot="select"], [data-q-slot="number-input"]')) return;
@@ -91,7 +106,7 @@ function measureTab(page: Page, tab: string): Promise<TabMetrics> {
     const inkSeparators = [...toolbar.querySelectorAll('[data-q-slot="ribbon-separator"]')].map((sep) => {
       const s = rect(sep);
       return {
-        before: s.left - inkEdges(sep.previousElementSibling!).right,
+        before: s.left - inkEdges(before(sep)).right,
         after: inkEdges(sep.nextElementSibling!).left - s.right,
       };
     });
@@ -116,7 +131,7 @@ function measureTab(page: Page, tab: string): Promise<TabMetrics> {
     const pinned = toolbar.querySelector('[data-q-pinned]');
     return {
       tab: tabId,
-      overflow: toolbar.scrollWidth - toolbar.clientWidth,
+      overflow,
       commands,
       groupLabelBottoms: groups.map((g) => rect(g.querySelector('[data-q-slot="ribbon-group-label"]')!).bottom),
       bodies: groups.map((g) => {
@@ -280,5 +295,148 @@ for (const viewport of [
       trimWidths.push((await trimSelect.boundingBox())!.width);
     }
     expect(Math.abs(trimWidths[0] - trimWidths[1]), 'trim select keeps one width').toBeLessThanOrEqual(0.5);
+  });
+}
+
+type Catalog = Record<string, string>;
+const readCatalog = (rel: string): Catalog =>
+  JSON.parse(readFileSync(new URL(rel, import.meta.url), 'utf8')) as Catalog;
+const CATALOGS = {
+  en: readCatalog('../src/i18n/locales/en.json'),
+  'pt-BR': readCatalog('../src/i18n/locales/pt-BR.json'),
+};
+
+/** Tutorial book open, tour closed: the tour card is meant to cover the canvas. */
+async function openTutorial(page: Page, viewport: { width: number; height: number }) {
+  await openStudio(page, viewport);
+  await page.getByTestId('welcome-tutorial-book').click();
+  await expect(page.getByTestId('project-title')).toHaveText('The Little Gingerbread Man');
+  await page.getByTestId('tour-exit').click();
+  await expect(page.getByTestId('tour-bar')).toBeHidden();
+}
+
+/** The `auditLayout()` findings these tests read; each entry names the control it points at. */
+interface BarAudit {
+  overlappingControls: unknown[];
+  occludedControls: unknown[];
+  clippedControls: unknown[];
+}
+const auditLayout = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { __quireAgent: { auditLayout: () => BarAudit } }).__quireAgent.auditLayout(),
+  );
+
+/** Header and ribbon findings from `auditLayout()` that a narrow window must never produce. */
+async function expectCleanBars(page: Page, where: string) {
+  const audit = await auditLayout(page);
+  expect(audit.overlappingControls, `${where}: overlapping bar controls`).toEqual([]);
+  expect(audit.occludedControls, `${where}: occluded controls`).toEqual([]);
+  expect(audit.clippedControls, `${where}: clipped controls`).toEqual([]);
+}
+
+/** The pinned output group sits on screen, after the scrolling track and clear of it. */
+async function pinnedClearOfTrack(page: Page, tab: string) {
+  return page.getByTestId(`ribbon-panel-${tab}`).evaluate((toolbar) => {
+    const pinned = toolbar.querySelector('[data-q-pinned]');
+    if (!pinned) return null;
+    const wrap = toolbar.querySelector('[data-q-slot="ribbon-track-wrap"]')!.getBoundingClientRect();
+    const box = pinned.getBoundingClientRect();
+    return { gap: box.left - wrap.right, right: box.right };
+  });
+}
+
+test.describe('compact header at 1024px in pt-BR', () => {
+  test.use({ locale: 'pt-BR' });
+
+  test('header and ribbon controls never overlap, and dialog labels stay in their column', async ({ page }) => {
+    const viewport = { width: 1024, height: 768 };
+    await openTutorial(page, viewport);
+    for (const tab of TABS) {
+      await page.getByTestId(`ribbon-tab-${tab}`).click();
+      await expectCleanBars(page, tab);
+    }
+    const redo = (await page.getByTestId('btn-redo').boundingBox())!;
+    const firstTab = (await page.getByTestId('ribbon-tab-file').boundingBox())!;
+    expect(firstTab.x, 'redo stays clear of the first ribbon tab').toBeGreaterThanOrEqual(redo.x + redo.width);
+    const title = (await page.getByTestId('project-title').boundingBox())!;
+    expect(title.width, 'book title stays legible').toBeGreaterThanOrEqual(80);
+
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('ribbon-impose-options').click();
+    const dialog = page.getByTestId('impose-options-dialog');
+    await expect(dialog).toBeVisible();
+    expect((await auditLayout(page)).clippedControls, 'impose options: clipped controls').toEqual([]);
+    const pt = CATALOGS['pt-BR'];
+    const custom = (await dialog.locator('label', { hasText: pt['impose.customSigs'] }).boundingBox())!;
+    const range = (await dialog.locator('label', { hasText: pt['impose.pageRange'] }).boundingBox())!;
+    expect(
+      custom.x + custom.width <= range.x || range.x + range.width <= custom.x,
+      'custom signatures label stays out of the page range column',
+    ).toBe(true);
+  });
+});
+
+for (const locale of ['en', 'pt-BR'] as const) {
+  test.describe(`two-row header at 760px in ${locale}`, () => {
+    test.use({ locale });
+
+    test('every header and ribbon control is reachable, and an overflowing ribbon scrolls by its buttons', async ({
+      page,
+    }) => {
+      const viewport = { width: 760, height: 700 };
+      await openTutorial(page, viewport);
+      for (const id of ['btn-undo', 'toggle-left-pane', 'btn-settings', ...TABS.map((tab) => `ribbon-tab-${tab}`)]) {
+        // A trial hover runs the pointer hit test without acting, so disabled Undo is checked too.
+        await page.getByTestId(id).hover({ trial: true });
+      }
+      for (const tab of TABS) {
+        await page.getByTestId(`ribbon-tab-${tab}`).click();
+        await expectCleanBars(page, tab);
+        const pinned = await pinnedClearOfTrack(page, tab);
+        if (pinned) {
+          expect(pinned.right, `${tab}: output group on screen`).toBeLessThanOrEqual(viewport.width);
+          expect(pinned.gap, `${tab}: output group clear of the track`).toBeGreaterThanOrEqual(0);
+        }
+      }
+
+      await page.getByTestId('ribbon-tab-typeset').click();
+      const panel = page.getByTestId('ribbon-panel-typeset');
+      const track = panel.locator('[data-q-slot="ribbon-track"]');
+      const next = panel.locator('[data-q-slot="ribbon-scroll-next"]');
+      const prev = panel.locator('[data-q-slot="ribbon-scroll-prev"]');
+      await expect(next).toBeVisible();
+      await expect(next).toHaveAttribute('aria-label', CATALOGS[locale]['ribbon.scrollRight']);
+      await expect(prev).toHaveCount(0);
+      const lastCommand = panel.getByTestId('btn-more-typeset-options');
+      const inTrack = () =>
+        lastCommand.evaluate((el) => {
+          const t = el.closest('[data-q-slot="ribbon-track"]')!.getBoundingClientRect();
+          const r = el.getBoundingClientRect();
+          return r.left >= t.left - 0.5 && r.right <= t.right + 0.5;
+        });
+      expect(await inTrack(), 'last command starts hidden').toBe(false);
+      // Scrolling is smooth, and the button it moves toward goes away at the end of the track.
+      const settle = async () => {
+        let last = Number.NaN;
+        await expect
+          .poll(async () => {
+            const now = await track.evaluate((el) => el.scrollLeft);
+            const settled = now === last;
+            last = now;
+            return settled;
+          })
+          .toBe(true);
+      };
+      await next.click();
+      await settle();
+      await expect(prev).toBeVisible();
+      expect(await track.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+      while (await next.isVisible()) {
+        await next.click();
+        await settle();
+      }
+      await expect.poll(inTrack, 'last command scrolled into view').toBe(true);
+      await expectCleanBars(page, 'typeset scrolled to the end');
+    });
   });
 }

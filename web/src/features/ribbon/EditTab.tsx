@@ -12,7 +12,12 @@ export function EditTab() {
   const lowDpiText = lowDpiCount > 0 ? tp('images.lowDpiCount', lowDpiCount) : '';
 
   return (
-    <QToolbar ariaLabel={t('ribbon.tab.edit')} testId="ribbon-panel-edit">
+    <QToolbar
+      ariaLabel={t('ribbon.tab.edit')}
+      testId="ribbon-panel-edit"
+      scrollLeftLabel={t('ribbon.scrollLeft')}
+      scrollRightLabel={t('ribbon.scrollRight')}
+    >
       <QToolbarGroup label={t('edit.group.tools')} disabled={!hasProject}>
         <QButton
           variant="ribbon"

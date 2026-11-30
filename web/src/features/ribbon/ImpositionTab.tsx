@@ -78,7 +78,12 @@ export function ImpositionTab() {
 
   return (
     <>
-      <QToolbar ariaLabel={t('ribbon.tab.impose')} testId="ribbon-panel-impose">
+      <QToolbar
+        ariaLabel={t('ribbon.tab.impose')}
+        testId="ribbon-panel-impose"
+        scrollLeftLabel={t('ribbon.scrollLeft')}
+        scrollRightLabel={t('ribbon.scrollRight')}
+      >
         <QToolbarGroup label={t('impose.group.sheet')} disabled={disabled}>
           <div className={styles.ribbonGrid}>
             <QSelect

@@ -67,7 +67,8 @@ export type ContrastIssue = AuditTarget & {
 type Rgba = [number, number, number, number];
 
 const CONTROL_QUERY = 'button, [role="button"], [role="tab"], label, [data-q-slot="ribbon-label"]';
-const SCROLLER_QUERY = '[role="toolbar"], [data-q-slot="ribbon-toolbar"], [data-q-slot="tabs-list"]';
+const SCROLLER_QUERY =
+  '[role="toolbar"], [data-q-slot="ribbon-toolbar"], [data-q-slot="ribbon-track"], [data-q-slot="tabs-list"]';
 const CONTRAST_ROOT_QUERY =
   '[data-testid="top-bar"], [data-q-slot="ribbon-toolbar"], [data-testid="status-bar"], [data-q-slot="dialog"], ' +
   '[data-testid="left-pane"], aside, [data-testid="craft-inspector"]';

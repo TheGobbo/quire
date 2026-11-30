@@ -54,6 +54,8 @@
   "ribbon.collapse": "Recolher faixa",
   "ribbon.pdfOnlyEpub": "Requer um EPUB. PDFs importados já vêm diagramados e prontos para imposição",
   "ribbon.tabsAria": "Abas da faixa",
+  "ribbon.scrollLeft": "Rolar faixa para a esquerda",
+  "ribbon.scrollRight": "Rolar faixa para a direita",
 
   "file.group.open": "Abrir",
   "file.group.book": "Livro",
