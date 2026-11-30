@@ -982,6 +982,30 @@ fn lan_connection_pool_isolates_loopback_and_enforces_per_ip_caps() {
         state.try_acquire_conn(lan_a_mapped).is_none(),
         "IPv4-mapped IPv6 peer must share the canonical per-IP bucket"
     );
+    // IPv6 peers sharing a /64 prefix share one per-peer bucket (privacy-address isolation),
+    // while a distinct /64 prefix gets its own bucket.
+    {
+        let mut v6_guards = Vec::new();
+        for host_part in 1..=MAX_CONNS_PER_LAN_IP {
+            let ip: IpAddr = format!("fd00:1:2:3::{host_part:x}").parse().unwrap();
+            v6_guards.push(
+                state
+                    .try_acquire_conn(ip)
+                    .expect("IPv6 /64 within per-peer limit"),
+            );
+        }
+        let same_prefix: IpAddr = "fd00:1:2:3::ffff".parse().unwrap();
+        assert!(
+            state.try_acquire_conn(same_prefix).is_none(),
+            "distinct interface ID in same IPv6 /64 must share per-peer cap"
+        );
+        let other_prefix: IpAddr = "fd00:1:2:4::1".parse().unwrap();
+        let other = state
+            .try_acquire_conn(other_prefix)
+            .expect("distinct IPv6 /64 prefix should have its own bucket");
+        drop(other);
+        drop(v6_guards);
+    }
     {
         let other_lan = state
             .try_acquire_conn(lan_b)

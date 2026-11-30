@@ -119,6 +119,18 @@ pub(super) struct HttpAppState {
     pub shutdown: Arc<AtomicBool>,
 }
 
+/// Groups IPv6 LAN peers by their `/64` prefix so a single device rotating IPv6 privacy
+/// addresses shares one per-peer connection cap instead of filling the entire LAN pool.
+fn lan_peer_bucket(canonical_ip: IpAddr) -> IpAddr {
+    match canonical_ip {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => {
+            let masked = u128::from(v6) & 0xffff_ffff_ffff_ffff_0000_0000_0000_0000;
+            IpAddr::V6(std::net::Ipv6Addr::from(masked))
+        }
+    }
+}
+
 impl HttpAppState {
     pub(super) fn new(
         endpoints: ServerEndpoints,
@@ -162,15 +174,16 @@ impl HttpAppState {
             if lan.total >= MAX_LAN_CONNS {
                 return None;
             }
-            let ip_count = lan.per_ip.get(&canonical).copied().unwrap_or(0);
+            let bucket = lan_peer_bucket(canonical);
+            let ip_count = lan.per_ip.get(&bucket).copied().unwrap_or(0);
             if ip_count >= MAX_CONNS_PER_LAN_IP {
                 return None;
             }
             lan.total += 1;
-            lan.per_ip.insert(canonical, ip_count + 1);
+            lan.per_ip.insert(bucket, ip_count + 1);
             Some(ConnGuard {
                 state: Arc::clone(self),
-                slot: ConnSlot::Lan(canonical),
+                slot: ConnSlot::Lan(bucket),
             })
         }
     }

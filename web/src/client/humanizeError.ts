@@ -115,7 +115,8 @@ function localizeRangeUnit(unit: string, t: Translate): string {
   }
 }
 
-const MCP_INVALID_ARG_RE = /^invalid argument '(?:(?:patch|spec)\.)?([^']+)':\s*(.+)$/i;
+const MCP_INVALID_ARG_RE =
+  /^invalid argument '(?:(?:patch|spec)\.)?(?:(?:toc|drop_cap|sewing_marks|chapter_overrides\.\d+)\.)?([^']+)':\s*(.+)$/i;
 
 function formatRangeValidation(raw: string, t: Translate): string | null {
   const trimmed = raw.trim();

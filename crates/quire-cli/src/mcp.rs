@@ -1535,7 +1535,27 @@ fn to_json<T: serde::Serialize>(val: T) -> Result<Value, McpToolError> {
     serde_json::to_value(val).map_err(|e| McpToolError::from(e.to_string()))
 }
 
-fn parse_args<T: serde::de::DeserializeOwned + JsonSchema>(
+fn cached_validation_schema<T: JsonSchema + 'static>() -> Arc<Value> {
+    use std::any::TypeId;
+    use std::collections::HashMap;
+    use std::sync::{OnceLock, RwLock};
+
+    static CACHE: OnceLock<RwLock<HashMap<TypeId, Arc<Value>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let key = TypeId::of::<T>();
+    if let Ok(guard) = cache.read()
+        && let Some(schema) = guard.get(&key)
+    {
+        return Arc::clone(schema);
+    }
+    let built = Arc::new(schema_for_validation::<T>());
+    if let Ok(mut guard) = cache.write() {
+        guard.insert(key, Arc::clone(&built));
+    }
+    built
+}
+
+fn parse_args<T: serde::de::DeserializeOwned + JsonSchema + 'static>(
     args: &Value,
 ) -> Result<T, McpToolError> {
     if !args.is_object() {
@@ -1543,7 +1563,7 @@ fn parse_args<T: serde::de::DeserializeOwned + JsonSchema>(
             "arguments must be a JSON object",
         ));
     }
-    let schema = schema_for_validation::<T>();
+    let schema = cached_validation_schema::<T>();
     validate_json_against_schema(args, &schema, "").map_err(McpToolError::invalid_input)?;
     serde_json::from_value(args.clone())
         .map_err(|e| McpToolError::invalid_input(sanitize_serde_error(&e.to_string())))
@@ -2111,29 +2131,39 @@ fn validate_json_against_schema(value: &Value, schema: &Value, path: &str) -> Re
 fn sanitize_serde_error(raw: &str) -> String {
     let mut out = compact_long_numeric_tokens(raw);
 
-    // Strip `expected struct Foo with N elements` or `expected struct Foo`.
-    while let Some(idx) = out.find("expected struct ") {
-        let rest = &out[idx + "expected struct ".len()..];
-        let name_end = rest
-            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .unwrap_or(rest.len());
-        let after_name = &rest[name_end..];
-        let mut total_consumed = "expected struct ".len() + name_end;
-        if let Some(after_with) = after_name.strip_prefix(" with ") {
-            let digits_len = after_with
-                .bytes()
-                .take_while(|b| b.is_ascii_digit())
-                .count();
-            let after_digits = &after_with[digits_len..];
-            if digits_len > 0 {
-                if after_digits.starts_with(" elements") {
-                    total_consumed += " with ".len() + digits_len + " elements".len();
-                } else if after_digits.starts_with(" element") {
-                    total_consumed += " with ".len() + digits_len + " element".len();
+    // Strip Rust nominal type phrases (`expected struct Foo with N elements`, `tuple struct Foo`,
+    // `newtype struct Foo`, `internally tagged enum Foo`).
+    for (prefix, replacement) in [
+        ("expected struct ", "expected object"),
+        ("expected tuple struct ", "expected value"),
+        ("expected newtype struct ", "expected value"),
+        ("tuple struct ", "value"),
+        ("newtype struct ", "value"),
+        ("internally tagged enum ", "tagged object"),
+    ] {
+        while let Some(idx) = out.find(prefix) {
+            let rest = &out[idx + prefix.len()..];
+            let name_end = rest
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .unwrap_or(rest.len());
+            let after_name = &rest[name_end..];
+            let mut total_consumed = prefix.len() + name_end;
+            if let Some(after_with) = after_name.strip_prefix(" with ") {
+                let digits_len = after_with
+                    .bytes()
+                    .take_while(|b| b.is_ascii_digit())
+                    .count();
+                let after_digits = &after_with[digits_len..];
+                if digits_len > 0 {
+                    if after_digits.starts_with(" elements") {
+                        total_consumed += " with ".len() + digits_len + " elements".len();
+                    } else if after_digits.starts_with(" element") {
+                        total_consumed += " with ".len() + digits_len + " element".len();
+                    }
                 }
             }
+            out.replace_range(idx..idx + total_consumed, replacement);
         }
-        out.replace_range(idx..idx + total_consumed, "expected object");
     }
 
     for (rust_ty, json_ty) in [
@@ -4627,15 +4657,259 @@ mod tests {
         // Fallback sanitizer defense-in-depth strips raw serde internals and 300-digit floats.
         let huge = format!("{:.1}", 1e308_f64);
         let sanitized = sanitize_serde_error(&format!(
-            "invalid type: floating point {huge}, expected struct ImageSpecPatch with 7 elements or usize"
+            "invalid type: floating point {huge}, expected struct ImageSpecPatch with 7 elements or usize or internally tagged enum DropCapStyle or newtype struct NodeId"
         ));
         assert!(sanitized.contains("1e308"), "got: {sanitized}");
         assert!(sanitized.contains("expected object"), "got: {sanitized}");
         assert!(sanitized.contains("integer"), "got: {sanitized}");
         assert!(!sanitized.contains("ImageSpecPatch"), "got: {sanitized}");
+        assert!(!sanitized.contains("DropCapStyle"), "got: {sanitized}");
+        assert!(!sanitized.contains("NodeId"), "got: {sanitized}");
         assert!(!sanitized.contains("usize"), "got: {sanitized}");
         assert!(!sanitized.contains("000000000000"), "got: {sanitized}");
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
+        use quire_core::model::{
+            ChapterOverride, ImageSpec, ImpositionSpec, LayoutSpec, SewingMarksSpec,
+        };
+
+        let tools = tool_definitions();
+        let tool_props = |name: &str| -> &Map<String, Value> {
+            tools
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap()["inputSchema"]["properties"]
+                .as_object()
+                .unwrap()
+        };
+        let bounds = |prop: &Value| -> (f64, f64) {
+            (
+                prop["minimum"].as_f64().expect("minimum"),
+                prop["maximum"].as_f64().expect("maximum"),
+            )
+        };
+
+        type BoundCase<T> = (&'static str, f64, fn(&mut T, f64));
+
+        // 1. TypographyPatch single-field bounds match LayoutSpec::validate() at min/max edges.
+        let typo = tool_props("set_typography")["patch"]["properties"]
+            .as_object()
+            .unwrap();
+        let layout_cases: Vec<BoundCase<LayoutSpec>> = vec![
+            ("trim_width_mm", 0.5, |l, v| {
+                l.trim_width_mm = v;
+                l.margin_inner_mm = 0.0;
+                l.margin_outer_mm = 0.0;
+            }),
+            ("trim_height_mm", 0.5, |l, v| {
+                l.trim_height_mm = v;
+                l.margin_top_mm = 0.0;
+                l.margin_bottom_mm = 0.0;
+            }),
+            ("font_size_pt", 0.5, |l, v| {
+                l.font_size_pt = v;
+                l.leading_pt = v.clamp(4.0, 72.0);
+            }),
+            ("leading_pt", 0.5, |l, v| {
+                l.font_size_pt = (v / 2.0).clamp(4.0, 72.0);
+                l.leading_pt = v;
+            }),
+            ("indent_em", 0.1, |l, v| l.indent_em = v),
+            ("chapter_break_space_mm", 0.5, |l, v| {
+                l.chapter_break_space_mm = v
+            }),
+            ("chapter_top_space_mm", 0.5, |l, v| {
+                l.chapter_top_space_mm = v
+            }),
+            ("scene_break_height_mm", 0.5, |l, v| {
+                l.scene_break_height_mm = v
+            }),
+        ];
+        for (field, eps, set) in layout_cases {
+            let (lo, hi) = bounds(&typo[field]);
+            for (label, val, want_ok) in [
+                ("min", lo, true),
+                ("max", hi, true),
+                ("below min", lo - eps, false),
+                ("above max", hi + eps, false),
+            ] {
+                let mut spec = LayoutSpec::default();
+                set(&mut spec, val);
+                assert_eq!(
+                    spec.validate(None, None).is_ok(),
+                    want_ok,
+                    "LayoutSpec::validate() disagreed with schema for {field} at {label} ({val})"
+                );
+            }
+        }
+        // Margins: valid at min (0) and max (when trim is at its maximum) and invalid just outside.
+        for (field, set) in [
+            (
+                "margin_inner_mm",
+                (|l: &mut LayoutSpec, v| {
+                    l.trim_width_mm = 500.0;
+                    l.margin_outer_mm = 0.0;
+                    l.margin_inner_mm = v;
+                }) as fn(&mut LayoutSpec, f64),
+            ),
+            ("margin_outer_mm", |l: &mut LayoutSpec, v| {
+                l.trim_width_mm = 500.0;
+                l.margin_inner_mm = 0.0;
+                l.margin_outer_mm = v;
+            }),
+            ("margin_top_mm", |l: &mut LayoutSpec, v| {
+                l.trim_height_mm = 600.0;
+                l.margin_bottom_mm = 0.0;
+                l.margin_top_mm = v;
+            }),
+            ("margin_bottom_mm", |l: &mut LayoutSpec, v| {
+                l.trim_height_mm = 600.0;
+                l.margin_top_mm = 0.0;
+                l.margin_bottom_mm = v;
+            }),
+        ] {
+            let (lo, hi) = bounds(&typo[field]);
+            for (val, want_ok) in [(lo, true), (hi, true), (lo - 0.5, false), (hi + 0.5, false)] {
+                let mut spec = LayoutSpec::default();
+                set(&mut spec, val);
+                assert_eq!(
+                    spec.validate(None, None).is_ok(),
+                    want_ok,
+                    "LayoutSpec margin bound drift for {field} ({val})"
+                );
+            }
+        }
+
+        // 2. ChapterOverridePatch bounds match LayoutSpec::validate() on chapter_overrides.
+        let ov_props = typo["chapter_overrides"]["additionalProperties"]["properties"]
+            .as_object()
+            .unwrap();
+        for (field, eps, set) in [
+            (
+                "leading_delta_pt",
+                0.1,
+                (|o: &mut ChapterOverride, v| o.leading_delta_pt = v)
+                    as fn(&mut ChapterOverride, f64),
+            ),
+            ("tracking_em", 0.01, |o: &mut ChapterOverride, v| {
+                o.tracking_em = v
+            }),
+        ] {
+            let (lo, hi) = bounds(&ov_props[field]);
+            for (val, want_ok) in [(lo, true), (hi, true), (lo - eps, false), (hi + eps, false)] {
+                let mut ov = ChapterOverride::default();
+                set(&mut ov, val);
+                let mut spec = LayoutSpec::default();
+                spec.chapter_overrides.insert(NodeId(1), ov);
+                assert_eq!(
+                    spec.validate(None, None).is_ok(),
+                    want_ok,
+                    "ChapterOverride bound drift for {field} ({val})"
+                );
+            }
+        }
+
+        // 3. ImageSpecPatch bounds match ImageSpec::validate().
+        let img = tool_props("configure_image")["spec"]["properties"]
+            .as_object()
+            .unwrap();
+        for (field, eps, set) in [
+            (
+                "contrast",
+                0.05,
+                (|s: &mut ImageSpec, v| s.contrast = v) as fn(&mut ImageSpec, f64),
+            ),
+            ("brightness", 0.05, |s: &mut ImageSpec, v| s.brightness = v),
+            ("width_percent", 0.5, |s: &mut ImageSpec, v| {
+                s.width_percent = v
+            }),
+        ] {
+            let (lo, hi) = bounds(&img[field]);
+            for (val, want_ok) in [(lo, true), (hi, true), (lo - eps, false), (hi + eps, false)] {
+                let mut spec = ImageSpec::default();
+                set(&mut spec, val);
+                assert_eq!(
+                    spec.validate().is_ok(),
+                    want_ok,
+                    "ImageSpec bound drift for {field} ({val})"
+                );
+            }
+        }
+
+        // 4. ImpositionPatch & SewingMarksPatch bounds match ImpositionSpec::validate() / SewingMarksSpec::validate().
+        let imp = tool_props("set_imposition")["patch"]["properties"]
+            .as_object()
+            .unwrap();
+        let imp_cases: Vec<BoundCase<ImpositionSpec>> = vec![
+            ("sheet_width_mm", 1.0, |s, v| {
+                s.sheet_width_mm = v;
+                s.sheet_margin_mm = 0.0;
+            }),
+            ("sheet_height_mm", 1.0, |s, v| {
+                s.sheet_height_mm = v;
+                s.sheet_margin_mm = 0.0;
+            }),
+            ("sheets_per_signature", 1.0, |s, v| {
+                s.sheets_per_signature = v.max(0.0) as usize
+            }),
+            ("creep_mm", 0.5, |s, v| s.creep_mm = v),
+            ("back_offset_x_mm", 0.5, |s, v| s.back_offset_x_mm = v),
+            ("back_offset_y_mm", 0.5, |s, v| s.back_offset_y_mm = v),
+            ("sheet_margin_mm", 0.5, |s, v| s.sheet_margin_mm = v),
+            ("front_flyleaves", 1.0, |s, v| {
+                s.front_flyleaves = v.max(0.0) as usize
+            }),
+            ("back_flyleaves", 1.0, |s, v| {
+                s.back_flyleaves = v.max(0.0) as usize
+            }),
+        ];
+        for (field, eps, set) in imp_cases {
+            let (lo, hi) = bounds(&imp[field]);
+            for (val, want_ok) in [(lo, true), (hi, true), (lo - eps, false), (hi + eps, false)] {
+                // Skip negative cast for usize fields whose schema min is 0 (serde rejects negative).
+                if lo == 0.0 && val < 0.0 && field.contains("flyleaves") {
+                    continue;
+                }
+                let mut spec = ImpositionSpec::default();
+                set(&mut spec, val);
+                assert_eq!(
+                    spec.validate().is_ok(),
+                    want_ok,
+                    "ImpositionSpec bound drift for {field} ({val})"
+                );
+            }
+        }
+        let sew = imp["sewing_marks"]["properties"].as_object().unwrap();
+        for (field, eps, set) in [
+            (
+                "stations",
+                1.0,
+                (|s: &mut SewingMarksSpec, v| s.stations = v.max(0.0) as usize)
+                    as fn(&mut SewingMarksSpec, f64),
+            ),
+            ("margin_mm", 0.5, |s: &mut SewingMarksSpec, v| {
+                s.margin_mm = v
+            }),
+            ("tape_width_mm", 0.5, |s: &mut SewingMarksSpec, v| {
+                s.tape_width_mm = v
+            }),
+        ] {
+            let (lo, hi) = bounds(&sew[field]);
+            for (val, want_ok) in [(lo, true), (hi, true), (lo - eps, false), (hi + eps, false)] {
+                let mut spec = SewingMarksSpec::default();
+                set(&mut spec, val);
+                assert_eq!(
+                    spec.validate().is_ok(),
+                    want_ok,
+                    "SewingMarksSpec bound drift for {field} ({val})"
+                );
+            }
+        }
     }
 }

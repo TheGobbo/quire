@@ -207,7 +207,8 @@ pub(super) fn handle_connection(
     // Enforce route-specific body allowance BEFORE allocating or reading any request bytes.
     let body_policy = body_policy_for_route(method, path);
     if head.content_length.is_none()
-        && (body_policy.require_content_length || !reader.buffer().is_empty())
+        && (body_policy.require_content_length
+            || (body_policy.max_bytes > 0 && !reader.buffer().is_empty()))
     {
         return write_plain(
             &mut stream,

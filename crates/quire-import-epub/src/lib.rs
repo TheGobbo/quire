@@ -1335,13 +1335,13 @@ mod tests {
 
     #[test]
     fn epub_importer_rejects_excessive_blocks_immediately() {
-        let body = "<p>a</p>".repeat(350_000);
+        let body = "<p>a</p>".repeat(550_000);
         let epub = build_single_chapter_epub(&body, true);
         let err = EpubImporter
             .import(&epub)
-            .expect_err("350,000 paragraphs must exceed block budget");
+            .expect_err("550,000 paragraphs must exceed block budget");
         assert!(
-            matches!(err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("300000")),
+            matches!(err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("500000")),
             "expected InvalidStructure block limit error (never masked as DRM), got: {err}"
         );
     }
@@ -1362,26 +1362,26 @@ mod tests {
 
     #[test]
     fn epub_importer_rejects_excessive_inlines_in_body_and_footnotes() {
-        let body = format!("<p>{}</p>", "<em>a</em>".repeat(800_000));
+        let body = format!("<p>{}</p>", "<em>a</em>".repeat(1_050_000));
         let epub = build_single_chapter_epub(&body, false);
         let err = EpubImporter
             .import(&epub)
-            .expect_err("1.6M inline elements in body must exceed inline budget");
+            .expect_err("2.1M inline elements in body must exceed inline budget");
         assert!(
-            matches!(err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("1500000")),
+            matches!(err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("2000000")),
             "expected InvalidStructure inline limit error, got: {err}"
         );
 
         let fn_body = format!(
             r##"<p>Ref<a epub:type="noteref" href="#fn1">1</a></p><aside id="fn1" epub:type="footnote"><p>{}</p></aside>"##,
-            "<em>a</em>".repeat(800_000)
+            "<em>a</em>".repeat(1_050_000)
         );
         let fn_epub = build_single_chapter_epub(&fn_body, false);
         let fn_err = EpubImporter
             .import(&fn_epub)
-            .expect_err("1.6M inline elements in footnote def must exceed inline budget");
+            .expect_err("2.1M inline elements in footnote def must exceed inline budget");
         assert!(
-            matches!(fn_err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("1500000")),
+            matches!(fn_err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("2000000")),
             "expected InvalidStructure inline limit error from footnote pre-scan, got: {fn_err}"
         );
 
