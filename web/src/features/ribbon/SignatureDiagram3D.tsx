@@ -53,11 +53,11 @@ const PAPER_EDGE = 'var(--q-page-edge, #ece5d6)';
 const PAPER_DEEP = '#d0c1a8';
 const PAPER_SHADE = '#a08c70';
 const PAPER_INK = '#2a221a';
-const THREAD = 'var(--q-accent-fill, #8f2f22)';
+const THREAD = 'var(--q-accent-fill, #83291d)';
 const BENCH_INK = 'var(--q-ink-primary, #221d18)';
-const BENCH_INK_2 = 'var(--q-ink-secondary, #574e44)';
-const BENCH_INK_3 = 'var(--q-ink-muted, #786e62)';
-const BENCH_ACCENT = 'var(--q-accent, #8f2f22)';
+const BENCH_INK_2 = 'var(--q-ink-secondary, #4a4239)';
+const BENCH_INK_3 = 'var(--q-ink-muted, #61584d)';
+const BENCH_ACCENT = 'var(--q-accent, #83291d)';
 
 /** Head-edge nesting lines drawn per bookblock rib. */
 const MAX_NESTED = 6;

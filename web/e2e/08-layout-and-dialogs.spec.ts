@@ -553,4 +553,110 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(pageDesign).toBeHidden();
     await expect(bookOptions).toBeHidden();
   });
+
+  test('workspace, inspector, Smart Typography, and craft dialogs keep WCAG AA contrast in Light and Dark themes', async ({
+    page,
+  }) => {
+    const expectZeroContrast = async (where: string) => {
+      for (const theme of ['light', 'dark'] as const) {
+        await page.evaluate((t) => {
+          document.documentElement.dataset.theme = t;
+        }, theme);
+        // Let color transitions finish so the audit reads the theme's final colors.
+        await page.waitForTimeout(400);
+        const audit = await auditLayout(page);
+        expect(audit.contrastIssues, `${where} (${theme}): contrast`).toEqual([]);
+      }
+      await page.evaluate(() => {
+        document.documentElement.dataset.theme = 'light';
+      });
+    };
+
+    await openStudio(page, { width: 1366, height: 860 });
+    await importEpubFromWelcome(
+      page,
+      'grand-chronicle.epub',
+      GRAND_CHRONICLE,
+      'The Grand Bindery Chronicle',
+    );
+
+    // 1. Studio main workspace: selected tree row with word counts, ribbon, StatusBar warnings,
+    // and Craft Inspector on Image DPI & Layout & Binding.
+    await page.locator('[data-testid^="tree-node-"]').filter({ hasText: /Chapter 1:/ }).first().click();
+    await expect(page.getByTestId('status-warnings')).toBeVisible();
+    await page.getByTestId('status-inspector-toggle').click();
+    await expect(page.getByTestId('craft-inspector')).toBeVisible();
+
+    await page.getByTestId('inspector-tab-images').click();
+    await expectZeroContrast('studio + inspector (image dpi)');
+    await page.getByTestId('inspector-tab-warnings').click();
+    await expectZeroContrast('studio + inspector (layout & binding)');
+    await page.getByTestId('craft-inspector-close').click();
+    await expect(page.getByTestId('craft-inspector')).toBeHidden();
+
+    // 2. Text view + Smart Typography side panel (diffs & rule counts).
+    await page.getByTestId('view-mode-edit').click();
+    await expect(page.getByTestId('text-edit-view')).toBeVisible();
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-smart-typography').click();
+    const smartPanel = page.getByTestId('smart-typography-dialog');
+    await expect(smartPanel).toBeVisible();
+    await expect(smartPanel.locator('[data-testid^="diff-card-"]').first()).toBeVisible({
+      timeout: 20_000,
+    });
+    await expectZeroContrast('text view + smart typography');
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await expect(smartPanel).toHaveCount(0);
+
+    // 3. Book Options dialog (including "Live Preview" label on workbench).
+    await page.getByTestId('btn-more-typeset-options').click();
+    const bookOptions = page.getByTestId('typeset-craft-dialog');
+    await expect(bookOptions).toBeVisible();
+    await expect(page.getByTestId('book-options-preview')).toBeVisible();
+    await expectZeroContrast('book options dialog');
+    await bookOptions.getByRole('button', { name: 'Close Book Options' }).click();
+    await expect(bookOptions).toBeHidden();
+
+    // 4. Illustrations Studio (DPI badges inside selected rail items + warning hints).
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-open-images').click();
+    const images = page.getByTestId('images-dialog');
+    await expect(images).toBeVisible();
+    await expectZeroContrast('illustrations studio');
+    await images.getByRole('button', { name: 'Close Illustrations' }).click();
+    await expect(images).toBeHidden();
+
+    // 5. Impose Options dialog.
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('ribbon-impose-options').click();
+    const impose = page.getByTestId('impose-options-dialog');
+    await expect(impose).toBeVisible();
+    await expectZeroContrast('impose options dialog');
+    await impose.getByRole('button', { name: 'Close' }).click();
+    await expect(impose).toBeHidden();
+
+    // 6. Signatures Map dialog.
+    await page.getByTestId('ribbon-signatures-map').click();
+    const signatures = page.getByTestId('signatures-dialog');
+    await expect(signatures).toBeVisible();
+    await expectZeroContrast('signatures map dialog');
+    await signatures.getByRole('button', { name: 'Close' }).click();
+    await expect(signatures).toBeHidden();
+
+    // 7. Explicit Splits and Group Nodes dialogs (selected picker rows + word counts).
+    await page.getByTestId('ribbon-tab-structure').click();
+    await page.getByTestId('ribbon-explicit-splits').click();
+    const splits = page.getByTestId('explicit-splits-dialog');
+    await expect(splits).toBeVisible();
+    await expectZeroContrast('explicit splits dialog');
+    await splits.getByRole('button', { name: 'Cancel' }).click();
+    await expect(splits).toBeHidden();
+
+    await page.getByTestId('ribbon-group-nodes').click();
+    const group = page.getByTestId('group-nodes-dialog');
+    await expect(group).toBeVisible();
+    await expectZeroContrast('group nodes dialog');
+    await group.getByRole('button', { name: 'Cancel' }).click();
+    await expect(group).toBeHidden();
+  });
 });

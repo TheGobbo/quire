@@ -96,7 +96,7 @@ function PageArtworkPreview({
             style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
           />
         ) : (
-          <span style={{ fontSize: 'var(--q-text-xs)', color: '#7a7064' }}>
+          <span style={{ fontSize: 'var(--q-text-xs)', color: '#61584d' }}>
             {t('common.loading')}
           </span>
         )}

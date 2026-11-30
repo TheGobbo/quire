@@ -234,7 +234,7 @@
 }
 
 .diffMarkDel {
-  background: color-mix(in srgb, var(--q-danger) 24%, transparent);
+  background: var(--q-danger-subtle);
   color: var(--q-danger);
   border-radius: 3px;
   padding: 0 3px;
@@ -243,7 +243,7 @@
 }
 
 .diffMarkIns {
-  background: color-mix(in srgb, var(--q-ok) 26%, transparent);
+  background: var(--q-ok-subtle);
   color: var(--q-ok);
   border-radius: 3px;
   padding: 0 3px;

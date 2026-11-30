@@ -2080,9 +2080,13 @@
   display: inline-flex;
 }
 
-.treeLeafIconExcluded,
-.nodeMetaExcluded {
+.treeLeafIconExcluded {
   opacity: 0.5;
+}
+
+/* Strike rather than fading so excluded word counts keep WCAG AA contrast. */
+.nodeMetaExcluded {
+  text-decoration: line-through;
 }
 
 .treeTrailing {

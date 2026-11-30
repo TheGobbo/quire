@@ -28,9 +28,9 @@ const PAGE_RULE = '#d6cab8';
 const PAGE_INK = '#2a241d';
 const PAGE_INK_2 = '#9c8f7d';
 const BENCH_INK = 'var(--q-ink-primary, #221d18)';
-const BENCH_INK_2 = 'var(--q-ink-secondary, #574e44)';
-const BENCH_INK_3 = 'var(--q-ink-muted, #786e62)';
-const BENCH_ACCENT = 'var(--q-accent, #8f2f22)';
+const BENCH_INK_2 = 'var(--q-ink-secondary, #4a4239)';
+const BENCH_INK_3 = 'var(--q-ink-muted, #61584d)';
+const BENCH_ACCENT = 'var(--q-accent, #83291d)';
 
 function markInk(tone: MarkTone): string {
   const gray = tone === 'light_gray' ? 0.62 : tone === 'dark_gray' ? 0.35 : 0;

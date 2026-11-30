@@ -24,36 +24,38 @@
 
   /* Ink / Text */
   --q-ink-primary: #221d18;
-  --q-ink-secondary: #574e44;
-  --q-ink-muted: #786e62;
+  --q-ink-secondary: #4a4239;
+  --q-ink-muted: #61584d;
   --q-ink-on-accent: #fffdf8;
   --q-disabled-opacity: 0.46;
 
   /* Borders */
   --q-border-subtle: #ddd4c4;
   --q-border-strong: #c2b6a3;
-  --q-border-focus: #8f2f22;
+  --q-border-focus: #83291d;
 
   /* Craft Accent (Oxblood crimson buckram) */
-  --q-accent: #8f2f22;
-  --q-accent-hover: #77251a;
-  --q-accent-subtle: rgba(143, 47, 34, 0.1);
-  --q-accent-strong-subtle: rgba(143, 47, 34, 0.18);
+  --q-accent: #83291d;
+  --q-accent-hover: #6d2016;
+  --q-accent-subtle: rgba(131, 41, 29, 0.1);
+  --q-accent-strong-subtle: rgba(131, 41, 29, 0.17);
   /* Filled surfaces (primary buttons, switches) carrying --q-ink-on-accent text. */
-  --q-accent-fill: #8f2f22;
-  --q-accent-fill-hover: #77251a;
+  --q-accent-fill: #83291d;
+  --q-accent-fill-hover: #6d2016;
   /* Gilt thread used for progress and tour highlights */
   --q-gilt: #b5832a;
 
   /* Semantic Status */
-  --q-ok: #2d6a4f;
-  --q-ok-subtle: rgba(45, 106, 79, 0.12);
-  --q-warn: #94560b;
-  --q-warn-subtle: rgba(181, 110, 20, 0.13);
+  --q-ok: #1e593e;
+  --q-ok-subtle: rgba(30, 89, 62, 0.11);
+  --q-warn: #7a4405;
+  --q-warn-subtle: rgba(161, 96, 14, 0.12);
   --q-warn-surface: #fbf1dc;
   --q-warn-border: #e2c48c;
-  --q-danger: #b42318;
-  --q-danger-subtle: rgba(180, 35, 24, 0.12);
+  --q-danger: #9b1c13;
+  --q-danger-subtle: rgba(155, 28, 19, 0.11);
+  /* Filled danger surfaces carrying --q-ink-on-accent text. */
+  --q-danger-fill: #9b1c13;
 
   /* Elevation */
   --q-shadow-sm: 0 1px 2px rgba(40, 30, 18, 0.08);
@@ -123,35 +125,37 @@
 
   /* Ink / Text */
   --q-ink-primary: #f1ebe1;
-  --q-ink-secondary: #c2b7a8;
-  --q-ink-muted: #968b7d;
+  --q-ink-secondary: #d4cabd;
+  --q-ink-muted: #b7ab9b;
   --q-ink-on-accent: #fffaf3;
   --q-disabled-opacity: 0.46;
 
   /* Borders */
   --q-border-subtle: #3a3129;
   --q-border-strong: #55493d;
-  --q-border-focus: #ec8a62;
+  --q-border-focus: #f6a27e;
 
   /* Craft Accent: amber crimson */
-  --q-accent: #e07a55;
-  --q-accent-hover: #ea8f6c;
-  --q-accent-subtle: rgba(224, 122, 85, 0.16);
-  --q-accent-strong-subtle: rgba(224, 122, 85, 0.26);
+  --q-accent: #f6a27e;
+  --q-accent-hover: #fab698;
+  --q-accent-subtle: rgba(173, 65, 41, 0.22);
+  --q-accent-strong-subtle: rgba(173, 65, 41, 0.3);
   /* Deeper crimson keeps white labels above 4.5:1 on filled controls. */
   --q-accent-fill: #ad4129;
-  --q-accent-fill-hover: #bf4d33;
+  --q-accent-fill-hover: #bc4b32;
   --q-gilt: #e0ac4e;
 
   /* Semantic Status */
-  --q-ok: #5cc092;
-  --q-ok-subtle: rgba(92, 192, 146, 0.16);
-  --q-warn: #eab05a;
-  --q-warn-subtle: rgba(234, 176, 90, 0.16);
+  --q-ok: #6dd1a3;
+  --q-ok-subtle: rgba(46, 138, 97, 0.22);
+  --q-warn: #f2be6b;
+  --q-warn-subtle: rgba(181, 120, 32, 0.22);
   --q-warn-surface: #33281a;
   --q-warn-border: #6b532c;
-  --q-danger: #f2766b;
-  --q-danger-subtle: rgba(242, 118, 107, 0.18);
+  --q-danger: #ff968c;
+  --q-danger-subtle: rgba(194, 58, 47, 0.24);
+  /* Deeper crimson keeps white labels above 4.5:1 on hovered danger buttons. */
+  --q-danger-fill: #b42b22;
 
   /* Elevation */
   --q-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
