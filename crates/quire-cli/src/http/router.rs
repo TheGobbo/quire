@@ -20,26 +20,36 @@ use crate::mcp::HttpContext;
 
 use super::parser::{
     BODY_READ_BASE_DEADLINE, BODY_READ_MIN_BYTES_PER_SEC, HEADER_READ_DEADLINE, HeadParseError,
-    ReadBodyError, prefers_json_over_html, query_param, read_bounded_body, read_request_head,
+    LAN_HEADER_READ_DEADLINE, ReadBodyError, prefers_json_over_html, query_param,
+    read_bounded_body, read_request_head,
 };
 use super::responses::{
     ResponseOptions, write_embedded_asset, write_head_response, write_json, write_plain,
     write_response, write_session_error,
 };
 use super::security::{
-    HostCheck, MAX_MCP_BODY_BYTES, SANDBOXED_ASSET_CSP, check_bearer_auth, is_allowed_origin,
-    is_loopback_peer, is_safe_host_header, is_valid_session_id, max_body_bytes_for_route,
+    HostCheck, MAX_MCP_BODY_BYTES, SANDBOXED_ASSET_CSP, body_policy_for_route, check_bearer_auth,
+    is_allowed_origin, is_loopback_peer, is_safe_host_header, is_valid_session_id,
     validate_host_header,
 };
 use super::session_table::{CreateSessionError, HttpAppState, MAX_ACTIVE_SESSIONS, SharedSession};
+
+pub(super) fn header_read_deadline_for_peer(peer_ip: IpAddr) -> Duration {
+    if is_loopback_peer(peer_ip) {
+        HEADER_READ_DEADLINE
+    } else {
+        LAN_HEADER_READ_DEADLINE
+    }
+}
 
 pub(super) fn handle_connection(
     mut stream: TcpStream,
     peer_ip: IpAddr,
     state: &Arc<HttpAppState>,
 ) -> Result<(), String> {
-    let header_deadline = Instant::now() + HEADER_READ_DEADLINE;
-    let _ = stream.set_read_timeout(Some(HEADER_READ_DEADLINE));
+    let header_timeout = header_read_deadline_for_peer(peer_ip);
+    let header_deadline = Instant::now() + header_timeout;
+    let _ = stream.set_read_timeout(Some(header_timeout));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
 
@@ -195,7 +205,21 @@ pub(super) fn handle_connection(
     }
 
     // Enforce route-specific body allowance BEFORE allocating or reading any request bytes.
-    let max_body_bytes = max_body_bytes_for_route(method, path);
+    let body_policy = body_policy_for_route(method, path);
+    if head.content_length.is_none()
+        && (body_policy.require_content_length || !reader.buffer().is_empty())
+    {
+        return write_plain(
+            &mut stream,
+            "411 Length Required",
+            b"Content-Length header is required",
+            ResponseOptions {
+                cors_origin,
+                ..Default::default()
+            },
+        );
+    }
+    let max_body_bytes = body_policy.max_bytes;
     let len = head.content_length.unwrap_or(0);
     let mut body = Vec::new();
     if max_body_bytes > 0 {
@@ -511,41 +535,20 @@ fn handle_theme_css(
     let theme_store = state.host.theme_css();
     match method {
         "GET" | "HEAD" => match theme_store.read() {
-            Ok(Some(css_bytes)) => {
-                if method == "HEAD" {
-                    write_head_response(
-                        stream,
-                        "200 OK",
-                        css_bytes.len(),
-                        ResponseOptions {
-                            content_type: Some("text/css; charset=utf-8"),
-                            cors_origin,
-                            ..Default::default()
-                        },
-                    )
-                } else {
-                    write_response(
-                        stream,
-                        "200 OK",
-                        &css_bytes,
-                        ResponseOptions {
-                            content_type: Some("text/css; charset=utf-8"),
-                            cache_control: Some("no-cache"),
-                            cors_origin,
-                            ..Default::default()
-                        },
-                    )
-                }
-            }
-            Ok(None) => write_response(
-                stream,
-                "204 No Content",
-                &[],
-                ResponseOptions {
+            Ok(opt_bytes) => {
+                let css_bytes = opt_bytes.as_deref().unwrap_or(&[]);
+                let opts = ResponseOptions {
+                    content_type: Some("text/css; charset=utf-8"),
+                    cache_control: Some("no-cache"),
                     cors_origin,
                     ..Default::default()
-                },
-            ),
+                };
+                if method == "HEAD" {
+                    write_head_response(stream, "200 OK", css_bytes.len(), opts)
+                } else {
+                    write_response(stream, "200 OK", css_bytes, opts)
+                }
+            }
             Err(e) => write_json(
                 stream,
                 "413 Payload Too Large",

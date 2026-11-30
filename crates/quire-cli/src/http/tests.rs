@@ -14,13 +14,16 @@ use quire_core::typeset::FontRegistry;
 use crate::files::FileStore;
 use crate::host::HostServices;
 
-use super::ServerEndpoints;
-use super::parser::{percent_decode, prefers_json_over_html};
-use super::router::handle_connection;
+use super::parser::{
+    HEADER_READ_DEADLINE, LAN_HEADER_READ_DEADLINE, percent_decode, prefers_json_over_html,
+};
+use super::router::{handle_connection, header_read_deadline_for_peer};
 use super::security::is_loopback_peer;
 use super::session_table::{
     CreateSessionError, HttpAppState, IDLE_LOADED_EVICT_AFTER, MAX_ACTIVE_SESSIONS,
+    MAX_CONNS_PER_LAN_IP, MAX_LAN_CONNS, MAX_LOOPBACK_CONNS,
 };
+use super::{ServerEndpoints, dispatch_accepted_connection};
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -246,12 +249,33 @@ fn phase2_http_endpoints_serve_assets_theme_css_and_loopback_only_shutdown() {
         .unwrap(),
     );
 
-    // 1. Missing theme.css -> 204 No Content.
+    // 1. Missing theme.css -> 200 OK empty text/css stylesheet (GET and HEAD), while /api/info
+    //    still reports custom_theme_css_present: false.
     let no_theme = send_raw_http(
         &state,
         "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
     );
-    assert!(no_theme.starts_with("HTTP/1.1 204 No Content"));
+    assert!(no_theme.starts_with("HTTP/1.1 200 OK"), "{no_theme}");
+    assert!(no_theme.contains("Content-Type: text/css; charset=utf-8"));
+    assert!(no_theme.contains("Cache-Control: no-cache"));
+    assert!(no_theme.contains("Content-Length: 0"));
+    assert_eq!(no_theme.split("\r\n\r\n").nth(1), Some(""));
+
+    let no_theme_head = send_raw_http(
+        &state,
+        "HEAD /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    );
+    assert!(
+        no_theme_head.starts_with("HTTP/1.1 200 OK"),
+        "{no_theme_head}"
+    );
+    assert!(no_theme_head.contains("Content-Type: text/css; charset=utf-8"));
+    assert!(no_theme_head.contains("Cache-Control: no-cache"));
+    assert!(no_theme_head.contains("Content-Length: 0"));
+    assert_eq!(no_theme_head.split("\r\n\r\n").nth(1), Some(""));
+
+    let initial_info = send_raw_http(&state, "GET /api/info HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    assert!(initial_info.contains("\"custom_theme_css_present\":false"));
 
     // 2. Present theme.css -> 200 OK with text/css body.
     fs::create_dir_all(&tmp_root).unwrap();
@@ -291,7 +315,27 @@ fn phase2_http_endpoints_serve_assets_theme_css_and_loopback_only_shutdown() {
         &state,
         "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
     );
-    assert!(cleared_theme.starts_with("HTTP/1.1 204 No Content"));
+    assert!(
+        cleared_theme.starts_with("HTTP/1.1 200 OK"),
+        "{cleared_theme}"
+    );
+    assert!(cleared_theme.contains("Content-Type: text/css; charset=utf-8"));
+    assert!(cleared_theme.contains("Cache-Control: no-cache"));
+    assert!(cleared_theme.contains("Content-Length: 0"));
+    assert_eq!(cleared_theme.split("\r\n\r\n").nth(1), Some(""));
+
+    let cleared_theme_head = send_raw_http(
+        &state,
+        "HEAD /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    );
+    assert!(
+        cleared_theme_head.starts_with("HTTP/1.1 200 OK"),
+        "{cleared_theme_head}"
+    );
+    assert!(cleared_theme_head.contains("Content-Type: text/css; charset=utf-8"));
+    assert!(cleared_theme_head.contains("Cache-Control: no-cache"));
+    assert!(cleared_theme_head.contains("Content-Length: 0"));
+    assert_eq!(cleared_theme_head.split("\r\n\r\n").nth(1), Some(""));
 
     // 3. Session-scoped GET /api/asset serves imported and custom assets with exact MIME.
     let mut work_assets = AssetStore::default();
@@ -858,6 +902,361 @@ fn impose_preview_endpoint_returns_geometry_and_summary() {
         huge_resp.starts_with("HTTP/1.1 400 Bad Request"),
         "{huge_resp}"
     );
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+fn send_dispatched_http_from(
+    state: &Arc<HttpAppState>,
+    peer_ip: IpAddr,
+    raw_req: Option<&str>,
+) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let st = Arc::clone(state);
+    let srv_handle = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        dispatch_accepted_connection(stream, peer_ip, &st);
+    });
+    let mut client = TcpStream::connect(addr).unwrap();
+    if let Some(req) = raw_req {
+        client.write_all(req.as_bytes()).unwrap();
+        client.flush().unwrap();
+    }
+    let mut resp = String::new();
+    client.read_to_string(&mut resp).unwrap();
+    srv_handle.join().unwrap();
+    resp
+}
+
+#[test]
+fn lan_connection_pool_isolates_loopback_and_enforces_per_ip_caps() {
+    let (tmp_root, host) = temp_host("conn-pool");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(true),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+
+    let lo4: IpAddr = "127.0.0.1".parse().unwrap();
+    let lo6: IpAddr = "::1".parse().unwrap();
+    let lo_mapped: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
+    let lan_a: IpAddr = "192.168.1.42".parse().unwrap();
+    let lan_a_mapped: IpAddr = "::ffff:192.168.1.42".parse().unwrap();
+    let lan_b: IpAddr = "192.168.1.43".parse().unwrap();
+    let lan_c: IpAddr = "192.168.1.44".parse().unwrap();
+    let lan_d: IpAddr = "192.168.1.45".parse().unwrap();
+
+    // Non-loopback LAN peers receive the tighter slowloris header deadline.
+    assert_eq!(header_read_deadline_for_peer(lo4), HEADER_READ_DEADLINE);
+    assert_eq!(header_read_deadline_for_peer(lo6), HEADER_READ_DEADLINE);
+    assert_eq!(
+        header_read_deadline_for_peer(lo_mapped),
+        HEADER_READ_DEADLINE
+    );
+    assert_eq!(
+        header_read_deadline_for_peer(lan_a),
+        LAN_HEADER_READ_DEADLINE
+    );
+    assert_eq!(
+        header_read_deadline_for_peer(lan_a_mapped),
+        LAN_HEADER_READ_DEADLINE
+    );
+
+    // 1. Filling all per-IP LAN slots rejects the 9th connection from that IP (including its
+    //    IPv4-mapped IPv6 form) while another LAN IP and loopback still succeed.
+    let mut lan_guards = Vec::new();
+    for _ in 0..MAX_CONNS_PER_LAN_IP {
+        lan_guards.push(
+            state
+                .try_acquire_conn(lan_a)
+                .expect("LAN peer within per-IP limit"),
+        );
+    }
+    assert!(state.try_acquire_conn(lan_a).is_none());
+    assert!(
+        state.try_acquire_conn(lan_a_mapped).is_none(),
+        "IPv4-mapped IPv6 peer must share the canonical per-IP bucket"
+    );
+    {
+        let other_lan = state
+            .try_acquire_conn(lan_b)
+            .expect("distinct LAN IP should still acquire");
+        let lo = state
+            .try_acquire_conn(lo4)
+            .expect("loopback should still acquire");
+        assert_eq!(state.total_active_conns(), MAX_CONNS_PER_LAN_IP + 2);
+        drop(other_lan);
+        drop(lo);
+    }
+    assert_eq!(state.total_active_conns(), MAX_CONNS_PER_LAN_IP);
+
+    // 2. Filling all MAX_LAN_CONNS slots across multiple LAN IPs rejects additional LAN peers
+    //    with None / 503 while loopback peers (127.0.0.1, ::1, ::ffff:127.0.0.1) still acquire
+    //    slots and serve 200 OK.
+    for ip in [lan_b, lan_c] {
+        for _ in 0..MAX_CONNS_PER_LAN_IP {
+            lan_guards.push(state.try_acquire_conn(ip).expect("LAN slot"));
+        }
+    }
+    assert_eq!(lan_guards.len(), MAX_LAN_CONNS);
+    assert_eq!(state.total_active_conns(), MAX_LAN_CONNS);
+    assert!(
+        state.try_acquire_conn(lan_d).is_none(),
+        "LAN pool should reject once MAX_LAN_CONNS slots are held"
+    );
+
+    let lan_rejected = send_dispatched_http_from(&state, lan_d, None);
+    assert!(
+        lan_rejected.starts_with("HTTP/1.1 503 Service Unavailable"),
+        "over-capacity LAN peer must get 503: {lan_rejected}"
+    );
+
+    for loopback_peer in [lo4, lo6, lo_mapped] {
+        let resp = send_dispatched_http_from(
+            &state,
+            loopback_peer,
+            Some("GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n"),
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 200 OK"),
+            "loopback peer {loopback_peer} must stay served while LAN pool is full: {resp}"
+        );
+    }
+
+    let init_body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let lo_mcp = send_dispatched_http_from(
+        &state,
+        lo4,
+        Some(&format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{init_body}",
+            init_body.len()
+        )),
+    );
+    assert!(
+        lo_mcp.starts_with("HTTP/1.1 200 OK"),
+        "loopback POST /mcp must stay served while LAN pool is full: {lo_mcp}"
+    );
+    assert!(lo_mcp.contains("Mcp-Session-Id: quire-"));
+
+    // Wait briefly for the spawned loopback worker threads to drop their ConnGuards.
+    let settle_deadline = Instant::now() + Duration::from_secs(2);
+    while state.total_active_conns() > MAX_LAN_CONNS && Instant::now() < settle_deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(state.total_active_conns(), MAX_LAN_CONNS);
+
+    // Loopback pool enforces its own dedicated MAX_LOOPBACK_CONNS cap independently of LAN slots.
+    let mut lo_guards = Vec::new();
+    for _ in 0..MAX_LOOPBACK_CONNS {
+        lo_guards.push(
+            state
+                .try_acquire_conn(lo4)
+                .expect("loopback slot within MAX_LOOPBACK_CONNS"),
+        );
+    }
+    assert!(state.try_acquire_conn(lo4).is_none());
+    assert!(state.try_acquire_conn(lo6).is_none());
+    assert!(state.try_acquire_conn(lo_mapped).is_none());
+    assert_eq!(
+        state.total_active_conns(),
+        MAX_LAN_CONNS + MAX_LOOPBACK_CONNS
+    );
+
+    // 3. Dropping guards releases all slots cleanly back to zero and frees per-IP buckets.
+    drop(lo_guards);
+    drop(lan_guards);
+    assert_eq!(state.total_active_conns(), 0);
+    {
+        let recovered = state
+            .try_acquire_conn(lan_a)
+            .expect("LAN IP should acquire again after guards drop");
+        assert_eq!(state.total_active_conns(), 1);
+        drop(recovered);
+    }
+    assert_eq!(state.total_active_conns(), 0);
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn http_raw_socket_parser_strictness_and_length_required() {
+    let (tmp_root, host) = temp_host("parser-strict");
+    let shutdown_flag = Arc::new(AtomicBool::new(false));
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(false),
+            false,
+            Arc::clone(&shutdown_flag),
+            host,
+        )
+        .unwrap(),
+    );
+
+    // 1. POST /mcp with a body and no Content-Length -> 411 Length Required (not 200!).
+    let mcp_body_no_cl = send_raw_http(
+        &state,
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}",
+    );
+    assert!(
+        mcp_body_no_cl.starts_with("HTTP/1.1 411 Length Required"),
+        "POST /mcp without Content-Length must return 411: {mcp_body_no_cl}"
+    );
+
+    // Sibling body-required POST routes also require Content-Length -> 411.
+    for path in [
+        "/mcp",
+        "/api/upload?filename=a.epub",
+        "/api/theme.css",
+        "/api/memory-profile",
+        "/api/compile-limit",
+        "/api/test-print",
+        "/api/impose/preview",
+        "/api/structure/toggle-exclude",
+    ] {
+        let resp = send_raw_http(
+            &state,
+            &format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n"),
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 411 Length Required"),
+            "POST {path} without Content-Length must return 411: {resp}"
+        );
+    }
+
+    // POST /api/shutdown without Content-Length is rejected with 411 if trailing body bytes exist,
+    // and succeeds with 200 OK when genuinely empty (e.g. fetch('/api/shutdown', { method: 'POST' })).
+    let shutdown_with_body_no_cl = send_raw_http(
+        &state,
+        "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n{}",
+    );
+    assert!(
+        shutdown_with_body_no_cl.starts_with("HTTP/1.1 411 Length Required"),
+        "POST /api/shutdown with body and no Content-Length must return 411: {shutdown_with_body_no_cl}"
+    );
+    assert!(!shutdown_flag.load(Ordering::SeqCst));
+
+    let shutdown_empty_no_cl = send_raw_http(
+        &state,
+        "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
+    );
+    assert!(
+        shutdown_empty_no_cl.starts_with("HTTP/1.1 200 OK"),
+        "empty POST /api/shutdown without Content-Length should succeed: {shutdown_empty_no_cl}"
+    );
+    assert!(shutdown_flag.load(Ordering::SeqCst));
+
+    // 2. Non-decimal Content-Length values -> 400 Bad Request.
+    for bad_cl in ["+40", "-5", "10, 10", "1 0", ""] {
+        let resp = send_raw_http(
+            &state,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: {bad_cl}\r\n\r\n"
+            ),
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 400 Bad Request"),
+            "Content-Length '{bad_cl}' must return 400: {resp}"
+        );
+    }
+
+    // 3. Duplicate Mcp-Session-Id (same, different, or empty + value) -> 400 Bad Request.
+    for dup_sid_req in [
+        "DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: quire-aaa\r\nMcp-Session-Id: quire-aaa\r\n\r\n",
+        "DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: quire-aaa\r\nMcp-Session-Id: quire-bbb\r\n\r\n",
+        "DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: \r\nMcp-Session-Id: quire-bbb\r\n\r\n",
+    ] {
+        let resp = send_raw_http(&state, dup_sid_req);
+        assert!(
+            resp.starts_with("HTTP/1.1 400 Bad Request"),
+            "duplicate Mcp-Session-Id must return 400: {resp}"
+        );
+    }
+
+    // Sibling duplicate security headers: Authorization, Origin, and empty+value Host -> 400.
+    let dup_auth = send_raw_http(
+        &state,
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nAuthorization: Bearer a\r\nAuthorization: Bearer b\r\n\r\n",
+    );
+    assert!(
+        dup_auth.starts_with("HTTP/1.1 400 Bad Request"),
+        "duplicate Authorization must return 400: {dup_auth}"
+    );
+
+    let dup_origin = send_raw_http(
+        &state,
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nOrigin: http://127.0.0.1:7420\r\nOrigin: http://127.0.0.1:7420\r\n\r\n",
+    );
+    assert!(
+        dup_origin.starts_with("HTTP/1.1 400 Bad Request"),
+        "duplicate Origin must return 400: {dup_origin}"
+    );
+
+    let dup_empty_host = send_raw_http(
+        &state,
+        "GET /health HTTP/1.1\r\nHost: \r\nHost: 127.0.0.1:7420\r\n\r\n",
+    );
+    assert!(
+        dup_empty_host.starts_with("HTTP/1.1 400 Bad Request"),
+        "duplicate Host (empty + value) must return 400: {dup_empty_host}"
+    );
+
+    // 4. Unknown HTTP versions and malformed request lines -> 400 Bad Request.
+    for bad_req_line in [
+        "GET /health FOO/9",
+        "GET /health HTTP/2",
+        "GET /health http/1.1",
+        "GET /health HTTP/1.1 EXTRA",
+        "GET /health",
+        "GET health HTTP/1.1",
+        "GET * HTTP/1.1",
+        "G@T /health HTTP/1.1",
+        " GET /health HTTP/1.1",
+        "GET  /health HTTP/1.1",
+    ] {
+        let resp = send_raw_http(
+            &state,
+            &format!("{bad_req_line}\r\nHost: 127.0.0.1:7420\r\n\r\n"),
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 400 Bad Request"),
+            "malformed request line '{bad_req_line}' must return 400: {resp}"
+        );
+    }
+
+    // Valid OPTIONS * HTTP/1.1 and HTTP/1.0 remain accepted.
+    let opt_star = send_raw_http(&state, "OPTIONS * HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n");
+    assert!(
+        opt_star.starts_with("HTTP/1.1 204 No Content"),
+        "OPTIONS * should succeed: {opt_star}"
+    );
+    let http10 = send_raw_http(&state, "GET /health HTTP/1.0\r\n\r\n");
+    assert!(
+        http10.starts_with("HTTP/1.1 200 OK"),
+        "HTTP/1.0 GET /health should succeed: {http10}"
+    );
+
+    // 5. Malformed header lines (missing colon, whitespace before colon, empty name) -> 400.
+    for bad_hdr in [
+        "MalformedHeaderWithoutColon",
+        "X-Space-Before-Colon : value",
+        " X-Leading-Space: value",
+        ": empty-name",
+        "Bad(Name): value",
+    ] {
+        let resp = send_raw_http(
+            &state,
+            &format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n{bad_hdr}\r\n\r\n"),
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 400 Bad Request"),
+            "malformed header '{bad_hdr}' must return 400: {resp}"
+        );
+    }
 
     let _ = fs::remove_dir_all(&tmp_root);
 }

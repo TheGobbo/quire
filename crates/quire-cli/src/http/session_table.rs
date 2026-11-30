@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -8,6 +9,11 @@ use crate::host::HostServices;
 use crate::mcp::McpServer;
 
 use super::ServerEndpoints;
+use super::security::is_loopback_peer;
+
+pub(super) const MAX_LOOPBACK_CONNS: usize = 32;
+pub(super) const MAX_LAN_CONNS: usize = 24;
+pub(super) const MAX_CONNS_PER_LAN_IP: usize = 8;
 
 pub(super) const MAX_ACTIVE_SESSIONS: usize = 32;
 /// TTL for empty sessions that never loaded a book (generous enough for users browsing the
@@ -59,12 +65,56 @@ pub(super) struct SessionTable {
     pub map: HashMap<String, SessionEntry>,
 }
 
+#[derive(Default)]
+struct LanConnState {
+    total: usize,
+    per_ip: HashMap<IpAddr, usize>,
+}
+
+#[derive(Clone, Copy)]
+enum ConnSlot {
+    Loopback,
+    Lan(IpAddr),
+}
+
+pub(super) struct ConnGuard {
+    state: Arc<HttpAppState>,
+    slot: ConnSlot,
+}
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        match self.slot {
+            ConnSlot::Loopback => {
+                self.state
+                    .active_loopback_conns
+                    .fetch_sub(1, Ordering::AcqRel);
+            }
+            ConnSlot::Lan(canonical_ip) => {
+                let mut lan = self
+                    .state
+                    .lan_conns
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                lan.total = lan.total.saturating_sub(1);
+                if let Some(count) = lan.per_ip.get_mut(&canonical_ip) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        lan.per_ip.remove(&canonical_ip);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(super) struct HttpAppState {
     pub endpoints: ServerEndpoints,
     pub verbose: bool,
     pub host: Arc<HostServices>,
     pub(super) sessions: Mutex<SessionTable>,
-    pub active_conns: AtomicUsize,
+    active_loopback_conns: AtomicUsize,
+    lan_conns: Mutex<LanConnState>,
     pub files: Arc<FileStore>,
     pub shutdown: Arc<AtomicBool>,
 }
@@ -83,10 +133,56 @@ impl HttpAppState {
             sessions: Mutex::new(SessionTable {
                 map: HashMap::new(),
             }),
-            active_conns: AtomicUsize::new(0),
+            active_loopback_conns: AtomicUsize::new(0),
+            lan_conns: Mutex::new(LanConnState::default()),
             files: Arc::new(FileStore::new()?),
             shutdown,
         })
+    }
+
+    /// Acquires a connection slot isolated by loopback vs. LAN pool (with a per-LAN-IP cap)
+    /// so unauthenticated LAN peers can never starve host loopback connections or each other.
+    pub(super) fn try_acquire_conn(self: &Arc<Self>, peer_ip: IpAddr) -> Option<ConnGuard> {
+        let canonical = peer_ip.to_canonical();
+        if is_loopback_peer(canonical) {
+            self.active_loopback_conns
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                    (cur < MAX_LOOPBACK_CONNS).then_some(cur + 1)
+                })
+                .ok()?;
+            Some(ConnGuard {
+                state: Arc::clone(self),
+                slot: ConnSlot::Loopback,
+            })
+        } else {
+            let mut lan = self
+                .lan_conns
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if lan.total >= MAX_LAN_CONNS {
+                return None;
+            }
+            let ip_count = lan.per_ip.get(&canonical).copied().unwrap_or(0);
+            if ip_count >= MAX_CONNS_PER_LAN_IP {
+                return None;
+            }
+            lan.total += 1;
+            lan.per_ip.insert(canonical, ip_count + 1);
+            Some(ConnGuard {
+                state: Arc::clone(self),
+                slot: ConnSlot::Lan(canonical),
+            })
+        }
+    }
+
+    pub(super) fn total_active_conns(&self) -> usize {
+        let loopback = self.active_loopback_conns.load(Ordering::Acquire);
+        let lan = self
+            .lan_conns
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .total;
+        loopback + lan
     }
 
     pub(super) fn create_session(&self) -> Result<(String, SharedSession), CreateSessionError> {

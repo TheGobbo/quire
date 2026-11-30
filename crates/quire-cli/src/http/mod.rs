@@ -6,7 +6,8 @@ mod session_table;
 #[cfg(test)]
 mod tests;
 
-use std::net::{IpAddr, TcpListener, UdpSocket};
+use std::io::Read;
+use std::net::{IpAddr, Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,8 +31,6 @@ pub struct HttpServerOptions {
     pub fallback_port_on_busy: bool,
 }
 
-const MAX_CONCURRENT_CONNS: usize = 32;
-
 #[derive(Clone)]
 pub(super) struct ServerEndpoints {
     pub bind_addr: String,
@@ -43,14 +42,26 @@ pub(super) struct ServerEndpoints {
     pub lan_mcp_url: Option<String>,
 }
 
-struct ConnGuard {
-    state: Arc<HttpAppState>,
-}
-
-impl Drop for ConnGuard {
-    fn drop(&mut self) {
-        self.state.active_conns.fetch_sub(1, Ordering::AcqRel);
-    }
+fn dispatch_accepted_connection(mut stream: TcpStream, peer_ip: IpAddr, state: &Arc<HttpAppState>) {
+    let Some(guard) = state.try_acquire_conn(peer_ip) else {
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+        let _ = write_plain(
+            &mut stream,
+            "503 Service Unavailable",
+            b"Too many concurrent connections",
+            ResponseOptions::default(),
+        );
+        let _ = stream.shutdown(Shutdown::Write);
+        let _ = stream.set_nonblocking(true);
+        let mut drain = [0u8; 1024];
+        let _ = stream.read(&mut drain);
+        return;
+    };
+    let st = Arc::clone(state);
+    let _ = std::thread::Builder::new().spawn(move || {
+        let _guard = guard;
+        let _ = handle_connection(stream, peer_ip, &st);
+    });
 }
 
 /// Runs Quire's zero-bloat sync local HTTP + Streamable HTTP MCP + embedded Studio UI server
@@ -168,7 +179,7 @@ pub fn run_http_server(opts: HttpServerOptions) -> Result<(), String> {
     }
 
     while !shutdown.load(Ordering::Relaxed) {
-        let (mut stream, peer) = match listener.accept() {
+        let (stream, peer) = match listener.accept() {
             Ok(accepted) => accepted,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(8));
@@ -180,29 +191,12 @@ pub fn run_http_server(opts: HttpServerOptions) -> Result<(), String> {
             }
         };
         let _ = stream.set_nonblocking(false);
-        let prev = state.active_conns.fetch_add(1, Ordering::AcqRel);
-        if prev >= MAX_CONCURRENT_CONNS {
-            state.active_conns.fetch_sub(1, Ordering::AcqRel);
-            let _ = write_plain(
-                &mut stream,
-                "503 Service Unavailable",
-                b"Too many concurrent connections",
-                ResponseOptions::default(),
-            );
-            continue;
-        }
-        let st = Arc::clone(&state);
-        std::thread::spawn(move || {
-            let _guard = ConnGuard {
-                state: Arc::clone(&st),
-            };
-            let _ = handle_connection(stream, peer.ip(), &st);
-        });
+        dispatch_accepted_connection(stream, peer.ip(), &state);
     }
 
     // Drain in-flight HTTP requests briefly and remove temporary files cleanly before exiting.
     let drain_deadline = Instant::now() + Duration::from_secs(2);
-    while state.active_conns.load(Ordering::Acquire) > 0 && Instant::now() < drain_deadline {
+    while state.total_active_conns() > 0 && Instant::now() < drain_deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
     state.files.cleanup();

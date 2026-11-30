@@ -36,20 +36,35 @@ pub(super) fn is_loopback_peer(peer_ip: IpAddr) -> bool {
     peer_ip.to_canonical().is_loopback()
 }
 
-/// Returns the maximum accepted request body size for a given `(method, path)` pair before
+pub(super) struct RouteBodyPolicy {
+    pub max_bytes: usize,
+    pub require_content_length: bool,
+}
+
+/// Returns the accepted request body policy for a given `(method, path)` pair before
 /// allocating or reading any request bytes.
-pub(super) fn max_body_bytes_for_route(method: &str, path: &str) -> usize {
+pub(super) fn body_policy_for_route(method: &str, path: &str) -> RouteBodyPolicy {
+    let required = |max_bytes| RouteBodyPolicy {
+        max_bytes,
+        require_content_length: true,
+    };
     match (method, path) {
-        ("POST", "/api/upload") => MAX_FILE_BYTES,
-        ("POST", "/mcp") => MAX_MCP_BODY_BYTES,
-        ("POST", "/api/theme.css") => MAX_CUSTOM_THEME_CSS_BYTES,
-        ("POST", "/api/memory-profile") => 4 * 1024,
-        ("POST", "/api/compile-limit") => 4 * 1024,
-        ("POST", "/api/test-print") => 4 * 1024,
-        ("POST", "/api/impose/preview") => 16 * 1024,
-        ("POST", "/api/structure/toggle-exclude") => 4 * 1024,
-        ("POST", "/api/shutdown") => 1024,
-        _ => 0,
+        ("POST", "/api/upload") => required(MAX_FILE_BYTES),
+        ("POST", "/mcp") => required(MAX_MCP_BODY_BYTES),
+        ("POST", "/api/theme.css") => required(MAX_CUSTOM_THEME_CSS_BYTES),
+        ("POST", "/api/memory-profile") => required(4 * 1024),
+        ("POST", "/api/compile-limit") => required(4 * 1024),
+        ("POST", "/api/test-print") => required(4 * 1024),
+        ("POST", "/api/impose/preview") => required(16 * 1024),
+        ("POST", "/api/structure/toggle-exclude") => required(4 * 1024),
+        ("POST", "/api/shutdown") => RouteBodyPolicy {
+            max_bytes: 1024,
+            require_content_length: false,
+        },
+        _ => RouteBodyPolicy {
+            max_bytes: 0,
+            require_content_length: false,
+        },
     }
 }
 

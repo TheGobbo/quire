@@ -8,11 +8,9 @@ Priority fixes and verified defects, ordered by severity.
 
 ### Medium
 
-- **Unauthenticated LAN peer can exhaust all 32 connection slots and lock out the host.** In `quire serve --lan --token <random>`, the global 32-connection cap (`crates/quire-cli/src/http/mod.rs`) runs at accept time before auth, so 32 half-open LAN requests without a token return `503` to the host's own loopback `/studio` and `/mcp` until the 10 s header deadline expires.
 - **EPUB import has no word or node budget ceiling.** A 168 KB EPUB with ~40 MB of short `<p>` elements passes the 64 MiB per-entry cap, consumes ~1.8 GB RSS and 17 to 72 s on import (blocking its session), and is only rejected later at `compile_book`.
 - **MCP type and shape errors omit field names and leak Rust internals.** `parse_args` (`mcp.rs`) returns generic serde errors without field paths for most schema-invalid inputs (e.g., `invalid type: floating point 1.5, expected usize`, `missing field mode`, `expected struct ImageSpecPatch with 7 elements`) and prints 300-digit floats on out-of-range numbers.
 - **Smart Typography rule subsets and touching quotes.** When quote marks touch (`'''`, `"'`) or a quote touches a URL, a run with only some rules ticked can give a different result than a run with all rules. A fix changes the all-rules output, so it needs new expected results in `crates/quire-core/src/edit.rs` tests.
-- **Native `/api/theme.css` without a custom theme.** It answers `204` with no `Content-Type`, so Chrome logs "Refused to apply style" on every Local Native page load. `web/e2e/test.ts` accepts this error in `BASELINE_RUNTIME_ERRORS`; remove that entry with the fix.
 - **Revoked blob URL still loading.** In Browser WASM, `e2e/06-craft-editors.spec.ts` (bulk initials) logs `net::ERR_FILE_NOT_FOUND` for a `blob:` URL in about one run in three: an object URL is revoked while an `<img>` still loads it. Check the effect cleanups that call `URL.revokeObjectURL` (`BookOptionsPreview`, `AssetsDialog`, `PageDesignDialog`, `ImagesDialog`). The test allows this error; remove the allow with the fix.
 
 ### Low
@@ -21,7 +19,6 @@ Priority fixes and verified defects, ordered by severity.
 - **MCP accepts positional JSON arrays for object patch structs.** `configure_image.spec`, `set_typography.patch`, and `set_imposition.patch` accept JSON arrays as positional tuple structs, making Rust field order an implicit API that bypasses `deny_unknown_fields`.
 - **MCP JSON Schema disagrees with runtime on bounds, nullability, and required fields.** `set_typography.patch` and `configure_image.spec` omit `minimum`/`maximum`; 17 nullable enum fields declare `["string","null"]` without `null` in `enum`; `bookshelf.action` and `local_assets.action` omit `required` and silently default `{}` to `list`.
 - **`compile_book` on a damaged PDF returns unreadable source bytes for Reading PDF.** Importing a truncated PDF warns on import and `impose_pdf`/`export_test_print` emit valid PDFs, but `reading_pdf_download_url` returns the damaged source bytes unchanged (`pdfinfo` fails).
-- **HTTP/1.1 parser leniencies on raw sockets.** `POST /mcp` with a body and no `Content-Length` returns `200` (empty body) instead of `411`; `Content-Length: +40`, duplicate `Mcp-Session-Id` headers (last wins), and unknown HTTP versions (`FOO/9`) return `200` instead of `400`.
 - **TOC page numbers carry invisible U+2060 (and U+202C in RTL) in the PDF text layer.** `pdftotext` shows word-joiner bytes before every TOC page number, affecting PDF copy and search.
 - **File-type sniffing is inconsistent between PDF and EPUB.** A PDF renamed `.epub` or `.quire` imports as a PDF, while an EPUB renamed `.pdf` is refused (`named .pdf but is not a valid PDF document`).
 - **Hover tips on SVG marks are checked in Chromium only.** The Signatures diagram and sheet preview tips use invisible hit rectangles. Check them in Firefox and Safari.

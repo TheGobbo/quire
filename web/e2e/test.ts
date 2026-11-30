@@ -6,12 +6,9 @@ export type { Download, Locator, Page } from '@playwright/test';
 /**
  * Errors that page loads log today, accepted in every test. Remove an entry once its cause is gone.
  * - Static hosting answers the runtime probe `GET /api/info` with 404, and Chrome logs it.
- * - Native `GET /api/theme.css` answers 204 with no Content-Type when there is no custom theme,
- *   and Chrome refuses it as a stylesheet (see TODO.md).
  */
 const BASELINE_RUNTIME_ERRORS = [
   /status of 404 \(Not Found\) \(https?:\/\/[^/]+\/api\/info\)$/,
-  /^console\.error: Refused to apply style from '[^']+\/api\/theme\.css/,
 ];
 
 /**

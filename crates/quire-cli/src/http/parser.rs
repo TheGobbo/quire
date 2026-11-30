@@ -5,8 +5,10 @@ use std::time::{Duration, Instant};
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADER_LINES: usize = 64;
 
-/// Overall deadline for receiving the complete HTTP request line + headers (mitigates slowloris).
+/// Overall deadline for receiving the complete HTTP request line + headers from loopback peers.
 pub(super) const HEADER_READ_DEADLINE: Duration = Duration::from_secs(10);
+/// Tighter header deadline for non-loopback LAN peers so half-open slowloris sockets recycle faster.
+pub(super) const LAN_HEADER_READ_DEADLINE: Duration = Duration::from_secs(5);
 /// Per-read inactivity timeout while streaming an HTTP request body.
 const BODY_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Base aggregate wall-clock budget for reading a request body; scales up with `Content-Length`
@@ -50,8 +52,34 @@ pub(super) enum ReadBodyError {
     Io(String),
 }
 
-/// Parses the HTTP request line and headers while enforcing header byte caps, line count caps,
-/// slowloris wall-clock deadlines, and duplicate `Content-Length` / `Host` rejection.
+/// RFC 9110 §5.6.2 HTTP token (`1*tchar`).
+fn is_http_token(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(is_http_tchar)
+}
+
+fn is_http_tchar(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+/// Parses the HTTP request line and headers while enforcing strict HTTP/1.x syntax, header byte
+/// and line caps, slowloris wall-clock deadlines, and duplicate security-sensitive header rejection.
 pub(super) fn read_request_head(
     reader: &mut BufReader<TcpStream>,
     header_deadline: Instant,
@@ -71,17 +99,29 @@ pub(super) fn read_request_head(
         return Err(HeadParseError::Empty);
     }
 
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or("").to_string();
-    let raw_target = parts.next().unwrap_or("/");
-    let http_version = parts.next().unwrap_or("").to_string();
+    let req_line = request_line
+        .strip_suffix("\r\n")
+        .or_else(|| request_line.strip_suffix('\n'))
+        .ok_or(HeadParseError::BadRequest("Invalid HTTP request line"))?;
+    let mut parts = req_line.split(' ');
+    let (Some(method), Some(raw_target), Some(http_version), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(HeadParseError::BadRequest("Invalid HTTP request line"));
+    };
+    let target_ok = !raw_target.is_empty()
+        && !raw_target.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        && (raw_target.starts_with('/') || (method == "OPTIONS" && raw_target == "*"));
+    if !is_http_token(method) || !target_ok || !matches!(http_version, "HTTP/1.1" | "HTTP/1.0") {
+        return Err(HeadParseError::BadRequest("Invalid HTTP request line"));
+    }
     let (path, query) = raw_target.split_once('?').unwrap_or((raw_target, ""));
 
     let mut head = ParsedRequestHead {
-        method,
+        method: method.to_string(),
         path: path.to_string(),
         query: query.to_string(),
-        http_version,
+        http_version: http_version.to_string(),
         content_length: None,
         host: None,
         origin: None,
@@ -92,6 +132,10 @@ pub(super) fn read_request_head(
     };
 
     let mut header_count = 0usize;
+    let mut seen_host = false;
+    let mut seen_origin = false;
+    let mut seen_authorization = false;
+    let mut seen_session_id = false;
     loop {
         let line = match read_bounded_line(reader, &mut total_header_bytes, header_deadline) {
             Ok(Some(l)) => l,
@@ -103,48 +147,85 @@ pub(super) fn read_request_head(
             Err(ReadLineError::Timeout) => return Err(HeadParseError::Timeout),
             Err(ReadLineError::Io(e)) => return Err(HeadParseError::Io(e)),
         };
-        if line.is_empty() || line == "\r\n" || line == "\n" {
+        if line == "\r\n" || line == "\n" {
             break;
         }
+        if line.is_empty() {
+            return Err(HeadParseError::BadRequest(
+                "Incomplete HTTP request headers",
+            ));
+        }
+        let header_line = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .ok_or(HeadParseError::BadRequest("Invalid HTTP header line"))?;
         header_count += 1;
         if header_count > MAX_HEADER_LINES {
             return Err(HeadParseError::HeaderTooLarge("Too many HTTP headers"));
         }
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim();
-            let val = v.trim();
-            if key.eq_ignore_ascii_case("content-length") {
-                if head.content_length.is_some() {
-                    return Err(HeadParseError::BadRequest(
-                        "Duplicate Content-Length header",
-                    ));
-                }
-                match val.parse::<usize>() {
-                    Ok(n) => head.content_length = Some(n),
-                    Err(_) => {
-                        return Err(HeadParseError::BadRequest("Invalid Content-Length header"));
-                    }
-                }
-            } else if key.eq_ignore_ascii_case("transfer-encoding") {
-                return Err(HeadParseError::LengthRequired);
-            } else if key.eq_ignore_ascii_case("host") {
-                if head.host.is_some() {
-                    return Err(HeadParseError::BadRequest("Duplicate Host header"));
-                }
-                if !val.is_empty() {
-                    head.host = Some(val.to_string());
-                }
-            } else if key.eq_ignore_ascii_case("origin") && !val.is_empty() {
-                head.origin = Some(val.to_string());
-            } else if key.eq_ignore_ascii_case("accept") && !val.is_empty() {
-                head.accept = Some(val.to_string());
-            } else if key.eq_ignore_ascii_case("authorization") && !val.is_empty() {
-                head.authorization = Some(val.to_string());
-            } else if key.eq_ignore_ascii_case("mcp-session-id") && !val.is_empty() {
-                head.session_id = Some(val.to_string());
-            } else if key.eq_ignore_ascii_case("x-filename") && !val.is_empty() {
-                head.x_filename = Some(val.to_string());
+        let Some((key, raw_val)) = header_line.split_once(':') else {
+            return Err(HeadParseError::BadRequest("Invalid HTTP header line"));
+        };
+        if !is_http_token(key) {
+            return Err(HeadParseError::BadRequest("Invalid HTTP header name"));
+        }
+        if raw_val.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+            return Err(HeadParseError::BadRequest("Invalid HTTP header value"));
+        }
+        let val = raw_val.trim_matches(|c| c == ' ' || c == '\t');
+        if key.eq_ignore_ascii_case("content-length") {
+            if head.content_length.is_some() {
+                return Err(HeadParseError::BadRequest(
+                    "Duplicate Content-Length header",
+                ));
             }
+            if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(HeadParseError::BadRequest("Invalid Content-Length header"));
+            }
+            match val.parse::<usize>() {
+                Ok(n) => head.content_length = Some(n),
+                Err(_) => {
+                    return Err(HeadParseError::BadRequest("Invalid Content-Length header"));
+                }
+            }
+        } else if key.eq_ignore_ascii_case("transfer-encoding") {
+            return Err(HeadParseError::LengthRequired);
+        } else if key.eq_ignore_ascii_case("host") {
+            if seen_host {
+                return Err(HeadParseError::BadRequest("Duplicate Host header"));
+            }
+            seen_host = true;
+            head.host = Some(val.to_string());
+        } else if key.eq_ignore_ascii_case("origin") {
+            if seen_origin {
+                return Err(HeadParseError::BadRequest("Duplicate Origin header"));
+            }
+            seen_origin = true;
+            if !val.is_empty() {
+                head.origin = Some(val.to_string());
+            }
+        } else if key.eq_ignore_ascii_case("accept") && !val.is_empty() {
+            head.accept = Some(val.to_string());
+        } else if key.eq_ignore_ascii_case("authorization") {
+            if seen_authorization {
+                return Err(HeadParseError::BadRequest("Duplicate Authorization header"));
+            }
+            seen_authorization = true;
+            if !val.is_empty() {
+                head.authorization = Some(val.to_string());
+            }
+        } else if key.eq_ignore_ascii_case("mcp-session-id") {
+            if seen_session_id {
+                return Err(HeadParseError::BadRequest(
+                    "Duplicate Mcp-Session-Id header",
+                ));
+            }
+            seen_session_id = true;
+            if !val.is_empty() {
+                head.session_id = Some(val.to_string());
+            }
+        } else if key.eq_ignore_ascii_case("x-filename") && !val.is_empty() {
+            head.x_filename = Some(val.to_string());
         }
     }
 
