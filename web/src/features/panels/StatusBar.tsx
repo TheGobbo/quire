@@ -4,6 +4,7 @@ import { useI18n } from '@/i18n';
 import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
 import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton } from '@/ui';
+import { activeImageWarnings } from './inspectorWarnings';
 
 export function StatusBar() {
   const { t, tp, formatNumber } = useI18n();
@@ -71,10 +72,12 @@ export function StatusBar() {
   const showVolume = !isPdfProject && (structure?.volumes.length ?? 0) > 1;
   const shortEnds = isPdfProject ? 0 : (diagnostics?.short_trailing_pages.length ?? 0);
   const widows = isPdfProject ? 0 : (diagnostics?.widows_and_orphans.length ?? 0);
-  const imageWarnCount = isPdfProject
-    ? 0
-    : (diagnostics?.image_warnings.length ??
-      images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden').length);
+  const imageWarnCount = activeImageWarnings(
+    diagnostics,
+    images,
+    volumeSettings?.artwork_diagnostics,
+    isPdfProject,
+  ).length;
   const uniqueEngineWarnings = Array.from(
     new Set([
       ...(structure?.import_warnings ?? []),

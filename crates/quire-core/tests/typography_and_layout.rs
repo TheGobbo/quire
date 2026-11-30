@@ -440,8 +440,8 @@ fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
         "75px logo at >=150 DPI must cap around ~12.7 mm, got {capped_w_mm:.2} mm"
     );
 
-    // Partial patch merge: setting grayscale=true preserves existing width_percent;
-    // explicitly setting width_percent auto-disables cap_to_natural_size.
+    // Partial patch merge: setting grayscale=true preserves existing width_percent, and
+    // setting width_percent leaves cap_to_natural_size alone.
     let mut merged = ImageSpec::default();
     merged.apply_patch(ImageSpecPatch {
         grayscale: Some(true),
@@ -454,12 +454,19 @@ fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
         width_percent: Some(85.0),
         ..Default::default()
     });
-    assert!(!merged.cap_to_natural_size);
+    assert!(merged.cap_to_natural_size);
 
     let logo_asset = Asset {
         mime: "image/png".into(),
         bytes: small_logo_png,
     };
+    let diag = inspect_image(&AssetId("logo".into()), &logo_asset, &merged, &layout);
+    assert_eq!(diag.effective_dpi, Some(150.0));
+    assert_eq!(diag.severity, DpiSeverity::Low);
+    merged.apply_patch(ImageSpecPatch {
+        cap_to_natural_size: Some(false),
+        ..Default::default()
+    });
     let diag = inspect_image(&AssetId("logo".into()), &logo_asset, &merged, &layout);
     assert_eq!(diag.severity, DpiSeverity::Critical);
     let (mime, gray_bytes) = prepare_image_for_print(&logo_asset, &merged);
@@ -2935,4 +2942,280 @@ fn test_print_page_does_not_depend_on_compile_cache_state() {
             .export_test_print_pdf(1, None, volume_pages, false)
             .is_ok()
     );
+}
+
+#[test]
+fn lowering_width_percent_keeps_natural_cap_and_never_lowers_dpi() {
+    let layout = LayoutSpec::default();
+    let body_w_mm = layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm;
+    let asset = Asset {
+        mime: "image/png".into(),
+        bytes: common::make_png(450, 300),
+    };
+    let id = AssetId("figure".into());
+    let natural_pct = 450.0 / 150.0 * 25.4 / body_w_mm * 100.0;
+    assert!(
+        natural_pct < 85.0,
+        "fixture must be capped at the default width"
+    );
+
+    let mut spec = ImageSpec::default();
+    let start = inspect_image(&id, &asset, &spec, &layout);
+    assert_eq!(start.effective_dpi, Some(150.0));
+    let start_pct = start.effective_width_percent.expect("inline raster width");
+    assert!(
+        (start_pct - natural_pct).abs() < 0.11,
+        "{start_pct} vs {natural_pct}"
+    );
+
+    let mut prev_dpi = start.effective_dpi.unwrap();
+    for pct in (5..=100).rev().step_by(5).map(f64::from) {
+        spec.apply_patch(ImageSpecPatch {
+            width_percent: Some(pct),
+            ..Default::default()
+        });
+        assert!(
+            spec.cap_to_natural_size,
+            "width_percent {pct} cleared the cap"
+        );
+        let diag = inspect_image(&id, &asset, &spec, &layout);
+        let dpi = diag.effective_dpi.unwrap();
+        assert!(
+            dpi >= 150.0,
+            "capped image fell below 150 DPI at {pct}%: {dpi}"
+        );
+        if pct <= 85.0 {
+            assert!(
+                dpi >= prev_dpi,
+                "DPI dropped from {prev_dpi} to {dpi} at {pct}%"
+            );
+            prev_dpi = dpi;
+        }
+        let eff = diag.effective_width_percent.unwrap();
+        assert!(eff <= pct.min(natural_pct) + 0.11, "{eff} at {pct}%");
+    }
+    spec.apply_patch(ImageSpecPatch {
+        width_percent: Some(40.0),
+        ..Default::default()
+    });
+    let sharp = inspect_image(&id, &asset, &spec, &layout);
+    assert!(
+        sharp.effective_dpi.unwrap() > 200.0,
+        "{:?}",
+        sharp.effective_dpi
+    );
+    assert_eq!(sharp.severity, DpiSeverity::Ok);
+
+    spec.apply_patch(ImageSpecPatch {
+        width_percent: Some(100.0),
+        cap_to_natural_size: Some(false),
+        ..Default::default()
+    });
+    assert!(!spec.cap_to_natural_size);
+    let uncapped = inspect_image(&id, &asset, &spec, &layout);
+    assert!(uncapped.effective_dpi.unwrap() < 150.0);
+    assert_eq!(uncapped.effective_width_percent, Some(100.0));
+}
+
+#[test]
+fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
+    use quire_core::images::ImageRole;
+    use quire_core::session::ChapterOverridePatch;
+    use quire_core::structure::PhysicalSplitSpec;
+
+    let chapter = |id: u32, title: &str| LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Chapter,
+        title: title.into(),
+        blocks: vec![
+            Block::Paragraph(vec![Inline::Text(
+                "The binder trimmed the folded sheets and sewed each signature by hand. ".repeat(6),
+            )]),
+            Block::SceneBreak,
+            Block::Paragraph(vec![Inline::Text(
+                "Afterwards the boards were glued and pressed overnight. ".repeat(4),
+            )]),
+        ],
+        children: Vec::new(),
+    };
+    let part = |id: u32, title: &str, children: Vec<LiteraryNode>| LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Part,
+        title: title.into(),
+        blocks: Vec::new(),
+        children,
+    };
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Artwork".into(),
+            authors: vec!["Quire".into()],
+            ..Default::default()
+        },
+        tree: vec![
+            part(10, "Part A", vec![chapter(1, "One"), chapter(2, "Two")]),
+            part(20, "Part B", vec![chapter(3, "Three"), chapter(4, "Four")]),
+        ],
+        ..Default::default()
+    };
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    let split = |title: &str, ids: &[u32]| PhysicalSplitSpec {
+        title: title.into(),
+        subtitle: None,
+        author_line: None,
+        node_ids: ids.iter().copied().map(NodeId).collect(),
+        include_toc: Some(false),
+        toc: None,
+    };
+    session
+        .set_physical_splits(vec![split("Book 1", &[1, 2, 3]), split("Book 2", &[4])])
+        .unwrap();
+
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#;
+    for (id, mime, bytes) in [
+        ("page-lowres", "image/png", common::make_png(96, 96)),
+        ("divider-lowres", "image/png", common::make_png(96, 96)),
+        ("end-lowres", "image/png", common::make_png(96, 96)),
+        ("orn-lowres", "image/png", common::make_png(40, 10)),
+        ("cap-lowres", "image/png", common::make_png(20, 20)),
+        ("cap-override", "image/png", common::make_png(16, 16)),
+        ("cap-vector", "image/svg+xml", svg.to_vec()),
+    ] {
+        session.add_custom_asset(id, mime, bytes).unwrap();
+    }
+    let aid = |s: &str| AssetId(s.into());
+
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                include_title_page: Some(true),
+                title_page_asset: Some(Some(aid("page-lowres"))),
+                include_end_page: Some(true),
+                end_page_asset: Some(Some(aid("end-lowres"))),
+                divider_page_assets: BTreeMap::from([(NodeId(10), Some(aid("divider-lowres")))]),
+                scene_break_asset: Some(Some(aid("orn-lowres"))),
+                drop_cap: Some(DropCapStyle::WoodcutImages {
+                    assets_by_letter: BTreeMap::from([
+                        ('T', aid("cap-lowres")),
+                        ('A', aid("cap-vector")),
+                        ('B', aid("cap-lowres")),
+                    ]),
+                    lines: 3,
+                    gap_mm: 2.0,
+                }),
+                chapter_overrides: BTreeMap::from([(
+                    NodeId(2),
+                    Some(ChapterOverridePatch {
+                        drop_cap_asset: Some(Some(aid("cap-override"))),
+                        ..Default::default()
+                    }),
+                )]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let artwork = session.get_volume_settings(1).unwrap().artwork_diagnostics;
+    let find = |role: ImageRole, asset: &str| {
+        artwork
+            .iter()
+            .find(|d| d.role == role && d.asset_id.0 == asset)
+            .unwrap_or_else(|| panic!("missing {role:?} {asset}: {artwork:#?}"))
+    };
+    let title = find(ImageRole::TitlePage, "page-lowres");
+    assert_eq!(title.effective_dpi, Some(16.5));
+    assert_eq!(title.severity, DpiSeverity::Critical);
+    assert_eq!(title.placement, ImagePlacement::FullPagePlate);
+    assert!(!title.note.as_deref().unwrap().contains("width_percent"));
+    let divider = find(ImageRole::DividerPage, "divider-lowres");
+    assert_eq!(divider.node_id, Some(NodeId(10)));
+    assert_eq!(divider.severity, DpiSeverity::Critical);
+    assert_eq!(
+        find(ImageRole::EndPage, "end-lowres").severity,
+        DpiSeverity::Critical
+    );
+    let ornament = find(ImageRole::SceneBreak, "orn-lowres");
+    assert_eq!(ornament.severity, DpiSeverity::Critical);
+    assert!(
+        ornament
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("ornament height")
+    );
+    let woodcuts: Vec<_> = artwork
+        .iter()
+        .filter(|d| d.role == ImageRole::DropCap && d.asset_id.0 == "cap-lowres")
+        .collect();
+    assert_eq!(
+        woodcuts.len(),
+        1,
+        "woodcut assets are listed once per asset"
+    );
+    assert_eq!(woodcuts[0].node_id, None);
+    assert_eq!(woodcuts[0].severity, DpiSeverity::Critical);
+    assert!(
+        woodcuts[0]
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("drop-cap lines")
+    );
+    let override_cap = find(ImageRole::DropCap, "cap-override");
+    assert_eq!(override_cap.node_id, Some(NodeId(2)));
+    assert_eq!(override_cap.severity, DpiSeverity::Critical);
+    let vector = find(ImageRole::DropCap, "cap-vector");
+    assert_eq!(vector.severity, DpiSeverity::Ok);
+    assert_eq!(vector.effective_dpi, None);
+
+    // Part B starts in Book 1, so Book 2 prints no divider for it; a disabled title page and
+    // end page print no artwork either.
+    session
+        .set_typography(
+            2,
+            TypographyPatch {
+                include_title_page: Some(false),
+                title_page_asset: Some(Some(aid("page-lowres"))),
+                include_end_page: Some(false),
+                end_page_asset: Some(Some(aid("end-lowres"))),
+                divider_page_assets: BTreeMap::from([(NodeId(20), Some(aid("divider-lowres")))]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        session
+            .get_volume_settings(2)
+            .unwrap()
+            .artwork_diagnostics
+            .is_empty()
+    );
+
+    let key = |d: &quire_core::images::ImageDiagnostic| {
+        (
+            format!("{:?}", d.role),
+            d.node_id,
+            d.asset_id.0.clone(),
+            d.effective_dpi.map(|v| (v * 10.0).round() as i64),
+        )
+    };
+    let mut expected: Vec<_> = artwork
+        .iter()
+        .filter(|d| d.severity != DpiSeverity::Ok)
+        .map(key)
+        .collect();
+    let compiled = session.compile_and_inspect(1).unwrap();
+    let mut actual: Vec<_> = compiled
+        .image_warnings
+        .iter()
+        .filter(|d| d.role != ImageRole::Illustration)
+        .map(key)
+        .collect();
+    expected.sort();
+    actual.sort();
+    assert_eq!(actual, expected);
+    let compiled_2 = session.compile_and_inspect(2).unwrap();
+    assert!(compiled_2.image_warnings.is_empty());
 }

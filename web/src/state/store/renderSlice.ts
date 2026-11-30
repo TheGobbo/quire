@@ -1,5 +1,6 @@
 import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
 import { nextSpreadStart, prevSpreadStart } from '@/features/canvas/spreadMath';
+import { activeImageWarnings } from '@/features/panels/inspectorWarnings';
 import { imposedFilenameSuffix, sheetSizeSlug, slugFile } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
@@ -497,9 +498,12 @@ export function createRenderSlice(
       const s = get();
       if (kind === 'reading' && !s.capabilities.can_typeset) return;
       const imposedWarns = kind === 'imposed' ? (s.imposedOutput?.warnings.length ?? 0) : 0;
-      const imgWarnCount =
-        s.diagnostics?.image_warnings.length ??
-        s.images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden').length;
+      const imgWarnCount = activeImageWarnings(
+        s.diagnostics,
+        s.images,
+        s.volumeSettings?.artwork_diagnostics,
+        s.isPdfProject,
+      ).length;
       const hasWarnings =
         (s.diagnostics?.short_trailing_pages.length ?? 0) +
           (s.diagnostics?.widows_and_orphans.length ?? 0) +

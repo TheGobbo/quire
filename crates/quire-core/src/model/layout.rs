@@ -261,9 +261,9 @@ pub struct ImageSpec {
     /// Width percentage of body column for `Inline` placement (default `85.0`).
     #[serde(default = "default_width_percent")]
     pub width_percent: f64,
-    /// When true (default), inline images are never upscaled below 150 DPI (prevents tiny logos
-    /// or icons from blowing up to 85% column width). Automatically disabled when `width_percent`
-    /// is explicitly set via `configure_image` unless specified.
+    /// When true (default), inline raster images never print below 150 DPI: the printed width is
+    /// the lower of `width_percent` and the image's 150 DPI natural width. Independent of
+    /// `width_percent`; it stays on until it is set to false.
     #[serde(default = "default_true")]
     pub cap_to_natural_size: bool,
     /// `None` prints the source caption, a blank string hides it, any other text replaces it.
@@ -320,9 +320,11 @@ pub struct ImageSpecPatch {
     pub contrast: Option<f64>,
     /// Brightness offset (`-1.0..=1.0`).
     pub brightness: Option<f64>,
-    /// Inline width percentage of text column (`5..=100`; default `85`).
+    /// Inline width percentage of text column (`5..=100`; default `85`). Does not change
+    /// `cap_to_natural_size`, so a capped image prints at the lower of the two widths.
     pub width_percent: Option<f64>,
-    /// Cap inline images so small logos are not upscaled below ~150 DPI (auto-disabled if `width_percent` is set explicitly).
+    /// Cap inline raster images at their 150 DPI natural width (default `true`). Stays on until
+    /// set to `false`; setting `width_percent` alone leaves it unchanged.
     pub cap_to_natural_size: Option<bool>,
     /// Printed caption: `null` restores the source caption, `""` hides it, other text replaces it.
     #[serde(default, deserialize_with = "deserialize_double_option")]
@@ -357,9 +359,6 @@ impl ImageSpec {
         }
         if let Some(v) = patch.width_percent {
             self.width_percent = v;
-            if patch.cap_to_natural_size.is_none() {
-                self.cap_to_natural_size = false;
-            }
         }
         if let Some(v) = patch.cap_to_natural_size {
             self.cap_to_natural_size = v;

@@ -7,7 +7,9 @@ use crate::edit::{
     delete_blocks, detect_boilerplate, edit_block_text, read_chapter, replace_text,
 };
 use crate::error::SessionError;
-use crate::images::{ImageDiagnostic, collect_source_captions, inspect_image_with_caption};
+use crate::images::{
+    ImageDiagnostic, collect_source_captions, inspect_image_with_caption, inspect_layout_artwork,
+};
 use crate::impose::{
     compute_imposition_summary, imposition_plan_warnings, plan_signatures_for_document,
 };
@@ -170,6 +172,7 @@ impl QuireSession {
             compiled_structured_warnings,
             source_page_mm,
             upright_source,
+            artwork_diagnostics,
         ) = match &project.source {
             ProjectSource::PreTypesetPdf(pdf) => {
                 let page_basis = pdf.info.page_count;
@@ -194,17 +197,25 @@ impl QuireSession {
                     Some(diag.structured_warnings),
                     Some((pdf.info.page_width_mm, pdf.info.page_height_mm)),
                     false,
+                    Vec::new(),
                 )
             }
             ProjectSource::Literary(work) => {
                 let expanded = work
                     .expand_node_ids(&vol.node_ids)
                     .unwrap_or_else(|_| vol.node_ids.clone());
-                let chapter_count = expanded
+                let nodes: Vec<_> = expanded
                     .iter()
                     .filter_map(|&id| work.find_node(id))
-                    .filter(|n| n.kind == NodeKind::Chapter)
-                    .count();
+                    .collect();
+                let chapter_count = nodes.iter().filter(|n| n.kind == NodeKind::Chapter).count();
+                let artwork_diagnostics = inspect_layout_artwork(
+                    work,
+                    &project.custom_assets,
+                    vol,
+                    &nodes,
+                    &project.containers_continued_in(volume_id),
+                );
                 let page_basis = compiled
                     .map(|c| c.diagnostics.total_pages)
                     .unwrap_or_else(|| estimate_volume_metrics(work, vol, 1.0).1);
@@ -220,6 +231,7 @@ impl QuireSession {
                     compiled.map(|c| c.diagnostics.structured_warnings.clone()),
                     Some((vol.layout.trim_width_mm, vol.layout.trim_height_mm)),
                     true,
+                    artwork_diagnostics,
                 )
             }
         };
@@ -259,6 +271,7 @@ impl QuireSession {
             compiled_spine_mm,
             compiled_warnings,
             compiled_structured_warnings,
+            artwork_diagnostics,
         })
     }
 

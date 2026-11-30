@@ -9,7 +9,11 @@ import type {
 } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
 import { applyOptimisticTypography } from './helpers';
-import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
+import {
+  BASE_SIGNATURE_PLAN,
+  makeTestImageDiagnostic,
+  makeTestVolumeSettings,
+} from './testFixtures';
 
 function makeEpubReport(overrides?: Partial<StructureReport>): StructureReport {
   return {
@@ -540,6 +544,65 @@ describe('createStudioStore (Zustand)', () => {
     expect(store.getState().ribbonTab).toBe('impose');
     store.getState().setCanvasView('edit');
     expect(store.getState().canvasView).toBe('imposed');
+
+    handle.dispose();
+  });
+
+  it('refreshes artwork DPI after a craft asset changes and drops a compile the core invalidated', async () => {
+    const lowTitle = makeTestImageDiagnostic({
+      role: 'title_page',
+      asset_id: 'page-lowres',
+      placement: 'full_page_plate',
+      severity: 'critical',
+      effective_dpi: 16.5,
+    });
+    let settings: VolumeSettingsView = makeTestVolumeSettings();
+    const mockClient = createMockClient({
+      getVolumeSettings: vi.fn(async () => settings),
+      removeLocalAsset: vi.fn(async () => true),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    const compiledDiagnostics = {
+      total_pages: 8,
+      blank_verso_pages: [],
+      estimated_spine_mm: 1.2,
+      signature_plan: BASE_SIGNATURE_PLAN,
+      chapters: [],
+      short_trailing_pages: [],
+      widows_and_orphans: [],
+      image_warnings: [],
+      warnings: [],
+      structured_warnings: [],
+    };
+
+    // Replacing artwork in use invalidates the compile in the core.
+    store.setState({ diagnostics: compiledDiagnostics, compileState: 'ready' });
+    settings = { ...makeTestVolumeSettings(), artwork_diagnostics: [lowTitle] };
+    await store.getState().registerCraftAsset('pages', 'page-lowres', makeFile('p.png', [1]));
+    expect(store.getState().volumeSettings?.artwork_diagnostics).toEqual([lowTitle]);
+    expect(store.getState().diagnostics).toBeNull();
+    expect(store.getState().compileState).toBe('idle');
+
+    // Before a compile, export preflight counts the artwork warning.
+    store.getState().requestExportPdf('reading');
+    expect(store.getState().exportPreflight).toEqual({ kind: 'reading' });
+    store.setState({ exportPreflight: null });
+
+    // A compile the core kept stays in place.
+    store.setState({ diagnostics: compiledDiagnostics, compileState: 'ready' });
+    settings = { ...makeTestVolumeSettings(), compiled_signature_plan: BASE_SIGNATURE_PLAN };
+    await store.getState().removeLocalAsset('pages', 'page-lowres');
+    expect(store.getState().volumeSettings?.artwork_diagnostics).toBeUndefined();
+    expect(store.getState().diagnostics).toBe(compiledDiagnostics);
+    expect(store.getState().compileState).toBe('ready');
 
     handle.dispose();
   });

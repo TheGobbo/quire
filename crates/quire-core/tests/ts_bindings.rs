@@ -15,7 +15,7 @@ use quire_core::edit::{
     TypographyCleanReport, TypographyDiffSample,
 };
 use quire_core::error::{ErrorCode, StructuredError};
-use quire_core::images::{DpiSeverity, ImageDiagnostic};
+use quire_core::images::{DpiSeverity, ImageDiagnostic, ImageRole};
 use quire_core::impose::{
     BlankPlacement, DuplexMode, FeedToken, FeedTokenKind, FlipEdge, ImpositionFormat,
     ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSpec, ImpositionSummary, MarkBox,
@@ -124,6 +124,7 @@ fn render_core_ts() -> String {
     export_decl::<UndoReport>(&cfg, &mut out);
     export_decl::<RedoReport>(&cfg, &mut out);
     export_decl::<DpiSeverity>(&cfg, &mut out);
+    export_decl::<ImageRole>(&cfg, &mut out);
     export_decl::<ImageDiagnostic>(&cfg, &mut out);
 
     // Patches & session views

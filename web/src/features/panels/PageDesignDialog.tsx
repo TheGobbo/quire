@@ -1,6 +1,6 @@
 import { BookOpen, Image as ImageIcon, Trash2, Upload } from '@/ui/icons';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { NodeSummary } from '@/client/types';
+import type { ImageDiagnostic, NodeSummary } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { type PageDesignTarget, useStudio } from '@/state/studioStore';
@@ -22,11 +22,13 @@ function PageArtworkPreview({
   trimW,
   trimH,
   rev,
+  diagnostic,
 }: {
   assetId: string;
   trimW: number;
   trimH: number;
   rev: number;
+  diagnostic: ImageDiagnostic | null;
 }) {
   const { t } = useI18n();
   const { client } = useStudio();
@@ -96,7 +98,40 @@ function PageArtworkPreview({
           </span>
         )}
       </div>
-      <QBadge tone="accent">{assetId}</QBadge>
+      <div className={styles.ribbonRow}>
+        <QBadge tone="accent">{assetId}</QBadge>
+        {diagnostic && (
+          <QBadge
+            tone={
+              diagnostic.severity === 'critical'
+                ? 'danger'
+                : diagnostic.severity === 'low'
+                  ? 'warn'
+                  : 'ok'
+            }
+            testId="page-design-artwork-dpi"
+          >
+            {diagnostic.effective_dpi != null
+              ? t('images.dpiValue', { dpi: Math.floor(diagnostic.effective_dpi) })
+              : diagnostic.severity === 'ok'
+                ? t('images.vector')
+                : t('images.dpiCritical')}
+          </QBadge>
+        )}
+      </div>
+      {diagnostic && diagnostic.severity !== 'ok' && (
+        <span
+          className={styles.optHint}
+          style={{
+            color: diagnostic.severity === 'critical' ? 'var(--q-danger)' : 'var(--q-warn)',
+          }}
+          data-testid="page-design-artwork-dpi-note"
+        >
+          {diagnostic.severity === 'critical'
+            ? t('images.dpiHintCriticalFixed')
+            : t('images.dpiHintLowFixed')}
+        </span>
+      )}
     </div>
   );
 }
@@ -362,6 +397,16 @@ export function PageDesignDialog() {
         ? (layout.end_page_asset ?? null)
         : (layout.divider_page_assets?.[String(activeTarget.nodeId)] ?? null);
 
+  const currentArtworkDiagnostic =
+    (currentAssetId &&
+      (volumeSettings.artwork_diagnostics ?? []).find(
+        (d) =>
+          d.asset_id === currentAssetId &&
+          d.role === activeTarget.kind &&
+          (activeTarget.kind !== 'divider_page' || d.node_id === activeTarget.nodeId),
+      )) ||
+    null;
+
   const bookImageIdSet = new Set(images.map((img) => img.asset_id));
   const savedPages = (localAssets?.pages ?? []).filter((id) => !bookImageIdSet.has(id));
   const listed = new Set([...bookImageIdSet, ...savedPages]);
@@ -574,6 +619,7 @@ export function PageDesignDialog() {
               trimW={layout.trim_width_mm}
               trimH={layout.trim_height_mm}
               rev={thumbRev}
+              diagnostic={currentArtworkDiagnostic}
             />
           ) : (
             <span className={styles.optHint}>

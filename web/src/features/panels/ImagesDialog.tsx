@@ -20,6 +20,9 @@ import {
   QSwitch,
 } from '@/ui';
 
+/** `ImageSpec::default().width_percent` in quire-core. */
+const DEFAULT_WIDTH_PERCENT = 85;
+
 function useAssetObjectUrl(assetId: string | null): string | null {
   const { client } = useStudio();
   const [url, setUrl] = useState<string | null>(null);
@@ -207,18 +210,23 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
   const mockW = scale > 0 ? Math.round(pagePt.width * scale) : 260;
   const mockH = scale > 0 ? Math.round(pagePt.height * scale) : Math.round((260 * trimHmm) / trimWmm);
 
-  // Approximate visual cap when "Cap to natural DPI" limits upscaling on the page.
-  const textWidthMm = layout
-    ? Math.max(40, layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm)
-    : 116;
-  const maxNaturalPct =
-    item.cap_to_natural_size && item.width_px
-      ? Math.min(100, Math.round((((item.width_px / 150) * 25.4) / textWidthMm) * 100))
-      : 100;
+  // The core reports the printed width after the natural-size cap and the height budget. While
+  // dragging, a capped image keeps that ceiling so the preview never grows past what prints.
+  const effectivePct = item.effective_width_percent ?? null;
+  const capBinds =
+    item.cap_to_natural_size && effectivePct != null && effectivePct < item.width_percent - 0.5;
   const visualWidthPct =
     item.placement === 'full_page_plate'
       ? 100
-      : Math.max(12, Math.min(widthPercent, maxNaturalPct));
+      : draftWidth !== null
+        ? Math.max(12, capBinds ? Math.min(draftWidth, effectivePct) : draftWidth)
+        : Math.max(12, Math.min(100, effectivePct ?? widthPercent));
+  const showCappedHint =
+    item.placement === 'inline' &&
+    item.severity === 'low' &&
+    item.cap_to_natural_size &&
+    effectivePct != null &&
+    widthPercent > effectivePct + 0.5;
 
   const filterCss = showOriginal
     ? 'none'
@@ -240,7 +248,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
     item.grayscale ||
     Math.abs(contrast - 1) > 0.01 ||
     Math.abs(brightness) > 0.01 ||
-    widthPercent !== 100 ||
+    widthPercent !== DEFAULT_WIDTH_PERCENT ||
     !item.cap_to_natural_size ||
     savedOverride !== null;
 
@@ -255,7 +263,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
       grayscale: false,
       contrast: 1.0,
       brightness: 0.0,
-      width_percent: 100,
+      width_percent: DEFAULT_WIDTH_PERCENT,
       cap_to_natural_size: true,
       caption_override: null,
     });
@@ -397,9 +405,14 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
                 : t('images.dpiHintLowFixed')
               : item.severity === 'critical'
                 ? t('images.dpiHintCritical')
-                : item.cap_to_natural_size
-                  ? t('images.dpiHintBorderline')
-                  : t('images.dpiHintLow')}
+                : showCappedHint
+                  ? t('images.dpiHintBorderlineCapped', {
+                      pct: Math.floor(effectivePct ?? widthPercent),
+                      dpi: Math.floor(item.effective_dpi ?? 150),
+                    })
+                  : item.cap_to_natural_size
+                    ? t('images.dpiHintBorderline')
+                    : t('images.dpiHintLow')}
           </div>
         )}
       </div>

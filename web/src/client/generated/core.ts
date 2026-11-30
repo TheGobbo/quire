@@ -53,9 +53,9 @@ brightness: number,
  */
 width_percent: number, 
 /**
- * When true (default), inline images are never upscaled below 150 DPI (prevents tiny logos
- * or icons from blowing up to 85% column width). Automatically disabled when `width_percent`
- * is explicitly set via `configure_image` unless specified.
+ * When true (default), inline raster images never print below 150 DPI: the printed width is
+ * the lower of `width_percent` and the image's 150 DPI natural width. Independent of
+ * `width_percent`; it stays on until it is set to false.
  */
 cap_to_natural_size: boolean, 
 /**
@@ -73,11 +73,13 @@ contrast?: number,
  */
 brightness?: number, 
 /**
- * Inline width percentage of text column (`5..=100`; default `85`).
+ * Inline width percentage of text column (`5..=100`; default `85`). Does not change
+ * `cap_to_natural_size`, so a capped image prints at the lower of the two widths.
  */
 width_percent?: number, 
 /**
- * Cap inline images so small logos are not upscaled below ~150 DPI (auto-disabled if `width_percent` is set explicitly).
+ * Cap inline raster images at their 150 DPI natural width (default `true`). Stays on until
+ * set to `false`; setting `width_percent` alone leaves it unchanged.
  */
 cap_to_natural_size?: boolean, 
 /**
@@ -431,12 +433,23 @@ export type RedoReport = { reapplied_action: string, undo_depth: number, remaini
 
 export type DpiSeverity = "ok" | "low" | "critical";
 
-export type ImageDiagnostic = { asset_id: AssetId, mime: string, size_bytes: number, width_px?: number | null, height_px?: number | null, placement: ImagePlacement, grayscale: boolean, contrast: number, brightness: number, width_percent: number, cap_to_natural_size: boolean, caption_override?: string | null, 
+export type ImageRole = "illustration" | "title_page" | "divider_page" | "end_page" | "scene_break" | "drop_cap";
+
+export type ImageDiagnostic = { role: ImageRole, 
+/**
+ * The divider page's container, or the chapter whose override sets a drop-cap initial.
+ */
+node_id?: NodeId | null, asset_id: AssetId, mime: string, size_bytes: number, width_px?: number | null, height_px?: number | null, placement: ImagePlacement, grayscale: boolean, contrast: number, brightness: number, width_percent: number, cap_to_natural_size: boolean, caption_override?: string | null, 
 /**
  * The caption the image carries from its source: its own caption, else a paired
  * figure-caption paragraph. `caption_override` replaces or hides it in print.
  */
-source_caption?: string | null, effective_dpi?: number | null, severity: DpiSeverity, note?: string | null, };
+source_caption?: string | null, effective_dpi?: number | null, 
+/**
+ * Printed width as a percentage of the body column for inline raster illustrations, after
+ * the natural-size cap and the page-height budget. Below `width_percent` when either applies.
+ */
+effective_width_percent?: number | null, severity: DpiSeverity, note?: string | null, };
 
 export type TocPatch = { enabled?: boolean, 
 /**
@@ -674,7 +687,12 @@ compiled_spine_mm?: number | null,
  * custom signatures, spine, oversize) refreshed for the current imposition. Same presence rule
  * as `compiled_signature_plan`; callers replace their compiled warnings with this list.
  */
-compiled_warnings?: Array<string> | null, compiled_structured_warnings?: Array<StructuredWarning> | null, };
+compiled_warnings?: Array<string> | null, compiled_structured_warnings?: Array<StructuredWarning> | null, 
+/**
+ * DPI inspection of the volume's layout artwork (title, divider and end pages, scene-break
+ * ornament, drop-cap initials), available before a compile. Empty for PDF projects.
+ */
+artwork_diagnostics?: Array<ImageDiagnostic>, };
 
 export type NudgeAction = { node_id: NodeId, title: string, before_trailing_lines: number, leading_delta_pt: number, tracking_em: number, resolved: boolean, };
 
@@ -722,7 +740,7 @@ short_trailing_pages: Array<ShortTrailingPage>,
  */
 widows_and_orphans: Array<WidowOrphanIssue>, 
 /**
- * Images with low or critical effective print DPI (< 200 DPI).
+ * Illustrations and layout artwork with low or critical effective print DPI (< 200 DPI).
  */
 image_warnings: Array<ImageDiagnostic>, signature_plan: SignaturePlan, 
 /**

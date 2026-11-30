@@ -1,11 +1,11 @@
 import { Eraser, Image as ImageIcon, Play, SlidersHorizontal, Sparkles, Trash2, X } from '@/ui/icons';
 import { useEffect, useMemo, useState } from 'react';
 import { humanizeWarningText } from '@/client/humanizeError';
-import type { NudgeReport } from '@/client/types';
+import type { ImageDiagnostic, NudgeReport } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
 import { useI18n } from '@/i18n';
-import { collectLeafNodes } from '@/state/structureTree';
+import { collectLeafNodes, findNodeSummary } from '@/state/structureTree';
 import { type InspectorTabId, useStudioShallow } from '@/state/studioStore';
 import {
   QBadge,
@@ -19,7 +19,10 @@ import {
 } from '@/ui';
 import { ChapterOverrideEditor } from './ChapterOverrideEditor';
 import {
+  activeImageWarnings,
+  artworkWarningHint,
   extractOpeningLetter,
+  imageRoleLabel,
   type InspectorWarning,
   toStructuredList,
   warningActionsFor,
@@ -35,6 +38,7 @@ export function InspectorDrawer() {
     setInspectorTab,
     structure,
     capabilities,
+    isPdfProject,
     activeVolumeId,
     selectedNodeId,
     activeChapter,
@@ -50,6 +54,7 @@ export function InspectorDrawer() {
     setActiveSpreadPage,
     switchCanvasView,
     setImagesModalOpen,
+    setPageDesignTarget,
     setImposeOptionsOpen,
     setAssetsOpen,
     setRibbonTab,
@@ -67,6 +72,7 @@ export function InspectorDrawer() {
     setInspectorTab: s.setInspectorTab,
     structure: s.structure,
     capabilities: s.capabilities,
+    isPdfProject: s.isPdfProject,
     activeVolumeId: s.activeVolumeId,
     selectedNodeId: s.selectedNodeId,
     activeChapter: s.activeChapter,
@@ -82,6 +88,7 @@ export function InspectorDrawer() {
     setActiveSpreadPage: s.setActiveSpreadPage,
     switchCanvasView: s.switchCanvasView,
     setImagesModalOpen: s.setImagesModalOpen,
+    setPageDesignTarget: s.setPageDesignTarget,
     setImposeOptionsOpen: s.setImposeOptionsOpen,
     setAssetsOpen: s.setAssetsOpen,
     setRibbonTab: s.setRibbonTab,
@@ -203,9 +210,42 @@ export function InspectorDrawer() {
   const isCompiled = Boolean(diagnostics);
   const shortTrailing = diagnostics?.short_trailing_pages ?? [];
   const widows = diagnostics?.widows_and_orphans ?? [];
-  const imageWarnings =
-    diagnostics?.image_warnings ??
-    images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden');
+  const imageWarnings = activeImageWarnings(
+    diagnostics,
+    images,
+    volumeSettings?.artwork_diagnostics,
+    isPdfProject,
+  );
+  const openImageWarning = (img: ImageDiagnostic) => {
+    switch (img.role) {
+      case 'title_page':
+      case 'end_page':
+        setPageDesignTarget({ kind: img.role });
+        return;
+      case 'divider_page':
+        if (img.node_id != null) {
+          setPageDesignTarget({
+            kind: 'divider_page',
+            nodeId: img.node_id,
+            title: findNodeSummary(structure?.tree ?? [], img.node_id)?.title ?? '',
+          });
+        }
+        return;
+      case 'scene_break':
+        setAssetsOpen(true);
+        return;
+      case 'drop_cap':
+        if (img.node_id != null) {
+          setPickedOverride({ forSelected: selectedNodeId, nodeId: img.node_id });
+          setInspectorTab('overrides');
+        } else {
+          setAssetsOpen(true);
+        }
+        return;
+      default:
+        setImagesModalOpen(true, img.asset_id);
+    }
+  };
   const imposedWarnings = toStructuredList(
     imposedOutput?.structured_warnings,
     imposedOutput?.warnings,
@@ -598,24 +638,29 @@ export function InspectorDrawer() {
               {t('inspector.noImageWarnings')}
             </div>
           ) : (
-            imageWarnings.map((img) => (
-              <div key={img.asset_id} className={styles.diagRow}>
-                <span>
-                  <QBadge tone={img.severity === 'critical' ? 'danger' : 'warn'}>
-                    {img.effective_dpi ? `${Math.floor(img.effective_dpi)} DPI` : img.severity}
-                  </QBadge>{' '}
-                  <strong>{img.asset_id}</strong>{' '}
-                  {img.note ? `· ${img.note.replace(/\bwidth_percent\b/g, 'Width %')}` : ''}
-                </span>
-                <QButton
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => setImagesModalOpen(true, img.asset_id)}
+            imageWarnings.map((img) => {
+              const roleLabel = imageRoleLabel(img.role, t);
+              const hint =
+                artworkWarningHint(img, t) ?? img.note?.replace(/\bwidth_percent\b/g, 'Width %');
+              return (
+                <div
+                  key={`${img.role}:${img.node_id ?? ''}:${img.asset_id}`}
+                  className={styles.diagRow}
                 >
-                  {t('common.open')}
-                </QButton>
-              </div>
-            ))
+                  <span>
+                    <QBadge tone={img.severity === 'critical' ? 'danger' : 'warn'}>
+                      {img.effective_dpi ? `${Math.floor(img.effective_dpi)} DPI` : img.severity}
+                    </QBadge>{' '}
+                    {roleLabel && <QBadge tone="neutral">{roleLabel}</QBadge>}{' '}
+                    <strong>{img.asset_id}</strong>{' '}
+                    {hint ? `· ${hint}` : ''}
+                  </span>
+                  <QButton variant="ghost" size="xs" onClick={() => openImageWarning(img)}>
+                    {t('common.open')}
+                  </QButton>
+                </div>
+              );
+            })
           )}
         </QTabsPanel>
 

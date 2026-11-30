@@ -51,6 +51,7 @@ export type {
   PageNumberPosition,
   ImageDiagnostic,
   ImagePlacement,
+  ImageRole,
   ImageSpec,
   ImageSpecPatch,
   ImpositionFormat,

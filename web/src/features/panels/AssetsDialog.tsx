@@ -1,11 +1,49 @@
 import { Check, Sparkles, Trash2, Type, Upload } from '@/ui/icons';
 import { useEffect, useRef, useState } from 'react';
+import type { ImageDiagnostic, ImageRole } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput, QNumberInput, QSelect, QSeparator } from '@/ui';
 
 const INITIAL_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+
+/** The lowest-DPI warning for an asset in one artwork role, or `null` when it prints fine. */
+function artworkWarning(
+  diagnostics: ImageDiagnostic[] | null | undefined,
+  role: ImageRole,
+  assetId: string,
+): ImageDiagnostic | null {
+  let worst: ImageDiagnostic | null = null;
+  for (const d of diagnostics ?? []) {
+    if (d.role !== role || d.asset_id !== assetId || d.severity === 'ok') continue;
+    if (!worst || (d.effective_dpi ?? 0) < (worst.effective_dpi ?? 0)) worst = d;
+  }
+  return worst;
+}
+
+function ArtworkDpiBadge({
+  diagnostic,
+  tipKey,
+}: {
+  diagnostic: ImageDiagnostic;
+  tipKey: 'assets.ornamentDpiTip' | 'assets.initialDpiTip';
+}) {
+  const { t } = useI18n();
+  const tip =
+    diagnostic.effective_dpi != null
+      ? t(tipKey, { dpi: Math.floor(diagnostic.effective_dpi) })
+      : t('images.dpiCritical');
+  return (
+    <span title={tip} data-testid={`assets-dpi-${diagnostic.role}-${diagnostic.asset_id}`}>
+      <QBadge tone={diagnostic.severity === 'critical' ? 'danger' : 'warn'}>
+        {diagnostic.effective_dpi != null
+          ? t('images.dpiValue', { dpi: Math.floor(diagnostic.effective_dpi) })
+          : t('images.dpiCritical')}
+      </QBadge>
+    </span>
+  );
+}
 
 function inferLetter(id: string): string | null {
   const match = /(?:^|[-_])([a-zA-Z])$/.exec(id) ?? /^([a-zA-Z])/.exec(id);
@@ -136,6 +174,7 @@ export function AssetsDialog() {
   const canRemove = Boolean(client?.removeLocalAsset);
   const activeOrnament = volumeSettings?.layout.scene_break_asset ?? null;
   const woodcutActive = volumeSettings?.layout.drop_cap.mode === 'woodcut_images';
+  const artworkDiagnostics = volumeSettings?.artwork_diagnostics;
 
   const fonts = localAssets?.fonts ?? [];
   const initials = localAssets?.initials ?? [];
@@ -494,11 +533,20 @@ export function AssetsDialog() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 {ornaments.map((id) => {
                   const isUsed = activeOrnament === id;
+                  const dpiWarning = isUsed
+                    ? artworkWarning(artworkDiagnostics, 'scene_break', id)
+                    : null;
                   return (
                     <div key={id} className={styles.diagRow}>
                       <div className={styles.ribbonRow}>
                         <AssetThumb category="ornaments" assetId={id} rev={thumbRev} />
                         <code>{id}</code>
+                        {dpiWarning && (
+                          <ArtworkDpiBadge
+                            diagnostic={dpiWarning}
+                            tipKey="assets.ornamentDpiTip"
+                          />
+                        )}
                       </div>
                       <div className={styles.ribbonRow}>
                         {structure && isUsed && (
@@ -628,22 +676,28 @@ export function AssetsDialog() {
               <span className={styles.optHint}>{t('assets.empty')}</span>
             ) : (
               <div className={styles.formRow}>
-                {initials.map((id) => (
-                  <div key={id} className={styles.diagRow} style={{ gap: 8 }}>
-                    <AssetThumb category="initials" assetId={id} rev={thumbRev} />
-                    <QBadge tone="accent">{inferLetter(id) ?? '?'}</QBadge>
-                    <code>{id}</code>
-                    {canRemove && (
-                      <QButton
-                        variant="ghost"
-                        size="xs"
-                        ariaLabel={t('assets.removeInitialAria', { id })}
-                        icon={<Trash2 size={12} />}
-                        onClick={() => requestRemoveAsset('initials', id)}
-                      />
-                    )}
-                  </div>
-                ))}
+                {initials.map((id) => {
+                  const dpiWarning = artworkWarning(artworkDiagnostics, 'drop_cap', id);
+                  return (
+                    <div key={id} className={styles.diagRow} style={{ gap: 8 }}>
+                      <AssetThumb category="initials" assetId={id} rev={thumbRev} />
+                      <QBadge tone="accent">{inferLetter(id) ?? '?'}</QBadge>
+                      <code>{id}</code>
+                      {dpiWarning && (
+                        <ArtworkDpiBadge diagnostic={dpiWarning} tipKey="assets.initialDpiTip" />
+                      )}
+                      {canRemove && (
+                        <QButton
+                          variant="ghost"
+                          size="xs"
+                          ariaLabel={t('assets.removeInitialAria', { id })}
+                          icon={<Trash2 size={12} />}
+                          onClick={() => requestRemoveAsset('initials', id)}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>

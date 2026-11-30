@@ -1,11 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 
 use image::{ColorType, DynamicImage, GrayImage, ImageFormat, Luma, Rgb, Rgba};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    Asset, AssetId, Block, Caption, ImagePlacement, ImageSpec, LayoutSpec, image_source_caption,
+    Asset, AssetId, AssetStore, Block, Caption, DropCapStyle, ImagePlacement, ImageSpec,
+    LayoutSpec, LiteraryNode, NodeId, PhysicalBook, Work, image_source_caption,
 };
 
 const MM_PER_INCH: f64 = 25.4;
@@ -19,9 +20,30 @@ pub enum DpiSeverity {
     Critical,
 }
 
+/// Where an inspected image prints: a chapter illustration, or one of the book's layout artwork
+/// slots (custom title, divider and end pages, scene-break ornament, woodcut drop-cap initial).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ImageRole {
+    #[default]
+    Illustration,
+    TitlePage,
+    DividerPage,
+    EndPage,
+    SceneBreak,
+    DropCap,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct ImageDiagnostic {
+    #[serde(default)]
+    pub role: ImageRole,
+    /// The divider page's container, or the chapter whose override sets a drop-cap initial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub node_id: Option<NodeId>,
     pub asset_id: AssetId,
     pub mime: String,
     pub size_bytes: usize,
@@ -45,6 +67,11 @@ pub struct ImageDiagnostic {
     pub source_caption: Option<String>,
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub effective_dpi: Option<f64>,
+    /// Printed width as a percentage of the body column for inline raster illustrations, after
+    /// the natural-size cap and the page-height budget. Below `width_percent` when either applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub effective_width_percent: Option<f64>,
     pub severity: DpiSeverity,
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub note: Option<String>,
@@ -87,6 +114,45 @@ pub fn effective_inline_box_mm(
         }
         _ => (w.min(max_h * 2.0), None),
     }
+}
+
+/// The `(width_mm, height_mm)` an image of `w_px` x `h_px` takes when fitted with `fit: "contain"`
+/// inside a `box_w_mm` x `box_h_mm` box.
+pub fn fit_contain_mm(w_px: u32, h_px: u32, box_w_mm: f64, box_h_mm: f64) -> (f64, f64) {
+    let aspect = f64::from(h_px.max(1)) / f64::from(w_px.max(1));
+    if box_w_mm * aspect <= box_h_mm {
+        (box_w_mm, box_w_mm * aspect)
+    } else {
+        (box_h_mm / aspect, box_h_mm)
+    }
+}
+
+/// The lower of the horizontal and vertical print DPI, rounded to 0.1 DPI.
+pub fn compute_effective_dpi(w_px: u32, h_px: u32, target_w_mm: f64, target_h_mm: f64) -> f64 {
+    let dpi_x = f64::from(w_px) / (target_w_mm / MM_PER_INCH).max(0.01);
+    let dpi_y = f64::from(h_px) / (target_h_mm / MM_PER_INCH).max(0.01);
+    // Rounding before the threshold comparison keeps an exact 150.0 DPI image out of
+    // `Critical` when IEEE-754 noise yields 149.99999.
+    (dpi_x.min(dpi_y) * 10.0).round() / 10.0
+}
+
+pub fn classify_dpi(dpi: f64) -> DpiSeverity {
+    if dpi < 150.0 {
+        DpiSeverity::Critical
+    } else if dpi < 200.0 {
+        DpiSeverity::Low
+    } else {
+        DpiSeverity::Ok
+    }
+}
+
+/// Looks an asset up in the same order the typesetter does: book assets, then custom assets.
+pub fn resolve_asset<'a>(
+    id: &AssetId,
+    work_assets: &'a AssetStore,
+    extra_assets: &'a AssetStore,
+) -> Option<&'a Asset> {
+    work_assets.get(id).or_else(|| extra_assets.get(id))
 }
 
 /// Verifies that raw image bytes can actually be decoded cleanly (catching truncated PNGs,
@@ -136,6 +202,8 @@ pub fn inspect_image_with_caption(
         .resolve_caption(source_caption.as_deref().map(Caption::Text))
         .is_some();
     let base = ImageDiagnostic {
+        role: ImageRole::Illustration,
+        node_id: None,
         asset_id: asset_id.clone(),
         mime: asset.mime.clone(),
         size_bytes: asset.bytes.len(),
@@ -150,36 +218,15 @@ pub fn inspect_image_with_caption(
         caption_override: spec.caption_override.clone(),
         source_caption,
         effective_dpi: None,
+        effective_width_percent: None,
         severity: DpiSeverity::Ok,
         note: None,
     };
 
-    if asset.mime.eq_ignore_ascii_case("image/svg+xml") {
-        return match validate_image_bytes(&asset.mime, &asset.bytes) {
-            Err(reason) => ImageDiagnostic {
-                severity: DpiSeverity::Critical,
-                note: Some(format!("unreadable SVG image: {reason}")),
-                ..base
-            },
-            Ok(_) => ImageDiagnostic {
-                note: Some("vector SVG (resolution-independent)".into()),
-                ..base
-            },
-        };
-    }
-
-    let (w_px, h_px) = match validate_image_bytes(&asset.mime, &asset.bytes) {
-        Ok(Some(dims)) => dims,
-        Ok(None) => unreachable!("non-SVG image always returns raster dimensions"),
-        Err(reason) => {
-            return ImageDiagnostic {
-                severity: DpiSeverity::Critical,
-                note: Some(format!(
-                    "undecodable raster image ({reason}); replace or set placement to 'hidden'"
-                )),
-                ..base
-            };
-        }
+    let (w_px, h_px) = match decode_or_finish(asset, &base, "replace or set placement to 'hidden'")
+    {
+        Ok(dims) => dims,
+        Err(finished) => return *finished,
     };
     let base = ImageDiagnostic {
         width_px: Some(w_px),
@@ -187,11 +234,11 @@ pub fn inspect_image_with_caption(
         ..base
     };
 
-    let body_w_mm =
-        (layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm).max(10.0);
+    let body_w_mm = body_width_mm(layout);
     let body_h_mm =
         (layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm).max(10.0);
     let mut height_clamped_note: Option<String> = None;
+    let mut effective_width_percent = None;
     let (target_w_mm, target_h_mm) = match spec.placement {
         ImagePlacement::Hidden => {
             return ImageDiagnostic {
@@ -214,47 +261,32 @@ pub fn inspect_image_with_caption(
                     "effective width clamped from {requested_w:.1} mm to {actual_w:.1} mm to fit page height budget"
                 ));
             }
+            effective_width_percent =
+                Some((((actual_w / body_w_mm) * 1000.0).round() / 10.0).clamp(0.0, 100.0));
             (actual_w, actual_h.unwrap_or(body_h_mm * 0.82))
         }
-        ImagePlacement::FullPagePlate => {
-            // Match Typst's exact plate height budget (94% uncaptioned, 86% with caption).
-            let plate_h_mm = body_h_mm * if has_caption { 0.86 } else { 0.94 };
-            let aspect = f64::from(h_px) / f64::from(w_px.max(1));
-            let w_from_h = plate_h_mm / aspect.max(1e-6);
-            if w_from_h <= body_w_mm {
-                (w_from_h, plate_h_mm)
-            } else {
-                (body_w_mm, body_w_mm * aspect)
-            }
-        }
+        // Typst's plate height budget: 94% of the body uncaptioned, 86% with a caption.
+        ImagePlacement::FullPagePlate => fit_contain_mm(
+            w_px,
+            h_px,
+            body_w_mm,
+            body_h_mm * if has_caption { 0.86 } else { 0.94 },
+        ),
     };
 
-    let dpi_x = f64::from(w_px) / (target_w_mm / MM_PER_INCH).max(0.01);
-    let dpi_y = f64::from(h_px) / (target_h_mm / MM_PER_INCH).max(0.01);
-    // Round to 0.1 DPI BEFORE threshold comparisons so exact 150.0 DPI images never
-    // trigger false "150 DPI < 150" critical alerts due to IEEE-754 rounding noise.
-    let dpi = (dpi_x.min(dpi_y) * 10.0).round() / 10.0;
-
-    let (severity, mut note) = if dpi < 150.0 {
-        let advice = if spec.cap_to_natural_size && w_px < 60 {
-            format!(
-                "low print resolution ({dpi:.0} DPI < 150; tiny {w_px}x{h_px}px source hits 10 mm minimum inline size; use a higher-res asset, set an explicit small width_percent, or hide)"
-            )
-        } else {
-            format!(
-                "low print resolution ({dpi:.0} DPI < 150); reduce width_percent or use a higher-res source"
-            )
-        };
-        (DpiSeverity::Critical, Some(advice))
-    } else if dpi < 200.0 {
-        (
-            DpiSeverity::Low,
-            Some(format!(
-                "borderline print resolution ({dpi:.0} DPI < 200; 300 DPI recommended for laser print)"
-            )),
-        )
-    } else {
-        (DpiSeverity::Ok, None)
+    let dpi = compute_effective_dpi(w_px, h_px, target_w_mm, target_h_mm);
+    let severity = classify_dpi(dpi);
+    let mut note = match severity {
+        DpiSeverity::Critical if spec.cap_to_natural_size && w_px < 60 => Some(format!(
+            "low print resolution ({dpi:.0} DPI < 150; tiny {w_px}x{h_px}px source hits 10 mm minimum inline size; use a higher-res asset, set an explicit small width_percent, or hide)"
+        )),
+        DpiSeverity::Critical => Some(format!(
+            "low print resolution ({dpi:.0} DPI < 150); reduce width_percent or use a higher-res source"
+        )),
+        DpiSeverity::Low => Some(format!(
+            "borderline print resolution ({dpi:.0} DPI < 200; 300 DPI recommended for laser print)"
+        )),
+        DpiSeverity::Ok => None,
     };
     if let Some(clamp_msg) = height_clamped_note {
         note = Some(match note {
@@ -265,9 +297,42 @@ pub fn inspect_image_with_caption(
 
     ImageDiagnostic {
         effective_dpi: Some(dpi),
+        effective_width_percent,
         severity,
         note,
         ..base
+    }
+}
+
+fn body_width_mm(layout: &LayoutSpec) -> f64 {
+    (layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm).max(10.0)
+}
+
+/// Decodes the asset for inspection. `Ok` carries raster pixel dimensions; `Err` carries the
+/// finished diagnostic for an SVG (resolution-independent) or for bytes that do not decode,
+/// where `raster_fix` is the advice appended to the undecodable-raster note.
+fn decode_or_finish(
+    asset: &Asset,
+    base: &ImageDiagnostic,
+    raster_fix: &str,
+) -> Result<(u32, u32), Box<ImageDiagnostic>> {
+    let is_svg = asset.mime.eq_ignore_ascii_case("image/svg+xml");
+    match validate_image_bytes(&asset.mime, &asset.bytes) {
+        Ok(Some(dims)) => Ok(dims),
+        Ok(None) => Err(Box::new(ImageDiagnostic {
+            note: Some("vector SVG (resolution-independent)".into()),
+            ..base.clone()
+        })),
+        Err(reason) if is_svg => Err(Box::new(ImageDiagnostic {
+            severity: DpiSeverity::Critical,
+            note: Some(format!("unreadable SVG image: {reason}")),
+            ..base.clone()
+        })),
+        Err(reason) => Err(Box::new(ImageDiagnostic {
+            severity: DpiSeverity::Critical,
+            note: Some(format!("undecodable raster image ({reason}); {raster_fix}")),
+            ..base.clone()
+        })),
     }
 }
 
@@ -383,4 +448,220 @@ pub fn inspect_referenced_images(
             ))
         })
         .collect()
+}
+
+/// Inspects the book's layout artwork at the exact boxes the typesetter prints it in: custom
+/// title, divider and end pages (contained in the trim box), the scene-break ornament (contained
+/// in the body width by the ornament height) and woodcut drop-cap initials (scaled to the cap
+/// height). `nodes` are the book's expanded nodes in reading order; a divider prints only for
+/// containers not in `continued_containers`.
+pub fn inspect_layout_artwork(
+    work: &Work,
+    extra_assets: &AssetStore,
+    book: &PhysicalBook,
+    nodes: &[&LiteraryNode],
+    continued_containers: &BTreeSet<NodeId>,
+) -> Vec<ImageDiagnostic> {
+    let layout = &book.layout;
+    let trim = (layout.trim_width_mm, layout.trim_height_mm);
+    let full_page = |w_px, h_px| fit_contain_mm(w_px, h_px, trim.0, trim.1);
+    let mut out = Vec::new();
+    let mut inspect = |role: ImageRole,
+                       node_id: Option<NodeId>,
+                       asset_id: &AssetId,
+                       placement: ImagePlacement,
+                       target: &dyn Fn(u32, u32) -> (f64, f64)| {
+        if let Some(asset) = resolve_asset(asset_id, &work.assets, extra_assets) {
+            out.push(inspect_artwork(
+                role, node_id, asset_id, asset, placement, target,
+            ));
+        }
+    };
+
+    if layout.include_title_page
+        && let Some(aid) = &layout.title_page_asset
+    {
+        inspect(
+            ImageRole::TitlePage,
+            None,
+            aid,
+            ImagePlacement::FullPagePlate,
+            &full_page,
+        );
+    }
+
+    if !layout.divider_page_assets.is_empty() {
+        let mut dividers: Vec<NodeId> = Vec::new();
+        for node in nodes {
+            for (cid, _) in work.ancestor_containers(node.id).into_iter().take(2) {
+                if !continued_containers.contains(&cid) && !dividers.contains(&cid) {
+                    dividers.push(cid);
+                }
+            }
+        }
+        for cid in dividers {
+            if let Some(aid) = layout.divider_page_assets.get(&cid) {
+                inspect(
+                    ImageRole::DividerPage,
+                    Some(cid),
+                    aid,
+                    ImagePlacement::FullPagePlate,
+                    &full_page,
+                );
+            }
+        }
+    }
+
+    if layout.include_end_page
+        && let Some(aid) = &layout.end_page_asset
+    {
+        inspect(
+            ImageRole::EndPage,
+            None,
+            aid,
+            ImagePlacement::FullPagePlate,
+            &full_page,
+        );
+    }
+
+    if let Some(aid) = &layout.scene_break_asset {
+        let box_w = body_width_mm(layout);
+        let box_h = layout.scene_break_height_mm.clamp(4.0, 35.0);
+        inspect(
+            ImageRole::SceneBreak,
+            None,
+            aid,
+            ImagePlacement::Inline,
+            &|w_px, h_px| fit_contain_mm(w_px, h_px, box_w, box_h),
+        );
+    }
+
+    // Matches `quire-dropcap`: the initial is scaled to `leading * (lines - 1) + cap height`.
+    let cap_height_mm = |lines: u8| {
+        (layout.leading_pt * f64::from(lines - 1) + layout.font_size_pt * 0.72) * MM_PER_INCH / 72.0
+    };
+    let cap_box = |cap_h_mm: f64| {
+        move |w_px: u32, h_px: u32| {
+            (
+                cap_h_mm * f64::from(w_px.max(1)) / f64::from(h_px.max(1)),
+                cap_h_mm,
+            )
+        }
+    };
+    // A chapter's own drop-cap asset always prints at 3 lines.
+    let override_box = cap_box(cap_height_mm(3));
+    for node in nodes {
+        if let Some(aid) = layout
+            .chapter_overrides
+            .get(&node.id)
+            .and_then(|o| o.drop_cap_asset.as_ref())
+        {
+            inspect(
+                ImageRole::DropCap,
+                Some(node.id),
+                aid,
+                ImagePlacement::Inline,
+                &override_box,
+            );
+        }
+    }
+    if let DropCapStyle::WoodcutImages {
+        assets_by_letter,
+        lines,
+        ..
+    } = &layout.drop_cap
+    {
+        let woodcut_box = cap_box(cap_height_mm((*lines).clamp(2, 5)));
+        let mut seen: BTreeSet<&AssetId> = BTreeSet::new();
+        for aid in assets_by_letter.values() {
+            if seen.insert(aid) {
+                inspect(
+                    ImageRole::DropCap,
+                    None,
+                    aid,
+                    ImagePlacement::Inline,
+                    &woodcut_box,
+                );
+            }
+        }
+    }
+
+    out
+}
+
+fn inspect_artwork(
+    role: ImageRole,
+    node_id: Option<NodeId>,
+    asset_id: &AssetId,
+    asset: &Asset,
+    placement: ImagePlacement,
+    target: &dyn Fn(u32, u32) -> (f64, f64),
+) -> ImageDiagnostic {
+    let base = ImageDiagnostic {
+        role,
+        node_id,
+        asset_id: asset_id.clone(),
+        mime: asset.mime.clone(),
+        size_bytes: asset.bytes.len(),
+        width_px: None,
+        height_px: None,
+        placement,
+        grayscale: false,
+        contrast: 1.0,
+        brightness: 0.0,
+        width_percent: 100.0,
+        cap_to_natural_size: false,
+        caption_override: None,
+        source_caption: None,
+        effective_dpi: None,
+        effective_width_percent: None,
+        severity: DpiSeverity::Ok,
+        note: None,
+    };
+    let (w_px, h_px) = match decode_or_finish(asset, &base, "replace or remove the artwork") {
+        Ok(dims) => dims,
+        Err(finished) => return *finished,
+    };
+    let (target_w_mm, target_h_mm) = target(w_px, h_px);
+    let dpi = compute_effective_dpi(w_px, h_px, target_w_mm, target_h_mm);
+    let severity = classify_dpi(dpi);
+    let note = (severity != DpiSeverity::Ok).then(|| {
+        let level = if severity == DpiSeverity::Critical {
+            "low print resolution"
+        } else {
+            "borderline print resolution"
+        };
+        let threshold = if severity == DpiSeverity::Critical {
+            150
+        } else {
+            200
+        };
+        let px_300 = |mm: f64| (mm / MM_PER_INCH * 300.0).ceil();
+        let advice = match role {
+            ImageRole::TitlePage | ImageRole::DividerPage | ImageRole::EndPage => format!(
+                "full-page artwork prints at {target_w_mm:.0} x {target_h_mm:.0} mm; use a source of at least {:.0}x{:.0} px for 300 DPI",
+                px_300(target_w_mm),
+                px_300(target_h_mm),
+            ),
+            ImageRole::SceneBreak => format!(
+                "ornament prints {target_h_mm:.1} mm tall; lower the ornament height or use a higher-res source"
+            ),
+            ImageRole::DropCap if node_id.is_none() => format!(
+                "initial prints {target_h_mm:.1} mm tall; use fewer drop-cap lines or a higher-res source"
+            ),
+            ImageRole::DropCap => format!(
+                "initial prints {target_h_mm:.1} mm tall; use a higher-res source"
+            ),
+            ImageRole::Illustration => "use a higher-res source".to_string(),
+        };
+        format!("{level} ({dpi:.0} DPI < {threshold}); {advice}")
+    });
+    ImageDiagnostic {
+        width_px: Some(w_px),
+        height_px: Some(h_px),
+        effective_dpi: Some(dpi),
+        severity,
+        note,
+        ..base
+    }
 }

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::StructuredWarning;
 use crate::edit::BoilerplateCandidate;
+use crate::images::ImageDiagnostic;
 use crate::impose::{
     BlankPlacement, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, ImpositionSummary,
     MarkLineStyle, MarkTone, PagePositioning, ScalingMode, SewingMarkStyle, SewingMarksMode,
@@ -108,6 +109,10 @@ pub struct VolumeSettingsView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub compiled_structured_warnings: Option<Vec<StructuredWarning>>,
+    /// DPI inspection of the volume's layout artwork (title, divider and end pages, scene-break
+    /// ornament, drop-cap initials), available before a compile. Empty for PDF projects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artwork_diagnostics: Vec<ImageDiagnostic>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

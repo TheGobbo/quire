@@ -4,6 +4,7 @@ import { useI18n } from '@/i18n';
 import { type InspectorTabId, useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog } from '@/ui';
 import styles from '@/components/studio.module.css';
+import { activeImageWarnings, imageRoleLabel } from './inspectorWarnings';
 
 /**
  * Preflight check shown before downloading Reading PDF or Imposed Sheets PDF
@@ -17,6 +18,7 @@ export function ExportPreflightDialog() {
     diagnostics,
     imposedOutput,
     images,
+    isPdfProject,
     confirmExportPreflight,
     cancelExportPreflight,
     setInspectorTab,
@@ -28,9 +30,12 @@ export function ExportPreflightDialog() {
   const isImposed = exportPreflight.kind === 'imposed';
   const shortItems = diagnostics?.short_trailing_pages ?? [];
   const widowItems = diagnostics?.widows_and_orphans ?? [];
-  const imageItems =
-    diagnostics?.image_warnings ??
-    images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden');
+  const imageItems = activeImageWarnings(
+    diagnostics,
+    images,
+    volumeSettings?.artwork_diagnostics,
+    isPdfProject,
+  );
   const rawWarnings = Array.from(
     new Set([
       ...(diagnostics?.warnings ?? []),
@@ -51,7 +56,8 @@ export function ExportPreflightDialog() {
       ? t('images.dpiValue', { dpi: Math.floor(img.effective_dpi) })
       : img.severity;
     const name = img.asset_id.split('/').pop() ?? img.asset_id;
-    summaryItems.push(`${name}: ${dpi}`);
+    const role = imageRoleLabel(img.role, t);
+    summaryItems.push(role ? `${role} (${name}): ${dpi}` : `${name}: ${dpi}`);
   }
   for (const s of shortItems) {
     summaryItems.push(tp('preflight.shortItem', s.trailing_lines, { title: s.title, page: s.page }));

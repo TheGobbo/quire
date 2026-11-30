@@ -1,4 +1,4 @@
-import type { SignaturePlan, VolumeSettingsView } from '@/client/types';
+import type { ImageDiagnostic, SignaturePlan, VolumeSettingsView } from '@/client/types';
 
 export const BASE_SIGNATURE_PLAN: SignaturePlan = {
   logical_pages: 8,
@@ -98,5 +98,25 @@ export function makeTestVolumeSettings(): VolumeSettingsView {
       front_flyleaves: 0,
       back_flyleaves: 0,
     },
+  };
+}
+
+export function makeTestImageDiagnostic(overrides?: Partial<ImageDiagnostic>): ImageDiagnostic {
+  return {
+    role: 'illustration',
+    asset_id: 'figure.png',
+    mime: 'image/png',
+    size_bytes: 2048,
+    width_px: 600,
+    height_px: 400,
+    placement: 'inline',
+    grayscale: false,
+    contrast: 1,
+    brightness: 0,
+    width_percent: 85,
+    cap_to_natural_size: true,
+    effective_dpi: 300,
+    severity: 'ok',
+    ...overrides,
   };
 }

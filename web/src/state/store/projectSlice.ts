@@ -1,7 +1,7 @@
 import { NativeAuthRequiredError } from '@/client/factory';
 import { LocalHttpQuireClient } from '@/client/httpClient';
 import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
-import type { StructureReport } from '@/client/types';
+import type { QuireClient, StructureReport } from '@/client/types';
 import { findNodeSummary } from '@/state/structureTree';
 import {
   findFirstLeafNodeId,
@@ -364,6 +364,30 @@ export function createProjectSlice(
     }
     h.scheduleDraftSnapshot(report.title, report.asset_bytes);
     return { report, volumeId: nextVolId, selectedNodeId: nextNodeId };
+  };
+
+  /**
+   * Re-reads the active volume's settings after a craft asset is added, replaced or removed.
+   * An asset in use as layout artwork changes `artwork_diagnostics`, and the core drops the
+   * compiled book when it changes, which `compiled_signature_plan == null` reports.
+   */
+  const refreshVolumeAfterAssetChange = async (client: QuireClient, gen: number) => {
+    const s = get();
+    if (!s.structure || s.isPdfProject || gen !== s.projectGen) return;
+    const volumeId = s.activeVolumeId;
+    const updated = await client.getVolumeSettings(volumeId);
+    if (gen !== get().projectGen || get().activeVolumeId !== volumeId) return;
+    if (updated.compiled_signature_plan == null && get().diagnostics) {
+      set({
+        volumeSettings: updated,
+        diagnostics: null,
+        compiledPdfBytes: null,
+        imposedOutput: null,
+        compileState: 'idle',
+      });
+    } else {
+      set({ volumeSettings: updated });
+    }
   };
 
   const handleFatalWorkerReset = (rawError: string) => {
@@ -873,10 +897,12 @@ export function createProjectSlice(
       file: File,
       overwrite = true,
     ) => {
+      const gen = get().projectGen;
       await h.runAction(async (client) => {
         const bytes = new Uint8Array(await file.arrayBuffer());
         await client.registerCraftAsset(category, assetId, file.name, bytes, overwrite);
         set({ localAssets: await client.listLocalAssets() });
+        await refreshVolumeAfterAssetChange(client, gen);
         h.pushToast(
           'ok',
           deps.i18n.t(overwrite ? 'toast.assetReplaced' : 'toast.assetRegistered', {
@@ -894,6 +920,7 @@ export function createProjectSlice(
     ): Promise<string[]> => {
       const uploaded: string[] = [];
       const failed: string[] = [];
+      const gen = get().projectGen;
       await h.runAction(async (client) => {
         for (const item of items) {
           try {
@@ -912,6 +939,7 @@ export function createProjectSlice(
         }
         set({ localAssets: await client.listLocalAssets() });
         if (uploaded.length > 0) {
+          await refreshVolumeAfterAssetChange(client, gen);
           const summary = deps.i18n.t(
             overwrite ? 'toast.assetsBatchUpdated' : 'toast.assetsBatchRegistered',
             { count: uploaded.length, category: deps.i18n.t(`assets.category.${category}`) },
@@ -939,10 +967,12 @@ export function createProjectSlice(
       category: 'fonts' | 'initials' | 'ornaments' | 'pages',
       assetId: string,
     ) => {
+      const gen = get().projectGen;
       await h.runAction(async (client) => {
         if (!client.removeLocalAsset) return;
         await client.removeLocalAsset(category, assetId);
         set({ localAssets: await client.listLocalAssets() });
+        await refreshVolumeAfterAssetChange(client, gen);
         h.pushToast('neutral', deps.i18n.t('toast.assetRemoved', { id: assetId }));
       });
     },

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 use typst::foundations::{Label, Selector, Value};
@@ -7,7 +7,8 @@ use typst::layout::{Frame, FrameItem, Transform};
 use typst_layout::PagedDocument;
 
 use crate::images::{
-    DpiSeverity, ImageDiagnostic, collect_source_captions, inspect_referenced_images,
+    DpiSeverity, ImageDiagnostic, collect_source_captions, inspect_layout_artwork,
+    inspect_referenced_images,
 };
 use crate::impose::{
     ImpositionSpec, SignaturePlan, imposition_plan_warnings, parse_page_range,
@@ -15,7 +16,7 @@ use crate::impose::{
 };
 use crate::model::{
     AssetId, AssetStore, Block, ChapterStart, ImageSpec, LayoutSpec, LiteraryNode, NodeId,
-    PageDirection, PdfSourceInfo, PhysicalBook, TextDirection,
+    PageDirection, PdfSourceInfo, PhysicalBook, TextDirection, Work,
 };
 use crate::structure::estimate_spine_thickness_mm;
 
@@ -201,7 +202,7 @@ pub struct BookDiagnostics {
     pub short_trailing_pages: Vec<ShortTrailingPage>,
     /// Genuine single-line widows and orphans verified across page boundaries.
     pub widows_and_orphans: Vec<WidowOrphanIssue>,
-    /// Images with low or critical effective print DPI (< 200 DPI).
+    /// Illustrations and layout artwork with low or critical effective print DPI (< 200 DPI).
     pub image_warnings: Vec<ImageDiagnostic>,
     pub signature_plan: SignaturePlan,
     /// If non-zero, the book spills past an exact multiple of full signatures by 1..=4 pages.
@@ -233,7 +234,9 @@ pub fn analyze_document(
     book: &PhysicalBook,
     nodes: &[&LiteraryNode],
     titles_by_id: &HashMap<NodeId, String>,
-    assets: &AssetStore,
+    work: &Work,
+    extra_assets: &AssetStore,
+    continued_containers: &BTreeSet<NodeId>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     imposition: &ImpositionSpec,
     initial_warnings: Vec<String>,
@@ -418,11 +421,22 @@ pub fn analyze_document(
     for node in nodes {
         collect_source_captions(&node.blocks, &mut referenced_images);
     }
-    let image_warnings =
-        inspect_referenced_images(&referenced_images, assets, image_overrides, &book.layout)
-            .into_iter()
-            .filter(|d| d.severity != DpiSeverity::Ok)
-            .collect();
+    let image_warnings = inspect_referenced_images(
+        &referenced_images,
+        &work.assets,
+        image_overrides,
+        &book.layout,
+    )
+    .into_iter()
+    .chain(inspect_layout_artwork(
+        work,
+        extra_assets,
+        book,
+        nodes,
+        continued_containers,
+    ))
+    .filter(|d| d.severity != DpiSeverity::Ok)
+    .collect();
 
     let signature_plan = plan_signatures_for_document(total_pages, imposition);
     let full_sig_pages = imposition
