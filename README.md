@@ -19,6 +19,7 @@ It all runs from a single pure-Rust core:
 - **Desktop App / CLI (`quire-cli`)**: single-file native executable embedding the Studio Web UI (double-click `quire` or run `quire serve --open`), plus stdio MCP (`quire mcp`), Streamable HTTP LAN MCP (`quire serve --lan`), Local Bookshelf, and persistent craft assets.
 
 See [FOUNDATION.md](FOUNDATION.md) for the architecture, CalVer versioning (`YYYY.MM.DD`), and engineering principles.
+To contribute, read [CONTRIBUTING.md](.github/CONTRIBUTING.md). Coding and QA agents follow [AGENTS.md](AGENTS.md).
 
 ## Workspace Layout
 

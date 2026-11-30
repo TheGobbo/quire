@@ -17,7 +17,7 @@ const PERSISTENT_OVERLAY_SELECTORS = [
   '[data-testid="tour-bar"]',
   '[data-q-persistent-overlay]',
 ];
-const PERSISTENT_OVERLAY_QUERY = PERSISTENT_OVERLAY_SELECTORS.join(', ');
+export const PERSISTENT_OVERLAY_QUERY = PERSISTENT_OVERLAY_SELECTORS.join(', ');
 
 function isEventInPersistentOverlay(event: Event | undefined): boolean {
   if (!event) return false;
@@ -101,7 +101,9 @@ export function QDialog({
             <X size={15} aria-hidden="true" />
           </DialogClose>
         </div>
-        <div className={styles.dialogBody}>{children}</div>
+        <div className={styles.dialogBody} data-q-dialog-body="">
+          {children}
+        </div>
         {footer && (
           <div className={styles.dialogFooter} data-q-dialog-footer="">
             {footer}

@@ -1,4 +1,5 @@
 import { createAgent, registerTools } from '@ui-sdk/react/agent';
+import { type LayoutMeasurements, measureLayout } from './layoutAudit';
 
 export interface CraftTelemetrySnapshot {
   runtime: string | null;
@@ -83,8 +84,66 @@ export async function waitForCompile(timeoutMs = 30_000): Promise<CraftTelemetry
   return getCraftTelemetry();
 }
 
+const RUNTIME_ERROR_LIMIT = 50;
+const RUNTIME_ERRORS_KEY = Symbol.for('quire.runtimeErrors');
+
+/**
+ * Uncaught `error` and `unhandledrejection` messages, newest last. The buffer and its listeners
+ * live on `window` under a registry symbol, so a hot reload of this module reuses them instead
+ * of adding a second pair of listeners.
+ */
+function runtimeErrors(): string[] {
+  const win = window as Window & { [RUNTIME_ERRORS_KEY]?: string[] };
+  const existing = win[RUNTIME_ERRORS_KEY];
+  if (existing) return existing;
+  const buffer: string[] = [];
+  win[RUNTIME_ERRORS_KEY] = buffer;
+  const record = (message: string) => {
+    buffer.push(message);
+    if (buffer.length > RUNTIME_ERROR_LIMIT) buffer.shift();
+  };
+  window.addEventListener('error', (e) => {
+    const where = e.filename ? ` (${e.filename}:${e.lineno}:${e.colno})` : '';
+    record(`${e.message || String(e.error)}${where}`);
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    const reason: unknown = e.reason;
+    record(`Unhandled rejection: ${reason instanceof Error ? reason.message : String(reason)}`);
+  });
+  return buffer;
+}
+
+export type LayoutAudit = LayoutMeasurements & {
+  runtime: string | null;
+  agentControls: { total: number; visible: number; unlabelledInteractive: number };
+  runtimeErrors: string[];
+};
+
+/** One JSON report of layout, contrast, disabled-state, overlay, and runtime-error facts. */
+export function auditLayout(): LayoutAudit {
+  const { viewport, theme, locale, ...findings } = measureLayout();
+  const components = quireAgent.snapshot();
+  const more = components.find((c) => c.component === 'more');
+  const listed = components.filter((c) => c.component !== 'more');
+  const visible = listed.filter((c) => !c.offPage);
+  return {
+    viewport,
+    theme,
+    locale,
+    runtime: getCraftTelemetry().runtime,
+    agentControls: {
+      total: listed.length + (typeof more?.more === 'number' ? more.more : 0),
+      visible: visible.length,
+      unlabelledInteractive: visible.filter((c) => c.actions.length > 0 && !c.label?.trim()).length,
+    },
+    ...findings,
+    runtimeErrors: [...runtimeErrors()],
+  };
+}
+
 export function initQuireAgentBridge(): void {
   if (typeof window === 'undefined') return;
+  runtimeErrors();
   if (!unregisterWebMcp) {
     unregisterWebMcp = registerTools(quireAgent, {
       allow: (step) => !step.confirm,
@@ -96,9 +155,12 @@ export function initQuireAgentBridge(): void {
       visibleSnapshot: typeof visibleSnapshot;
       act: typeof quireAgent.act;
       query: typeof quireAgent.query;
+      subscribe: typeof quireAgent.subscribe;
       tools: typeof quireAgent.tools;
       getCraftTelemetry: typeof getCraftTelemetry;
       waitForCompile: typeof waitForCompile;
+      auditLayout: typeof auditLayout;
+      clearRuntimeErrors: () => void;
     };
   };
   win.__quireAgent = {
@@ -106,8 +168,13 @@ export function initQuireAgentBridge(): void {
     visibleSnapshot,
     act: (input, options) => quireAgent.act(input, options),
     query: (input) => quireAgent.query(input),
+    subscribe: (listener) => quireAgent.subscribe(listener),
     tools: quireAgent.tools,
     getCraftTelemetry,
     waitForCompile,
+    auditLayout,
+    clearRuntimeErrors: () => {
+      runtimeErrors().length = 0;
+    },
   };
 }

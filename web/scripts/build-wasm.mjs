@@ -107,14 +107,21 @@ if (checkWasmOpt.status === 0) {
   );
 }
 
-const stat = fs.statSync(bgWasmPath);
-const mib = stat.size / 1_048_576;
+// Cloudflare Pages rejects any file over 25 MiB. Fail with headroom, and warn before that.
+const WARN_MIB = 24.0;
+const FAIL_MIB = 24.5;
+const mib = fs.statSync(bgWasmPath).size / 1_048_576;
 console.log(
-  `[quire-wasm] Generated bindings in web/src/wasm-pkg (${mib.toFixed(2)} MiB raw wasm; Cloudflare Pages limit: 25.00 MiB)`,
+  `[quire-wasm] Generated bindings in web/src/wasm-pkg (${mib.toFixed(2)} MiB raw wasm; fails above ${FAIL_MIB.toFixed(2)} MiB)`,
 );
-if (!skipOpt && stat.size >= 25 * 1024 * 1024) {
+if (!skipOpt && mib > FAIL_MIB) {
   console.error(
-    `[quire-wasm] ERROR: raw wasm (${mib.toFixed(2)} MiB) exceeds Cloudflare Pages' 25 MiB per-file limit! Install binaryen (wasm-opt) or trim bundle size.`,
+    `[quire-wasm] ERROR: raw wasm (${mib.toFixed(2)} MiB) is over the ${FAIL_MIB.toFixed(2)} MiB budget for Cloudflare Pages' 25 MiB per-file limit. Install binaryen (wasm-opt) or trim the bundle.`,
   );
   process.exit(1);
+}
+if (!skipOpt && mib > WARN_MIB) {
+  console.warn(
+    `[quire-wasm] WARNING: raw wasm (${mib.toFixed(2)} MiB) is over ${WARN_MIB.toFixed(2)} MiB and near the ${FAIL_MIB.toFixed(2)} MiB budget.`,
+  );
 }

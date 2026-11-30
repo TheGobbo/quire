@@ -114,7 +114,10 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
 
   test('prompts for access token on token-protected Local Native server instead of falling back to WASM', async ({
     page,
+    runtimeErrors,
   }, testInfo) => {
+    // The mocked token gate answers 401 until the right token is sent.
+    runtimeErrors.allow(/status of 401 \(Unauthorized\) \(\S+\/api\/info\)$/);
     // Run the auth-gate interception check once (behavior is independent of backend).
     test.skip(testInfo.project.name !== 'local-native', 'Native token-gate check');
 
@@ -157,7 +160,10 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
 
   test('recovers automatically with a fresh MCP initialize after Native session expiry', async ({
     page,
+    runtimeErrors,
   }, testInfo) => {
+    // The expired session answers 404 before the client initializes again.
+    runtimeErrors.allow(/status of 404 \(Not Found\) \(\S+\/mcp\)$/);
     test.skip(testInfo.project.name !== 'local-native', 'Native session expiry recovery check');
 
     const initSessionIds: string[] = [];

@@ -1,0 +1,350 @@
+# QA Playbook
+
+This handbook is for an agent doing adversarial QA on Quire. It is complete on its own: follow
+it from top to bottom. The rules for code changes are in [AGENTS.md](../AGENTS.md).
+
+## Ground Rules
+
+- **QA is read-only.** Never edit, format, or commit product code, tests, or docs during a QA
+  run. Write every script, screenshot, and log under one scratch directory (`$QA` below).
+- **Reproduce before you report.** Repeat each finding in a fresh browser context or a fresh
+  MCP session. Report only what reproduces, and say how many tries it took.
+- **Clean up by PID.** Record the PID of every process you start and stop it with `kill <pid>`.
+  Never use `pkill -f` or `killall`: other agents and the E2E suite run the same binaries.
+- **Free ports only.** Do not use the E2E ports `4173` and `7429` or the default `7420`.
+
+## 1. Setup
+
+Run from the repository root. Build first if `web/dist` or `target/debug/quire` is older than
+the code under test (`make front && cargo build -p quire-cli`). The native binary embeds
+`web/dist` when it is built, so rebuild it after every `make front`.
+
+```bash
+export REPO=$PWD WEB=$PWD/web QA=$(mktemp -d)
+mkdir -p "$QA/corpus" "$QA/shots" "$QA/data"
+free_port() { node -e "const s=require('net').createServer().listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})"; }
+
+# Test corpus: novel-scale EPUB, illustrated EPUB with a figure caption, RTL EPUB, and a PDF.
+(cd "$WEB" && node --input-type=module -e "
+import { writeFileSync } from 'node:fs';
+const f = await import('./e2e/fixtures.ts');
+const out = process.argv[1];
+writeFileSync(out + '/grand-chronicle.epub', f.loadGrandChronicleEpub());
+writeFileSync(out + '/illustrated.epub', f.buildSampleEpub());
+writeFileSync(out + '/rtl.epub', f.buildSampleEpub({ rtl: true }));
+writeFileSync(out + '/sample.pdf', f.buildSamplePdf());
+" "$QA/corpus")
+cp "$WEB/public/samples/little-gingerbread-man.epub" "$QA/corpus/"
+```
+
+Importing `fixtures.ts` directly needs Node 22.6 or later (on 22.x, add
+`--experimental-strip-types`). Also try any real EPUB or PDF you have on disk. Never commit one.
+
+### Browser WASM
+
+`pnpm preview` serves `web/dist`, but it forks `sh` and `vite`, so its PID does not own the
+port. Start vite directly, with `exec` so `$!` is vite's own PID:
+
+```bash
+WEB_PORT=$(free_port)
+(cd "$WEB" && exec node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port "$WEB_PORT" --strictPort > "$QA/web.log" 2>&1) &
+WEB_PID=$!
+WASM_URL=http://127.0.0.1:$WEB_PORT
+```
+
+### Local Native
+
+```bash
+NATIVE_PORT=$(free_port)
+XDG_DATA_HOME="$QA/data" "$REPO/target/debug/quire" serve --host 127.0.0.1 --port "$NATIVE_PORT" > "$QA/native.log" 2>&1 &
+NATIVE_PID=$!
+NATIVE_URL=http://127.0.0.1:$NATIVE_PORT
+for _ in $(seq 50); do curl -sf "$NATIVE_URL/health" > /dev/null && break; sleep 0.2; done
+curl -sf "$NATIVE_URL/health" > /dev/null || { cat "$QA/native.log"; echo "native server did not start"; }
+```
+
+Use `target/release/quire` for timing and large-book checks. The temporary `XDG_DATA_HOME`
+keeps the bookshelf, assets, and theme away from the user's real data.
+
+### Keep state across shells
+
+Each tool call may start a new shell. Save the variables once and source the file in every
+later call:
+
+```bash
+cat > "$QA/env.sh" <<EOF
+export REPO=$REPO WEB=$WEB QA=$QA
+export WEB_PORT=$WEB_PORT WEB_PID=$WEB_PID WASM_URL=$WASM_URL
+export NATIVE_PORT=$NATIVE_PORT NATIVE_PID=$NATIVE_PID NATIVE_URL=$NATIVE_URL
+EOF
+. "$QA/env.sh"
+```
+
+### Cleanup
+
+```bash
+kill "$WEB_PID" "$NATIVE_PID"
+```
+
+## 2. Driving the Studio
+
+### Harness
+
+Save as `$QA/harness.mjs` and copy it per probe. It loads Playwright from `web/node_modules`.
+
+```js
+import { createRequire } from 'node:module';
+const { chromium } = createRequire(`${process.env.WEB}/package.json`)('@playwright/test');
+
+const [base, theme = 'light', locale = 'en', width = 1366, height = 768] = process.argv.slice(2);
+const browser = await chromium.launch();
+const context = await browser.newContext({ viewport: { width: +width, height: +height } });
+await context.addInitScript(([t, l]) => {
+  localStorage.setItem('quire.theme', t);
+  localStorage.setItem('quire.locale', l);
+}, [theme, locale]);
+const page = await context.newPage();
+page.on('pageerror', (e) => console.log('PAGEERROR', e.message));
+page.on('console', (m) => m.type() === 'error' && console.log('CONSOLE', m.text(), m.location().url));
+
+await page.goto(`${base}/studio`);
+await page.getByTestId('welcome-dropzone').waitFor();
+await page.getByTestId('input-import-epub').setInputFiles(`${process.env.QA}/corpus/illustrated.epub`);
+await page.getByTestId('preview-svg-page-1').waitFor();
+
+// Probe here.
+
+// On Local Native, close with beforeunload so the tab frees its server session.
+await page.close({ runBeforeUnload: true });
+await browser.close();
+```
+
+Run it with `WEB=$WEB QA=$QA node $QA/harness.mjs "$NATIVE_URL" dark pt-BR 1024 768`. PDF
+imports use the `input-import-pdf` test id instead and never render `preview-svg-page-1`: wait
+for `getCraftTelemetry().compileState === 'ready'` or the Sheets canvas.
+
+An import shows a toast for about 5 seconds. Wait it out or dismiss it before you audit a
+dialog footer.
+
+Two errors are known and not findings: the `404` for `/api/info` in Browser WASM (the runtime
+probe) and "Refused to apply style" for `/api/theme.css` in Local Native (listed in TODO.md).
+
+### `window.__quireAgent` recipes
+
+The bridge wraps `@ui-sdk/react/agent`. Refs like `c12` are stable while a component stays on
+the page. Labels work as refs too, matched as whole words regardless of case and accents.
+Labels follow the locale: the recipes below use `en` labels, so in pt-BR use the pt-BR label
+(from `web/src/i18n/locales/pt-BR.json`) or a ref read from `visibleSnapshot()`.
+
+```js
+// Visible components only, with their actions.
+const controls = await page.evaluate(() => window.__quireAgent.visibleSnapshot());
+
+// Find controls, including ones in closed tabs, closed sections, and closed selects.
+const all = await page.evaluate(() => window.__quireAgent.query({ closed: true }));
+// `within` returns that one component with all its `items`, read without opening it.
+const trims = await page.evaluate(() => window.__quireAgent.query({ within: 'Trim preset' }));
+const sizes = await page.evaluate(() => window.__quireAgent.query({ text: 'size', kind: 'number-input' }));
+
+// Many steps in one call. Check `ok` and `error.step`. A pressed button's step waits for its
+// work, so after `Compile Book` the compile has already settled.
+const result = await page.evaluate(() => window.__quireAgent.act({ steps: [
+  { ref: 'Trim preset', action: 'setValue', args: ['trade'] },
+  { ref: 'Size (pt)', action: 'setValue', args: [11] },
+  { ref: 'Compile Book', action: 'press' },
+] }));
+
+// Record every change while you probe. Each change has `ref`, `component`, `label`, `key`
+// (`value`, `open`, ...), `value`, `previous`, `reason`, and `source` (`agent`, `mouse`,
+// `keyboard`, `touch`, `pen`, `virtual`, or `programmatic`).
+await page.evaluate(() => {
+  window.__qaChanges = [];
+  window.__qaStop = window.__quireAgent.subscribe((c) => window.__qaChanges.push(c));
+});
+const changes = await page.evaluate(() => { window.__qaStop(); return window.__qaChanges; });
+
+// Craft telemetry, and waiting for a compile to settle. `canvasView` is `spread`, `edit`
+// (Text), or `imposed` (Sheets).
+const telemetry = await page.evaluate(() => window.__quireAgent.getCraftTelemetry());
+const compiled = await page.evaluate(() => window.__quireAgent.waitForCompile(60_000));
+
+// Layout, contrast, disabled-state, overlay, and runtime-error report.
+const audit = await page.evaluate(() => window.__quireAgent.auditLayout());
+await page.evaluate(() => window.__quireAgent.clearRuntimeErrors());
+```
+
+`auditLayout()` returns:
+
+| Field | Meaning |
+|---|---|
+| `viewport`, `theme`, `locale`, `runtime` | Where the report was taken. |
+| `agentControls` | `total` and `visible` agent components, and `unlabelledInteractive`: visible ones with actions but no accessible name. `snapshot()` lists at most 100 components, so on a long page `visible` counts only those. |
+| `clippedControls` | Buttons, tabs, and labels with a `reason`: `content` is wider than its box, `wrap` is a ribbon label on more than one line, `viewport` is cut by the window edge. |
+| `horizontalOverflows` | Toolbars, tab lists, or the document (`testId: "document"`) that scroll sideways. A ribbon may scroll on purpose at narrow widths; the document never should. |
+| `openDialogs` | Each open dialog: `testId`, whether its body scrolls, its bottom padding, and whether its footer is fully on screen (`null` when it has none). |
+| `contrastIssues` | Text in the top bar, ribbon, status bar, left pane, docked side panels, Craft Inspector, and open dialogs below WCAG AA (4.5, or 3 for large text), with both colors. Disabled and hidden text is skipped. |
+| `disabledParityIssues` | Disabled controls that look enabled: full opacity and no `not-allowed` cursor. |
+| `overlayOverlaps` | A tour bar or hover tip covering an open dialog's footer or dismiss button, or a toast covering a control in that footer. |
+| `occludedControls` | Enabled buttons and tabs whose center hit-tests to another element, with `coveredBy`. With a dialog open, only the top dialog's controls are checked. Controls scrolled out of their scroller are skipped. |
+| `runtimeErrors` | Uncaught errors and unhandled rejections since load or the last clear. |
+
+Every finding carries `testId` (the nearest `data-testid` at or above the element), `tag`, and
+`text`, so you can locate it with `page.getByTestId(...)`.
+
+`occludedControls` tests only the center point. A control can still be partly covered, for
+example top bar tabs over the title at narrow widths. Look at the screenshot for that.
+
+### Bridge caveats
+
+- `act()` calls component APIs and does no hit-testing, so a covered control still "works".
+  To test clickability, use `auditLayout().occludedControls` or real `page.mouse` clicks.
+- `waitForCompile()` resolves on `ready` or `error` only. The `idle` state right after an
+  import never resolves it. On timeout it returns the current telemetry without throwing.
+- In the Text view, `setValue` creates a draft only. Press `Ctrl+S` or Save to apply it.
+- `setValue` on the structure tree (`QTree`) is a known gap. Click
+  `getByRole('treeitem')` instead.
+
+### Dialog and panel map
+
+| Dialog or panel (`data-testid`) | Ribbon tab | Opener (`data-testid`) |
+|---|---|---|
+| `settings-dialog` | top bar | `btn-settings` |
+| `command-palette` | top bar | `btn-command-palette` |
+| `quit-confirm-dialog` | top bar (Local Native) | `btn-quit-native` |
+| `bookshelf-dialog` | File | `ribbon-open-bookshelf` |
+| `bookshelf-delete-confirm` | File | delete inside `bookshelf-dialog` |
+| `assets-dialog` | File | `ribbon-manage-assets` |
+| `assets-remove-inuse-confirm`, `assets-overwrite-confirm` | File | inside `assets-dialog` |
+| `tutorial-confirm-dialog` | File | `ribbon-tutorial-book` (book open) |
+| `replace-book-confirm` | File | `ribbon-import-epub` or `ribbon-close-book` (unsaved book) |
+| `export-preflight-dialog` | File, Impose | `ribbon-export-reading-pdf`, `ribbon-impose-download` (when warnings exist) |
+| `auto-split-dialog` | Structure | `ribbon-auto-split` |
+| `explicit-splits-dialog` | Structure | `ribbon-explicit-splits` |
+| `group-nodes-dialog` | Structure | `ribbon-group-nodes` |
+| `rename-node-dialog` | Structure | `ribbon-rename-node` |
+| `find-replace-dialog` (docked `<aside>`) | Edit | `ribbon-find-replace` |
+| `smart-typography-dialog` (docked `<aside>`) | Edit | `ribbon-smart-typography` |
+| `images-dialog` | Edit | `ribbon-open-images` |
+| `typeset-craft-dialog` (Book Options) | Typeset | `btn-more-typeset-options` |
+| `page-design-dialog` | Typeset | Book Options > Custom Pages (`book-options-customize-pages`), or `btn-customize-special-page` on the canvas |
+| `impose-options-dialog` | Impose | `ribbon-impose-options` |
+| `signatures-dialog` | Impose | `ribbon-signatures-map` |
+| `test-print-dialog` | canvas | `btn-open-test-print` |
+
+Steps inside `data-agent-confirm` (for example Quit Local Quire) are refused by design. Do not
+report that as a bug.
+
+## 3. Charter 1: Frontend UI, Physics, Visual, and Locale
+
+Run every probe on the matrix `{Browser WASM, Local Native} x {light, dark} x {en, pt-BR} x
+{1366x768, 1024x768, 760x700}`. Take `auditLayout()` after each step that changes the layout,
+and a screenshot whenever the audit or your eye finds something.
+
+1. **Audit sweep.** For each ribbon tab (`ribbon-tab-file`, `-structure`, `-edit`, `-typeset`,
+   `-impose`) and each canvas view (Spread, Text, Sheets), and with each dialog open, record
+   `auditLayout()`. Compare the same screen across locales: pt-BR strings are longer and clip
+   first.
+2. **Hover-revealed controls.** Move the real pointer with `page.mouse.move(x, y, { steps: 20 })`
+   along a path across the tree, the canvas, and the ribbon. Do not use `hover()` alone: it
+   jumps. Check that controls appear and hide on enter and leave, that hover tips stay inside the
+   viewport, and that no tip stays behind after the pointer leaves.
+3. **Dirty-form probes on every dialog.** Open each dialog, change a field, then try each way
+   out: Escape, the dismiss button, a backdrop click, and, for non-modal panels, switching the
+   selected item in the tree or list behind it. For number and text inputs, try Escape while
+   the field still has focus and again after `Tab`. Record whether unsaved input is kept,
+   discarded with a prompt, or lost silently. Repeat for every dialog: a guard that works in
+   one and not its sibling is a finding. Script the whole matrix and look at screenshots only
+   where the script flags a screen.
+4. **View-switch scroll.** Scroll deep into a long chapter of `grand-chronicle.epub` in each
+   view, switch views and back, and check the reading position is kept.
+5. **Long-chapter pagination and undo/redo.** Page through a long chapter to the end and back.
+   Make several edits in the Text view, undo them all, redo them all, and check the text and
+   page count match after each step.
+6. **Import corpus.** Import every file from `$QA/corpus`. For `rtl.epub` check the page
+   direction is `rtl` while the UI chrome stays LTR. For `illustrated.epub` check the figure
+   and its caption in Spread and Text views. For `sample.pdf` check that EPUB-only controls
+   are disabled and look disabled.
+7. **Mid-animation frames.** Take screenshots during transitions (dialog open and close, ribbon
+   collapse, tour steps, sheet flips) with `page.screenshot()` a few frames in. Look for content
+   that jumps, flashes the wrong theme, or draws outside its box.
+8. **Theme and locale switches at runtime.** Switch theme and language from Settings while a
+   book is open and a dialog is up. Nothing should keep the old colors or old strings.
+
+## 4. Charter 2: Backend MCP, HTTP, and Core
+
+Start a fresh native server for this charter (the Setup section) and talk to it directly.
+
+```bash
+mcp() { curl -s -X POST "$NATIVE_URL/mcp" -H 'Content-Type: application/json' ${SID:+-H "Mcp-Session-Id: $SID"} -d "$1"; }
+SID=$(curl -s -D - -o /dev/null -X POST "$NATIVE_URL/mcp" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"qa","version":"0"}}}' \
+  | awk 'tolower($1)=="mcp-session-id:"{print $2}' | tr -d '\r')
+mcp '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' > "$QA/tools.json"
+UPLOAD=$(curl -s -X POST --data-binary @"$QA/corpus/illustrated.epub" "$NATIVE_URL/api/upload?filename=illustrated.epub")
+mcp "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"import_source\",\"arguments\":{\"upload_id\":$(echo "$UPLOAD" | node -pe 'JSON.stringify(JSON.parse(require("fs").readFileSync(0)).upload_id)')}}}"
+```
+
+For stdio, pipe one JSON-RPC message per line into `"$REPO/target/debug/quire" mcp`.
+
+1. **Every tool, from the live list.** Iterate the tools in `tools.json` (26 today; read the
+   count, do not assume it). For each, call it with: valid arguments from its schema, no
+   arguments, `null` for each field, the wrong type for each field, unknown keys, and boundary
+   numbers (0, -1, the schema min and max, one past them, very large, fractional). Expect a
+   clear error that names the field, never a panic, a hang, or a dropped connection.
+2. **PDF gating.** Import `sample.pdf` and call every tool that only makes sense for an EPUB
+   (text edits, typography, chapter previews). Each must refuse with a clear message, and the
+   UI must agree (compare with `getCraftTelemetry()` and the disabled ribbon tabs).
+3. **Malformed inputs.** Truncate, corrupt, and empty each corpus file, rename an EPUB to
+   `.pdf` and the reverse, send a zip bomb sized within reason, and craft `.quire` archives with
+   missing or extra entries. Import each over MCP and through the UI.
+4. **HTTP/1.1 parser edges.** Use raw sockets (`node -e` with `net.connect`) to send: no
+   `Content-Length`, a wrong `Content-Length`, `Transfer-Encoding: chunked`, duplicate headers,
+   a huge header, CR or LF inside `Mcp-Session-Id`, a lowercase method, `HTTP/1.0`, two
+   pipelined requests, and a request that stops halfway. The server must answer or close
+   cleanly and stay up for the next client. Send `Host: 127.0.0.1:<port>`, matching the bound
+   address: any other Host gets `403` from the DNS-rebinding guard before the parser runs.
+   Also open half-finished requests up to the connection cap (32) and one past it: the extra
+   one must be refused, and the server must recover once they close.
+5. **Auth and LAN.** Restart with `--token <random>` and check `/mcp`, `/api/*`, and the
+   Studio without a token, with a wrong one, and with the right one. Over HTTP, host file paths
+   (`path`, `write_raw_pdf_path`) must be refused. With `--lan`, check that host-changing
+   endpoints such as `POST /api/theme.css` are refused. These guards look at the TCP peer, so
+   start with `--lan --token <random>` and connect through the machine's LAN IP, not
+   `127.0.0.1`. Stop a `--lan` server as soon as the probe ends.
+6. **Undo/redo walks.** From a fresh import, apply 20 to 50 random mutating calls, saving
+   `inspect_structure` and `get_volume_settings` after each. Undo all of them and compare with
+   the start, then redo all and compare with the end. Interleave failed calls: a call that
+   errors must not add an undo step.
+7. **Session isolation.** Open two sessions, import different books, and mutate both at once.
+   Neither may see the other's book, undo stack, uploads, or traces. Then open more sessions
+   than the limit (32) and check the error names the limit.
+
+During fuzzing (step 1) and isolation probes, close each probe session with `DELETE /mcp` and
+its `Mcp-Session-Id` so you do not hit the session cap by accident.
+
+## 5. Report
+
+Before you report, retry each finding in a fresh context or session. Drop what does not
+reproduce.
+
+Write one report, findings ordered by severity:
+
+- **Critical:** data loss, a crash, a hang, or output that would print wrong.
+- **High:** a broken workflow, a WASM and Native mismatch, or a missing guard.
+- **Medium:** wrong layout, contrast, or locale text that still works.
+- **Low:** polish.
+
+Each finding has:
+
+```text
+### [Severity] Short title
+Runtime / theme / locale / viewport: Local Native / dark / pt-BR / 1024x768
+Steps: numbered, from a fresh /studio load or a fresh MCP session
+Expected:
+Actual:
+Evidence: payload, response, auditLayout() excerpt, or $QA/shots/<file>.png
+Siblings: the other dialogs, slices, or tools with the same pattern, checked or not
+Reproduced: 3/3
+```
+
+End with what you could not test and why.

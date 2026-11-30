@@ -161,7 +161,10 @@ test.describe('Pass 2 — Sliding Preview, Exclusion, Keep-with-Next, Auto-Split
 
   test('red paths: corrupt upload rejection preserves active project, and oversize compile guard enforces limit unless overridden in Settings', async ({
     page,
+    runtimeErrors,
   }) => {
+    // Excluding the only printed chapter is refused with 400 on purpose.
+    runtimeErrors.allow(/status of 400 \(Bad Request\) \(\S+\/api\/structure\/toggle-exclude\)$/);
     const studio = await openStudio(page, { width: 1280, height: 800 });
     const smallEpub = buildSampleEpub({ title: 'Safe Baseline', chapters: 2, paragraphsPerChapter: 4 });
     await importEpubFromWelcome(page, 'baseline.epub', smallEpub, 'Safe Baseline');
