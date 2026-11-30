@@ -41,12 +41,12 @@ wraps `@ui-sdk/react/agent` and adds Quire facts:
 |---|---|
 | `snapshot()` | Every component with its ref, label, state, and actions. |
 | `visibleSnapshot()` | The same, without components that left the page. |
-| `query({ text, within, kind, closed: true })` | Find components and list items, including closed tabs and selects. |
+| `query({ text, within, kind, closed: true })` | Find components and list items, including closed tabs and selects. Async. Rejects `closed: true` while a modal is open. |
 | `act({ steps })` | Run many steps in one call, by ref or label. Stops at the first failure. |
 | `subscribe(listener)` | Hear every component change from a person or an agent. Returns an unsubscribe function. |
-| `getCraftTelemetry()` | Runtime, compile state, pages, sheets, signatures, last toast, and last error. |
+| `getCraftTelemetry()` | Runtime, compile state, volume (`null` with no book), pages, sheets, signatures, unsaved state, draft count, Spread page, Text view scroll, last toast, and last error. |
 | `waitForCompile(timeoutMs)` | Resolve when the compile state is `ready` or `error`. |
-| `auditLayout()` | One JSON report of clipped controls, overflow, open dialogs, contrast, disabled-state parity, overlay overlaps, and uncaught runtime errors. |
+| `auditLayout()` | One JSON report of clipped controls, overflow, open dialogs and panels, controls below a dialog's fold, contrast (top modal only while one is open), disabled-state parity, overlapping bar controls, overlays over footers and `data-agent-watch` previews, and uncaught runtime errors. |
 | `clearRuntimeErrors()` | Empty the runtime error buffer that `auditLayout()` reports. |
 | `tools` | JSON Schemas for `snapshot`, `query`, and `act`, for a model's tool list. |
 
@@ -60,7 +60,12 @@ Steps inside `data-agent-confirm` need a person. The bridge refuses them by desi
 
 **Sibling Sweep Rule.** A bug in one dialog, store slice, or MCP tool is often in its siblings
 too. Before you close a fix, check every sibling (all dialogs, all slices, all tools that share
-the pattern) and fix or record each one.
+the pattern) and fix or record each one. For dialogs this includes the save and dirty-guard
+model: apply, cancel, Escape, and unsaved-change guards behave the same across sibling dialogs.
+
+**Preview Fidelity Rule.** A live preview in a dialog matches what the core outputs, or it says
+clearly that it is approximate. Mark preview regions with `data-agent-watch=""` so
+`auditLayout()` reports overlays that cover them.
 
 **Invariant-Over-Ball-of-Mud Test Rule.** Test the rules the system must keep: state-machine
 transitions, contract round trips, and layout grammar (see `web/e2e/13-ribbon-layout.spec.ts`).
@@ -72,7 +77,8 @@ screenshots in Light and Dark before and after.
 - Write plain, factual prose without filler or em-dashes. Comments explain invariants the code
   cannot show and never narrate what the code already says.
 - Colors come from tokens in `web/src/styles/tokens.css`. Every user-facing string goes through
-  i18n, in both `web/src/i18n/locales/en.json` and `pt-BR.json`.
+  i18n, in both `web/src/i18n/locales/en.json` and `pt-BR.json`. Unit suffixes, `aria-label`s,
+  `title`s, and core diagnostics shown to the user count as user-facing strings.
 
 **Scope.** Do the task you were given. Every new layer, dependency, control, or string must
 justify itself (see the Manifesto in FOUNDATION.md). Record deferred work in

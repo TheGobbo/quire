@@ -95,7 +95,7 @@ export function ImposePreview(props: ImposePreviewProps) {
         : 'fixed';
 
   return (
-    <div className={styles.bookOptPreviewPane} data-testid="impose-options-preview">
+    <div className={styles.bookOptPreviewPane} data-testid="impose-options-preview" data-agent-watch="">
       <div className={styles.bookOptPreviewHeader}>
         <QSegmentedControl<ImposePreviewTab>
           ariaLabel={t('impose.preview.tabsLabel')}

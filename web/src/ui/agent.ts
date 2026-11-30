@@ -18,6 +18,12 @@ export interface CraftTelemetrySnapshot {
   lastToast: string | null;
   lastError: string | null;
   dryRunSummary: string | null;
+  hasUnsavedChanges: boolean;
+  textDraftCount: number;
+  /** The left page of the Spread view, or its right page when the left slot is empty. */
+  activeSpreadPage: number | null;
+  /** `null` when the Text view is not on screen. */
+  textScrollTop: number | null;
 }
 
 /**
@@ -38,6 +44,28 @@ function parseOptFloat(raw: string | undefined): number | null {
   if (!raw) return null;
   const n = Number.parseFloat(raw);
   return Number.isFinite(n) ? n : null;
+}
+
+function activeSpreadPage(): number | null {
+  const ds = document.querySelector<HTMLElement>('[data-testid="spread-toolbar"]')?.dataset;
+  return parseOptInt(ds?.quireSpreadLeftPage) ?? parseOptInt(ds?.quireSpreadRightPage);
+}
+
+function textScrollTop(): number | null {
+  const view = document.querySelector<HTMLElement>('[data-testid="text-edit-view"]');
+  if (!view?.checkVisibility()) return null;
+  const scrolls = (el: HTMLElement) => el.scrollHeight > el.clientHeight + 1;
+  if (scrolls(view)) return Math.round(view.scrollTop);
+  const inner = [...view.querySelectorAll<HTMLElement>('*')].find((el) => {
+    const overflowY = getComputedStyle(el).overflowY;
+    return (overflowY === 'auto' || overflowY === 'scroll') && scrolls(el);
+  });
+  if (inner) return Math.round(inner.scrollTop);
+  const canvas = view.closest('[data-testid="canvas-area"]');
+  for (let node = view.parentElement; node && canvas?.contains(node); node = node.parentElement) {
+    if (scrolls(node)) return Math.round(node.scrollTop);
+  }
+  return Math.round(view.scrollTop);
 }
 
 export function getCraftTelemetry(): CraftTelemetrySnapshot {
@@ -63,6 +91,10 @@ export function getCraftTelemetry(): CraftTelemetrySnapshot {
     lastToast: ds?.quireLastToast || null,
     lastError: ds?.quireLastError || null,
     dryRunSummary: ds?.quireDryRunSummary || null,
+    hasUnsavedChanges: ds?.quireUnsaved === 'true',
+    textDraftCount: parseOptInt(ds?.quireTextDrafts) ?? 0,
+    activeSpreadPage: root ? activeSpreadPage() : null,
+    textScrollTop: root ? textScrollTop() : null,
   };
 }
 
@@ -141,6 +173,23 @@ export function auditLayout(): LayoutAudit {
   };
 }
 
+/**
+ * `query({ closed: true })` opens closed tabs and selects to read them. Behind a modal those
+ * clicks dismiss it and drop its uncommitted edits, so the bridge refuses the call instead.
+ */
+function guardedQuery(input: Parameters<typeof quireAgent.query>[0]): ReturnType<typeof quireAgent.query> {
+  const modalOpen = [...document.querySelectorAll('[data-q-slot="dialog"]')].some((el) => el.checkVisibility());
+  if (input?.closed && modalOpen) {
+    return Promise.reject(
+      new Error(
+        'query({ closed: true }) cannot run while a modal dialog is open: it clicks tabs behind the modal, ' +
+          'which closes it and discards uncommitted edits. Close the dialog first, or query without `closed`.',
+      ),
+    );
+  }
+  return quireAgent.query(input);
+}
+
 export function initQuireAgentBridge(): void {
   if (typeof window === 'undefined') return;
   runtimeErrors();
@@ -167,7 +216,7 @@ export function initQuireAgentBridge(): void {
     snapshot: () => quireAgent.snapshot(),
     visibleSnapshot,
     act: (input, options) => quireAgent.act(input, options),
-    query: (input) => quireAgent.query(input),
+    query: guardedQuery,
     subscribe: (listener) => quireAgent.subscribe(listener),
     tools: quireAgent.tools,
     getCraftTelemetry,

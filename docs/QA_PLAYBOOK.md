@@ -140,7 +140,9 @@ Labels follow the locale: the recipes below use `en` labels, so in pt-BR use the
 // Visible components only, with their actions.
 const controls = await page.evaluate(() => window.__quireAgent.visibleSnapshot());
 
-// Find controls, including ones in closed tabs, closed sections, and closed selects.
+// Find controls, including ones in closed tabs, closed sections, and closed selects. `query()`
+// returns a promise. With `closed: true` it clicks through tabs and selects, so run it with no
+// modal open: the bridge rejects it while one is.
 const all = await page.evaluate(() => window.__quireAgent.query({ closed: true }));
 // `within` returns that one component with all its `items`, read without opening it.
 const trims = await page.evaluate(() => window.__quireAgent.query({ within: 'Trim preset' }));
@@ -164,7 +166,10 @@ await page.evaluate(() => {
 const changes = await page.evaluate(() => { window.__qaStop(); return window.__qaChanges; });
 
 // Craft telemetry, and waiting for a compile to settle. `canvasView` is `spread`, `edit`
-// (Text), or `imposed` (Sheets).
+// (Text), or `imposed` (Sheets). `volumeId` is `null` until a book is open. The snapshot also
+// has `hasUnsavedChanges`, `textDraftCount`, `activeSpreadPage` (the Spread view's left page, or
+// its right page when the left slot is empty), and `textScrollTop` (`null` unless the Text view
+// is on screen).
 const telemetry = await page.evaluate(() => window.__quireAgent.getCraftTelemetry());
 const compiled = await page.evaluate(() => window.__quireAgent.waitForCompile(60_000));
 
@@ -181,10 +186,12 @@ await page.evaluate(() => window.__quireAgent.clearRuntimeErrors());
 | `agentControls` | `total` and `visible` agent components, and `unlabelledInteractive`: visible ones with actions but no accessible name. `snapshot()` lists at most 100 components, so on a long page `visible` counts only those. |
 | `clippedControls` | Buttons, tabs, and labels with a `reason`: `content` is wider than its box, `wrap` is a ribbon label on more than one line, `viewport` is cut by the window edge. |
 | `horizontalOverflows` | Toolbars, tab lists, or the document (`testId: "document"`) that scroll sideways. A ribbon may scroll on purpose at narrow widths; the document never should. |
-| `openDialogs` | Each open dialog: `testId`, whether its body scrolls, its bottom padding, and whether its footer is fully on screen (`null` when it has none). |
-| `contrastIssues` | Text in the top bar, ribbon, status bar, left pane, docked side panels, Craft Inspector, and open dialogs below WCAG AA (4.5, or 3 for large text), with both colors. Disabled and hidden text is skipped. |
+| `openDialogs` | Each open modal (`kind: "modal"`) and docked Find & Replace or Smart Typography panel (`kind: "panel"`): `testId`, whether the body or an inner `overflow-y: auto` container scrolls, the bottom padding of the first one that scrolls, and whether its footer is fully on screen (`null` when it has none). |
+| `belowFoldControls` | Enabled controls in the top modal, or in the docked panels when no modal is open, that sit past the visible bottom of their clipping container. Each has `container` (`null` when the window edge clips it), `hiddenPx`, and `containerScrollable`. Footer and dismiss buttons are skipped. |
+| `contrastIssues` | Text below WCAG AA (4.5, or 3 for large text), with both colors. With a modal open, only that modal is checked; otherwise the top bar, ribbon, status bar, left pane, docked side panels, and Craft Inspector. Findings with the same `testId`, colors, and threshold merge into one entry with a `count`. Disabled and hidden text is skipped. |
 | `disabledParityIssues` | Disabled controls that look enabled: full opacity and no `not-allowed` cursor. |
-| `overlayOverlaps` | A tour bar or hover tip covering an open dialog's footer or dismiss button, or a toast covering a control in that footer. |
+| `overlappingControls` | Pairs of controls in the top bar (`area: "top-bar"`) or the ribbon (`area: "ribbon"`) whose visible boxes intersect, with `overlapPx`. Disabled controls count. |
+| `overlayOverlaps` | A tour bar, hover tip, or toast over an open modal's footer controls, its dismiss button, or a live preview marked `data-agent-watch` (`target`: `footer`, `dismiss`, or `watch`). `overlay` is the nearest `data-testid` at or above the overlay. |
 | `occludedControls` | Enabled buttons and tabs whose center hit-tests to another element, with `coveredBy`. With a dialog open, only the top dialog's controls are checked. Controls scrolled out of their scroller are skipped. |
 | `runtimeErrors` | Uncaught errors and unhandled rejections since load or the last clear. |
 
@@ -198,6 +205,14 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
 
 - `act()` calls component APIs and does no hit-testing, so a covered control still "works".
   To test clickability, use `auditLayout().occludedControls` or real `page.mouse` clicks.
+- `query()` and `act()` are async. `await` them inside `page.evaluate`, or you read a pending
+  promise.
+- `query({ closed: true })` clicks closed tabs and selects open and shut, and each click fires
+  `subscribe()` listeners. Behind a modal those clicks would close it and drop its edits, so the
+  bridge rejects the call while a modal is open.
+- Some openers depend on the canvas view. `btn-open-test-print` is on the Spread view toolbar,
+  so it needs Spread view. Impose Options opens from the Impose tab, which switches the canvas to
+  Sheets. Images opens from the Edit tab, which switches it to Text.
 - `waitForCompile()` resolves on `ready` or `error` only. The `idle` state right after an
   import never resolves it. On timeout it returns the current telemetry without throwing.
 - In the Text view, `setValue` creates a draft only. Press `Ctrl+S` or Save to apply it.
@@ -236,39 +251,100 @@ report that as a bug.
 
 ## 3. Charter 1: Frontend UI, Physics, Visual, and Locale
 
+Charter 1 has two tracks. Run both: 1A finds what a script can measure, 1B finds what only a
+person reading the screen notices.
+
+### Charter 1A: Mechanical Matrix & Structural Sweeps
+
 Run every probe on the matrix `{Browser WASM, Local Native} x {light, dark} x {en, pt-BR} x
-{1366x768, 1024x768, 760x700}`. Take `auditLayout()` after each step that changes the layout,
-and a screenshot whenever the audit or your eye finds something.
+{1366x768, 1024x768, 760x700}`. Take `auditLayout()` after each step that changes the layout.
 
 1. **Audit sweep.** For each ribbon tab (`ribbon-tab-file`, `-structure`, `-edit`, `-typeset`,
-   `-impose`) and each canvas view (Spread, Text, Sheets), and with each dialog open, record
-   `auditLayout()`. Compare the same screen across locales: pt-BR strings are longer and clip
-   first.
-2. **Hover-revealed controls.** Move the real pointer with `page.mouse.move(x, y, { steps: 20 })`
+   `-impose`) and each canvas view (Spread, Text, Sheets), and with each dialog and docked panel
+   open, record `auditLayout()`. Read `overlappingControls`, `belowFoldControls`, and
+   `contrastIssues` (with `count`) on every screen. Compare the same screen across locales:
+   pt-BR strings are longer and clip first.
+2. **Untranslated strings.** Take the same screen in `en` and `pt-BR` and diff the visible
+   text, `aria-label`, and `title` values. A string that is the same in both is a likely English
+   leak. Check it against `web/src/i18n/locales/pt-BR.json` before you report it.
+
+   ```js
+   const strings = () => page.evaluate(() => {
+     const out = new Set();
+     for (const el of document.querySelectorAll('body *')) {
+       if (!el.checkVisibility()) continue;
+       for (const n of el.childNodes) if (n.nodeType === 3 && n.textContent.trim()) out.add(n.textContent.trim());
+       for (const a of ['aria-label', 'title']) if (el.getAttribute(a)) out.add(el.getAttribute(a));
+     }
+     return [...out];
+   });
+   // Run once per locale on the same screen, then:
+   const leaks = enStrings.filter((s) => ptStrings.includes(s) && /[a-z]{3}/i.test(s));
+   ```
+3. **Dirty-form exit matrix.** Open each dialog, change a field, then leave it each of these
+   ways: Close, the X dismiss button, `Tab` then Escape, `Enter` then Escape, a backdrop click,
+   and Escape while the field still has focus. For non-modal panels, also switch the selected
+   item in the tree or list behind it. Record for every cell whether unsaved input is kept,
+   discarded with a prompt, or lost silently. A guard that works in one dialog and not its
+   sibling is a finding.
+4. **Mid-animation frames.** Slow animations down through CDP so transitions (dialog open and
+   close, ribbon collapse, tour steps, sheet flips) can be captured mid-way:
+
+   ```js
+   const cdp = await page.context().newCDPSession(page);
+   await cdp.send('Animation.enable');
+   await cdp.send('Animation.setPlaybackRate', { playbackRate: 0.1 });
+   ```
+
+   Take screenshots a few frames into each transition. Look for content that jumps, flashes the
+   wrong theme, or draws outside its box.
+5. **Hover-revealed controls.** Move the real pointer with `page.mouse.move(x, y, { steps: 20 })`
    along a path across the tree, the canvas, and the ribbon. Do not use `hover()` alone: it
    jumps. Check that controls appear and hide on enter and leave, that hover tips stay inside the
    viewport, and that no tip stays behind after the pointer leaves.
-3. **Dirty-form probes on every dialog.** Open each dialog, change a field, then try each way
-   out: Escape, the dismiss button, a backdrop click, and, for non-modal panels, switching the
-   selected item in the tree or list behind it. For number and text inputs, try Escape while
-   the field still has focus and again after `Tab`. Record whether unsaved input is kept,
-   discarded with a prompt, or lost silently. Repeat for every dialog: a guard that works in
-   one and not its sibling is a finding. Script the whole matrix and look at screenshots only
-   where the script flags a screen.
-4. **View-switch scroll.** Scroll deep into a long chapter of `grand-chronicle.epub` in each
-   view, switch views and back, and check the reading position is kept.
-5. **Long-chapter pagination and undo/redo.** Page through a long chapter to the end and back.
-   Make several edits in the Text view, undo them all, redo them all, and check the text and
-   page count match after each step.
-6. **Import corpus.** Import every file from `$QA/corpus`. For `rtl.epub` check the page
-   direction is `rtl` while the UI chrome stays LTR. For `illustrated.epub` check the figure
-   and its caption in Spread and Text views. For `sample.pdf` check that EPUB-only controls
-   are disabled and look disabled.
-7. **Mid-animation frames.** Take screenshots during transitions (dialog open and close, ribbon
-   collapse, tour steps, sheet flips) with `page.screenshot()` a few frames in. Look for content
-   that jumps, flashes the wrong theme, or draws outside its box.
-8. **Theme and locale switches at runtime.** Switch theme and language from Settings while a
+6. **Import corpus and PDF gating.** Import every file from `$QA/corpus`. For `rtl.epub` check
+   the page direction is `rtl` while the UI chrome stays LTR. For `sample.pdf` check that
+   EPUB-only controls are disabled and look disabled.
+7. **Theme and locale switches at runtime.** Switch theme and language from Settings while a
    book is open and a dialog is up. Nothing should keep the old colors or old strings.
+
+### Charter 1B: Bookbinder Persona Journeys, Unconditional Vision Critic & Print Round-Trip
+
+Work as a bookbinder making a real book. Look at a screenshot of every key state, whether or
+not a script flagged it: the landing page, the download page, each Studio ribbon tab, each open
+dialog, each tour step, and each of these again in dark and pt-BR. Read each screenshot for
+overlap, clipping, wrong or untranslated text, stale previews, and anything a bookbinder would
+not trust.
+
+1. **Cross-route entry and continuity.** Go `/` to `/download` to `/studio`. Set the theme and
+   locale on one route and check every later route keeps them. Check the back link and the logo
+   on each route go where a person expects.
+2. **Guided Tour end to end.** Run the tour through every interactive step, Quick Find
+   included. Then run it again clicking Next quickly while each step is still moving. At each
+   step, check the tour card does not cover its target control or a live preview
+   (`overlayOverlaps` with `target: "watch"`).
+3. **Illustrated captioned book and the Print Round-Trip Rule.** Import `illustrated.epub`.
+   Open Images, read the figure caption, edit it, and save. Check the new caption in the Spread
+   preview and in the Text view. Then export the Reading PDF (File > Reading PDF) and run
+   `pdftotext "$QA/reading.pdf" -` on it: the exported text must match what the UI shows, with
+   no duplicated or stale text. A preview that disagrees with the PDF is a finding even when
+   both look fine alone. In the same session:
+   - Scroll deep into a long chapter of `grand-chronicle.epub` in each view, switch views and
+     back, and check the reading position is kept (`getCraftTelemetry().textScrollTop` and
+     `activeSpreadPage`).
+   - Zoom the Spread view on a single page and on a double spread.
+   - Open Page Design from Book Options > Custom Pages and press Escape once: only the inner
+     dialog closes.
+   - Page through a long chapter to the end and back, make several Text view edits, undo them
+     all, redo them all, and check the text and page count after each step.
+4. **Conditional reveals near dialog bottoms.** At `1024x768` and `760x700`, open Impose
+   Options and Book Options. Record `belowFoldControls`, change a setting that reveals more
+   controls near the bottom (Impose Options > Sewing station marks, Book Options > Table of
+   Contents, and similar), and record it again. Take a screenshot each time. A revealed control
+   that appears out of sight with no cue to scroll is a finding.
+5. **Craft health and diagnostic consistency.** Compare the status bar warning or clean count
+   with the Craft Inspector and with the Images and Illustrations thresholds and labels. Every
+   place that counts the same thing must give the same number and use the same words.
 
 ## 4. Charter 2: Backend MCP, HTTP, and Core
 

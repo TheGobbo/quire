@@ -68,6 +68,7 @@ function PageArtworkPreview({
         border: '1px solid var(--q-border-subtle)',
       }}
       data-testid="page-design-artwork-preview"
+      data-agent-watch=""
     >
       <div
         style={{

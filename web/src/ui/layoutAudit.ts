@@ -19,24 +19,50 @@ export interface LayoutMeasurements {
     lines: number;
   })[];
   horizontalOverflows: (AuditTarget & { scrollWidth: number; clientWidth: number })[];
+  /** Modal dialogs, then visible docked tool panels. */
   openDialogs: {
     testId: string | null;
+    kind: 'modal' | 'panel';
+    /** The body or an inner `overflow-y: auto | scroll` container has more content than fits. */
     scrollable: boolean;
+    /** Of the first container that scrolls, or of the body when none does. */
     bottomPaddingPx: number;
     /** `null` when the dialog has no footer. */
     footerVisible: boolean | null;
   }[];
-  contrastIssues: (AuditTarget & {
-    ratio: number;
-    required: number;
-    color: string;
-    background: string;
+  /** Enabled controls in the top modal, or in the docked panels when no modal is open, past the visible bottom of their clip container. */
+  belowFoldControls: (AuditTarget & {
+    /** The clipping ancestor, or `null` when the window edge clips the control. */
+    container: string | null;
+    hiddenPx: number;
+    containerScrollable: boolean;
   })[];
+  /** One entry per `(testId, color, background, required)`. Only the top modal is checked while one is open. */
+  contrastIssues: ContrastIssue[];
   disabledParityIssues: (AuditTarget & { opacity: number; cursor: string })[];
-  overlayOverlaps: { overlay: string | null; dialog: string | null; target: 'footer' | 'dismiss' }[];
+  overlayOverlaps: {
+    overlay: string | null;
+    dialog: string | null;
+    target: 'footer' | 'dismiss' | 'watch';
+  }[];
+  /** Controls in the top bar or the ribbon whose boxes intersect, disabled ones included. */
+  overlappingControls: {
+    a: AuditTarget;
+    b: AuditTarget;
+    area: 'top-bar' | 'ribbon';
+    overlapPx: { width: number; height: number };
+  }[];
   /** Enabled on-screen controls whose center hit-tests to an unrelated element. Only the top dialog's controls when one is open. */
   occludedControls: (AuditTarget & { coveredBy: AuditTarget })[];
 }
+
+export type ContrastIssue = AuditTarget & {
+  ratio: number;
+  required: number;
+  color: string;
+  background: string;
+  count: number;
+};
 
 type Rgba = [number, number, number, number];
 
@@ -50,6 +76,15 @@ const TOAST_QUERY = '[data-testid="toast-stack"] > *';
 const OVERLAY_QUERY = `${PERSISTENT_OVERLAY_QUERY}, [data-testid="hover-tooltip"], ${TOAST_QUERY}`;
 const OCCLUSION_QUERY = 'button, [role="button"], [role="tab"]';
 const FOOTER_CONTROL_QUERY = 'button, a, input, select, [role="button"]';
+const MODAL_QUERY = '[data-q-slot="dialog"]';
+const PANEL_QUERY = '[data-testid="find-replace-dialog"], [data-testid="smart-typography-dialog"]';
+const BAR_CONTROL_QUERY = 'button, [role="button"], [role="tab"], input, select';
+const BAR_AREAS = [
+  ['top-bar', '[data-testid="top-bar"]'],
+  ['ribbon', '[data-q-slot="ribbon-toolbar"]'],
+] as const;
+const FOLD_CONTROL_QUERY =
+  'button, input, select, textarea, [role="button"], [role="switch"], [role="checkbox"], [role="tab"]';
 
 /** Parses the `rgb()`/`rgba()` form `getComputedStyle` returns for sRGB colors; other spaces give `null`. */
 export function parseCssColor(value: string): Rgba | null {
@@ -105,9 +140,26 @@ function shown(el: Element): boolean {
   return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
 }
 
+interface Box {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** The intersection of two boxes, or `null` when they only touch. */
+export function intersection(a: Box, b: Box): (Box & { width: number; height: number }) | null {
+  const left = Math.max(a.left, b.left);
+  const top = Math.max(a.top, b.top);
+  const right = Math.min(a.right, b.right);
+  const bottom = Math.min(a.bottom, b.bottom);
+  const width = right - left;
+  const height = bottom - top;
+  return width > 0.5 && height > 0.5 ? { left, top, right, bottom, width, height } : null;
+}
+
 function overlaps(a: DOMRect, b: DOMRect): boolean {
-  return Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 &&
-    Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5;
+  return intersection(a, b) !== null;
 }
 
 function inViewport(r: DOMRect): boolean {
@@ -181,15 +233,36 @@ function effectiveOpacity(el: Element): number {
   return opacity;
 }
 
-function contrastIssues(): LayoutMeasurements['contrastIssues'] {
+/**
+ * Merges findings with the same `testId`, colors, and threshold into one entry with a `count`,
+ * keeping the lowest ratio and the first element's tag and text.
+ */
+export function groupContrastIssues(issues: Omit<ContrastIssue, 'count'>[]): ContrastIssue[] {
+  const groups = new Map<string, ContrastIssue>();
+  for (const issue of issues) {
+    const key = JSON.stringify([issue.testId, issue.color, issue.background, issue.required]);
+    const group = groups.get(key);
+    if (group) {
+      group.count += 1;
+      group.ratio = Math.min(group.ratio, issue.ratio);
+    } else {
+      groups.set(key, { ...issue, count: 1 });
+    }
+  }
+  return [...groups.values()];
+}
+
+function contrastIssues(topModal: HTMLElement | undefined): ContrastIssue[] {
   const texts = new Set<HTMLElement>();
-  for (const root of document.querySelectorAll(CONTRAST_ROOT_QUERY)) {
+  // Text behind a modal sits under its backdrop, so only the top modal is read.
+  const roots = topModal ? [topModal] : document.querySelectorAll(CONTRAST_ROOT_QUERY);
+  for (const root of roots) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (node.textContent?.trim() && node.parentElement) texts.add(node.parentElement);
     }
   }
-  const issues: LayoutMeasurements['contrastIssues'] = [];
+  const issues: Omit<ContrastIssue, 'count'>[] = [];
   for (const el of texts) {
     if (!shown(el) || el.closest('svg, [aria-hidden="true"], [data-disabled]')) continue;
     if (el.closest(DISABLED_QUERY)) continue;
@@ -210,7 +283,101 @@ function contrastIssues(): LayoutMeasurements['contrastIssues'] {
       });
     }
   }
-  return issues;
+  return groupContrastIssues(issues);
+}
+
+function scrollsY(el: HTMLElement): boolean {
+  return el.scrollHeight > el.clientHeight + 1;
+}
+
+function clipsOverflow(el: Element): boolean {
+  const style = getComputedStyle(el);
+  return style.overflowX !== 'visible' || style.overflowY !== 'visible';
+}
+
+/** The part of the box that every overflow-clipping ancestor lets show, or `null` when none of it does. */
+function visibleBox(el: Element): Box | null {
+  let box: Box | null = el.getBoundingClientRect();
+  for (let node = el.parentElement; box && node && node !== document.documentElement; node = node.parentElement) {
+    if (clipsOverflow(node)) box = intersection(box, node.getBoundingClientRect());
+  }
+  return box;
+}
+
+function overlappingControls(): LayoutMeasurements['overlappingControls'] {
+  const found: LayoutMeasurements['overlappingControls'] = [];
+  for (const [area, query] of BAR_AREAS) {
+    for (const root of document.querySelectorAll(query)) {
+      if (!shown(root)) continue;
+      const controls = [...root.querySelectorAll(BAR_CONTROL_QUERY)]
+        .filter(shown)
+        .map((el) => [el, visibleBox(el)] as const)
+        .filter((c): c is readonly [Element, Box] => c[1] !== null);
+      for (let i = 0; i < controls.length; i++) {
+        for (let j = i + 1; j < controls.length; j++) {
+          const [a, boxA] = controls[i];
+          const [b, boxB] = controls[j];
+          if (a.contains(b) || b.contains(a)) continue;
+          const overlap = intersection(boxA, boxB);
+          if (overlap) {
+            found.push({
+              a: target(a),
+              b: target(b),
+              area,
+              overlapPx: { width: Math.round(overlap.width), height: Math.round(overlap.height) },
+            });
+          }
+        }
+      }
+    }
+  }
+  return found;
+}
+
+/** Visible containers inside `root` that set `overflow-y: auto | scroll`. */
+function innerScrollers(root: HTMLElement): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>('*')].filter((el) => {
+    const overflowY = getComputedStyle(el).overflowY;
+    return (overflowY === 'auto' || overflowY === 'scroll') && shown(el);
+  });
+}
+
+function containerName(el: HTMLElement): string | null {
+  if (el.dataset.testid) return el.dataset.testid;
+  if (el.hasAttribute('data-q-dialog-body')) return 'dialog-body';
+  return el.classList[0] ?? null;
+}
+
+function belowFoldControls(roots: HTMLElement[]): LayoutMeasurements['belowFoldControls'] {
+  const found: LayoutMeasurements['belowFoldControls'] = [];
+  for (const root of roots) {
+    for (const el of root.querySelectorAll<HTMLElement>(FOLD_CONTROL_QUERY)) {
+      if (el.closest('[data-q-dialog-footer], [data-q-dialog-dismiss]')) continue;
+      if (el.matches(DISABLED_QUERY) || !shown(el)) continue;
+      let clip: HTMLElement | null = null;
+      let clipBottom = innerHeight;
+      for (let node = el.parentElement; node; node = node.parentElement) {
+        if (clipsOverflow(node)) {
+          const bottom = node.getBoundingClientRect().bottom;
+          if (bottom < clipBottom) {
+            clip = node;
+            clipBottom = bottom;
+          }
+        }
+        if (node === root) break;
+      }
+      const bottom = el.getBoundingClientRect().bottom;
+      if (bottom > clipBottom + 1) {
+        found.push({
+          ...target(el),
+          container: clip ? containerName(clip) : null,
+          hiddenPx: Math.round(bottom - clipBottom),
+          containerScrollable: clip ? scrollsY(clip) : false,
+        });
+      }
+    }
+  }
+  return found;
 }
 
 /** Layout facts about the current page, read from the DOM in one pass and without side effects. */
@@ -246,14 +413,21 @@ export function measureLayout(): LayoutMeasurements {
     }
   }
 
-  const dialogs = [...document.querySelectorAll<HTMLElement>('[data-q-slot="dialog"]')].filter(shown);
-  const openDialogs = dialogs.map((dialog) => {
+  const dialogs = [...document.querySelectorAll<HTMLElement>(MODAL_QUERY)].filter(shown);
+  const panels = [...document.querySelectorAll<HTMLElement>(PANEL_QUERY)].filter(shown);
+  const topDialog = dialogs.at(-1);
+  const openDialogs = [
+    ...dialogs.map((el) => ['modal', el] as const),
+    ...panels.map((el) => ['panel', el] as const),
+  ].map(([kind, dialog]) => {
     const body = dialog.querySelector<HTMLElement>('[data-q-dialog-body]') ?? dialog;
+    const scroller = [body, ...innerScrollers(dialog)].find(scrollsY);
     const footer = dialog.querySelector<HTMLElement>('[data-q-dialog-footer]');
     return {
       testId: dialog.dataset.testid ?? null,
-      scrollable: body.scrollHeight > body.clientHeight + 1,
-      bottomPaddingPx: Number.parseFloat(getComputedStyle(body).paddingBottom),
+      kind,
+      scrollable: scroller !== undefined,
+      bottomPaddingPx: Number.parseFloat(getComputedStyle(scroller ?? body).paddingBottom),
       footerVisible: footer ? shown(footer) && inViewport(footer.getBoundingClientRect()) : null,
     };
   });
@@ -274,6 +448,7 @@ export function measureLayout(): LayoutMeasurements {
     const targets = [
       ['footer', dialog.querySelector('[data-q-dialog-footer]')],
       ['dismiss', dialog.querySelector('[data-q-dialog-dismiss]')],
+      ...[...dialog.querySelectorAll('[data-agent-watch]')].map((el) => ['watch', el] as const),
     ] as const;
     for (const [kind, el] of targets) {
       if (!el || !shown(el)) continue;
@@ -288,7 +463,8 @@ export function measureLayout(): LayoutMeasurements {
         const hit = overlay.matches(TOAST_QUERY) ? footerControls.some((r) => overlaps(box, r)) : overlaps(box, rect);
         if (hit) {
           overlayOverlaps.push({
-            overlay: overlay.dataset.testid ?? null,
+            overlay:
+              overlay.dataset.testid ?? overlay.closest<HTMLElement>('[data-testid]')?.dataset.testid ?? null,
             dialog: dialog.dataset.testid ?? null,
             target: kind,
           });
@@ -298,7 +474,6 @@ export function measureLayout(): LayoutMeasurements {
   }
 
   const occludedControls: LayoutMeasurements['occludedControls'] = [];
-  const topDialog = dialogs.at(-1);
   for (const el of (topDialog ?? document).querySelectorAll<HTMLElement>(OCCLUSION_QUERY)) {
     if (!shown(el) || el.matches(DISABLED_QUERY)) continue;
     const r = el.getBoundingClientRect();
@@ -318,9 +493,11 @@ export function measureLayout(): LayoutMeasurements {
     clippedControls,
     horizontalOverflows,
     openDialogs,
-    contrastIssues: contrastIssues(),
+    belowFoldControls: belowFoldControls(topDialog ? [topDialog] : panels),
+    contrastIssues: contrastIssues(topDialog),
     disabledParityIssues,
     overlayOverlaps,
+    overlappingControls: overlappingControls(),
     occludedControls,
   };
 }

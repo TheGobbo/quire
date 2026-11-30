@@ -25,17 +25,22 @@ interface AgentBridge {
     label?: string;
     offPage?: boolean;
   }>;
-  query: (q: { within?: string; text?: string }) => Promise<unknown>;
+  query: (q: { within?: string; text?: string; closed?: boolean }) => Promise<unknown>;
   act: (input: {
     steps: Array<{ ref: string; action: string; args?: unknown[] }>;
   }) => Promise<{ ok: boolean; error?: string | { message: string; step?: number } }>;
   getCraftTelemetry: () => {
     runtime: string | null;
     compileState: string | null;
+    volumeId: number | null;
     pages: number | null;
     sheets: number | null;
     signatures: number | null;
     lastToast: string | null;
+    hasUnsavedChanges: boolean;
+    textDraftCount: number;
+    activeSpreadPage: number | null;
+    textScrollTop: number | null;
   };
   waitForCompile: (timeoutMs?: number) => Promise<{
     compileState: string | null;
@@ -53,10 +58,21 @@ interface AgentBridge {
     agentControls: { total: number; visible: number; unlabelledInteractive: number };
     clippedControls: Array<{ testId: string | null; reason: string }>;
     horizontalOverflows: Array<{ testId: string | null }>;
-    openDialogs: Array<{ testId: string | null; scrollable: boolean; footerVisible: boolean | null }>;
-    contrastIssues: Array<{ testId: string | null }>;
+    openDialogs: Array<{
+      testId: string | null;
+      kind: string;
+      scrollable: boolean;
+      footerVisible: boolean | null;
+    }>;
+    belowFoldControls: Array<{ testId: string | null; container: string | null; hiddenPx: number }>;
+    contrastIssues: Array<{ testId: string | null; count: number }>;
     disabledParityIssues: Array<{ testId: string | null }>;
-    overlayOverlaps: unknown[];
+    overlayOverlaps: Array<{ overlay: string | null; dialog: string | null; target: string }>;
+    overlappingControls: Array<{
+      a: { testId: string | null };
+      b: { testId: string | null };
+      area: string;
+    }>;
     occludedControls: Array<{ testId: string | null; coveredBy: { testId: string | null } }>;
     runtimeErrors: string[];
   };
@@ -231,21 +247,31 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     expect(audit.agentControls.visible).toBeGreaterThan(10);
     expect(audit.agentControls.total).toBeGreaterThanOrEqual(audit.agentControls.visible);
     expect(audit.openDialogs).toEqual([
-      expect.objectContaining({ testId: 'settings-dialog', footerVisible: true }),
+      expect.objectContaining({ testId: 'settings-dialog', kind: 'modal', footerVisible: true }),
     ]);
     expect(audit.horizontalOverflows.map((o) => o.testId)).not.toContain('document');
     expect(audit.occludedControls).toEqual([]);
     expect(audit.runtimeErrors).toEqual([]);
 
-    // Text painted in its own background color, a disabled button styled as enabled, a button
-    // cut by the window edge, and a dialog button under another layer must all be reported.
+    // Faint text in the dialog, a disabled button styled as enabled, a button cut by the window
+    // edge, and a dialog button under another layer must all be reported. Faint text behind the
+    // modal must not be.
     const planted = await page.evaluate(() => {
       const api = (window as unknown as { __quireAgent: AgentBridge }).__quireAgent;
       const bar = document.querySelector<HTMLElement>('[data-testid="status-bar"]')!;
-      const faint = document.createElement('span');
-      faint.dataset.testid = 'qa-faint-text';
-      faint.textContent = 'faint';
-      faint.style.color = getComputedStyle(bar).backgroundColor;
+      const dialogBody = document.querySelector<HTMLElement>(
+        '[data-testid="settings-dialog"] [data-q-dialog-body]',
+      )!;
+      const faintText = (testId: string) => {
+        const span = document.createElement('span');
+        span.dataset.testid = testId;
+        span.textContent = 'faint';
+        span.style.cssText = 'color: rgb(250, 250, 250); background: rgb(255, 255, 255);';
+        return span;
+      };
+      const behind = faintText('qa-faint-behind');
+      bar.append(behind);
+      dialogBody.append(faintText('qa-faint-text'), faintText('qa-faint-text'));
       const ghost = document.createElement('button');
       ghost.dataset.testid = 'qa-ghost-button';
       ghost.textContent = 'ghost';
@@ -255,10 +281,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
       edge.dataset.testid = 'qa-edge-button';
       edge.textContent = 'edge';
       edge.style.cssText = 'position: fixed; top: 0; right: -20px; width: 80px;';
-      bar.append(faint, ghost, edge);
-      const dialogBody = document.querySelector<HTMLElement>(
-        '[data-testid="settings-dialog"] [data-q-dialog-body]',
-      )!;
+      bar.append(ghost, edge);
       const buried = document.createElement('button');
       buried.dataset.testid = 'qa-buried-button';
       buried.textContent = 'buried';
@@ -272,22 +295,166 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
       document.body.append(lid);
       lid.showPopover();
       const report = api.auditLayout();
-      faint.remove();
+      behind.remove();
+      dialogBody.querySelectorAll('[data-testid="qa-faint-text"]').forEach((el) => el.remove());
       ghost.remove();
       edge.remove();
       buried.remove();
       lid.remove();
       return {
         clipped: report.clippedControls.map((i) => `${i.testId}:${i.reason}`),
-        contrast: report.contrastIssues.map((i) => i.testId),
+        contrast: report.contrastIssues.map((i) => `${i.testId}:${i.count}`),
         disabled: report.disabledParityIssues.map((i) => i.testId),
         occluded: report.occludedControls.map((i) => `${i.testId}:${i.coveredBy.testId}`),
       };
     });
-    expect(planted.contrast).toContain('qa-faint-text');
+    expect(planted.contrast).toContain('qa-faint-text:2');
+    expect(planted.contrast.filter((c) => c.startsWith('qa-faint-behind'))).toEqual([]);
     expect(planted.disabled).toContain('qa-ghost-button');
     expect(planted.clipped).toContain('qa-edge-button:viewport');
     expect(planted.occluded).toContain('qa-buried-button:qa-lid');
+  });
+
+  test('auditLayout reports overlapping bar controls, controls below a dialog fold, and overlays over watched previews', async ({
+    page,
+  }) => {
+    await page.goto('/studio');
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.getByTestId('input-import-epub').setInputFiles({
+      name: 'agent-book.epub',
+      mimeType: 'application/epub+zip',
+      buffer: SAMPLE_EPUB,
+    });
+    await expect(page.getByTestId('preview-svg-page-1')).toBeVisible();
+    await page.getByTestId('btn-settings').click();
+    await expect(page.getByTestId('settings-dialog')).toBeVisible();
+
+    const planted = await page.evaluate(() => {
+      const api = (window as unknown as { __quireAgent: AgentBridge }).__quireAgent;
+      const settings = document.querySelector<HTMLElement>('[data-testid="btn-settings"]')!.getBoundingClientRect();
+      const overlap = document.createElement('button');
+      overlap.dataset.testid = 'qa-overlap-button';
+      overlap.textContent = 'overlap';
+      overlap.disabled = true;
+      overlap.style.cssText = `position: fixed; top: ${settings.top}px; left: ${settings.left}px; width: ${settings.width}px; height: ${settings.height}px;`;
+      document.querySelector('[data-testid="top-bar"]')!.append(overlap);
+
+      const dialogBody = document.querySelector<HTMLElement>(
+        '[data-testid="settings-dialog"] [data-q-dialog-body]',
+      )!;
+      const watch = document.createElement('div');
+      watch.dataset.testid = 'qa-watch';
+      watch.dataset.agentWatch = '';
+      watch.style.cssText = 'flex: none; height: 40px;';
+      const spacer = document.createElement('div');
+      spacer.style.cssText = 'flex: none; height: 2000px;';
+      const deep = document.createElement('button');
+      deep.dataset.testid = 'qa-deep-button';
+      deep.textContent = 'deep';
+      dialogBody.prepend(watch);
+      dialogBody.append(spacer, deep);
+
+      // An overlay with no test id of its own reports its nearest marked ancestor.
+      const box = watch.getBoundingClientRect();
+      const host = document.createElement('div');
+      host.dataset.testid = 'qa-overlay-host';
+      const overlay = document.createElement('div');
+      overlay.dataset.qPersistentOverlay = '';
+      overlay.style.cssText = `position: fixed; top: ${box.top}px; left: ${box.left}px; width: ${box.width}px; height: ${box.height}px;`;
+      host.append(overlay);
+      document.body.append(host);
+
+      const report = api.auditLayout();
+      for (const el of [overlap, watch, spacer, deep, host]) el.remove();
+      return {
+        overlapping: report.overlappingControls
+          .filter((o) => [o.a.testId, o.b.testId].includes('qa-overlap-button'))
+          .map((o) => `${o.area}:${o.a.testId}:${o.b.testId}`),
+        belowFold: report.belowFoldControls.find((c) => c.testId === 'qa-deep-button'),
+        overlays: report.overlayOverlaps,
+      };
+    });
+    expect(planted.overlapping).toEqual([
+      expect.stringMatching(/^top-bar:(btn-settings:qa-overlap-button|qa-overlap-button:btn-settings)$/),
+    ]);
+    expect(planted.belowFold).toEqual(
+      expect.objectContaining({ container: 'dialog-body', hiddenPx: expect.any(Number) }),
+    );
+    expect(planted.belowFold!.hiddenPx).toBeGreaterThan(1000);
+    expect(planted.overlays).toContainEqual({
+      overlay: 'qa-overlay-host',
+      dialog: 'settings-dialog',
+      target: 'watch',
+    });
+  });
+
+  test('query({ closed: true }) refuses while a modal is open and leaves it open', async ({ page }) => {
+    await page.goto('/studio');
+    await page.getByTestId('input-import-epub').setInputFiles({
+      name: 'agent-book.epub',
+      mimeType: 'application/epub+zip',
+      buffer: SAMPLE_EPUB,
+    });
+    await expect(page.getByTestId('preview-svg-page-1')).toBeVisible();
+    await page.getByTestId('btn-settings').click();
+    await expect(page.getByTestId('settings-dialog')).toBeVisible();
+
+    const message = await page.evaluate(async () => {
+      const api = (window as unknown as { __quireAgent: AgentBridge }).__quireAgent;
+      try {
+        await api.query({ closed: true });
+        return null;
+      } catch (error) {
+        return (error as Error).message;
+      }
+    });
+    expect(message).toMatch(/modal dialog is open/);
+    await expect(page.getByTestId('settings-dialog')).toBeVisible();
+  });
+
+  test('getCraftTelemetry reports volume, drafts, spread page, and Text view scroll', async ({ page }) => {
+    const telemetry = () =>
+      page.evaluate(() =>
+        (window as unknown as { __quireAgent: AgentBridge }).__quireAgent.getCraftTelemetry(),
+      );
+    await page.goto('/studio');
+    await page.setViewportSize({ width: 1024, height: 700 });
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    expect(await telemetry()).toEqual(
+      expect.objectContaining({
+        volumeId: null,
+        hasUnsavedChanges: false,
+        textDraftCount: 0,
+        activeSpreadPage: null,
+        textScrollTop: null,
+      }),
+    );
+
+    await page.getByTestId('input-import-epub').setInputFiles({
+      name: 'agent-book.epub',
+      mimeType: 'application/epub+zip',
+      buffer: SAMPLE_EPUB,
+    });
+    await expect(page.getByTestId('preview-svg-page-1')).toBeVisible();
+    expect((await telemetry()).volumeId).toEqual(expect.any(Number));
+
+    await page.getByTestId('ribbon-compile-book').click();
+    await expect(page.getByTestId('spread-toolbar')).toBeVisible({ timeout: 40_000 });
+    await expect.poll(async () => (await telemetry()).activeSpreadPage).toBe(1);
+
+    await page.getByTestId('view-mode-edit').click();
+    const view = page.getByTestId('text-edit-view');
+    await expect(view).toBeVisible();
+    const scrolled = await view.evaluate((el) => {
+      el.scrollTop = 150;
+      return Math.round(el.scrollTop);
+    });
+    expect(scrolled).toBeGreaterThan(0);
+    expect((await telemetry()).textScrollTop).toBe(scrolled);
+
+    await page.locator('[data-testid^="block-editor-"]').first().fill('A drafted paragraph.');
+    await expect.poll(async () => (await telemetry()).textDraftCount).toBe(1);
+    expect((await telemetry()).hasUnsavedChanges).toBe(true);
   });
 
   test('auditLayout records uncaught errors and rejections until cleared', async ({

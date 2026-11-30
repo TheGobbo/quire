@@ -720,7 +720,7 @@ export function BookOptionsPreview({
   const rightIsBlank = showVersoBlank && isPageRtl;
 
   return (
-    <div className={styles.bookOptPreviewPane} data-testid="book-options-preview">
+    <div className={styles.bookOptPreviewPane} data-testid="book-options-preview" data-agent-watch="">
       <div className={styles.bookOptPreviewHeader}>
         <span className={styles.bookOptPreviewLabel}>{t('bookOpt.livePreview')}</span>
         <QSegmentedControl<BookPreviewTab>

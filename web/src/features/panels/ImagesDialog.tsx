@@ -316,7 +316,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
         </div>
 
         {/* Live zoomable book page mockup showing real placement, scale, filter, and caption */}
-        <div className={styles.imageStageShell} ref={stageRef}>
+        <div className={styles.imageStageShell} ref={stageRef} data-agent-watch="">
           <div className={styles.imagePageStage}>
             <div
               className={`${styles.imageMockPage} ${
