@@ -187,7 +187,7 @@ export function AssetsDialog() {
     if (!layout) return [];
     const uses: string[] = [];
     if (category === 'ornaments' && layout.scene_break_asset === assetId) {
-      uses.push('Scene-break ornament');
+      uses.push(t('assets.usageSceneBreak'));
     }
     if (category === 'initials') {
       if (layout.drop_cap.mode === 'woodcut_images') {
@@ -195,14 +195,14 @@ export function AssetsDialog() {
           .filter(([, id]) => id === assetId)
           .map(([ch]) => ch);
         if (letters.length > 0) {
-          uses.push(`Woodcut drop cap (${letters.join(', ')})`);
+          uses.push(t('assets.usageWoodcut', { letters: letters.join(', ') }));
         }
       }
       const chOvCount = Object.values(layout.chapter_overrides).filter(
         (ov) => ov.drop_cap_asset === assetId,
       ).length;
       if (chOvCount > 0) {
-        uses.push(`${chOvCount} chapter override(s)`);
+        uses.push(tp('assets.usageChapterOverride', chOvCount));
       }
     }
     return uses;

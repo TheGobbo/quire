@@ -168,7 +168,7 @@ export function BookshelfDialog() {
                         size="xs"
                         icon={<Trash2 size={13} />}
                         testId={`bookshelf-delete-${entry.project_id}`}
-                        agentConfirm={`Delete ${entry.title} from Local Bookshelf`}
+                        agentConfirm={t('bookshelf.deleteConfirmAgent', { title: entry.title })}
                         onClick={() => setPendingDelete(entry)}
                       >
                         {t('common.delete')}

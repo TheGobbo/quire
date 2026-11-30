@@ -186,7 +186,9 @@ export function createStructureSlice(
       if (!cur || !state.capabilities.can_split_volumes) return;
       if (rt.togglingExclude.has(nodeId)) return;
       rt.togglingExclude.add(nodeId);
-      const nodeTitle = findNodeSummary(cur.tree, nodeId)?.title ?? `Node #${nodeId}`;
+      const nodeTitle =
+        findNodeSummary(cur.tree, nodeId)?.title ??
+        deps.i18n.t('structure.sectionFallback', { id: nodeId });
       try {
         await h.runAction(
           async (client) => {

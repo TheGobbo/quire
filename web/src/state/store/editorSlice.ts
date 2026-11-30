@@ -43,6 +43,26 @@ export type EditorSliceActions = Pick<
   | 'configureImage'
 >;
 
+export function formatSmartTypographyToast(
+  blocks: number,
+  titles: number,
+  i18n: StudioDeps['i18n'],
+): string {
+  if (blocks <= 0 && titles <= 0) {
+    return i18n.t('toast.smartTypographyNone');
+  }
+  const summary =
+    blocks > 0 && titles > 0
+      ? i18n.t('toast.smartTypographyJoin', {
+          blocks: i18n.tp('toast.smartTypographyBlocks', blocks),
+          titles: i18n.tp('toast.smartTypographyTitles', titles),
+        })
+      : blocks > 0
+        ? i18n.tp('toast.smartTypographyBlocks', blocks)
+        : i18n.tp('toast.smartTypographyTitles', titles);
+  return i18n.t('toast.smartTypography', { summary });
+}
+
 export function createEditorSlice(
   set: StoreSet,
   get: StoreGet,
@@ -503,10 +523,12 @@ export function createEditorSlice(
             await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
             h.pushToast(
               'ok',
-              deps.i18n.t('toast.smartTypography', {
-                blocks: report.blocks_modified,
-                titles: report.titles_modified,
-              }),
+              formatSmartTypographyToast(report.blocks_modified, report.titles_modified, deps.i18n),
+            );
+          } else {
+            h.pushToast(
+              'neutral',
+              formatSmartTypographyToast(report.blocks_modified, report.titles_modified, deps.i18n),
             );
           }
           return report;

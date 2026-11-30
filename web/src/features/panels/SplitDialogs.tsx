@@ -112,7 +112,7 @@ function AutoSplitDialog({
           min={24}
           max={1200}
           step={16}
-          unit="pp"
+          unit={t('unit.pages')}
           testId="auto-split-target-pages"
           onChange={(next) => {
             committedTargetPages.current = next;
@@ -399,7 +399,7 @@ function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
               if (validationError) return;
               const specs: PhysicalSplitSpec[] = draftSplits
                 .map((s) => ({
-                  title: s.title.trim() || structure.title || 'Untitled',
+                  title: s.title.trim() || structure.title || t('structure.untitledVolume'),
                   subtitle: s.subtitle.trim() || undefined,
                   author_line: s.author_line.trim() || undefined,
                   node_ids: sortIds(s.nodeIds),

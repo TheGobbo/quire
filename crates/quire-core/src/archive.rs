@@ -39,6 +39,8 @@ pub enum ArchiveError {
     InvalidEntryPath(String),
     #[error("archive exceeds decompressed size limit ({0} bytes)")]
     SizeLimitExceeded(usize),
+    #[error("invalid project data: {0}")]
+    InvalidProject(String),
 }
 
 fn is_epub_source(kind: &SourceKind) -> bool {

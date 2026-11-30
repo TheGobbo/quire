@@ -8,6 +8,7 @@ export {
 } from './agent';
 export { QButton, type QButtonProps, type QButtonSize, type QButtonVariant } from './QButton';
 export { HoverTipLayer } from './HoverTipLayer';
+export { QUiLabelsProvider, type QUiLabels } from './labels';
 export { scrollElementIntoContainer, useRevealScroll } from './scroll';
 export { useTopLayer } from './topLayer';
 export { QInput, QTextarea, type QInputProps, type QTextareaProps } from './QInput';

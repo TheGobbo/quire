@@ -3,7 +3,7 @@ use std::io::{Cursor, Write};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::archive::{export_project_archive_with_stores, import_project_archive};
+use crate::archive::{ArchiveError, export_project_archive_with_stores, import_project_archive};
 use crate::error::SessionError;
 use crate::importer::{Importer, ImporterRegistry, SniffedSource};
 use crate::impose::{
@@ -106,10 +106,12 @@ impl QuireSession {
                     && !raw_range.trim().is_empty()
                 {
                     parse_page_range(raw_range, pdf.info.page_count)
-                        .map_err(SessionError::InvalidInput)?;
+                        .map_err(|e| SessionError::Archive(ArchiveError::InvalidProject(e)))?;
                 }
             }
-            project.validate().map_err(SessionError::InvalidInput)?;
+            project
+                .validate()
+                .map_err(|e| SessionError::Archive(ArchiveError::InvalidProject(e)))?;
             let embedded_fonts = std::mem::take(&mut project.custom_fonts);
             self.replace_project(project, embedded_fonts);
             self.inspect_structure(0, 40)

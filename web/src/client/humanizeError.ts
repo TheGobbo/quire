@@ -17,6 +17,8 @@ export interface HumanError {
   message: string;
   /** The unmodified engine/transport message, kept for the Craft Inspector. */
   raw: string;
+  /** True when `message` is already a complete, localized user-facing sentence. */
+  localized?: boolean;
   oversize?: OversizeDetails;
 }
 
@@ -35,6 +37,15 @@ export const MEMORY_PROFILE_LIMITS: Record<
 const OVERSIZE_RE =
   /volume (\d+) is too large for a single compile \((\d+) words, ~(\d+) est\. pages; limit (\d+) words \/ (\d+) pages\)/;
 
+const ARCHIVE_ERROR_RE =
+  /project archive failed|unsupported or invalid project archive version|missing project\.json/i;
+
+const STRUCTURE_VALIDATION_RE =
+  /duplicate node_id|unknown node_id|duplicate physical volume|at least one physical volume|empty node_ids|zero content nodes|chapter_overrides|divider_page_assets|keep_with_next_blocks|must not reference literary|already assigned/i;
+
+const SETTINGS_VALIDATION_RE =
+  /trim[_ ]width|trim[_ ]height|margin_|horizontal margins|vertical margins|font_size|leading_pt|indent_em|chapter_break|chapter_top|scene_break|paper_caliper|sheet_width|sheet_height|sheet_margin|creep|page_range|custom_signatures|sheets_per_signature|sewing_marks|toc\.depth|page dimensions|page_count|must be between|must be finite/i;
+
 export function parseOversizeError(raw: string): OversizeDetails | null {
   const m = OVERSIZE_RE.exec(raw);
   if (!m) return null;
@@ -47,37 +58,30 @@ export function parseOversizeError(raw: string): OversizeDetails | null {
   };
 }
 
-/** Text after the first `": "`, i.e. the root cause in a `format_error_chain` message. */
-function causeOf(raw: string, head: string): string {
-  const idx = raw.indexOf(head);
-  const rest = idx >= 0 ? raw.slice(idx + head.length) : '';
-  return rest.replace(/^:\s*/, '').trim();
-}
-
-/** Drops engine hints such as `; run set_physical_splits (...) first` and humanizes snake_case field names. */
-function stripToolHints(raw: string): string {
+/** Drops engine hints such as `; run set_physical_splits (...) first` and localizes snake_case field names. */
+function stripToolHints(raw: string, t: Translate): string {
   return raw
     .replace(/;\s*(?:run|call)\s+[a-z]+_[a-z_]+[^;]*$/i, '')
-    .replace(/\bleading_pt\b/g, 'Leading')
-    .replace(/\bfont_size_pt\b/g, 'Font size')
-    .replace(/\bindent_em\b/g, 'Paragraph indent')
-    .replace(/\bmargin_inner_mm\b/g, 'Inner margin')
-    .replace(/\bmargin_outer_mm\b/g, 'Outer margin')
-    .replace(/\bmargin_top_mm\b/g, 'Top margin')
-    .replace(/\bmargin_bottom_mm\b/g, 'Bottom margin')
-    .replace(/\btrim_width_mm\b/g, 'Trim width')
-    .replace(/\btrim_height_mm\b/g, 'Trim height')
-    .replace(/\bsheet_width_mm\b/g, 'Sheet width')
-    .replace(/\bsheet_height_mm\b/g, 'Sheet height')
-    .replace(/\bback_offset_x_mm\b/g, 'Back X offset')
-    .replace(/\bback_offset_y_mm\b/g, 'Back Y offset')
-    .replace(/\bpage_range\b/g, 'Page range')
-    .replace(/\bcustom_signatures\b/g, 'Custom signatures')
-    .replace(/\bsheet_margin_mm\b/g, 'Sheet margin')
-    .replace(/\bsewing_marks\.stations\b/g, 'Sewing stations')
-    .replace(/\bsewing_marks\.margin_mm\b/g, 'Sewing kettle inset')
-    .replace(/\bsewing_marks\.tape_width_mm\b/g, 'Sewing tape width')
-    .replace(/\bsignature_index\b/g, 'Signature number')
+    .replace(/\bleading_pt\b/g, t('errors.field.leading'))
+    .replace(/\bfont_size_pt\b/g, t('errors.field.fontSize'))
+    .replace(/\bindent_em\b/g, t('errors.field.indent'))
+    .replace(/\bmargin_inner_mm\b/g, t('inspector.actInnerMargin'))
+    .replace(/\bmargin_outer_mm\b/g, t('errors.field.marginOuter'))
+    .replace(/\bmargin_top_mm\b/g, t('errors.field.marginTop'))
+    .replace(/\bmargin_bottom_mm\b/g, t('errors.field.marginBottom'))
+    .replace(/\btrim_width_mm\b/g, t('errors.field.trimWidth'))
+    .replace(/\btrim_height_mm\b/g, t('errors.field.trimHeight'))
+    .replace(/\bsheet_width_mm\b/g, t('impose.sheetWidth'))
+    .replace(/\bsheet_height_mm\b/g, t('impose.sheetHeight'))
+    .replace(/\bback_offset_x_mm\b/g, t('impose.offsetX'))
+    .replace(/\bback_offset_y_mm\b/g, t('impose.offsetY'))
+    .replace(/\bpage_range\b/g, t('impose.pageRange'))
+    .replace(/\bcustom_signatures\b/g, t('impose.customSigs'))
+    .replace(/\bsheet_margin_mm\b/g, t('impose.sheetMargin'))
+    .replace(/\bsewing_marks\.stations\b/g, t('impose.sewingStations'))
+    .replace(/\bsewing_marks\.margin_mm\b/g, t('impose.sewingMargin'))
+    .replace(/\bsewing_marks\.tape_width_mm\b/g, t('impose.sewingTape'))
+    .replace(/\bsignature_index\b/g, t('errors.field.signatureIndex'))
     .trim();
 }
 
@@ -88,9 +92,59 @@ function sentence(text: string): string {
   return /[.!?…]$/.test(capped) ? capped : `${capped}.`;
 }
 
+function archiveCause(raw: string, t: Translate): string | null {
+  if (/missing project\.json/i.test(raw)) return t('errors.archiveCauseMissingManifest');
+  if (/unsupported or invalid project archive version/i.test(raw)) {
+    return t('errors.archiveCauseUnsupportedVersion');
+  }
+  if (
+    /missing asset|missing source\.pdf|missing pdf_source|missing source PDF|unknown asset|not found in project/i.test(
+      raw,
+    )
+  ) {
+    return t('errors.archiveCauseMissingAsset');
+  }
+  if (/size limit/i.test(raw)) return t('errors.archiveCauseSizeLimit');
+  if (/unsafe or disallowed archive entry path/i.test(raw)) {
+    return t('errors.archiveCauseUnsafePath');
+  }
+  if (STRUCTURE_VALIDATION_RE.test(raw)) {
+    return t('errors.archiveCauseInvalidStructure');
+  }
+  if (SETTINGS_VALIDATION_RE.test(raw)) {
+    return t('errors.archiveCauseInvalidSettings');
+  }
+  if (/manifest serialization error|serde|json/i.test(raw)) {
+    return t('errors.archiveCauseBadManifest');
+  }
+  if (/zip archive error|invalid zip|central directory|eocd|corrupt/i.test(raw)) {
+    return t('errors.archiveCauseCorruptZip');
+  }
+  return null;
+}
+
+function importCause(raw: string, t: Translate): string {
+  if (/DRM-protected|encryption\.xml/i.test(raw)) return t('errors.importCauseDrm');
+  if (/decompressed size limit|size limit/i.test(raw)) return t('errors.importCauseSizeLimit');
+  if (/not a valid ZIP\/EPUB|invalid Zip archive|central directory/i.test(raw)) {
+    return t('errors.importCauseNotZip');
+  }
+  if (/container\.xml|OPF|rootfile/i.test(raw)) return t('errors.importCauseMissingPackage');
+  if (/no readable (?:XHTML )?chapters|empty spine/i.test(raw)) {
+    return t('errors.importCauseNoChapters');
+  }
+  if (/xml\/html parse error|malformed|roxmltree|quick-xml/i.test(raw)) {
+    return t('errors.importCauseMalformedXml');
+  }
+  if (/corrupt or unreadable container/i.test(raw)) {
+    return t('errors.importCauseCorruptContainer');
+  }
+  return t('errors.inspectDetails');
+}
+
 /**
  * Turns a raw engine or transport error into bindery-language guidance for the Studio UI.
- * The raw text stays available in `raw` for the Craft Inspector → Traces tab.
+ * The raw text stays available in `raw` for Settings → Diagnostics.
  */
 export function humanizeError(raw: string, t: Translate): HumanError {
   const oversize = parseOversizeError(raw);
@@ -98,6 +152,7 @@ export function humanizeError(raw: string, t: Translate): HumanError {
     return {
       kind: 'oversize',
       raw,
+      localized: true,
       oversize,
       message: t('errors.oversize', {
         id: oversize.volumeId,
@@ -107,8 +162,16 @@ export function humanizeError(raw: string, t: Translate): HumanError {
     };
   }
 
-  const generic = (message: string): HumanError => ({ kind: 'generic', raw, message });
+  const generic = (message: string, localized = true): HumanError => ({
+    kind: 'generic',
+    raw,
+    localized,
+    message,
+  });
 
+  if (/maximum active MCP sessions|HTTP 503|too many active|server busy/i.test(raw)) {
+    return generic(t('errors.serverBusy'));
+  }
   if (/no project loaded/i.test(raw)) return generic(t('errors.noProject'));
   let m = /physical volume (\d+) not found/i.exec(raw);
   if (m) return generic(t('errors.volumeNotFound', { id: m[1] }));
@@ -118,6 +181,12 @@ export function humanizeError(raw: string, t: Translate): HumanError {
   if (/nothing to undo/i.test(raw)) return generic(t('errors.nothingToUndo'));
   if (/nothing to redo/i.test(raw)) return generic(t('errors.nothingToRedo'));
   if (/only available for EPUB projects/i.test(raw)) return generic(t('errors.epubOnly'));
+  if (ARCHIVE_ERROR_RE.test(raw)) {
+    const cause = archiveCause(raw, t);
+    return generic(
+      cause ? t('errors.archiveFailedWithCause', { cause }) : t('errors.archiveFailed'),
+    );
+  }
   if (/encrypted or password-protected/i.test(raw)) return generic(t('errors.pdfEncrypted'));
   if (/not a valid PDF document|failed to parse source PDF/i.test(raw)) {
     return generic(t('errors.pdfInvalid'));
@@ -126,27 +195,36 @@ export function humanizeError(raw: string, t: Translate): HumanError {
   if (/unsupported source format/i.test(raw)) return generic(t('errors.unsupportedFormat'));
   if (/source PDF contains no pages/i.test(raw)) return generic(t('errors.pdfEmpty'));
   if (/PDF import failed/i.test(raw)) {
-    const cause = causeOf(raw, 'PDF import failed');
-    return generic(t('errors.pdfImportFailed', { cause: cause ? sentence(cause) : '' }).trim());
+    if (/exceeds|size limit|too large|maximum.*pages/i.test(raw)) {
+      return generic(t('errors.pdfImportFailed', { cause: t('errors.pdfCauseTooLarge') }));
+    }
+    if (/invalid PDF structure|missing PDF catalog|MediaBox|corrupt|parse/i.test(raw)) {
+      return generic(t('errors.pdfInvalid'));
+    }
+    return generic(t('errors.pdfImportFailed', { cause: t('errors.inspectDetails') }));
   }
-  if (/source import failed/i.test(raw)) {
-    const cause = causeOf(raw, 'source import failed');
-    return generic(t('errors.importFailed', { cause: cause ? sentence(cause) : '' }).trim());
-  }
-  if (/not a valid ZIP\/EPUB archive/i.test(raw)) {
-    return generic(t('errors.importFailed', { cause: sentence(stripToolHints(raw)) }).trim());
+  if (/source import failed|not a valid ZIP\/EPUB archive/i.test(raw)) {
+    return generic(t('errors.importFailed', { cause: importCause(raw, t) }));
   }
   if (/session expired|unknown or expired Mcp-Session-Id/i.test(raw)) {
     return generic(t('errors.sessionExpired'));
   }
-  if (/project archive failed/i.test(raw)) return generic(t('errors.archiveFailed'));
   if (/typesetting failed/i.test(raw)) {
-    const cause = causeOf(raw, 'typesetting failed');
-    return generic(t('errors.typesetFailed', { cause: cause ? sentence(cause) : '' }).trim());
+    const cause = /no fonts loaded/i.test(raw)
+      ? t('errors.typesetCauseNoFonts')
+      : t('errors.inspectDetails');
+    return generic(t('errors.typesetFailed', { cause }));
   }
   if (/imposition failed/i.test(raw)) {
-    const cause = causeOf(raw, 'imposition failed');
-    return generic(t('errors.imposeFailed', { cause: cause ? sentence(cause) : '' }).trim());
+    if (/empty|no pages/i.test(raw)) return generic(t('errors.pdfEmpty'));
+    if (/encrypted/i.test(raw)) return generic(t('errors.pdfEncrypted'));
+    const cause =
+      /invalid imposition option|page_range|custom_signatures|sheet_width|sheet_height|sheets_per_signature|creep|signature_index/i.test(
+        raw,
+      )
+        ? t('errors.imposeCauseInvalidOption')
+        : t('errors.inspectDetails');
+    return generic(t('errors.imposeFailed', { cause }));
   }
   if (/WASM panic:/i.test(raw)) {
     return generic(t('errors.engineCrashed'));
@@ -168,7 +246,14 @@ export function humanizeError(raw: string, t: Translate): HumanError {
   if (/Failed to reach Local Native server|Failed to fetch|NetworkError/i.test(raw)) {
     return generic(t('errors.serverUnreachable'));
   }
-  return generic(sentence(stripToolHints(raw)) || t('errors.unknown'));
+  if (STRUCTURE_VALIDATION_RE.test(raw)) {
+    return generic(t('errors.archiveCauseInvalidStructure'));
+  }
+  if (SETTINGS_VALIDATION_RE.test(raw)) {
+    return generic(t('errors.archiveCauseInvalidSettings'));
+  }
+  const fallback = sentence(stripToolHints(raw, t));
+  return fallback ? generic(fallback, false) : generic(t('errors.unknown'), true);
 }
 
 /**
@@ -195,10 +280,10 @@ export function humanizeWarningText(raw: string, t: Translate = defaultTranslato
       ? t('warn.pagesScaledTo', { page: pageDim, cell: cellLabel, pct })
       : t('warn.pagesWillScale', { page: pageDim, cell: cellLabel });
   }
-  const cleaned = stripToolHints(raw)
-    .replace(/\bwidth_percent\b/g, 'Width %')
-    .replace(/\bcollation_marks\b/g, 'Collation marks')
-    .replace(/\bcreep_mm\b/g, 'Creep')
+  const cleaned = stripToolHints(raw, t)
+    .replace(/\bwidth_percent\b/g, t('images.widthPercent'))
+    .replace(/\bcollation_marks\b/g, t('impose.collationMarks'))
+    .replace(/\bcreep_mm\b/g, t('impose.creep'))
     .trim();
   return sentence(cleaned);
 }

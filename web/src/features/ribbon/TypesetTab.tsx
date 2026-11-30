@@ -109,7 +109,7 @@ export function TypesetTab() {
                   min={50}
                   max={500}
                   step={1}
-                  unit="W"
+                  unit={t('unit.width')}
                   disabled={disabled}
                   testId="input-trim-width"
                   onChange={(v) => void updateTypography({ trim_width_mm: v })}
@@ -121,7 +121,7 @@ export function TypesetTab() {
                   min={50}
                   max={600}
                   step={1}
-                  unit="H"
+                  unit={t('unit.height')}
                   disabled={disabled}
                   testId="input-trim-height"
                   onChange={(v) => void updateTypography({ trim_height_mm: v })}
@@ -139,7 +139,7 @@ export function TypesetTab() {
                 min={4}
                 max={60}
                 step={0.5}
-                unit="In"
+                unit={t('unit.inner')}
                 disabled={disabled}
                 testId="input-margin-inner"
                 onChange={(v) => void updateTypography({ margin_inner_mm: v })}
@@ -151,7 +151,7 @@ export function TypesetTab() {
                 min={4}
                 max={60}
                 step={0.5}
-                unit="Out"
+                unit={t('unit.outer')}
                 disabled={disabled}
                 testId="input-margin-outer"
                 onChange={(v) => void updateTypography({ margin_outer_mm: v })}
@@ -165,7 +165,7 @@ export function TypesetTab() {
                 min={4}
                 max={60}
                 step={0.5}
-                unit="Top"
+                unit={t('unit.top')}
                 disabled={disabled}
                 testId="input-margin-top"
                 onChange={(v) => void updateTypography({ margin_top_mm: v })}
@@ -177,7 +177,7 @@ export function TypesetTab() {
                 min={4}
                 max={60}
                 step={0.5}
-                unit="Bot"
+                unit={t('unit.bottom')}
                 disabled={disabled}
                 testId="input-margin-bottom"
                 onChange={(v) => void updateTypography({ margin_bottom_mm: v })}
@@ -237,7 +237,7 @@ export function TypesetTab() {
                 min={8}
                 max={36}
                 step={0.5}
-                unit="ld"
+                unit={t('unit.leading')}
                 disabled={disabled}
                 testId="input-leading"
                 onChange={(leading_pt) => void updateTypography({ leading_pt })}

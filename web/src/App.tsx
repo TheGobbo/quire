@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { humanizeError } from '@/client/humanizeError';
 import { LeftPane } from '@/components/LeftPane';
 import { BareTopBar } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
@@ -37,6 +38,8 @@ import {
   QSplitPane,
   QSplitPanel,
   QToastStack,
+  QUiLabelsProvider,
+  type QUiLabels,
 } from '@/ui';
 import { X } from '@/ui/icons';
 
@@ -452,12 +455,16 @@ function StudioShell() {
   }
 
   if (initError) {
+    const human = humanizeError(initError, t);
+    const displayError = human.localized
+      ? human.message
+      : t('app.initFailed', { error: human.message });
     return (
       <div className={styles.studioShell} data-testid="studio-init-error">
         <BareTopBar />
         <div className={styles.welcomeWrap}>
           <div className={`${styles.banner} ${styles.bannerWarn}`}>
-            <span>{t('app.initFailed', { error: initError })}</span>
+            <span>{displayError}</span>
             <QButton variant="primary" size="sm" testId="btn-retry-init" onClick={retryConnect}>
               {t('common.refresh')}
             </QButton>
@@ -577,6 +584,21 @@ function StudioShell() {
   );
 }
 
+function UiLabelsBridge({ children }: { children: ReactNode }) {
+  const { t } = useI18n();
+  const uiLabels = useMemo<QUiLabels>(
+    () => ({
+      dismissDialog: t('common.dismissDialog'),
+      dismissNotice: t('common.dismissNotice'),
+      increaseValue: (label) => t('common.increaseValue', { label }),
+      decreaseValue: (label) => t('common.decreaseValue', { label }),
+      fallbackValueLabel: t('common.value'),
+    }),
+    [t],
+  );
+  return <QUiLabelsProvider value={uiLabels}>{children}</QUiLabelsProvider>;
+}
+
 export function App({
   initialLocale,
   initialMessages,
@@ -587,9 +609,11 @@ export function App({
   return (
     <ThemeProvider>
       <I18nProvider initialLocale={initialLocale} initialMessages={initialMessages}>
-        <StudioProvider>
-          <StudioShell />
-        </StudioProvider>
+        <UiLabelsBridge>
+          <StudioProvider>
+            <StudioShell />
+          </StudioProvider>
+        </UiLabelsBridge>
       </I18nProvider>
     </ThemeProvider>
   );

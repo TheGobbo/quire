@@ -7,11 +7,17 @@ import type {
   TocPreviewEntry,
 } from '@/client/types';
 import styles from '@/components/studio.module.css';
-import { useI18n } from '@/i18n';
+import { type MessageKey, useI18n } from '@/i18n';
 import { useStudioSelector } from '@/state/studioStore';
 import { QBadge, QSegmentedControl } from '@/ui';
 
 export type BookPreviewTab = 'chapter' | 'body' | 'toc';
+
+const TOC_STYLE_SHORT_KEYS: Record<string, MessageKey> = {
+  classic: 'bookOpt.tocStyleShortClassic',
+  clean: 'bookOpt.tocStyleShortClean',
+  compact: 'bookOpt.tocStyleShortCompact',
+};
 
 export function hasBookContainers(nodes: NodeSummary[]): boolean {
   return nodes.some((n) => n.children.length > 0);
@@ -788,7 +794,7 @@ export function BookOptionsPreview({
         <QBadge tone="neutral">
           {isPageRtl ? t('bookOpt.chipBindingRtl') : t('bookOpt.chipBindingLtr')}
           {layout.text_direction !== layout.page_direction
-            ? ` · Text: ${layout.text_direction.toUpperCase()}`
+            ? ` · ${t('bookOpt.chipTextDir', { dir: layout.text_direction.toUpperCase() })}`
             : ''}
         </QBadge>
         {layout.running_headers && <QBadge tone="neutral">{t('bookOpt.chipHeadersOn')}</QBadge>}
@@ -796,7 +802,10 @@ export function BookOptionsPreview({
         {layout.include_end_page && <QBadge tone="accent">{t('bookOpt.chipEndPage')}</QBadge>}
         {toc.enabled && (
           <QBadge tone="accent">
-            {t('bookOpt.chipToc', { style: toc.style, depth: toc.depth })}
+            {t('bookOpt.chipToc', {
+              style: TOC_STYLE_SHORT_KEYS[toc.style] ? t(TOC_STYLE_SHORT_KEYS[toc.style]) : toc.style,
+              depth: toc.depth,
+            })}
           </QBadge>
         )}
         {layout.drop_cap.mode !== 'none' && (

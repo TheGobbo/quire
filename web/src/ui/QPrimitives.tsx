@@ -1,5 +1,6 @@
 import { X } from './icons';
 import React, { useRef } from 'react';
+import { useUiLabels } from './labels';
 import { useTopLayer } from './topLayer';
 import styles from './ui.module.css';
 
@@ -50,6 +51,7 @@ export function QToastStack({
   toasts: ToastNotice[];
   onDismiss: (id: number) => void;
 }) {
+  const labels = useUiLabels();
   const stackRef = useRef<HTMLDivElement | null>(null);
   useTopLayer(stackRef, toasts.length > 0, 4);
   if (toasts.length === 0) return null;
@@ -84,7 +86,7 @@ export function QToastStack({
           )}
           <button
             type="button"
-            aria-label="Dismiss"
+            aria-label={labels.dismissNotice}
             onClick={() => onDismiss(toast.id)}
             className={`${styles.btn} ${styles['btn-ghost']} ${styles['btn-xs']} ${styles['btn-iconOnly']}`}
           >

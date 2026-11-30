@@ -7,6 +7,7 @@ import {
 } from '@ui-sdk/react/number-input';
 import { useId } from 'react';
 import { ChevronDown, ChevronUp } from './icons';
+import { useUiLabels } from './labels';
 import styles from './ui.module.css';
 
 export interface QNumberInputProps {
@@ -42,6 +43,8 @@ export function QNumberInput({
   onPendingChange,
 }: QNumberInputProps) {
   const id = useId();
+  const labels = useUiLabels();
+  const fieldName = ariaLabel ?? label ?? labels.fallbackValueLabel;
   const tipText = title ?? undefined;
   return (
     <NumberInput
@@ -90,13 +93,13 @@ export function QNumberInput({
         {unit && <span className={styles.numUnit}>{unit}</span>}
         <span className={styles.numSteppers}>
           <NumberInputIncrement
-            aria-label={`Increase ${ariaLabel ?? label ?? 'value'}`}
+            aria-label={labels.increaseValue(fieldName)}
             className={styles.numStepBtn}
           >
             <ChevronUp size={11} strokeWidth={2.5} aria-hidden="true" />
           </NumberInputIncrement>
           <NumberInputDecrement
-            aria-label={`Decrease ${ariaLabel ?? label ?? 'value'}`}
+            aria-label={labels.decreaseValue(fieldName)}
             className={styles.numStepBtn}
           >
             <ChevronDown size={11} strokeWidth={2.5} aria-hidden="true" />

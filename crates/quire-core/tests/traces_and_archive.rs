@@ -2,7 +2,8 @@ mod common;
 
 use std::io::Cursor;
 
-use quire_core::archive::{export_project_archive, import_project_archive};
+use quire_core::archive::{ArchiveError, export_project_archive, import_project_archive};
+use quire_core::error::{ErrorCode, SessionError, format_error_chain};
 use quire_core::importer::{ImportError, Importer};
 use quire_core::model::{
     AssetId, AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
@@ -366,8 +367,17 @@ fn archive_embeds_only_referenced_user_fonts_and_assets_and_rejects_unsafe_paths
         .load_project_archive(&dup_zip)
         .expect_err("duplicate NodeId in tree must be rejected");
     assert!(
-        dup_err.to_string().contains("duplicate node_id 7"),
-        "unexpected error: {dup_err}"
+        matches!(
+            dup_err,
+            SessionError::Archive(ArchiveError::InvalidProject(_))
+        ),
+        "expected Archive(InvalidProject), got: {dup_err:?}"
+    );
+    let dup_chain = format_error_chain(&dup_err);
+    assert!(
+        dup_chain.starts_with("project archive failed: invalid project data:")
+            && dup_chain.contains("duplicate node_id 7"),
+        "unexpected error: {dup_chain}"
     );
 
     // Path-traversal entry inside a `.quire` ZIP must be rejected upfront.
@@ -477,4 +487,93 @@ fn archive_embedded_fonts_are_evicted_when_another_project_replaces_the_book() {
     library_session.load_project_archive(&book_a).unwrap();
     library_session.load_project_archive(&book_b).unwrap();
     assert!(has_book_a_font(&library_session));
+}
+
+#[test]
+fn archive_semantic_validation_errors_preserve_archive_framing_and_detail() {
+    let dup_work = Work {
+        metadata: WorkMetadata {
+            title: "Duplicate Node Archive".into(),
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(7),
+                kind: NodeKind::Chapter,
+                title: "First".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text("One.".into())])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(7),
+                kind: NodeKind::Chapter,
+                title: "Second".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text("Two.".into())])],
+                children: Vec::new(),
+            },
+        ],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let dup_zip = export_project_archive(&Project::from_work(dup_work)).unwrap();
+    let mut session = QuireSession::new();
+    let dup_err = session
+        .load_project_archive(&dup_zip)
+        .expect_err("duplicate node_id archive must fail");
+    assert!(
+        matches!(
+            dup_err,
+            SessionError::Archive(ArchiveError::InvalidProject(_))
+        ),
+        "expected Archive(InvalidProject), got: {dup_err:?}"
+    );
+    assert_eq!(dup_err.code(), ErrorCode::ArchiveFailed);
+    let dup_chain = format_error_chain(&dup_err);
+    assert!(
+        dup_chain.starts_with("project archive failed"),
+        "expected archive framing: {dup_chain}"
+    );
+    assert!(
+        dup_chain.contains("duplicate node_id 7"),
+        "expected duplicate node_id detail: {dup_chain}"
+    );
+
+    let trim_work = Work {
+        metadata: WorkMetadata {
+            title: "Bad Trim Archive".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![Block::Paragraph(vec![Inline::Text("Body.".into())])],
+            children: Vec::new(),
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let mut bad_trim_project = Project::from_work(trim_work);
+    bad_trim_project.volumes[0].layout.trim_width_mm = 10.0;
+    let bad_trim_zip = export_project_archive(&bad_trim_project).unwrap();
+    let trim_err = session
+        .load_project_archive(&bad_trim_zip)
+        .expect_err("invalid trim_width_mm archive must fail");
+    assert!(
+        matches!(
+            trim_err,
+            SessionError::Archive(ArchiveError::InvalidProject(_))
+        ),
+        "expected Archive(InvalidProject), got: {trim_err:?}"
+    );
+    assert_eq!(trim_err.code(), ErrorCode::ArchiveFailed);
+    let trim_chain = format_error_chain(&trim_err);
+    assert!(
+        trim_chain.starts_with("project archive failed"),
+        "expected archive framing: {trim_chain}"
+    );
+    assert!(
+        trim_chain.contains("trim_width_mm must be between 50 and 500 mm"),
+        "expected trim_width_mm detail: {trim_chain}"
+    );
 }

@@ -278,7 +278,7 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
             ariaLabel={t('topbar.quitNative')}
             title={t('topbar.quitNative')}
             testId="btn-quit-native"
-            agentConfirm="Stop the local Quire server process?"
+            agentConfirm={t('topbar.quitConfirmAgent')}
             onClick={() => setQuitOpen(true)}
           />
         )}
@@ -308,7 +308,7 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
             <QButton
               variant="danger"
               testId="confirm-quit-native"
-              agentConfirm="Stop the local Quire server?"
+              agentConfirm={t('topbar.quitConfirmAgent')}
               onClick={async () => {
                 setQuitOpen(false);
                 await shutdownLocalServer();

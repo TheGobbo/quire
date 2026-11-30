@@ -246,3 +246,123 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     await expect(page.getByTestId('palette-item-settings')).toContainText(en['palette.cmd.settings.label']);
   });
 });
+
+test.describe('Locale: pt-BR Studio completeness and error framing', () => {
+  test.use({ locale: 'pt-BR' });
+
+  test('localizes ribbon units without clipping, UI aria-labels, enum copy, rename dialog, and corrupt EPUB errors', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.goto('/studio');
+    await expectWelcomeIn(page, pt, en);
+
+    // Corrupt EPUB with ZIP magic exercises EpubImporter and surfaces translated framing without English tails.
+    await page.getByTestId('input-import-epub').setInputFiles({
+      name: 'corrompido.epub',
+      mimeType: 'application/epub+zip',
+      buffer: Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.from('invalid-epub-payload', 'utf8')]),
+    });
+    const toast = page.getByTestId('toast-danger');
+    await expect(toast).toBeVisible({ timeout: 15_000 });
+    await expect(toast).toContainText('Não foi possível ler este EPUB.');
+    await expect(toast).toContainText('O arquivo não é um ZIP/EPUB válido.');
+    await expect(toast).not.toContainText(/invalid Zip archive|central directory|ZIP\/EPUB archive/i);
+    const toastDismiss = toast.getByRole('button', { name: pt['common.dismissNotice'] });
+    await expect(toastDismiss).toHaveAttribute('aria-label', 'Dispensar aviso');
+    await toastDismiss.click();
+    await expect(toast).toBeHidden();
+
+    // Open the tutorial book and close the tour.
+    await page.getByTestId('welcome-tutorial-book').click();
+    await expect(page.getByTestId('project-title')).toHaveText('The Little Gingerbread Man');
+    await page.getByTestId('tour-exit').click();
+    await expect(page.getByTestId('tour-bar')).toBeHidden();
+
+    // Ribbon units (Int, Ext, Sup, Inf, ent, L, A) render without clipping at 1366px and 1024px,
+    // and QNumberInput steppers carry pt-BR aria-labels.
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('select-trim-preset').click();
+    await page.getByRole('option', { name: pt['common.customMm'] }).click();
+    await expect(page.getByTestId('input-trim-width')).toBeVisible();
+
+    for (const width of [1366, 1024]) {
+      await page.setViewportSize({ width, height: 768 });
+      const unitCheck = await page.getByTestId('ribbon-panel-typeset').evaluate((panel) => {
+        const units = [...panel.querySelectorAll<HTMLElement>('[data-q-slot="number-input"] input + span')];
+        return units.map((el) => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const textWidth = range.getBoundingClientRect().width;
+          const cs = getComputedStyle(el);
+          const contentWidth =
+            el.getBoundingClientRect().width -
+            parseFloat(cs.paddingLeft || '0') -
+            parseFloat(cs.paddingRight || '0');
+          return {
+            text: el.textContent?.trim() ?? '',
+            scrollWidth: el.scrollWidth,
+            clientWidth: el.clientWidth,
+            textWidth: Number(textWidth.toFixed(2)),
+            contentWidth: Number(contentWidth.toFixed(2)),
+          };
+        });
+      });
+      const texts = unitCheck.map((u) => u.text);
+      for (const expected of ['L', 'A', 'Int', 'Ext', 'Sup', 'Inf', 'ent']) {
+        expect(texts, `typeset ribbon at ${width}px includes unit "${expected}"`).toContain(expected);
+      }
+      for (const u of unitCheck) {
+        expect(
+          u.scrollWidth,
+          `unit "${u.text}" at ${width}px must not clip (scrollWidth=${u.scrollWidth}, clientWidth=${u.clientWidth})`,
+        ).toBeLessThanOrEqual(u.clientWidth);
+        expect(
+          u.textWidth,
+          `unit "${u.text}" at ${width}px fits inside content box (textWidth=${u.textWidth}, contentWidth=${u.contentWidth})`,
+        ).toBeLessThanOrEqual(u.contentWidth + 0.5);
+      }
+    }
+
+    await page.setViewportSize({ width: 1366, height: 768 });
+    const innerField = page
+      .getByTestId('input-margin-inner')
+      .locator('xpath=ancestor::*[@data-q-slot="number-input"]');
+    await expect(innerField.getByRole('button', { name: 'Aumentar Interna' })).toBeVisible();
+    await expect(innerField.getByRole('button', { name: 'Diminuir Interna' })).toBeVisible();
+
+    // Book Options: QDialog dismiss aria-label and translated TOC style chip ("Clássico", not "classic").
+    await page.getByTestId('btn-more-typeset-options').click();
+    const bookOpts = page.getByTestId('typeset-craft-dialog');
+    await expect(bookOpts).toBeVisible();
+    const bookOptsDismiss = bookOpts.locator('[data-q-dialog-dismiss]');
+    await expect(bookOptsDismiss).toHaveAttribute('aria-label', 'Fechar janela');
+    const tocSwitch = page.getByTestId('switch-toc-enabled');
+    if ((await tocSwitch.getAttribute('aria-checked')) !== 'true') {
+      await tocSwitch.click();
+    }
+    const bookPreview = page.getByTestId('book-options-preview');
+    await expect(bookPreview).toContainText('Clássico');
+    await expect(bookPreview).not.toContainText(/\bclassic\b/);
+    await bookOptsDismiss.click();
+    await expect(bookOpts).toBeHidden();
+
+    // Text view header shows translated "Capítulo", never raw "chapter".
+    await page.getByTestId('view-mode-edit').click();
+    const textView = page.getByTestId('text-edit-view');
+    await expect(textView).toBeVisible();
+    await expect(textView).toContainText('Capítulo');
+    await expect(textView).not.toContainText('· chapter ·');
+
+    // Rename dialog uses bookbinder copy ("Editar seção", "Título da seção", "Tipo de seção").
+    await page.getByTestId('ribbon-tab-structure').click();
+    await page.getByTestId('ribbon-rename-node').click();
+    const rename = page.getByTestId('rename-node-dialog');
+    await expect(rename).toBeVisible();
+    await expect(rename.locator('[data-q-dialog-dismiss]')).toHaveAttribute('aria-label', 'Fechar janela');
+    await expect(rename).toContainText('Editar seção');
+    await expect(rename).toContainText('Título da seção');
+    await expect(rename).toContainText('Tipo de seção');
+    await expect(rename).not.toContainText(/nó literário|Título do nó|Tipo de nó/i);
+  });
+});

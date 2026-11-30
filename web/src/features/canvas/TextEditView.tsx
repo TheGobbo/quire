@@ -1,6 +1,6 @@
 import { Check, Image as ImageIcon, Link2, Sparkles, Trash2 } from '@/ui/icons';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useI18n } from '@/i18n';
+import { type MessageKey, useI18n } from '@/i18n';
 import { findNodeSummary } from '@/state/structureTree';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QCheckbox, QTextarea, scrollElementIntoContainer } from '@/ui';
@@ -10,6 +10,20 @@ import styles from './TextEditView.module.css';
 const EDITABLE_KINDS = new Set(['paragraph', 'heading']);
 // Headings are left out: the engine already keeps every subheading with the text below it.
 const KEEP_WITH_NEXT_KINDS = new Set(['paragraph', 'scene_break', 'image']);
+
+const NODE_KIND_KEYS: Record<string, MessageKey> = {
+  front_matter: 'structure.kind.front_matter',
+  part: 'structure.kind.part',
+  volume: 'structure.kind.volume',
+  book: 'structure.kind.book',
+  chapter: 'structure.kind.chapter',
+  back_matter: 'structure.kind.back_matter',
+};
+
+const BLOCK_KIND_KEYS: Record<string, MessageKey> = {
+  paragraph: 'edit.blockKind.paragraph',
+  heading: 'edit.blockKind.heading',
+};
 
 /** Renders a translated template with its one `{slot}` placeholder filled by bold text. */
 function withStrong(template: string, slot: string, strong: string) {
@@ -200,7 +214,9 @@ export function TextEditView() {
           <span className={styles.editorMeta}>
             {t('edit.chapterMeta', {
               id: activeChapter.node_id,
-              kind: activeChapter.kind,
+              kind: NODE_KIND_KEYS[activeChapter.kind]
+                ? t(NODE_KIND_KEYS[activeChapter.kind])
+                : activeChapter.kind,
               words: formatNumber(activeChapter.word_count, 0),
             })}
           </span>
@@ -367,7 +383,10 @@ export function TextEditView() {
                     value={draftValue}
                     rows={Math.min(7, Math.max(2, Math.ceil(draftValue.length / 95)))}
                     dir={bookDir}
-                    ariaLabel={t('edit.blockEditorAria', { index: block.index, kind: block.kind })}
+                    ariaLabel={t('edit.blockEditorAria', {
+                      index: block.index,
+                      kind: BLOCK_KIND_KEYS[block.kind] ? t(BLOCK_KIND_KEYS[block.kind]) : block.kind,
+                    })}
                     testId={`block-editor-${activeChapter.node_id}-${block.index}`}
                     onChange={(next) => setTextDraft(draftKey, next === block.text ? null : next)}
                   />

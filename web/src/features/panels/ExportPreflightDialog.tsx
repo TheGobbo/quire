@@ -54,7 +54,9 @@ export function ExportPreflightDialog() {
   for (const img of imageItems) {
     const dpi = img.effective_dpi
       ? t('images.dpiValue', { dpi: Math.floor(img.effective_dpi) })
-      : img.severity;
+      : img.severity === 'critical'
+        ? t('images.dpiCritical')
+        : t('images.dpiLow');
     const name = img.asset_id.split('/').pop() ?? img.asset_id;
     const role = imageRoleLabel(img.role, t);
     summaryItems.push(role ? `${role} (${name}): ${dpi}` : `${name}: ${dpi}`);

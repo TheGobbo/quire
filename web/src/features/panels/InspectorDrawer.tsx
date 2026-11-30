@@ -729,18 +729,27 @@ export function InspectorDrawer() {
               ) : (
                 overrideEntries.map(([nidKey, ov]) => {
                   const nid = Number(nidKey);
-                  const title = chapterTitleById.get(nid) ?? `Node #${nidKey}`;
+                  const title =
+                    chapterTitleById.get(nid) ?? t('inspector.overrideFallbackTitle', { id: nidKey });
                   const parts: string[] = [];
                   if (Math.abs(ov.leading_delta_pt) > 1e-6) {
                     const sign = ov.leading_delta_pt > 0 ? '+' : '';
-                    parts.push(`leading ${sign}${ov.leading_delta_pt.toFixed(2)} pt`);
+                    parts.push(
+                      t('inspector.overrideLeadingVal', {
+                        delta: `${sign}${ov.leading_delta_pt.toFixed(2)}`,
+                      }),
+                    );
                   }
                   if (Math.abs(ov.tracking_em) > 1e-6) {
                     const sign = ov.tracking_em > 0 ? '+' : '';
-                    parts.push(`tracking ${sign}${ov.tracking_em.toFixed(3)} em`);
+                    parts.push(
+                      t('inspector.overrideTrackingVal', {
+                        delta: `${sign}${ov.tracking_em.toFixed(3)}`,
+                      }),
+                    );
                   }
                   if (ov.drop_cap_asset) {
-                    parts.push(`initial ${ov.drop_cap_asset}`);
+                    parts.push(t('inspector.overrideInitialVal', { id: ov.drop_cap_asset }));
                   }
                   return (
                     <div
@@ -751,7 +760,7 @@ export function InspectorDrawer() {
                       <span>
                         <strong>{title}</strong>{' '}
                         <span style={{ color: 'var(--q-ink-secondary)' }}>
-                          · {parts.length > 0 ? parts.join(' · ') : 'default'}
+                          · {parts.length > 0 ? parts.join(' · ') : t('inspector.overrideDefaultShort')}
                         </span>
                       </span>
                       <div className={styles.ribbonRow}>

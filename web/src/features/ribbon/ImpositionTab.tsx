@@ -140,7 +140,7 @@ export function ImpositionTab() {
                     min={100}
                     max={1000}
                     step={1}
-                    unit="W"
+                    unit={t('unit.width')}
                     disabled={disabled}
                     testId="input-sheet-width"
                     onChange={(sheet_width_mm) => {
@@ -155,7 +155,7 @@ export function ImpositionTab() {
                     min={100}
                     max={1000}
                     step={1}
-                    unit="H"
+                    unit={t('unit.height')}
                     disabled={disabled}
                     testId="input-sheet-height"
                     onChange={(sheet_height_mm) => {

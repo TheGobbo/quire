@@ -934,7 +934,7 @@
 }
 .toolbar .numUnit {
   flex: none;
-  width: 24px;
+  width: 26px;
   min-width: 0;
 }
 .toolbar .btn-xs.btn-iconOnly {
@@ -1005,7 +1005,7 @@
     font-size: var(--q-text-xs);
   }
   .toolbar .numUnit {
-    width: 17px;
+    width: 21px;
     padding-inline-end: 3px;
     font-size: 0.66rem;
   }

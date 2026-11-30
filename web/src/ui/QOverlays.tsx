@@ -8,6 +8,7 @@ import {
 } from '@ui-sdk/react/dialog';
 import { Button } from '@ui-sdk/react/button';
 import { X } from './icons';
+import { useUiLabels } from './labels';
 import { QButton } from './QButton';
 import React from 'react';
 import styles from './ui.module.css';
@@ -94,6 +95,7 @@ export function QDialog({
   dirtyGuard,
   children,
 }: QDialogProps) {
+  const labels = useUiLabels();
   const [content, setContent] = React.useState<HTMLDivElement | null>(null);
   // The element focused when the guard opened, or null while the guard is hidden.
   const [confirmingDiscard, setConfirmingDiscard] = React.useState<{
@@ -190,7 +192,7 @@ export function QDialog({
           </div>
           <Button
             type="button"
-            aria-label="Dismiss dialog"
+            aria-label={labels.dismissDialog}
             data-q-dialog-dismiss=""
             className={`${styles.btn} ${styles['btn-ghost']} ${styles['btn-xs']} ${styles['btn-iconOnly']}`}
             onClick={requestClose}
