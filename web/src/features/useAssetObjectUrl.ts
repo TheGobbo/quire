@@ -1,0 +1,152 @@
+import { useEffect, useRef, useState } from 'react';
+import type { QuireClient } from '@/client/types';
+import { useStudioSelector } from '@/state/studioStore';
+
+export type AssetObjectUrlCategory = 'initials' | 'ornaments' | 'pages';
+
+/**
+ * Delay before calling `URL.revokeObjectURL` after a blob URL is no longer rendered.
+ * Chromium resolves `blob:` image requests asynchronously across IPC, so revoking synchronously
+ * on unmount, swap, or `rev` refresh races in-flight image loads and logs `net::ERR_FILE_NOT_FOUND`.
+ */
+export const REVOKE_DELAY_MS = 2000;
+
+const pendingRevocations = new Set<string>();
+
+/**
+ * Schedules `URL.revokeObjectURL(url)` after `delayMs`, deduplicating by URL so each object URL
+ * is revoked at most once and always eventually freed.
+ */
+export function scheduleRevokeObjectUrl(url: string, delayMs = REVOKE_DELAY_MS): void {
+  if (!url || pendingRevocations.has(url)) return;
+  pendingRevocations.add(url);
+  globalThis.setTimeout(() => {
+    pendingRevocations.delete(url);
+    URL.revokeObjectURL(url);
+  }, delayMs);
+}
+
+export interface LoadedAssetUrl {
+  assetId: string;
+  category: AssetObjectUrlCategory | undefined;
+  url: string;
+}
+
+export interface AssetBytesFetcher {
+  getAssetBytes: QuireClient['getAssetBytes'];
+}
+
+export interface AssetObjectUrlController {
+  sync(
+    client: AssetBytesFetcher | null,
+    assetId: string | null | undefined,
+    category: AssetObjectUrlCategory | undefined,
+    rev: number,
+  ): void;
+  getUrl(
+    assetId: string | null | undefined,
+    category: AssetObjectUrlCategory | undefined,
+  ): string | null;
+  dispose(): void;
+}
+
+export function createAssetObjectUrlController(
+  onChange: (entry: LoadedAssetUrl | null) => void,
+  revokeDelayMs = REVOKE_DELAY_MS,
+): AssetObjectUrlController {
+  let current: LoadedAssetUrl | null = null;
+  let requestSeq = 0;
+
+  const retireCurrent = (notify: boolean) => {
+    if (!current) return;
+    const staleUrl = current.url;
+    current = null;
+    scheduleRevokeObjectUrl(staleUrl, revokeDelayMs);
+    if (notify) onChange(null);
+  };
+
+  return {
+    sync(client, assetId, category, rev) {
+      void rev;
+      requestSeq += 1;
+      const seq = requestSeq;
+
+      if (!client || !assetId) {
+        retireCurrent(false);
+        onChange(null);
+        return;
+      }
+
+      if (current && (current.assetId !== assetId || current.category !== category)) {
+        retireCurrent(true);
+      }
+
+      const request = category
+        ? client.getAssetBytes(assetId, category)
+        : client.getAssetBytes(assetId);
+
+      request
+        .then((bin) => {
+          if (seq !== requestSeq) return;
+          const nextUrl = URL.createObjectURL(
+            new Blob([bin.bytes as BlobPart], { type: bin.mime }),
+          );
+          const supersededUrl = current?.url ?? null;
+          current = { assetId, category, url: nextUrl };
+          if (supersededUrl && supersededUrl !== nextUrl) {
+            scheduleRevokeObjectUrl(supersededUrl, revokeDelayMs);
+          }
+          onChange(current);
+        })
+        .catch(() => {
+          if (seq !== requestSeq) return;
+          retireCurrent(false);
+          onChange(null);
+        });
+    },
+
+    getUrl(assetId, category) {
+      if (!assetId || !current) return null;
+      return current.assetId === assetId && current.category === category ? current.url : null;
+    },
+
+    dispose() {
+      requestSeq += 1;
+      retireCurrent(false);
+    },
+  };
+}
+
+/**
+ * Loads an asset's bytes as a `blob:` URL and manages safe deferred revocation.
+ *
+ * - Keeps the previous valid URL displayed across `rev` bumps until the replacement loads.
+ * - Immediately hides stale URLs when `assetId` or `category` changes or clears.
+ * - Defers `URL.revokeObjectURL` by `REVOKE_DELAY_MS` on replacement, invalidation, or unmount
+ *   so in-flight browser image loads never hit `net::ERR_FILE_NOT_FOUND`.
+ */
+export function useAssetObjectUrl(
+  assetId: string | null | undefined,
+  category?: AssetObjectUrlCategory,
+  rev = 0,
+): string | null {
+  const client = useStudioSelector((s) => s.client);
+  const [entry, setEntry] = useState<LoadedAssetUrl | null>(null);
+  const controllerRef = useRef<AssetObjectUrlController | null>(null);
+
+  useEffect(() => {
+    const controller = controllerRef.current ?? createAssetObjectUrlController(setEntry);
+    controllerRef.current = controller;
+    controller.sync(client, assetId, category, rev);
+  }, [client, assetId, category, rev]);
+
+  useEffect(() => {
+    return () => {
+      controllerRef.current?.dispose();
+    };
+  }, []);
+
+  return assetId && entry && entry.assetId === assetId && entry.category === category
+    ? entry.url
+    : null;
+}

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ImageDiagnostic, ImageRole } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
+import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useDirtyGuard } from '@/features/useDirtyGuard';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput, QNumberInput, QSelect, QSeparator } from '@/ui';
@@ -91,29 +92,7 @@ function AssetThumb({
   assetId: string;
   rev: number;
 }) {
-  const { client } = useStudio();
-  const [url, setUrl] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!client) return;
-    let cancelled = false;
-    let objectUrl: string | null = null;
-    client
-      .getAssetBytes(assetId, category)
-      .then((bin) => {
-        if (cancelled) return;
-        const blob = new Blob([bin.bytes as BlobPart], { type: bin.mime });
-        objectUrl = URL.createObjectURL(blob);
-        setUrl(objectUrl);
-      })
-      .catch(() => {
-        if (!cancelled) setUrl(null);
-      });
-    return () => {
-      cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [client, assetId, category, rev]);
+  const url = useAssetObjectUrl(assetId, category, rev);
 
   if (!url) return null;
   return (

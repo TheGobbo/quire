@@ -7,6 +7,7 @@ import { dpiSeverityLabel, imageWarningHint } from './inspectorWarnings';
 import styles from './ImagesDialog.module.css';
 import { CanvasPill, ZoomControls } from '@/features/canvas/CanvasPill';
 import { fitScale, useElementSize, useFitZoom } from '@/features/canvas/canvasHooks';
+import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useDirtyGuard, useReportDirty } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
@@ -24,36 +25,6 @@ import {
 
 /** `ImageSpec::default().width_percent` in quire-core. */
 const DEFAULT_WIDTH_PERCENT = 85;
-
-function useAssetObjectUrl(assetId: string | null): string | null {
-  const { client } = useStudio();
-  const [url, setUrl] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!client || !assetId) {
-      return;
-    }
-    let active = true;
-    let objectUrl: string | null = null;
-    (async () => {
-      try {
-        const bin = await client.getAssetBytes(assetId);
-        if (!active) return;
-        const blob = new Blob([bin.bytes as BlobPart], { type: bin.mime });
-        objectUrl = URL.createObjectURL(blob);
-        setUrl(objectUrl);
-      } catch {
-        if (active) setUrl(null);
-      }
-    })();
-    return () => {
-      active = false;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [client, assetId]);
-
-  return assetId ? url : null;
-}
 
 function FilmstripItem({
   item,

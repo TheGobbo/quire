@@ -168,6 +168,11 @@ describe('humanizeError', () => {
         ptMust: 'não contém capítulos legíveis',
       },
       {
+        raw: 'source import failed: invalid document structure: EPUB exceeds import content limit (maximum 300000 paragraphs/blocks); split the source EPUB into smaller files first',
+        enMust: 'too many paragraphs, words, or chapters to import as one file',
+        ptMust: 'parágrafos, palavras ou capítulos demais para importar em um único arquivo',
+      },
+      {
         raw: 'source import failed: invalid document structure: unrecognized rust detail tail',
         enMust: 'Choose Details to inspect the error.',
         ptMust: 'Abra Detalhes para inspecionar o erro.',

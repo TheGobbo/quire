@@ -1,3 +1,4 @@
+mod budget;
 mod opf;
 mod xhtml;
 mod zip_io;
@@ -17,6 +18,7 @@ use quire_core::model::{
     TextDirection, Work, is_rtl_language, primary_lang_subtag,
 };
 
+use budget::ImportContentBudget;
 use opf::{
     TocEntry, check_drm_encryption, load_toc, parse_container_opf_path, parse_opf,
     scan_css_vertical_writing_mode,
@@ -46,6 +48,7 @@ impl Importer for EpubImporter {
         let mut import_warnings: Vec<String> = Vec::new();
         let zip_index = ZipIndex::build(&archive, &mut import_warnings);
         let mut budget = ZipBudget::new();
+        let mut content_budget = ImportContentBudget::new();
 
         let has_drm_encryption =
             check_drm_encryption(&mut archive, &zip_index, &mut budget, &mut import_warnings);
@@ -163,7 +166,12 @@ impl Importer for EpubImporter {
                 &mut raw_buf,
                 &mut budget,
             ) {
-                if has_drm_encryption {
+                if has_drm_encryption
+                    && !matches!(
+                        &err,
+                        ImportError::InvalidArchive(msg) if msg.contains("decompressed size limit")
+                    )
+                {
                     return Err(ImportError::InvalidStructure(
                         "EPUB is DRM-protected (encrypted via META-INF/encryption.xml); remove DRM first or use a DRM-free EPUB".into(),
                     ));
@@ -223,6 +231,7 @@ impl Importer for EpubImporter {
                 &mut archive,
                 &zip_index,
                 &mut budget,
+                &mut content_budget,
                 &opf.manifest_by_path,
                 &mut work.assets,
                 &mut seen_assets,
@@ -231,7 +240,9 @@ impl Importer for EpubImporter {
                 &mut import_warnings,
             ) {
                 Ok(parsed) => parsed,
-                Err(_) if has_drm_encryption => {
+                // Only XML parse failures are plausible DRM corruption; never mask content-budget
+                // or decompressed-size rejections as DRM errors.
+                Err(ImportError::Parse(_)) if has_drm_encryption => {
                     return Err(ImportError::InvalidStructure(
                         "EPUB is DRM-protected (encrypted via META-INF/encryption.xml); remove DRM first or use a DRM-free EPUB".into(),
                     ));
@@ -299,6 +310,7 @@ impl Importer for EpubImporter {
                 let blocks = strip_duplicate_leading_heading(sec.blocks, &title);
                 seen_titles.insert(title.clone());
 
+                content_budget.add_nodes(1)?;
                 work.tree.push(LiteraryNode {
                     id: NodeId(next_node_id),
                     kind,
@@ -314,6 +326,7 @@ impl Importer for EpubImporter {
         // (no TOC fragment splits) with multiple `<h2>` (or `<h1>`) chapter headings, split it
         // cleanly into separate LiteraryNodes so chapters, TOC, Recto starts, and Auto-Split work.
         split_single_file_heading_chapters(&mut work);
+        ImportContentBudget::check_node_total(work.tree.len())?;
 
         // Upgrade inline thumbnails wrapped in `<a href="wrapper.xhtml"><img src="thumb"/></a>`
         // to their higher-resolution counterpart inside the lightbox wrapper page.
@@ -1277,6 +1290,164 @@ mod tests {
         assert!(
             work.assets.items.keys().any(|k| k.0.contains("表紙.svg")),
             "non-ASCII image asset should be imported cleanly"
+        );
+    }
+
+    fn build_single_chapter_epub(body_html: &str, with_drm_xml: bool) -> Vec<u8> {
+        use std::io::Write;
+        use zip::CompressionMethod;
+        use zip::write::SimpleFileOptions;
+
+        let mut buf = Cursor::new(Vec::new());
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        )
+        .unwrap();
+
+        if with_drm_xml {
+            zw.start_file("META-INF/encryption.xml", opts).unwrap();
+            zw.write_all(
+                br#"<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/></EncryptedData></encryption>"#,
+            )
+            .unwrap();
+        }
+
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Budget Test</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        )
+        .unwrap();
+
+        zw.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Ch 1</title></head><body>"#,
+        )
+        .unwrap();
+        zw.write_all(body_html.as_bytes()).unwrap();
+        zw.write_all(b"</body></html>").unwrap();
+        zw.finish().unwrap();
+        buf.into_inner()
+    }
+
+    #[test]
+    fn epub_importer_rejects_excessive_blocks_immediately() {
+        let body = "<p>a</p>".repeat(350_000);
+        let epub = build_single_chapter_epub(&body, true);
+        let err = EpubImporter
+            .import(&epub)
+            .expect_err("350,000 paragraphs must exceed block budget");
+        assert!(
+            matches!(err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("300000")),
+            "expected InvalidStructure block limit error (never masked as DRM), got: {err}"
+        );
+    }
+
+    #[test]
+    fn epub_importer_rejects_excessive_words_immediately() {
+        let para = format!("<p>{}</p>", "w ".repeat(5_500));
+        let body = para.repeat(1_000);
+        let epub = build_single_chapter_epub(&body, false);
+        let err = EpubImporter
+            .import(&epub)
+            .expect_err("5.5M words must exceed word budget");
+        assert!(
+            matches!(err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("5000000")),
+            "expected InvalidStructure word limit error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn epub_importer_rejects_excessive_inlines_in_body_and_footnotes() {
+        let body = format!("<p>{}</p>", "<em>a</em>".repeat(800_000));
+        let epub = build_single_chapter_epub(&body, false);
+        let err = EpubImporter
+            .import(&epub)
+            .expect_err("1.6M inline elements in body must exceed inline budget");
+        assert!(
+            matches!(err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("1500000")),
+            "expected InvalidStructure inline limit error, got: {err}"
+        );
+
+        let fn_body = format!(
+            r##"<p>Ref<a epub:type="noteref" href="#fn1">1</a></p><aside id="fn1" epub:type="footnote"><p>{}</p></aside>"##,
+            "<em>a</em>".repeat(800_000)
+        );
+        let fn_epub = build_single_chapter_epub(&fn_body, false);
+        let fn_err = EpubImporter
+            .import(&fn_epub)
+            .expect_err("1.6M inline elements in footnote def must exceed inline budget");
+        assert!(
+            matches!(fn_err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("1500000")),
+            "expected InvalidStructure inline limit error from footnote pre-scan, got: {fn_err}"
+        );
+
+        // Footnote amplification: a single 600-word footnote referenced 10,000 times (~6M words)
+        // must be rejected incrementally rather than bypassing the word budget via cloning.
+        let amp_body = format!(
+            r##"<p>{}</p><aside id="fn1" epub:type="footnote"><p>{}</p></aside>"##,
+            r##"<a epub:type="noteref" href="#fn1">1</a>"##.repeat(10_000),
+            "w ".repeat(600)
+        );
+        let amp_epub = build_single_chapter_epub(&amp_body, false);
+        let amp_err = EpubImporter
+            .import(&amp_epub)
+            .expect_err("repeated footnote references exceeding word budget must be rejected");
+        assert!(
+            matches!(amp_err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("5000000")),
+            "expected InvalidStructure word limit error for footnote amplification, got: {amp_err}"
+        );
+    }
+
+    #[test]
+    fn epub_importer_rejects_excessive_nodes_from_spine_or_heading_splits() {
+        use std::io::Write;
+        use zip::CompressionMethod;
+        use zip::write::SimpleFileOptions;
+
+        // 1. Spine-driven node explosion (> 20,000 spine entries).
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+            let spine_refs = r#"<itemref idref="c1"/>"#.repeat(20_005);
+            let opf = format!(
+                r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Many Spine Nodes</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine>{spine_refs}</spine></package>"#
+            );
+            zw.start_file("OEBPS/content.opf", opts).unwrap();
+            zw.write_all(opf.as_bytes()).unwrap();
+            zw.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+            zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body><p>Hi.</p></body></html>"#,
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        let spine_err = EpubImporter
+            .import(&buf.into_inner())
+            .expect_err("20,005 spine nodes must exceed node budget");
+        assert!(
+            matches!(spine_err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("20000")),
+            "expected InvalidStructure node limit error for spine, got: {spine_err}"
+        );
+
+        // 2. Single-file heading-split node explosion (> 20,000 h2 chapters in one XHTML file).
+        let split_body = "<h2>Ch</h2><p>Body.</p>".repeat(20_005);
+        let split_epub = build_single_chapter_epub(&split_body, false);
+        let split_err = EpubImporter
+            .import(&split_epub)
+            .expect_err("20,005 h2 heading splits must exceed node budget");
+        assert!(
+            matches!(split_err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("20000")),
+            "expected InvalidStructure node limit error for heading split, got: {split_err}"
         );
     }
 }

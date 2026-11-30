@@ -8,10 +8,8 @@ Priority fixes and verified defects, ordered by severity.
 
 ### Medium
 
-- **EPUB import has no word or node budget ceiling.** A 168 KB EPUB with ~40 MB of short `<p>` elements passes the 64 MiB per-entry cap, consumes ~1.8 GB RSS and 17 to 72 s on import (blocking its session), and is only rejected later at `compile_book`.
 - **MCP type and shape errors omit field names and leak Rust internals.** `parse_args` (`mcp.rs`) returns generic serde errors without field paths for most schema-invalid inputs (e.g., `invalid type: floating point 1.5, expected usize`, `missing field mode`, `expected struct ImageSpecPatch with 7 elements`) and prints 300-digit floats on out-of-range numbers.
 - **Smart Typography rule subsets and touching quotes.** When quote marks touch (`'''`, `"'`) or a quote touches a URL, a run with only some rules ticked can give a different result than a run with all rules. A fix changes the all-rules output, so it needs new expected results in `crates/quire-core/src/edit.rs` tests.
-- **Revoked blob URL still loading.** In Browser WASM, `e2e/06-craft-editors.spec.ts` (bulk initials) logs `net::ERR_FILE_NOT_FOUND` for a `blob:` URL in about one run in three: an object URL is revoked while an `<img>` still loads it. Check the effect cleanups that call `URL.revokeObjectURL` (`BookOptionsPreview`, `AssetsDialog`, `PageDesignDialog`, `ImagesDialog`). The test allows this error; remove the allow with the fix.
 
 ### Low
 

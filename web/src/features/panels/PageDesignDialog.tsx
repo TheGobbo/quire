@@ -2,6 +2,7 @@ import { BookOpen, Image as ImageIcon, Trash2, Upload } from '@/ui/icons';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ImageDiagnostic, NodeSummary } from '@/client/types';
 import styles from '@/components/studio.module.css';
+import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useDirtyGuard, useReportDirty } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { type PageDesignTarget, useStudio } from '@/state/studioStore';
@@ -33,29 +34,7 @@ function PageArtworkPreview({
   diagnostic: ImageDiagnostic | null;
 }) {
   const { t } = useI18n();
-  const { client } = useStudio();
-  const [url, setUrl] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!client) return;
-    let cancelled = false;
-    let objectUrl: string | null = null;
-    client
-      .getAssetBytes(assetId, 'pages')
-      .then((bin) => {
-        if (cancelled) return;
-        const blob = new Blob([bin.bytes as BlobPart], { type: bin.mime });
-        objectUrl = URL.createObjectURL(blob);
-        setUrl(objectUrl);
-      })
-      .catch(() => {
-        if (!cancelled) setUrl(null);
-      });
-    return () => {
-      cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [client, assetId, rev]);
+  const url = useAssetObjectUrl(assetId, 'pages', rev);
 
   const ratio = trimW > 0 && trimH > 0 ? trimW / trimH : 148 / 210;
   const dpiHint = diagnostic ? imageWarningHint(diagnostic, t) : null;

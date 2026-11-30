@@ -20,10 +20,7 @@ const LONG_CHAPTER_EPUB = buildSampleEpub({
 test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (Dual Runtime)', () => {
   test('bulk A–Z initials with overwrite confirmation, per-chapter overrides, and visual node pickers', async ({
     page,
-    runtimeErrors,
   }) => {
-    // A revoked object URL is sometimes still loading (see TODO.md); remove with the fix.
-    runtimeErrors.allow(/net::ERR_FILE_NOT_FOUND \(blob:\S+\)$/);
     await page.goto('/studio');
 
     // 1. Bulk A–Z Woodcut Initials Upload + Overwrite Confirmation (Skip Existing & Replace)

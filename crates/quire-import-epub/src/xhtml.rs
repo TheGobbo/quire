@@ -14,6 +14,7 @@ use quire_core::importer::postprocess::{
 };
 use quire_core::model::{AssetId, Block, Inline, SourceWritingMode, TextDirection, Work};
 
+use crate::budget::{ImportContentBudget, count_inline_nodes, count_inline_words};
 use crate::opf::{attr_value, css_declares_vertical_rl, inspect_writing_mode_meta, local_name};
 use crate::zip_io::{
     MAX_EPUB_ENTRY_BYTES, ZipBudget, ZipIndex, file_stem, guess_mime, percent_decode,
@@ -89,10 +90,19 @@ pub(crate) fn upgrade_lightbox_thumbnails(
     }
 }
 
+struct FootnoteDef {
+    inlines: Vec<Inline>,
+    inline_count: usize,
+    word_count: usize,
+}
+
 /// Pre-scans an XHTML document for EPUB3 footnote/endnote `<aside>` definitions keyed by `id`
 /// so `epub:type="noteref"` links can resolve them cleanly into `Inline::Footnote(...)`.
-fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
-    let mut defs: HashMap<String, Vec<Inline>> = HashMap::new();
+fn collect_footnote_defs(
+    xhtml: &str,
+    content_budget: &mut ImportContentBudget,
+) -> Result<HashMap<String, FootnoteDef>, ImportError> {
+    let mut defs: HashMap<String, FootnoteDef> = HashMap::new();
     let mut reader = Reader::from_str(xhtml);
     reader.config_mut().check_end_names = false;
 
@@ -143,7 +153,7 @@ fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
                     } else {
                         match tag.as_str() {
                             "ruby" => ruby.start(),
-                            "rb" if ruby.active => ruby.start_rb(),
+                            "rb" if ruby.active => ruby.start_rb(content_budget)?,
                             "rt" if ruby.active => ruby.start_rt(),
                             "rp" if ruby.active => ruby.in_rp = true,
                             "span" => {
@@ -156,22 +166,32 @@ fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
                                 } else {
                                     let role =
                                         classify_ruby_span(&e, true).unwrap_or(RubySpanRole::Other);
-                                    ruby.enter_span(role);
+                                    ruby.enter_span(role, content_budget)?;
                                 }
                             }
                             "em" | "i" => em_depth += 1,
                             "strong" | "b" => strong_depth += 1,
                             "sup" => sup_depth += 1,
                             "sub" => sub_depth += 1,
-                            "br" => buf.push(Inline::LineBreak),
+                            "br" => {
+                                content_budget.add_inlines(1)?;
+                                buf.push(Inline::LineBreak);
+                            }
                             _ => {}
                         }
                     }
                 }
             }
+            Ok(Event::Empty(e)) if active_id.is_some() && skip_backlink_depth == 0 => {
+                let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                if tag == "br" {
+                    content_budget.add_inlines(1)?;
+                    buf.push(Inline::LineBreak);
+                }
+            }
             Ok(Event::Text(e)) if active_id.is_some() && skip_backlink_depth == 0 => {
                 if ruby.active {
-                    ruby.push_text(e.as_ref());
+                    ruby.push_text(e.as_ref(), content_budget)?;
                 } else {
                     push_styled_text(
                         &mut buf,
@@ -180,14 +200,15 @@ fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
                         strong_depth,
                         sup_depth,
                         sub_depth,
-                    );
+                        content_budget,
+                    )?;
                 }
             }
             Ok(Event::GeneralRef(e)) if active_id.is_some() && skip_backlink_depth == 0 => {
                 let mut decoded = String::new();
                 push_entity_ref(e.as_ref(), &mut decoded);
                 if ruby.active {
-                    ruby.push_text(&decoded);
+                    ruby.push_text(&decoded, content_budget)?;
                 } else {
                     push_styled_text(
                         &mut buf,
@@ -196,7 +217,8 @@ fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
                         strong_depth,
                         sup_depth,
                         sub_depth,
-                    );
+                        content_budget,
+                    )?;
                 }
             }
             Ok(Event::End(e)) if active_id.is_some() => {
@@ -209,7 +231,7 @@ fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
                 } else {
                     match tag.as_str() {
                         "rp" if ruby.active => ruby.in_rp = false,
-                        "rt" if ruby.active => ruby.end_rt(),
+                        "rt" if ruby.active => ruby.end_rt(content_budget)?,
                         "ruby" if ruby.active => {
                             ruby.finish_into(
                                 &mut buf,
@@ -217,10 +239,18 @@ fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
                                 strong_depth,
                                 sup_depth,
                                 sub_depth,
-                            );
+                                content_budget,
+                            )?;
                         }
                         "span" if !ruby.span_stack.is_empty() => {
-                            ruby.leave_span(&mut buf, em_depth, strong_depth, sup_depth, sub_depth);
+                            ruby.leave_span(
+                                &mut buf,
+                                em_depth,
+                                strong_depth,
+                                sup_depth,
+                                sub_depth,
+                                content_budget,
+                            )?;
                         }
                         "em" | "i" => em_depth = em_depth.saturating_sub(1),
                         "strong" | "b" => strong_depth = strong_depth.saturating_sub(1),
@@ -235,7 +265,16 @@ fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
                 {
                     let cleaned = normalize_inlines(std::mem::take(&mut buf));
                     if !cleaned.is_empty() {
-                        defs.insert(id, cleaned);
+                        let inline_count = count_inline_nodes(&cleaned);
+                        let word_count = count_inline_words(&cleaned);
+                        defs.insert(
+                            id,
+                            FootnoteDef {
+                                inlines: cleaned,
+                                inline_count,
+                                word_count,
+                            },
+                        );
                     }
                 }
             }
@@ -243,7 +282,7 @@ fn collect_footnote_defs(xhtml: &str) -> HashMap<String, Vec<Inline>> {
             _ => {}
         }
     }
-    defs
+    Ok(defs)
 }
 
 fn is_footnote_container(tag: &str, e: &BytesStart<'_>) -> bool {
@@ -448,6 +487,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     zip_index: &ZipIndex,
     budget: &mut ZipBudget,
+    content_budget: &mut ImportContentBudget,
     manifest_by_path: &HashMap<String, String>,
     assets: &mut quire_core::model::AssetStore,
     seen_assets: &mut HashMap<String, AssetId>,
@@ -455,7 +495,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     linked_image_targets: &mut HashMap<AssetId, String>,
     import_warnings: &mut Vec<String>,
 ) -> Result<(Vec<ParsedSection>, XhtmlDocMeta), ImportError> {
-    let footnote_defs = collect_footnote_defs(xhtml);
+    let footnote_defs = collect_footnote_defs(xhtml, content_budget)?;
     let mut referenced_footnotes: HashSet<String> = HashSet::new();
     let mut doc_meta = XhtmlDocMeta::default();
 
@@ -463,6 +503,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     reader.config_mut().check_end_names = false;
 
     let mut sections: Vec<ParsedSection> = Vec::new();
+    let mut pending_nodes: usize = 0;
     // Only treat blocks preceding the first fragment anchor as a continuation of the previous
     // chapter when the file has no unfragmented TOC entry of its own and a previous chapter exists.
     let mut cur_title = if allow_leading_continuation {
@@ -514,12 +555,27 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     let mut sub_depth: usize = 0;
     let mut ruby = RubyState::default();
 
+    let push_section = |sections: &mut Vec<ParsedSection>,
+                        pending_nodes: &mut usize,
+                        content_budget: &ImportContentBudget,
+                        section: ParsedSection|
+     -> Result<(), ImportError> {
+        if !section.is_continuation {
+            *pending_nodes = pending_nodes.saturating_add(1);
+            content_budget.check_pending_nodes(*pending_nodes)?;
+        }
+        sections.push(section);
+        Ok(())
+    };
+
     let flush_text_block = |active_heading: &mut Option<u8>,
                             active_para: &mut bool,
                             inlines: &mut Vec<Inline>,
                             in_blockquote: bool,
                             quote_blocks: &mut Vec<Block>,
-                            cur_blocks: &mut Vec<Block>| {
+                            cur_blocks: &mut Vec<Block>,
+                            content_budget: &mut ImportContentBudget|
+     -> Result<(), ImportError> {
         let target = if in_blockquote {
             quote_blocks
         } else {
@@ -528,6 +584,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
         if let Some(level) = active_heading.take() {
             let cleaned = normalize_inlines(std::mem::take(inlines));
             if !cleaned.is_empty() {
+                content_budget.add_blocks(1)?;
                 target.push(Block::Heading {
                     level,
                     content: cleaned,
@@ -537,6 +594,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
             *active_para = false;
             let cleaned = normalize_inlines(std::mem::take(inlines));
             if !cleaned.is_empty() {
+                content_budget.add_blocks(1)?;
                 let mut plain = String::new();
                 for i in &cleaned {
                     i.plain_text(&mut plain);
@@ -550,6 +608,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
         } else {
             inlines.clear();
         }
+        Ok(())
     };
 
     let flush_list = |in_list: &mut Option<bool>,
@@ -558,17 +617,21 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                       list_items: &mut Vec<Vec<Inline>>,
                       in_blockquote: bool,
                       quote_blocks: &mut Vec<Block>,
-                      cur_blocks: &mut Vec<Block>| {
+                      cur_blocks: &mut Vec<Block>,
+                      content_budget: &mut ImportContentBudget|
+     -> Result<(), ImportError> {
         if *in_list_item {
             *in_list_item = false;
             let cleaned = normalize_inlines(std::mem::take(list_item_inlines));
             if !cleaned.is_empty() {
+                content_budget.add_blocks(1)?;
                 list_items.push(cleaned);
             }
         }
         if let Some(ordered) = in_list.take() {
             let items = std::mem::take(list_items);
             if !items.is_empty() {
+                content_budget.add_blocks(1)?;
                 let target = if in_blockquote {
                     quote_blocks
                 } else {
@@ -577,6 +640,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                 target.push(Block::List { ordered, items });
             }
         }
+        Ok(())
     };
 
     loop {
@@ -667,7 +731,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         in_blockquote,
                         &mut quote_blocks,
                         &mut cur_blocks,
-                    );
+                        content_budget,
+                    )?;
                     flush_list(
                         &mut in_list,
                         &mut in_list_item,
@@ -676,20 +741,26 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         in_blockquote,
                         &mut quote_blocks,
                         &mut cur_blocks,
-                    );
+                        content_budget,
+                    )?;
                     if !cur_blocks.is_empty() {
                         let flushed_title = if cur_title.is_empty() && !cur_is_continuation {
                             collapse_ws(&html_title)
                         } else {
                             std::mem::take(&mut cur_title)
                         };
-                        sections.push(ParsedSection {
-                            title: flushed_title,
-                            blocks: std::mem::take(&mut cur_blocks),
-                            is_continuation: cur_is_continuation,
-                            is_lightbox_wrapper: false,
-                            used_html_title_fallback: false,
-                        });
+                        push_section(
+                            &mut sections,
+                            &mut pending_nodes,
+                            content_budget,
+                            ParsedSection {
+                                title: flushed_title,
+                                blocks: std::mem::take(&mut cur_blocks),
+                                is_continuation: cur_is_continuation,
+                                is_lightbox_wrapper: false,
+                                used_html_title_fallback: false,
+                            },
+                        )?;
                     }
                     cur_title = pg_title.to_string();
                     cur_is_continuation = false;
@@ -711,7 +782,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         in_blockquote,
                         &mut quote_blocks,
                         &mut cur_blocks,
-                    );
+                        content_budget,
+                    )?;
                     flush_list(
                         &mut in_list,
                         &mut in_list_item,
@@ -720,7 +792,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         in_blockquote,
                         &mut quote_blocks,
                         &mut cur_blocks,
-                    );
+                        content_budget,
+                    )?;
                     if !cur_blocks.is_empty() {
                         let is_leading_opener = !matched_any_fragment
                             && (!allow_leading_continuation
@@ -734,13 +807,18 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                     )
                                 }));
                         if !is_leading_opener {
-                            sections.push(ParsedSection {
-                                title: std::mem::take(&mut cur_title),
-                                blocks: std::mem::take(&mut cur_blocks),
-                                is_continuation: cur_is_continuation,
-                                is_lightbox_wrapper: false,
-                                used_html_title_fallback: false,
-                            });
+                            push_section(
+                                &mut sections,
+                                &mut pending_nodes,
+                                content_budget,
+                                ParsedSection {
+                                    title: std::mem::take(&mut cur_title),
+                                    blocks: std::mem::take(&mut cur_blocks),
+                                    is_continuation: cur_is_continuation,
+                                    is_lightbox_wrapper: false,
+                                    used_html_title_fallback: false,
+                                },
+                            )?;
                         }
                     }
                     cur_title = new_title.to_string();
@@ -763,7 +841,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                 in_blockquote,
                                 &mut quote_blocks,
                                 &mut cur_blocks,
-                            );
+                                content_budget,
+                            )?;
                             fig.caption = Some(FigureCaption {
                                 depth: fig.depth,
                                 first_block: cur_blocks.len(),
@@ -784,7 +863,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         in_blockquote,
                         &mut quote_blocks,
                         &mut cur_blocks,
-                    );
+                        content_budget,
+                    )?;
                     figure = Some(FigureState {
                         depth: 1,
                         section_count: sections.len(),
@@ -798,10 +878,16 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         if let Some(href) = attr_value(&e, "href") {
                             if let Some((_, frag)) = href.split_once('#')
                                 && !frag.is_empty()
-                                && let Some(fn_inlines) = footnote_defs.get(frag)
-                                && (is_noteref_anchor(&e) || !fn_inlines.is_empty())
+                                && let Some(fn_def) = footnote_defs.get(frag)
+                                && (is_noteref_anchor(&e) || !fn_def.inlines.is_empty())
                             {
-                                referenced_footnotes.insert(frag.to_string());
+                                let is_first_ref = referenced_footnotes.insert(frag.to_string());
+                                if is_first_ref {
+                                    content_budget.add_inlines(1)?;
+                                } else {
+                                    content_budget.add_inlines(1 + fn_def.inline_count)?;
+                                    content_budget.add_words(fn_def.word_count)?;
+                                }
                                 let target_inlines = if in_cell {
                                     &mut cell_inlines
                                 } else if in_list_item {
@@ -812,7 +898,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                     }
                                     &mut inlines
                                 };
-                                target_inlines.push(Inline::Footnote(fn_inlines.clone()));
+                                target_inlines.push(Inline::Footnote(fn_def.inlines.clone()));
                                 noteref_depth = 1;
                                 link_depth = link_depth.saturating_sub(1);
                                 continue;
@@ -836,7 +922,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                 in_blockquote,
                                 &mut quote_blocks,
                                 &mut cur_blocks,
-                            );
+                                content_budget,
+                            )?;
                             flush_list(
                                 &mut in_list,
                                 &mut in_list_item,
@@ -845,7 +932,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                 in_blockquote,
                                 &mut quote_blocks,
                                 &mut cur_blocks,
-                            );
+                                content_budget,
+                            )?;
                             table_headers.clear();
                             table_rows.clear();
                             cur_row.clear();
@@ -876,7 +964,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
-                        );
+                            content_budget,
+                        )?;
                         flush_list(
                             &mut in_list,
                             &mut in_list_item,
@@ -885,7 +974,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
-                        );
+                            content_budget,
+                        )?;
                         in_list = Some(tag == "ol");
                     }
                     "li" if table_depth == 0 => {
@@ -894,6 +984,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                 let cleaned =
                                     normalize_inlines(std::mem::take(&mut list_item_inlines));
                                 if !cleaned.is_empty() {
+                                    content_budget.add_blocks(1)?;
                                     list_items.push(cleaned);
                                 }
                             }
@@ -907,7 +998,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                 in_blockquote,
                                 &mut quote_blocks,
                                 &mut cur_blocks,
-                            );
+                                content_budget,
+                            )?;
                             active_para = true;
                         }
                     }
@@ -920,7 +1012,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                 in_blockquote,
                                 &mut quote_blocks,
                                 &mut cur_blocks,
-                            );
+                                content_budget,
+                            )?;
                             active_para = true;
                         }
                     }
@@ -932,7 +1025,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
-                        );
+                            content_budget,
+                        )?;
                         flush_list(
                             &mut in_list,
                             &mut in_list_item,
@@ -941,7 +1035,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
-                        );
+                            content_budget,
+                        )?;
                         let lvl = tag.as_bytes()[1].saturating_sub(b'0').clamp(1, 6);
                         active_heading = Some(lvl);
                     }
@@ -953,7 +1048,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
-                        );
+                            content_budget,
+                        )?;
                         flush_list(
                             &mut in_list,
                             &mut in_list_item,
@@ -962,7 +1058,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
-                        );
+                            content_budget,
+                        )?;
                         in_blockquote = true;
                     }
                     "em" | "i" => em_depth += 1,
@@ -980,7 +1077,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         }
                         ruby.start();
                     }
-                    "rb" if ruby.active => ruby.start_rb(),
+                    "rb" if ruby.active => ruby.start_rb(content_budget)?,
                     "rt" if ruby.active => ruby.start_rt(),
                     "rp" if ruby.active => ruby.in_rp = true,
                     "span" => {
@@ -998,7 +1095,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             }
                         } else {
                             let role = classify_ruby_span(&e, true).unwrap_or(RubySpanRole::Other);
-                            ruby.enter_span(role);
+                            ruby.enter_span(role, content_budget)?;
                         }
                     }
                     "hr" if table_depth == 0 => {
@@ -1009,7 +1106,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
-                        );
+                            content_budget,
+                        )?;
                         flush_list(
                             &mut in_list,
                             &mut in_list_item,
@@ -1018,15 +1116,20 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
-                        );
+                            content_budget,
+                        )?;
+                        content_budget.add_blocks(1)?;
                         cur_blocks.push(Block::SceneBreak);
                     }
                     "br" => {
                         if in_cell {
+                            content_budget.add_inlines(1)?;
                             cell_inlines.push(Inline::LineBreak);
                         } else if in_list_item {
+                            content_budget.add_inlines(1)?;
                             list_item_inlines.push(Inline::LineBreak);
                         } else if active_para || active_heading.is_some() {
+                            content_budget.add_inlines(1)?;
                             inlines.push(Inline::LineBreak);
                         }
                     }
@@ -1044,6 +1147,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             archive,
                             zip_index,
                             budget,
+                            content_budget,
                             manifest_by_path,
                             assets,
                             seen_assets,
@@ -1087,7 +1191,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         in_blockquote,
                         &mut quote_blocks,
                         &mut cur_blocks,
-                    );
+                        content_budget,
+                    )?;
                     flush_list(
                         &mut in_list,
                         &mut in_list_item,
@@ -1096,7 +1201,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         in_blockquote,
                         &mut quote_blocks,
                         &mut cur_blocks,
-                    );
+                        content_budget,
+                    )?;
                     if !cur_blocks.is_empty() {
                         let is_leading_opener = !matched_any_fragment
                             && (!allow_leading_continuation
@@ -1110,13 +1216,18 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                     )
                                 }));
                         if !is_leading_opener {
-                            sections.push(ParsedSection {
-                                title: std::mem::take(&mut cur_title),
-                                blocks: std::mem::take(&mut cur_blocks),
-                                is_continuation: cur_is_continuation,
-                                is_lightbox_wrapper: false,
-                                used_html_title_fallback: false,
-                            });
+                            push_section(
+                                &mut sections,
+                                &mut pending_nodes,
+                                content_budget,
+                                ParsedSection {
+                                    title: std::mem::take(&mut cur_title),
+                                    blocks: std::mem::take(&mut cur_blocks),
+                                    is_continuation: cur_is_continuation,
+                                    is_lightbox_wrapper: false,
+                                    used_html_title_fallback: false,
+                                },
+                            )?;
                         }
                     }
                     cur_title = new_title.to_string();
@@ -1127,10 +1238,13 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                 match tag.as_str() {
                     "br" => {
                         if in_cell {
+                            content_budget.add_inlines(1)?;
                             cell_inlines.push(Inline::LineBreak);
                         } else if in_list_item {
+                            content_budget.add_inlines(1)?;
                             list_item_inlines.push(Inline::LineBreak);
                         } else if active_para || active_heading.is_some() {
+                            content_budget.add_inlines(1)?;
                             inlines.push(Inline::LineBreak);
                         }
                     }
@@ -1142,7 +1256,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
-                        );
+                            content_budget,
+                        )?;
                         flush_list(
                             &mut in_list,
                             &mut in_list_item,
@@ -1151,7 +1266,9 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
-                        );
+                            content_budget,
+                        )?;
+                        content_budget.add_blocks(1)?;
                         cur_blocks.push(Block::SceneBreak);
                     }
                     "img" | "image" => {
@@ -1168,6 +1285,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             archive,
                             zip_index,
                             budget,
+                            content_budget,
                             manifest_by_path,
                             assets,
                             seen_assets,
@@ -1191,7 +1309,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     && noteref_depth == 0
                 {
                     if ruby.active {
-                        ruby.push_text(txt);
+                        ruby.push_text(txt, content_budget)?;
                     } else if in_cell {
                         push_styled_text(
                             &mut cell_inlines,
@@ -1200,7 +1318,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             strong_depth,
                             sup_depth,
                             sub_depth,
-                        );
+                            content_budget,
+                        )?;
                     } else if in_list_item {
                         push_styled_text(
                             &mut list_item_inlines,
@@ -1209,7 +1328,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             strong_depth,
                             sup_depth,
                             sub_depth,
-                        );
+                            content_budget,
+                        )?;
                     } else if table_depth == 0 {
                         if !active_para && active_heading.is_none() && !txt.trim().is_empty() {
                             active_para = true;
@@ -1222,7 +1342,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                 strong_depth,
                                 sup_depth,
                                 sub_depth,
-                            );
+                                content_budget,
+                            )?;
                         }
                     }
                 }
@@ -1238,7 +1359,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     && noteref_depth == 0
                 {
                     if ruby.active {
-                        ruby.push_text(&decoded);
+                        ruby.push_text(&decoded, content_budget)?;
                     } else if in_cell {
                         push_styled_text(
                             &mut cell_inlines,
@@ -1247,7 +1368,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             strong_depth,
                             sup_depth,
                             sub_depth,
-                        );
+                            content_budget,
+                        )?;
                     } else if in_list_item {
                         push_styled_text(
                             &mut list_item_inlines,
@@ -1256,7 +1378,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             strong_depth,
                             sup_depth,
                             sub_depth,
-                        );
+                            content_budget,
+                        )?;
                     } else if table_depth == 0 && (active_para || active_heading.is_some()) {
                         push_styled_text(
                             &mut inlines,
@@ -1265,7 +1388,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             strong_depth,
                             sup_depth,
                             sub_depth,
-                        );
+                            content_budget,
+                        )?;
                     }
                 }
             }
@@ -1305,16 +1429,19 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     "td" | "th" if table_depth == 1 => {
                         if in_cell {
                             in_cell = false;
+                            content_budget.add_inlines(1)?;
                             cur_row.push(normalize_inlines(std::mem::take(&mut cell_inlines)));
                         }
                     }
                     "tr" if table_depth == 1 => {
                         if in_cell {
                             in_cell = false;
+                            content_budget.add_inlines(1)?;
                             cur_row.push(normalize_inlines(std::mem::take(&mut cell_inlines)));
                         }
                         let has_text = cur_row.iter().any(|c| !c.is_empty());
                         if has_text {
+                            content_budget.add_blocks(1)?;
                             if cur_row_is_header
                                 && table_headers.is_empty()
                                 && table_rows.is_empty()
@@ -1330,6 +1457,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     "table" => {
                         if table_depth == 1 && (!table_headers.is_empty() || !table_rows.is_empty())
                         {
+                            content_budget.add_blocks(1)?;
                             let target = if in_blockquote {
                                 &mut quote_blocks
                             } else {
@@ -1349,6 +1477,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                 normalize_inlines(std::mem::take(&mut list_item_inlines));
                             strip_leading_list_bullet(&mut cleaned);
                             if !cleaned.is_empty() {
+                                content_budget.add_blocks(1)?;
                                 list_items.push(cleaned);
                             }
                         } else {
@@ -1359,7 +1488,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                 in_blockquote,
                                 &mut quote_blocks,
                                 &mut cur_blocks,
-                            );
+                                content_budget,
+                            )?;
                         }
                     }
                     "ol" | "ul" if table_depth == 0 => {
@@ -1371,7 +1501,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
-                        );
+                            content_budget,
+                        )?;
                     }
                     "p" if table_depth == 0 => {
                         if !in_list_item {
@@ -1382,7 +1513,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                 in_blockquote,
                                 &mut quote_blocks,
                                 &mut cur_blocks,
-                            );
+                                content_budget,
+                            )?;
                         }
                     }
                     "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if table_depth == 0 => {
@@ -1393,7 +1525,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
-                        );
+                            content_budget,
+                        )?;
                     }
                     "blockquote" if table_depth == 0 => {
                         flush_text_block(
@@ -1403,7 +1536,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
-                        );
+                            content_budget,
+                        )?;
                         flush_list(
                             &mut in_list,
                             &mut in_list_item,
@@ -1412,14 +1546,16 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
-                        );
+                            content_budget,
+                        )?;
                         in_blockquote = false;
                         if !quote_blocks.is_empty() {
+                            content_budget.add_blocks(1)?;
                             cur_blocks.push(Block::BlockQuote(std::mem::take(&mut quote_blocks)));
                         }
                     }
                     "rp" if ruby.active => ruby.in_rp = false,
-                    "rt" if ruby.active => ruby.end_rt(),
+                    "rt" if ruby.active => ruby.end_rt(content_budget)?,
                     "ruby" if ruby.active => {
                         let target = if in_cell {
                             &mut cell_inlines
@@ -1428,7 +1564,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         } else {
                             &mut inlines
                         };
-                        ruby.finish_into(target, em_depth, strong_depth, sup_depth, sub_depth);
+                        ruby.finish_into(
+                            target,
+                            em_depth,
+                            strong_depth,
+                            sup_depth,
+                            sub_depth,
+                            content_budget,
+                        )?;
                     }
                     "span" if !ruby.span_stack.is_empty() => {
                         let target = if in_cell {
@@ -1438,7 +1581,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         } else {
                             &mut inlines
                         };
-                        ruby.leave_span(target, em_depth, strong_depth, sup_depth, sub_depth);
+                        ruby.leave_span(
+                            target,
+                            em_depth,
+                            strong_depth,
+                            sup_depth,
+                            sub_depth,
+                            content_budget,
+                        )?;
                     }
                     "em" | "i" => em_depth = em_depth.saturating_sub(1),
                     "strong" | "b" => strong_depth = strong_depth.saturating_sub(1),
@@ -1460,7 +1610,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
-                        );
+                            content_budget,
+                        )?;
                     }
                     if closes_caption && let Some(c) = fig.caption.as_mut() {
                         c.end_block = Some(cur_blocks.len());
@@ -1484,7 +1635,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
-                        );
+                            content_budget,
+                        )?;
                         flush_list(
                             &mut in_list,
                             &mut in_list_item,
@@ -1493,15 +1645,21 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             in_blockquote,
                             &mut quote_blocks,
                             &mut cur_blocks,
-                        );
+                            content_budget,
+                        )?;
                         if !cur_blocks.is_empty() {
-                            sections.push(ParsedSection {
-                                title: std::mem::take(&mut cur_title),
-                                blocks: std::mem::take(&mut cur_blocks),
-                                is_continuation: false,
-                                is_lightbox_wrapper: false,
-                                used_html_title_fallback: false,
-                            });
+                            push_section(
+                                &mut sections,
+                                &mut pending_nodes,
+                                content_budget,
+                                ParsedSection {
+                                    title: std::mem::take(&mut cur_title),
+                                    blocks: std::mem::take(&mut cur_blocks),
+                                    is_continuation: false,
+                                    is_lightbox_wrapper: false,
+                                    used_html_title_fallback: false,
+                                },
+                            )?;
                         }
                         if pg_boilerplate_is_header {
                             after_pg_header = true;
@@ -1526,7 +1684,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
         in_blockquote,
         &mut quote_blocks,
         &mut cur_blocks,
-    );
+        content_budget,
+    )?;
     flush_list(
         &mut in_list,
         &mut in_list_item,
@@ -1535,17 +1694,20 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
         in_blockquote,
         &mut quote_blocks,
         &mut cur_blocks,
-    );
+        content_budget,
+    )?;
 
     // Preserve any unreferenced footnote definitions at chapter end so zero content is silently dropped.
     if footnote_defs.len() > referenced_footnotes.len() {
-        let mut unref: Vec<(&String, &Vec<Inline>)> = footnote_defs
-            .iter()
-            .filter(|(id, _)| !referenced_footnotes.contains(*id))
+        let mut unref: Vec<(String, Vec<Inline>)> = footnote_defs
+            .into_iter()
+            .filter(|(id, _)| !referenced_footnotes.contains(id))
+            .map(|(id, def)| (id, def.inlines))
             .collect();
-        unref.sort_by_key(|(id, _)| id.as_str());
+        unref.sort_by(|(a, _), (b, _)| a.cmp(b));
         for (_, note_inlines) in unref {
-            cur_blocks.push(Block::Paragraph(note_inlines.clone()));
+            content_budget.add_blocks(1)?;
+            cur_blocks.push(Block::Paragraph(note_inlines));
         }
     }
 
@@ -1644,13 +1806,18 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     }
 
     if !cur_blocks.is_empty() || (!cur_title.is_empty() && !after_pg_header) {
-        sections.push(ParsedSection {
-            title: cur_title,
-            blocks: cur_blocks,
-            is_continuation: cur_is_continuation,
-            is_lightbox_wrapper,
-            used_html_title_fallback,
-        });
+        push_section(
+            &mut sections,
+            &mut pending_nodes,
+            content_budget,
+            ParsedSection {
+                title: cur_title,
+                blocks: cur_blocks,
+                is_continuation: cur_is_continuation,
+                is_lightbox_wrapper,
+                used_html_title_fallback,
+            },
+        )?;
     }
 
     Ok((sections, doc_meta))
@@ -1717,14 +1884,19 @@ impl RubyState {
         self.span_stack.push(RubySpanRole::Container);
     }
 
-    fn enter_span(&mut self, role: RubySpanRole) {
+    fn enter_span(
+        &mut self,
+        role: RubySpanRole,
+        content_budget: &mut ImportContentBudget,
+    ) -> Result<(), ImportError> {
         match role {
-            RubySpanRole::Rb => self.start_rb(),
+            RubySpanRole::Rb => self.start_rb(content_budget)?,
             RubySpanRole::Rt => self.start_rt(),
             RubySpanRole::Rp => self.in_rp = true,
             RubySpanRole::Container | RubySpanRole::Other => {}
         }
         self.span_stack.push(role);
+        Ok(())
     }
 
     fn leave_span(
@@ -1734,49 +1906,68 @@ impl RubyState {
         strong_depth: usize,
         sup_depth: usize,
         sub_depth: usize,
-    ) {
+        content_budget: &mut ImportContentBudget,
+    ) -> Result<(), ImportError> {
         let Some(role) = self.span_stack.pop() else {
-            return;
+            return Ok(());
         };
         match role {
             RubySpanRole::Rp => self.in_rp = false,
-            RubySpanRole::Rt => self.end_rt(),
+            RubySpanRole::Rt => self.end_rt(content_budget)?,
             RubySpanRole::Container => {
-                self.finish_into(target, em_depth, strong_depth, sup_depth, sub_depth);
+                self.finish_into(
+                    target,
+                    em_depth,
+                    strong_depth,
+                    sup_depth,
+                    sub_depth,
+                    content_budget,
+                )?;
             }
             RubySpanRole::Rb | RubySpanRole::Other => {}
         }
+        Ok(())
     }
 
-    fn start_rb(&mut self) {
+    fn start_rb(&mut self, content_budget: &mut ImportContentBudget) -> Result<(), ImportError> {
         if !self.rt.is_empty() {
             self.pairs
                 .push((std::mem::take(&mut self.base), std::mem::take(&mut self.rt)));
+            content_budget.check_pending_inlines(self.pairs.len())?;
         }
         self.in_rt = false;
+        Ok(())
     }
 
     fn start_rt(&mut self) {
         self.in_rt = true;
     }
 
-    fn end_rt(&mut self) {
+    fn end_rt(&mut self, content_budget: &mut ImportContentBudget) -> Result<(), ImportError> {
         self.in_rt = false;
         if !self.base.is_empty() || !self.rt.is_empty() {
             self.pairs
                 .push((std::mem::take(&mut self.base), std::mem::take(&mut self.rt)));
+            content_budget.check_pending_inlines(self.pairs.len())?;
         }
+        Ok(())
     }
 
-    fn push_text(&mut self, txt: &str) {
+    fn push_text(
+        &mut self,
+        txt: &str,
+        content_budget: &mut ImportContentBudget,
+    ) -> Result<(), ImportError> {
         if self.in_rp {
-            return;
+            return Ok(());
         }
         if self.in_rt {
             self.rt.push_str(txt);
         } else {
+            content_budget.add_text_words(txt)?;
             self.base.push_str(txt);
         }
+        Ok(())
     }
 
     fn finish_into(
@@ -1786,7 +1977,8 @@ impl RubyState {
         strong_depth: usize,
         sup_depth: usize,
         sub_depth: usize,
-    ) {
+        content_budget: &mut ImportContentBudget,
+    ) -> Result<(), ImportError> {
         if !self.base.is_empty() || !self.rt.is_empty() {
             self.pairs
                 .push((std::mem::take(&mut self.base), std::mem::take(&mut self.rt)));
@@ -1797,18 +1989,31 @@ impl RubyState {
             let base = collapse_ws(&raw_base);
             let annotation = collapse_ws(&raw_rt);
             if !base.is_empty() && !annotation.is_empty() {
+                let mut count = 1usize;
                 let mut node = Inline::Ruby { base, annotation };
                 if em_depth > 0 {
                     node = Inline::Emphasis(vec![node]);
+                    count += 1;
                 }
                 if strong_depth > 0 {
                     node = Inline::Strong(vec![node]);
+                    count += 1;
                 }
+                content_budget.add_inlines(count)?;
                 target.push(node);
             } else if !base.is_empty() {
-                push_styled_text(target, &base, em_depth, strong_depth, sup_depth, sub_depth);
+                push_styled_inlines(
+                    target,
+                    base,
+                    em_depth,
+                    strong_depth,
+                    sup_depth,
+                    sub_depth,
+                    content_budget,
+                )?;
             }
         }
+        Ok(())
     }
 }
 
@@ -1841,6 +2046,7 @@ fn maybe_push_image<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     zip_index: &ZipIndex,
     budget: &mut ZipBudget,
+    content_budget: &mut ImportContentBudget,
     manifest_by_path: &HashMap<String, String>,
     assets: &mut quire_core::model::AssetStore,
     seen_assets: &mut HashMap<String, AssetId>,
@@ -1866,6 +2072,7 @@ fn maybe_push_image<R: Read + std::io::Seek>(
     {
         match decode_data_uri_image(trimmed_src) {
             Some((mime, img_bytes)) => {
+                content_budget.add_blocks(1)?;
                 *data_uri_seq += 1;
                 let ext = mime_to_ext(&mime);
                 let id_str = format!("embedded/data-image-{:04}.{ext}", *data_uri_seq);
@@ -1929,6 +2136,7 @@ fn maybe_push_image<R: Read + std::io::Seek>(
         id
     };
 
+    content_budget.add_blocks(1)?;
     if let Some(link) = active_link_href {
         linked_image_targets.insert(asset_id.clone(), link.to_string());
     }
@@ -1987,22 +2195,49 @@ fn push_styled_text(
     strong_depth: usize,
     sup_depth: usize,
     sub_depth: usize,
-) {
+    content_budget: &mut ImportContentBudget,
+) -> Result<(), ImportError> {
+    content_budget.add_text_words(raw)?;
     let text = collapse_inline_ws(raw);
     if text.is_empty() {
-        return;
+        return Ok(());
     }
+    push_styled_inlines(
+        inlines,
+        text,
+        em_depth,
+        strong_depth,
+        sup_depth,
+        sub_depth,
+        content_budget,
+    )
+}
+
+fn push_styled_inlines(
+    inlines: &mut Vec<Inline>,
+    text: String,
+    em_depth: usize,
+    strong_depth: usize,
+    sup_depth: usize,
+    sub_depth: usize,
+    content_budget: &mut ImportContentBudget,
+) -> Result<(), ImportError> {
     if sup_depth > 0 {
+        content_budget.add_inlines(1)?;
         inlines.push(Inline::Superscript(text));
     } else if sub_depth > 0 {
+        content_budget.add_inlines(1)?;
         inlines.push(Inline::Subscript(text));
     } else if strong_depth > 0 && em_depth > 0 {
+        content_budget.add_inlines(3)?;
         inlines.push(Inline::Strong(vec![Inline::Emphasis(vec![Inline::Text(
             text,
         )])]));
     } else if strong_depth > 0 {
+        content_budget.add_inlines(2)?;
         inlines.push(Inline::Strong(vec![Inline::Text(text)]));
     } else if em_depth > 0 {
+        content_budget.add_inlines(2)?;
         inlines.push(Inline::Emphasis(vec![Inline::Text(text)]));
     } else if let Some(Inline::Text(prev)) = inlines.last_mut() {
         if !(prev.ends_with(' ') && text.starts_with(' ')) {
@@ -2011,8 +2246,10 @@ fn push_styled_text(
             prev.push_str(text.trim_start());
         }
     } else {
+        content_budget.add_inlines(1)?;
         inlines.push(Inline::Text(text));
     }
+    Ok(())
 }
 
 pub(crate) fn push_entity_ref(raw: &str, out: &mut String) {
@@ -2056,6 +2293,7 @@ mod tests {
             &mut archive,
             &zip_index,
             &mut ZipBudget::new(),
+            &mut ImportContentBudget::new(),
             &HashMap::new(),
             &mut quire_core::model::AssetStore::default(),
             &mut HashMap::new(),

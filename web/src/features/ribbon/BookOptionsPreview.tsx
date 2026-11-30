@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react';
 import type {
   LayoutSpec,
   NodeSummary,
@@ -7,8 +6,8 @@ import type {
   TocPreviewEntry,
 } from '@/client/types';
 import styles from '@/components/studio.module.css';
+import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { type MessageKey, useI18n } from '@/i18n';
-import { useStudioSelector } from '@/state/studioStore';
 import { QBadge, QSegmentedControl } from '@/ui';
 
 export type BookPreviewTab = 'chapter' | 'body' | 'toc';
@@ -67,60 +66,8 @@ export function BookOptionsPreview({
   onModeChange: (next: BookPreviewTab) => void;
 }) {
   const { t } = useI18n();
-  const client = useStudioSelector((s) => s.client);
-  const [ornamentEntry, setOrnamentEntry] = useState<{ id: string; url: string } | null>(null);
-  const [titleArtEntry, setTitleArtEntry] = useState<{ id: string; url: string } | null>(null);
-
-  useEffect(() => {
-    const assetId = layout.scene_break_asset;
-    if (!client || !assetId) return;
-    let cancelled = false;
-    let objUrl: string | null = null;
-    client
-      .getAssetBytes(assetId, 'ornaments')
-      .then((bin) => {
-        if (cancelled) return;
-        objUrl = URL.createObjectURL(new Blob([bin.bytes as BlobPart], { type: bin.mime }));
-        setOrnamentEntry({ id: assetId, url: objUrl });
-      })
-      .catch(() => {
-        if (!cancelled) setOrnamentEntry(null);
-      });
-    return () => {
-      cancelled = true;
-      if (objUrl) URL.revokeObjectURL(objUrl);
-    };
-  }, [client, layout.scene_break_asset]);
-
-  useEffect(() => {
-    const assetId = layout.title_page_asset;
-    if (!client || !assetId) return;
-    let cancelled = false;
-    let objUrl: string | null = null;
-    client
-      .getAssetBytes(assetId, 'pages')
-      .then((bin) => {
-        if (cancelled) return;
-        objUrl = URL.createObjectURL(new Blob([bin.bytes as BlobPart], { type: bin.mime }));
-        setTitleArtEntry({ id: assetId, url: objUrl });
-      })
-      .catch(() => {
-        if (!cancelled) setTitleArtEntry(null);
-      });
-    return () => {
-      cancelled = true;
-      if (objUrl) URL.revokeObjectURL(objUrl);
-    };
-  }, [client, layout.title_page_asset]);
-
-  const ornamentUrl =
-    layout.scene_break_asset && ornamentEntry?.id === layout.scene_break_asset
-      ? ornamentEntry.url
-      : null;
-  const titleArtUrl =
-    layout.title_page_asset && titleArtEntry?.id === layout.title_page_asset
-      ? titleArtEntry.url
-      : null;
+  const ornamentUrl = useAssetObjectUrl(layout.scene_break_asset, 'ornaments');
+  const titleArtUrl = useAssetObjectUrl(layout.title_page_asset, 'pages');
 
   const isPageRtl = layout.page_direction === 'rtl';
   const isTextRtl = layout.text_direction === 'rtl';

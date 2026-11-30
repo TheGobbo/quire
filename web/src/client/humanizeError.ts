@@ -169,6 +169,7 @@ function archiveCause(raw: string, t: Translate): string | null {
 
 function importCause(raw: string, t: Translate): string {
   if (/DRM-protected|encryption\.xml/i.test(raw)) return t('errors.importCauseDrm');
+  if (/exceeds import content limit/i.test(raw)) return t('errors.importCauseContentLimit');
   if (/decompressed size limit|size limit/i.test(raw)) return t('errors.importCauseSizeLimit');
   if (/not a valid ZIP\/EPUB|invalid Zip archive|central directory/i.test(raw)) {
     return t('errors.importCauseNotZip');

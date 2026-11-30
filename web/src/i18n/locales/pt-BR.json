@@ -1060,6 +1060,7 @@
   "errors.importCauseCorruptContainer": "O arquivo EPUB está corrompido ou ilegível.",
   "errors.importCauseDrm": "Este EPUB tem proteção DRM. Remova o DRM antes ou use uma cópia sem DRM.",
   "errors.importCauseSizeLimit": "O EPUB ultrapassa o limite máximo de tamanho.",
+  "errors.importCauseContentLimit": "O EPUB tem parágrafos, palavras ou capítulos demais para importar em um único arquivo. Divida-o em EPUBs menores antes.",
   "errors.importCauseMissingPackage": "Falta um contêiner EPUB ou manifesto de pacote (OPF) válido.",
   "errors.importCauseNoChapters": "Ele não contém capítulos legíveis.",
   "errors.importCauseMalformedXml": "Um dos arquivos XML ou HTML internos está malformado.",
