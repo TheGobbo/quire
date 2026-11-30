@@ -101,7 +101,7 @@
   border-color: transparent;
 }
 .btn-danger:hover:not(:disabled):not([aria-disabled='true']) {
-  background: var(--q-danger-fill);
+  background: var(--q-danger-fill, var(--q-danger));
   color: var(--q-ink-on-accent);
 }
 

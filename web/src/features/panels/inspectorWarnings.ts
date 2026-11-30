@@ -171,9 +171,16 @@ export interface EngineWarningSources {
 }
 
 /**
- * Single source of truth for non-image engine warnings across Status Bar, Craft Inspector, and
- * Export Preflight. Deduplicates by localized message and suppresses duplicate `pages_scaled_down`
- * compile warnings once imposition reports its exact scale warning.
+ * Single source of truth for deduplicating non-image engine warnings across Status Bar, Craft
+ * Inspector, and Export Preflight. Deduplicates by localized message and suppresses duplicate
+ * `pages_scaled_down` compile warnings once imposition reports its exact scale warning.
+ *
+ * Surface scopes are intentional:
+ * - `StatusBar` passes core book/compile/impose warnings (oversize uses its dedicated banner and
+ *   `status-oversize` pill; excluded-chapter notes follow only the active tree selection).
+ * - `InspectorDrawer` adds those contextual UI notes via `extra`.
+ * - `ExportPreflightDialog` checks print-export readiness (`diagnostics`, plus `volumeSettings` and
+ *   `imposedOutput` only for Imposed Sheets; import-only structure warnings are omitted).
  */
 export function collectEngineWarnings(
   sources: EngineWarningSources,
@@ -310,6 +317,9 @@ export function imageWarningHint(
       : t('images.dpiHintLowFixed');
   }
   if (img.severity === 'critical') {
+    if (img.cap_to_natural_size && img.width_px != null && img.width_px < 60) {
+      return t('images.dpiHintCriticalTiny');
+    }
     return t('images.dpiHintCritical');
   }
   const requestedWidth = opts?.widthPercent ?? img.width_percent;

@@ -716,6 +716,11 @@ describe('createStudioStore (Zustand)', () => {
     expect(direct.store.getState().downloadOpenedFromStudio).toBe(false);
     direct.store.getState().setRoute('download');
     expect(direct.store.getState().downloadOpenedFromStudio).toBe(true);
+    direct.store.getState().syncRouteFromLocation('/studio');
+    expect(direct.store.getState().downloadOpenedFromStudio).toBe(false);
+    // Browser Forward from Studio back to /download preserves "Back to Studio".
+    direct.store.getState().syncRouteFromLocation('/download');
+    expect(direct.store.getState().downloadOpenedFromStudio).toBe(true);
     direct.store.getState().setRoute('studio');
     expect(direct.store.getState().downloadOpenedFromStudio).toBe(false);
     direct.dispose();

@@ -154,6 +154,11 @@ describe('semantic token contrast invariants (WCAG AA >= 4.5:1)', () => {
         const ratio = contrastRatio(onAccent, color(fill));
         expect(ratio, `${themeName}: --q-ink-on-accent on ${fill} (${tokens[fill]})`).toBeGreaterThanOrEqual(4.5);
       }
+      const paperRatio = contrastRatio(color('--q-ink-on-paper-muted'), color('--q-bg-paper'));
+      expect(
+        paperRatio,
+        `${themeName}: --q-ink-on-paper-muted on --q-bg-paper`,
+      ).toBeGreaterThanOrEqual(4.5);
     });
 
     it(`${themeName} semantic foregrounds clear 4.5:1 on opaque, subtle-tinted, and stacked-tint surfaces`, () => {

@@ -62,9 +62,19 @@ export function parseOversizeError(raw: string): OversizeDetails | null {
 function stripToolHints(raw: string, t: Translate): string {
   return raw
     .replace(/;\s*(?:run|call)\s+[a-z]+_[a-z_]+[^;]*$/i, '')
+    .replace(/\bimage\s+width_percent\b/gi, t('images.widthPercent'))
+    .replace(/\bwidth_percent\b/g, t('images.widthPercent'))
+    .replace(/\bvolume title\b/gi, t('errors.field.volumeTitle'))
+    .replace(/\btarget_pages\b/g, t('errors.field.targetPages'))
     .replace(/\bleading_pt\b/g, t('errors.field.leading'))
+    .replace(/\bmax_leading_delta_pt\b/g, t('inspector.maxLeading'))
+    .replace(/\bmax_tracking_em\b/g, t('inspector.maxTracking'))
     .replace(/\bfont_size_pt\b/g, t('errors.field.fontSize'))
     .replace(/\bindent_em\b/g, t('errors.field.indent'))
+    .replace(/\bchapter_top_space_mm\b/g, t('typeset.chapterTopSpace'))
+    .replace(/\bpaper_caliper_mm\b/g, t('impose.caliper'))
+    .replace(/\bcreep_mm\b/g, t('impose.creep'))
+    .replace(/\bsheets_per_signature\b/g, t('impose.sheetsPerSig'))
     .replace(/\bmargin_inner_mm\b/g, t('inspector.actInnerMargin'))
     .replace(/\bmargin_outer_mm\b/g, t('errors.field.marginOuter'))
     .replace(/\bmargin_top_mm\b/g, t('errors.field.marginTop'))
@@ -83,6 +93,37 @@ function stripToolHints(raw: string, t: Translate): string {
     .replace(/\bsewing_marks\.tape_width_mm\b/g, t('impose.sewingTape'))
     .replace(/\bsignature_index\b/g, t('errors.field.signatureIndex'))
     .trim();
+}
+
+const VALUE_BETWEEN_RE =
+  /^(.+?)\s+must be between\s+([^\s]+)\s+and\s+([^\s(]+)(?:\s+(mm|pt|em|%|characters|pages|sheets|lines|px|stations))?(?:\s*\(got [^)]+\))?\.?$/i;
+
+function localizeRangeUnit(unit: string, t: Translate): string {
+  switch (unit.toLowerCase()) {
+    case 'characters':
+      return t('errors.field.characters');
+    case 'pages':
+      return t('errors.field.pages');
+    case 'sheets':
+      return t('errors.field.sheets');
+    case 'lines':
+      return t('errors.field.lines');
+    case 'stations':
+      return t('errors.field.stations');
+    default:
+      return unit;
+  }
+}
+
+function formatRangeValidation(raw: string, t: Translate): string | null {
+  const m = VALUE_BETWEEN_RE.exec(raw.trim());
+  if (!m) return null;
+  const field = stripToolHints(m[1], t);
+  if (!field) return null;
+  const min = m[2];
+  const max = m[4] ? `${m[3]} ${localizeRangeUnit(m[4], t)}` : m[3];
+  const cappedField = field.charAt(0).toUpperCase() + field.slice(1);
+  return t('errors.valueBetween', { field: cappedField, min, max });
 }
 
 function sentence(text: string): string {
@@ -107,6 +148,9 @@ function archiveCause(raw: string, t: Translate): string | null {
   if (/size limit/i.test(raw)) return t('errors.archiveCauseSizeLimit');
   if (/unsafe or disallowed archive entry path/i.test(raw)) {
     return t('errors.archiveCauseUnsafePath');
+  }
+  if (/invalid embedded PDF|not a valid PDF|encrypted or password-protected/i.test(raw)) {
+    return t('errors.archiveCauseCorruptPdf');
   }
   if (STRUCTURE_VALIDATION_RE.test(raw)) {
     return t('errors.archiveCauseInvalidStructure');
@@ -169,8 +213,14 @@ export function humanizeError(raw: string, t: Translate): HumanError {
     message,
   });
 
-  if (/maximum active MCP sessions|HTTP 503|too many active|server busy/i.test(raw)) {
+  if (/too many concurrent connections/i.test(raw)) {
+    return generic(t('errors.tooManyConnections'));
+  }
+  if (/maximum active MCP sessions|too many active|server busy/i.test(raw)) {
     return generic(t('errors.serverBusy'));
+  }
+  if (/HTTP 503/i.test(raw)) {
+    return generic(t('errors.tooManyConnections'));
   }
   if (/no project loaded/i.test(raw)) return generic(t('errors.noProject'));
   let m = /physical volume (\d+) not found/i.exec(raw);
@@ -246,11 +296,15 @@ export function humanizeError(raw: string, t: Translate): HumanError {
   if (/Failed to reach Local Native server|Failed to fetch|NetworkError/i.test(raw)) {
     return generic(t('errors.serverUnreachable'));
   }
+  const rangeMessage = formatRangeValidation(raw, t);
+  if (rangeMessage) {
+    return generic(rangeMessage);
+  }
   if (STRUCTURE_VALIDATION_RE.test(raw)) {
-    return generic(t('errors.archiveCauseInvalidStructure'));
+    return generic(t('errors.invalidStructure'));
   }
   if (SETTINGS_VALIDATION_RE.test(raw)) {
-    return generic(t('errors.archiveCauseInvalidSettings'));
+    return generic(t('errors.invalidSettings'));
   }
   const fallback = sentence(stripToolHints(raw, t));
   return fallback ? generic(fallback, false) : generic(t('errors.unknown'), true);

@@ -97,8 +97,11 @@ impl QuireSession {
                 vol.layout.drop_cap.normalize_keys();
             }
             if let ProjectSource::PreTypesetPdf(ref mut pdf) = project.source {
-                let inspected =
-                    inspect_pdf(&pdf.bytes, Some(&pdf.title)).map_err(SessionError::PdfImport)?;
+                let inspected = inspect_pdf(&pdf.bytes, Some(&pdf.title)).map_err(|e| {
+                    SessionError::Archive(ArchiveError::InvalidProject(format!(
+                        "invalid embedded PDF: {e}"
+                    )))
+                })?;
                 pdf.info = inspected.info;
                 pdf.import_warnings = inspected.warnings;
                 if let Some(vol) = project.volumes.first()

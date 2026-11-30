@@ -2080,8 +2080,9 @@
   display: inline-flex;
 }
 
+/* Use muted ink rather than opacity fade so excluded icons keep WCAG contrast. */
 .treeLeafIconExcluded {
-  opacity: 0.5;
+  color: var(--q-ink-muted);
 }
 
 /* Strike rather than fading so excluded word counts keep WCAG AA contrast. */

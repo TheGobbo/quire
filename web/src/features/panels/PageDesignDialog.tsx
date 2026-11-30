@@ -79,8 +79,8 @@ function PageArtworkPreview({
         style={{
           width: Math.round(168 * ratio * 1.3),
           aspectRatio: `${trimW} / ${trimH}`,
-          background: '#fbf8f1',
-          border: '1px solid #c9bfb0',
+          background: 'var(--q-bg-paper)',
+          border: '1px solid var(--q-border-strong)',
           borderRadius: 3,
           overflow: 'hidden',
           display: 'flex',
@@ -96,7 +96,7 @@ function PageArtworkPreview({
             style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
           />
         ) : (
-          <span style={{ fontSize: 'var(--q-text-xs)', color: '#61584d' }}>
+          <span style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-on-paper-muted)' }}>
             {t('common.loading')}
           </span>
         )}

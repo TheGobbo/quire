@@ -137,7 +137,8 @@ export function createUiSlice(
       const next: AppRoute = isDownloadPathname(pathname) ? 'download' : 'studio';
       set((s) => ({
         route: next,
-        downloadOpenedFromStudio: next === 'download' ? s.downloadOpenedFromStudio : false,
+        downloadOpenedFromStudio:
+          next === 'download' ? s.route === 'studio' || s.downloadOpenedFromStudio : false,
       }));
     },
 

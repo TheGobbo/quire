@@ -263,6 +263,20 @@ describe('inspectorWarnings', () => {
         expectKey: (tr) => tr('images.dpiHintCritical'),
       },
       {
+        name: '< 150 DPI critical tiny inline image (< 60 px hitting 10 mm floor)',
+        diag: makeTestImageDiagnostic({
+          role: 'illustration',
+          placement: 'inline',
+          severity: 'critical',
+          effective_dpi: 48,
+          width_px: 24,
+          height_px: 24,
+          cap_to_natural_size: true,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('images.dpiHintCriticalTiny'),
+      },
+      {
         name: '< 150 DPI critical full-page plate',
         diag: makeTestImageDiagnostic({
           role: 'illustration',

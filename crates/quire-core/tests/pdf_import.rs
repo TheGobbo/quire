@@ -917,10 +917,17 @@ fn pdf_import_qa_regressions_cover_utf8_dangling_refs_trimbox_annots_pdfdoc_deep
         zw.finish().unwrap();
     }
     let mut s_tamper = QuireSession::new();
-    assert!(matches!(
-        s_tamper.load_project_archive(&bad_archive),
-        Err(SessionError::PdfImport(ImposeError::NotAPdf))
-    ));
+    let tamper_err = s_tamper
+        .load_project_archive(&bad_archive)
+        .expect_err("corrupt embedded source.pdf in .quire archive must fail");
+    assert!(
+        matches!(
+            tamper_err,
+            SessionError::Archive(quire_core::archive::ArchiveError::InvalidProject(ref msg))
+                if msg.contains("invalid embedded PDF")
+        ),
+        "expected Archive(InvalidProject) for corrupt embedded source.pdf, got: {tamper_err:?}"
+    );
 }
 
 /// A PDF source is its own compiled book, so a signature edit reports the exact replanned

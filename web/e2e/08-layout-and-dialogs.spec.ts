@@ -372,12 +372,12 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(pageDesign.getByTestId('dialog-dirty-guard')).toBeVisible();
 
     // The guard bar reads and fits in Light and Dark at desktop and compact sizes.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     for (const theme of ['light', 'dark'] as const) {
       await page.evaluate((t) => {
         document.documentElement.dataset.theme = t;
       }, theme);
-      // Let color transitions finish so the audit reads the theme's final colors.
-      await page.waitForTimeout(400);
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
       for (const size of [
         { width: 1366, height: 768 },
         { width: 1024, height: 768 },
@@ -394,6 +394,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.evaluate(() => {
       document.documentElement.dataset.theme = 'light';
     });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.setViewportSize({ width: 1366, height: 860 });
 
     await page.keyboard.press('Escape');
@@ -557,13 +558,16 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
   test('workspace, inspector, Smart Typography, and craft dialogs keep WCAG AA contrast in Light and Dark themes', async ({
     page,
   }) => {
+    // Reduced motion zeroes color transitions (global.css) so theme audits never need fixed sleeps.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     const expectZeroContrast = async (where: string) => {
       for (const theme of ['light', 'dark'] as const) {
         await page.evaluate((t) => {
           document.documentElement.dataset.theme = t;
         }, theme);
-        // Let color transitions finish so the audit reads the theme's final colors.
-        await page.waitForTimeout(400);
+        await page.evaluate(
+          () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+        );
         const audit = await auditLayout(page);
         expect(audit.contrastIssues, `${where} (${theme}): contrast`).toEqual([]);
       }

@@ -26,6 +26,7 @@ const STARTER_THEME_CSS = `/* Quire Custom Theme Starter
   --q-accent: #83291d;
   --q-accent-fill: #83291d;
   --q-accent-fill-hover: #6d2016;
+  /* --q-danger-fill: #9b1c13; */
 
   /* Surfaces */
   /* --q-bg-canvas: #f3efe7; */
@@ -37,6 +38,7 @@ const STARTER_THEME_CSS = `/* Quire Custom Theme Starter
   --q-accent: #f6a27e;
   --q-accent-fill: #ad4129;
   --q-accent-fill-hover: #bc4b32;
+  /* --q-danger-fill: #b42b22; */
 }
 `;
 

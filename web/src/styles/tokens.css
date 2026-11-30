@@ -27,6 +27,8 @@
   --q-ink-secondary: #4a4239;
   --q-ink-muted: #61584d;
   --q-ink-on-accent: #fffdf8;
+  /* Muted ink rendered over simulated cream paper (`--q-bg-paper`) in both themes. */
+  --q-ink-on-paper-muted: #61584d;
   --q-disabled-opacity: 0.46;
 
   /* Borders */
@@ -128,6 +130,7 @@
   --q-ink-secondary: #d4cabd;
   --q-ink-muted: #b7ab9b;
   --q-ink-on-accent: #fffaf3;
+  --q-ink-on-paper-muted: #61584d;
   --q-disabled-opacity: 0.46;
 
   /* Borders */

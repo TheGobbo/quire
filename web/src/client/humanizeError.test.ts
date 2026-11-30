@@ -81,6 +81,12 @@ describe('humanizeError', () => {
       enCause: 'exceeds the maximum allowed size',
       ptCause: 'ultrapassa o tamanho máximo permitido',
     },
+    {
+      name: 'corrupt embedded source.pdf',
+      raw: "project archive failed: invalid project data: invalid embedded PDF: file 'Book' is not a valid PDF document",
+      enCause: 'embedded PDF is damaged or unreadable',
+      ptCause: 'PDF embutido está danificado ou ilegível',
+    },
   ];
 
   for (const tc of archiveCases) {
@@ -100,18 +106,43 @@ describe('humanizeError', () => {
     });
   }
 
-  it('translates standalone live-edit validation errors without misframing them as .quire files', () => {
+  it('translates standalone live-edit validation errors with full subject, field, and range without .quire framing', () => {
+    const structEn = humanizeError('duplicate node_id 7 in member_ids', en.t);
+    expect(structEn.localized).toBe(true);
+    expect(structEn.message).toBe(
+      'The book structure contains duplicate or invalid chapter or book references.',
+    );
+    expect(structEn.message).not.toContain('.quire');
+
     const structPt = humanizeError('duplicate node_id 7 in member_ids', pt.t);
     expect(structPt.localized).toBe(true);
-    expect(structPt.message).toContain('referências duplicadas ou inválidas');
+    expect(structPt.message).toContain('A estrutura do livro contém referências duplicadas ou inválidas');
     expect(structPt.message).not.toContain('.quire');
     expectCleanPtBr(structPt.message);
 
+    const trimEn = humanizeError('trim_width_mm must be between 50 and 500 mm (got 10)', en.t);
+    expect(trimEn.localized).toBe(true);
+    expect(trimEn.message).toBe('Trim width must be between 50 and 500 mm.');
+
     const trimPt = humanizeError('trim_width_mm must be between 50 and 500 mm (got 10)', pt.t);
     expect(trimPt.localized).toBe(true);
-    expect(trimPt.message).toContain('configurações de página ou imposição estão fora dos limites');
+    expect(trimPt.message).toBe('Largura do formato deve ficar entre 50 e 500 mm.');
     expect(trimPt.message).not.toContain('.quire');
     expectCleanPtBr(trimPt.message);
+
+    const titlePt = humanizeError('volume title must be between 1 and 300 characters', pt.t);
+    expect(titlePt.message).toBe('Título do livro deve ficar entre 1 e 300 caracteres.');
+    expectCleanPtBr(titlePt.message);
+
+    const targetEn = humanizeError('target_pages must be between 24 and 1200', en.t);
+    expect(targetEn.message).toBe('Target pages per book must be between 24 and 1200.');
+
+    const imgWidthPt = humanizeError('image width_percent must be between 5 and 100', pt.t);
+    expect(imgWidthPt.message).toBe('Largura % deve ficar entre 5 e 100.');
+
+    const marginEn = humanizeError('horizontal margins exceed trim_width_mm', en.t);
+    expect(marginEn.message).toBe('One or more layout or imposition settings are out of range.');
+    expect(marginEn.message).not.toContain('Its ');
   });
 
   it('translates corrupt EPUB tails without leaking raw Rust parser errors in pt-BR', () => {
@@ -186,6 +217,18 @@ describe('humanizeError', () => {
       'O Quire já atingiu o limite de livros abertos ao mesmo tempo. Feche uma janela ou aba sem uso e tente novamente.',
     );
     expectCleanPtBr(resPt.message);
+
+    const connEn = humanizeError('HTTP 503: Too many concurrent connections', en.t);
+    expect(connEn.message).toBe(
+      'Quire is handling too many requests right now. Wait a moment and try again.',
+    );
+    expect(connEn.message).not.toContain('open books');
+
+    const connPt = humanizeError('HTTP 503: Too many concurrent connections', pt.t);
+    expect(connPt.message).toBe(
+      'O Quire está atendendo muitas solicitações no momento. Aguarde um instante e tente novamente.',
+    );
+    expectCleanPtBr(connPt.message);
   });
 
   it('localizes field names in humanizeWarningText for pt-BR', () => {
