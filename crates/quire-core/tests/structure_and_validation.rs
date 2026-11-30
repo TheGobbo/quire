@@ -907,3 +907,75 @@ fn source_rotation_is_ignored_for_typeset_epub_volumes() {
     assert_eq!(imposed.scale_factor, upright.scale_factor);
     assert_eq!(imposed.pdf_bytes.len(), upright.pdf_bytes.len());
 }
+
+#[test]
+fn core_validation_formats_extreme_floats_compactly() {
+    use quire_core::impose::{ImpositionPreviewQuery, ImpositionSpec, preview_imposition};
+    use quire_core::model::{ImageSpec, LayoutSpec};
+
+    let assert_compact = |err: String, expected_token: &str| {
+        assert!(
+            err.contains(expected_token),
+            "expected compact token {expected_token:?} in: {err}"
+        );
+        assert!(
+            !err.contains("00000000000000000000"),
+            "validation error expanded huge float: {err}"
+        );
+        assert!(
+            err.len() <= 140,
+            "validation error too long ({}): {err}",
+            err.len()
+        );
+    };
+
+    let layout = LayoutSpec {
+        trim_width_mm: 1e308,
+        ..Default::default()
+    };
+    assert_compact(layout.validate(None, None).unwrap_err(), "1e308");
+
+    let layout_nan = LayoutSpec {
+        font_size_pt: f64::NAN,
+        ..Default::default()
+    };
+    assert_compact(layout_nan.validate(None, None).unwrap_err(), "NaN");
+
+    let layout_inf = LayoutSpec {
+        margin_inner_mm: f64::NEG_INFINITY,
+        ..Default::default()
+    };
+    assert_compact(layout_inf.validate(None, None).unwrap_err(), "-inf");
+
+    let img = ImageSpec {
+        width_percent: 1e308,
+        ..Default::default()
+    };
+    assert_compact(img.validate().unwrap_err(), "1e308");
+
+    let img_contrast = ImageSpec {
+        contrast: 1e-6,
+        ..Default::default()
+    };
+    assert_compact(img_contrast.validate().unwrap_err(), "1e-6");
+
+    let imp = ImpositionSpec {
+        sheet_width_mm: 1e308,
+        ..Default::default()
+    };
+    assert_compact(imp.validate().unwrap_err(), "1e308");
+
+    let mut imp_sm = ImpositionSpec::default();
+    imp_sm.sewing_marks.margin_mm = 1e308;
+    assert_compact(imp_sm.validate().unwrap_err(), "1e308");
+
+    let preview_err = preview_imposition(
+        &ImpositionSpec::default(),
+        &ImpositionPreviewQuery {
+            source_page_w_mm: Some(1e308),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert_compact(preview_err, "1e308");
+}

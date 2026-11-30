@@ -20,7 +20,7 @@ use quire_core::command::{
 };
 use quire_core::error::{SessionError, StructuredError, format_error_chain};
 use quire_core::importer::ImporterRegistry;
-use quire_core::model::{NodeId, QUIRE_VERSION};
+use quire_core::model::{NodeId, QUIRE_VERSION, format_f64_compact};
 use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch};
 use quire_core::typeset::PreviewFormat;
 use quire_import_epub::EpubImporter;
@@ -263,10 +263,9 @@ struct ProjectArchiveMcpArgs {
     filename: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum BookshelfAction {
-    #[default]
     List,
     Save,
     Open,
@@ -276,7 +275,6 @@ enum BookshelfAction {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct BookshelfMcpArgs {
-    #[serde(default)]
     action: BookshelfAction,
     /// Stable project slug (1..=80 ASCII alphanumeric, `-`, `_`, not starting with `-`; defaults to active bookshelf project or slug of book title on save).
     #[serde(default)]
@@ -289,10 +287,9 @@ struct BookshelfMcpArgs {
     checkpoint: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum LocalAssetsAction {
-    #[default]
     List,
     RegisterFont,
     RegisterAsset,
@@ -322,7 +319,6 @@ impl LocalAssetsCategory {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct LocalAssetsMcpArgs {
-    #[serde(default)]
     action: LocalAssetsAction,
     #[serde(default)]
     category: Option<LocalAssetsCategory>,
@@ -480,10 +476,9 @@ impl McpServer {
                     None | Some(Value::Null) => json!({}),
                     Some(v) if v.is_object() => v.clone(),
                     Some(_) => {
-                        let se = SessionError::InvalidInput(
-                            "invalid 'arguments': expected JSON object".into(),
-                        )
-                        .to_structured();
+                        let se =
+                            SessionError::InvalidInput("arguments must be a JSON object".into())
+                                .to_structured();
                         return Some(json_rpc_ok(
                             id,
                             json!({
@@ -1540,8 +1535,721 @@ fn to_json<T: serde::Serialize>(val: T) -> Result<Value, McpToolError> {
     serde_json::to_value(val).map_err(|e| McpToolError::from(e.to_string()))
 }
 
-fn parse_args<T: serde::de::DeserializeOwned>(args: &Value) -> Result<T, McpToolError> {
-    serde_json::from_value(args.clone()).map_err(|e| McpToolError::invalid_input(e.to_string()))
+fn parse_args<T: serde::de::DeserializeOwned + JsonSchema>(
+    args: &Value,
+) -> Result<T, McpToolError> {
+    if !args.is_object() {
+        return Err(McpToolError::invalid_input(
+            "arguments must be a JSON object",
+        ));
+    }
+    let schema = schema_for_validation::<T>();
+    validate_json_against_schema(args, &schema, "").map_err(McpToolError::invalid_input)?;
+    serde_json::from_value(args.clone())
+        .map_err(|e| McpToolError::invalid_input(sanitize_serde_error(&e.to_string())))
+}
+
+fn join_arg_path(base: &str, segment: &str) -> String {
+    if base.is_empty() {
+        segment.to_string()
+    } else {
+        format!("{base}.{segment}")
+    }
+}
+
+fn format_arg_error(path: &str, detail: &str) -> String {
+    if path.is_empty() {
+        format!("invalid arguments: {detail}")
+    } else {
+        format!("invalid argument '{path}': {detail}")
+    }
+}
+
+fn format_json_number_compact(num: &serde_json::Number) -> String {
+    if let Some(u) = num.as_u64() {
+        u.to_string()
+    } else if let Some(i) = num.as_i64() {
+        i.to_string()
+    } else if let Some(f) = num.as_f64() {
+        format_f64_compact(f)
+    } else {
+        num.to_string()
+    }
+}
+
+fn format_json_scalar_compact(val: &Value) -> String {
+    match val {
+        Value::Null => "null".to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => format_json_number_compact(n),
+        Value::String(s) => {
+            const MAX_LEN: usize = 48;
+            if s.chars().count() > MAX_LEN {
+                let prefix: String = s.chars().take(MAX_LEN).collect();
+                format!("\"{prefix}...\"")
+            } else {
+                serde_json::to_string(s).unwrap_or_else(|_| format!("\"{s}\""))
+            }
+        }
+        Value::Array(_) => "array".to_string(),
+        Value::Object(_) => "object".to_string(),
+    }
+}
+
+fn describe_json_value_type(val: &Value, include_number_value: bool) -> String {
+    match val {
+        Value::Null => "null".to_string(),
+        Value::Bool(_) => "boolean".to_string(),
+        Value::Number(n) => {
+            if n.is_i64() || n.is_u64() {
+                "integer".to_string()
+            } else if include_number_value {
+                format!("number ({})", format_json_number_compact(n))
+            } else {
+                "number".to_string()
+            }
+        }
+        Value::String(_) => "string".to_string(),
+        Value::Array(_) => "array".to_string(),
+        Value::Object(_) => "object".to_string(),
+    }
+}
+
+fn format_expected_types(allowed: &[&str]) -> String {
+    let non_null: Vec<&str> = allowed.iter().copied().filter(|&t| t != "null").collect();
+    if non_null.is_empty() {
+        "null".to_string()
+    } else {
+        non_null.join(" or ")
+    }
+}
+
+fn json_matches_type(val: &Value, ty: &str) -> bool {
+    match ty {
+        "null" => val.is_null(),
+        "boolean" => val.is_boolean(),
+        "integer" => matches!(val, Value::Number(n) if n.is_i64() || n.is_u64()),
+        "number" => val.is_number(),
+        "string" => val.is_string(),
+        "array" => val.is_array(),
+        "object" => val.is_object(),
+        _ => true,
+    }
+}
+
+fn compare_json_numbers(
+    a: &serde_json::Number,
+    b: &serde_json::Number,
+) -> Option<std::cmp::Ordering> {
+    if let (Some(au), Some(bu)) = (a.as_u64(), b.as_u64()) {
+        return Some(au.cmp(&bu));
+    }
+    if let (Some(ai), Some(bi)) = (a.as_i64(), b.as_i64()) {
+        return Some(ai.cmp(&bi));
+    }
+    if a.is_i64() && !a.is_u64() && b.is_u64() {
+        return Some(std::cmp::Ordering::Less);
+    }
+    if a.is_u64() && b.is_i64() && !b.is_u64() {
+        return Some(std::cmp::Ordering::Greater);
+    }
+    let af = a.as_f64()?;
+    let bf = b.as_f64()?;
+    af.partial_cmp(&bf)
+}
+
+fn validate_number_bounds(
+    num: &serde_json::Number,
+    schema_obj: &Map<String, Value>,
+    path: &str,
+) -> Result<(), String> {
+    let min_num = schema_obj.get("minimum").and_then(Value::as_number);
+    let max_num = schema_obj.get("maximum").and_then(Value::as_number);
+    let below_min = min_num.is_some_and(|lo| {
+        compare_json_numbers(num, lo).is_none_or(|ord| ord == std::cmp::Ordering::Less)
+    });
+    let above_max = max_num.is_some_and(|hi| {
+        compare_json_numbers(num, hi).is_none_or(|ord| ord == std::cmp::Ordering::Greater)
+    });
+    if below_min || above_max {
+        let got = format_json_number_compact(num);
+        let detail = match (min_num, max_num) {
+            (Some(lo), Some(hi)) => format!(
+                "must be between {} and {} (got {got})",
+                format_json_number_compact(lo),
+                format_json_number_compact(hi)
+            ),
+            (Some(lo), None) => format!(
+                "must be at least {} (got {got})",
+                format_json_number_compact(lo)
+            ),
+            (None, Some(hi)) => format!(
+                "must be at most {} (got {got})",
+                format_json_number_compact(hi)
+            ),
+            (None, None) => format!("out of range (got {got})"),
+        };
+        return Err(format_arg_error(path, &detail));
+    }
+
+    if let Some(ex_lo) = schema_obj
+        .get("exclusiveMinimum")
+        .and_then(Value::as_number)
+        && compare_json_numbers(num, ex_lo).is_none_or(|ord| ord != std::cmp::Ordering::Greater)
+    {
+        return Err(format_arg_error(
+            path,
+            &format!(
+                "must be greater than {} (got {})",
+                format_json_number_compact(ex_lo),
+                format_json_number_compact(num)
+            ),
+        ));
+    }
+    if let Some(ex_hi) = schema_obj
+        .get("exclusiveMaximum")
+        .and_then(Value::as_number)
+        && compare_json_numbers(num, ex_hi).is_none_or(|ord| ord != std::cmp::Ordering::Less)
+    {
+        return Err(format_arg_error(
+            path,
+            &format!(
+                "must be less than {} (got {})",
+                format_json_number_compact(ex_hi),
+                format_json_number_compact(num)
+            ),
+        ));
+    }
+
+    if let Some(fmt) = schema_obj.get("format").and_then(Value::as_str) {
+        let fmt_max: Option<u64> = match fmt {
+            "uint8" => Some(u64::from(u8::MAX)),
+            "uint16" => Some(u64::from(u16::MAX)),
+            "uint32" => Some(u64::from(u32::MAX)),
+            "uint" => Some(usize::MAX as u64),
+            _ => None,
+        };
+        if let Some(hi) = fmt_max
+            && num.as_u64().is_none_or(|v| v > hi)
+        {
+            let got = format_json_number_compact(num);
+            let lo_str = min_num
+                .map(format_json_number_compact)
+                .unwrap_or_else(|| "0".to_string());
+            return Err(format_arg_error(
+                path,
+                &format!("must be between {lo_str} and {hi} (got {got})"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn match_pattern_property<'a>(
+    key: &str,
+    pat_props: &'a Map<String, Value>,
+    reject_unmatched: bool,
+    child_path: &str,
+) -> Result<Option<&'a Value>, String> {
+    for (pattern, subschema) in pat_props {
+        let matched = match pattern.as_str() {
+            "^[0-9]+$" | r"^\d+$" => {
+                if !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit()) {
+                    if key.parse::<u32>().is_err() {
+                        return Err(format_arg_error(child_path, "integer key out of range"));
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            "^-?[0-9]+$" => {
+                let digits = key.strip_prefix('-').unwrap_or(key);
+                !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+            }
+            "^.$" => key.chars().count() == 1,
+            _ => true,
+        };
+        if matched {
+            return Ok(Some(subschema));
+        }
+    }
+    if reject_unmatched {
+        if pat_props.contains_key("^[0-9]+$") || pat_props.contains_key(r"^\d+$") {
+            return Err(format_arg_error(
+                child_path,
+                "key must be a non-negative integer",
+            ));
+        }
+        if pat_props.contains_key("^.$") {
+            return Err(format_arg_error(
+                child_path,
+                "key must be a single character",
+            ));
+        }
+    }
+    Ok(None)
+}
+
+fn validate_property_name(
+    key: &str,
+    prop_names: &Map<String, Value>,
+    child_path: &str,
+) -> Result<(), String> {
+    let char_len = key.chars().count() as u64;
+    let min_len = prop_names.get("minLength").and_then(Value::as_u64);
+    let max_len = prop_names.get("maxLength").and_then(Value::as_u64);
+    if let (Some(1), Some(1)) = (min_len, max_len)
+        && char_len != 1
+    {
+        return Err(format_arg_error(
+            child_path,
+            "key must be a single character",
+        ));
+    }
+    if let Some(lo) = min_len
+        && char_len < lo
+    {
+        return Err(format_arg_error(
+            child_path,
+            &format!("key must be at least {lo} character(s)"),
+        ));
+    }
+    if let Some(hi) = max_len
+        && char_len > hi
+    {
+        return Err(format_arg_error(
+            child_path,
+            &format!("key must be at most {hi} character(s)"),
+        ));
+    }
+    Ok(())
+}
+
+fn extract_tagged_object_variants(variants: &[Value]) -> Option<(&str, Vec<(&str, &Value)>)> {
+    let objects: Vec<&Map<String, Value>> = variants
+        .iter()
+        .map(Value::as_object)
+        .collect::<Option<Vec<_>>>()?;
+    if objects.is_empty()
+        || objects.iter().any(|o| {
+            o.get("type").and_then(Value::as_str) != Some("object")
+                || !o.get("properties").is_some_and(Value::is_object)
+        })
+    {
+        return None;
+    }
+
+    let first_props = objects[0].get("properties")?.as_object()?;
+    let tag_key = first_props.keys().find(|k| {
+        objects.iter().all(|o| {
+            o.get("properties")
+                .and_then(Value::as_object)
+                .and_then(|p| p.get(*k))
+                .and_then(Value::as_object)
+                .is_some_and(|prop| {
+                    prop.get("type").and_then(Value::as_str) == Some("string")
+                        && prop
+                            .get("enum")
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| a.len() == 1 && a[0].is_string())
+                })
+        })
+    })?;
+
+    let mut out = Vec::with_capacity(variants.len());
+    for (variant, obj) in variants.iter().zip(objects.iter()) {
+        let tag_val = obj
+            .get("properties")?
+            .as_object()?
+            .get(tag_key)?
+            .get("enum")?
+            .as_array()?
+            .first()?
+            .as_str()?;
+        out.push((tag_val, variant));
+    }
+    Some((tag_key.as_str(), out))
+}
+
+fn validate_json_against_schema(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
+    let Some(schema_obj) = schema.as_object() else {
+        return Ok(());
+    };
+
+    // Unwrap nullable 2-branch `anyOf` (retained in validation mode for `Option<tagged oneOf>`).
+    if let Some(Value::Array(branches)) = schema_obj.get("anyOf")
+        && branches.len() == 2
+    {
+        let is_null_branch = |v: &Value| {
+            v.as_object().is_some_and(|o| {
+                o.len() == 1 && o.get("type").and_then(Value::as_str) == Some("null")
+            })
+        };
+        let inner = if is_null_branch(&branches[0]) {
+            Some(&branches[1])
+        } else if is_null_branch(&branches[1]) {
+            Some(&branches[0])
+        } else {
+            None
+        };
+        if let Some(inner_schema) = inner {
+            if value.is_null() {
+                return Ok(());
+            }
+            return validate_json_against_schema(value, inner_schema, path);
+        }
+    }
+
+    // Validate tagged-object `oneOf` unions (e.g. `DropCapStyle`) against the selected variant.
+    if let Some(Value::Array(variants)) = schema_obj.get("oneOf")
+        && let Some((tag_key, variant_entries)) = extract_tagged_object_variants(variants)
+    {
+        let Some(obj) = value.as_object() else {
+            return Err(format_arg_error(
+                path,
+                &format!(
+                    "expected object, got {}",
+                    describe_json_value_type(value, false)
+                ),
+            ));
+        };
+        let tag_path = join_arg_path(path, tag_key);
+        let Some(tag_val) = obj.get(tag_key) else {
+            return Err(format!("missing required argument '{tag_path}'"));
+        };
+        let Some(tag_str) = tag_val.as_str() else {
+            return Err(format_arg_error(
+                &tag_path,
+                &format!(
+                    "expected string, got {}",
+                    describe_json_value_type(tag_val, false)
+                ),
+            ));
+        };
+        if let Some((_, matched_variant)) = variant_entries.iter().find(|(tag, _)| *tag == tag_str)
+        {
+            return validate_json_against_schema(value, matched_variant, path);
+        }
+        let allowed: Vec<String> = variant_entries
+            .iter()
+            .map(|(tag, _)| format_json_scalar_compact(&Value::String((*tag).to_string())))
+            .collect();
+        return Err(format_arg_error(
+            &tag_path,
+            &format!(
+                "expected one of {}, got {}",
+                allowed.join(", "),
+                format_json_scalar_compact(tag_val)
+            ),
+        ));
+    }
+
+    if let Some(type_val) = schema_obj.get("type") {
+        let allowed_types: Vec<&str> = match type_val {
+            Value::String(s) => vec![s.as_str()],
+            Value::Array(arr) => arr.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        };
+        if !allowed_types.is_empty() {
+            if value.is_null() {
+                if allowed_types.contains(&"null") {
+                    return Ok(());
+                }
+                return Err(format_arg_error(
+                    path,
+                    &format!(
+                        "expected {}, got null",
+                        format_expected_types(&allowed_types)
+                    ),
+                ));
+            }
+            if !allowed_types.iter().any(|&ty| json_matches_type(value, ty)) {
+                let expects_integer =
+                    allowed_types.contains(&"integer") && !allowed_types.contains(&"number");
+                return Err(format_arg_error(
+                    path,
+                    &format!(
+                        "expected {}, got {}",
+                        format_expected_types(&allowed_types),
+                        describe_json_value_type(value, expects_integer)
+                    ),
+                ));
+            }
+        }
+    }
+
+    if let Some(Value::Array(enum_vals)) = schema_obj.get("enum")
+        && !enum_vals.iter().any(|allowed| allowed == value)
+    {
+        let allowed: Vec<String> = enum_vals
+            .iter()
+            .filter(|v| !v.is_null())
+            .map(format_json_scalar_compact)
+            .collect();
+        return Err(format_arg_error(
+            path,
+            &format!(
+                "expected one of {}, got {}",
+                allowed.join(", "),
+                format_json_scalar_compact(value)
+            ),
+        ));
+    }
+
+    if let Value::Number(num) = value {
+        validate_number_bounds(num, schema_obj, path)?;
+    }
+
+    if let Value::String(s) = value {
+        let char_len = s.chars().count() as u64;
+        let min_len = schema_obj.get("minLength").and_then(Value::as_u64);
+        let max_len = schema_obj.get("maxLength").and_then(Value::as_u64);
+        if let (Some(1), Some(1)) = (min_len, max_len)
+            && char_len != 1
+        {
+            return Err(format_arg_error(
+                path,
+                &format!("expected a single character, got string of length {char_len}"),
+            ));
+        }
+    }
+
+    if let Value::Array(arr) = value {
+        let min_items = schema_obj.get("minItems").and_then(Value::as_u64);
+        let max_items = schema_obj.get("maxItems").and_then(Value::as_u64);
+        let len = arr.len() as u64;
+        if let (Some(lo), Some(hi)) = (min_items, max_items)
+            && (len < lo || len > hi)
+        {
+            return Err(format_arg_error(
+                path,
+                &format!("must contain between {lo} and {hi} items (got {len})"),
+            ));
+        } else if let Some(lo) = min_items
+            && len < lo
+        {
+            return Err(format_arg_error(
+                path,
+                &format!("must contain at least {lo} item(s) (got {len})"),
+            ));
+        } else if let Some(hi) = max_items
+            && len > hi
+        {
+            return Err(format_arg_error(
+                path,
+                &format!("must contain at most {hi} item(s) (got {len})"),
+            ));
+        }
+        if let Some(items_schema) = schema_obj.get("items") {
+            for (idx, item) in arr.iter().enumerate() {
+                let item_path = if path.is_empty() {
+                    format!("[{idx}]")
+                } else {
+                    format!("{path}[{idx}]")
+                };
+                validate_json_against_schema(item, items_schema, &item_path)?;
+            }
+        }
+    }
+
+    if let Value::Object(obj) = value {
+        if let Some(Value::Array(required)) = schema_obj.get("required") {
+            for req in required {
+                if let Some(req_key) = req.as_str()
+                    && !obj.contains_key(req_key)
+                {
+                    return Err(format!(
+                        "missing required argument '{}'",
+                        join_arg_path(path, req_key)
+                    ));
+                }
+            }
+        }
+
+        let props = schema_obj.get("properties").and_then(Value::as_object);
+        let pat_props = schema_obj
+            .get("patternProperties")
+            .and_then(Value::as_object);
+        let add_props = schema_obj.get("additionalProperties");
+        let prop_names = schema_obj.get("propertyNames").and_then(Value::as_object);
+        let reject_additional = add_props == Some(&Value::Bool(false));
+
+        for (k, v) in obj {
+            let child_path = join_arg_path(path, k);
+            if let Some(prop_schema) = props.and_then(|p| p.get(k)) {
+                validate_json_against_schema(v, prop_schema, &child_path)?;
+                continue;
+            }
+            if let Some(pp) = pat_props
+                && let Some(val_schema) =
+                    match_pattern_property(k, pp, reject_additional, &child_path)?
+            {
+                validate_json_against_schema(v, val_schema, &child_path)?;
+                continue;
+            }
+            if let Some(pn) = prop_names {
+                validate_property_name(k, pn, &child_path)?;
+            }
+            match add_props {
+                Some(Value::Bool(false)) => {
+                    return Err(format!("unknown argument '{child_path}'"));
+                }
+                Some(add_schema @ Value::Object(_)) => {
+                    validate_json_against_schema(v, add_schema, &child_path)?;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Defense-in-depth fallback sanitizer so raw serde errors never expose Rust type/struct names
+/// or 300-digit float expansions if a payload slips past schema validation.
+fn sanitize_serde_error(raw: &str) -> String {
+    let mut out = compact_long_numeric_tokens(raw);
+
+    // Strip `expected struct Foo with N elements` or `expected struct Foo`.
+    while let Some(idx) = out.find("expected struct ") {
+        let rest = &out[idx + "expected struct ".len()..];
+        let name_end = rest
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(rest.len());
+        let after_name = &rest[name_end..];
+        let mut total_consumed = "expected struct ".len() + name_end;
+        if let Some(after_with) = after_name.strip_prefix(" with ") {
+            let digits_len = after_with
+                .bytes()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            let after_digits = &after_with[digits_len..];
+            if digits_len > 0 {
+                if after_digits.starts_with(" elements") {
+                    total_consumed += " with ".len() + digits_len + " elements".len();
+                } else if after_digits.starts_with(" element") {
+                    total_consumed += " with ".len() + digits_len + " element".len();
+                }
+            }
+        }
+        out.replace_range(idx..idx + total_consumed, "expected object");
+    }
+
+    for (rust_ty, json_ty) in [
+        ("usize", "integer"),
+        ("isize", "integer"),
+        ("u128", "integer"),
+        ("i128", "integer"),
+        ("u64", "integer"),
+        ("i64", "integer"),
+        ("u32", "integer"),
+        ("i32", "integer"),
+        ("u16", "integer"),
+        ("i16", "integer"),
+        ("u8", "integer"),
+        ("i8", "integer"),
+        ("f64", "number"),
+        ("f32", "number"),
+    ] {
+        out = replace_whole_word(&out, rust_ty, json_ty);
+    }
+
+    out = out.replace("expected a character", "expected a single character");
+    if let Some(pos) = out.rfind(" at line ") {
+        out.truncate(pos);
+    }
+    const MAX_CHARS: usize = 200;
+    if out.chars().count() > MAX_CHARS {
+        let prefix: String = out.chars().take(MAX_CHARS - 3).collect();
+        format!("{prefix}...")
+    } else {
+        out
+    }
+}
+
+fn compact_long_numeric_tokens(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len().min(256));
+    let mut i = 0;
+    while i < bytes.len() {
+        let is_neg = bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit();
+        if bytes[i].is_ascii_digit() || is_neg {
+            let start = i;
+            if is_neg {
+                i += 1;
+            }
+            let int_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let int_digits = i - int_start;
+            let mut frac_digits = 0;
+            if i < bytes.len()
+                && bytes[i] == b'.'
+                && i + 1 < bytes.len()
+                && bytes[i + 1].is_ascii_digit()
+            {
+                i += 1;
+                let frac_start = i;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                frac_digits = i - frac_start;
+            }
+            let tok = &s[start..i];
+            if int_digits >= 12 || frac_digits >= 12 {
+                if let Ok(v) = tok.parse::<f64>() {
+                    out.push_str(&format_f64_compact(v));
+                } else {
+                    out.push_str("<number>");
+                }
+            } else {
+                out.push_str(tok);
+            }
+        } else {
+            let ch = s[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn replace_whole_word(s: &str, needle: &str, replacement: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    let mut prev_is_ident = false;
+    while let Some(pos) = rest.find(needle) {
+        let before = &rest[..pos];
+        let before_ident = before
+            .chars()
+            .next_back()
+            .map(|c| c.is_ascii_alphanumeric() || c == '_')
+            .unwrap_or(prev_is_ident);
+        let after = &rest[pos + needle.len()..];
+        let after_ident = after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        out.push_str(before);
+        if !before_ident && !after_ident {
+            out.push_str(replacement);
+            prev_is_ident = replacement
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        } else {
+            out.push_str(needle);
+            prev_is_ident = needle
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn reject_some_mcp(action: &str, fields: &[(&str, bool)]) -> Result<(), McpToolError> {
@@ -1742,21 +2450,21 @@ fn json_rpc_error(id: Value, code: i32, message: &str) -> Value {
 /// Normalizes schemars Draft-07 output into the universal subset supported by every MCP client:
 /// - Converts single-string `const` into `{ type: "string", enum: [...] }`.
 /// - Collapses `oneOf` of string constants into a plain `{ type: "string", enum: [...] }`.
-/// - Collapses tagged-object `oneOf` unions (e.g. `DropCapStyle`) into one flat object schema
-///   with discriminator `enum`.
+/// - When `flatten_for_wire` is true, collapses tagged-object `oneOf` unions (e.g. `DropCapStyle`)
+///   into one flat object schema with discriminator `enum`, and rewrites `patternProperties` +
+///   `additionalProperties: false` (from `BTreeMap<NodeId, V>`) into plain `additionalProperties: V`.
 /// - Unwraps 2-branch nullable `anyOf: [T, { type: "null" }]` into `type: [t, "null"]`.
-/// - Rewrites `patternProperties` + `additionalProperties: false` (from `BTreeMap<NodeId, V>`)
-///   into plain `additionalProperties: V`.
-fn normalize_mcp_schema(val: &mut Value) {
+/// - Ensures every nullable `enum` schema includes `null` in its `enum` array.
+fn normalize_mcp_schema_with_mode(val: &mut Value, flatten_for_wire: bool) {
     match val {
         Value::Array(arr) => {
             for item in arr {
-                normalize_mcp_schema(item);
+                normalize_mcp_schema_with_mode(item, flatten_for_wire);
             }
         }
         Value::Object(map) => {
             for v in map.values_mut() {
-                normalize_mcp_schema(v);
+                normalize_mcp_schema_with_mode(v, flatten_for_wire);
             }
 
             // 1. Convert single-string `const` -> `{ type: "string", enum: [s] }`.
@@ -1799,7 +2507,9 @@ fn normalize_mcp_schema(val: &mut Value) {
                     map.remove("oneOf");
                     map.insert("type".to_string(), Value::String("string".into()));
                     map.insert("enum".to_string(), Value::Array(enum_vals));
-                } else if let Some(merged) = try_flatten_tagged_object_one_of(&variants) {
+                } else if flatten_for_wire
+                    && let Some(merged) = try_flatten_tagged_object_one_of(&variants)
+                {
                     map.remove("oneOf");
                     for (k, v) in merged {
                         if matches!(k.as_str(), "description" | "default") && map.contains_key(&k) {
@@ -1826,32 +2536,62 @@ fn normalize_mcp_schema(val: &mut Value) {
                 } else {
                     None
                 };
-                if let Some(Value::Object(mut inner)) = inner_opt
-                    && let Some(Value::String(ty)) = inner.get("type").cloned()
-                {
-                    map.remove("anyOf");
-                    inner.insert(
-                        "type".to_string(),
-                        Value::Array(vec![Value::String(ty), Value::String("null".into())]),
-                    );
-                    for (k, v) in inner {
-                        if matches!(k.as_str(), "description" | "default") && map.contains_key(&k) {
-                            continue;
+                if let Some(Value::Object(mut inner)) = inner_opt {
+                    let nullable_type = match inner.get("type").cloned() {
+                        Some(Value::String(ty)) => Some(Value::Array(vec![
+                            Value::String(ty),
+                            Value::String("null".into()),
+                        ])),
+                        Some(Value::Array(mut arr)) => {
+                            if !arr.iter().any(|t| t == "null") {
+                                arr.push(Value::String("null".into()));
+                            }
+                            Some(Value::Array(arr))
                         }
-                        map.insert(k, v);
+                        _ => None,
+                    };
+                    if let Some(new_type) = nullable_type {
+                        map.remove("anyOf");
+                        inner.insert("type".to_string(), new_type);
+                        if let Some(Value::Array(enum_vals)) = inner.get_mut("enum")
+                            && !enum_vals.iter().any(Value::is_null)
+                        {
+                            enum_vals.push(Value::Null);
+                        }
+                        for (k, v) in inner {
+                            if matches!(k.as_str(), "description" | "default")
+                                && map.contains_key(&k)
+                            {
+                                continue;
+                            }
+                            map.insert(k, v);
+                        }
                     }
                 }
             }
 
             // 4. Rewrite single-entry `patternProperties` + `additionalProperties: false`
             //    (generated for `BTreeMap<NodeId, V>`) into plain `additionalProperties: V`.
-            if map.get("additionalProperties") == Some(&Value::Bool(false))
+            if flatten_for_wire
+                && map.get("additionalProperties") == Some(&Value::Bool(false))
                 && let Some(Value::Object(pp)) = map.get("patternProperties")
                 && pp.len() == 1
                 && let Some(val_schema) = pp.values().next().cloned()
             {
                 map.remove("patternProperties");
                 map.insert("additionalProperties".to_string(), val_schema);
+            }
+
+            // 5. Uniformly guarantee that any nullable enum schema includes `null` in `enum`.
+            let allows_null = map
+                .get("type")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| arr.iter().any(|t| t == "null"));
+            if allows_null
+                && let Some(Value::Array(enum_vals)) = map.get_mut("enum")
+                && !enum_vals.iter().any(Value::is_null)
+            {
+                enum_vals.push(Value::Null);
             }
         }
         _ => {}
@@ -1916,14 +2656,14 @@ fn try_flatten_tagged_object_one_of(variants: &[Value]) -> Option<Map<String, Va
     Some(out)
 }
 
-fn schema_for_tool<T: JsonSchema>() -> Value {
+fn build_tool_schema<T: JsonSchema>(flatten_for_wire: bool) -> Value {
     let mut settings = schemars::generate::SchemaSettings::draft07();
     settings.inline_subschemas = true;
     settings.meta_schema = None;
     let generator = schemars::SchemaGenerator::new(settings);
     let schema = generator.into_root_schema_for::<T>();
     let mut val = serde_json::to_value(schema).expect("schemars tool schema serialization");
-    normalize_mcp_schema(&mut val);
+    normalize_mcp_schema_with_mode(&mut val, flatten_for_wire);
     if let Some(obj) = val.as_object_mut() {
         obj.remove("title");
         obj.remove("definitions");
@@ -1931,6 +2671,14 @@ fn schema_for_tool<T: JsonSchema>() -> Value {
             .or_insert_with(|| json!({}));
     }
     val
+}
+
+fn schema_for_tool<T: JsonSchema>() -> Value {
+    build_tool_schema::<T>(true)
+}
+
+fn schema_for_validation<T: JsonSchema>() -> Value {
+    build_tool_schema::<T>(false)
 }
 
 fn tool_def<T: JsonSchema>(name: &str, description: &str) -> Value {
@@ -2158,6 +2906,9 @@ mod tests {
                 "project_archive" => {
                     null_args.insert("action".into(), json!("save"));
                 }
+                "bookshelf" | "local_assets" => {
+                    null_args.insert("action".into(), json!("list"));
+                }
                 "import_source" => {
                     null_args.insert("base64_data".into(), json!("QUFB"));
                 }
@@ -2171,6 +2922,9 @@ mod tests {
                 );
                 assert!(
                     !err.message.contains("invalid type: null")
+                        && !err.message.contains("invalid argument")
+                        && !err.message.contains("missing required argument")
+                        && !err.message.contains("unknown argument")
                         && !err.message.contains("unexpected argument")
                         && !err.message.contains("unknown field"),
                     "tool '{name}' rejected schema-advertised null optional property: {}",
@@ -2201,11 +2955,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(bad_type["result"]["isError"], true);
+        let bad_type_msg = bad_type["result"]["content"][0]["text"].as_str().unwrap();
         assert!(
-            bad_type["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("invalid type")
+            bad_type_msg.contains("volume_id") && bad_type_msg.contains("expected integer"),
+            "expected field-qualified type error, got: {bad_type_msg}"
         );
         assert_eq!(
             bad_type["result"]["_meta"]["quire_error"]["code"],
@@ -2319,11 +3072,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(vol0["result"]["isError"], true);
+        let vol0_msg = vol0["result"]["content"][0]["text"].as_str().unwrap();
         assert!(
-            vol0["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains(">= 1")
+            vol0_msg.contains("volume_id") && vol0_msg.contains("at least 1"),
+            "expected field-qualified range error, got: {vol0_msg}"
         );
         assert_eq!(
             vol0["result"]["_meta"]["quire_error"]["code"],
@@ -2377,10 +3129,25 @@ mod tests {
             .unwrap();
         assert_eq!(missing_params["error"]["code"], -32602);
 
-        // A1c-1-02: `set_physical_splits` in default explicit mode with `node_ids` returns a clear hint.
-        let split_hint = srv
+        // A1c-1-02: `set_physical_splits` requires explicit `mode`, and `mode: "explicit"` with `node_ids` returns a clear hint.
+        let missing_mode = srv
             .handle_message(
                 r#"{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"set_physical_splits","arguments":{"node_ids":[1,2]}}}"#,
+                None,
+            )
+            .unwrap();
+        assert_eq!(missing_mode["result"]["isError"], true);
+        let missing_mode_msg = missing_mode["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(
+            missing_mode_msg.contains("missing required argument 'mode'"),
+            "expected missing required mode error, got: {missing_mode_msg}"
+        );
+
+        let split_hint = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":150,"method":"tools/call","params":{"name":"set_physical_splits","arguments":{"mode":"explicit","node_ids":[1,2]}}}"#,
                 None,
             )
             .unwrap();
@@ -3380,6 +4147,494 @@ mod tests {
                 "overwritten library font must register new family in sibling session"
             );
         }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_schema_parity_nullable_enums_required_discriminators_and_numeric_bounds() {
+        let (tmp, host) = temp_mcp_host("schema-parity");
+        let mut srv = McpServer::with_host(host, false);
+        let tools_val = tool_definitions();
+        let tools = tools_val.as_array().expect("tools array");
+
+        // 1. Every nullable enum field across ALL 26 tools must include `null` in `enum`.
+        fn check_nullable_enums(val: &Value, path: &str, count: &mut usize) {
+            match val {
+                Value::Object(map) => {
+                    let allows_null = map
+                        .get("type")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| arr.iter().any(|t| t == "null"));
+                    if allows_null && let Some(Value::Array(enum_vals)) = map.get("enum") {
+                        *count += 1;
+                        assert!(
+                            enum_vals.iter().any(Value::is_null),
+                            "nullable enum at {path} omits null in enum: {val}"
+                        );
+                    }
+                    for (k, v) in map {
+                        check_nullable_enums(v, &format!("{path}.{k}"), count);
+                    }
+                }
+                Value::Array(arr) => {
+                    for (idx, item) in arr.iter().enumerate() {
+                        check_nullable_enums(item, &format!("{path}[{idx}]"), count);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut nullable_enum_count = 0;
+        let mut by_name = std::collections::HashMap::new();
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            let schema = &tool["inputSchema"];
+            check_nullable_enums(schema, name, &mut nullable_enum_count);
+            by_name.insert(name, schema);
+        }
+        assert!(
+            nullable_enum_count >= 17,
+            "expected at least 17 nullable enum fields across MCP tools, found {nullable_enum_count}"
+        );
+
+        // 2. Every multi-action tool declares its discriminator in `required` and rejects `{}`.
+        for (tool_name, discriminator) in [
+            ("project_archive", "action"),
+            ("organize_literary", "action"),
+            ("set_physical_splits", "mode"),
+            ("edit_text", "action"),
+            ("bookshelf", "action"),
+            ("local_assets", "action"),
+        ] {
+            let schema = by_name[tool_name];
+            let required = schema["required"]
+                .as_array()
+                .unwrap_or_else(|| panic!("tool '{tool_name}' missing 'required' array"));
+            assert!(
+                required.iter().any(|v| v == discriminator),
+                "tool '{tool_name}' must declare '{discriminator}' in required: {required:?}"
+            );
+
+            let err = srv
+                .dispatch_tool(tool_name, &json!({}), None)
+                .expect_err(&format!("tool '{tool_name}' with {{}} must fail"));
+            assert_eq!(
+                err.structured.as_ref().map(|s| s.code),
+                Some(quire_core::error::ErrorCode::InvalidInput)
+            );
+            assert!(
+                err.message
+                    .contains(&format!("missing required argument '{discriminator}'")),
+                "tool '{tool_name}' expected missing '{discriminator}', got: {}",
+                err.message
+            );
+        }
+
+        // 3. Exact `minimum` and `maximum` bounds matching `quire-core` runtime validation.
+        let assert_bounds = |schema: &Value, label: &str, expected_min: f64, expected_max: f64| {
+            let lo = schema
+                .get("minimum")
+                .and_then(Value::as_f64)
+                .unwrap_or_else(|| panic!("{label} missing minimum: {schema}"));
+            let hi = schema
+                .get("maximum")
+                .and_then(Value::as_f64)
+                .unwrap_or_else(|| panic!("{label} missing maximum: {schema}"));
+            assert!(
+                (lo - expected_min).abs() < 1e-9 && (hi - expected_max).abs() < 1e-9,
+                "{label} bounds mismatch: got ({lo}, {hi}), expected ({expected_min}, {expected_max})"
+            );
+        };
+
+        let typo_patch = &by_name["set_typography"]["properties"]["patch"]["properties"];
+        for (field, lo, hi) in [
+            ("trim_width_mm", 50.0, 500.0),
+            ("trim_height_mm", 50.0, 600.0),
+            ("margin_inner_mm", 0.0, 480.0),
+            ("margin_outer_mm", 0.0, 480.0),
+            ("margin_top_mm", 0.0, 580.0),
+            ("margin_bottom_mm", 0.0, 580.0),
+            ("font_size_pt", 4.0, 72.0),
+            ("leading_pt", 4.0, 288.0),
+            ("indent_em", 0.0, 10.0),
+            ("chapter_break_space_mm", 0.0, 100.0),
+            ("chapter_top_space_mm", 0.0, 120.0),
+            ("scene_break_height_mm", 4.0, 35.0),
+        ] {
+            assert_bounds(
+                &typo_patch[field],
+                &format!("set_typography.patch.{field}"),
+                lo,
+                hi,
+            );
+        }
+        assert_bounds(
+            &typo_patch["toc"]["properties"]["depth"],
+            "patch.toc.depth",
+            1.0,
+            3.0,
+        );
+        assert_bounds(
+            &typo_patch["drop_cap"]["properties"]["lines"],
+            "patch.drop_cap.lines",
+            2.0,
+            5.0,
+        );
+        assert_bounds(
+            &typo_patch["drop_cap"]["properties"]["gap_mm"],
+            "patch.drop_cap.gap_mm",
+            0.0,
+            20.0,
+        );
+        let ch_ov = &typo_patch["chapter_overrides"]["additionalProperties"]["properties"];
+        assert_bounds(
+            &ch_ov["leading_delta_pt"],
+            "chapter_overrides.*.leading_delta_pt",
+            -4.0,
+            4.0,
+        );
+        assert_bounds(
+            &ch_ov["tracking_em"],
+            "chapter_overrides.*.tracking_em",
+            -0.1,
+            0.2,
+        );
+
+        let img_spec = &by_name["configure_image"]["properties"]["spec"]["properties"];
+        assert_bounds(
+            &img_spec["contrast"],
+            "configure_image.spec.contrast",
+            0.1,
+            5.0,
+        );
+        assert_bounds(
+            &img_spec["brightness"],
+            "configure_image.spec.brightness",
+            -1.0,
+            1.0,
+        );
+        assert_bounds(
+            &img_spec["width_percent"],
+            "configure_image.spec.width_percent",
+            5.0,
+            100.0,
+        );
+
+        let imp_patch = &by_name["set_imposition"]["properties"]["patch"]["properties"];
+        for (field, lo, hi) in [
+            ("sheet_width_mm", 100.0, 1000.0),
+            ("sheet_height_mm", 100.0, 1000.0),
+            ("sheets_per_signature", 1.0, 64.0),
+            ("creep_mm", 0.0, 15.0),
+            ("back_offset_x_mm", -25.0, 25.0),
+            ("back_offset_y_mm", -25.0, 25.0),
+            ("sheet_margin_mm", 0.0, 40.0),
+            ("front_flyleaves", 0.0, 8.0),
+            ("back_flyleaves", 0.0, 8.0),
+            ("paper_caliper_mm", 0.04, 0.4),
+        ] {
+            assert_bounds(
+                &imp_patch[field],
+                &format!("set_imposition.patch.{field}"),
+                lo,
+                hi,
+            );
+        }
+        assert_eq!(imp_patch["custom_signatures"]["minItems"], 1);
+        assert_eq!(imp_patch["custom_signatures"]["maxItems"], 512);
+        assert_bounds(
+            &imp_patch["custom_signatures"]["items"],
+            "patch.custom_signatures[]",
+            1.0,
+            64.0,
+        );
+
+        let sm = &imp_patch["sewing_marks"]["properties"];
+        assert_bounds(&sm["stations"], "sewing_marks.stations", 2.0, 12.0);
+        assert_bounds(&sm["margin_mm"], "sewing_marks.margin_mm", 2.0, 60.0);
+        assert_bounds(
+            &sm["tape_width_mm"],
+            "sewing_marks.tape_width_mm",
+            0.0,
+            25.0,
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_rejects_positional_arrays_and_reports_clean_field_path_errors() {
+        let (tmp, host) = temp_mcp_host("error-hygiene");
+        let mut srv = McpServer::with_host(host, false);
+
+        let assert_clean_error = |err: &McpToolError, must_contain: &[&str]| {
+            assert_eq!(
+                err.structured.as_ref().map(|s| s.code),
+                Some(quire_core::error::ErrorCode::InvalidInput),
+                "expected invalid_input code, got: {err:?}"
+            );
+            let msg = &err.message;
+            for pat in must_contain {
+                assert!(
+                    msg.contains(pat),
+                    "expected error to contain {pat:?}, got: {msg}"
+                );
+            }
+            for forbidden in [
+                "usize",
+                "u32",
+                "u8",
+                "f64",
+                "expected struct",
+                "elements",
+                "00000000000000000000",
+            ] {
+                assert!(
+                    !msg.contains(forbidden),
+                    "error leaked Rust/serde internal {forbidden:?}: {msg}"
+                );
+            }
+            assert!(
+                msg.len() <= 140,
+                "error message unexpectedly long ({} bytes): {msg}",
+                msg.len()
+            );
+        };
+
+        // 1. Positional JSON arrays are strictly rejected for ALL object patch/config structs.
+        let array_cases: &[(&str, Value, &str)] = &[
+            (
+                "configure_image",
+                json!({ "asset_id": "img-1", "spec": ["inline", true, 1.0, 0.0, 85.0, true, null] }),
+                "spec",
+            ),
+            (
+                "set_typography",
+                json!({ "volume_id": 1, "patch": [148.0, 210.0] }),
+                "patch",
+            ),
+            (
+                "set_imposition",
+                json!({ "volume_id": 1, "patch": [297.0, 210.0] }),
+                "patch",
+            ),
+            (
+                "set_typography",
+                json!({ "volume_id": 1, "patch": { "toc": [true, "Contents", "classic", 1] } }),
+                "patch.toc",
+            ),
+            (
+                "set_typography",
+                json!({ "volume_id": 1, "patch": { "drop_cap": ["none"] } }),
+                "patch.drop_cap",
+            ),
+            (
+                "set_typography",
+                json!({ "volume_id": 1, "patch": { "chapter_overrides": { "1": [0.0, 0.0, null] } } }),
+                "patch.chapter_overrides.1",
+            ),
+            (
+                "set_imposition",
+                json!({ "volume_id": 1, "patch": { "sewing_marks": ["none", 5, 15.0, 0.0, "crosshair"] } }),
+                "patch.sewing_marks",
+            ),
+            (
+                "edit_text",
+                json!({ "action": "smart_typography", "samples": [null, 0, 20] }),
+                "samples",
+            ),
+            (
+                "set_physical_splits",
+                json!({ "mode": "explicit", "splits": [["Book 1", null, null, [1], null, null]] }),
+                "splits[0]",
+            ),
+            (
+                "set_physical_splits",
+                json!({ "mode": "explicit", "splits": [{ "title": "Book 1", "node_ids": [1], "toc": [true, "Contents", "classic", 1] }] }),
+                "splits[0].toc",
+            ),
+        ];
+        for (tool, args, expected_path) in array_cases {
+            let err = srv.dispatch_tool(tool, args, None).expect_err(&format!(
+                "{tool} must reject positional array at {expected_path}"
+            ));
+            assert_clean_error(&err, &[expected_path, "expected object", "got array"]);
+        }
+
+        // Non-object top-level arguments are rejected cleanly.
+        let top_arr = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":200,"method":"tools/call","params":{"name":"get_volume_settings","arguments":[1]}}"#,
+                None,
+            )
+            .unwrap();
+        assert_eq!(top_arr["result"]["isError"], true);
+        assert_eq!(
+            top_arr["result"]["content"][0]["text"],
+            "arguments must be a JSON object"
+        );
+
+        // 2. Type, shape, missing, unknown, enum, and extreme-float errors carry exact field paths.
+        let err = srv
+            .dispatch_tool("get_volume_settings", &json!({ "volume_id": 1.5 }), None)
+            .unwrap_err();
+        assert_clean_error(&err, &["volume_id", "expected integer", "1.5"]);
+
+        let err = srv
+            .dispatch_tool("set_physical_splits", &json!({ "splits": [] }), None)
+            .unwrap_err();
+        assert_clean_error(&err, &["missing required argument 'mode'"]);
+
+        let err = srv
+            .dispatch_tool(
+                "set_physical_splits",
+                &json!({ "mode": "explicit", "splits": [{ "title": 42, "node_ids": [1] }] }),
+                None,
+            )
+            .unwrap_err();
+        assert_clean_error(&err, &["splits[0].title", "expected string", "got integer"]);
+
+        let err = srv
+            .dispatch_tool(
+                "set_physical_splits",
+                &json!({ "mode": "explicit", "splits": [{ "title": "Book 1" }] }),
+                None,
+            )
+            .unwrap_err();
+        assert_clean_error(&err, &["missing required argument 'splits[0].node_ids'"]);
+
+        let err = srv
+            .dispatch_tool(
+                "set_typography",
+                &json!({ "patch": { "trim_width_mm": 1e308 } }),
+                None,
+            )
+            .unwrap_err();
+        assert_clean_error(&err, &["patch.trim_width_mm", "50", "500", "1e308"]);
+
+        let err = srv
+            .dispatch_tool(
+                "configure_image",
+                &json!({ "asset_id": "img-1", "spec": { "width_percent": 1e308 } }),
+                None,
+            )
+            .unwrap_err();
+        assert_clean_error(&err, &["spec.width_percent", "5", "100", "1e308"]);
+
+        let err = srv
+            .dispatch_tool(
+                "set_typography",
+                &json!({ "patch": { "trim_width_mm": "wide" } }),
+                None,
+            )
+            .unwrap_err();
+        assert_clean_error(
+            &err,
+            &["patch.trim_width_mm", "expected number", "got string"],
+        );
+
+        let err = srv
+            .dispatch_tool(
+                "set_typography",
+                &json!({ "patch": { "bogus": true } }),
+                None,
+            )
+            .unwrap_err();
+        assert_clean_error(&err, &["unknown argument 'patch.bogus'"]);
+
+        let err = srv
+            .dispatch_tool("bookshelf", &json!({ "action": "purge" }), None)
+            .unwrap_err();
+        assert_clean_error(
+            &err,
+            &[
+                "action",
+                "\"list\"",
+                "\"save\"",
+                "\"open\"",
+                "\"delete\"",
+                "\"purge\"",
+            ],
+        );
+
+        // Tagged union (`DropCapStyle`) variant-specific validation preserves paths.
+        let err = srv
+            .dispatch_tool(
+                "set_typography",
+                &json!({ "patch": { "drop_cap": {} } }),
+                None,
+            )
+            .unwrap_err();
+        assert_clean_error(&err, &["missing required argument 'patch.drop_cap.mode'"]);
+
+        let err = srv
+            .dispatch_tool(
+                "set_typography",
+                &json!({ "patch": { "drop_cap": { "mode": "none", "lines": 3 } } }),
+                None,
+            )
+            .unwrap_err();
+        assert_clean_error(&err, &["unknown argument 'patch.drop_cap.lines'"]);
+
+        let err = srv
+            .dispatch_tool(
+                "set_typography",
+                &json!({ "patch": { "drop_cap": { "mode": "woodcut_images" } } }),
+                None,
+            )
+            .unwrap_err();
+        assert_clean_error(
+            &err,
+            &["missing required argument 'patch.drop_cap.assets_by_letter'"],
+        );
+
+        let err = srv
+            .dispatch_tool(
+                "set_typography",
+                &json!({ "patch": { "drop_cap": { "mode": "woodcut_images", "assets_by_letter": { "AB": "init-a" } } } }),
+                None,
+            )
+            .unwrap_err();
+        assert_clean_error(
+            &err,
+            &["patch.drop_cap.assets_by_letter.AB", "single character"],
+        );
+
+        // Invalid `NodeId` map key and overflowing u32 integer report clean paths without Rust types.
+        let err = srv
+            .dispatch_tool(
+                "set_typography",
+                &json!({ "patch": { "chapter_overrides": { "not_an_id": { "leading_delta_pt": -0.2 } } } }),
+                None,
+            )
+            .unwrap_err();
+        assert_clean_error(
+            &err,
+            &["patch.chapter_overrides.not_an_id", "non-negative integer"],
+        );
+
+        let err = srv
+            .dispatch_tool(
+                "get_volume_settings",
+                &json!({ "volume_id": 5_000_000_000_u64 }),
+                None,
+            )
+            .unwrap_err();
+        assert_clean_error(&err, &["volume_id", "5000000000"]);
+
+        // Fallback sanitizer defense-in-depth strips raw serde internals and 300-digit floats.
+        let huge = format!("{:.1}", 1e308_f64);
+        let sanitized = sanitize_serde_error(&format!(
+            "invalid type: floating point {huge}, expected struct ImageSpecPatch with 7 elements or usize"
+        ));
+        assert!(sanitized.contains("1e308"), "got: {sanitized}");
+        assert!(sanitized.contains("expected object"), "got: {sanitized}");
+        assert!(sanitized.contains("integer"), "got: {sanitized}");
+        assert!(!sanitized.contains("ImageSpecPatch"), "got: {sanitized}");
+        assert!(!sanitized.contains("usize"), "got: {sanitized}");
+        assert!(!sanitized.contains("000000000000"), "got: {sanitized}");
 
         let _ = fs::remove_dir_all(&tmp);
     }

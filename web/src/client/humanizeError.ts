@@ -115,8 +115,13 @@ function localizeRangeUnit(unit: string, t: Translate): string {
   }
 }
 
+const MCP_INVALID_ARG_RE = /^invalid argument '(?:(?:patch|spec)\.)?([^']+)':\s*(.+)$/i;
+
 function formatRangeValidation(raw: string, t: Translate): string | null {
-  const m = VALUE_BETWEEN_RE.exec(raw.trim());
+  const trimmed = raw.trim();
+  const unwrapped = MCP_INVALID_ARG_RE.exec(trimmed);
+  const candidate = unwrapped ? `${unwrapped[1]} ${unwrapped[2]}` : trimmed;
+  const m = VALUE_BETWEEN_RE.exec(candidate);
   if (!m) return null;
   const field = stripToolHints(m[1], t);
   if (!field) return null;

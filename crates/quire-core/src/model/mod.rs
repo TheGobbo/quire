@@ -17,7 +17,7 @@ pub(crate) use layout::deserialize_double_option;
 pub use layout::{
     ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, ImagePlacement, ImageSpec,
     ImageSpecPatch, LayoutSpec, PageDirection, PageNumberPosition, SourceWritingMode,
-    TextDirection, TocConfig, TocStyle, validate_text_field,
+    TextDirection, TocConfig, TocStyle, format_f64_compact, validate_text_field,
 };
 pub(crate) use work::is_cover_title;
 pub use work::{
@@ -567,7 +567,8 @@ impl Project {
             if !vol.paper_caliper_mm.is_finite() || !(0.04..=0.4).contains(&vol.paper_caliper_mm) {
                 return Err(format!(
                     "volume {} paper_caliper_mm must be between 0.04 and 0.4 mm (got {})",
-                    vol.id, vol.paper_caliper_mm
+                    vol.id,
+                    format_f64_compact(vol.paper_caliper_mm)
                 ));
             }
             vol.toc.validate()?;

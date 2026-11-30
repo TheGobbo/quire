@@ -141,11 +141,10 @@ pub enum OrganizeLiteraryCommand {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SplitMode {
-    #[default]
     Explicit,
     Auto,
 }
@@ -483,7 +482,6 @@ impl TryFrom<OrganizeLiteraryMcpArgs> for OrganizeLiteraryCommand {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SetPhysicalSplitsMcpArgs {
-    #[serde(default)]
     pub mode: SplitMode,
     #[serde(default)]
     pub splits: Option<Vec<PhysicalSplitSpec>>,

@@ -5,7 +5,7 @@ use crate::diagnostics::{
 };
 use crate::error::SessionError;
 use crate::impose::{ImpositionSpec, parse_page_range};
-use crate::model::{Block, ChapterStart, DropCapStyle, NodeId, ProjectSource};
+use crate::model::{Block, ChapterStart, DropCapStyle, NodeId, ProjectSource, format_f64_compact};
 use crate::structure::{estimate_volume_pagination, unassigned_non_boilerplate_nodes};
 use crate::trace::Stopwatch;
 use crate::typeset::{
@@ -488,7 +488,8 @@ impl QuireSession {
                 if let Some(v) = patch.paper_caliper_mm {
                     if !v.is_finite() || !(0.04..=0.4).contains(&v) {
                         return Err(SessionError::InvalidInput(format!(
-                            "paper_caliper_mm must be between 0.04 and 0.4 mm (got {v})"
+                            "paper_caliper_mm must be between 0.04 and 0.4 mm (got {})",
+                            format_f64_compact(v)
                         )));
                     }
                     next_caliper = v;
@@ -585,12 +586,14 @@ impl QuireSession {
             self.require_editable_work("nudge_trailing_pages")?;
             if !max_leading_delta_pt.is_finite() || !(0.0..=3.0).contains(&max_leading_delta_pt) {
                 return Err(SessionError::InvalidInput(format!(
-                    "max_leading_delta_pt must be between 0.0 and 3.0 (got {max_leading_delta_pt})"
+                    "max_leading_delta_pt must be between 0.0 and 3.0 (got {})",
+                    format_f64_compact(max_leading_delta_pt)
                 )));
             }
             if !max_tracking_em.is_finite() || !(0.0..=0.05).contains(&max_tracking_em) {
                 return Err(SessionError::InvalidInput(format!(
-                    "max_tracking_em must be between 0.0 and 0.05 (got {max_tracking_em})"
+                    "max_tracking_em must be between 0.0 and 0.05 (got {})",
+                    format_f64_compact(max_tracking_em)
                 )));
             }
             let before = self.compile_and_inspect(volume_id)?;

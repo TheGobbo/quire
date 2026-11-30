@@ -156,6 +156,26 @@ pub fn validate_text_field(value: &str, field: &str, max_chars: usize) -> Result
     Ok(())
 }
 
+/// Formats a floating-point value compactly for validation errors, using scientific notation for
+/// extreme magnitudes so out-of-range values like `1e308` never expand into 300-digit strings.
+pub fn format_f64_compact(v: f64) -> String {
+    if v.is_nan() {
+        "NaN".to_string()
+    } else if v.is_infinite() {
+        if v.is_sign_negative() {
+            "-inf".to_string()
+        } else {
+            "inf".to_string()
+        }
+    } else if v == 0.0 {
+        "0".to_string()
+    } else if v.abs() >= 1e9 || v.abs() < 1e-4 {
+        format!("{v:e}")
+    } else {
+        format!("{v}")
+    }
+}
+
 /// User-supplied chapter-initial / drop-cap mechanism (no bundled ornament bloat).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -173,18 +193,38 @@ pub enum DropCapStyle {
         #[cfg_attr(feature = "schemars", schemars(range(min = 2, max = 5)))]
         lines: u8,
         #[serde(default = "default_drop_cap_gap")]
+        #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 20.0)))]
         gap_mm: f64,
     },
     /// User-supplied woodcut/historiated initial images mapped by uppercase letter (`A`..`Z`).
     WoodcutImages {
+        #[cfg_attr(
+            feature = "schemars",
+            schemars(schema_with = "woodcut_assets_by_letter_schema")
+        )]
         #[cfg_attr(feature = "ts-rs", ts(type = "Record<string, AssetId>"))]
         assets_by_letter: BTreeMap<char, AssetId>,
         #[serde(default = "default_drop_cap_lines")]
         #[cfg_attr(feature = "schemars", schemars(range(min = 2, max = 5)))]
         lines: u8,
         #[serde(default = "default_drop_cap_gap")]
+        #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 20.0)))]
         gap_mm: f64,
     },
+}
+
+#[cfg(feature = "schemars")]
+fn woodcut_assets_by_letter_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "patternProperties": {
+            "^.$": {
+                "description": "Stable identifier for a binary asset (image, woodcut initial, ornament).",
+                "type": "string"
+            }
+        },
+        "additionalProperties": false
+    })
 }
 
 impl DropCapStyle {
@@ -222,8 +262,10 @@ fn default_drop_cap_gap() -> f64 {
 #[serde(deny_unknown_fields)]
 pub struct ChapterOverride {
     #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = -4.0, max = 4.0)))]
     pub leading_delta_pt: f64,
     #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = -0.1, max = 0.2)))]
     pub tracking_em: f64,
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
@@ -254,12 +296,15 @@ pub struct ImageSpec {
     pub grayscale: bool,
     /// Linear contrast multiplier (`1.0` = unchanged, `> 1.0` = punchier black/white).
     #[serde(default = "default_one_f64")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.1, max = 5.0)))]
     pub contrast: f64,
     /// Brightness offset in `[-1.0, 1.0]` (`0.0` = unchanged).
     #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = -1.0, max = 1.0)))]
     pub brightness: f64,
     /// Width percentage of body column for `Inline` placement (default `85.0`).
     #[serde(default = "default_width_percent")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 5.0, max = 100.0)))]
     pub width_percent: f64,
     /// When true (default), inline raster images never print below 150 DPI: the printed width is
     /// the lower of `width_percent` and the image's 150 DPI natural width. Independent of
@@ -317,11 +362,14 @@ pub struct ImageSpecPatch {
     pub placement: Option<ImagePlacement>,
     pub grayscale: Option<bool>,
     /// Linear contrast multiplier (`1.0` = unchanged, `>1.0` = punchier B&W; `0.1..=5.0`).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.1, max = 5.0)))]
     pub contrast: Option<f64>,
     /// Brightness offset (`-1.0..=1.0`).
+    #[cfg_attr(feature = "schemars", schemars(range(min = -1.0, max = 1.0)))]
     pub brightness: Option<f64>,
     /// Inline width percentage of text column (`5..=100`; default `85`). Does not change
     /// `cap_to_natural_size`, so a capped image prints at the lower of the two widths.
+    #[cfg_attr(feature = "schemars", schemars(range(min = 5.0, max = 100.0)))]
     pub width_percent: Option<f64>,
     /// Cap inline raster images at their 150 DPI natural width (default `true`). Stays on until
     /// set to `false`; setting `width_percent` alone leaves it unchanged.
@@ -372,19 +420,19 @@ impl ImageSpec {
         if !self.width_percent.is_finite() || !(5.0..=100.0).contains(&self.width_percent) {
             return Err(format!(
                 "image width_percent must be between 5 and 100 (got {})",
-                self.width_percent
+                format_f64_compact(self.width_percent)
             ));
         }
         if !self.contrast.is_finite() || !(0.1..=5.0).contains(&self.contrast) {
             return Err(format!(
                 "image contrast must be between 0.1 and 5.0 (got {})",
-                self.contrast
+                format_f64_compact(self.contrast)
             ));
         }
         if !self.brightness.is_finite() || !(-1.0..=1.0).contains(&self.brightness) {
             return Err(format!(
                 "image brightness must be between -1.0 and 1.0 (got {})",
-                self.brightness
+                format_f64_compact(self.brightness)
             ));
         }
         if let Some(ref cap) = self.caption_override {
@@ -413,15 +461,24 @@ impl Default for ImageSpec {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct LayoutSpec {
+    #[cfg_attr(feature = "schemars", schemars(range(min = 50.0, max = 500.0)))]
     pub trim_width_mm: f64,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 50.0, max = 600.0)))]
     pub trim_height_mm: f64,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 480.0)))]
     pub margin_inner_mm: f64,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 480.0)))]
     pub margin_outer_mm: f64,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 580.0)))]
     pub margin_top_mm: f64,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 580.0)))]
     pub margin_bottom_mm: f64,
     pub font_family: String,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 4.0, max = 72.0)))]
     pub font_size_pt: f64,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 4.0, max = 288.0)))]
     pub leading_pt: f64,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 10.0)))]
     pub indent_em: f64,
     #[serde(default)]
     pub text_direction: TextDirection,
@@ -430,8 +487,10 @@ pub struct LayoutSpec {
     #[serde(default)]
     pub chapter_start: ChapterStart,
     #[serde(default = "default_chapter_break_space")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 100.0)))]
     pub chapter_break_space_mm: f64,
     #[serde(default = "default_chapter_top_space")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 120.0)))]
     pub chapter_top_space_mm: f64,
     #[serde(default)]
     pub chapter_heading_style: ChapterHeadingStyle,
@@ -455,6 +514,7 @@ pub struct LayoutSpec {
     pub scene_break_asset: Option<AssetId>,
     /// Target height in mm for custom scene-break ornament images (default `10.0`, range `4.0..=35.0`).
     #[serde(default = "default_scene_break_height_mm")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 4.0, max = 35.0)))]
     pub scene_break_height_mm: f64,
     /// Optional external full-page artwork replacing the auto-generated typographic Title page.
     #[serde(default)]
@@ -507,13 +567,13 @@ impl LayoutSpec {
         if !self.trim_width_mm.is_finite() || !(50.0..=500.0).contains(&self.trim_width_mm) {
             return Err(format!(
                 "trim_width_mm must be between 50 and 500 mm (got {})",
-                self.trim_width_mm
+                format_f64_compact(self.trim_width_mm)
             ));
         }
         if !self.trim_height_mm.is_finite() || !(50.0..=600.0).contains(&self.trim_height_mm) {
             return Err(format!(
                 "trim_height_mm must be between 50 and 600 mm (got {})",
-                self.trim_height_mm
+                format_f64_compact(self.trim_height_mm)
             ));
         }
         for (name, val) in [
@@ -523,25 +583,32 @@ impl LayoutSpec {
             ("margin_bottom_mm", self.margin_bottom_mm),
         ] {
             if !val.is_finite() || val < 0.0 {
-                return Err(format!("{name} must be finite and >= 0 (got {val})"));
+                return Err(format!(
+                    "{name} must be finite and >= 0 (got {})",
+                    format_f64_compact(val)
+                ));
             }
         }
         if self.margin_inner_mm + self.margin_outer_mm > self.trim_width_mm - 20.0 {
             return Err(format!(
                 "horizontal margins ({} + {} mm) leave less than 20 mm text width on {} mm trim",
-                self.margin_inner_mm, self.margin_outer_mm, self.trim_width_mm
+                format_f64_compact(self.margin_inner_mm),
+                format_f64_compact(self.margin_outer_mm),
+                format_f64_compact(self.trim_width_mm)
             ));
         }
         if self.margin_top_mm + self.margin_bottom_mm > self.trim_height_mm - 20.0 {
             return Err(format!(
                 "vertical margins ({} + {} mm) leave less than 20 mm text height on {} mm trim",
-                self.margin_top_mm, self.margin_bottom_mm, self.trim_height_mm
+                format_f64_compact(self.margin_top_mm),
+                format_f64_compact(self.margin_bottom_mm),
+                format_f64_compact(self.trim_height_mm)
             ));
         }
         if !self.font_size_pt.is_finite() || !(4.0..=72.0).contains(&self.font_size_pt) {
             return Err(format!(
                 "font_size_pt must be between 4 and 72 pt (got {})",
-                self.font_size_pt
+                format_f64_compact(self.font_size_pt)
             ));
         }
         if !self.leading_pt.is_finite()
@@ -550,13 +617,14 @@ impl LayoutSpec {
         {
             return Err(format!(
                 "leading_pt ({}) must be between font_size_pt ({}) and 4x font_size_pt",
-                self.leading_pt, self.font_size_pt
+                format_f64_compact(self.leading_pt),
+                format_f64_compact(self.font_size_pt)
             ));
         }
         if !self.indent_em.is_finite() || !(0.0..=10.0).contains(&self.indent_em) {
             return Err(format!(
                 "indent_em must be between 0 and 10 em (got {})",
-                self.indent_em
+                format_f64_compact(self.indent_em)
             ));
         }
         if !self.chapter_break_space_mm.is_finite()
@@ -564,7 +632,7 @@ impl LayoutSpec {
         {
             return Err(format!(
                 "chapter_break_space_mm must be between 0 and 100 mm (got {})",
-                self.chapter_break_space_mm
+                format_f64_compact(self.chapter_break_space_mm)
             ));
         }
         if !self.chapter_top_space_mm.is_finite()
@@ -572,7 +640,7 @@ impl LayoutSpec {
         {
             return Err(format!(
                 "chapter_top_space_mm must be between 0 and 120 mm (got {})",
-                self.chapter_top_space_mm
+                format_f64_compact(self.chapter_top_space_mm)
             ));
         }
         validate_text_field(&self.font_family, "font_family", 160)?;
@@ -582,7 +650,7 @@ impl LayoutSpec {
         {
             return Err(format!(
                 "scene_break_height_mm must be between 4 and 35 mm (got {})",
-                self.scene_break_height_mm
+                format_f64_compact(self.scene_break_height_mm)
             ));
         }
         if let Some(ref end_t) = self.end_page_title {
@@ -643,7 +711,8 @@ impl LayoutSpec {
                 }
                 if !gap_mm.is_finite() || !(0.0..=20.0).contains(gap_mm) {
                     return Err(format!(
-                        "drop_cap.gap_mm must be between 0 and 20 mm (got {gap_mm})"
+                        "drop_cap.gap_mm must be between 0 and 20 mm (got {})",
+                        format_f64_compact(*gap_mm)
                     ));
                 }
             }
@@ -659,7 +728,8 @@ impl LayoutSpec {
                 }
                 if !gap_mm.is_finite() || !(0.0..=20.0).contains(gap_mm) {
                     return Err(format!(
-                        "drop_cap.gap_mm must be between 0 and 20 mm (got {gap_mm})"
+                        "drop_cap.gap_mm must be between 0 and 20 mm (got {})",
+                        format_f64_compact(*gap_mm)
                     ));
                 }
                 if work_assets.is_some() || custom_assets.is_some() {
@@ -678,13 +748,15 @@ impl LayoutSpec {
             if !ov.leading_delta_pt.is_finite() || !(-4.0..=4.0).contains(&ov.leading_delta_pt) {
                 return Err(format!(
                     "chapter_overrides[{}].leading_delta_pt must be between -4 and 4 pt (got {})",
-                    nid.0, ov.leading_delta_pt
+                    nid.0,
+                    format_f64_compact(ov.leading_delta_pt)
                 ));
             }
             if !ov.tracking_em.is_finite() || !(-0.1..=0.2).contains(&ov.tracking_em) {
                 return Err(format!(
                     "chapter_overrides[{}].tracking_em must be between -0.1 and 0.2 em (got {})",
-                    nid.0, ov.tracking_em
+                    nid.0,
+                    format_f64_compact(ov.tracking_em)
                 ));
             }
             if let Some(ref aid) = ov.drop_cap_asset

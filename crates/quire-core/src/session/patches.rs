@@ -155,21 +155,30 @@ pub struct TocPatch {
 #[serde(deny_unknown_fields)]
 pub struct TypographyPatch {
     /// Page trim width in mm (A5 default: 148).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 50.0, max = 500.0)))]
     pub trim_width_mm: Option<f64>,
     /// Page trim height in mm (A5 default: 210).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 50.0, max = 600.0)))]
     pub trim_height_mm: Option<f64>,
     /// Spine gutter margin in mm (default: 18).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 480.0)))]
     pub margin_inner_mm: Option<f64>,
     /// Fore-edge margin in mm (default: 14).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 480.0)))]
     pub margin_outer_mm: Option<f64>,
     /// Top margin in mm (default: 16).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 580.0)))]
     pub margin_top_mm: Option<f64>,
     /// Bottom margin in mm (default: 18).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 580.0)))]
     pub margin_bottom_mm: Option<f64>,
     pub font_family: Option<String>,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 4.0, max = 72.0)))]
     pub font_size_pt: Option<f64>,
     /// Exact baseline-to-baseline leading in pt (default: 13.5).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 4.0, max = 288.0)))]
     pub leading_pt: Option<f64>,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 10.0)))]
     pub indent_em: Option<f64>,
     /// Base horizontal text direction (`"ltr"` or `"rtl"`).
     pub text_direction: Option<TextDirection>,
@@ -179,8 +188,10 @@ pub struct TypographyPatch {
     /// Controls how chapters start: `"recto"` (odd page), `"next_page"`, or `"same_page"`.
     pub chapter_start: Option<ChapterStart>,
     /// Vertical padding in mm before chapters when `chapter_start='same_page'` (default: 12).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 100.0)))]
     pub chapter_break_space_mm: Option<f64>,
     /// Top sink above chapter heading on fresh pages in mm (default: 14).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 120.0)))]
     pub chapter_top_space_mm: Option<f64>,
     pub chapter_heading_style: Option<ChapterHeadingStyle>,
     pub include_title_page: Option<bool>,
@@ -199,6 +210,7 @@ pub struct TypographyPatch {
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
     pub scene_break_asset: Option<Option<AssetId>>,
     /// Height in mm for custom scene-break ornament image (`4..=35`; default `10`).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 4.0, max = 35.0)))]
     pub scene_break_height_mm: Option<f64>,
     /// Optional volume metadata updates (applied to the PhysicalBook's title page & headers).
     pub title: Option<String>,
@@ -262,7 +274,9 @@ pub struct TypographyPatch {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub struct ChapterOverridePatch {
+    #[cfg_attr(feature = "schemars", schemars(range(min = -4.0, max = 4.0)))]
     pub leading_delta_pt: Option<f64>,
+    #[cfg_attr(feature = "schemars", schemars(range(min = -0.1, max = 0.2)))]
     pub tracking_em: Option<f64>,
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<AssetId>"))]
@@ -309,7 +323,10 @@ pub struct ImpositionPatch {
     pub uniform_signatures: Option<bool>,
     /// Explicit non-empty sheets-per-signature list (e.g. `[4, 4, 3]`); pass `null` to return to automatic signatures.
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
-    #[cfg_attr(feature = "schemars", schemars(with = "Option<Vec<usize>>"))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(schema_with = "crate::model::imposition::custom_signatures_schema")
+    )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "Array<number> | null"))]
     pub custom_signatures: Option<Option<Vec<usize>>>,
     pub flip_edge: Option<FlipEdge>,

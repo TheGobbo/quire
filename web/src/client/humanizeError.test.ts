@@ -143,6 +143,21 @@ describe('humanizeError', () => {
     const marginEn = humanizeError('horizontal margins exceed trim_width_mm', en.t);
     expect(marginEn.message).toBe('One or more layout or imposition settings are out of range.');
     expect(marginEn.message).not.toContain('Its ');
+
+    const mcpTrimEn = humanizeError(
+      "invalid argument 'patch.trim_width_mm': must be between 50 and 500 (got 1e308)",
+      en.t,
+    );
+    expect(mcpTrimEn.localized).toBe(true);
+    expect(mcpTrimEn.message).toBe('Trim width must be between 50 and 500.');
+
+    const mcpTrimPt = humanizeError(
+      "invalid argument 'patch.trim_width_mm': must be between 50 and 500 (got 1e308)",
+      pt.t,
+    );
+    expect(mcpTrimPt.localized).toBe(true);
+    expect(mcpTrimPt.message).toBe('Largura do formato deve ficar entre 50 e 500.');
+    expectCleanPtBr(mcpTrimPt.message);
   });
 
   it('translates corrupt EPUB tails without leaking raw Rust parser errors in pt-BR', () => {

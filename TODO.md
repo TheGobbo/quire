@@ -8,14 +8,11 @@ Priority fixes and verified defects, ordered by severity.
 
 ### Medium
 
-- **MCP type and shape errors omit field names and leak Rust internals.** `parse_args` (`mcp.rs`) returns generic serde errors without field paths for most schema-invalid inputs (e.g., `invalid type: floating point 1.5, expected usize`, `missing field mode`, `expected struct ImageSpecPatch with 7 elements`) and prints 300-digit floats on out-of-range numbers.
 - **Smart Typography rule subsets and touching quotes.** When quote marks touch (`'''`, `"'`) or a quote touches a URL, a run with only some rules ticked can give a different result than a run with all rules. A fix changes the all-rules output, so it needs new expected results in `crates/quire-core/src/edit.rs` tests.
 
 ### Low
 
 - **Typed numeric values silently snap to step.** Typing `41` in Book Options `input-chapter-top-space` (`step={2}`) stores `42` with no feedback.
-- **MCP accepts positional JSON arrays for object patch structs.** `configure_image.spec`, `set_typography.patch`, and `set_imposition.patch` accept JSON arrays as positional tuple structs, making Rust field order an implicit API that bypasses `deny_unknown_fields`.
-- **MCP JSON Schema disagrees with runtime on bounds, nullability, and required fields.** `set_typography.patch` and `configure_image.spec` omit `minimum`/`maximum`; 17 nullable enum fields declare `["string","null"]` without `null` in `enum`; `bookshelf.action` and `local_assets.action` omit `required` and silently default `{}` to `list`.
 - **`compile_book` on a damaged PDF returns unreadable source bytes for Reading PDF.** Importing a truncated PDF warns on import and `impose_pdf`/`export_test_print` emit valid PDFs, but `reading_pdf_download_url` returns the damaged source bytes unchanged (`pdfinfo` fails).
 - **TOC page numbers carry invisible U+2060 (and U+202C in RTL) in the PDF text layer.** `pdftotext` shows word-joiner bytes before every TOC page number, affecting PDF copy and search.
 - **File-type sniffing is inconsistent between PDF and EPUB.** A PDF renamed `.epub` or `.quire` imports as a PDF, while an EPUB renamed `.pdf` is refused (`named .pdf but is not a valid PDF document`).

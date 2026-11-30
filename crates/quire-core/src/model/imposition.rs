@@ -1,9 +1,24 @@
 use serde::{Deserialize, Serialize};
 
-use super::layout::PageDirection;
+use super::layout::{PageDirection, format_f64_compact};
 
 pub const MAX_SHEETS_PER_SIGNATURE: usize = 64;
 pub const MAX_CUSTOM_SIGNATURES: usize = 512;
+
+#[cfg(feature = "schemars")]
+pub(crate) fn custom_signatures_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": ["array", "null"],
+        "minItems": 1,
+        "maxItems": MAX_CUSTOM_SIGNATURES,
+        "items": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 1,
+            "maximum": MAX_SHEETS_PER_SIGNATURE
+        }
+    })
+}
 pub const MAX_FLYLEAVES: usize = 8;
 pub const MAX_SEWING_STATIONS: usize = 12;
 pub const MAX_PAGE_RANGE_PAGES: usize = 10_000;
@@ -205,10 +220,13 @@ pub enum SewingMarksMode {
 pub struct SewingMarksSpec {
     pub mode: SewingMarksMode,
     /// Total sewing stations along the spine (2..=12; outer 2 are kettle-stitch stations).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 2, max = 12)))]
     pub stations: usize,
     /// Distance (mm) from head and tail of the trimmed page to the outer kettle-stitch marks.
+    #[cfg_attr(feature = "schemars", schemars(range(min = 2.0, max = 60.0)))]
     pub margin_mm: f64,
     /// Width of linen sewing tapes (mm). `0.0` prints single holes; `> 0` prints paired holes straddling each inner tape.
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 25.0)))]
     pub tape_width_mm: f64,
     /// Visual glyph style for sewing station marks (`crosshair`, `tick`, or `micro_dot`).
     #[serde(default)]
@@ -238,13 +256,13 @@ impl SewingMarksSpec {
         if !self.margin_mm.is_finite() || !(2.0..=60.0).contains(&self.margin_mm) {
             return Err(format!(
                 "sewing_marks.margin_mm must be between 2 and 60 mm (got {})",
-                self.margin_mm
+                format_f64_compact(self.margin_mm)
             ));
         }
         if !self.tape_width_mm.is_finite() || !(0.0..=25.0).contains(&self.tape_width_mm) {
             return Err(format!(
                 "sewing_marks.tape_width_mm must be between 0 and 25 mm (got {})",
-                self.tape_width_mm
+                format_f64_compact(self.tape_width_mm)
             ));
         }
         Ok(())
@@ -336,11 +354,14 @@ impl SourceRotation {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct ImpositionSpec {
+    #[cfg_attr(feature = "schemars", schemars(range(min = 100.0, max = 1000.0)))]
     pub sheet_width_mm: f64,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 100.0, max = 1000.0)))]
     pub sheet_height_mm: f64,
     /// Folding format: Folio (2-up, 4 pp/sheet), Quarto (4-up, 8 pp/sheet), Octavo (8-up, 16 pp/sheet), or Sextodecimo (16-up, 32 pp/sheet).
     #[serde(default)]
     pub format: ImpositionFormat,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = 64)))]
     pub sheets_per_signature: usize,
     pub balance_signatures: bool,
     /// Pad the final signature with blank sheets so every signature has the exact same
@@ -349,6 +370,10 @@ pub struct ImpositionSpec {
     pub uniform_signatures: bool,
     /// Optional explicit sheets-per-signature schedule (e.g. `[4, 4, 4, 3]`), overriding `sheets_per_signature` + `balance_signatures`.
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(schema_with = "custom_signatures_schema")
+    )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub custom_signatures: Option<Vec<usize>>,
     pub flip_edge: FlipEdge,
@@ -359,12 +384,16 @@ pub struct ImpositionSpec {
     #[serde(default = "default_true")]
     pub reverse_manual_backs: bool,
     /// Total inward creep compensation (mm) from outermost bifolium (0) to innermost bifolium (`creep_mm`).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 15.0)))]
     pub creep_mm: f64,
     /// Back-side registration calibration offsets (mm).
+    #[cfg_attr(feature = "schemars", schemars(range(min = -25.0, max = 25.0)))]
     pub back_offset_x_mm: f64,
+    #[cfg_attr(feature = "schemars", schemars(range(min = -25.0, max = 25.0)))]
     pub back_offset_y_mm: f64,
     /// Outer non-printing margin inset (mm) around the sheet perimeter.
     #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 40.0)))]
     pub sheet_margin_mm: f64,
     /// True 1:1 (`original`) vs proportional cell fit (`fit`).
     #[serde(default)]
@@ -395,9 +424,11 @@ pub struct ImpositionSpec {
     pub blank_placement: BlankPlacement,
     /// Extra blank flyleaves (1 leaf = 2 pages) placed at the very front of the first signature.
     #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 8)))]
     pub front_flyleaves: usize,
     /// Extra blank flyleaves (1 leaf = 2 pages) placed at the very back of the last signature.
     #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 8)))]
     pub back_flyleaves: usize,
     /// Optional 1-based source page range filter for test prints or reprints (e.g. `"1-16"` or `"1-8, 25-32"`).
     #[serde(default)]
@@ -448,13 +479,13 @@ impl ImpositionSpec {
         if !self.sheet_width_mm.is_finite() || !(100.0..=1000.0).contains(&self.sheet_width_mm) {
             return Err(format!(
                 "sheet_width_mm must be between 100 and 1000 mm (got {})",
-                self.sheet_width_mm
+                format_f64_compact(self.sheet_width_mm)
             ));
         }
         if !self.sheet_height_mm.is_finite() || !(100.0..=1000.0).contains(&self.sheet_height_mm) {
             return Err(format!(
                 "sheet_height_mm must be between 100 and 1000 mm (got {})",
-                self.sheet_height_mm
+                format_f64_compact(self.sheet_height_mm)
             ));
         }
         if self.sheets_per_signature == 0 || self.sheets_per_signature > MAX_SHEETS_PER_SIGNATURE {
@@ -481,25 +512,25 @@ impl ImpositionSpec {
         if !self.creep_mm.is_finite() || !(0.0..=15.0).contains(&self.creep_mm) {
             return Err(format!(
                 "creep_mm must be between 0 and 15 mm (got {})",
-                self.creep_mm
+                format_f64_compact(self.creep_mm)
             ));
         }
         if !self.back_offset_x_mm.is_finite() || !(-25.0..=25.0).contains(&self.back_offset_x_mm) {
             return Err(format!(
                 "back_offset_x_mm must be between -25 and 25 mm (got {})",
-                self.back_offset_x_mm
+                format_f64_compact(self.back_offset_x_mm)
             ));
         }
         if !self.back_offset_y_mm.is_finite() || !(-25.0..=25.0).contains(&self.back_offset_y_mm) {
             return Err(format!(
                 "back_offset_y_mm must be between -25 and 25 mm (got {})",
-                self.back_offset_y_mm
+                format_f64_compact(self.back_offset_y_mm)
             ));
         }
         if !self.sheet_margin_mm.is_finite() || !(0.0..=40.0).contains(&self.sheet_margin_mm) {
             return Err(format!(
                 "sheet_margin_mm must be between 0 and 40 mm (got {})",
-                self.sheet_margin_mm
+                format_f64_compact(self.sheet_margin_mm)
             ));
         }
         let (cols, rows) = self.format.grid_dims();

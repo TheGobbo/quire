@@ -253,15 +253,19 @@ pub struct ImpositionPreviewQuery {
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub sig_index: usize,
     #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 100_000)))]
     pub logical_pages: Option<usize>,
     #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1.0, max = 5000.0)))]
     pub source_page_w_mm: Option<f64>,
     #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1.0, max = 5000.0)))]
     pub source_page_h_mm: Option<f64>,
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub upright_source: bool,
     #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.01, max = 2.0)))]
     pub caliper_mm: Option<f64>,
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
@@ -925,21 +929,24 @@ pub fn preview_imposition(
         && (!w.is_finite() || !(1.0..=5000.0).contains(&w))
     {
         return Err(format!(
-            "source_page_w_mm must be between 1 and 5000 mm (got {w})"
+            "source_page_w_mm must be between 1 and 5000 mm (got {})",
+            crate::model::format_f64_compact(w)
         ));
     }
     if let Some(h) = query.source_page_h_mm
         && (!h.is_finite() || !(1.0..=5000.0).contains(&h))
     {
         return Err(format!(
-            "source_page_h_mm must be between 1 and 5000 mm (got {h})"
+            "source_page_h_mm must be between 1 and 5000 mm (got {})",
+            crate::model::format_f64_compact(h)
         ));
     }
     if let Some(c) = query.caliper_mm
         && (!c.is_finite() || !(0.01..=2.0).contains(&c))
     {
         return Err(format!(
-            "caliper_mm must be between 0.01 and 2 mm (got {c})"
+            "caliper_mm must be between 0.01 and 2 mm (got {})",
+            crate::model::format_f64_compact(c)
         ));
     }
 
