@@ -77,6 +77,8 @@ export interface StudioState {
   client: QuireClient | null;
 
   route: AppRoute;
+  /** True when `/download` was opened from inside the Studio rather than visited directly. */
+  downloadOpenedFromStudio: boolean;
   ribbonTab: RibbonTabId;
   /** Ribbon shows only its tab row (more room for the canvas); remembered per browser. */
   ribbonCollapsed: boolean;

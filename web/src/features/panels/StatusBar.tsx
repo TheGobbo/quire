@@ -4,7 +4,7 @@ import { useI18n } from '@/i18n';
 import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
 import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton } from '@/ui';
-import { activeImageWarnings } from './inspectorWarnings';
+import { activeImageWarnings, collectEngineWarnings } from './inspectorWarnings';
 
 export function StatusBar() {
   const { t, tp, formatNumber } = useI18n();
@@ -81,16 +81,10 @@ export function StatusBar() {
     volumeSettings?.artwork_diagnostics,
     isPdfProject,
   ).length;
-  const uniqueEngineWarnings = Array.from(
-    new Set([
-      ...(structure?.import_warnings ?? []),
-      ...(structure?.warnings ?? []),
-      ...(volumeSettings?.warnings ?? []),
-      ...(diagnostics?.warnings ?? []),
-      ...(imposedOutput?.warnings ?? []),
-    ]),
-  );
-  const engineWarnCount = uniqueEngineWarnings.length;
+  const engineWarnCount = collectEngineWarnings(
+    { structure, volumeSettings, diagnostics, imposedOutput },
+    t,
+  ).length;
   const warningCount = engineWarnCount + imageWarnCount;
 
   const stateLabel =

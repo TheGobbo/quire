@@ -1,18 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import type { ChapterView, WarningCode } from '@/client/types';
-import { defaultTranslator } from '@/i18n';
+import type { ChapterView, ImageDiagnostic, WarningCode } from '@/client/types';
+import { createTranslator, defaultTranslator } from '@/i18n';
+import ptBrMessages from '@/i18n/locales/pt-BR.json';
 import { makeTestImageDiagnostic } from '@/state/store/testFixtures';
 import {
   activeImageWarnings,
-  artworkWarningHint,
+  collectEngineWarnings,
+  dpiSeverityLabel,
   extractOpeningLetter,
   imageRoleLabel,
+  imageWarningHint,
   inferInitialLetter,
   toStructuredList,
   warningActionsFor,
 } from './inspectorWarnings';
 
 const t = defaultTranslator.t;
+const pt = createTranslator('pt-BR', ptBrMessages).t;
 
 describe('inspectorWarnings', () => {
   it('routes every actionable WarningCode to its target tab, selector, and modal flag', () => {
@@ -121,13 +125,237 @@ describe('inspectorWarnings', () => {
     }
   });
 
-  it('artworkWarningHint gives role-specific advice and leaves illustrations to their note', () => {
-    const at = (role: Parameters<typeof imageRoleLabel>[0], severity: 'low' | 'critical') =>
-      artworkWarningHint(makeTestImageDiagnostic({ role, severity, effective_dpi: 96.4 }), t);
-    expect(at('illustration', 'critical')).toBeNull();
-    expect(at('title_page', 'critical')).toBe(t('images.dpiHintCriticalFixed'));
-    expect(at('end_page', 'low')).toBe(t('images.dpiHintLowFixed'));
-    expect(at('scene_break', 'critical')).toBe(t('assets.ornamentDpiTip', { dpi: 96 }));
-    expect(at('drop_cap', 'low')).toBe(t('assets.initialDpiTip', { dpi: 96 }));
+  it('collectEngineWarnings deduplicates humanized text and suppresses duplicate compile scale warnings', () => {
+    const scaleDiag = {
+      code: 'pages_scaled_down' as const,
+      message: 'Pages (148.0 x 210.0 mm) are larger than the sheet cell; scaled down to 70%.',
+    };
+    const scaleImposed = {
+      code: 'pages_scaled_down' as const,
+      message: 'Pages scaled to 70% to fit A4 Quarto.',
+    };
+    const gutter = {
+      code: 'inner_gutter_narrow' as const,
+      message: 'Inner gutter is narrow.',
+    };
+    const result = collectEngineWarnings(
+      {
+        structure: {
+          import_warnings: ['Skipped broken TOC anchor'],
+          warnings: ['Skipped broken TOC anchor'],
+        },
+        volumeSettings: {
+          warnings: [gutter.message],
+          structured_warnings: [gutter],
+        },
+        diagnostics: {
+          warnings: [scaleDiag.message, gutter.message],
+          structured_warnings: [scaleDiag, gutter],
+        },
+        imposedOutput: {
+          warnings: [scaleImposed.message],
+          structured_warnings: [scaleImposed],
+        },
+        extra: [{ code: 'general', uiKind: 'excluded', message: 'Excluded chapter notice' }],
+      },
+      t,
+    );
+
+    expect(result.map((w) => w.message)).toEqual([
+      'Excluded chapter notice',
+      'Skipped broken TOC anchor',
+      gutter.message,
+      scaleImposed.message,
+    ]);
+
+    // Without an imposed scale warning, the compile scale warning stays visible.
+    const withoutImposed = collectEngineWarnings(
+      {
+        diagnostics: {
+          warnings: [scaleDiag.message],
+          structured_warnings: [scaleDiag],
+        },
+      },
+      t,
+    );
+    expect(withoutImposed).toEqual([scaleDiag]);
+  });
+
+  it('imageWarningHint and dpiSeverityLabel use consistent 200+ DPI thresholds in en and pt-BR', () => {
+    const translators = [
+      { locale: 'en', tr: t },
+      { locale: 'pt-BR', tr: pt },
+    ] as const;
+
+    const cases: Array<{
+      name: string;
+      diag: ImageDiagnostic;
+      expect200: boolean;
+      expectKey: (tr: typeof t) => string | null;
+    }> = [
+      {
+        name: 'ok inline returns null',
+        diag: makeTestImageDiagnostic({ severity: 'ok', effective_dpi: 240 }),
+        expect200: false,
+        expectKey: () => null,
+      },
+      {
+        name: 'hidden returns null',
+        diag: makeTestImageDiagnostic({
+          placement: 'hidden',
+          severity: 'critical',
+          effective_dpi: null,
+        }),
+        expect200: false,
+        expectKey: () => null,
+      },
+      {
+        name: '150 DPI inline capped',
+        diag: makeTestImageDiagnostic({
+          role: 'illustration',
+          placement: 'inline',
+          severity: 'low',
+          effective_dpi: 150,
+          width_percent: 85,
+          effective_width_percent: 58.2,
+          cap_to_natural_size: true,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('images.dpiHintBorderlineCapped', { pct: 58, dpi: 150 }),
+      },
+      {
+        name: '150 DPI inline borderline with cap on (not binding)',
+        diag: makeTestImageDiagnostic({
+          role: 'illustration',
+          placement: 'inline',
+          severity: 'low',
+          effective_dpi: 165,
+          width_percent: 50,
+          effective_width_percent: 50,
+          cap_to_natural_size: true,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('images.dpiHintBorderline'),
+      },
+      {
+        name: '150 DPI inline borderline with cap off',
+        diag: makeTestImageDiagnostic({
+          role: 'illustration',
+          placement: 'inline',
+          severity: 'low',
+          effective_dpi: 170,
+          width_percent: 85,
+          effective_width_percent: 85,
+          cap_to_natural_size: false,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('images.dpiHintLow'),
+      },
+      {
+        name: '< 150 DPI critical inline',
+        diag: makeTestImageDiagnostic({
+          role: 'illustration',
+          placement: 'inline',
+          severity: 'critical',
+          effective_dpi: 96,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('images.dpiHintCritical'),
+      },
+      {
+        name: '< 150 DPI critical full-page plate',
+        diag: makeTestImageDiagnostic({
+          role: 'illustration',
+          placement: 'full_page_plate',
+          severity: 'critical',
+          effective_dpi: 80,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('images.dpiHintCriticalFixed'),
+      },
+      {
+        name: '150-199 DPI borderline full-page plate',
+        diag: makeTestImageDiagnostic({
+          role: 'illustration',
+          placement: 'full_page_plate',
+          severity: 'low',
+          effective_dpi: 175,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('images.dpiHintLowFixed'),
+      },
+      {
+        name: 'title page critical',
+        diag: makeTestImageDiagnostic({
+          role: 'title_page',
+          placement: 'full_page_plate',
+          severity: 'critical',
+          effective_dpi: 16.5,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('images.dpiHintCriticalFixed'),
+      },
+      {
+        name: 'end page borderline',
+        diag: makeTestImageDiagnostic({
+          role: 'end_page',
+          placement: 'full_page_plate',
+          severity: 'low',
+          effective_dpi: 160,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('images.dpiHintLowFixed'),
+      },
+      {
+        name: 'scene-break ornament',
+        diag: makeTestImageDiagnostic({
+          role: 'scene_break',
+          placement: 'inline',
+          severity: 'critical',
+          effective_dpi: 96.4,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('assets.ornamentDpiTip', { dpi: 96 }),
+      },
+      {
+        name: 'drop-cap initial',
+        diag: makeTestImageDiagnostic({
+          role: 'drop_cap',
+          placement: 'inline',
+          severity: 'low',
+          effective_dpi: 152.9,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('assets.initialDpiTip', { dpi: 152 }),
+      },
+      {
+        name: 'unreadable critical image with null DPI',
+        diag: makeTestImageDiagnostic({
+          role: 'illustration',
+          placement: 'inline',
+          severity: 'critical',
+          effective_dpi: null,
+        }),
+        expect200: false,
+        expectKey: (tr) => tr('images.dpiHintUnreadable'),
+      },
+    ];
+
+    for (const { locale, tr } of translators) {
+      expect(dpiSeverityLabel('ok', tr), locale).toBe(tr('images.dpiOk'));
+      expect(dpiSeverityLabel('low', tr), locale).toBe(tr('images.dpiLow'));
+      expect(dpiSeverityLabel('critical', tr), locale).toBe(tr('images.dpiCritical'));
+
+      for (const c of cases) {
+        const hint = imageWarningHint(c.diag, tr);
+        expect(hint, `${locale}: ${c.name}`).toBe(c.expectKey(tr));
+        if (hint) {
+          expect(hint, `${locale}: ${c.name} must never cite 300 DPI`).not.toContain('300 DPI');
+          if (c.expect200) {
+            expect(hint, `${locale}: ${c.name} must cite 200+ DPI`).toContain('200+ DPI');
+          }
+        }
+      }
+    }
   });
 });

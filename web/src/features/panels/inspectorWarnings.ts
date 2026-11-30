@@ -2,9 +2,13 @@ import { humanizeWarningText } from '@/client/humanizeError';
 import type {
   BookDiagnostics,
   ChapterView,
+  DpiSeverity,
   ImageDiagnostic,
   ImageRole,
+  ImposedOutput,
+  StructureReport,
   StructuredWarning,
+  VolumeSettingsView,
   WarningCode,
 } from '@/client/types';
 import type { I18nContextValue } from '@/i18n';
@@ -158,6 +162,59 @@ export function toStructuredList(
   return (fallbackStrings ?? []).map((message) => ({ code: 'general', message }));
 }
 
+export interface EngineWarningSources {
+  structure?: Pick<StructureReport, 'import_warnings' | 'warnings'> | null;
+  volumeSettings?: Pick<VolumeSettingsView, 'warnings' | 'structured_warnings'> | null;
+  diagnostics?: Pick<BookDiagnostics, 'warnings' | 'structured_warnings'> | null;
+  imposedOutput?: Pick<ImposedOutput, 'warnings' | 'structured_warnings'> | null;
+  extra?: InspectorWarning[];
+}
+
+/**
+ * Single source of truth for non-image engine warnings across Status Bar, Craft Inspector, and
+ * Export Preflight. Deduplicates by localized message and suppresses duplicate `pages_scaled_down`
+ * compile warnings once imposition reports its exact scale warning.
+ */
+export function collectEngineWarnings(
+  sources: EngineWarningSources,
+  t: I18nContextValue['t'],
+): InspectorWarning[] {
+  const imposedWarnings = toStructuredList(
+    sources.imposedOutput?.structured_warnings,
+    sources.imposedOutput?.warnings,
+  );
+  const imposedScaleWarn = imposedWarnings.some((w) => w.code === 'pages_scaled_down');
+  const diagWarnings = toStructuredList(
+    sources.diagnostics?.structured_warnings,
+    sources.diagnostics?.warnings,
+  );
+  const volumeWarnings = toStructuredList(
+    sources.volumeSettings?.structured_warnings,
+    sources.volumeSettings?.warnings,
+  );
+  const rawWarnings: InspectorWarning[] = [
+    ...(sources.extra ?? []),
+    ...(sources.structure?.import_warnings ?? []).map((message) => ({
+      code: 'general' as const,
+      message,
+    })),
+    ...(sources.structure?.warnings ?? []).map((message) => ({
+      code: 'general' as const,
+      message,
+    })),
+    ...volumeWarnings,
+    ...diagWarnings.filter((w) => !(imposedScaleWarn && w.code === 'pages_scaled_down')),
+    ...imposedWarnings,
+  ];
+  const seen = new Set<string>();
+  return rawWarnings.filter((w) => {
+    const key = humanizeWarningText(w.message, t);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export function inferInitialLetter(id: string): string | null {
   const match = /(?:^|[-_])([a-zA-Z])$/.exec(id) ?? /^([a-zA-Z])/.exec(id);
   return match ? match[1].toUpperCase() : null;
@@ -211,13 +268,28 @@ export function imageRoleLabel(
   return t(IMAGE_ROLE_KEYS[role]);
 }
 
+/** Translated severity label matching core `classify_dpi` thresholds. */
+export function dpiSeverityLabel(severity: DpiSeverity, t: I18nContextValue['t']): string {
+  if (severity === 'critical') return t('images.dpiCritical');
+  if (severity === 'low') return t('images.dpiLow');
+  return t('images.dpiOk');
+}
+
 /**
- * Translated advice for a layout artwork warning, or `null` for an illustration (whose fix is in
- * the Images dialog). Full-page art can only get a better source or a smaller trim; ornaments and
- * initials print at a set height, so their advice names that height.
+ * Single source of truth for translated DPI threshold hints across Craft Inspector, Illustrations
+ * Studio, Page Design, and Assets. Thresholds match core `classify_dpi` (< 150 critical,
+ * 150-199 borderline, 200+ ok).
  */
-export function artworkWarningHint(img: ImageDiagnostic, t: I18nContextValue['t']): string | null {
-  const dpi = img.effective_dpi != null ? Math.floor(img.effective_dpi) : null;
+export function imageWarningHint(
+  img: ImageDiagnostic,
+  t: I18nContextValue['t'],
+  opts?: { widthPercent?: number },
+): string | null {
+  if (img.severity === 'ok' || img.placement === 'hidden') return null;
+  if (img.effective_dpi == null) {
+    return img.severity === 'critical' ? t('images.dpiHintUnreadable') : t('images.dpiLow');
+  }
+  const dpi = Math.floor(img.effective_dpi);
   switch (img.role) {
     case 'title_page':
     case 'divider_page':
@@ -226,10 +298,27 @@ export function artworkWarningHint(img: ImageDiagnostic, t: I18nContextValue['t'
         ? t('images.dpiHintCriticalFixed')
         : t('images.dpiHintLowFixed');
     case 'scene_break':
-      return dpi != null ? t('assets.ornamentDpiTip', { dpi }) : t('images.dpiCritical');
+      return t('assets.ornamentDpiTip', { dpi });
     case 'drop_cap':
-      return dpi != null ? t('assets.initialDpiTip', { dpi }) : t('images.dpiCritical');
+      return t('assets.initialDpiTip', { dpi });
     default:
-      return null;
+      break;
   }
+  if (img.placement !== 'inline') {
+    return img.severity === 'critical'
+      ? t('images.dpiHintCriticalFixed')
+      : t('images.dpiHintLowFixed');
+  }
+  if (img.severity === 'critical') {
+    return t('images.dpiHintCritical');
+  }
+  const requestedWidth = opts?.widthPercent ?? img.width_percent;
+  const effectivePct = img.effective_width_percent ?? null;
+  if (img.cap_to_natural_size && effectivePct != null && effectivePct < requestedWidth - 0.5) {
+    return t('images.dpiHintBorderlineCapped', {
+      pct: Math.floor(effectivePct),
+      dpi,
+    });
+  }
+  return img.cap_to_natural_size ? t('images.dpiHintBorderline') : t('images.dpiHintLow');
 }

@@ -1,4 +1,4 @@
-import { ArrowLeft, Download, ExternalLink, RefreshCw } from '@/ui/icons';
+import { ArrowLeft, BookOpen, Download, ExternalLink, RefreshCw } from '@/ui/icons';
 import { Fragment, type ReactNode, useEffect, useMemo, useState } from 'react';
 import {
   APP_VERSION,
@@ -66,7 +66,13 @@ function detectVisitorPlatform(): PlatformKey | null {
 
 export function DownloadView() {
   const { t, locale } = useI18n();
-  const { runtime, setRoute, latestRelease: manifest, setLatestRelease } = useStudio();
+  const {
+    runtime,
+    setRoute,
+    latestRelease: manifest,
+    setLatestRelease,
+    downloadOpenedFromStudio,
+  } = useStudio();
 
   const [manifestFailed, setManifestFailed] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -126,6 +132,8 @@ export function DownloadView() {
   };
 
   const fallbackReleasesUrl = manifest?.release_url ?? `${QUIRE_GITHUB_REPO_URL}/releases`;
+  const showBackToStudio = downloadOpenedFromStudio || isNative;
+  const fallbackVersion = runtime?.version ?? APP_VERSION;
 
   const orderedCards = useMemo(() => {
     if (!detectedPlatform) return PLATFORM_CARDS;
@@ -143,11 +151,11 @@ export function DownloadView() {
             <QButton
               variant="secondary"
               size="sm"
-              icon={<ArrowLeft size={14} />}
+              icon={showBackToStudio ? <ArrowLeft size={14} /> : <BookOpen size={14} />}
               testId="download-back-studio"
               onClick={() => setRoute('studio')}
             >
-              {t('download.backToStudio')}
+              {showBackToStudio ? t('download.backToStudio') : t('download.openStudio')}
             </QButton>
             {runtime?.mode !== 'local_native' && (
               <QButton
@@ -163,11 +171,13 @@ export function DownloadView() {
             )}
           </div>
           <div className={studioStyles.ribbonRow}>
-            {manifest && (
-              <QBadge tone="accent" testId="download-version-badge">
-                {t('download.versionBadge', { version: manifest.version })}
-              </QBadge>
-            )}
+            <QBadge tone="accent" testId="download-version-badge">
+              {manifest
+                ? t('download.versionBadge', { version: manifest.version })
+                : t(isNative ? 'download.installedVersionBadge' : 'download.versionBadge', {
+                    version: fallbackVersion,
+                  })}
+            </QBadge>
             <QButton
               variant="secondary"
               size="sm"

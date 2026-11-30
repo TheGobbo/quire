@@ -121,7 +121,11 @@ export function createUiSlice(
     },
 
     setRoute: (next: AppRoute) => {
-      set({ route: next });
+      set((s) => ({
+        route: next,
+        downloadOpenedFromStudio:
+          next === 'download' ? s.route === 'studio' || s.downloadOpenedFromStudio : false,
+      }));
       const studioPath = get().client?.info.mode === 'local_native' ? '/' : '/studio';
       const targetPath = next === 'download' ? '/download' : studioPath;
       if (deps.getPathname() !== targetPath) {
@@ -130,7 +134,11 @@ export function createUiSlice(
     },
 
     syncRouteFromLocation: (pathname: string) => {
-      set({ route: isDownloadPathname(pathname) ? 'download' : 'studio' });
+      const next: AppRoute = isDownloadPathname(pathname) ? 'download' : 'studio';
+      set((s) => ({
+        route: next,
+        downloadOpenedFromStudio: next === 'download' ? s.downloadOpenedFromStudio : false,
+      }));
     },
 
     setRibbonCollapsed: (collapsed: boolean) => {

@@ -6,6 +6,7 @@ import { useI18n } from '@/i18n';
 import { useDirtyGuard } from '@/features/useDirtyGuard';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput, QNumberInput, QSelect, QSeparator } from '@/ui';
+import { dpiSeverityLabel, imageWarningHint } from './inspectorWarnings';
 
 const INITIAL_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 
@@ -23,24 +24,15 @@ function artworkWarning(
   return worst;
 }
 
-function ArtworkDpiBadge({
-  diagnostic,
-  tipKey,
-}: {
-  diagnostic: ImageDiagnostic;
-  tipKey: 'assets.ornamentDpiTip' | 'assets.initialDpiTip';
-}) {
+function ArtworkDpiBadge({ diagnostic }: { diagnostic: ImageDiagnostic }) {
   const { t } = useI18n();
-  const tip =
-    diagnostic.effective_dpi != null
-      ? t(tipKey, { dpi: Math.floor(diagnostic.effective_dpi) })
-      : t('images.dpiCritical');
+  const tip = imageWarningHint(diagnostic, t) ?? dpiSeverityLabel(diagnostic.severity, t);
   return (
     <span title={tip} data-testid={`assets-dpi-${diagnostic.role}-${diagnostic.asset_id}`}>
       <QBadge tone={diagnostic.severity === 'critical' ? 'danger' : 'warn'}>
         {diagnostic.effective_dpi != null
           ? t('images.dpiValue', { dpi: Math.floor(diagnostic.effective_dpi) })
-          : t('images.dpiCritical')}
+          : dpiSeverityLabel(diagnostic.severity, t)}
       </QBadge>
     </span>
   );
@@ -544,12 +536,7 @@ export function AssetsDialog() {
                       <div className={styles.ribbonRow}>
                         <AssetThumb category="ornaments" assetId={id} rev={thumbRev} />
                         <code>{id}</code>
-                        {dpiWarning && (
-                          <ArtworkDpiBadge
-                            diagnostic={dpiWarning}
-                            tipKey="assets.ornamentDpiTip"
-                          />
-                        )}
+                        {dpiWarning && <ArtworkDpiBadge diagnostic={dpiWarning} />}
                       </div>
                       <div className={styles.ribbonRow}>
                         {structure && isUsed && (
@@ -686,9 +673,7 @@ export function AssetsDialog() {
                       <AssetThumb category="initials" assetId={id} rev={thumbRev} />
                       <QBadge tone="accent">{inferLetter(id) ?? '?'}</QBadge>
                       <code>{id}</code>
-                      {dpiWarning && (
-                        <ArtworkDpiBadge diagnostic={dpiWarning} tipKey="assets.initialDpiTip" />
-                      )}
+                      {dpiWarning && <ArtworkDpiBadge diagnostic={dpiWarning} />}
                       {canRemove && (
                         <QButton
                           variant="ghost"

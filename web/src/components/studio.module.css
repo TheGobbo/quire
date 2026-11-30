@@ -77,6 +77,14 @@
   color: var(--q-ink-primary);
 }
 
+.brandLogo {
+  display: block;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  border-radius: 4px;
+}
+
 .topGroup > .projectTitle {
   flex: 0 1 auto;
   min-width: 60px;

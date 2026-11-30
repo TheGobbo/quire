@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ImageDiagnostic, ImagePlacement, ImageSpecPatch } from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
 import { shortAssetName } from './assetNames';
+import { dpiSeverityLabel, imageWarningHint } from './inspectorWarnings';
 import styles from './ImagesDialog.module.css';
 import { CanvasPill, ZoomControls } from '@/features/canvas/CanvasPill';
 import { fitScale, useElementSize, useFitZoom } from '@/features/canvas/canvasHooks';
@@ -96,9 +97,11 @@ function FilmstripItem({
         </span>
         <span className={styles.imageRailSub}>
           <QBadge tone={tone} testId={`image-dpi-${item.asset_id}`}>
-            {item.effective_dpi
+            {item.effective_dpi != null
               ? t('images.dpiValue', { dpi: Math.floor(item.effective_dpi) })
-              : item.severity}
+              : item.severity === 'ok' && item.mime.toLowerCase() === 'image/svg+xml'
+                ? t('images.vector')
+                : dpiSeverityLabel(item.severity, t)}
           </QBadge>
           {item.placement === 'hidden' && <span>{t('images.placementHidden')}</span>}
           {item.placement === 'full_page_plate' && <span>{t('images.placementPlateShort')}</span>}
@@ -229,12 +232,7 @@ function ImageInspectorPane({
       : draftWidth !== null
         ? Math.max(12, capBinds ? Math.min(draftWidth, effectivePct) : draftWidth)
         : Math.max(12, Math.min(100, effectivePct ?? widthPercent));
-  const showCappedHint =
-    item.placement === 'inline' &&
-    item.severity === 'low' &&
-    item.cap_to_natural_size &&
-    effectivePct != null &&
-    widthPercent > effectivePct + 0.5;
+  const dpiHint = imageWarningHint(item, t, { widthPercent });
 
   const filterCss = showOriginal
     ? 'none'
@@ -244,12 +242,7 @@ function ImageInspectorPane({
 
   const severityTone =
     item.severity === 'critical' ? 'danger' : item.severity === 'low' ? 'warn' : 'ok';
-  const severityLabel =
-    item.severity === 'critical'
-      ? t('images.dpiCritical')
-      : item.severity === 'low'
-        ? t('images.dpiLow')
-        : t('images.dpiOk');
+  const severityLabel = dpiSeverityLabel(item.severity, t);
 
   const isModified =
     item.placement !== 'inline' ||
@@ -286,7 +279,11 @@ function ImageInspectorPane({
               {shortAssetName(item.asset_id)}
             </strong>
             <QBadge tone={severityTone}>
-              {item.effective_dpi ? `${Math.floor(item.effective_dpi)} DPI` : severityLabel}
+              {item.effective_dpi != null
+                ? t('images.dpiValue', { dpi: Math.floor(item.effective_dpi) })
+                : item.severity === 'ok' && item.mime.toLowerCase() === 'image/svg+xml'
+                  ? t('images.vector')
+                  : severityLabel}
             </QBadge>
           </div>
           <div className={studioStyles.ribbonRow}>
@@ -404,25 +401,7 @@ function ImageInspectorPane({
           </CanvasPill>
         </div>
 
-        {item.severity !== 'ok' && item.placement !== 'hidden' && (
-          <div className={styles.imageDpiHint}>
-            {item.placement !== 'inline'
-              ? // Width % is inline-only, so these hints never name it.
-                item.severity === 'critical'
-                ? t('images.dpiHintCriticalFixed')
-                : t('images.dpiHintLowFixed')
-              : item.severity === 'critical'
-                ? t('images.dpiHintCritical')
-                : showCappedHint
-                  ? t('images.dpiHintBorderlineCapped', {
-                      pct: Math.floor(effectivePct ?? widthPercent),
-                      dpi: Math.floor(item.effective_dpi ?? 150),
-                    })
-                  : item.cap_to_natural_size
-                    ? t('images.dpiHintBorderline')
-                    : t('images.dpiHintLow')}
-          </div>
-        )}
+        {dpiHint && <div className={styles.imageDpiHint}>{dpiHint}</div>}
       </div>
 
       <div className={styles.imageControlsPane}>

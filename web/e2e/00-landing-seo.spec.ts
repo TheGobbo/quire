@@ -98,8 +98,17 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     await page.getByTestId('landing-download-app').click();
     await expect(page).toHaveURL(/\/download$/);
     await expect(page.getByTestId('download-view')).toBeVisible();
-    // The brand in the bare header is a link to the overview as well.
-    await expect(page.getByTestId('bare-brand-home')).toHaveAttribute('href', '/');
+    // The brand in the bare header carries the Quire SVG mark and links to the overview.
+    const bareBrand = page.getByTestId('bare-brand-home');
+    await expect(bareBrand).toHaveAttribute('href', '/');
+    const brandLogo = bareBrand.locator('img[src="/favicon.svg"]');
+    await expect(brandLogo).toBeVisible();
+    await expect
+      .poll(async () => brandLogo.evaluate((el: HTMLImageElement) => el.naturalWidth))
+      .toBeGreaterThan(0);
+    await expect(page.getByTestId('download-version-badge')).toBeVisible();
+    // Arriving directly from the landing page labels the CTA "Open Studio", not "Back to Studio".
+    await expect(page.getByTestId('download-back-studio')).toHaveText('Open Studio');
     await expect(page.getByTestId('download-home-link')).toBeVisible();
     await page.getByTestId('download-home-link').click();
     await expect(page).toHaveURL(/\/$/);
@@ -162,6 +171,13 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     await expect(page.getByTestId('download-view')).toBeVisible();
     const brand = page.getByTestId('bare-brand-home');
     await expect(brand).not.toHaveAttribute('href');
+    const nativeLogo = brand.locator('img[src="/favicon.svg"]');
+    await expect(nativeLogo).toBeVisible();
+    await expect
+      .poll(async () => nativeLogo.evaluate((el: HTMLImageElement) => el.naturalWidth))
+      .toBeGreaterThan(0);
+    await expect(page.getByTestId('download-version-badge')).toContainText(/Installed \d{4}\./);
+    await expect(page.getByTestId('download-back-studio')).toHaveText('Back to Studio');
     await brand.click();
     await expect(page).toHaveURL(/\/$/);
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();

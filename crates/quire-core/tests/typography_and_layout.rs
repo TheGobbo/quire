@@ -529,6 +529,11 @@ fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
     );
     assert_eq!(exact_diag.effective_dpi, Some(150.0));
     assert_eq!(exact_diag.severity, DpiSeverity::Low);
+    let exact_note = exact_diag.note.as_deref().unwrap_or_default();
+    assert!(
+        exact_note.contains("200+ DPI recommended") && !exact_note.contains("300 DPI"),
+        "DPI note must match classify_dpi's 200 DPI threshold: {exact_note}"
+    );
 
     // Tall portrait inline image height must cap well within body height so it cannot overlap folios.
     let body_h_mm = layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm;
@@ -3129,7 +3134,13 @@ fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
     assert_eq!(title.effective_dpi, Some(16.5));
     assert_eq!(title.severity, DpiSeverity::Critical);
     assert_eq!(title.placement, ImagePlacement::FullPagePlate);
-    assert!(!title.note.as_deref().unwrap().contains("width_percent"));
+    let title_note = title.note.as_deref().unwrap();
+    assert!(!title_note.contains("width_percent"));
+    assert!(
+        title_note.contains("1166x1166 px (200+ DPI recommended)")
+            && !title_note.contains("300 DPI"),
+        "full-page artwork pixel advice must match 200 DPI: {title_note}"
+    );
     let divider = find(ImageRole::DividerPage, "divider-lowres");
     assert_eq!(divider.node_id, Some(NodeId(10)));
     assert_eq!(divider.severity, DpiSeverity::Critical);

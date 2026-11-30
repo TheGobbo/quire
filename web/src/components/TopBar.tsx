@@ -122,10 +122,26 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
             href={bareHome.href}
             onClick={bareHome.onClick}
           >
+            <img
+              src="/favicon.svg"
+              alt=""
+              width={18}
+              height={18}
+              className={styles.brandLogo}
+              aria-hidden="true"
+            />
             {t('app.name')}
           </QButton>
         ) : (
           <span className={styles.brandMark}>
+            <img
+              src="/favicon.svg"
+              alt=""
+              width={18}
+              height={18}
+              className={styles.brandLogo}
+              aria-hidden="true"
+            />
             <span>{t('app.name')}</span>
           </span>
         ))}

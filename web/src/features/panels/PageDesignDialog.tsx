@@ -7,6 +7,7 @@ import { useI18n } from '@/i18n';
 import { type PageDesignTarget, useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput, QSelect, QSeparator, QSwitch } from '@/ui';
 import { shortAssetName } from './assetNames';
+import { dpiSeverityLabel, imageWarningHint } from './inspectorWarnings';
 
 function collectContainerNodes(nodes: NodeSummary[], out: NodeSummary[] = []): NodeSummary[] {
   for (const n of nodes) {
@@ -57,6 +58,7 @@ function PageArtworkPreview({
   }, [client, assetId, rev]);
 
   const ratio = trimW > 0 && trimH > 0 ? trimW / trimH : 148 / 210;
+  const dpiHint = diagnostic ? imageWarningHint(diagnostic, t) : null;
   return (
     <div
       style={{
@@ -116,11 +118,11 @@ function PageArtworkPreview({
               ? t('images.dpiValue', { dpi: Math.floor(diagnostic.effective_dpi) })
               : diagnostic.severity === 'ok'
                 ? t('images.vector')
-                : t('images.dpiCritical')}
+                : dpiSeverityLabel(diagnostic.severity, t)}
           </QBadge>
         )}
       </div>
-      {diagnostic && diagnostic.severity !== 'ok' && (
+      {diagnostic && dpiHint && (
         <span
           className={styles.optHint}
           style={{
@@ -128,9 +130,7 @@ function PageArtworkPreview({
           }}
           data-testid="page-design-artwork-dpi-note"
         >
-          {diagnostic.severity === 'critical'
-            ? t('images.dpiHintCriticalFixed')
-            : t('images.dpiHintLowFixed')}
+          {dpiHint}
         </span>
       )}
     </div>

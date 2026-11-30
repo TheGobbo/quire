@@ -4,7 +4,12 @@ import { useI18n } from '@/i18n';
 import { type InspectorTabId, useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog } from '@/ui';
 import styles from '@/components/studio.module.css';
-import { activeImageWarnings, imageRoleLabel } from './inspectorWarnings';
+import {
+  activeImageWarnings,
+  collectEngineWarnings,
+  dpiSeverityLabel,
+  imageRoleLabel,
+} from './inspectorWarnings';
 
 /**
  * Preflight check shown before downloading Reading PDF or Imposed Sheets PDF
@@ -36,27 +41,28 @@ export function ExportPreflightDialog() {
     volumeSettings?.artwork_diagnostics,
     isPdfProject,
   );
-  const rawWarnings = Array.from(
-    new Set([
-      ...(diagnostics?.warnings ?? []),
-      ...(isImposed ? (volumeSettings?.warnings ?? []) : []),
-      ...(isImposed ? (imposedOutput?.warnings ?? []) : []),
-    ]),
+  const engineWarnings = collectEngineWarnings(
+    {
+      diagnostics,
+      volumeSettings: isImposed ? volumeSettings : null,
+      imposedOutput: isImposed ? imposedOutput : null,
+    },
+    t,
   );
 
   const shortCount = shortItems.length;
   const widowCount = widowItems.length;
   const imageCount = imageItems.length;
-  const warnCount = rawWarnings.length;
+  const warnCount = engineWarnings.length;
 
   const summaryItems: string[] = [];
-  for (const w of rawWarnings) summaryItems.push(humanizeWarningText(w, t));
+  for (const w of engineWarnings) summaryItems.push(humanizeWarningText(w.message, t));
   for (const img of imageItems) {
-    const dpi = img.effective_dpi
-      ? t('images.dpiValue', { dpi: Math.floor(img.effective_dpi) })
-      : img.severity === 'critical'
-        ? t('images.dpiCritical')
-        : t('images.dpiLow');
+    const severity = dpiSeverityLabel(img.severity, t);
+    const dpi =
+      img.effective_dpi != null
+        ? `${t('images.dpiValue', { dpi: Math.floor(img.effective_dpi) })} (${severity})`
+        : severity;
     const name = img.asset_id.split('/').pop() ?? img.asset_id;
     const role = imageRoleLabel(img.role, t);
     summaryItems.push(role ? `${role} (${name}): ${dpi}` : `${name}: ${dpi}`);
@@ -123,11 +129,7 @@ export function ExportPreflightDialog() {
           <p className={styles.preflightLead}>{t('preflight.body')}</p>
           <div className={styles.bookOptChips} style={{ marginBlockStart: 8 }}>
             {warnCount > 0 && <QBadge tone="warn">{tp('status.warnings', warnCount)}</QBadge>}
-            {imageCount > 0 && (
-              <QBadge tone="warn">
-                {imageCount} {t('images.dpiLow')}
-              </QBadge>
-            )}
+            {imageCount > 0 && <QBadge tone="warn">{tp('preflight.imageDpiBadge', imageCount)}</QBadge>}
             {shortCount > 0 && <QBadge tone="warn">{tp('status.shortEnds', shortCount)}</QBadge>}
             {widowCount > 0 && <QBadge tone="warn">{tp('status.widows', widowCount)}</QBadge>}
           </div>

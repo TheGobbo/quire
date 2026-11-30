@@ -359,7 +359,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     const imgDialog = page.getByTestId('images-dialog');
     await expect(imgDialog).toBeVisible();
     await expect(imgDialog).toContainText('150 DPI');
-    await expect(imgDialog).toContainText(/Capped at \d+% width \(150 DPI\)/);
+    await expect(imgDialog).toContainText(/Capped at \d+% width \(150 DPI; 200\+ DPI recommended\)/);
     const capCheckbox = imgDialog.getByRole('checkbox', { name: /Cap to natural DPI/i });
     await expect(capCheckbox).toBeChecked();
 
@@ -466,5 +466,76 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await expect(preview).toContainText('9');
     await expect(preview).toContainText('13');
     await page.getByTestId('typeset-craft-dialog').getByRole('button', { name: 'Close' }).click();
+  });
+
+  test('Wave 3B invariants: unified warning counts, Layout & Binding handoff, and consistent 200+ DPI threshold copy', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1280, height: 800 });
+    await importEpubFromWelcome(
+      page,
+      'little-gingerbread-man.epub',
+      GINGERBREAD_EPUB,
+      'The Little Gingerbread Man',
+    );
+
+    // Status Bar warning count matches Image DPI count when layout/binding warnings are 0.
+    const statusWarnings = page.getByTestId('status-warnings');
+    await expect(statusWarnings).toBeVisible({ timeout: 15_000 });
+    const warnText = (await statusWarnings.textContent()) ?? '';
+    const countMatch = /(\d+)\s+warning/.exec(warnText);
+    expect(countMatch, `expected numeric warning count in "${warnText}"`).not.toBeNull();
+    const expectedCount = Number(countMatch![1]);
+    expect(expectedCount).toBeGreaterThan(0);
+
+    await statusWarnings.click();
+    const inspector = page.getByTestId('craft-inspector');
+    await expect(inspector).toBeVisible();
+    const imagesTab = page.getByTestId('inspector-tab-images');
+    const warningsTab = page.getByTestId('inspector-tab-warnings');
+    await expect(imagesTab).toHaveAttribute('aria-selected', 'true');
+    await expect(imagesTab).toHaveText(`Image DPI (${expectedCount})`);
+    await expect(warningsTab).toHaveText('Layout & Binding (0)');
+
+    // Inspector Image DPI rows use the unified 200+ DPI threshold copy, never 300 DPI.
+    await expect(inspector).toContainText('150 DPI');
+    await expect(inspector).toContainText('200+ DPI recommended');
+    await expect(inspector).not.toContainText('300 DPI');
+
+    // Layout & Binding (0) shows a clear handoff to Image DPI instead of a contradictory "No warnings."
+    await warningsTab.click();
+    await expect(inspector).toContainText(/No layout or binding warnings\./);
+    await expect(inspector).toContainText(
+      new RegExp(`${expectedCount} image DPI warning.*Image DPI`),
+    );
+    const gotoImages = page.getByTestId('inspector-goto-images');
+    await expect(gotoImages).toBeVisible();
+    await gotoImages.click();
+    await expect(imagesTab).toHaveAttribute('aria-selected', 'true');
+    await page.getByTestId('craft-inspector-close').click();
+
+    // Illustrations Studio uses the exact same 200+ DPI threshold copy.
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-open-images').click();
+    const imgDialog = page.getByTestId('images-dialog');
+    await expect(imgDialog).toBeVisible();
+    await expect(imgDialog).toContainText('150 DPI');
+    await expect(imgDialog).toContainText('200+ DPI recommended');
+    await expect(imgDialog).not.toContainText('300 DPI');
+    await imgDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(imgDialog).toBeHidden();
+
+    // Reading PDF Preflight matches the unified image DPI badge and Borderline DPI severity label.
+    await page.getByTestId('ribbon-tab-file').click();
+    await page.getByTestId('ribbon-export-reading-pdf').click();
+    const preflight = page.getByTestId('export-preflight-dialog');
+    await expect(preflight).toBeVisible({ timeout: 10_000 });
+    await expect(preflight).toContainText(
+      expectedCount === 1 ? '1 image DPI warning' : `${expectedCount} image DPI warnings`,
+    );
+    await expect(preflight).toContainText('150 DPI (Borderline DPI)');
+    await expect(preflight).not.toContainText('300 DPI');
+    await page.keyboard.press('Escape');
+    await expect(preflight).toBeHidden();
   });
 });

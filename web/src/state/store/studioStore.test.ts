@@ -702,4 +702,22 @@ describe('createStudioStore (Zustand)', () => {
 
     handle.dispose();
   });
+
+  it('tracks downloadOpenedFromStudio across direct /download visits and in-app Studio navigation', () => {
+    const direct = createStudioStore({
+      getPathname: () => '/download',
+      pushPathname: () => {},
+      localStorage: null,
+      sessionStorage: null,
+    });
+    expect(direct.store.getState().route).toBe('download');
+    expect(direct.store.getState().downloadOpenedFromStudio).toBe(false);
+    direct.store.getState().setRoute('studio');
+    expect(direct.store.getState().downloadOpenedFromStudio).toBe(false);
+    direct.store.getState().setRoute('download');
+    expect(direct.store.getState().downloadOpenedFromStudio).toBe(true);
+    direct.store.getState().setRoute('studio');
+    expect(direct.store.getState().downloadOpenedFromStudio).toBe(false);
+    direct.dispose();
+  });
 });

@@ -1,6 +1,5 @@
 import { Eraser, Image as ImageIcon, Play, SlidersHorizontal, Sparkles, Trash2, X } from '@/ui/icons';
 import { useEffect, useMemo, useState } from 'react';
-import { humanizeWarningText } from '@/client/humanizeError';
 import type { ImageDiagnostic, NudgeReport } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
@@ -20,11 +19,12 @@ import {
 import { ChapterOverrideEditor } from './ChapterOverrideEditor';
 import {
   activeImageWarnings,
-  artworkWarningHint,
+  collectEngineWarnings,
+  dpiSeverityLabel,
   extractOpeningLetter,
   imageRoleLabel,
+  imageWarningHint,
   type InspectorWarning,
-  toStructuredList,
   warningActionsFor,
 } from './inspectorWarnings';
 
@@ -246,17 +246,7 @@ export function InspectorDrawer() {
         setImagesModalOpen(true, img.asset_id);
     }
   };
-  const imposedWarnings = toStructuredList(
-    imposedOutput?.structured_warnings,
-    imposedOutput?.warnings,
-  );
-  const imposedScaleWarn = imposedWarnings.some((w) => w.code === 'pages_scaled_down');
-  const diagWarnings = toStructuredList(diagnostics?.structured_warnings, diagnostics?.warnings);
-  const volumeWarnings = toStructuredList(
-    volumeSettings?.structured_warnings,
-    volumeSettings?.warnings,
-  );
-  const rawWarnings: InspectorWarning[] = [
+  const extraWarnings: InspectorWarning[] = [
     ...(oversizeInfo
       ? [
           {
@@ -283,19 +273,11 @@ export function InspectorDrawer() {
           },
         ]
       : []),
-    ...(structure?.import_warnings ?? []).map((message) => ({ code: 'general' as const, message })),
-    ...(structure?.warnings ?? []).map((message) => ({ code: 'general' as const, message })),
-    ...volumeWarnings,
-    ...diagWarnings.filter((w) => !(imposedScaleWarn && w.code === 'pages_scaled_down')),
-    ...imposedWarnings,
   ];
-  const seenWarn = new Set<string>();
-  const allWarnings = rawWarnings.filter((w) => {
-    const key = humanizeWarningText(w.message, t);
-    if (seenWarn.has(key)) return false;
-    seenWarn.add(key);
-    return true;
-  });
+  const allWarnings = collectEngineWarnings(
+    { structure, volumeSettings, diagnostics, imposedOutput, extra: extraWarnings },
+    t,
+  );
   const chapterOverrides = volumeSettings?.layout.chapter_overrides ?? {};
   const overrideEntries = Object.entries(chapterOverrides);
   const overrideCount = overrideEntries.length;
@@ -640,8 +622,11 @@ export function InspectorDrawer() {
           ) : (
             imageWarnings.map((img) => {
               const roleLabel = imageRoleLabel(img.role, t);
-              const hint =
-                artworkWarningHint(img, t) ?? img.note?.replace(/\bwidth_percent\b/g, 'Width %');
+              const hint = imageWarningHint(img, t);
+              const badgeText =
+                img.effective_dpi != null
+                  ? t('images.dpiValue', { dpi: Math.floor(img.effective_dpi) })
+                  : dpiSeverityLabel(img.severity, t);
               return (
                 <div
                   key={`${img.role}:${img.node_id ?? ''}:${img.asset_id}`}
@@ -649,7 +634,7 @@ export function InspectorDrawer() {
                 >
                   <span>
                     <QBadge tone={img.severity === 'critical' ? 'danger' : 'warn'}>
-                      {img.effective_dpi ? `${Math.floor(img.effective_dpi)} DPI` : img.severity}
+                      {badgeText}
                     </QBadge>{' '}
                     {roleLabel && <QBadge tone="neutral">{roleLabel}</QBadge>}{' '}
                     <strong>{img.asset_id}</strong>{' '}
@@ -794,9 +779,25 @@ export function InspectorDrawer() {
 
         <QTabsPanel value="warnings" className={styles.inspectorBody}>
           {allWarnings.length === 0 ? (
-            <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
-              {t('inspector.noWarnings')}
-            </div>
+            imageWarnings.length > 0 && canTypeset ? (
+              <div className={styles.diagRow}>
+                <span style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
+                  {tp('inspector.noLayoutWarningsWithImages', imageWarnings.length)}
+                </span>
+                <QButton
+                  variant="secondary"
+                  size="xs"
+                  testId="inspector-goto-images"
+                  onClick={() => setInspectorTab('images')}
+                >
+                  {t('inspector.gotoImages')}
+                </QButton>
+              </div>
+            ) : (
+              <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
+                {t('inspector.noWarnings')}
+              </div>
+            )
           ) : (
             allWarnings.map((warn, idx) => {
               const parsed = warningActionsFor(warn, t);

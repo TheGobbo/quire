@@ -278,13 +278,13 @@ pub fn inspect_image_with_caption(
     let severity = classify_dpi(dpi);
     let mut note = match severity {
         DpiSeverity::Critical if spec.cap_to_natural_size && w_px < 60 => Some(format!(
-            "low print resolution ({dpi:.0} DPI < 150; tiny {w_px}x{h_px}px source hits 10 mm minimum inline size; use a higher-res asset, set an explicit small width_percent, or hide)"
+            "low print resolution ({dpi:.0} DPI < 150; 200+ DPI recommended; tiny {w_px}x{h_px}px source hits 10 mm minimum inline size; use a higher-res asset, set an explicit small width_percent, or hide)"
         )),
         DpiSeverity::Critical => Some(format!(
-            "low print resolution ({dpi:.0} DPI < 150); reduce width_percent or use a higher-res source"
+            "low print resolution ({dpi:.0} DPI < 150; 200+ DPI recommended); reduce width_percent or use a higher-res source"
         )),
         DpiSeverity::Low => Some(format!(
-            "borderline print resolution ({dpi:.0} DPI < 200; 300 DPI recommended for laser print)"
+            "borderline print resolution ({dpi:.0} DPI < 200; 200+ DPI recommended)"
         )),
         DpiSeverity::Ok => None,
     };
@@ -636,23 +636,25 @@ fn inspect_artwork(
         } else {
             200
         };
-        let px_300 = |mm: f64| (mm / MM_PER_INCH * 300.0).ceil();
+        let px_200 = |mm: f64| (mm / MM_PER_INCH * 200.0).ceil();
         let advice = match role {
             ImageRole::TitlePage | ImageRole::DividerPage | ImageRole::EndPage => format!(
-                "full-page artwork prints at {target_w_mm:.0} x {target_h_mm:.0} mm; use a source of at least {:.0}x{:.0} px for 300 DPI",
-                px_300(target_w_mm),
-                px_300(target_h_mm),
+                "full-page artwork prints at {target_w_mm:.0} x {target_h_mm:.0} mm; use a source of at least {:.0}x{:.0} px (200+ DPI recommended)",
+                px_200(target_w_mm),
+                px_200(target_h_mm),
             ),
             ImageRole::SceneBreak => format!(
-                "ornament prints {target_h_mm:.1} mm tall; lower the ornament height or use a higher-res source"
+                "ornament prints {target_h_mm:.1} mm tall (200+ DPI recommended); lower the ornament height or use a higher-res source"
             ),
             ImageRole::DropCap if node_id.is_none() => format!(
-                "initial prints {target_h_mm:.1} mm tall; use fewer drop-cap lines or a higher-res source"
+                "initial prints {target_h_mm:.1} mm tall (200+ DPI recommended); use fewer drop-cap lines or a higher-res source"
             ),
             ImageRole::DropCap => format!(
-                "initial prints {target_h_mm:.1} mm tall; use a higher-res source"
+                "initial prints {target_h_mm:.1} mm tall (200+ DPI recommended); use a higher-res source"
             ),
-            ImageRole::Illustration => "use a higher-res source".to_string(),
+            ImageRole::Illustration => {
+                "use a higher-res source (200+ DPI recommended)".to_string()
+            }
         };
         format!("{level} ({dpi:.0} DPI < {threshold}); {advice}")
     });

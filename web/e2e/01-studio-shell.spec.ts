@@ -84,9 +84,60 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     for (const key of ['linux_x86_64', 'macos_arm64', 'macos_x86_64', 'windows_x86_64']) {
       await expect(page.getByTestId(`download-card-${key}`)).toBeVisible();
     }
-    // The view reuses the manifest the update check fetched.
+    // The view reuses the manifest the update check fetched, and labels the return button Back to Studio.
     await expect(page.getByTestId('download-version-badge')).toContainText(futureVersion);
+    await expect(page.getByTestId('download-back-studio')).toHaveText('Back to Studio');
+    const logo = page.getByTestId('bare-brand-home').locator('img[src="/favicon.svg"]');
+    await expect(logo).toBeVisible();
+    await expect
+      .poll(async () => logo.evaluate((el: HTMLImageElement) => el.naturalWidth))
+      .toBeGreaterThan(0);
     expect(releaseFetches).toBe(2);
+    await page.getByTestId('download-back-studio').click();
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+  });
+
+  test('Download page shows Back to Studio and the version pill before any update check', async ({
+    page,
+  }, testInfo) => {
+    let releaseFetches = 0;
+    await page.route('**/release.json', async (route) => {
+      releaseFetches++;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ version: currentVersion, assets: {} }),
+      });
+    });
+
+    if (testInfo.project.name === 'local-native') {
+      await page.goto('/download');
+    } else {
+      await page.goto('/studio');
+      await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+      await page.getByTestId('btn-settings').click();
+      await expect(page.getByTestId('settings-dialog')).toBeVisible();
+      await page
+        .getByTestId('settings-dialog')
+        .getByRole('button', { name: 'Native App' })
+        .click();
+    }
+
+    await expect(page.getByTestId('download-view')).toBeVisible();
+    await expect(page.getByTestId('download-back-studio')).toHaveText('Back to Studio');
+    const logo = page.getByTestId('bare-brand-home').locator('img[src="/favicon.svg"]');
+    await expect(logo).toBeVisible();
+    await expect
+      .poll(async () => logo.evaluate((el: HTMLImageElement) => el.naturalWidth))
+      .toBeGreaterThan(0);
+    const badge = page.getByTestId('download-version-badge');
+    await expect(badge).toBeVisible();
+    await expect(badge).toContainText(currentVersion);
+    if (testInfo.project.name === 'local-native') {
+      await expect(badge).toContainText('Installed');
+      expect(releaseFetches).toBe(0);
+    }
+
     await page.getByTestId('download-back-studio').click();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
   });

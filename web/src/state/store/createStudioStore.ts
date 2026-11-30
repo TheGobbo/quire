@@ -166,6 +166,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       client: null,
 
       route: isDownloadPathname(deps.getPathname()) ? 'download' : 'studio',
+      downloadOpenedFromStudio: false,
       ribbonTab: 'file',
       ribbonCollapsed: readRibbonCollapsed(deps.localStorage),
       canvasView: 'spread',
