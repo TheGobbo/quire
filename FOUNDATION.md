@@ -82,3 +82,10 @@ Instead of a multi-step wizard, Quire uses a focused desktop studio workspace bu
 - **Frontend (`make check-web`):** Strict TypeScript build (`tsc -b`), Vitest unit test suite (`pnpm test:unit`), and ESLint (`pnpm lint`).
 - **Dual-Runtime E2E (`cd web && pnpm test:e2e`):** Full Playwright suite executed against both the **Browser WASM** build and the embedded **Local Native** `quire` binary.
 - **Packaging:** Static Cloudflare Pages build (keeping `quire_wasm_bg.wasm` under the 25 MiB per-file limit) + single-file native release binaries tagged with `YYYY.MM.DD`.
+
+## 6. Deliberate Tradeoffs
+
+- **Color & raster prep:** `ImageSpec.grayscale` stays `false` by default, because inkjets and color or B&W lasers handle color PDFs natively. Grayscale and brightness/contrast levels are opt-in for raster images (with white-paper alpha compositing). SVG images are not rasterized to apply them; they emit an explicit warning and keep their original colors.
+- **No automatic back-of-book index rewriter:** Source-index remapping is brittle across editions and publishers. Quire does not scrape `#Page_N` anchors or regex-rewrite hardcoded index page numbers; it emits an explicit diagnostic warning on included `Index` sections that contain static page numbers, so the binder can exclude or edit them.
+- **Calibration sheet decoupled from Typst:** `generate_calibration_sheet` stays a standalone pure-vector `lopdf` sheet (minimal toner, zero typesetting coupling). It only measures paper-feed registration and duplex flip, and Quire never talks to CUPS/IPP printer drivers directly.
+- **Vertical CJK (`vertical-rl` / `tategaki`):** This waits on upstream Typst: `0.15.1` has no vertical text layout (`unimplemented!("vertical text layout")`). Rather than faking it with rotated-glyph hacks, Quire supports horizontal CJK, native `<ruby>` furigana, and RTL folio imposition, and warns on `writing-mode: vertical-rl`.

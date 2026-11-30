@@ -64,6 +64,12 @@
   "faq.a3": "Yes. The browser version installs as an offline app, and the desktop app needs no connection at all.",
   "faq.q4": "What kind of binding is it for?",
   "faq.a4": "Sewn signatures: Folio, Quarto, Octavo and Sextodecimo sheets that you print, fold and sew by hand.",
+  "faq.q5": "Found a bug, have a feature idea, or want to contribute?",
+  "faq.a5": "Open an issue or contribute on GitHub — bug reports, feature ideas, and pull requests are all welcome.",
+  "faq.a5Lead": "Open an",
+  "faq.a5Issue": "issue",
+  "faq.a5Middle": "or contribute on",
+  "faq.a5Tail": "— bug reports, feature ideas, and pull requests are all welcome.",
 
   "footer.tagline": "Quire. From EPUB to book, on your own machine.",
   "footer.navAria": "Footer",

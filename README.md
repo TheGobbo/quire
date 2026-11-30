@@ -1,8 +1,19 @@
 # Quire
 
-**Quire** is a local-first craft bookbinding studio that turns **EPUBs** — or **pre-typeset PDFs** laid out elsewhere — into imposed, print-ready **Folio, Quarto, Octavo, and Sextodecimo** duplex signature PDFs.
+Turning an EPUB into a sewn book usually means bouncing between Calibre, a word processor, PDF croppers, and an imposition tool. **Quire** is a local-first bookbinding studio that puts the whole process in one place: from **EPUB** (or **pre-typeset PDF**) to imposed, print-ready **Folio, Quarto, Octavo, and Sextodecimo** duplex signatures, entirely on your own machine.
 
-Everything runs on your own machine from a single pure-Rust core:
+## Inspiration & Thanks
+
+Quire was inspired by how cumbersome and varied existing EPUB-to-imposition workflows and tutorials were. Special thanks to:
+
+- [Bookbinder-JS](https://github.com/momijizukamori/bookbinder-js) — browser-based bookbinding imposition
+- [Four Keys Book Arts](https://www.youtube.com/watch?v=Aump7R8eVyk) — EPUB bookbinding tutorial
+- [Bitter Melon Bindery](https://www.youtube.com/watch?v=Pd3rSTje5Cs) — EPUB bookbinding tutorial
+- [MatthewsBindery](https://www.youtube.com/watch?v=sx-k85GNWa8) — EPUB bookbinding tutorial
+
+## About
+
+It all runs from a single pure-Rust core:
 
 - **Browser Mode (`quire-wasm` + `web/`)**: client-side `wasm32-unknown-unknown` offline-capable PWA Studio with zero file uploads.
 - **Desktop App / CLI (`quire-cli`)**: single-file native executable embedding the Studio Web UI (double-click `quire` or run `quire serve --open`), plus stdio MCP (`quire mcp`), Streamable HTTP LAN MCP (`quire serve --lan`), Local Bookshelf, and persistent craft assets.
@@ -17,7 +28,7 @@ See [FOUNDATION.md](FOUNDATION.md) for the architecture, CalVer versioning (`YYY
 | `crates/quire-import-epub` | Format-specific EPUB 2/3 adapter implementing `quire_core::importer::Importer`. |
 | `crates/quire-wasm` | Thin `wasm-bindgen` adapter wrapping `QuireSession` for browser workers. |
 | `crates/quire-cli` | Native binary (`quire`) embedding the Studio UI, hosting CLI commands, stdio MCP, Streamable HTTP LAN MCP, Local Bookshelf, and the local craft asset library. |
-| `web/` | Static zero-JS landing page (`/`), Thin Ribbon & Canvas Studio Web UI (`/studio`), and Download page (`/download`) built with React + Vite + `@ui-sdk/react` and dual WASM/Native `QuireClient`. |
+| `web/` | Static landing page (`/`), Thin Ribbon & Canvas Studio Web UI (`/studio`), and Download page (`/download`) built with React + Vite + `@ui-sdk/react` and dual WASM/Native `QuireClient`. |
 
 ## Prerequisites (Building from Source)
 
@@ -99,6 +110,18 @@ Release binaries are currently community-built without paid code-signing certifi
 
 - **macOS:** On first launch, right-click `Quire.app` and choose **Open** (or allow it under **System Settings → Privacy & Security**).
 - **Windows:** If SmartScreen prompts on `quire.exe`, click **More info → Run anyway** (you can verify the SHA-256 checksum from `SHA256SUMS.txt` first).
+
+## What Quire Is Not
+
+Guided by the [No AI Slop Manifesto](https://www.slopmanifesto.com/):
+
+- **Not a cloud service or multi-tenant SaaS.** Local-first and single-user; `--lan` is opt-in bearer-token access to your own machine.
+- **Not InDesign, Scribus, or a full HTML/CSS-to-PDF engine.** EPUBs are normalized into a canonical book AST for consistent book typography: no CSS floats, fixed-layout comics, MathML, or raw Typst injection.
+- **Not a prepress CMYK RIP or printer driver.** No PDF/X-4 or spot-color separations and no CUPS/IPP integration; grayscale and levels are opt-in for raster images.
+- **Not a cover/case designer or non-folded specialty binding tool.** Focuses on sewn folded signatures: Folio, Quarto, Octavo, and Sextodecimo.
+- **Not a bundled mega-font or clipart pack.** Ships minimal open-source book fonts; bring your own fonts, drop caps, ornaments, and page art.
+- **No silent auto-updates or telemetry.** Update checks are static and only run when you ask; traces stay local and redacted.
+- **Browser Mode is not meant for 3,000+ chapter works.** Bounded by `wasm32` memory and browser storage; use the native `quire` binary for very large books, the Local Bookshelf, persistent assets, and Local MCP.
 
 ## Todo
 
