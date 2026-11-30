@@ -19,9 +19,9 @@ use crate::model::{
     is_cjk_traditionally_vertical_language, is_rtl_language,
 };
 use crate::structure::{
-    PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, estimate_volume_metrics,
-    group_literary_nodes, set_physical_splits, summarize_volumes, unassigned_non_boilerplate_nodes,
-    ungroup_literary_node, update_node_metadata,
+    PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, build_compiled_toc_preview,
+    estimate_volume_pagination, group_literary_nodes, set_physical_splits, summarize_volumes,
+    unassigned_non_boilerplate_nodes, ungroup_literary_node, update_node_metadata,
 };
 use crate::trace::Stopwatch;
 
@@ -173,6 +173,7 @@ impl QuireSession {
             source_page_mm,
             upright_source,
             artwork_diagnostics,
+            toc_preview,
         ) = match &project.source {
             ProjectSource::PreTypesetPdf(pdf) => {
                 let page_basis = pdf.info.page_count;
@@ -198,6 +199,7 @@ impl QuireSession {
                     Some((pdf.info.page_width_mm, pdf.info.page_height_mm)),
                     false,
                     Vec::new(),
+                    Vec::new(),
                 )
             }
             ProjectSource::Literary(work) => {
@@ -209,16 +211,19 @@ impl QuireSession {
                     .filter_map(|&id| work.find_node(id))
                     .collect();
                 let chapter_count = nodes.iter().filter(|n| n.kind == NodeKind::Chapter).count();
-                let artwork_diagnostics = inspect_layout_artwork(
-                    work,
-                    &project.custom_assets,
-                    vol,
-                    &nodes,
-                    &project.containers_continued_in(volume_id),
-                );
-                let page_basis = compiled
-                    .map(|c| c.diagnostics.total_pages)
-                    .unwrap_or_else(|| estimate_volume_metrics(work, vol, 1.0).1);
+                let continued = project.containers_continued_in(volume_id);
+                let artwork_diagnostics =
+                    inspect_layout_artwork(work, &project.custom_assets, vol, &nodes, &continued);
+                let (page_basis, toc_preview) = match compiled {
+                    Some(c) => (
+                        c.diagnostics.total_pages,
+                        build_compiled_toc_preview(work, vol, &c.diagnostics, &continued),
+                    ),
+                    None => {
+                        let est = estimate_volume_pagination(work, vol, 1.0, &continued);
+                        (est.estimated_pages, est.toc_preview)
+                    }
+                };
                 let warnings = imposition_plan_warnings(page_basis, &vol.imposition);
                 (
                     chapter_count,
@@ -232,6 +237,7 @@ impl QuireSession {
                     Some((vol.layout.trim_width_mm, vol.layout.trim_height_mm)),
                     true,
                     artwork_diagnostics,
+                    toc_preview,
                 )
             }
         };
@@ -272,6 +278,7 @@ impl QuireSession {
             compiled_warnings,
             compiled_structured_warnings,
             artwork_diagnostics,
+            toc_preview,
         })
     }
 

@@ -143,6 +143,10 @@ pub struct ChapterPreview {
     #[serde(default)]
     pub page_offset: usize,
     pub total_chapter_pages: usize,
+    /// `true` when the chapter exceeded the preview budget, so `total_chapter_pages` is the
+    /// core's page estimate (`structure::estimate_node_raw_pages`) instead of a typeset count.
+    #[serde(default)]
+    pub total_pages_estimated: bool,
     pub rendered_pages: usize,
     /// `true` when the chapter has more pages past this window or was truncated to fit preview budgets.
     pub truncated: bool,
@@ -241,7 +245,7 @@ pub fn preview_chapter_window(
     // when a giant chapter is browsed past its opening blocks.
     let target_pages_clamped = max_pages.clamp(1, 20);
     let end_target = page_offset.saturating_add(target_pages_clamped);
-    let est_full_pages = crate::structure::estimate_node_pages(node, &preview_book.layout);
+    let est_full_pages = crate::structure::estimate_node_raw_pages(node, &preview_book.layout);
     let exceeds_single_shot_budget =
         node.blocks.len() > MAX_PREVIEW_BLOCKS || node.word_count() > MAX_PREVIEW_WORDS;
     let (sliced_node_owned, was_truncated, approx_page_base, stable_total_est) =
@@ -439,6 +443,7 @@ pub fn preview_chapter_window(
         format,
         page_offset: effective_offset,
         total_chapter_pages,
+        total_pages_estimated: stable_total_est.is_some(),
         rendered_pages,
         truncated: was_truncated
             || effective_offset.saturating_add(rendered_pages) < total_chapter_pages,
@@ -589,6 +594,7 @@ pub fn preview_divider_page(
         format,
         page_offset: 0,
         total_chapter_pages: rendered_pages.max(1),
+        total_pages_estimated: false,
         rendered_pages,
         truncated: false,
         svgs,

@@ -10,16 +10,20 @@ export function QBadge({
   tone = 'neutral',
   className,
   testId,
+  title,
 }: {
   children: React.ReactNode;
   tone?: QBadgeTone;
   className?: string;
   testId?: string;
+  /** Hover tip, shown by the global tip layer like `QButton`'s. */
+  title?: string;
 }) {
   return (
     <span
       data-testid={testId}
       data-q-slot="badge"
+      data-q-tip={title || undefined}
       className={`${styles.badge} ${styles[`badge-${tone}`]} ${className ?? ''}`}
     >
       {children}

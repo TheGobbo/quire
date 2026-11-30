@@ -6,7 +6,7 @@ use crate::diagnostics::{
 use crate::error::SessionError;
 use crate::impose::{ImpositionSpec, parse_page_range};
 use crate::model::{Block, ChapterStart, DropCapStyle, NodeId, ProjectSource};
-use crate::structure::{estimate_volume_metrics, unassigned_non_boilerplate_nodes};
+use crate::structure::{estimate_volume_pagination, unassigned_non_boilerplate_nodes};
 use crate::trace::Stopwatch;
 use crate::typeset::{
     ChapterPreview, CompileOptions, MemoryProfile, PreviewFormat, compile_book_with_options,
@@ -956,12 +956,13 @@ impl QuireSession {
 
             // Pre-compile memory/size guardrail using the exact same volume estimator as `inspect_structure`
             // so compiling an unsplit 2.7M-word webnovel or pathological trim/font returns an actionable error.
-            let (total_words, est_pages_rounded, _, _) = estimate_volume_metrics(work, vol, 1.0);
-            if total_words > max_words || est_pages_rounded > max_pages {
+            let continued = project.containers_continued_in(volume_id);
+            let estimate = estimate_volume_pagination(work, vol, 1.0, &continued);
+            if estimate.words > max_words || estimate.estimated_pages > max_pages {
                 return Err(SessionError::VolumeTooLarge {
                     volume_id,
-                    words: total_words,
-                    estimated_pages: est_pages_rounded,
+                    words: estimate.words,
+                    estimated_pages: estimate.estimated_pages,
                     max_words,
                     max_pages,
                 });
@@ -972,7 +973,6 @@ impl QuireSession {
                 self.compiled_cache.clear();
             }
 
-            let continued = project.containers_continued_in(volume_id);
             let mut compiled = compile_book_with_options(
                 work,
                 vol,

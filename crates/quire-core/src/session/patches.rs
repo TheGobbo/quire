@@ -15,7 +15,7 @@ use crate::model::{
     PageDirection, PageNumberPosition, PdfSourceInfo, ProjectCapabilities, SourceKind,
     SourceWritingMode, TextDirection, TocConfig, TocStyle,
 };
-use crate::structure::VolumeEstimate;
+use crate::structure::{TocPreviewEntry, VolumeEstimate};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -113,6 +113,11 @@ pub struct VolumeSettingsView {
     /// ornament, drop-cap initials), available before a compile. Empty for PDF projects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artwork_diagnostics: Vec<ImageDiagnostic>,
+    /// Entries the volume's TOC lists at its depth, with each divider's and chapter's start page:
+    /// exact once the volume is compiled, estimated before. Listed whether or not the TOC is
+    /// enabled. Empty for PDF projects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub toc_preview: Vec<TocPreviewEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

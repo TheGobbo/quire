@@ -33,7 +33,7 @@ use quire_core::session::{
     ChapterOverridePatch, ImpositionPatch, NodeSummary, NudgeAction, NudgeReport, RedoReport,
     SewingMarksPatch, StructureReport, TocPatch, TypographyPatch, UndoReport, VolumeSettingsView,
 };
-use quire_core::structure::{PhysicalSplitSpec, VolumeEstimate};
+use quire_core::structure::{PhysicalSplitSpec, TocPreviewEntry, VolumeEstimate};
 use quire_core::typeset::{ChapterPreview, MemoryProfile, PreviewFormat};
 
 fn export_decl<T: TS>(cfg: &Config, out: &mut String) {
@@ -107,6 +107,7 @@ fn render_core_ts() -> String {
     // Structure, editing, smart typography & image diagnostics
     export_decl::<PhysicalSplitSpec>(&cfg, &mut out);
     export_decl::<VolumeEstimate>(&cfg, &mut out);
+    export_decl::<TocPreviewEntry>(&cfg, &mut out);
     export_decl::<BoilerplateCandidate>(&cfg, &mut out);
     export_decl::<NodeSummary>(&cfg, &mut out);
     export_decl::<StructureReport>(&cfg, &mut out);

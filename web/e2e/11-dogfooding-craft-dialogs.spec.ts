@@ -1,6 +1,13 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { expect, test } from './test';
-import { buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
+import { buildSampleEpub, buildSamplePdf, buildSamplePng, loadGrandChronicleEpub } from './fixtures';
 import { importEpubFromWelcome, importPdfFromWelcome, openStudio } from './helpers';
+
+const GINGERBREAD_EPUB = readFileSync(
+  resolve(dirname(fileURLToPath(import.meta.url)), '../public/samples/little-gingerbread-man.epub'),
+);
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
 
@@ -333,5 +340,126 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
       await expect(page.getByTestId('settings-download-theme-template')).toBeVisible();
     }
     await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
+  });
+
+  test('Wave 1 invariants: natural-DPI cap survives Width % lowering, low-res Title artwork warns everywhere, and pre-compile/TOC estimates match compiled counts', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1280, height: 800 });
+    await importEpubFromWelcome(
+      page,
+      'bindery-manual.epub',
+      BOILERPLATE_AND_SCENE_EPUB,
+      'The Bindery Manual',
+    );
+
+    // 1. Lowering Width % on a naturally capped 96x96 illustration keeps the cap on and never drops DPI.
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-open-images').click();
+    const imgDialog = page.getByTestId('images-dialog');
+    await expect(imgDialog).toBeVisible();
+    await expect(imgDialog).toContainText('150 DPI');
+    await expect(imgDialog).toContainText(/Capped at \d+% width \(150 DPI\)/);
+    const capCheckbox = imgDialog.getByRole('checkbox', { name: /Cap to natural DPI/i });
+    await expect(capCheckbox).toBeChecked();
+
+    const widthSlider = page.getByTestId('image-slider-width').locator('input[type="range"]');
+    await widthSlider.fill('50');
+    await widthSlider.dispatchEvent('change');
+    // Wait for debounced patch to settle; cap must stay checked and DPI must never fall below 150.
+    await expect(capCheckbox).toBeChecked();
+    await expect(imgDialog).toContainText('150 DPI');
+    await expect(imgDialog).not.toContainText(/Below 150 DPI/);
+
+    await widthSlider.fill('10');
+    await widthSlider.dispatchEvent('change');
+    await expect(imgDialog).toContainText(/2\d\d DPI/, { timeout: 10_000 });
+    await expect(capCheckbox).toBeChecked();
+    await imgDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(imgDialog).toBeHidden();
+
+    // 2. Low-resolution 96x96 PNG on Title Page warns in Page Design, Status Bar, Inspector, and Reading PDF preflight.
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('btn-more-typeset-options').click();
+    await page.getByTestId('book-options-customize-pages').click();
+    const pageDialog = page.getByTestId('page-design-dialog');
+    await expect(pageDialog).toBeVisible();
+    await page.getByTestId('page-design-file-input').setInputFiles({
+      name: 'lowres-title.png',
+      mimeType: 'image/png',
+      buffer: buildSamplePng(96, 96),
+    });
+    await expect(page.getByTestId('page-design-artwork-dpi')).toHaveText('16 DPI', {
+      timeout: 15_000,
+    });
+    await expect(page.getByTestId('page-design-artwork-dpi-note')).toBeVisible();
+    await pageDialog.getByRole('button', { name: 'Done' }).click();
+    await expect(pageDialog).toBeHidden();
+
+    await expect(page.getByTestId('status-warnings')).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId('status-warnings').click();
+    await page.getByTestId('inspector-tab-images').click();
+    const inspector = page.getByTestId('craft-inspector');
+    await expect(inspector).toContainText('Title page');
+    await expect(inspector).toContainText('16 DPI');
+    await page.getByTestId('craft-inspector-close').click();
+
+    await page.getByTestId('ribbon-tab-file').click();
+    await page.getByTestId('ribbon-export-reading-pdf').click();
+    const preflight = page.getByTestId('export-preflight-dialog');
+    await expect(preflight).toBeVisible({ timeout: 10_000 });
+    await expect(preflight).toContainText(/Title page.*16 DPI/);
+    await page.keyboard.press('Escape');
+    await expect(preflight).toBeHidden();
+
+    // 3. Bundled sample book: pre-compile counts (~13 pp / ~3 blank), Signatures Map estimate cue,
+    //    and Book Options TOC (~5, ~9, ~13) match compiled output exactly.
+    await page.getByTestId('btn-close-book-home').click();
+    await page.getByTestId('confirm-close-book').click();
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    await importEpubFromWelcome(
+      page,
+      'little-gingerbread-man.epub',
+      GINGERBREAD_EPUB,
+      'The Little Gingerbread Man',
+    );
+
+    const telemetry = page.getByTestId('status-telemetry');
+    await expect(telemetry).toHaveAttribute('data-quire-status-pages', '13', { timeout: 15_000 });
+    await expect(telemetry).toHaveAttribute('data-quire-status-blanks', '3');
+    await expect(telemetry).toContainText('~13 pp');
+    await expect(telemetry).toContainText('~3 blank');
+
+    await page.getByTestId('status-open-signatures-map').click();
+    await expect(page.getByTestId('sig-dialog-estimated-badge')).toBeVisible();
+    await expect(page.getByTestId('sig-dialog-legend')).toContainText('Text (13)');
+    await expect(page.getByTestId('sig-dialog-legend')).toContainText('Blank (printer adds) (3)');
+    await page.getByTestId('signatures-dialog').getByRole('button', { name: 'Close' }).click();
+
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('btn-more-typeset-options').click();
+    await page.getByTestId('switch-toc-enabled').click();
+    const preview = page.getByTestId('book-options-preview');
+    await expect(page.getByTestId('book-options-preview-fidelity')).toHaveText('Estimated');
+    await expect(preview).toContainText('~5');
+    await expect(preview).toContainText('~9');
+    await expect(preview).toContainText('~13');
+    await page.getByTestId('typeset-craft-dialog').getByRole('button', { name: 'Close' }).click();
+
+    await page.getByTestId('ribbon-compile-book').click();
+    await expect(page.getByTestId('spread-stage')).toBeVisible({ timeout: 40_000 });
+    await expect(telemetry).toHaveAttribute('data-quire-status-pages', '15');
+    await expect(telemetry).toHaveAttribute('data-quire-status-blanks', '1');
+    await expect(telemetry).toContainText('15 pp');
+    await expect(telemetry).not.toContainText('~15 pp');
+
+    await page.getByTestId('btn-more-typeset-options').click();
+    await page.getByTestId('book-preview-toc').click();
+    await expect(page.getByTestId('book-options-preview-fidelity')).toHaveCount(0);
+    await expect(preview).not.toContainText('~5');
+    await expect(preview).toContainText('5');
+    await expect(preview).toContainText('9');
+    await expect(preview).toContainText('13');
+    await page.getByTestId('typeset-craft-dialog').getByRole('button', { name: 'Close' }).click();
   });
 });

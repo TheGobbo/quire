@@ -1,4 +1,5 @@
 import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
+import type { QuireClient } from '@/client/types';
 import { nextSpreadStart, prevSpreadStart } from '@/features/canvas/spreadMath';
 import { activeImageWarnings } from '@/features/panels/inspectorWarnings';
 import { imposedFilenameSuffix, sheetSizeSlug, slugFile } from './helpers';
@@ -159,6 +160,18 @@ export function createRenderSlice(
     }, delayMs);
   };
 
+  /** Re-reads `volumeSettings` after a compile so compiled TOC pages and signature plan replace estimates. */
+  const refreshCompiledVolumeSettings = async (
+    client: QuireClient,
+    volId: number,
+    stillActive: () => boolean,
+  ) => {
+    if (get().isPdfProject) return;
+    const settings = await client.getVolumeSettings(volId);
+    if (!stillActive()) return;
+    set({ volumeSettings: h.withQueuedOptimistic(volId, settings) });
+  };
+
   const actions: RenderSliceActions = {
     loadPreviewWindow: async (
       pageOffset: number,
@@ -225,6 +238,8 @@ export function createRenderSlice(
             compileState: 'ready',
             activeSpreadPage: 1,
           });
+          await refreshCompiledVolumeSettings(client, volId, () => h.isStillActive(gen, volId));
+          if (!h.isStillActive(gen, volId)) return null;
           h.pushToast(
             'ok',
             deps.i18n.tp('toast.compiled', out.diagnostics.signature_plan.total_sheets, {
@@ -263,6 +278,8 @@ export function createRenderSlice(
               diagnostics: compiled.diagnostics,
               compiledPdfBytes: compiled.pdfBytes,
             });
+            await refreshCompiledVolumeSettings(client, volId, current);
+            if (!current()) return null;
           }
           const imposed = await client.imposePdf(volId);
           if (!current()) return null;
@@ -330,6 +347,8 @@ export function createRenderSlice(
               diagnostics: compiled.diagnostics,
               compiledPdfBytes: compiled.pdfBytes,
             });
+            await refreshCompiledVolumeSettings(client, volId, () => h.isStillActive(gen, volId));
+            if (!h.isStillActive(gen, volId)) return;
           }
           const imposed = await client.imposePdf(volId, signatureIndex);
           if (!h.isStillActive(gen, volId)) return;
@@ -362,6 +381,8 @@ export function createRenderSlice(
               diagnostics: compiled.diagnostics,
               compiledPdfBytes: compiled.pdfBytes,
             });
+            await refreshCompiledVolumeSettings(client, volId, () => h.isStillActive(gen, volId));
+            if (!h.isStillActive(gen, volId)) return;
           }
           const zipBytes = await client.exportAllSignaturesZip(volId);
           if (!h.isStillActive(gen, volId)) return;
@@ -419,6 +440,8 @@ export function createRenderSlice(
               imposedOutput: null,
               compileState: 'ready',
             });
+            await refreshCompiledVolumeSettings(client, volId, () => h.isStillActive(gen, volId));
+            if (!h.isStillActive(gen, volId)) return null;
             return out;
           },
           deps.i18n.t('busy.compile', { id: volId }),

@@ -87,6 +87,7 @@ function makePreview(nodeId: number): ChapterPreview {
     page_offset: 0,
     rendered_pages: 1,
     total_chapter_pages: 1,
+    total_pages_estimated: false,
     truncated: false,
     svgs: ['<svg></svg>'],
     warnings: [],
@@ -603,6 +604,63 @@ describe('createStudioStore (Zustand)', () => {
     expect(store.getState().volumeSettings?.artwork_diagnostics).toBeUndefined();
     expect(store.getState().diagnostics).toBe(compiledDiagnostics);
     expect(store.getState().compileState).toBe('ready');
+
+    handle.dispose();
+  });
+
+  it('refreshes volumeSettings after compileBook so toc_preview switches from estimated to exact', async () => {
+    const estEntry = {
+      node_id: 1,
+      title: 'Chapter 1',
+      level: 1,
+      page: 5,
+      is_divider: false,
+      exact: false,
+    };
+    const exactEntry = { ...estEntry, exact: true };
+    let settings: VolumeSettingsView = {
+      ...makeTestVolumeSettings(),
+      toc_preview: [estEntry],
+    };
+    const mockClient = createMockClient({
+      getVolumeSettings: vi.fn(async () => settings),
+      compileBook: vi.fn(async () => {
+        settings = {
+          ...makeTestVolumeSettings(),
+          compiled_signature_plan: BASE_SIGNATURE_PLAN,
+          toc_preview: [exactEntry],
+        };
+        return {
+          diagnostics: {
+            total_pages: 8,
+            blank_verso_pages: [],
+            estimated_spine_mm: 1.2,
+            signature_plan: BASE_SIGNATURE_PLAN,
+            chapters: [],
+            short_trailing_pages: [],
+            widows_and_orphans: [],
+            image_warnings: [],
+            warnings: [],
+            structured_warnings: [],
+          },
+          pdfBytes: new Uint8Array([37, 80, 68, 70]),
+        };
+      }),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    expect(store.getState().volumeSettings?.toc_preview).toEqual([estEntry]);
+
+    await store.getState().compileActiveVolume();
+    expect(store.getState().volumeSettings?.toc_preview).toEqual([exactEntry]);
+    expect(store.getState().volumeSettings?.compiled_signature_plan).toEqual(BASE_SIGNATURE_PLAN);
 
     handle.dispose();
   });

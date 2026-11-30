@@ -106,6 +106,7 @@ export type {
   TextDirection,
   TocConfig,
   TocPatch,
+  TocPreviewEntry,
   TocStyle,
   TypographyCleanReport,
   TypographyDiffSample,

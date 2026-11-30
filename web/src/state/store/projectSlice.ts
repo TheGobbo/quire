@@ -810,6 +810,16 @@ export function createProjectSlice(
               return;
             }
             set({ diagnostics: compiled.diagnostics, compiledPdfBytes: compiled.pdfBytes });
+            const compiledSettings = await client.getVolumeSettings(volumeId);
+            if (
+              volSeq !== rt.selectVolumeSeq ||
+              gen !== get().projectGen ||
+              impSeq !== rt.imposeSeq ||
+              get().activeVolumeId !== volumeId
+            ) {
+              return;
+            }
+            set({ volumeSettings: h.withQueuedOptimistic(volumeId, compiledSettings) });
             const imposed = await client.imposePdf(volumeId);
             if (
               volSeq !== rt.selectVolumeSeq ||

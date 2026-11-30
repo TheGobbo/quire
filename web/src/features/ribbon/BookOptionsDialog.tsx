@@ -26,7 +26,6 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     structure,
     volumeSettings,
     localAssets,
-    diagnostics,
     bookOptionsOpen,
     setBookOptionsOpen,
     setAssetsOpen,
@@ -36,7 +35,6 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     structure: s.structure,
     volumeSettings: s.volumeSettings,
     localAssets: s.localAssets,
-    diagnostics: s.diagnostics,
     bookOptionsOpen: s.bookOptionsOpen,
     setBookOptionsOpen: s.setBookOptionsOpen,
     setAssetsOpen: s.setAssetsOpen,
@@ -526,8 +524,8 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
           <BookOptionsPreview
             layout={layout}
             toc={toc}
+            tocPreview={volumeSettings?.toc_preview ?? []}
             structure={structure}
-            diagnostics={diagnostics}
             mode={previewMode}
             onModeChange={setPreviewMode}
           />

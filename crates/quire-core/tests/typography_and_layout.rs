@@ -740,6 +740,7 @@ fn chapter_start_modes_preview_chapter_nudge_and_layout_warnings() {
         .preview_chapter(1, Some(NodeId(1)), 2, PreviewFormat::Svg)
         .expect("svg preview");
     assert!(svg_prev.total_chapter_pages >= 3);
+    assert!(svg_prev.truncated && !svg_prev.total_pages_estimated);
     assert_eq!(svg_prev.rendered_pages, 2);
     assert!(svg_prev.svgs.iter().all(|s| s.contains("<svg")));
 
@@ -3218,4 +3219,284 @@ fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
     assert_eq!(actual, expected);
     let compiled_2 = session.compile_and_inspect(2).unwrap();
     assert!(compiled_2.image_warnings.is_empty());
+}
+
+/// Each chapter fits on one page, so every start page is fixed by the break rules alone and the
+/// pre-compile estimate must match the compiled book exactly: title page, recto TOC, divider
+/// pages, a continued container that gets no divider, `chapter_start`, the recto end page with no
+/// blank after it, and TOC depth filtering.
+#[test]
+fn volume_pagination_estimate_matches_compiled_breaks_dividers_and_toc() {
+    use quire_core::diagnostics::SpecialPageKind;
+    use quire_core::structure::{PhysicalSplitSpec, TocPreviewEntry, estimate_volume_pagination};
+
+    let chapter = |id: u32| LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Chapter,
+        title: format!("Chapter {id}"),
+        blocks: vec![Block::Paragraph(vec![Inline::Text(
+            "The clown smiled beneath the crimson moon. ".repeat(6),
+        )])],
+        children: Vec::new(),
+    };
+    let container =
+        |id: u32, kind: NodeKind, title: &str, children: Vec<LiteraryNode>| LiteraryNode {
+            id: NodeId(id),
+            kind,
+            title: title.into(),
+            blocks: Vec::new(),
+            children,
+        };
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Mysteries".into(),
+            authors: vec!["Author".into()],
+            ..Default::default()
+        },
+        tree: vec![
+            container(
+                10,
+                NodeKind::Volume,
+                "Volume 1: Clown",
+                vec![
+                    container(30, NodeKind::Part, "Part A", vec![chapter(1), chapter(2)]),
+                    chapter(3),
+                ],
+            ),
+            container(20, NodeKind::Volume, "Volume 2: Faceless", vec![chapter(4)]),
+        ],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    let split = |title: &str, ids: &[u32]| PhysicalSplitSpec {
+        title: title.into(),
+        subtitle: None,
+        author_line: None,
+        node_ids: ids.iter().copied().map(NodeId).collect(),
+        include_toc: Some(true),
+        toc: None,
+    };
+    session
+        .set_physical_splits(vec![split("Book 1", &[1, 2]), split("Book 2", &[3, 4])])
+        .unwrap();
+
+    let comparable = |entries: &[TocPreviewEntry]| -> Vec<(NodeId, String, u8, usize, bool)> {
+        entries
+            .iter()
+            .map(|e| (e.node_id, e.title.clone(), e.level, e.page, e.is_divider))
+            .collect()
+    };
+
+    for (chapter_start, include_end_page, depth) in [
+        (ChapterStart::Recto, false, 1),
+        (ChapterStart::Recto, true, 2),
+        (ChapterStart::NextPage, true, 3),
+        (ChapterStart::NextPage, false, 2),
+        (ChapterStart::SamePage, true, 2),
+    ] {
+        let case = format!("{chapter_start:?}, end page {include_end_page}, depth {depth}");
+        for volume_id in [1, 2] {
+            session
+                .set_typography(
+                    volume_id,
+                    TypographyPatch {
+                        chapter_start: Some(chapter_start),
+                        include_end_page: Some(include_end_page),
+                        toc: Some(TocPatch {
+                            enabled: Some(true),
+                            depth: Some(depth),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let estimated = session.get_volume_settings(volume_id).unwrap();
+            let summary = session.inspect_structure(0, 10).unwrap().volumes[volume_id as usize - 1]
+                .estimated_pages;
+            {
+                let project = session.project().unwrap();
+                let direct = estimate_volume_pagination(
+                    project.work().unwrap(),
+                    project.volume(volume_id).unwrap(),
+                    1.0,
+                    &project.containers_continued_in(volume_id),
+                );
+                assert_eq!(direct.estimated_pages, summary, "{case}");
+                assert_eq!(direct.toc_preview, estimated.toc_preview, "{case}");
+            }
+            assert!(estimated.toc_preview.iter().all(|e| !e.exact), "{case}");
+            assert!(
+                estimated.toc_preview.iter().all(|e| e.level <= depth),
+                "{case}: {:?}",
+                estimated.toc_preview
+            );
+
+            let diag = session.compile_and_inspect(volume_id).unwrap();
+            let compiled = session.get_volume_settings(volume_id).unwrap();
+            assert!(compiled.toc_preview.iter().all(|e| e.exact), "{case}");
+            assert_eq!(summary, diag.total_pages, "{case}, book {volume_id}");
+            assert_eq!(
+                comparable(&estimated.toc_preview),
+                comparable(&compiled.toc_preview),
+                "{case}, book {volume_id}"
+            );
+
+            if volume_id == 2 {
+                // Book 2 continues Volume 1: no divider page, and its TOC entry points at the
+                // page where Chapter 3 opens.
+                assert!(
+                    !diag
+                        .special_pages
+                        .iter()
+                        .any(|p| p.kind == SpecialPageKind::DividerPage
+                            && p.node_id == Some(NodeId(10))),
+                    "{case}"
+                );
+                let continued_entry = compiled
+                    .toc_preview
+                    .iter()
+                    .find(|e| e.node_id == NodeId(10))
+                    .map(|e| e.page);
+                let chapter_3_start = diag
+                    .chapters
+                    .iter()
+                    .find(|c| c.node_id == NodeId(3))
+                    .map(|c| c.start_page);
+                assert_eq!(continued_entry, chapter_3_start, "{case}");
+            }
+        }
+    }
+
+    // Depth filtering: depth 1 lists only the outermost containers, depth 3 adds every chapter.
+    let levels = |session: &mut quire_core::session::QuireSession, depth: u8| -> Vec<u8> {
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    toc: Some(TocPatch {
+                        depth: Some(depth),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .toc_preview
+            .iter()
+            .map(|e| e.level)
+            .collect()
+    };
+    assert_eq!(levels(&mut session, 1), vec![1]);
+    assert_eq!(levels(&mut session, 2), vec![1, 2]);
+    assert_eq!(levels(&mut session, 3), vec![1, 2, 3, 3]);
+}
+
+/// A recto chapter start pads a blank verso after every chapter but the last: the last page of
+/// a book is the last page of text, and an end page follows a recto break with no blank after it.
+#[test]
+fn volume_pagination_adds_no_blank_after_last_chapter_or_end_page() {
+    use quire_core::structure::estimate_volume_pagination;
+
+    let one_page_chapter = |id: u32| LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Chapter,
+        title: format!("Chapter {id}"),
+        blocks: vec![Block::Paragraph(vec![Inline::Text("Short. ".repeat(20))])],
+        children: Vec::new(),
+    };
+    let work = Work {
+        tree: (1..=3).map(one_page_chapter).collect(),
+        ..Default::default()
+    };
+    let estimate = |layout: LayoutSpec, toc_enabled: bool| {
+        let book = PhysicalBook {
+            id: 1,
+            title: "Book".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(1), NodeId(2), NodeId(3)],
+            toc: TocConfig {
+                enabled: toc_enabled,
+                ..Default::default()
+            },
+            layout,
+            imposition: ImpositionSpec::default(),
+            paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
+        };
+        let est = estimate_volume_pagination(&work, &book, 1.0, &Default::default());
+        (
+            est.estimated_pages,
+            est.toc_preview.iter().map(|e| e.page).collect::<Vec<_>>(),
+        )
+    };
+    let recto = LayoutSpec {
+        chapter_start: ChapterStart::Recto,
+        include_title_page: true,
+        include_end_page: false,
+        ..Default::default()
+    };
+    // Title 1, blank 2, chapters on 3, 5, 7 with blanks on 4 and 6; nothing after page 7.
+    assert_eq!(estimate(recto.clone(), false), (7, vec![3, 5, 7]));
+    // A recto TOC on 3 moves the chapters to 5, 7, 9.
+    assert_eq!(estimate(recto.clone(), true), (9, vec![5, 7, 9]));
+    // The end page takes the next recto after page 7 (blank 8): page 9, and the book ends there.
+    let with_end = LayoutSpec {
+        include_end_page: true,
+        ..recto.clone()
+    };
+    assert_eq!(estimate(with_end, false), (9, vec![3, 5, 7]));
+    let next_page = LayoutSpec {
+        chapter_start: ChapterStart::NextPage,
+        include_title_page: false,
+        ..recto
+    };
+    assert_eq!(estimate(next_page, false), (3, vec![1, 2, 3]));
+}
+
+/// A truncated giant-chapter preview reports the chapter's raw page estimate as its total, with
+/// no recto blank page added after it.
+#[test]
+fn truncated_chapter_preview_total_uses_raw_page_estimate() {
+    use quire_core::structure::estimate_node_raw_pages;
+
+    let make_chapter = |blocks: usize| LiteraryNode {
+        id: NodeId(1),
+        kind: NodeKind::Chapter,
+        title: "Giant".into(),
+        blocks: (0..blocks)
+            .map(|i| Block::Paragraph(vec![Inline::Text(format!("Line {i} of the giant."))]))
+            .collect(),
+        children: Vec::new(),
+    };
+    let layout = LayoutSpec {
+        chapter_start: ChapterStart::Recto,
+        ..Default::default()
+    };
+    // Pick a block count past the preview budget whose raw estimate rounds up to an odd page
+    // count, where the old recto padding would have added a phantom page.
+    let (blocks, raw_pages) = (600..700)
+        .map(|n| {
+            (
+                n,
+                estimate_node_raw_pages(&make_chapter(n), &layout).ceil() as usize,
+            )
+        })
+        .find(|(_, pages)| pages % 2 == 1)
+        .expect("an odd raw page count");
+    let work = Work {
+        tree: vec![make_chapter(blocks)],
+        ..Default::default()
+    };
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    let preview = session
+        .preview_chapter(1, Some(NodeId(1)), 1, PreviewFormat::Svg)
+        .unwrap();
+    assert!(preview.truncated && preview.total_pages_estimated);
+    assert_eq!(preview.total_chapter_pages, raw_pages);
 }

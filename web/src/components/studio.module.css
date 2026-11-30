@@ -1535,6 +1535,13 @@
   flex-shrink: 0;
 }
 
+.bookOptPreviewTitle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .bookOptPreviewLabel {
   font-size: var(--q-text-xs);
   font-weight: 650;

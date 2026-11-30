@@ -1,11 +1,12 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::diagnostics::{BookDiagnostics, SpecialPageKind};
 use crate::impose::{SignaturePlan, plan_signatures_for_document};
 use crate::model::{
     Block, ChapterStart, DEFAULT_PAPER_CALIPER_MM, LayoutSpec, LiteraryNode, NodeId, NodeKind,
-    PhysicalBook, Project, TocConfig, Work, validate_text_field,
+    PhysicalBook, Project, TocConfig, TocStyle, Work, validate_text_field,
 };
 
 const MM_TO_PT: f64 = 72.0 / 25.4;
@@ -282,7 +283,7 @@ pub fn set_physical_splits(
         return Err("physical volume splits are only available for literary projects".into());
     };
 
-    let reading_pos: std::collections::HashMap<NodeId, usize> = work
+    let reading_pos: HashMap<NodeId, usize> = work
         .reading_order_nodes()
         .into_iter()
         .enumerate()
@@ -524,78 +525,35 @@ fn is_wide_cjk_char(ch: char) -> bool {
     )
 }
 
-/// Estimates how many body lines a single block occupies under `layout`.
-pub(crate) fn estimate_block_lines(block: &Block, layout: &LayoutSpec) -> f64 {
-    let body_w_pt = ((layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm)
-        * MM_TO_PT)
-        .max(12.0);
-    let body_h_pt = ((layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm)
-        * MM_TO_PT)
-        .max(12.0);
-    let chars_per_line = (body_w_pt / (layout.font_size_pt * 0.44)).max(1.0);
-    let line_step_pt = layout.leading_pt.max(layout.font_size_pt).max(4.0);
-    let lines_per_page = (body_h_pt / line_step_pt).max(1.0);
-
-    match block {
-        Block::Paragraph(inlines) => {
-            let mut text = String::new();
-            for i in inlines {
-                i.plain_text(&mut text);
-            }
-            let chars = visual_char_units(&text) + 3.0;
-            (chars / chars_per_line).ceil().max(1.0)
-        }
-        Block::Heading { .. } => 3.0,
-        Block::SceneBreak => 2.0,
-        Block::BlockQuote(inner) => {
-            let q_cpl = (chars_per_line * 0.85).max(1.0);
-            inner
-                .iter()
-                .map(|b| (visual_char_units(&b.plain_text()) / q_cpl).ceil().max(1.0))
-                .sum()
-        }
-        Block::List { items, .. } => {
-            let l_cpl = (chars_per_line * 0.90).max(1.0);
-            items
-                .iter()
-                .map(|item| {
-                    let mut text = String::new();
-                    for i in item {
-                        i.plain_text(&mut text);
-                    }
-                    (visual_char_units(&text) / l_cpl).ceil().max(1.0)
-                })
-                .sum()
-        }
-        Block::Table { headers, rows } => {
-            let row_count = rows.len() + usize::from(!headers.is_empty());
-            (row_count as f64 * 1.4).max(2.0)
-        }
-        Block::Image { .. } => lines_per_page * 0.45,
-    }
+/// Body text-block geometry that every pre-compile page estimate shares.
+struct BodyMetrics {
+    body_h_pt: f64,
+    chars_per_line: f64,
+    line_step_pt: f64,
+    lines_per_page: f64,
 }
 
-/// Estimates how many pages a single chapter node occupies given the real `LayoutSpec`
-/// (accounting for trim, margins, font size, true baseline-to-baseline leading,
-/// CJK wide characters, paragraph line-wrap waste, chapter opening sink, and recto overhead).
-pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
-    let body_w_pt = ((layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm)
-        * MM_TO_PT)
-        .max(12.0);
-    let body_h_pt = ((layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm)
-        * MM_TO_PT)
-        .max(12.0);
+impl BodyMetrics {
+    fn new(layout: &LayoutSpec) -> Self {
+        let body_w_pt = ((layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm)
+            * MM_TO_PT)
+            .max(12.0);
+        let body_h_pt = ((layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm)
+            * MM_TO_PT)
+            .max(12.0);
+        // Proportional serif average advance is ~0.44 * font_size_pt (no artificial floor that
+        // would hide extreme valid trim/font combinations such as 70×70 mm at 72 pt).
+        let chars_per_line = (body_w_pt / (layout.font_size_pt * 0.44)).max(1.0);
+        let line_step_pt = layout.leading_pt.max(layout.font_size_pt).max(4.0);
+        Self {
+            body_h_pt,
+            chars_per_line,
+            line_step_pt,
+            lines_per_page: (body_h_pt / line_step_pt).max(1.0),
+        }
+    }
 
-    // Proportional serif average advance is ~0.44 * font_size_pt (no artificial floor that would
-    // hide extreme valid trim/font combinations such as 70×70 mm at 72 pt).
-    let chars_per_line = (body_w_pt / (layout.font_size_pt * 0.44)).max(1.0);
-    let line_step_pt = layout.leading_pt.max(layout.font_size_pt).max(4.0);
-    let lines_per_page = (body_h_pt / line_step_pt).max(1.0);
-
-    let sink_lines = ((layout.chapter_top_space_mm + 16.0) * MM_TO_PT) / line_step_pt;
-    let mut total_lines = sink_lines;
-
-    for block in &node.blocks {
+    fn block_lines(&self, block: &Block) -> f64 {
         match block {
             Block::Paragraph(inlines) => {
                 let mut text = String::new();
@@ -603,37 +561,75 @@ pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
                     i.plain_text(&mut text);
                 }
                 let chars = visual_char_units(&text) + 3.0;
-                total_lines += (chars / chars_per_line).ceil().max(1.0);
+                (chars / self.chars_per_line).ceil().max(1.0)
             }
-            Block::Heading { .. } => total_lines += 3.0,
-            Block::SceneBreak => total_lines += 2.0,
+            Block::Heading { .. } => 3.0,
+            Block::SceneBreak => 2.0,
             Block::BlockQuote(inner) => {
-                let q_cpl = (chars_per_line * 0.85).max(1.0);
-                for b in inner {
-                    let chars = visual_char_units(&b.plain_text());
-                    total_lines += (chars / q_cpl).ceil().max(1.0);
-                }
+                let q_cpl = (self.chars_per_line * 0.85).max(1.0);
+                inner
+                    .iter()
+                    .map(|b| (visual_char_units(&b.plain_text()) / q_cpl).ceil().max(1.0))
+                    .sum()
             }
             Block::List { items, .. } => {
-                let l_cpl = (chars_per_line * 0.90).max(1.0);
-                for item in items {
-                    let mut text = String::new();
-                    for i in item {
-                        i.plain_text(&mut text);
-                    }
-                    let chars = visual_char_units(&text);
-                    total_lines += (chars / l_cpl).ceil().max(1.0);
-                }
+                let l_cpl = (self.chars_per_line * 0.90).max(1.0);
+                items
+                    .iter()
+                    .map(|item| {
+                        let mut text = String::new();
+                        for i in item {
+                            i.plain_text(&mut text);
+                        }
+                        (visual_char_units(&text) / l_cpl).ceil().max(1.0)
+                    })
+                    .sum()
             }
             Block::Table { headers, rows } => {
                 let row_count = rows.len() + usize::from(!headers.is_empty());
-                total_lines += (row_count as f64 * 1.4).max(2.0);
+                (row_count as f64 * 1.4).max(2.0)
             }
-            Block::Image { .. } => total_lines += lines_per_page * 0.45,
+            Block::Image { .. } => self.lines_per_page * 0.45,
         }
     }
+}
 
-    let raw_pages = (total_lines / lines_per_page).max(0.25);
+/// Estimates how many body lines a single block occupies under `layout`.
+pub(crate) fn estimate_block_lines(block: &Block, layout: &LayoutSpec) -> f64 {
+    BodyMetrics::new(layout).block_lines(block)
+}
+
+/// `include_top_space` is false for a `SamePage` continuation chapter: its heading flows on the
+/// current page without `chapter_top_space_mm`, as `typeset::markup::build_heading_rules` sets it.
+fn estimate_node_raw_pages_with_sink(
+    node: &LiteraryNode,
+    layout: &LayoutSpec,
+    include_top_space: bool,
+) -> f64 {
+    let metrics = BodyMetrics::new(layout);
+    let top_space_mm = if include_top_space {
+        layout.chapter_top_space_mm.max(0.0)
+    } else {
+        0.0
+    };
+    // The 16 mm covers the chapter heading block itself.
+    let sink_lines = ((top_space_mm + 16.0) * MM_TO_PT) / metrics.line_step_pt;
+    let body_lines: f64 = node.blocks.iter().map(|b| metrics.block_lines(b)).sum();
+    ((sink_lines + body_lines) / metrics.lines_per_page).max(0.25)
+}
+
+/// Fractional pages a chapter opening on a fresh page occupies under `layout` (trim, margins, font
+/// size, baseline-to-baseline leading, CJK wide characters, line-wrap waste, and the chapter
+/// opening sink). Excludes any blank page a recto start adds after it.
+pub fn estimate_node_raw_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
+    estimate_node_raw_pages_with_sink(node, layout, true)
+}
+
+/// Page cost of a chapter that another chapter follows: its raw pages rounded up to the break
+/// that `chapter_start` puts after it. Auto-split balances volumes with this cost. Volume totals
+/// come from `estimate_volume_pagination`, because the last chapter of a book has no such break.
+pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
+    let raw_pages = estimate_node_raw_pages(node, layout);
     match layout.chapter_start {
         ChapterStart::Recto => {
             let ceil_p = raw_pages.ceil();
@@ -648,42 +644,311 @@ pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
     }
 }
 
-/// Computes unified `(word_count, estimated_pages, literary_containers, expanded_ids)` for a
-/// physical volume so `inspect_structure`, `set_physical_splits`, and compile guardrails agree exactly.
-pub fn estimate_volume_metrics(
+/// One entry in the volume's Table of Contents preview (divider or chapter).
+/// `exact` is `true` when page numbers come from a compiled book and `false` for pre-compile estimates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct TocPreviewEntry {
+    pub node_id: NodeId,
+    pub title: String,
+    /// Outline level (1..=3), the same level the compiled TOC indents the entry at.
+    pub level: u8,
+    /// 1-based page number in the physical volume.
+    pub page: usize,
+    pub is_divider: bool,
+    pub exact: bool,
+}
+
+/// Pre-compile pagination of one physical volume.
+#[derive(Debug, Clone)]
+pub struct VolumePaginationEstimate {
+    pub words: usize,
+    pub estimated_pages: usize,
+    /// Literary container titles the volume spans, in reading order.
+    pub containers: Vec<String>,
+    /// Assigned leaf node IDs in reading order.
+    pub expanded_ids: Vec<NodeId>,
+    /// Entries the volume's TOC lists at `toc.depth`, with estimated pages.
+    pub toc_preview: Vec<TocPreviewEntry>,
+}
+
+/// Page start the typeset book gives a divider or chapter.
+enum TocAnchor<'a> {
+    Divider(NodeId),
+    Chapter {
+        node: &'a LiteraryNode,
+        /// A `SamePage` chapter that flows on after the previous chapter's text.
+        same_page_continuation: bool,
+    },
+}
+
+/// A leaf node with its ancestor containers, outermost first (`Work::ancestor_containers`).
+type NodeWithTrail<'a> = (&'a LiteraryNode, Vec<(NodeId, String)>);
+
+/// The volume's leaf nodes in reading order with their ancestor container trails, from one walk
+/// of the tree (calling `Work::ancestor_containers` per node is quadratic on large books).
+fn volume_nodes_with_trails<'a>(work: &'a Work, expanded: &[NodeId]) -> Vec<NodeWithTrail<'a>> {
+    fn walk<'a>(
+        nodes: &'a [LiteraryNode],
+        path: &mut Vec<(NodeId, String)>,
+        out: &mut HashMap<NodeId, NodeWithTrail<'a>>,
+    ) {
+        for node in nodes {
+            out.entry(node.id).or_insert_with(|| (node, path.clone()));
+            path.push((node.id, node.title.clone()));
+            walk(&node.children, path, out);
+            path.pop();
+        }
+    }
+    let mut by_id = HashMap::new();
+    walk(&work.tree, &mut Vec::new(), &mut by_id);
+    expanded
+        .iter()
+        .filter_map(|id| by_id.get(id).cloned())
+        .collect()
+}
+
+/// Walks a volume's divider pages and chapters with the ancestor, depth, and continuation rules
+/// of `typeset::markup::generate_typst_source`, asks `place` for the page each anchor starts on,
+/// and returns the entries the TOC outline lists at `toc_depth`. A container continued from an
+/// earlier physical book gets no divider page; its hidden outline heading, and so its entry,
+/// lands on the next page this walk opens. `place` sees every anchor in order, including the
+/// ones the TOC depth hides, so it can advance a page cursor.
+fn walk_toc_anchors<'a>(
+    nodes: &[NodeWithTrail<'a>],
+    toc_depth: u8,
+    continued_containers: &BTreeSet<NodeId>,
+    exact: bool,
+    mut place: impl FnMut(TocAnchor<'a>) -> Option<usize>,
+) -> Vec<TocPreviewEntry> {
+    let toc_depth = toc_depth.clamp(1, 3);
+    let max_container_depth = nodes
+        .iter()
+        .map(|(_, trail)| trail.len())
+        .max()
+        .unwrap_or(0)
+        .min(2);
+    let mut entries = Vec::new();
+    let push = |entries: &mut Vec<TocPreviewEntry>,
+                node_id: NodeId,
+                title: &str,
+                level: u8,
+                page: usize,
+                is_divider: bool| {
+        if level <= toc_depth {
+            entries.push(TocPreviewEntry {
+                node_id,
+                title: title.to_string(),
+                level,
+                page,
+                is_divider,
+                exact,
+            });
+        }
+    };
+
+    let mut active: &[(NodeId, String)] = &[];
+    for (idx, (node, trail)) in nodes.iter().enumerate() {
+        let ancestors = &trail[..trail.len().min(max_container_depth)];
+        let common = active
+            .iter()
+            .zip(ancestors)
+            .take_while(|(a, b)| a.0 == b.0)
+            .count();
+        let mut pending: Vec<(NodeId, &str, u8)> = Vec::new();
+        let mut just_emitted_divider = false;
+        for (lvl_idx, (anc_id, title)) in ancestors.iter().enumerate().skip(common) {
+            let level = (lvl_idx + 1) as u8;
+            if continued_containers.contains(anc_id) {
+                pending.push((*anc_id, title, level));
+                continue;
+            }
+            if let Some(page) = place(TocAnchor::Divider(*anc_id)) {
+                for (id, t, lvl) in pending.drain(..) {
+                    push(&mut entries, id, t, lvl, page, true);
+                }
+                push(&mut entries, *anc_id, title, level, page, true);
+            }
+            just_emitted_divider = true;
+        }
+        let chapter_level = (ancestors.len() + 1).min(3) as u8;
+        active = ancestors;
+        if let Some(page) = place(TocAnchor::Chapter {
+            node,
+            same_page_continuation: idx > 0 && !just_emitted_divider,
+        }) {
+            for (id, t, lvl) in pending.drain(..) {
+                push(&mut entries, id, t, lvl, page, true);
+            }
+            push(
+                &mut entries,
+                node.id,
+                &node.title,
+                chapter_level,
+                page,
+                false,
+            );
+        }
+    }
+    entries
+}
+
+/// Cursor (pages filled so far) after `#pagebreak(to: "odd", weak: true)`.
+fn advance_to_recto(cursor: f64, emitted_any: bool) -> f64 {
+    if !emitted_any {
+        return 0.0;
+    }
+    let end_page = cursor.ceil() as usize;
+    let next_start = if end_page % 2 == 1 {
+        end_page + 2
+    } else {
+        end_page + 1
+    };
+    (next_start - 1) as f64
+}
+
+/// Cursor (pages filled so far) after `#pagebreak(weak: true)`.
+fn advance_to_next_page(cursor: f64, emitted_any: bool) -> f64 {
+    if !emitted_any { 0.0 } else { cursor.ceil() }
+}
+
+/// Lines of the body text block one TOC entry takes, by style (`typeset::markup::emit_toc`).
+fn toc_lines_per_entry(style: TocStyle) -> f64 {
+    match style {
+        TocStyle::Compact => 1.05,
+        TocStyle::Classic | TocStyle::Clean => 1.30,
+    }
+}
+
+/// Estimates a physical volume's pages, words, spanned containers, and TOC page numbers before a
+/// compile. It follows the page-break rules of `typeset::markup::generate_typst_source`: title
+/// page, recto TOC, divider pages for containers the volume opens, each chapter's
+/// `chapter_start` break, and a recto end page with no blank after it. `continued_containers`
+/// are the containers an earlier volume opened (`Project::containers_continued_in`).
+pub fn estimate_volume_pagination(
     work: &Work,
     vol: &PhysicalBook,
     scale: f64,
-) -> (usize, usize, Vec<String>, Vec<NodeId>) {
-    let mut words = 0usize;
-    let mut est_body_pages = 0.0f64;
-    let mut containers = Vec::new();
+    continued_containers: &BTreeSet<NodeId>,
+) -> VolumePaginationEstimate {
+    let layout = &vol.layout;
     let expanded = work
         .expand_node_ids(&vol.node_ids)
         .unwrap_or_else(|_| vol.node_ids.clone());
-    for &id in &expanded {
-        if let Some(n) = work.find_node(id) {
-            words = words.saturating_add(n.word_count());
-            est_body_pages += estimate_node_pages(n, &vol.layout) * scale;
-            for anc in work.ancestor_titles(id) {
-                if !containers.contains(&anc) {
-                    containers.push(anc);
-                }
+    let nodes = volume_nodes_with_trails(work, &expanded);
+
+    let mut words = 0usize;
+    let mut containers: Vec<String> = Vec::new();
+    for (node, trail) in &nodes {
+        words = words.saturating_add(node.word_count());
+        for (_, title) in trail {
+            if !containers.contains(title) {
+                containers.push(title.clone());
             }
         }
     }
-    let front = if vol.layout.include_title_page {
-        2.0
-    } else {
-        0.0
-    } + if vol.toc.enabled { 2.0 } else { 0.0 }
-        + if vol.layout.include_end_page {
-            2.0
-        } else {
-            0.0
-        };
-    let est_pages = (est_body_pages + front).round().max(4.0) as usize;
-    (words, est_pages, containers, expanded)
+
+    let metrics = BodyMetrics::new(layout);
+    let mut cursor = 0.0f64;
+    let mut emitted_any = false;
+    if layout.include_title_page {
+        cursor = 1.0;
+        emitted_any = true;
+    }
+    if vol.toc.enabled {
+        let entry_count =
+            walk_toc_anchors(&nodes, vol.toc.depth, continued_containers, false, |_| {
+                Some(0)
+            })
+            .len();
+        let heading_lines = 4.0;
+        let toc_lines = heading_lines + entry_count as f64 * toc_lines_per_entry(vol.toc.style);
+        let toc_pages = (toc_lines / metrics.lines_per_page).ceil().max(1.0);
+        cursor = advance_to_recto(cursor, emitted_any) + toc_pages;
+        emitted_any = true;
+    }
+
+    // `emit_chapter` puts `#v(chapter_break_space_mm.max(2.0))` before a chapter that flows on.
+    let flow_gap_pages = (layout.chapter_break_space_mm.max(2.0) * MM_TO_PT) / metrics.body_h_pt;
+    let toc_preview = walk_toc_anchors(
+        &nodes,
+        vol.toc.depth,
+        continued_containers,
+        false,
+        |anchor| match anchor {
+            TocAnchor::Divider(_) => {
+                cursor = advance_to_recto(cursor, emitted_any);
+                let page = cursor as usize + 1;
+                cursor += 1.0;
+                emitted_any = true;
+                Some(page)
+            }
+            TocAnchor::Chapter {
+                node,
+                same_page_continuation,
+            } => {
+                let flows_on =
+                    layout.chapter_start == ChapterStart::SamePage && same_page_continuation;
+                cursor = match layout.chapter_start {
+                    ChapterStart::Recto => advance_to_recto(cursor, emitted_any),
+                    ChapterStart::NextPage => advance_to_next_page(cursor, emitted_any),
+                    ChapterStart::SamePage if flows_on => cursor + flow_gap_pages,
+                    ChapterStart::SamePage => advance_to_recto(cursor, emitted_any),
+                };
+                let start_page = cursor.floor() as usize + 1;
+                cursor += estimate_node_raw_pages_with_sink(node, layout, !flows_on) * scale;
+                emitted_any = true;
+                Some(start_page)
+            }
+        },
+    );
+
+    if layout.include_end_page {
+        cursor = advance_to_recto(cursor, emitted_any) + 1.0;
+    }
+
+    VolumePaginationEstimate {
+        words,
+        estimated_pages: (cursor.ceil() as usize).max(1),
+        containers,
+        expanded_ids: expanded,
+        toc_preview,
+    }
+}
+
+/// TOC entries of a compiled volume with the exact page each divider and chapter starts on, from
+/// the same walk `estimate_volume_pagination` uses, so both previews list identical entries.
+pub fn build_compiled_toc_preview(
+    work: &Work,
+    vol: &PhysicalBook,
+    diagnostics: &BookDiagnostics,
+    continued_containers: &BTreeSet<NodeId>,
+) -> Vec<TocPreviewEntry> {
+    let expanded = work
+        .expand_node_ids(&vol.node_ids)
+        .unwrap_or_else(|_| vol.node_ids.clone());
+    let nodes = volume_nodes_with_trails(work, &expanded);
+    let divider_pages: HashMap<NodeId, usize> = diagnostics
+        .special_pages
+        .iter()
+        .filter(|p| p.kind == SpecialPageKind::DividerPage)
+        .filter_map(|p| p.node_id.map(|id| (id, p.page)))
+        .collect();
+    let chapter_pages: HashMap<NodeId, usize> = diagnostics
+        .chapters
+        .iter()
+        .map(|c| (c.node_id, c.start_page))
+        .collect();
+    walk_toc_anchors(
+        &nodes,
+        vol.toc.depth,
+        continued_containers,
+        true,
+        |anchor| match anchor {
+            TocAnchor::Divider(id) => divider_pages.get(&id).copied(),
+            TocAnchor::Chapter { node, .. } => chapter_pages.get(&node.id).copied(),
+        },
+    )
 }
 
 /// Automatically partitions `node_ids` into balanced physical books targeting `target_pages` each.
@@ -899,8 +1164,18 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
             .volumes
             .iter()
             .map(|vol| {
-                let (words, est_pages, containers, expanded) =
-                    estimate_volume_metrics(work, vol, scale);
+                let VolumePaginationEstimate {
+                    words,
+                    estimated_pages: est_pages,
+                    containers,
+                    expanded_ids: expanded,
+                    ..
+                } = estimate_volume_pagination(
+                    work,
+                    vol,
+                    scale,
+                    &project.containers_continued_in(vol.id),
+                );
                 let est_sig_plan = plan_signatures_for_document(est_pages, &vol.imposition);
                 let spine_mm =
                     estimate_spine_thickness_mm(est_sig_plan.padded_pages, vol.paper_caliper_mm);

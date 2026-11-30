@@ -12,7 +12,7 @@ use crate::impose::{
     parse_page_range, plan_signatures_for_document, sheet_size_slug,
 };
 use crate::model::{AssetStore, NodeId, Project, ProjectSource};
-use crate::structure::estimate_volume_metrics;
+use crate::structure::estimate_volume_pagination;
 use crate::trace::Stopwatch;
 use crate::typeset::PreviewFormat;
 
@@ -400,7 +400,13 @@ impl QuireSession {
                     }
                     (ProjectSource::Literary(work), Some(_)) => {
                         plan_signatures_for_document(
-                            estimate_volume_metrics(work, vol, 1.0).1,
+                            estimate_volume_pagination(
+                                work,
+                                vol,
+                                1.0,
+                                &project.containers_continued_in(volume_id),
+                            )
+                            .estimated_pages,
                             &imp,
                         )
                         .sheets_per_sig

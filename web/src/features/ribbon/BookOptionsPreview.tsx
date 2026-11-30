@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import type {
-  BookDiagnostics,
   LayoutSpec,
   NodeSummary,
   StructureReport,
   TocConfig,
+  TocPreviewEntry,
 } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
@@ -15,46 +15,6 @@ export type BookPreviewTab = 'chapter' | 'body' | 'toc';
 
 export function hasBookContainers(nodes: NodeSummary[]): boolean {
   return nodes.some((n) => n.children.length > 0);
-}
-
-function collectRealTocEntries(
-  nodes: NodeSummary[],
-  maxDepth: number,
-  diagnostics: BookDiagnostics | null,
-  level = 1,
-  out: Array<{ label: string; page: string; level: number }> = [],
-  estPage = { n: 1 },
-): Array<{ label: string; page: string; level: number }> {
-  for (const node of nodes) {
-    if (out.length >= 8) break;
-    if (level <= maxDepth) {
-      const isContainer = node.children.length > 0;
-      const compiled = isContainer
-        ? diagnostics?.special_pages?.find(
-            (p) => p.kind === 'divider_page' && p.node_id === node.id,
-          )
-        : diagnostics?.chapters.find((c) => c.node_id === node.id);
-      const pageNum = compiled
-        ? 'start_page' in compiled
-          ? compiled.start_page
-          : compiled.page
-        : estPage.n;
-      out.push({
-        label: node.title || `Section ${node.id}`,
-        page: String(pageNum),
-        level,
-      });
-      if (!compiled) {
-        estPage.n += isContainer
-          ? 2
-          : Math.max(2, Math.ceil((node.word_count || 250) / 260));
-      }
-    }
-    if (node.children.length > 0 && level < maxDepth) {
-      collectRealTocEntries(node.children, maxDepth, diagnostics, level + 1, out, estPage);
-    }
-  }
-  return out;
 }
 
 function truncateEllipsis(text: string, maxChars: number): string {
@@ -82,21 +42,21 @@ function wrapSvgTitle(title: string, fallback: string, maxCharsPerLine = 16): st
 
 /**
  * Large, high-contrast live Spread & Table-of-Contents preview inside Book Options.
- * Renders real chapters/folios from the open book, mirrors for RTL, and uses crisp dark book
- * ink on cream paper so every change is legible at a glance.
+ * TOC entries, the first chapter's title, and its folios come from the core's `toc_preview`
+ * (exact once compiled, estimated before). The page drawings themselves are schematic.
  */
 export function BookOptionsPreview({
   layout,
   toc,
+  tocPreview,
   structure,
-  diagnostics,
   mode,
   onModeChange,
 }: {
   layout: LayoutSpec;
   toc: TocConfig;
+  tocPreview: TocPreviewEntry[];
   structure: StructureReport | null;
-  diagnostics: BookDiagnostics | null;
   mode: BookPreviewTab;
   onModeChange: (next: BookPreviewTab) => void;
 }) {
@@ -158,9 +118,15 @@ export function BookOptionsPreview({
 
   const isPageRtl = layout.page_direction === 'rtl';
   const isTextRtl = layout.text_direction === 'rtl';
-  const showVersoBlank = layout.chapter_start === 'recto';
   const showPrevTail = layout.chapter_start === 'same_page';
-  const chapterOnLeft = isPageRtl ? true : !showVersoBlank && !showPrevTail;
+  const pageLabel = (page: number, exact: boolean) =>
+    exact ? String(page) : t('bookOpt.previewPageEst', { page });
+  const tocEntries = tocPreview.slice(0, 8);
+  const isTocExact = tocPreview.length > 0 && tocPreview.every((e) => e.exact);
+  const firstChapter = tocPreview.find((e) => !e.is_divider);
+  const chapterHeading = firstChapter
+    ? truncateEllipsis(firstChapter.title, 20)
+    : t('bookOpt.previewChapterHeading');
 
   const ornamentHeightMm = layout.scene_break_height_mm ?? 10;
   const ornamentSvgH = Math.max(
@@ -250,6 +216,7 @@ export function BookOptionsPreview({
     hasChapter: boolean,
     isBlank: boolean,
     showBodyBreak = false,
+    folio = String(pageNum),
   ) => {
     const x = side === 'left' ? 14 : 196;
     const isOuterLeft = side === 'left';
@@ -341,7 +308,7 @@ export function BookOptionsPreview({
               fill={INK}
               fontFamily="Georgia, serif"
             >
-              {pageNum}
+              {folio}
             </text>
 
             {hasChapter ? (
@@ -362,7 +329,7 @@ export function BookOptionsPreview({
                   fill={INK}
                   fontFamily="Georgia, serif"
                 >
-                  {t('bookOpt.previewChapterHeading')}
+                  {chapterHeading}
                 </text>
 
                 {layout.chapter_heading_style === 'ornamental' && (
@@ -528,13 +495,15 @@ export function BookOptionsPreview({
   };
 
   const renderTocPreview = () => {
-    const realEntries = structure
-      ? collectRealTocEntries(structure.tree, toc.depth, diagnostics)
-      : [];
     const entries =
-      realEntries.length > 0
-        ? realEntries
-        : [{ label: t('bookOpt.previewChapterHeading'), page: '1', level: 1 }];
+      tocEntries.length > 0
+        ? tocEntries.map((e) => ({
+            label: e.title,
+            page: pageLabel(e.page, e.exact),
+            level: e.level,
+            isPart: e.is_divider,
+          }))
+        : [{ label: t('bookOpt.previewChapterHeading'), page: '1', level: 1, isPart: false }];
 
     const rowStep = toc.style === 'compact' ? 17 : 22;
     const tocHeading = toc.title.trim() || t('bookOpt.previewTocHeading');
@@ -657,7 +626,7 @@ export function BookOptionsPreview({
             const y = 72 + idx * rowStep;
             if (y > 236) return null;
             const indent = (entry.level - 1) * 10;
-            const isPart = entry.level === 1 && entries.some((e) => e.level > 1);
+            const isPart = entry.isPart;
             const fontSize = toc.style === 'compact' ? 8.1 : isPart ? 9.1 : 8.6;
             const label = truncateEllipsis(entry.label, 21 - Math.floor(indent / 4));
             const labelX = isTextRtl ? tocPageX + 154 - indent : tocPageX + 14 + indent;
@@ -712,17 +681,57 @@ export function BookOptionsPreview({
     );
   };
 
-  const leftPageNum = isPageRtl ? 3 : 2;
-  const rightPageNum = isPageRtl ? 2 : 3;
+  // The opening spread holds the first chapter's start page. An odd start is the recto, with
+  // the verso before it (blank under a recto start or when the chapter opens the book). An even
+  // start is the verso, with the next page beside it.
+  const chPage = firstChapter?.page ?? 3;
+  const chExact = firstChapter?.exact ?? true;
+  const chapterIsRecto = chPage % 2 === 1;
+  const versoNum = chapterIsRecto ? chPage - 1 : chPage;
+  const rectoNum = chapterIsRecto ? chPage : chPage + 1;
+  const verso = {
+    num: versoNum,
+    chapter: !chapterIsRecto,
+    blank: chapterIsRecto && (layout.chapter_start === 'recto' || versoNum < 1),
+    folio: pageLabel(versoNum, chExact),
+  };
+  const recto = {
+    num: rectoNum,
+    chapter: chapterIsRecto,
+    blank: false,
+    folio: pageLabel(rectoNum, chExact),
+  };
+  // A left-bound book puts the verso on the left, a right-bound book on the right.
+  const [leftPage, rightPage] = isPageRtl ? [recto, verso] : [verso, recto];
   const bodyLeftNum = isPageRtl ? 5 : 4;
   const bodyRightNum = isPageRtl ? 4 : 5;
-  const leftIsBlank = showVersoBlank && !isPageRtl;
-  const rightIsBlank = showVersoBlank && isPageRtl;
 
   return (
     <div className={styles.bookOptPreviewPane} data-testid="book-options-preview" data-agent-watch="">
       <div className={styles.bookOptPreviewHeader}>
-        <span className={styles.bookOptPreviewLabel}>{t('bookOpt.livePreview')}</span>
+        <span className={styles.bookOptPreviewTitle}>
+          <span className={styles.bookOptPreviewLabel}>{t('bookOpt.livePreview')}</span>
+          {mode !== 'toc' ? (
+            <QBadge
+              tone="neutral"
+              testId="book-options-preview-fidelity"
+              title={t('bookOpt.previewSchematicTip')}
+            >
+              {t('bookOpt.previewSchematic')}
+            </QBadge>
+          ) : (
+            toc.enabled &&
+            !isTocExact && (
+              <QBadge
+                tone="neutral"
+                testId="book-options-preview-fidelity"
+                title={t('bookOpt.previewEstimatedTip')}
+              >
+                {t('bookOpt.previewEstimated')}
+              </QBadge>
+            )
+          )}
+        </span>
         <QSegmentedControl<BookPreviewTab>
           ariaLabel={t('bookOpt.previewModeAria')}
           value={mode}
@@ -753,8 +762,22 @@ export function BookOptionsPreview({
             </>
           ) : (
             <>
-              {renderSpreadPage('left', leftPageNum, chapterOnLeft && !leftIsBlank, leftIsBlank)}
-              {renderSpreadPage('right', rightPageNum, !chapterOnLeft && !rightIsBlank, rightIsBlank)}
+              {renderSpreadPage(
+                'left',
+                leftPage.num,
+                leftPage.chapter,
+                leftPage.blank,
+                false,
+                leftPage.folio,
+              )}
+              {renderSpreadPage(
+                'right',
+                rightPage.num,
+                rightPage.chapter,
+                rightPage.blank,
+                false,
+                rightPage.folio,
+              )}
               <line x1={189} y1={10} x2={189} y2={254} stroke="#8f8578" strokeWidth={1.4} />
             </>
           )}

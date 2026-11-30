@@ -135,6 +135,7 @@ export function SignaturesMapDialog() {
   const { t, tp } = useI18n();
   const {
     structure,
+    isPdfProject,
     activeVolumeId,
     volumeSettings,
     imposedOutput,
@@ -161,6 +162,8 @@ export function SignaturesMapDialog() {
     activeVolEst?.estimated_signature_plan ??
     imposedOutput?.plan ??
     null;
+  // An uncompiled EPUB volume's plan comes from the core page estimate.
+  const isEstimated = !isPdfProject && !diagnostics && !imposedOutput;
   const totalSourcePages =
     diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? plan?.logical_pages ?? 0;
   const pageRange = volumeSettings?.imposition?.page_range;
@@ -367,6 +370,11 @@ export function SignaturesMapDialog() {
           </span>
           <QBadge tone="accent">{t(FORMAT_BADGE_KEY[format])}</QBadge>
           {oddLeadingBlank && <QBadge tone="warn">{t('sig.oddLeadingBlank')}</QBadge>}
+          {isEstimated && (
+            <QBadge tone="neutral" testId="sig-dialog-estimated-badge" title={t('sig.estimatedTip')}>
+              {t('sig.estimated')}
+            </QBadge>
+          )}
         </div>
 
         <div className={styles.sigDialogList} role="list" aria-label={t('sig.mapLabel')}>

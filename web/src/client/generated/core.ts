@@ -339,6 +339,16 @@ estimated_pages: number, estimated_spine_mm: number,
  */
 estimated_signature_plan: SignaturePlan, warnings?: Array<string>, };
 
+export type TocPreviewEntry = { node_id: NodeId, title: string, 
+/**
+ * Outline level (1..=3), the same level the compiled TOC indents the entry at.
+ */
+level: number, 
+/**
+ * 1-based page number in the physical volume.
+ */
+page: number, is_divider: boolean, exact: boolean, };
+
 export type BoilerplateCandidate = { node_id: NodeId, title: string, kind: NodeKind, word_count: number, reason: string, };
 
 export type NodeSummary = { id: NodeId, kind: NodeKind, title: string, word_count: number, block_count: number, children: Array<NodeSummary>, };
@@ -692,7 +702,13 @@ compiled_warnings?: Array<string> | null, compiled_structured_warnings?: Array<S
  * DPI inspection of the volume's layout artwork (title, divider and end pages, scene-break
  * ornament, drop-cap initials), available before a compile. Empty for PDF projects.
  */
-artwork_diagnostics?: Array<ImageDiagnostic>, };
+artwork_diagnostics?: Array<ImageDiagnostic>, 
+/**
+ * Entries the volume's TOC lists at its depth, with each divider's and chapter's start page:
+ * exact once the volume is compiled, estimated before. Listed whether or not the TOC is
+ * enabled. Empty for PDF projects.
+ */
+toc_preview?: Array<TocPreviewEntry>, };
 
 export type NudgeAction = { node_id: NodeId, title: string, before_trailing_lines: number, leading_delta_pt: number, tracking_em: number, resolved: boolean, };
 
@@ -764,7 +780,12 @@ export type ChapterPreview = { node_id: NodeId, title: string, format: PreviewFo
 /**
  * Zero-based starting page offset of this preview window within the chapter.
  */
-page_offset: number, total_chapter_pages: number, rendered_pages: number, 
+page_offset: number, total_chapter_pages: number, 
+/**
+ * `true` when the chapter exceeded the preview budget, so `total_chapter_pages` is the
+ * core's page estimate (`structure::estimate_node_raw_pages`) instead of a typeset count.
+ */
+total_pages_estimated: boolean, rendered_pages: number, 
 /**
  * `true` when the chapter has more pages past this window or was truncated to fit preview budgets.
  */

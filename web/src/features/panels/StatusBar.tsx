@@ -69,6 +69,9 @@ export function StatusBar() {
     plan && caliper !== undefined
       ? Math.round((plan.padded_pages / 2) * caliper * 10) / 10
       : (diagnostics?.estimated_spine_mm ?? activeEstimate?.estimated_spine_mm ?? null);
+  // Before a compile, pages, signatures, sheets, blanks, and spine come from the core estimate.
+  const isEstimated = !isPdfProject && !diagnostics;
+  const estimateTip = isEstimated ? t('status.estimatedTip') : undefined;
   const showVolume = !isPdfProject && (structure?.volumes.length ?? 0) > 1;
   const shortEnds = isPdfProject ? 0 : (diagnostics?.short_trailing_pages.length ?? 0);
   const widows = isPdfProject ? 0 : (diagnostics?.widows_and_orphans.length ?? 0);
@@ -156,12 +159,14 @@ export function StatusBar() {
               )
             )}
             {pages !== null && pages > 0 && (
-              <span className={styles.statusSeg} data-seg="pages">
-                {t('status.pages', { pages: formatNumber(pages, 0) })}
+              <span className={styles.statusSeg} data-seg="pages" data-q-tip={estimateTip}>
+                {t(isEstimated ? 'status.pagesEst' : 'status.pages', {
+                  pages: formatNumber(pages, 0),
+                })}
               </span>
             )}
             {sigCount > 0 && (
-              <span className={styles.statusSeg} data-seg="sigs">
+              <span className={styles.statusSeg} data-seg="sigs" data-q-tip={estimateTip}>
                 <button
                   type="button"
                   className={`${styles.statusLink} ${styles.statusLinkOpen}`}
@@ -174,13 +179,21 @@ export function StatusBar() {
               </span>
             )}
             {sheetCount > 0 && (
-              <span className={`${styles.statusSeg} ${styles.statusSegLow}`} data-seg="sheets">
+              <span
+                className={`${styles.statusSeg} ${styles.statusSegLow}`}
+                data-seg="sheets"
+                data-q-tip={estimateTip}
+              >
                 {tp('status.sheets', sheetCount)}
               </span>
             )}
             {blankCount > 0 && (
-              <span className={`${styles.statusSeg} ${styles.statusSegLow}`} data-seg="blanks">
-                {tp('status.blanks', blankCount)}
+              <span
+                className={`${styles.statusSeg} ${styles.statusSegLow}`}
+                data-seg="blanks"
+                data-q-tip={estimateTip}
+              >
+                {tp(isEstimated ? 'status.blanksEst' : 'status.blanks', blankCount)}
               </span>
             )}
             {flyleafCount > 0 && (
@@ -189,7 +202,11 @@ export function StatusBar() {
               </span>
             )}
             {spineMm !== null && spineMm > 0 && (
-              <span className={`${styles.statusSeg} ${styles.statusSegMid}`} data-seg="spine">
+              <span
+                className={`${styles.statusSeg} ${styles.statusSegMid}`}
+                data-seg="spine"
+                data-q-tip={estimateTip}
+              >
                 {t('status.spine', { mm: formatNumber(spineMm, 1) })}
               </span>
             )}

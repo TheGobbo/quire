@@ -152,12 +152,15 @@ function SpreadIndicator({
   dir,
   visibleMin,
   visibleMax,
+  estimated,
 }: {
   page: number;
   numPages: number;
   dir: PageDirection;
   visibleMin?: number;
   visibleMax?: number;
+  /** `numPages` is the core's page estimate, not a typeset count. */
+  estimated?: boolean;
 }) {
   const { t } = useI18n();
   const spread = spreadFor(page, numPages, dir);
@@ -168,6 +171,7 @@ function SpreadIndicator({
   const end = visibleMax !== undefined ? Math.min(spread.end, visibleMax) : spread.end;
   const safeStart = Math.min(start, end);
   const safeEnd = Math.max(start, end);
+  const total = estimated ? t('canvas.totalEst', { total: numPages }) : numPages;
   return (
     <span
       className={styles.pageIndicator}
@@ -178,8 +182,8 @@ function SpreadIndicator({
       })}
     >
       {safeStart === safeEnd
-        ? t('canvas.spreadPage', { page: safeStart, total: numPages })
-        : t('canvas.spreadPages', { left: safeStart, right: safeEnd, total: numPages })}
+        ? t('canvas.spreadPage', { page: safeStart, total })
+        : t('canvas.spreadPages', { left: safeStart, right: safeEnd, total })}
     </span>
   );
 }
@@ -191,6 +195,7 @@ function SpreadPager({
   dir,
   visibleMin,
   visibleMax,
+  estimated,
   canPrev,
   canNext,
   onPrev,
@@ -201,6 +206,7 @@ function SpreadPager({
   dir: PageDirection;
   visibleMin?: number;
   visibleMax?: number;
+  estimated?: boolean;
   canPrev?: boolean;
   canNext?: boolean;
   onPrev: () => void;
@@ -227,6 +233,7 @@ function SpreadPager({
         dir={dir}
         visibleMin={visibleMin}
         visibleMax={visibleMax}
+        estimated={estimated}
       />
       <QButton
         variant="ghost"
@@ -574,6 +581,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
   const shownStart = pageOffset + 1;
   const shownEnd = pageOffset + numPages;
   const totalChapterPages = Math.max(shownEnd, chapterPreview?.total_chapter_pages ?? numPages);
+  const totalPagesEstimated = Boolean(chapterPreview?.total_pages_estimated);
   const windowSize = MEMORY_PROFILE_LIMITS[memoryProfile].previewPages;
   const layout = volumeSettings?.layout;
   const pageSize = svgPageSize(svgs[0]) ??
@@ -777,7 +785,9 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
                         {t('canvas.previewWindowRange', {
                           start: shownStart,
                           end: shownEnd,
-                          total: totalChapterPages,
+                          total: totalPagesEstimated
+                            ? t('canvas.totalEst', { total: totalChapterPages })
+                            : totalChapterPages,
                         })}
                       </p>
                       <p className={styles.previewEndHint}>{t('canvas.previewWindowWhy')}</p>
@@ -859,6 +869,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           dir={dir}
           visibleMin={shownStart}
           visibleMax={shownEnd}
+          estimated={totalPagesEstimated}
           canPrev={prevSpreadStart(clampedAbsPage, totalChapterPages) !== null}
           canNext={
             spreadHasUnloadedNext || nextSpreadStart(clampedAbsPage, totalChapterPages) !== null
