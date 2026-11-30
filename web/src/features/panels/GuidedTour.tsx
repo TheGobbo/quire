@@ -24,9 +24,11 @@ import {
   type Box,
   computeLayout,
   type DialogBounds,
+  needsDialogRightLane,
   ringAround,
   sameLayout,
   TOUR_DOCKED_WIDTH,
+  TOUR_RIGHT_LANE,
   type TourLayout,
 } from './tourLayout';
 import {
@@ -142,6 +144,19 @@ function sameBox(a: Box | null, b: Box | null): boolean {
 }
 
 /**
+ * Sets or clears `--q-tour-dock-right`, which shifts centered dialogs left to keep a lane for
+ * the docked card. Returns whether the property changed.
+ */
+function publishRightLane(on: boolean): boolean {
+  const root = document.documentElement;
+  const next = on ? `${TOUR_RIGHT_LANE}px` : '';
+  if (root.style.getPropertyValue('--q-tour-dock-right') === next) return false;
+  if (on) root.style.setProperty('--q-tour-dock-right', next);
+  else root.style.removeProperty('--q-tour-dock-right');
+  return true;
+}
+
+/**
  * Event-driven layout tracker for the Guided Tour: re-measures only on DOM mutations,
  * target/card/viewport resizes, scrolls, or transitions (coalesced into one animation frame),
  * keeping idle CPU at zero. While `frozen` (a step just completed) the card and ring hold still.
@@ -162,6 +177,17 @@ function useTourLayout(
   const remeasure = useCallback(() => scheduleRef.current?.(), []);
   if (!selectorsKey && layout !== null) setLayout(null);
   if ((!selectorsKey || !infoSelector) && infoRing !== null) setInfoRing(null);
+
+  // The lane outlives a frozen step so the dialog holds still; it ends with the tour.
+  useEffect(() => {
+    if (!selectorsKey) publishRightLane(false);
+  }, [selectorsKey]);
+  useEffect(
+    () => () => {
+      publishRightLane(false);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!selectorsKey || frozen) return;
@@ -195,7 +221,11 @@ function useTourLayout(
 
       const viewport = { width: window.innerWidth, height: window.innerHeight };
       const card = cardRef.current;
-      const dialog = openDialogBounds(targetEl);
+      let dialog = openDialogBounds(targetEl);
+      // Re-read the dialog right after its lane changes so the first frame docks beside it.
+      if (publishRightLane(Boolean(dialog && needsDialogRightLane(dialog, viewport)))) {
+        dialog = openDialogBounds(targetEl);
+      }
       const rightPanelRect =
         document
           .querySelector('[data-testid="smart-typography-dialog"], [data-testid="find-replace-dialog"]')

@@ -2,8 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   computeLayout,
   dockToDialog,
+  needsDialogRightLane,
   TOUR_DOCKED_WIDTH,
   TOUR_GAP,
+  TOUR_MARGIN,
+  TOUR_RIGHT_LANE,
+  TOUR_SHEET_MAX_HEIGHT,
+  TOUR_SHEET_MAX_WIDTH,
   type RectLike,
   type ViewportSize,
 } from './tourLayout';
@@ -67,62 +72,102 @@ describe('tourLayout', () => {
 
   describe('docking to large dialogs', () => {
     const CARD_H = 190;
-    const LAPTOPS: ViewportSize[] = [
-      { width: 1366, height: 768 },
-      { width: 1024, height: 768 },
-    ];
-    // Book Options / Impose Options (xl) and Illustrations (wide) at each laptop size; at 1024
-    // wide both are full-screen sheets.
-    const largeDialogs = (vp: ViewportSize) => {
-      const xlW = Math.min(1240, vp.width - 32);
-      const xlH = Math.min(vp.height * 0.88, 840, vp.height - 32);
-      const wideW = Math.min(960, vp.width - 32);
-      const wideH = Math.min(vp.height * 0.88, 820);
-      const centered = (w: number, h: number) => rect((vp.width - w) / 2, (vp.height - h) / 2, w, h);
-      return vp.width <= 1120
-        ? [rect(0, 0, vp.width, vp.height)]
-        : [centered(xlW, xlH), centered(wideW, wideH)];
+    // Mirrors `.dialogContent` and its size classes in `ui.module.css`, with an optional lane.
+    const centered = (vp: ViewportSize, maxW: number, h: number, lane = 0) => {
+      const w = Math.min(maxW, vp.width - 32 - lane);
+      return rect((vp.width - lane - w) / 2, (vp.height - h) / 2, w, h);
     };
+    const sheet = (vp: ViewportSize) => rect(0, 0, vp.width, vp.height);
+    const closeOf = (r: RectLike) => rect(r.right - 44, r.top + 10, 28, 28);
+    const lane = (r: RectLike, vp: ViewportSize) =>
+      needsDialogRightLane({ rect: r, anchor: null }, vp);
 
-    for (const vp of LAPTOPS) {
-      it(`becomes a banner over wide, xl, and full-screen dialogs at ${vp.width}x${vp.height}`, () => {
-        for (const dialogRect of largeDialogs(vp)) {
-          const close = rect(dialogRect.right - 44, dialogRect.top + 10, 28, 28);
-          const layout = dockToDialog({ rect: dialogRect, anchor: close }, TOUR_DOCKED_WIDTH, CARD_H, vp);
-          expect(layout.placement).toBe('banner');
+    it('matches the full-screen sheet breakpoint', () => {
+      expect(TOUR_SHEET_MAX_WIDTH).toBe(1120);
+      expect(TOUR_SHEET_MAX_HEIGHT).toBe(700);
+      expect(TOUR_RIGHT_LANE).toBe(326);
+    });
+
+    it('needs no right lane for dialogs that already fit beside the card', () => {
+      const hd = { width: 1920, height: 1080 };
+      expect(lane(centered(hd, 1240, 840), hd)).toBe(false);
+      const laptop = { width: 1366, height: 768 };
+      expect(lane(centered(laptop, 460, 220), laptop)).toBe(false);
+      expect(lane(centered(laptop, 640, 520), laptop)).toBe(false);
+      const small = { width: 1280, height: 800 };
+      expect(lane(centered(small, 460, 220), small)).toBe(false);
+    });
+
+    it('keeps the right lane on once the dialog narrows into it', () => {
+      const laptop = { width: 1366, height: 768 };
+      for (const maxW of [960, 1240]) {
+        expect(lane(centered(laptop, maxW, 600), laptop)).toBe(true);
+        expect(lane(centered(laptop, maxW, 600, TOUR_RIGHT_LANE), laptop)).toBe(true);
+      }
+      expect(centered(laptop, 1240, 600, TOUR_RIGHT_LANE).width).toBe(1008);
+      const small = { width: 1280, height: 800 };
+      expect(lane(centered(small, 640, 520), small)).toBe(true);
+      expect(centered(small, 1240, 600, TOUR_RIGHT_LANE).width).toBe(922);
+      expect(lane(centered(small, 1240, 600, TOUR_RIGHT_LANE), small)).toBe(true);
+    });
+
+    it('leaves full-screen sheets to the banner', () => {
+      for (const vp of [
+        { width: 1024, height: 768 },
+        { width: 760, height: 700 },
+      ]) {
+        expect(lane(sheet(vp), vp)).toBe(false);
+      }
+    });
+
+    for (const vp of [
+      { width: 1366, height: 768 },
+      { width: 1280, height: 800 },
+    ]) {
+      it(`docks the floating card right of a laned dialog at ${vp.width}x${vp.height}`, () => {
+        for (const maxW of [640, 960, 1240]) {
+          const unlaned = centered(vp, maxW, Math.min(vp.height * 0.88, 820));
+          const dialogRect = lane(unlaned, vp)
+            ? centered(vp, maxW, unlaned.height, TOUR_RIGHT_LANE)
+            : unlaned;
+          const layout = dockToDialog(
+            { rect: dialogRect, anchor: closeOf(dialogRect) },
+            TOUR_DOCKED_WIDTH,
+            CARD_H,
+            vp,
+          );
+          expect(layout.placement).toBe('right');
           expect(layout.docked).toBe(true);
-          expect(layout.card).toEqual({ top: 0, left: 0 });
           expect(layout.ring).not.toBeNull();
-        }
-      });
-
-      it(`stays a banner after the dialog moves down under it at ${vp.width}x${vp.height}`, () => {
-        const bannerH = 56;
-        for (const dialogRect of largeDialogs(vp)) {
-          const fullScreen = dialogRect.height === vp.height;
-          const shifted = fullScreen
-            ? rect(dialogRect.left, bannerH, dialogRect.width, vp.height - bannerH)
-            : rect(dialogRect.left, dialogRect.top + bannerH / 2, dialogRect.width, dialogRect.height);
-          const layout = dockToDialog({ rect: shifted, anchor: null }, TOUR_DOCKED_WIDTH, CARD_H, vp);
-          expect(layout.placement).toBe('banner');
-          expect(layout.docked).toBe(true);
+          expect(layout.card.left).toBeGreaterThanOrEqual(dialogRect.right + TOUR_GAP);
+          expect(layout.card.left + TOUR_DOCKED_WIDTH).toBeLessThanOrEqual(vp.width - TOUR_MARGIN);
         }
       });
     }
 
-    it('keeps side docking for small dialogs such as Rename and Settings', () => {
-      const vp = { width: 1366, height: 768 };
-      for (const [w, h] of [
-        [460, 220],
-        [640, 520],
-      ]) {
-        const dialogRect = rect((vp.width - w) / 2, (vp.height - h) / 2, w, h);
-        const close = rect(dialogRect.right - 44, dialogRect.top + 10, 28, 28);
-        const layout = dockToDialog({ rect: dialogRect, anchor: close }, TOUR_DOCKED_WIDTH, CARD_H, vp);
-        expect(layout.placement).toBe('right');
-        expect(layout.card.left).toBeGreaterThanOrEqual(dialogRect.right + TOUR_GAP);
-      }
-    });
+    for (const vp of [
+      { width: 1024, height: 768 },
+      { width: 760, height: 700 },
+    ]) {
+      it(`becomes a banner over full-screen sheets at ${vp.width}x${vp.height}`, () => {
+        const layout = dockToDialog(
+          { rect: sheet(vp), anchor: closeOf(sheet(vp)) },
+          TOUR_DOCKED_WIDTH,
+          CARD_H,
+          vp,
+        );
+        expect(layout.placement).toBe('banner');
+        expect(layout.docked).toBe(true);
+        expect(layout.card).toEqual({ top: 0, left: 0 });
+        expect(layout.ring).not.toBeNull();
+
+        // Stays a banner after the sheet moves down under it.
+        const shifted = rect(0, 56, vp.width, vp.height - 56);
+        expect(
+          dockToDialog({ rect: shifted, anchor: null }, TOUR_DOCKED_WIDTH, CARD_H, vp).placement,
+        ).toBe('banner');
+      });
+    }
 
     it('docks below a short dialog with no side room', () => {
       const vp = { width: 760, height: 700 };

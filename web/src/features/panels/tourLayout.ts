@@ -41,6 +41,24 @@ export const TOUR_MARGIN = 14;
 export const TOUR_RING_PAD = 4;
 /** Card width while docked to a dialog; matches `.tourCard[data-docked='true']`. */
 export const TOUR_DOCKED_WIDTH = 312;
+/** Viewport limits at or below which large dialogs become full-screen sheets (`ui.module.css`). */
+export const TOUR_SHEET_MAX_WIDTH = 1120;
+export const TOUR_SHEET_MAX_HEIGHT = 700;
+/** Width dialogs give up on their right (`--q-tour-dock-right`) so the docked card fits beside. */
+export const TOUR_RIGHT_LANE = TOUR_DOCKED_WIDTH + TOUR_GAP;
+
+/**
+ * Whether a centered dialog on a desktop viewport is too wide for the docked card beside it, so
+ * it should shift left and narrow by `TOUR_RIGHT_LANE`. Full-screen sheets keep the banner.
+ * Stable once on: the lane caps a dialog at `vw - 32 - TOUR_RIGHT_LANE`, still above the limit.
+ */
+export function needsDialogRightLane(dialog: DialogBounds, viewport: ViewportSize): boolean {
+  return (
+    viewport.width > TOUR_SHEET_MAX_WIDTH &&
+    viewport.height > TOUR_SHEET_MAX_HEIGHT &&
+    dialog.rect.width > viewport.width - 2 * (TOUR_DOCKED_WIDTH + TOUR_GAP + TOUR_MARGIN)
+  );
+}
 
 export function sameLayout(a: TourLayout | null, b: TourLayout): boolean {
   return (

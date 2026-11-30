@@ -401,59 +401,92 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await expectSoloPageFramedWhileZooming(page, 'spread-stage', 'spread-page-1');
   });
 
-  for (const viewport of [
-    { width: 1366, height: 768 },
-    { width: 1024, height: 768 },
+  // Desktop viewports keep the floating card in a lane right of the dialog; at the full-screen
+  // sheet breakpoint (`<= 1120px` wide or `<= 700px` tall) it docks as a banner above the sheet.
+  for (const { viewport, placement, where } of [
+    { viewport: { width: 1366, height: 768 }, placement: 'right', where: 'right of' },
+    { viewport: { width: 1024, height: 768 }, placement: 'banner', where: 'as a banner over' },
   ]) {
-    test(`Guided Tour docks as a banner over live-preview dialogs at ${viewport.width}x${viewport.height}`, async ({
+    test(`Guided Tour docks ${where} live-preview dialogs at ${viewport.width}x${viewport.height}`, async ({
       page,
     }) => {
       test.setTimeout(180_000);
       await openTutorialBook(page, viewport);
       const tour = page.getByTestId('tour-bar');
+      const beacon = page.getByTestId('tour-beacon');
       for (let step = 2; step <= 4; step++) {
         await page.getByTestId('tour-next').click();
         await expect(tour).toHaveAttribute('data-quire-tour-step', String(step));
       }
+      const rightLane = () =>
+        page.evaluate(() =>
+          document.documentElement.style.getPropertyValue('--q-tour-dock-right'),
+        );
 
       const expectClearOf = async (dialogId: string) => {
         const dialog = page.getByTestId(dialogId);
         await expect(dialog).toBeVisible();
         await expect(tour).toHaveAttribute('data-docked', 'true');
-        await expect(tour).toHaveAttribute('data-placement', 'banner');
-        await expect(page.getByTestId('tour-beacon')).toBeVisible();
+        await expect(tour).toHaveAttribute('data-placement', placement);
+        await expect(beacon).toBeVisible();
         await expect
           .poll(async () => {
             const report = await page.evaluate(() =>
               (
                 window as unknown as {
                   __quireAgent: {
-                    auditLayout: () => { overlayOverlaps: unknown[]; occludedControls: unknown[] };
+                    auditLayout: () => {
+                      overlayOverlaps: unknown[];
+                      occludedControls: unknown[];
+                      clippedControls: unknown[];
+                    };
                   };
                 }
               ).__quireAgent.auditLayout(),
             );
-            return { overlayOverlaps: report.overlayOverlaps, occludedControls: report.occludedControls };
+            return {
+              overlayOverlaps: report.overlayOverlaps,
+              occludedControls: report.occludedControls,
+              ...(placement === 'right' ? { clippedControls: report.clippedControls } : {}),
+            };
           }, `${dialogId} unobstructed`)
-          .toEqual({ overlayOverlaps: [], occludedControls: [] });
-        // The banner sits above the dialog, and the ring has followed the dialog down under it.
+          .toEqual({
+            overlayOverlaps: [],
+            occludedControls: [],
+            ...(placement === 'right' ? { clippedControls: [] } : {}),
+          });
+        const close = dialog.getByRole('button', { name: 'Close' }).last();
         await expect
           .poll(async () => {
             const card = (await tour.boundingBox())!;
             const box = (await dialog.boundingBox())!;
-            const ring = (await page.getByTestId('tour-beacon').boundingBox())!;
-            const cardBottom = card.y + card.height;
-            return box.y >= cardBottom - 1 && ring.y >= cardBottom - 1;
-          }, `${dialogId} below the banner`)
+            const ring = (await beacon.boundingBox())!;
+            if (placement === 'banner') {
+              // The banner sits above the sheet, and the ring has followed the sheet down under it.
+              const cardBottom = card.y + card.height;
+              return box.y >= cardBottom - 1 && ring.y >= cardBottom - 1;
+            }
+            // The card floats right of the dialog, and the ring surrounds its Close button.
+            const target = (await close.boundingBox())!;
+            return (
+              card.x >= box.x + box.width &&
+              card.x + card.width <= viewport.width &&
+              ring.x <= target.x &&
+              ring.y <= target.y &&
+              ring.x + ring.width >= target.x + target.width &&
+              ring.y + ring.height >= target.y + target.height
+            );
+          }, `${dialogId} clear of the tour card`)
           .toBe(true);
+        await close.click();
+        await expect(dialog).toBeHidden();
+        await expect(tour).not.toHaveAttribute('data-docked', 'true');
+        await expect.poll(rightLane).toBe('');
       };
 
       await page.getByTestId('ribbon-tab-typeset').click();
       await page.getByTestId('btn-more-typeset-options').click();
       await expectClearOf('typeset-craft-dialog');
-      await page.getByTestId('typeset-craft-dialog').getByRole('button', { name: 'Close' }).click();
-      await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
-      await expect(tour).not.toHaveAttribute('data-placement', 'banner');
 
       await page.getByTestId('ribbon-compile-book').click();
       await expect(page.locator('[data-quire-studio]')).toHaveAttribute(
@@ -465,17 +498,12 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
       await page.getByTestId('ribbon-tab-edit').click();
       await page.getByTestId('ribbon-open-images').click();
       await expectClearOf('images-dialog');
-      await page.getByTestId('images-dialog').getByRole('button', { name: 'Close' }).click();
-      await expect(page.getByTestId('images-dialog')).toBeHidden();
 
       await page.getByTestId('ribbon-tab-impose').click();
       await page.getByTestId('ribbon-impose-view').click();
       await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
       await page.getByTestId('ribbon-impose-options').click();
       await expectClearOf('impose-options-dialog');
-      await page.getByTestId('impose-options-dialog').getByRole('button', { name: 'Close' }).last().click();
-      await expect(page.getByTestId('impose-options-dialog')).toBeHidden();
-      await expect(tour).not.toHaveAttribute('data-placement', 'banner');
     });
   }
 

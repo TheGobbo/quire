@@ -1053,11 +1053,12 @@
 .dialogContent {
   position: fixed;
   /* --q-tour-dock-top: height of the Guided Tour banner, set only while it is shown. */
+  /* --q-tour-dock-right: lane kept clear for the docked Guided Tour card, set only while needed. */
   top: calc(50% + var(--q-tour-dock-top, 0px) / 2);
-  left: 50%;
+  left: calc(50% - var(--q-tour-dock-right, 0px) / 2);
   transform: translate(-50%, -50%);
   z-index: 90;
-  width: min(640px, calc(100vw - 32px));
+  width: min(640px, calc(100vw - 32px - var(--q-tour-dock-right, 0px)));
   max-height: calc(100dvh - 32px - var(--q-tour-dock-top, 0px));
   display: flex;
   flex-direction: column;
@@ -1070,16 +1071,16 @@
 }
 
 .dialogSm {
-  width: min(460px, calc(100vw - 32px));
+  width: min(460px, calc(100vw - 32px - var(--q-tour-dock-right, 0px)));
 }
 
 .dialogWide {
-  width: min(960px, calc(100vw - 32px));
+  width: min(960px, calc(100vw - 32px - var(--q-tour-dock-right, 0px)));
   max-height: min(88dvh, 820px, calc(100dvh - 32px - var(--q-tour-dock-top, 0px)));
 }
 
 .dialogXl {
-  width: min(1240px, calc(100vw - 32px));
+  width: min(1240px, calc(100vw - 32px - var(--q-tour-dock-right, 0px)));
   height: min(88dvh, 840px, calc(100dvh - 32px - var(--q-tour-dock-top, 0px)));
   max-height: calc(100dvh - 32px - var(--q-tour-dock-top, 0px));
 }
