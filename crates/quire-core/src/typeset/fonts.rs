@@ -328,10 +328,6 @@ fn project_file_id(path: &str) -> FileId {
     RootedPath::new(VirtualRoot::Project, vpath).intern()
 }
 
-pub(super) fn is_hebrew_letter(ch: char) -> bool {
-    matches!(ch as u32, 0x05D0..=0x05EA)
-}
-
 pub(super) fn is_rtl_script_char(ch: char) -> bool {
     matches!(
         ch as u32,

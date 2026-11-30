@@ -2704,3 +2704,235 @@ fn blank_caption_override_hides_an_inline_source_caption() {
     );
     assert_eq!(captioned.effective_dpi, restored.effective_dpi);
 }
+
+/// Typst prints straight quotes, apostrophes, and dot runs exactly as the text model holds them.
+/// Only Smart Typography curls them, and the laid-out text then matches `read_chapter`.
+#[test]
+fn typst_prints_quotes_and_dot_runs_exactly_as_the_text_model_holds_them() {
+    let Some(mut fonts) = common::load_test_font() else {
+        return;
+    };
+    if let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoSerifHebrew-Regular.ttf") {
+        fonts.add_font_bytes(bytes);
+    }
+    let library = new_library();
+    let mut assets = AssetStore::default();
+    assets.insert("fig", "image/png", common::make_png(600, 400));
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Author's Note".into(),
+            authors: vec!["Binder".into()],
+            language: Some("en".into()),
+            identifier: None,
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "\"quoted\" wait...".into(),
+            blocks: vec![
+                Block::Paragraph(vec![Inline::Text(
+                    "The '90s were rock 'n' roll, wait...".into(),
+                )]),
+                Block::Paragraph(vec![Inline::Text("צה\"ל ור' יוסף".into())]),
+                Block::Image {
+                    asset_id: AssetId("fig".into()),
+                    alt: String::new(),
+                    caption: Some("Author's \"quoted\" note...".into()),
+                },
+            ],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+    let mut session = common::make_session(work, false).unwrap();
+
+    let laid_out = |session: &quire_core::session::QuireSession| -> String {
+        let project = session.project().unwrap();
+        let work = project.work().unwrap();
+        let book = project.volume(1).unwrap();
+        let (doc, _, _) = compile_document_with_library(
+            work,
+            book,
+            &fonts,
+            &library,
+            &AssetStore::default(),
+            &project.image_overrides,
+            &book.imposition,
+        )
+        .expect("compile quotes book");
+        doc.pages()
+            .iter()
+            .flat_map(|p| common::extract_frame_lines(&p.frame, 0.0, 10_000.0))
+            .map(|l| l.text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    // Every string the model holds for this book, read back the way an editor sees it.
+    let model_strings = |session: &quire_core::session::QuireSession| -> Vec<String> {
+        let chapter = session.read_chapter(NodeId(1), 0, 10).unwrap();
+        let mut out = vec![session.get_volume_settings(1).unwrap().title, chapter.title];
+        for block in chapter.blocks {
+            if block.kind == "image" {
+                out.extend(block.caption);
+            } else {
+                out.push(block.text);
+            }
+        }
+        out
+    };
+
+    let raw = laid_out(&session);
+    for curly in ['\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2026}'] {
+        assert!(
+            !raw.contains(curly),
+            "Typst must not inject {curly:?} into unsmartened text:\n{raw}"
+        );
+    }
+    let raw_model = model_strings(&session);
+    assert_eq!(raw_model.len(), 5, "{raw_model:?}");
+    for s in &raw_model {
+        assert!(
+            raw.contains(s.as_str()),
+            "{s:?} must print verbatim:\n{raw}"
+        );
+    }
+
+    session.apply_smart_typography(None, false).unwrap();
+    let smart = laid_out(&session);
+    let smart_model = model_strings(&session);
+    for s in &smart_model {
+        assert!(
+            smart.contains(s.as_str()),
+            "{s:?} must print verbatim:\n{smart}"
+        );
+    }
+    for expected in [
+        "\u{2019}90s",
+        "\u{2019}n\u{2019}",
+        "Author\u{2019}s \u{201C}quoted\u{201D} note\u{2026}",
+        "\u{201C}quoted\u{201D} wait\u{2026}",
+        "\u{05F4}",
+        "\u{05F3}",
+    ] {
+        assert!(
+            smart_model.iter().any(|s| s.contains(expected)),
+            "Smart Typography must produce {expected:?}: {smart_model:?}"
+        );
+    }
+}
+
+/// A test print without `node_id` always counts from volume page 1, compiled or not, and a
+/// chapter test print always counts from that chapter's page 1.
+#[test]
+fn test_print_page_does_not_depend_on_compile_cache_state() {
+    let para = |text: &str| Block::Paragraph(vec![Inline::Text(text.repeat(20))]);
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Cache Parity".into(),
+            authors: vec!["Binder".into()],
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![para("First chapter text on the opening page. ")],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "Chapter 2".into(),
+                blocks: vec![para("Second chapter text. ")],
+                children: Vec::new(),
+            },
+        ],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                creep_mm: Some(1.5),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        session
+            .get_volume_settings(1)
+            .unwrap()
+            .layout
+            .include_title_page
+    );
+
+    let prints = |session: &mut quire_core::session::QuireSession| -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        // Run the chapter print first so it is exercised before `None` warms the compile cache.
+        for node in [Some(NodeId(1)), None] {
+            for imposed in [false, true] {
+                out.push(session.export_test_print_pdf(1, node, 1, imposed).unwrap());
+            }
+        }
+        out
+    };
+    let page_count = |pdf: &[u8]| lopdf::Document::load_mem(pdf).unwrap().get_pages().len();
+
+    assert!(
+        session
+            .get_volume_settings(1)
+            .unwrap()
+            .compiled_signature_plan
+            .is_none()
+    );
+    let cold = prints(&mut session);
+    let volume_pages = session.compile_and_inspect(1).unwrap().total_pages;
+    let warm = prints(&mut session);
+
+    let original = session.read_chapter(NodeId(2), 0, 1).unwrap().blocks[0]
+        .text
+        .clone();
+    session
+        .edit_block(NodeId(2), 0, "Edited text.".into())
+        .unwrap();
+    session.edit_block(NodeId(2), 0, original).unwrap();
+    assert!(
+        session
+            .get_volume_settings(1)
+            .unwrap()
+            .compiled_signature_plan
+            .is_none(),
+        "an edit invalidates the compile cache"
+    );
+    let cold_again = prints(&mut session);
+
+    assert!(cold == warm, "a warm cache must not change any test print");
+    assert!(
+        cold == cold_again,
+        "an invalidated cache must not change any test print"
+    );
+    let [chapter_page, chapter_sheet, volume_page, volume_sheet] = &cold[..] else {
+        unreachable!()
+    };
+    assert_eq!(page_count(volume_page), 1);
+    assert_eq!(page_count(chapter_page), 1);
+    assert_eq!(page_count(volume_sheet), 2);
+    assert_eq!(page_count(chapter_sheet), 2);
+    assert_ne!(
+        volume_page, chapter_page,
+        "volume page 1 is the title page, not Chapter 1 page 1"
+    );
+    assert_ne!(volume_sheet, chapter_sheet);
+    // Volume page 1 is in range for the volume, never bounded by Chapter 1's page count.
+    assert!(
+        session
+            .export_test_print_pdf(1, None, volume_pages, false)
+            .is_ok()
+    );
+}

@@ -40,7 +40,7 @@ Recommended workflow:
 3. Optionally group/ungroup chapters into literary containers (`organize_literary`: `group`, `ungroup`, `update`), exclude/restore individual leaf nodes (`toggle_node_excluded`), and split into bindable physical books (`set_physical_splits`: `explicit` expands container IDs and enforces reading order; `auto` uses layout-aware page estimates and supports `respect_containers: true`).
 4. Clean text (`edit_text`: `edit_block`, `delete_block`, `delete_blocks`, `replace` with `dry_run`/`include_titles`/`whole_word`, or `smart_typography` with `dry_run: true` and optional `rules`; page samples per chapter with `samples`) and check image print DPI (`inspect_images`, `configure_image` partial patches). Revert or reapply edits anytime with `undo` / `redo`.
 5. Customize craft typography (`set_typography`: `text_direction` = ltr|rtl, `page_direction` = ltr|rtl for left/right-bound books, `chapter_start` = recto|next_page|same_page, `toc`, `chapter_heading_style`, `page_number_position`, margins, fonts, `drop_cap`, `clear_chapter_overrides`) and imposition (`set_imposition`: `page_direction`, creep, flip_edge, marks, calibration offsets).
-6. For instant before/after typography checks, use `preview_chapter` (compiles only 1 chapter, 1..=20 pages as vector SVG or compact PDF) or `export_test_print` (2-page reading spread or 1-sheet physical sample) before compiling the full volume.
+6. For instant before/after typography checks, use `preview_chapter` (compiles only 1 chapter, 1..=20 pages as vector SVG or compact PDF) or `export_test_print` (1-page trim-size reading PDF or 1-sheet physical sample) before compiling the full volume.
 7. Compile & diagnose (`compile_book`) for exact pages, spine thickness, blank versos, short 1-4 line trailing pages, layout/glyph/gutter warnings, and signature fit. Tune memory/cache behavior with `set_memory_profile` (and host-only `set_compile_limit` if needed). Use `nudge_trailing_pages` (supports `dry_run: true`) to pull back short trailing pages cleanly.
 8. Export imposed sheets with `impose_pdf` (returns `scale_factor` & `warnings`) and a 1-sheet registration test with `generate_calibration_sheet`. Over HTTP (`quire serve`), host filesystem paths are disabled and outputs include direct `download_url` links.
 9. Persist work across restarts on the local `bookshelf` (`save`/`open`/`list`/`delete` with rolling checkpoints), export a portable `.quire` archive via `project_archive`, and inspect privacy-safe execution traces via `get_traces`.
@@ -215,14 +215,14 @@ struct ExportTestPrintMcpArgs {
     #[serde(default = "default_volume_id")]
     #[schemars(range(min = 1))]
     volume_id: u32,
-    /// Optional chapter `node_id` for EPUB test prints (defaults to the first chapter in the volume).
+    /// Optional chapter `node_id` for a fast single-chapter EPUB test print. When omitted, `page` counts from page 1 of the full volume (compiled if needed) or of the imported PDF.
     #[serde(default)]
     node_id: Option<NodeId>,
     /// 1-based starting page to sample (default: `1`).
     #[serde(default = "default_one_usize")]
     #[schemars(range(min = 1))]
     page: usize,
-    /// If `true`, impose a 1-sheet physical sample using the volume's imposition settings; if `false`, emit a 2-page reading spread.
+    /// If `true`, impose a 1-sheet physical sample using the volume's imposition settings; if `false`, emit a 1-page trim-size reading PDF.
     #[serde(default)]
     imposed_sheet: bool,
     /// Local output path (required in stdio mode; disabled over HTTP).
@@ -1056,7 +1056,7 @@ impl McpServer {
                     let suffix = if imposed_sheet {
                         "test-sheet.pdf"
                     } else {
-                        "test-spread.pdf"
+                        "test-page.pdf"
                     };
                     let fname = self.volume_download_slug(volume_id, suffix);
                     let (token, _) = ctx.files.put(&fname, "application/pdf", &pdf_bytes)?;
@@ -2012,7 +2012,7 @@ fn tool_definitions() -> Value {
         ),
         tool_def::<ExportTestPrintMcpArgs>(
             "export_test_print",
-            "Generate a fast 2-page reading spread or 1-sheet physically imposed test print PDF to check paper grain, font size, margins, and registration before printing a full book.",
+            "Generate a fast 1-page trim-size reading PDF or 1-sheet physically imposed test print PDF to check paper grain, font size, margins, and registration before printing a full book.",
         ),
         tool_def::<GenerateCalibrationSheetMcpArgs>(
             "generate_calibration_sheet",
@@ -2531,6 +2531,65 @@ mod tests {
         assert!(tp["bytes"].as_u64().unwrap_or(0) > 100);
         assert!(tp["download_url"].as_str().unwrap().contains("/api/files/"));
         files.cleanup();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_export_test_print_is_identical_before_and_after_compile_book() {
+        use quire_core::archive::export_project_archive;
+        use quire_core::model::{
+            AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
+        };
+
+        let chapter = |id: u32, text: &str| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Chapter,
+            title: format!("Chapter {id}"),
+            blocks: vec![Block::Paragraph(vec![Inline::Text(text.repeat(20))])],
+            children: Vec::new(),
+        };
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Cache Parity".into(),
+                ..Default::default()
+            },
+            tree: vec![
+                chapter(1, "First chapter text. "),
+                chapter(2, "Second chapter text. "),
+            ],
+            assets: AssetStore::default(),
+            ..Default::default()
+        };
+        let archive = export_project_archive(&Project::from_work(work)).unwrap();
+        let (tmp, host) = temp_mcp_host("test-print-cache");
+        let mut srv = McpServer::with_host(host, false);
+        srv.session.load_project_archive(&archive).unwrap();
+
+        let export = |srv: &mut McpServer, tag: &str, imposed_sheet: bool| -> Vec<u8> {
+            let path = tmp.join(format!("{tag}-{imposed_sheet}.pdf"));
+            let path_str = path.to_str().unwrap();
+            srv.dispatch_tool(
+                "export_test_print",
+                &json!({ "volume_id": 1, "page": 1, "imposed_sheet": imposed_sheet, "output_path": path_str }),
+                None,
+            )
+            .expect("export_test_print over stdio");
+            fs::read(&path).unwrap()
+        };
+        let before = [
+            export(&mut srv, "before", false),
+            export(&mut srv, "before", true),
+        ];
+        srv.dispatch_tool("compile_book", &json!({ "volume_id": 1 }), None)
+            .expect("compile_book");
+        let after = [
+            export(&mut srv, "after", false),
+            export(&mut srv, "after", true),
+        ];
+        assert!(
+            before == after,
+            "export_test_print must print volume page 1 before and after compile_book"
+        );
         let _ = fs::remove_dir_all(&tmp);
     }
 

@@ -12,6 +12,7 @@ use crate::impose::{
     parse_page_range, plan_signatures_for_document, sheet_size_slug,
 };
 use crate::model::{AssetStore, NodeId, Project, ProjectSource};
+use crate::structure::estimate_volume_metrics;
 use crate::trace::Stopwatch;
 use crate::typeset::PreviewFormat;
 
@@ -350,11 +351,15 @@ impl QuireSession {
     /// test-print PDF for checking font size, margins, and paper feel without printing a full book.
     ///
     /// Mode rules:
-    /// - When `node_id` is `Some(nid)`, `page_1based` is explicitly interpreted as a 1-based page
-    ///   within that chapter (works for both included and excluded chapters, never silently
-    ///   redirected to the compiled volume cache).
-    /// - When `node_id` is `None` and the project is a PDF or `volume_id` is compiled,
-    ///   `page_1based` is a 1-based page of the volume/PDF.
+    /// - When `node_id` is `Some(nid)`, `page_1based` is a 1-based page within that chapter. Only
+    ///   that chapter is typeset, so this works for included and excluded chapters and never
+    ///   reads the compiled volume cache.
+    /// - When `node_id` is `None`, `page_1based` is a 1-based page of the imported PDF or of the
+    ///   whole volume (page 1 is the title page when it is enabled). An uncompiled volume is
+    ///   compiled first, so the result does not depend on compile-cache state.
+    /// - Imposed-sheet creep scales against the largest signature of the volume's plan: the
+    ///   compiled plan for a full-volume print and the estimated plan for a chapter print, so
+    ///   neither depends on compile-cache state.
     /// - When `imposed_sheet` is `true`, pages are aligned to the sheet boundary
     ///   `((page - 1) / pages_per_sheet) * pages_per_sheet + 1` so recto/verso margin parity is
     ///   preserved across Folio (4 pp), Quarto (8 pp), Octavo (16 pp), and Sextodecimo (32 pp).
@@ -378,29 +383,40 @@ impl QuireSession {
                     "node_id cannot be specified for PDF-imported projects".into(),
                 ));
             }
+            // Without `node_id` the page number always counts from volume page 1, so an
+            // uncompiled volume is compiled first instead of falling back to Chapter 1.
+            if node_id.is_none() && !is_pdf && !self.compiled_cache.contains_key(&volume_id) {
+                self.compile_and_inspect(volume_id)?;
+            }
             let (imp_spec, real_max_sheets) = {
                 let project = self.project()?;
                 let vol = project
                     .volume(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
                 let imp = engine_imposition(&vol.imposition, is_pdf);
-                let real_max = self
-                    .compiled_cache
-                    .get(&volume_id)
-                    .map(|c| c.diagnostics.signature_plan.sheets_per_sig.clone())
-                    .or_else(|| {
-                        project.pdf_source().map(|p| {
-                            plan_signatures_for_document(p.page_count, &imp).sheets_per_sig
-                        })
-                    })
-                    .and_then(|sigs| sigs.into_iter().max())
-                    .unwrap_or_else(|| {
-                        imp.custom_signatures
-                            .as_ref()
-                            .and_then(|c| c.iter().copied().max())
-                            .unwrap_or(imp.sheets_per_signature)
-                    })
-                    .max(1);
+                let sheets_per_sig = match (&project.source, node_id) {
+                    (ProjectSource::PreTypesetPdf(pdf), _) => {
+                        plan_signatures_for_document(pdf.info.page_count, &imp).sheets_per_sig
+                    }
+                    (ProjectSource::Literary(work), Some(_)) => {
+                        plan_signatures_for_document(
+                            estimate_volume_metrics(work, vol, 1.0).1,
+                            &imp,
+                        )
+                        .sheets_per_sig
+                    }
+                    (ProjectSource::Literary(_), None) => self
+                        .compiled_cache
+                        .get(&volume_id)
+                        .ok_or_else(|| {
+                            SessionError::InvalidInput("missing compiled book in cache".into())
+                        })?
+                        .diagnostics
+                        .signature_plan
+                        .sheets_per_sig
+                        .clone(),
+                };
+                let real_max = sheets_per_sig.into_iter().max().unwrap_or(1).max(1);
                 (imp, real_max)
             };
             imp_spec.validate().map_err(SessionError::InvalidInput)?;
@@ -427,7 +443,7 @@ impl QuireSession {
 
             // Explicit `node_id` ALWAYS renders that chapter directly (even if the volume is
             // compiled), preventing excluded-chapter test prints from exporting the wrong page.
-            if node_id.is_none() && (is_pdf || self.compiled_cache.contains_key(&volume_id)) {
+            if node_id.is_none() {
                 let raw_pdf: &[u8] = if is_pdf {
                     self.project()?.source_pdf_bytes().ok_or_else(|| {
                         SessionError::InvalidInput("missing source PDF bytes".into())
@@ -458,7 +474,7 @@ impl QuireSession {
                 return Ok(impose_pdf_with_options(&subset, &test_imp, None)?.pdf_bytes);
             }
 
-            // Explicit chapter or uncompiled EPUB: typeset ONLY the parity-aligned chapter window.
+            // Explicit chapter: typeset ONLY the parity-aligned chapter window.
             let (start_page, sample_count) = if imposed_sheet {
                 (((page_1based - 1) / pps) * pps + 1, pps)
             } else {

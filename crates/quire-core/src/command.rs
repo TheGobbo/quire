@@ -361,14 +361,14 @@ pub struct ExportTestPrintArgs {
     #[serde(default = "default_volume_id")]
     #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
     pub volume_id: u32,
-    /// Optional chapter `node_id` for EPUB test prints (defaults to the first chapter in the volume).
+    /// Optional chapter `node_id` for a fast single-chapter EPUB test print. When omitted, `page` counts from page 1 of the full volume (compiled if needed) or of the imported PDF.
     #[serde(default)]
     pub node_id: Option<NodeId>,
     /// 1-based starting page to sample (default: `1`).
     #[serde(default = "default_one_usize")]
     #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
     pub page: usize,
-    /// If `true`, impose a 1-sheet physical sample using the volume's imposition settings; if `false`, emit a 2-page reading spread.
+    /// If `true`, impose a 1-sheet physical sample using the volume's imposition settings; if `false`, emit a 1-page trim-size reading PDF.
     #[serde(default)]
     pub imposed_sheet: bool,
 }

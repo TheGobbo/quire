@@ -11,7 +11,6 @@ use crate::model::{
 
 use super::fonts::{
     FontRegistry, build_font_list_expr, collect_cjk_ext_b_chars, is_cursive_joining_char,
-    is_hebrew_letter,
 };
 
 /// Prepared virtual asset metadata passed into Typst markup generation.
@@ -315,6 +314,7 @@ pub(super) fn generate_typst_source_with_options(
   spacing: {leading_gap:.3}pt,
   first-line-indent: (amount: {indent}em, all: true),
 )
+#set smartquote(enabled: false)
 {heading_rules}
 
 // Lightweight horizontal ruby (furigana) helper with zero context/layout passes.
@@ -1700,24 +1700,26 @@ fn escape_typst_markup_no_wrap(s: &str) -> String {
     let mut chars = s.chars().peekable();
     let mut prev: Option<char> = None;
     while let Some(ch) = chars.next() {
-        let next = chars.peek().copied();
-        match ch {
-            '\\' | '#' | '[' | ']' | '*' | '_' | '`' | '$' | '<' | '>' | '@' | '~' | '/' | '='
-            | '+' | '-' => {
-                out.push('\\');
-                out.push(ch);
-            }
-            '"' if prev.is_some_and(is_hebrew_letter) && next.is_some_and(is_hebrew_letter) => {
-                out.push_str("\\\"");
-            }
-            '\'' if prev.is_some_and(is_hebrew_letter) => {
-                out.push_str("\\'");
-            }
-            _ => out.push(ch),
-        }
+        push_escaped_typst_char(&mut out, ch, prev, chars.peek().copied());
         prev = Some(ch);
     }
     out
+}
+
+/// Pushes `ch` as literal Typst markup. Straight quotes and dot runs are escaped so Typst
+/// never applies smart quotes or the `...` ellipsis shorthand: the printed text matches the
+/// stored text, and Smart Typography is the only place that curls quotes.
+fn push_escaped_typst_char(out: &mut String, ch: char, prev: Option<char>, next: Option<char>) {
+    let escape = match ch {
+        '\\' | '#' | '[' | ']' | '*' | '_' | '`' | '$' | '<' | '>' | '@' | '~' | '/' | '='
+        | '+' | '-' | '"' | '\'' => true,
+        '.' => prev == Some('.') || next == Some('.'),
+        _ => false,
+    };
+    if escape {
+        out.push('\\');
+    }
+    out.push(ch);
 }
 
 fn escape_typst_markup_wrapping(out: &mut String, s: &str, run_len: &mut usize) {
@@ -1731,20 +1733,7 @@ fn escape_typst_markup_wrapping(out: &mut String, s: &str, run_len: &mut usize) 
             prev = Some(ch);
             continue;
         }
-        match ch {
-            '\\' | '#' | '[' | ']' | '*' | '_' | '`' | '$' | '<' | '>' | '@' | '~' | '/' | '='
-            | '+' | '-' => {
-                out.push('\\');
-                out.push(ch);
-            }
-            '"' if prev.is_some_and(is_hebrew_letter) && next.is_some_and(is_hebrew_letter) => {
-                out.push_str("\\\"");
-            }
-            '\'' if prev.is_some_and(is_hebrew_letter) => {
-                out.push_str("\\'");
-            }
-            _ => out.push(ch),
-        }
+        push_escaped_typst_char(out, ch, prev, next);
         prev = Some(ch);
         if is_script_self_breaking(ch) {
             *run_len = 0;
