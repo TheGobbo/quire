@@ -2,9 +2,19 @@ import { ChevronRight, Trash2 } from '@/ui/icons';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PhysicalSplitSpec, StructureReport } from '@/client/types';
 import { collectLeafNodes, type LeafNodeEntry } from '@/state/structureTree';
+import { useDirtyGuard } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
-import { QBadge, QButton, QCheckbox, QDialog, QInput, QNumberInput, QWindowedList } from '@/ui';
+import {
+  flushFocusedNumberInput,
+  QBadge,
+  QButton,
+  QCheckbox,
+  QDialog,
+  QInput,
+  QNumberInput,
+  QWindowedList,
+} from '@/ui';
 import styles from '@/components/studio.module.css';
 
 const DEFAULT_TARGET_PAGES = 260;
@@ -40,12 +50,26 @@ function AutoSplitDialog({
 }) {
   const { t } = useI18n();
   const { autoSplitVolumes, closeAutoSplit } = useStudio();
-  const [targetPages, setTargetPages] = useState(
-    Math.min(1200, Math.max(24, Math.round(suggestedPages ?? DEFAULT_TARGET_PAGES))),
+  const [initial] = useState(() => ({
+    targetPages: Math.min(1200, Math.max(24, Math.round(suggestedPages ?? DEFAULT_TARGET_PAGES))),
+    titlePrefix: structure.title,
+    subtitlePattern: t('structure.subtitlePatternDefault'),
+    respectContainers: false,
+  }));
+  const [targetPages, setTargetPages] = useState(initial.targetPages);
+  // Apply reads this after committing a focused, still-typed page count in the same handler.
+  const committedTargetPages = useRef(initial.targetPages);
+  const [targetPagesPending, setTargetPagesPending] = useState(false);
+  const [titlePrefix, setTitlePrefix] = useState(initial.titlePrefix);
+  const [subtitlePattern, setSubtitlePattern] = useState(initial.subtitlePattern);
+  const [respectContainers, setRespectContainers] = useState(initial.respectContainers);
+  const dirtyGuard = useDirtyGuard(
+    targetPagesPending ||
+      targetPages !== initial.targetPages ||
+      titlePrefix !== initial.titlePrefix ||
+      subtitlePattern !== initial.subtitlePattern ||
+      respectContainers !== initial.respectContainers,
   );
-  const [titlePrefix, setTitlePrefix] = useState(structure.title);
-  const [subtitlePattern, setSubtitlePattern] = useState(() => t('structure.subtitlePatternDefault'));
-  const [respectContainers, setRespectContainers] = useState(false);
 
   return (
     <QDialog
@@ -56,18 +80,20 @@ function AutoSplitDialog({
       title={t('structure.autoSplitTitle')}
       description={t('structure.autoSplitHint')}
       testId="auto-split-dialog"
-      footer={
+      dirtyGuard={dirtyGuard}
+      footer={({ requestClose }) => (
         <>
-          <QButton variant="secondary" onClick={closeAutoSplit}>
+          <QButton variant="secondary" onClick={requestClose}>
             {t('common.cancel')}
           </QButton>
           <QButton
             variant="primary"
             testId="confirm-auto-split"
             onClick={async () => {
+              flushFocusedNumberInput(document.querySelector('[data-testid="auto-split-dialog"]'));
               closeAutoSplit();
               await autoSplitVolumes({
-                targetPages,
+                targetPages: committedTargetPages.current,
                 titlePrefix: titlePrefix.trim() || undefined,
                 subtitlePattern: subtitlePattern.trim() || undefined,
                 respectContainers,
@@ -77,7 +103,7 @@ function AutoSplitDialog({
             {t('common.apply')}
           </QButton>
         </>
-      }
+      )}
     >
       <div className={styles.formGrid}>
         <QNumberInput
@@ -88,7 +114,11 @@ function AutoSplitDialog({
           step={16}
           unit="pp"
           testId="auto-split-target-pages"
-          onChange={setTargetPages}
+          onChange={(next) => {
+            committedTargetPages.current = next;
+            setTargetPages(next);
+          }}
+          onPendingChange={setTargetPagesPending}
         />
         <QInput
           label={t('structure.subtitlePattern')}
@@ -228,8 +258,19 @@ function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
   const { t } = useI18n();
   const { setPhysicalSplits, setExplicitSplitsOpen } = useStudio();
   const nextKeyRef = useRef(structure.volumes.length + 1);
-  const [draftSplits, setDraftSplits] = useState<DraftSplit[]>(() =>
-    draftsFromStructure(structure),
+  const [initialDrafts] = useState(() => draftsFromStructure(structure));
+  const [draftSplits, setDraftSplits] = useState<DraftSplit[]>(initialDrafts);
+  const dirtyGuard = useDirtyGuard(
+    draftSplits.length !== initialDrafts.length ||
+      draftSplits.some((split, i) => {
+        const was = initialDrafts[i];
+        return (
+          split.title !== was.title ||
+          split.subtitle !== was.subtitle ||
+          split.author_line !== was.author_line ||
+          split.nodeIds.join(',') !== was.nodeIds.join(',')
+        );
+      }),
   );
   // Draft keys start at 1, so the first book opens.
   const [expandedKey, setExpandedKey] = useState<number | null>(1);
@@ -323,7 +364,8 @@ function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
       title={t('structure.explicitTitle')}
       size="lg"
       testId="explicit-splits-dialog"
-      footer={
+      dirtyGuard={dirtyGuard}
+      footer={({ requestClose }) => (
         <>
           <QButton
             variant="secondary"
@@ -346,7 +388,7 @@ function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
           >
             {t('structure.addVolume')}
           </QButton>
-          <QButton variant="secondary" onClick={close}>
+          <QButton variant="secondary" onClick={requestClose}>
             {t('common.cancel')}
           </QButton>
           <QButton
@@ -372,7 +414,7 @@ function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
             {t('common.apply')}
           </QButton>
         </>
-      }
+      )}
     >
       {validationError && (
         <div className={styles.nodePickerAlert} role="alert" data-testid="splits-validation-error">

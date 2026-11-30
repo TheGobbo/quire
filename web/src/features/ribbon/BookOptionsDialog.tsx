@@ -62,7 +62,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
       title={t('typeset.bookOptionsTitle')}
       size="xl"
       testId="typeset-craft-dialog"
-      footer={
+      footer={({ requestClose }) => (
         <div className={styles.dialogFooterSpread}>
           <QButton
             variant="ghost"
@@ -100,12 +100,12 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
             variant="primary"
             size="sm"
             ariaLabel={t('bookOpt.closeAria')}
-            onClick={() => setBookOptionsOpen(false)}
+            onClick={requestClose}
           >
             {t('common.close')}
           </QButton>
         </div>
-      }
+      )}
     >
       {layout && toc && (
         <div className={styles.bookOptLayout}>
@@ -512,7 +512,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                   testId="book-options-customize-pages"
                   onClick={() => {
                     setBookOptionsOpen(false);
-                    setPageDesignTarget({ kind: 'title_page' });
+                    setPageDesignTarget({ kind: 'title_page', returnToBookOptions: true });
                   }}
                 >
                   {t('bookOpt.customizePages')}

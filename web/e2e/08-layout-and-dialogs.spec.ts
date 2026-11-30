@@ -1,8 +1,9 @@
-import { expect, test } from './test';
-import { buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
+import { expect, type Locator, type Page, test } from './test';
+import { buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
 import { expectShellPinned, importEpubFromWelcome, openStudio, readDownloadBuffer } from './helpers';
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
+const SAMPLE_EPUB = buildSampleEpub({ title: 'Dialog Exit Rules', chapters: 4, paragraphsPerChapter: 6 });
 const SMALL_PDF = buildSamplePdf({
   pages: 16,
   widthMm: 148,
@@ -242,5 +243,314 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     await expect(page.getByTestId('project-title')).toHaveText('Replacement Monograph', {
       timeout: 30_000,
     });
+  });
+});
+
+interface DialogAudit {
+  contrastIssues: unknown[];
+  clippedControls: unknown[];
+  occludedControls: unknown[];
+}
+
+const auditLayout = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as unknown as { __quireAgent: { auditLayout: () => DialogAudit } }).__quireAgent.auditLayout(),
+  );
+
+/** Presses the backdrop beside an open dialog, clear of its box. */
+async function clickBackdrop(page: Page, dialog: Locator) {
+  const box = (await dialog.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  const x = box.x > 8 ? box.x / 2 : viewport.width - 4;
+  const y = box.x > 8 ? box.y + box.height / 2 : 4;
+  await page.mouse.click(x, y);
+}
+
+/** Every exit from a dirty dialog asks first; Keep editing returns to the same draft. */
+async function expectGuardKeeps(page: Page, dialog: Locator, field: Locator, draft: string) {
+  const guard = dialog.getByTestId('dialog-dirty-guard');
+  await expect(guard).toBeVisible();
+  await expect(dialog.getByTestId('dialog-dirty-keep')).toBeFocused();
+  await dialog.getByTestId('dialog-dirty-keep').click();
+  await expect(guard).toBeHidden();
+  await expect(dialog).toBeVisible();
+  await expect(field).toHaveValue(draft);
+}
+
+async function discardFromGuard(dialog: Locator) {
+  await expect(dialog.getByTestId('dialog-dirty-guard')).toBeVisible();
+  await dialog.getByTestId('dialog-dirty-discard').click();
+  await expect(dialog).toBeHidden();
+}
+
+const dismissButton = (dialog: Locator) => dialog.getByRole('button', { name: 'Dismiss dialog' });
+
+test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, Custom Pages return', () => {
+  test('live-applying dialogs keep a typed number on focused Escape and on a backdrop press', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 860 });
+    await importEpubFromWelcome(page, 'exits.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
+
+    const cases: Array<{
+      dialog: string;
+      input: string;
+      open: () => Promise<void>;
+      values: [string, string];
+    }> = [
+      {
+        dialog: 'typeset-craft-dialog',
+        input: 'input-chapter-top-space',
+        values: ['20', '24'],
+        open: async () => {
+          await page.getByTestId('ribbon-tab-typeset').click();
+          await page.getByTestId('btn-more-typeset-options').click();
+        },
+      },
+      {
+        dialog: 'impose-options-dialog',
+        input: 'input-sheets-per-sig',
+        values: ['3', '5'],
+        open: async () => {
+          await page.getByTestId('ribbon-tab-impose').click();
+          await page.getByTestId('ribbon-impose-options').click();
+        },
+      },
+      {
+        dialog: 'signatures-dialog',
+        input: 'sig-dialog-front-flyleaves',
+        values: ['2', '3'],
+        open: async () => {
+          await page.getByTestId('ribbon-tab-impose').click();
+          await page.getByTestId('ribbon-signatures-map').click();
+        },
+      },
+    ];
+
+    for (const c of cases) {
+      const dialog = page.getByTestId(c.dialog);
+      const input = page.getByTestId(c.input);
+      for (const [i, exit] of (['escape', 'backdrop'] as const).entries()) {
+        await c.open();
+        await expect(dialog).toBeVisible();
+        await input.fill(c.values[i]);
+        await expect(input).toBeFocused();
+        if (exit === 'escape') await page.keyboard.press('Escape');
+        else await clickBackdrop(page, dialog);
+        await expect(dialog, `${c.dialog} closes on ${exit}`).toBeHidden();
+        await c.open();
+        await expect(input, `${c.dialog} keeps the number typed before ${exit}`).toHaveValue(
+          c.values[i],
+        );
+        await dialog.getByRole('button', { name: 'Close' }).last().click();
+        await expect(dialog).toBeHidden();
+      }
+    }
+  });
+
+  test('Apply/Save dialogs ask before discarding unsaved edits on every exit, and close at once when clean', async ({
+    page,
+  }) => {
+    const studio = await openStudio(page, { width: 1366, height: 860 });
+    await importEpubFromWelcome(page, 'guard.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
+
+    // Page Design (hybrid): Done, Escape, and the header dismiss all ask; Escape on the guard keeps editing.
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('btn-more-typeset-options').click();
+    const bookOptions = page.getByTestId('typeset-craft-dialog');
+    await page.getByTestId('book-options-customize-pages').click();
+    const pageDesign = page.getByTestId('page-design-dialog');
+    await expect(pageDesign).toBeVisible();
+    const subtitle = page.getByTestId('page-design-subtitle-input');
+    const savedSubtitle = await subtitle.inputValue();
+    await subtitle.fill('Draft Subtitle');
+    await pageDesign.getByRole('button', { name: 'Done' }).click();
+    await expectGuardKeeps(page, pageDesign, subtitle, 'Draft Subtitle');
+    await subtitle.focus();
+    await page.keyboard.press('Escape');
+    await expect(pageDesign.getByTestId('dialog-dirty-guard')).toBeVisible();
+
+    // The guard bar reads and fits in Light and Dark at desktop and compact sizes.
+    for (const theme of ['light', 'dark'] as const) {
+      await page.evaluate((t) => {
+        document.documentElement.dataset.theme = t;
+      }, theme);
+      // Let color transitions finish so the audit reads the theme's final colors.
+      await page.waitForTimeout(400);
+      for (const size of [
+        { width: 1366, height: 768 },
+        { width: 1024, height: 768 },
+        { width: 760, height: 700 },
+      ]) {
+        await page.setViewportSize(size);
+        const audit = await auditLayout(page);
+        const where = `${theme} ${size.width}x${size.height}`;
+        expect(audit.contrastIssues, `${where}: contrast`).toEqual([]);
+        expect(audit.clippedControls, `${where}: clipped`).toEqual([]);
+        expect(audit.occludedControls, `${where}: occluded`).toEqual([]);
+      }
+    }
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'light';
+    });
+    await page.setViewportSize({ width: 1366, height: 860 });
+
+    await page.keyboard.press('Escape');
+    await expect(pageDesign.getByTestId('dialog-dirty-guard')).toBeHidden();
+    await expect(pageDesign).toBeVisible();
+    await dismissButton(pageDesign).click();
+    await discardFromGuard(pageDesign);
+    await expect(bookOptions).toBeVisible();
+    await page.getByTestId('book-options-customize-pages').click();
+    await expect(subtitle).toHaveValue(savedSubtitle);
+    await pageDesign.getByRole('button', { name: 'Done' }).click();
+    await expect(pageDesign).toBeHidden();
+    await expect(bookOptions).toBeVisible();
+
+    // Fonts & Ornaments: a typed craft ID asks on Escape; Discard clears it.
+    await page.getByTestId('book-options-open-assets').click();
+    const assets = page.getByTestId('assets-dialog');
+    await expect(assets).toBeVisible();
+    await page.getByTestId('assets-craft-id').fill('draft-fleuron');
+    await page.keyboard.press('Escape');
+    await expectGuardKeeps(page, assets, page.getByTestId('assets-craft-id'), 'draft-fleuron');
+    await page.keyboard.press('Escape');
+    await discardFromGuard(assets);
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('btn-more-typeset-options').click();
+    await page.getByTestId('book-options-open-assets').click();
+    await expect(page.getByTestId('assets-craft-id')).toHaveValue('');
+    await assets.getByRole('button', { name: 'Close' }).click();
+    await expect(assets).toBeHidden();
+
+    // Illustrations: a caption draft asks on Close and on Escape.
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-open-images').click();
+    const images = page.getByTestId('images-dialog');
+    await expect(images).toBeVisible();
+    const caption = page.getByTestId('image-caption-input');
+    const savedCaption = await caption.inputValue();
+    await caption.fill('Draft caption');
+    await images.getByRole('button', { name: 'Close Illustrations' }).click();
+    await expectGuardKeeps(page, images, caption, 'Draft caption');
+    await page.keyboard.press('Escape');
+    await discardFromGuard(images);
+    await page.getByTestId('ribbon-open-images').click();
+    await expect(caption).toHaveValue(savedCaption);
+    await images.getByRole('button', { name: 'Close Illustrations' }).click();
+    await expect(images).toBeHidden();
+
+    // Impose Options (hybrid): a custom signatures draft asks on Close and on a backdrop press.
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('ribbon-impose-options').click();
+    const impose = page.getByTestId('impose-options-dialog');
+    await expect(impose).toBeVisible();
+    const customSigs = page.getByTestId('input-custom-signatures');
+    await customSigs.fill('4, 4');
+    await impose.getByRole('button', { name: 'Close' }).click();
+    await expectGuardKeeps(page, impose, customSigs, '4, 4');
+    await clickBackdrop(page, impose);
+    await discardFromGuard(impose);
+    await page.getByTestId('ribbon-impose-options').click();
+    await expect(customSigs).toHaveValue('');
+    await impose.getByRole('button', { name: 'Close' }).click();
+    await expect(impose).toBeHidden();
+
+    // Rename Node (pure form): Cancel and Escape ask; Discard leaves the tree unchanged.
+    await page.getByTestId('ribbon-tab-structure').click();
+    await page.getByTestId('ribbon-rename-node').click();
+    const rename = page.getByTestId('rename-node-dialog');
+    await expect(rename).toBeVisible();
+    await rename.getByRole('button', { name: 'Cancel' }).click();
+    await expect(rename, 'an untouched form closes at once').toBeHidden();
+    await page.getByTestId('ribbon-rename-node').click();
+    const renameTitle = page.getByTestId('rename-node-title');
+    await renameTitle.fill('Draft Rename');
+    await rename.getByRole('button', { name: 'Cancel' }).click();
+    await expectGuardKeeps(page, rename, renameTitle, 'Draft Rename');
+    await page.keyboard.press('Escape');
+    await discardFromGuard(rename);
+    await expect(page.getByTestId('left-pane')).not.toContainText('Draft Rename');
+
+    // Group Nodes: Cancel asks.
+    await page.getByTestId('ribbon-group-nodes').click();
+    const group = page.getByTestId('group-nodes-dialog');
+    await expect(group).toBeVisible();
+    await page.getByTestId('group-title-input').fill('Draft Part');
+    await group.getByRole('button', { name: 'Cancel' }).click();
+    await discardFromGuard(group);
+    await expect(page.getByTestId('left-pane')).not.toContainText('Draft Part');
+
+    // Auto Split: a page count still being typed counts as an edit.
+    await page.getByTestId('ribbon-auto-split').click();
+    const autoSplit = page.getByTestId('auto-split-dialog');
+    await expect(autoSplit).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(autoSplit, 'an untouched form closes at once').toBeHidden();
+    await page.getByTestId('ribbon-auto-split').click();
+    const targetPages = page.getByTestId('auto-split-target-pages');
+    await targetPages.fill('88');
+    await expect(targetPages).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expectGuardKeeps(page, autoSplit, targetPages, '88');
+    // Keep editing returns focus to the field that had it.
+    await expect(targetPages).toBeFocused();
+    await page.keyboard.press('Escape');
+    await discardFromGuard(autoSplit);
+    await expect(studio).not.toHaveAttribute('data-quire-last-toast', /Auto-split into/);
+
+    // Explicit Splits: a book title edit asks on Cancel.
+    await page.getByTestId('ribbon-explicit-splits').click();
+    const splits = page.getByTestId('explicit-splits-dialog');
+    await expect(splits).toBeVisible();
+    const splitTitle = page.getByTestId('split-title-0');
+    await splitTitle.fill('Draft Book');
+    await splits.getByRole('button', { name: 'Cancel' }).click();
+    await expectGuardKeeps(page, splits, splitTitle, 'Draft Book');
+    await splits.getByRole('button', { name: 'Cancel' }).click();
+    await discardFromGuard(splits);
+    await page.getByTestId('ribbon-explicit-splits').click();
+    await expect(splitTitle).not.toHaveValue('Draft Book');
+    await splits.getByRole('button', { name: 'Cancel' }).click();
+    await expect(splits).toBeHidden();
+  });
+
+  test('Custom Pages opened from Book Options returns there; opened from the canvas it returns to the canvas', async ({
+    page,
+  }) => {
+    const studio = await openStudio(page, { width: 1366, height: 860 });
+    await importEpubFromWelcome(page, 'return.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('btn-more-typeset-options').click();
+    const bookOptions = page.getByTestId('typeset-craft-dialog');
+    const pageDesign = page.getByTestId('page-design-dialog');
+    await page.getByTestId('book-options-customize-pages').click();
+    await expect(pageDesign).toBeVisible();
+    await expect(bookOptions).toBeHidden();
+
+    // Switching slots keeps the way back.
+    await page.getByTestId('page-design-slot-select').click();
+    await page.getByRole('option', { name: 'End-of-Book Page' }).click();
+    await page.getByTestId('page-design-slot-select').click();
+    await page.getByRole('option', { name: 'Title Page' }).click();
+    await page.keyboard.press('Escape');
+    await expect(pageDesign).toBeHidden();
+    await expect(bookOptions).toBeVisible();
+
+    await page.getByTestId('book-options-customize-pages').click();
+    await pageDesign.getByRole('button', { name: 'Done' }).click();
+    await expect(bookOptions).toBeVisible();
+    await bookOptions.getByRole('button', { name: 'Close Book Options' }).click();
+    await expect(bookOptions).toBeHidden();
+
+    // From the canvas, Done returns to the canvas.
+    await page.getByTestId('ribbon-compile-book').click();
+    await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 60_000 });
+    await page.getByTestId('btn-customize-special-page').click();
+    await expect(pageDesign).toBeVisible();
+    await pageDesign.getByRole('button', { name: 'Done' }).click();
+    await expect(pageDesign).toBeHidden();
+    await expect(bookOptions).toBeHidden();
   });
 });

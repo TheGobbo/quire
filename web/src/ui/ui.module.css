@@ -1191,6 +1191,36 @@
   background: var(--q-bg-surface-subtle);
 }
 
+.dialogDirtyGuard {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-block: 6px;
+  padding-inline: 12px;
+  border: 1px solid var(--q-warn-border);
+  border-inline-start-width: 3px;
+  border-radius: var(--q-radius-sm);
+  /* Chrome, not the warn surface: the danger button keeps 4.5:1 on it in both themes. */
+  background: var(--q-bg-chrome);
+  color: var(--q-ink-primary);
+  font-size: var(--q-text-sm);
+}
+
+.dialogDirtyGuardText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dialogDirtyGuardActions {
+  display: flex;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
 .hoverTip {
   position: fixed;
   z-index: 220;

@@ -31,6 +31,9 @@
   "common.no": "No",
   "common.done": "Done",
 
+  "dialog.unsavedChanges": "You have unsaved changes. Discard them?",
+  "dialog.keepEditing": "Keep editing",
+
   "topbar.undo": "Undo",
   "topbar.redo": "Redo",
   "topbar.viewSpread": "Spread",

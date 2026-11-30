@@ -6,6 +6,7 @@ import { shortAssetName } from './assetNames';
 import styles from './ImagesDialog.module.css';
 import { CanvasPill, ZoomControls } from '@/features/canvas/CanvasPill';
 import { fitScale, useElementSize, useFitZoom } from '@/features/canvas/canvasHooks';
+import { useDirtyGuard, useReportDirty } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import {
@@ -107,7 +108,13 @@ function FilmstripItem({
   );
 }
 
-function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
+function ImageInspectorPane({
+  item,
+  onDirtyChange,
+}: {
+  item: ImageDiagnostic;
+  onDirtyChange: (dirty: boolean) => void;
+}) {
   const { t } = useI18n();
   const { configureImage, volumeSettings } = useStudio();
   const previewUrl = useAssetObjectUrl(item.asset_id);
@@ -184,6 +191,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
   const savedCaption = savedOverride ?? sourceCaption;
   const caption = captionDraft ?? savedCaption;
   const isCaptionDirty = caption.trim() !== savedCaption.trim();
+  useReportDirty(isCaptionDirty, onDirtyChange);
 
   const saveCaption = async () => {
     if (!isCaptionDirty) return;
@@ -601,6 +609,9 @@ export function ImagesDialog() {
 
   const activeItem =
     images.find((i) => i.asset_id === selectedImageAssetId) ?? images[0] ?? null;
+  // The inspector pane owns the caption draft; it unmounts on close or image switch, dropping it.
+  const [captionDirty, setCaptionDirty] = useState(false);
+  const dirtyGuard = useDirtyGuard(captionDirty);
 
   return (
     <QDialog
@@ -609,16 +620,17 @@ export function ImagesDialog() {
       title={`${t('images.openGallery')} (${tp('images.countSummary', images.length)})`}
       size="xl"
       testId="images-dialog"
-      footer={
+      dirtyGuard={dirtyGuard}
+      footer={({ requestClose }) => (
         <QButton
           variant="primary"
           size="sm"
           ariaLabel={t('images.closeAria')}
-          onClick={() => setImagesModalOpen(false)}
+          onClick={requestClose}
         >
           {t('common.close')}
         </QButton>
-      }
+      )}
     >
       {images.length === 0 ? (
         <div style={{ color: 'var(--q-ink-muted)', fontSize: 'var(--q-text-sm)' }}>
@@ -636,7 +648,11 @@ export function ImagesDialog() {
               />
             ))}
           </div>
-          {activeItem && <ImageInspectorPane key={activeItem.asset_id} item={activeItem} />}
+          {activeItem && <ImageInspectorPane
+              key={activeItem.asset_id}
+              item={activeItem}
+              onDirtyChange={setCaptionDirty}
+            />}
         </div>
       )}
     </QDialog>

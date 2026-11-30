@@ -395,6 +395,11 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await expect(page.getByTestId('page-design-artwork-dpi-note')).toBeVisible();
     await pageDialog.getByRole('button', { name: 'Done' }).click();
     await expect(pageDialog).toBeHidden();
+    // Custom Pages opened from Book Options returns there.
+    const bookOptions = page.getByTestId('typeset-craft-dialog');
+    await expect(bookOptions).toBeVisible();
+    await bookOptions.getByRole('button', { name: 'Close Book Options' }).click();
+    await expect(bookOptions).toBeHidden();
 
     await expect(page.getByTestId('status-warnings')).toBeVisible({ timeout: 10_000 });
     await page.getByTestId('status-warnings').click();

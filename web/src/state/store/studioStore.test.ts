@@ -608,6 +608,44 @@ describe('createStudioStore (Zustand)', () => {
     handle.dispose();
   });
 
+  it('returns Page Design to Book Options and defers the preview refresh until Book Options closes', async () => {
+    const mockClient = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const preview = vi.mocked(mockClient.previewChapterSvg);
+
+    // Custom Pages from Book Options: the edit defers, closing Page Design reopens Book Options.
+    store.getState().setBookOptionsOpen(true);
+    store.getState().setBookOptionsOpen(false);
+    store.getState().setPageDesignTarget({ kind: 'title_page', returnToBookOptions: true });
+    preview.mockClear();
+    await store.getState().updateTypography({ font_size_pt: 12 });
+    store.getState().setPageDesignTarget(null);
+    expect(store.getState().bookOptionsOpen).toBe(true);
+    expect(preview).not.toHaveBeenCalled();
+    store.getState().setBookOptionsOpen(false);
+    await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
+
+    // Page Design opened from the canvas closes straight back to it and flushes the refresh.
+    store.getState().setPageDesignTarget({ kind: 'end_page' });
+    preview.mockClear();
+    await store.getState().updateTypography({ font_size_pt: 13 });
+    expect(preview).not.toHaveBeenCalled();
+    store.getState().setPageDesignTarget(null);
+    expect(store.getState().bookOptionsOpen).toBe(false);
+    await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
+
+    handle.dispose();
+  });
+
   it('refreshes volumeSettings after compileBook so toc_preview switches from estimated to exact', async () => {
     const estEntry = {
       node_id: 1,

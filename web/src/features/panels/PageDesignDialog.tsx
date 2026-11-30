@@ -2,6 +2,7 @@ import { BookOpen, Image as ImageIcon, Trash2, Upload } from '@/ui/icons';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ImageDiagnostic, NodeSummary } from '@/client/types';
 import styles from '@/components/studio.module.css';
+import { useDirtyGuard, useReportDirty } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { type PageDesignTarget, useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput, QSelect, QSeparator, QSwitch } from '@/ui';
@@ -145,6 +146,7 @@ function PageDesignTextForm({
   onSaveText,
   onToggleTitle,
   onToggleEnd,
+  onDirtyChange,
 }: {
   activeTarget: PageDesignTarget;
   volumeSettings: NonNullable<ReturnType<typeof useStudio>['volumeSettings']>;
@@ -161,6 +163,7 @@ function PageDesignTextForm({
   }) => Promise<void>;
   onToggleTitle: (enabled: boolean) => void;
   onToggleEnd: (enabled: boolean) => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const { t } = useI18n();
   const initialDivider =
@@ -173,6 +176,24 @@ function PageDesignTextForm({
   const [dividerTitleDraft, setDividerTitleDraft] = useState(initialDivider);
   const [endTitleDraft, setEndTitleDraft] = useState(layout.end_page_title ?? '');
   const [endSubDraft, setEndSubDraft] = useState(layout.end_page_subtitle ?? '');
+
+  // Only the text fields on screen count: hidden ones cannot hold edits the user expects to keep.
+  const differs = (draft: string, saved: string | null | undefined) =>
+    draft.trim() !== (saved ?? '').trim();
+  const dirty =
+    activeTarget.kind === 'title_page'
+      ? layout.include_title_page &&
+        !currentAssetId &&
+        (differs(titleDraft, volumeSettings.title) ||
+          differs(subtitleDraft, volumeSettings.subtitle) ||
+          differs(authorDraft, volumeSettings.author_line))
+      : activeTarget.kind === 'divider_page'
+        ? differs(dividerTitleDraft, initialDivider)
+        : Boolean(layout.include_end_page) &&
+          !currentAssetId &&
+          (differs(endTitleDraft, layout.end_page_title) ||
+            differs(endSubDraft, layout.end_page_subtitle));
+  useReportDirty(dirty, onDirtyChange);
 
   const defaultEndTitle = t('pageDesign.endTitleDefault', {
     name: volumeSettings.subtitle?.trim() || volumeSettings.title,
@@ -342,6 +363,8 @@ export function PageDesignDialog() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [thumbRev, setThumbRev] = useState(0);
   const [uploading, setUploading] = useState(false);
+  const [textDirty, setTextDirty] = useState(false);
+  const dirtyGuard = useDirtyGuard(textDirty);
 
   const containers = useMemo(
     () => (structure ? collectContainerNodes(structure.tree) : []),
@@ -376,16 +399,22 @@ export function PageDesignDialog() {
     { value: 'end', label: t('pageDesign.slotEnd') },
   ];
 
+  const returnToBookOptions = activeTarget.returnToBookOptions;
   const handleSlotChange = (val: string) => {
     if (val === 'title') {
-      setPageDesignTarget({ kind: 'title_page' });
+      setPageDesignTarget({ kind: 'title_page', returnToBookOptions });
     } else if (val === 'end') {
-      setPageDesignTarget({ kind: 'end_page' });
+      setPageDesignTarget({ kind: 'end_page', returnToBookOptions });
     } else if (val.startsWith('div:')) {
       const nid = Number(val.slice(4));
       const found = containers.find((c) => c.id === nid);
       if (found) {
-        setPageDesignTarget({ kind: 'divider_page', nodeId: found.id, title: found.title });
+        setPageDesignTarget({
+          kind: 'divider_page',
+          nodeId: found.id,
+          title: found.title,
+          returnToBookOptions,
+        });
       }
     }
   };
@@ -495,7 +524,12 @@ export function PageDesignDialog() {
         return;
       }
       await updateNode(activeTarget.nodeId, next);
-      setPageDesignTarget({ kind: 'divider_page', nodeId: activeTarget.nodeId, title: next });
+      setPageDesignTarget({
+        kind: 'divider_page',
+        nodeId: activeTarget.nodeId,
+        title: next,
+        returnToBookOptions,
+      });
     } else {
       await updateTypography({
         include_end_page: true,
@@ -508,7 +542,7 @@ export function PageDesignDialog() {
 
   const trimWidth = layout.trim_width_mm.toFixed(0);
   const trimHeight = layout.trim_height_mm.toFixed(0);
-  const formKey = `${open ? 'open' : 'closed'}:${slotKey}:${volumeSettings.volume_id}:${volumeSettings.title}:${volumeSettings.subtitle ?? ''}:${layout.end_page_title ?? ''}`;
+  const formKey = `${open ? 'open' : 'closed'}:${slotKey}:${volumeSettings.volume_id}:${volumeSettings.title}:${volumeSettings.subtitle ?? ''}:${volumeSettings.author_line ?? ''}:${layout.end_page_title ?? ''}:${layout.end_page_subtitle ?? ''}`;
 
   return (
     <QDialog
@@ -520,16 +554,17 @@ export function PageDesignDialog() {
       description={t('pageDesign.dialogDescription')}
       size="md"
       testId="page-design-dialog"
-      footer={
+      dirtyGuard={dirtyGuard}
+      footer={({ requestClose }) => (
         <div className={styles.dialogFooterSpread}>
           <span className={styles.optHint}>
             {t('pageDesign.trimSize', { width: trimWidth, height: trimHeight })}
           </span>
-          <QButton variant="primary" size="sm" onClick={() => setPageDesignTarget(null)}>
+          <QButton variant="primary" size="sm" onClick={requestClose}>
             {t('common.done')}
           </QButton>
         </div>
-      }
+      )}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <QSelect<string>
@@ -553,6 +588,7 @@ export function PageDesignDialog() {
           onSaveText={handleSaveText}
           onToggleTitle={(include_title_page) => void updateTypography({ include_title_page })}
           onToggleEnd={(include_end_page) => void updateTypography({ include_end_page })}
+          onDirtyChange={setTextDirty}
         />
 
         <QSeparator />

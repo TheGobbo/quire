@@ -261,7 +261,7 @@ export function SignaturesMapDialog() {
       title={tp('sig.dialogTitle', sigRows.length, { sheets: tp('sig.sheetCount', totalSheets) })}
       size="xl"
       testId="signatures-dialog"
-      footer={
+      footer={({ requestClose }) => (
         <div className={studioStyles.dialogFooterSpread}>
           <QButton
             variant="secondary"
@@ -276,11 +276,11 @@ export function SignaturesMapDialog() {
               ? t('busy.allSignaturesZip')
               : t('sig.downloadAllZip')}
           </QButton>
-          <QButton variant="primary" size="sm" onClick={() => setSignaturesDialogOpen(false)}>
+          <QButton variant="primary" size="sm" onClick={requestClose}>
             {t('common.close')}
           </QButton>
         </div>
-      }
+      )}
     >
       <div className={styles.sigDialogLayout}>
         {imp && (

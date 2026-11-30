@@ -272,9 +272,15 @@ export function createUiSlice(
     },
 
     setPageDesignTarget: (target: PageDesignTarget | null) => {
-      const wasOpen = get().pageDesignTarget !== null;
+      const prev = get().pageDesignTarget;
       set({ pageDesignTarget: target });
-      if (wasOpen && target === null && rt.pendingPreviewRefresh) {
+      if (prev === null || target !== null) return;
+      if (prev.returnToBookOptions) {
+        // Book Options flushes the deferred preview refresh when it closes itself.
+        get().setBookOptionsOpen(true);
+        return;
+      }
+      if (rt.pendingPreviewRefresh) {
         rt.pendingPreviewRefresh = false;
         const s = get();
         void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);

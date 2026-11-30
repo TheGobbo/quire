@@ -6,10 +6,6 @@ Remove an item when it is done. Do not keep a record of completed work here.
 
 Priority fixes and verified defects, ordered by severity.
 
-### High
-
-- **No dirty-change guards in dialogs, and inconsistent keep-vs-discard exits.** In `typeset-craft-dialog`, `impose-options-dialog`, and `signatures-dialog`, X / Close / `Tab`+Escape / `Enter`+Escape keep edited numeric values while a backdrop click or focused Escape silently discards them. Apply/Save text-field dialogs (Page Design subtitle on "Done"/X/Escape, Images caption on Close/Escape, custom signatures, Assets craft ID, Rename, Group, Auto Split, Explicit Splits) silently drop unsaved input on every exit with no prompt.
-
 ### Medium
 
 - **Unauthenticated LAN peer can exhaust all 32 connection slots and lock out the host.** In `quire serve --lan --token <random>`, the global 32-connection cap (`crates/quire-cli/src/http/mod.rs`) runs at accept time before auth, so 32 half-open LAN requests without a token return `503` to the host's own loopback `/studio` and `/mcp` until the 10 s header deadline expires.
@@ -19,7 +15,6 @@ Priority fixes and verified defects, ordered by severity.
 - **Untranslated English core and server error messages in pt-BR UI.** Semantic `.quire` errors (`Duplicate node_id ...`, `Unknown node_id ...`, `Trim width must be between ...`), EPUB import detail tails, and Native init `HTTP 503` (`close an unused session with DELETE /mcp...`) surface raw English developer text in pt-BR, and semantic `.quire` errors skip the translated "Couldn't open this .quire file" framing.
 - **Warning counts and DPI threshold copy disagree across UI surfaces.** The status bar includes image DPI items in `"3 warnings"` while Inspector's `"Warnings (0)"` tab says `"No warnings"` (listing them under `"Image DPI (3)"`). A 150 DPI image is described with conflicting thresholds across Inspector (`300 DPI recommended`), Illustrations (`150-199 DPI; 200+ DPI recommended`, plus two different borderline strings), and Reading PDF preflight (`Low DPI`).
 - **Text below WCAG AA (4.5:1) across several tokens in Light and Dark themes.** Light muted `rgb(120,110,98)` (tree word counts 3.69-4.32, Book Options "Live Preview" 3.84, split/group pickers 3.81, diff/signature labels 4.47, Smart Typography count 4.32); Dark accent `rgb(224,122,85)` on tinted badges/pills (3.98-4.41); Amber warning `rgb(148,86,11)` (`status-warnings` 4.38, `image-dpi-*` 4.07-4.27); Dark muted `rgb(150,139,125)` (3.91-4.11).
-- **Custom Pages closes Book Options immediately instead of returning to it.** Clicking `book-options-customize-pages` calls `setBookOptionsOpen(false)` (`BookOptionsDialog.tsx:515`), so pressing Escape or Done in Page Design drops back to the canvas instead of Book Options.
 - **Smart Typography rule subsets and touching quotes.** When quote marks touch (`'''`, `"'`) or a quote touches a URL, a run with only some rules ticked can give a different result than a run with all rules. A fix changes the all-rules output, so it needs new expected results in `crates/quire-core/src/edit.rs` tests.
 - **Native `/api/theme.css` without a custom theme.** It answers `204` with no `Content-Type`, so Chrome logs "Refused to apply style" on every Local Native page load. `web/e2e/test.ts` accepts this error in `BASELINE_RUNTIME_ERRORS`; remove that entry with the fix.
 - **Revoked blob URL still loading.** In Browser WASM, `e2e/06-craft-editors.spec.ts` (bulk initials) logs `net::ERR_FILE_NOT_FOUND` for a `blob:` URL in about one run in three: an object URL is revoked while an `<img>` still loads it. Check the effect cleanups that call `URL.revokeObjectURL` (`BookOptionsPreview`, `AssetsDialog`, `PageDesignDialog`, `ImagesDialog`). The test allows this error; remove the allow with the fix.

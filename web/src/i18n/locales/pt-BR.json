@@ -31,6 +31,9 @@
   "common.no": "Não",
   "common.done": "Concluir",
 
+  "dialog.unsavedChanges": "Há alterações não salvas. Descartá-las?",
+  "dialog.keepEditing": "Continuar editando",
+
   "topbar.undo": "Desfazer",
   "topbar.redo": "Refazer",
   "topbar.viewSpread": "Dupla",

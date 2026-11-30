@@ -2,6 +2,7 @@ import { BookMarked, FolderOpen, History, RefreshCw, Save, Trash2 } from '@/ui/i
 import { useEffect, useRef, useState } from 'react';
 import type { BookshelfEntry } from '@/client/types';
 import styles from '@/components/studio.module.css';
+import { useDirtyGuard } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput } from '@/ui';
@@ -32,6 +33,7 @@ export function BookshelfDialog() {
   } = useStudio();
 
   const [label, setLabel] = useState('');
+  const dirtyGuard = useDirtyGuard(label.trim().length > 0, () => setLabel(''));
   const [pendingDelete, setPendingDelete] = useState<BookshelfEntry | null>(null);
   // The ref stops a double-click from saving two checkpoints before the disabled state renders.
   const [saving, setSaving] = useState(false);
@@ -52,7 +54,8 @@ export function BookshelfDialog() {
       title={t('bookshelf.title')}
       wide
       testId="bookshelf-dialog"
-      footer={
+      dirtyGuard={dirtyGuard}
+      footer={({ requestClose }) => (
         <>
           {canBookshelf && (
             <QButton
@@ -65,11 +68,11 @@ export function BookshelfDialog() {
               {t('common.refresh')}
             </QButton>
           )}
-          <QButton variant="primary" size="sm" onClick={() => setBookshelfOpen(false)}>
+          <QButton variant="primary" size="sm" onClick={requestClose}>
             {t('common.close')}
           </QButton>
         </>
-      }
+      )}
     >
       {!canBookshelf ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

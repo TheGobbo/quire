@@ -18,6 +18,7 @@ import type {
 } from '@/client/types';
 import { type I18nContextValue, useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
+import { useDirtyGuard, useReportDirty } from '@/features/useDirtyGuard';
 import { QButton, QDialog, QInput, QNumberInput, QSelect, QSwitch, useRevealScroll } from '@/ui';
 import styles from '@/components/studio.module.css';
 import {
@@ -122,10 +123,19 @@ function validatePageRangeDraft(
 
 type Patch = (patch: ImpositionPatch) => void;
 
-function CustomSigsField({ savedValue, onPatch }: { savedValue: number[] | null | undefined; onPatch: Patch }) {
+function CustomSigsField({
+  savedValue,
+  onPatch,
+  onDirtyChange,
+}: {
+  savedValue: number[] | null | undefined;
+  onPatch: Patch;
+  onDirtyChange: (dirty: boolean) => void;
+}) {
   const { t } = useI18n();
   const [draft, setDraft] = useState(savedValue?.join(', ') ?? '');
   const parsed = parseCustomSigDraft(draft, t);
+  useReportDirty(draft.trim() !== (savedValue?.join(', ') ?? '').trim(), onDirtyChange);
 
   return (
     <div className={styles.optField}>
@@ -175,14 +185,17 @@ function PageRangeField({
   savedValue,
   compiledTotalPages,
   onPatch,
+  onDirtyChange,
 }: {
   savedValue: string | null | undefined;
   compiledTotalPages: number | null;
   onPatch: Patch;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const { t } = useI18n();
   const [draft, setDraft] = useState(savedValue ?? '');
   const parsed = validatePageRangeDraft(draft, compiledTotalPages, t);
+  useReportDirty(draft.trim() !== (savedValue ?? '').trim(), onDirtyChange);
 
   return (
     <div className={styles.optField}>
@@ -250,6 +263,8 @@ interface BodyProps {
   compiledTotalPages: number | null;
   planWarnings: string[];
   resetNonce: number;
+  onCustomSigsDirtyChange: (dirty: boolean) => void;
+  onPageRangeDirtyChange: (dirty: boolean) => void;
   onPatch: Patch;
 }
 
@@ -264,6 +279,8 @@ function ImposeOptionsBody({
   compiledTotalPages,
   planWarnings,
   resetNonce,
+  onCustomSigsDirtyChange,
+  onPageRangeDirtyChange,
   onPatch,
 }: BodyProps) {
   const { t } = useI18n();
@@ -422,6 +439,7 @@ function ImposeOptionsBody({
             <CustomSigsField
               key={`${imp.custom_signatures?.join(',') ?? ''}:${customResetNonce}:${resetNonce}`}
               savedValue={imp.custom_signatures}
+              onDirtyChange={onCustomSigsDirtyChange}
               onPatch={(patch) => {
                 focus('signatures');
                 onPatch(patch);
@@ -431,6 +449,7 @@ function ImposeOptionsBody({
               key={`${imp.page_range ?? ''}:${resetNonce}`}
               savedValue={imp.page_range}
               compiledTotalPages={compiledTotalPages}
+              onDirtyChange={onPageRangeDirtyChange}
               onPatch={(patch) => {
                 focus('signatures');
                 onPatch(patch);
@@ -866,6 +885,9 @@ export function ImposeOptionsDialog() {
     updateImposition,
   } = useStudio();
   const [resetNonce, setResetNonce] = useState(0);
+  const [customSigsDirty, setCustomSigsDirty] = useState(false);
+  const [pageRangeDirty, setPageRangeDirty] = useState(false);
+  const dirtyGuard = useDirtyGuard(customSigsDirty || pageRangeDirty);
 
   const imp = volumeSettings?.imposition;
   if (!imp) return null;
@@ -903,7 +925,8 @@ export function ImposeOptionsDialog() {
       title={t('impose.optionsTitle')}
       size="xl"
       testId="impose-options-dialog"
-      footer={
+      dirtyGuard={dirtyGuard}
+      footer={({ requestClose }) => (
         <div className={styles.dialogFooterSpread}>
           <QButton
             variant="ghost"
@@ -917,11 +940,11 @@ export function ImposeOptionsDialog() {
           >
             {t('impose.resetDefaults')}
           </QButton>
-          <QButton variant="primary" size="sm" onClick={() => setImposeOptionsOpen(false)}>
+          <QButton variant="primary" size="sm" onClick={requestClose}>
             {t('common.close')}
           </QButton>
         </div>
-      }
+      )}
     >
       {imposeOptionsOpen && (
         <ImposeOptionsBody
@@ -936,6 +959,8 @@ export function ImposeOptionsDialog() {
           compiledTotalPages={diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? null}
           planWarnings={volumeSettings?.warnings ?? []}
           resetNonce={resetNonce}
+          onCustomSigsDirtyChange={setCustomSigsDirty}
+          onPageRangeDirtyChange={setPageRangeDirty}
           onPatch={(patch) => void updateImposition(patch)}
         />
       )}

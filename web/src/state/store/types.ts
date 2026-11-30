@@ -47,10 +47,12 @@ export interface ExportPreflightState {
   kind: 'reading' | 'imposed';
 }
 
-export type PageDesignTarget =
+/** `returnToBookOptions` reopens Book Options when Page Design closes. */
+export type PageDesignTarget = (
   | { kind: 'title_page' }
   | { kind: 'divider_page'; nodeId: number; title: string }
-  | { kind: 'end_page' };
+  | { kind: 'end_page' }
+) & { returnToBookOptions?: boolean };
 
 export type CompileState = 'idle' | 'compiling' | 'imposing' | 'ready' | 'error';
 

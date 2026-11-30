@@ -22,6 +22,8 @@ export interface QNumberInputProps {
   title?: string;
   testId?: string;
   width?: number;
+  /** Reports whether typed text not yet committed (on blur or Enter) differs from `value`. */
+  onPendingChange?: (pending: boolean) => void;
 }
 
 export function QNumberInput({
@@ -37,6 +39,7 @@ export function QNumberInput({
   title,
   testId,
   width,
+  onPendingChange,
 }: QNumberInputProps) {
   const id = useId();
   const tipText = title ?? undefined;
@@ -48,11 +51,13 @@ export function QNumberInput({
       step={step}
       disabled={disabled}
       onValueCommit={(next) => {
+        onPendingChange?.(false);
         if (next !== null && Number.isFinite(next) && next !== value) {
           onChange(next);
         }
       }}
       onValueChange={(next, details) => {
+        if (details.reason === 'input-change') onPendingChange?.(next !== value);
         if (
           next !== null &&
           Number.isFinite(next) &&

@@ -6,7 +6,9 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@ui-sdk/react/dialog';
+import { Button } from '@ui-sdk/react/button';
 import { X } from './icons';
+import { QButton } from './QButton';
 import React from 'react';
 import styles from './ui.module.css';
 
@@ -32,6 +34,40 @@ function isEventInPersistentOverlay(event: Event | undefined): boolean {
   return target instanceof Element && target.closest(PERSISTENT_OVERLAY_QUERY) !== null;
 }
 
+/**
+ * Blurs a focused `QNumberInput` inside `root` so it commits its typed value. Escape, an outside
+ * press, or a button an agent presses without moving focus would otherwise act on the old value.
+ */
+export function flushFocusedNumberInput(root: Element | null) {
+  const active = document.activeElement;
+  if (
+    root &&
+    active instanceof HTMLInputElement &&
+    root.contains(active) &&
+    active.closest('[data-q-slot="number-input"]')
+  ) {
+    active.blur();
+  }
+}
+
+/**
+ * Unsaved work in a dialog. While `dirty`, every exit (header dismiss, footer close, Escape,
+ * outside press) asks before it closes. The strings come from the caller so `ui/` stays free of
+ * i18n.
+ */
+export interface QDialogDirtyGuard {
+  dirty: boolean;
+  message: string;
+  keepLabel: string;
+  discardLabel: string;
+  onDiscard?: () => void;
+}
+
+export interface QDialogActions {
+  /** Closes the dialog the same way as its header dismiss button, through the dirty guard. */
+  requestClose: () => void;
+}
+
 export interface QDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -40,7 +76,9 @@ export interface QDialogProps {
   wide?: boolean;
   size?: QDialogSize;
   testId?: string;
-  footer?: React.ReactNode;
+  /** A render function gets `requestClose` so footer Close/Cancel buttons share every exit's rules. */
+  footer?: React.ReactNode | ((actions: QDialogActions) => React.ReactNode);
+  dirtyGuard?: QDialogDirtyGuard;
   children: React.ReactNode;
 }
 
@@ -53,8 +91,50 @@ export function QDialog({
   size,
   testId,
   footer,
+  dirtyGuard,
   children,
 }: QDialogProps) {
+  const [content, setContent] = React.useState<HTMLDivElement | null>(null);
+  // The element focused when the guard opened, or null while the guard is hidden.
+  const [confirmingDiscard, setConfirmingDiscard] = React.useState<{
+    returnFocus: HTMLElement | null;
+  } | null>(null);
+  const dirty = open && Boolean(dirtyGuard?.dirty);
+  if (confirmingDiscard && !dirty) setConfirmingDiscard(null);
+  const showGuard = confirmingDiscard !== null && dirty;
+
+  React.useEffect(() => {
+    if (showGuard) {
+      content?.querySelector<HTMLElement>('[data-testid="dialog-dirty-keep"]')?.focus();
+    }
+  }, [showGuard, content]);
+
+  const askToDiscard = () => {
+    if (confirmingDiscard) return;
+    const active = document.activeElement;
+    setConfirmingDiscard({
+      returnFocus: active instanceof HTMLElement && content?.contains(active) ? active : null,
+    });
+  };
+  const keepEditing = () => {
+    const back = confirmingDiscard?.returnFocus;
+    setConfirmingDiscard(null);
+    if (back?.isConnected) back.focus();
+  };
+  const closeClean = () => {
+    flushFocusedNumberInput(content);
+    onOpenChange(false);
+  };
+  const requestClose = () => {
+    if (dirty) askToDiscard();
+    else closeClean();
+  };
+  const discard = () => {
+    setConfirmingDiscard(null);
+    dirtyGuard?.onDiscard?.();
+    onOpenChange(false);
+  };
+
   const resolvedSize: QDialogSize = size ?? (wide ? 'lg' : 'md');
   const sizeClass =
     resolvedSize === 'xl'
@@ -64,24 +144,39 @@ export function QDialog({
         : resolvedSize === 'sm'
           ? styles.dialogSm
           : '';
+  const footerContent = typeof footer === 'function' ? footer({ requestClose }) : footer;
   return (
     <Dialog
       open={open}
       persistentElements={PERSISTENT_OVERLAY_SELECTORS}
+      dismissible={!dirty}
+      onDismissAttempt={(details) => {
+        if (details.reason === 'outside-press' && isEventInPersistentOverlay(details.event)) {
+          return;
+        }
+        if (details.reason === 'escape-key' && confirmingDiscard) keepEditing();
+        else askToDiscard();
+      }}
       onOpenChange={(next, details) => {
-        if (
-          !next &&
-          details.reason === 'outside-press' &&
-          isEventInPersistentOverlay(details.event)
-        ) {
+        if (next) {
+          onOpenChange(true);
+          return;
+        }
+        if (details.reason === 'outside-press' && isEventInPersistentOverlay(details.event)) {
           details.cancel();
           return;
         }
-        onOpenChange(next);
+        if (dirty) {
+          details.cancel();
+          askToDiscard();
+          return;
+        }
+        closeClean();
       }}
     >
       <DialogBackdrop className={styles.dialogBackdrop} />
       <DialogContent
+        ref={setContent}
         data-testid={testId}
         data-q-slot="dialog"
         className={`${styles.dialogContent} ${sizeClass}`}
@@ -93,20 +188,40 @@ export function QDialog({
               <DialogDescription className={styles.dialogDesc}>{description}</DialogDescription>
             )}
           </div>
-          <DialogClose
+          <Button
+            type="button"
             aria-label="Dismiss dialog"
             data-q-dialog-dismiss=""
             className={`${styles.btn} ${styles['btn-ghost']} ${styles['btn-xs']} ${styles['btn-iconOnly']}`}
+            onClick={requestClose}
           >
             <X size={15} aria-hidden="true" />
-          </DialogClose>
+          </Button>
         </div>
         <div className={styles.dialogBody} data-q-dialog-body="">
           {children}
         </div>
-        {footer && (
+        {(footerContent || showGuard) && (
           <div className={styles.dialogFooter} data-q-dialog-footer="">
-            {footer}
+            {showGuard && dirtyGuard ? (
+              <div
+                role="alert"
+                className={styles.dialogDirtyGuard}
+                data-testid="dialog-dirty-guard"
+              >
+                <span className={styles.dialogDirtyGuardText}>{dirtyGuard.message}</span>
+                <span className={styles.dialogDirtyGuardActions}>
+                  <QButton variant="secondary" testId="dialog-dirty-keep" onClick={keepEditing}>
+                    {dirtyGuard.keepLabel}
+                  </QButton>
+                  <QButton variant="danger" testId="dialog-dirty-discard" onClick={discard}>
+                    {dirtyGuard.discardLabel}
+                  </QButton>
+                </span>
+              </div>
+            ) : (
+              footerContent
+            )}
           </div>
         )}
       </DialogContent>

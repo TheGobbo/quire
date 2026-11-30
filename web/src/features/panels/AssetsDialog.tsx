@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ImageDiagnostic, ImageRole } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
+import { useDirtyGuard } from '@/features/useDirtyGuard';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput, QNumberInput, QSelect, QSeparator } from '@/ui';
 
@@ -159,6 +160,7 @@ export function AssetsDialog() {
   const initialInputRef = useRef<HTMLInputElement | null>(null);
   const bulkInitialsInputRef = useRef<HTMLInputElement | null>(null);
   const [ornamentId, setOrnamentId] = useState('');
+  const dirtyGuard = useDirtyGuard(ornamentId.trim().length > 0, () => setOrnamentId(''));
   const [initialLetter, setInitialLetter] = useState('A');
   const [thumbRev, setThumbRev] = useState(0);
   const [pendingOverwrite, setPendingOverwrite] = useState<PendingOverwrite | null>(null);
@@ -410,11 +412,12 @@ export function AssetsDialog() {
         title={t('assets.title')}
         size="lg"
         testId="assets-dialog"
-        footer={
-          <QButton variant="primary" size="sm" onClick={() => setAssetsOpen(false)}>
+        dirtyGuard={dirtyGuard}
+        footer={({ requestClose }) => (
+          <QButton variant="primary" size="sm" onClick={requestClose}>
             {t('common.close')}
           </QButton>
-        }
+        )}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div className={styles.assetNote}>
