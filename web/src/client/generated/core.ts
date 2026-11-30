@@ -23,7 +23,7 @@ export type ChapterStart = "recto" | "next_page" | "same_page";
 
 export type ChapterHeadingStyle = "centered" | "left" | "ornamental";
 
-export type FolioPosition = "bottom_center" | "bottom_outer" | "top_outer";
+export type PageNumberPosition = "bottom_center" | "bottom_outer" | "top_outer";
 
 export type TocStyle = "classic" | "clean" | "compact";
 
@@ -57,7 +57,11 @@ width_percent: number,
  * or icons from blowing up to 85% column width). Automatically disabled when `width_percent`
  * is explicitly set via `configure_image` unless specified.
  */
-cap_to_natural_size: boolean, caption_override: string | null, };
+cap_to_natural_size: boolean, 
+/**
+ * `None` prints the source caption, a blank string hides it, any other text replaces it.
+ */
+caption_override: string | null, };
 
 export type ImageSpecPatch = { placement?: ImagePlacement, grayscale?: boolean, 
 /**
@@ -75,9 +79,17 @@ width_percent?: number,
 /**
  * Cap inline images so small logos are not upscaled below ~150 DPI (auto-disabled if `width_percent` is set explicitly).
  */
-cap_to_natural_size?: boolean, caption_override?: string | null, };
+cap_to_natural_size?: boolean, 
+/**
+ * Printed caption: `null` restores the source caption, `""` hides it, other text replaces it.
+ */
+caption_override?: string | null, };
 
-export type LayoutSpec = { trim_width_mm: number, trim_height_mm: number, margin_inner_mm: number, margin_outer_mm: number, margin_top_mm: number, margin_bottom_mm: number, font_family: string, font_size_pt: number, leading_pt: number, indent_em: number, text_direction: TextDirection, page_direction: PageDirection, chapter_start: ChapterStart, chapter_break_space_mm: number, chapter_top_space_mm: number, chapter_heading_style: ChapterHeadingStyle, include_title_page: boolean, justify: boolean, hyphenate: boolean, widow_orphan_control: boolean, running_headers: boolean, folio_position: FolioPosition, scene_break_glyph: string, 
+export type LayoutSpec = { trim_width_mm: number, trim_height_mm: number, margin_inner_mm: number, margin_outer_mm: number, margin_top_mm: number, margin_bottom_mm: number, font_family: string, font_size_pt: number, leading_pt: number, indent_em: number, text_direction: TextDirection, page_direction: PageDirection, chapter_start: ChapterStart, chapter_break_space_mm: number, chapter_top_space_mm: number, chapter_heading_style: ChapterHeadingStyle, include_title_page: boolean, justify: boolean, hyphenate: boolean, widow_orphan_control: boolean, running_headers: boolean, 
+/**
+ * Where the page number sits on each body page.
+ */
+page_number_position: PageNumberPosition, scene_break_glyph: string, 
 /**
  * Optional custom fleuron / ornament image asset for scene breaks.
  */
@@ -419,7 +431,12 @@ export type RedoReport = { reapplied_action: string, undo_depth: number, remaini
 
 export type DpiSeverity = "ok" | "low" | "critical";
 
-export type ImageDiagnostic = { asset_id: AssetId, mime: string, size_bytes: number, width_px?: number | null, height_px?: number | null, placement: ImagePlacement, grayscale: boolean, contrast: number, brightness: number, width_percent: number, cap_to_natural_size: boolean, caption_override?: string | null, effective_dpi?: number | null, severity: DpiSeverity, note?: string | null, };
+export type ImageDiagnostic = { asset_id: AssetId, mime: string, size_bytes: number, width_px?: number | null, height_px?: number | null, placement: ImagePlacement, grayscale: boolean, contrast: number, brightness: number, width_percent: number, cap_to_natural_size: boolean, caption_override?: string | null, 
+/**
+ * The caption the image carries from its source: its own caption, else a paired
+ * figure-caption paragraph. `caption_override` replaces or hides it in print.
+ */
+source_caption?: string | null, effective_dpi?: number | null, severity: DpiSeverity, note?: string | null, };
 
 export type TocPatch = { enabled?: boolean, 
 /**
@@ -478,7 +495,7 @@ chapter_break_space_mm?: number,
 /**
  * Top sink above chapter heading on fresh pages in mm (default: 14).
  */
-chapter_top_space_mm?: number, chapter_heading_style?: ChapterHeadingStyle, include_title_page?: boolean, justify?: boolean, hyphenate?: boolean, widow_orphan_control?: boolean, running_headers?: boolean, folio_position?: FolioPosition, 
+chapter_top_space_mm?: number, chapter_heading_style?: ChapterHeadingStyle, include_title_page?: boolean, justify?: boolean, hyphenate?: boolean, widow_orphan_control?: boolean, running_headers?: boolean, page_number_position?: PageNumberPosition, 
 /**
  * Shorthand for `toc.enabled`.
  */

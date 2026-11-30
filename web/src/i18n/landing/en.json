@@ -1,10 +1,10 @@
 {
-  "meta.title": "Quire — Offline Bookbinding Studio (Bookbinder-JS Alternative)",
+  "meta.title": "Quire | Offline Bookbinding Studio (Bookbinder-JS Alternative)",
   "meta.description": "Quire turns an EPUB, or a PDF you typeset elsewhere, into Folio, Quarto, Octavo and Sextodecimo signatures to print, fold and sew. A free bookbinding studio that runs entirely on your own machine, in the browser or as a desktop app.",
-  "meta.ogTitle": "Quire — From EPUB to Book",
+  "meta.ogTitle": "Quire: From EPUB to Book",
   "meta.ogDescription": "Typeset a book and impose it as signatures to print, fold and sew. Free, and it runs on your own machine.",
   "meta.ogImageAlt": "Quire: from EPUB to book. A typeset facing-page spread ready for imposition.",
-  "meta.twitterTitle": "Quire — From EPUB to Book",
+  "meta.twitterTitle": "Quire: From EPUB to Book",
   "meta.twitterDescription": "Typeset a book and impose it as signatures to print, fold and sew. Free, and it runs on your own machine.",
 
   "ld.description": "Quire turns an EPUB, or a PDF you typeset elsewhere, into Folio, Quarto, Octavo and Sextodecimo signatures to print, fold and sew. A free bookbinding studio that runs entirely on your own machine, in the browser or as a desktop app.",
@@ -65,11 +65,11 @@
   "faq.q4": "What kind of binding is it for?",
   "faq.a4": "Sewn signatures: Folio, Quarto, Octavo and Sextodecimo sheets that you print, fold and sew by hand.",
   "faq.q5": "Found a bug, have a feature idea, or want to contribute?",
-  "faq.a5": "Open an issue or contribute on GitHub — bug reports, feature ideas, and pull requests are all welcome.",
+  "faq.a5": "Open an issue or contribute on GitHub. Bug reports, feature ideas, and pull requests are all welcome.",
   "faq.a5Lead": "Open an",
   "faq.a5Issue": "issue",
   "faq.a5Middle": "or contribute on",
-  "faq.a5Tail": "— bug reports, feature ideas, and pull requests are all welcome.",
+  "faq.a5Tail": ". Bug reports, feature ideas, and pull requests are all welcome.",
 
   "footer.tagline": "Quire. From EPUB to book, on your own machine.",
   "footer.navAria": "Footer",

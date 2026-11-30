@@ -152,9 +152,9 @@ pub enum MarkLineStyle {
     /// Continuous hairline strokes (default).
     #[default]
     Solid,
-    /// Crisp short dashes (`[2.5 2]`) — stays visually light even in pure black on laser printers.
+    /// Crisp short dashes (`[2.5 2]`): stays visually light even in pure black on laser printers.
     Dashed,
-    /// Fine pinpoint dots (`[0.7 1.5]`) — ultra-subtle without grayscale halftoning.
+    /// Fine pinpoint dots (`[0.7 1.5]`): ultra-subtle without grayscale halftoning.
     Dotted,
 }
 

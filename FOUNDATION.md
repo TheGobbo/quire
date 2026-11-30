@@ -1,4 +1,4 @@
-# Quire — Foundation Blueprint
+# Quire: Foundation Blueprint
 
 *Keep this document short, honest, and grounded in what we actually build.*
 
@@ -7,7 +7,7 @@
 Guided by the [No AI Slop Manifesto](https://www.slopmanifesto.com/):
 - **Foundation before bricks:** Prove the hardest technical risks (Typst WASM + vector imposition + real EPUB/PDF corpus) before adding surface polish.
 - **Subtraction over addition:** Every layer, dependency, and UI control must justify its existence.
-- **Single source of truth:** One headless Rust engine serves the CLI, MCP server, WASM worker, automated tests, and the browser UI—shared commands (`CoreCommand`/`CoreOutput`), generated TypeScript contracts (`ts-rs`), and derived MCP schemas (`schemars`), with zero duplicated domain logic.
+- **Single source of truth:** One headless Rust engine serves the CLI, MCP server, WASM worker, automated tests, and the browser UI via shared commands (`CoreCommand`/`CoreOutput`), generated TypeScript contracts (`ts-rs`), and derived MCP schemas (`schemars`), with zero duplicated domain logic.
 - **Human taste, automated plumbing:** Show exact layout facts (lines on chapter's final page, signature waste, image DPI) and offer reversible levers instead of hidden heuristics.
 
 ## 2. Three-Layer Architecture (Rust Core, Dual-Target)
@@ -46,7 +46,7 @@ One Rust core compiles to two targets with identical behavior:
 
 ## 3. Core Domain Model (The Secret Sauce)
 
-Most bookbinding tools break down when a single EPUB is too big—or already divided into literary volumes that are *themselves* too thick. We separate four concerns cleanly:
+Most bookbinding tools break down when a single EPUB is too big, or already divided into literary volumes that are *themselves* too thick. We separate four concerns cleanly:
 
 1. **Source & Literary Tree (`source`)**
    - Format-agnostic canonical document AST produced by `quire-import-epub`, or direct pre-typeset pages imported in `quire-core` (which unlocks imposition without re-typesetting; the engine advertises `ProjectCapabilities` so UI controls enable/disable from one source of truth).
@@ -60,7 +60,7 @@ Most bookbinding tools break down when a single EPUB is too big—or already div
      - Independent page count, signature plan, and thickness calculation.
 3. **Typography & Layout Spec (`layout`)**
    - Trim size (default A5: `148 × 210 mm`), margins (inner gutter / outer / top / bottom), font family, body size, leading, paragraph indent, recto chapter starts, running headers, drop caps, scene-break glyphs, LTR/RTL binding and independent text flow.
-   - **Bring-Your-Own Craft Assets (Mechanism, Not Content):** Quire ships only a minimal, clean set of open-source book fonts so it works out of the box—it does *not* bloat itself by curating font packs or ornament libraries. Instead, it provides first-class layout hooks for user-supplied assets:
+   - **Bring-Your-Own Craft Assets (Mechanism, Not Content):** Quire ships only a minimal, clean set of open-source book fonts so it works out of the box; it does *not* bloat itself by curating font packs or ornament libraries. Instead, it provides first-class layout hooks for user-supplied assets:
      - **Custom fonts** (`.ttf` / `.otf` / `.ttc`).
      - **Custom woodcut drop-cap initials** (`A`–`Z` / per-chapter images), **scene-break ornaments / fleurons**, and **custom full-page artwork** for title, divider, and end-of-book pages.
      - *Storage parity:* In **Browser Mode**, custom assets live in browser storage and portable `.quire` exports. In **Local Native Mode**, Quire saves them into a persistent local asset library reusable across projects.
@@ -71,10 +71,10 @@ Most bookbinding tools break down when a single EPUB is too big—or already div
 ## 4. UI Strategy (Focused Craft Studio)
 
 Instead of a multi-step wizard, Quire uses a focused desktop studio workspace built on accessible headless primitives (`@ui-sdk/react`) wrapped in lightweight Studio `Q*` components (`web/src/ui/`), with modular Zustand state (`web/src/state/store/`), Vitest unit tests, and dual-runtime Playwright E2E coverage:
-- **Top Ribbon:** Compact single-row header (`TopBar`) with five workflow tabs—`File` · `Structure` · `Edit` · `Typeset` · `Impose`—plus keyboard-driven `Ctrl+K` Command Palette and a collapsible toolbar panel.
+- **Top Ribbon:** Compact single-row header (`TopBar`) with five workflow tabs (`File` · `Structure` · `Edit` · `Typeset` · `Impose`), plus keyboard-driven `Ctrl+K` Command Palette and a collapsible toolbar panel.
 - **Left Pane (collapsible):** Tree switching cleanly between *Chapters* (literary hierarchy) and *Books* (physical books, or PDF source summary + signature map).
 - **Center Canvas (primary focus):** Live facing-page **Spread** viewer (fast per-chapter Typst SVG preview and compiled PDF spreads via `pdfjs-dist`), toggleable to **Text** (paginated manuscript block editor with docked Smart Typography / Find & Replace panels and Illustrations Studio) and **Sheets** (imposed front/back sheet preview with non-printing fold guides and Signatures Map).
-- **Bottom Status Bar + Collapsible Craft Inspector:** Always-visible craft telemetry—`Book 1 of 2 · 238 pp · 15 sigs (2 blank) · ~14.2 mm · 2 short ends`—plus a tabbed Craft Inspector for trailing pages, widows/orphans, image DPI, per-chapter overrides, and structured warnings.
+- **Bottom Status Bar + Collapsible Craft Inspector:** Always-visible craft telemetry (`Book 1 of 2 · 238 pp · 15 sigs (2 blank) · ~14.2 mm · 2 short ends`), plus a tabbed Craft Inspector for trailing pages, widows/orphans, image DPI, per-chapter overrides, and structured warnings.
 
 ## 5. Verification & Release Discipline
 

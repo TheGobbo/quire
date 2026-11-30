@@ -126,7 +126,7 @@ export class WasmWorkerQuireClient implements QuireClient {
         const msg = error || 'WASM worker call failed';
         const err = new Error(msg);
         if (FATAL_WASM_ERROR_RE.test(msg)) {
-          // A WASM memory trap leaves linear memory / borrow state poisoned — recycle cleanly.
+          // A WASM memory trap leaves linear memory / borrow state poisoned; recycle cleanly.
           entry.reject(err);
           this.resetBrokenWorker(err);
         } else {

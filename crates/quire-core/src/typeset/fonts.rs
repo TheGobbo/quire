@@ -8,9 +8,9 @@ use typst::utils::LazyHash;
 use typst::{Library, World};
 
 use crate::model::{
-    AssetId, Block, DropCapStyle, ImagePlacement, ImageSpec, Inline, LiteraryNode, PageDirection,
-    PhysicalBook, SourceWritingMode, TextDirection, Work, is_cjk_traditionally_vertical_language,
-    is_rtl_language, primary_lang_subtag,
+    AssetId, Block, Caption, DropCapStyle, ImagePlacement, ImageSpec, Inline, LiteraryNode,
+    PageDirection, PhysicalBook, SourceWritingMode, TextDirection, Work,
+    is_cjk_traditionally_vertical_language, is_rtl_language, primary_lang_subtag,
 };
 
 use super::markup::{escape_typst_string, resolve_end_page_lines};
@@ -574,22 +574,21 @@ pub(super) fn collect_content_warnings(
                     } => {
                         let spec = self.image_overrides.get(asset_id);
                         let hidden = spec.is_some_and(|s| s.placement == ImagePlacement::Hidden);
-                        if !hidden {
-                            if let Some(ov_cap) = spec
-                                .and_then(|s| s.caption_override.as_deref())
-                                .filter(|c| !c.trim().is_empty())
-                            {
-                                self.scan_str(ov_cap, false);
-                            } else if let Some(c) = caption {
-                                self.scan_str(c, false);
-                            }
+                        // A paired caption paragraph is scanned as a paragraph of its own.
+                        let source = caption.as_deref().map(Caption::Text);
+                        let printed = match spec {
+                            Some(s) => s.resolve_caption(source),
+                            None => source,
+                        };
+                        if !hidden && let Some(Caption::Text(c)) = printed {
+                            self.scan_str(c, false);
                         }
                         if !hidden
                             && let Some(reason) = self.bad_assets.get(asset_id)
                             && self.warned_bad.insert(asset_id.clone())
                         {
                             self.warnings.push(format!(
-                                "unreadable image '{}' in '{}' ({reason}); skipped with placeholder — replace asset or set placement to 'hidden'",
+                                "unreadable image '{}' in '{}' ({reason}); skipped with placeholder; replace asset or set placement to 'hidden'",
                                 asset_id.0, node_title
                             ));
                         }
@@ -741,7 +740,7 @@ pub(super) fn collect_content_warnings(
         && layout.text_direction == TextDirection::Ltr
     {
         out.push(format!(
-            "book language '{eff_lang}' has no OPF page-progression-direction or vertical CSS; defaulting to horizontal left-bound (LTR) layout — set page_direction: 'rtl' if you prefer right-bound pages"
+            "book language '{eff_lang}' has no OPF page-progression-direction or vertical CSS; defaulting to horizontal left-bound (LTR) layout; set page_direction: 'rtl' if you prefer right-bound pages"
         ));
     }
     if has_body_family && scan.uses_bold && !fonts.family_has_bold(body_family) {

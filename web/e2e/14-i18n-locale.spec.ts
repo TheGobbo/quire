@@ -86,7 +86,7 @@ test.describe('Locale: static landing pages', () => {
       'x-default': `${SITE}/`,
     });
     expect(head.inlineScripts).toBe(0);
-    expect(head.execScriptSrcs).toEqual(['/landing-locale.js']);
+    expect(head.execScriptSrcs).toEqual(['/theme-init.js', '/landing-locale.js']);
 
     const app = head.graph.find((n) => n['@type'] === 'SoftwareApplication');
     const faq = head.graph.find((n) => n['@type'] === 'FAQPage');
@@ -132,10 +132,11 @@ test.describe('Locale: static landing pages', () => {
     await page.getByTestId('welcome-back-to-overview').click();
     await expect(page).toHaveURL(/\/pt-br\/$/);
 
-    // /download follows the saved language, and its Overview button returns to /pt-br/.
+    // /download follows the saved language, and its brand and Overview button return to /pt-br/.
     await page.goto('/download');
     await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
     await expect(page.getByTestId('download-view')).toContainText(pt['download.title']);
+    await expect(page.getByTestId('bare-brand-home')).toHaveAttribute('href', '/pt-br/');
     await page.getByTestId('download-home-link').click();
     await expect(page).toHaveURL(/\/pt-br\/$/);
 

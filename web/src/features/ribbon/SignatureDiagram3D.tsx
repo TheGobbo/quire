@@ -703,7 +703,7 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
       />,
     );
 
-    // Head edge: each bifolium shows as a U — two page edges running to the fore-edge, joined by its fold.
+    // Head edge: each bifolium shows as a U (two page edges running to the fore-edge, joined by its fold).
     faces.push(
       <path
         key={`head-${i}`}

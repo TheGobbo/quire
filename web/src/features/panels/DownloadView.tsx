@@ -78,7 +78,7 @@ export function DownloadView() {
   const manifestUrl = isNative ? DEFAULT_RELEASE_MANIFEST_URL : '/release.json';
 
   // In Browser mode, load the same-origin `/release.json` once. In Local Native mode, never phone
-  // home on mount — reuse the manifest fetched by Settings, or wait for an explicit button click.
+  // home on mount; reuse the manifest fetched by Settings, or wait for an explicit button click.
   useEffect(() => {
     if (runtimeMode !== 'browser_wasm' || manifest) return;
     let cancelled = false;

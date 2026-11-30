@@ -1,5 +1,5 @@
 /*
- * Quire Semantic Design Tokens — Default "Bindery / Editorial Craft" Flavour.
+ * Quire Semantic Design Tokens: Default "Bindery / Editorial Craft" Flavour.
  *
  * Local Native users can override any `--q-*` custom property (or `[data-q-slot]` rules)
  * by creating `~/.local/share/quire/theme.css` (served automatically at `/api/theme.css`).
@@ -9,7 +9,7 @@
 :root[data-theme='light'] {
   color-scheme: light;
 
-  /* Surfaces — warm linen workbench, vellum chrome */
+  /* Surfaces: warm linen workbench, vellum chrome */
   --q-bg-workbench: #e8e1d3;
   --q-bg-chrome: #f3eee5;
   --q-bg-ribbon: #fbf8f2;
@@ -68,11 +68,7 @@
   /* Soft light pooling behind the open book, and how rendered paper is shown. */
   --q-stage-glow: rgba(255, 255, 255, 0.22);
   --q-paper-filter: none;
-  /*
-   * Non-printing guides (fold, trim, margins): a deepened gilt, apart from the grey/black printed
-   * marks and the oxblood accent. On paper, which stays light in both themes, the dark theme
-   * keeps the same value; `-bench` is the same guide drawn off the paper, on the workbench.
-   */
+  /* Non-printing guides (fold, trim, margins) on paper vs. off-paper workbench. */
   --q-guide-nonprint: #9a6a1c;
   --q-guide-nonprint-bench: #9a6a1c;
 
@@ -112,7 +108,7 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  /* Surfaces — warm charcoal & espresso */
+  /* Surfaces: warm charcoal & espresso */
   --q-bg-workbench: #15110e;
   --q-bg-chrome: #1e1915;
   --q-bg-ribbon: #28211c;
@@ -137,7 +133,7 @@
   --q-border-strong: #55493d;
   --q-border-focus: #ec8a62;
 
-  /* Craft Accent — amber crimson */
+  /* Craft Accent: amber crimson */
   --q-accent: #e07a55;
   --q-accent-hover: #ea8f6c;
   --q-accent-subtle: rgba(224, 122, 85, 0.16);

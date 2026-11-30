@@ -20,7 +20,7 @@ async function bootStudio(page: Page) {
 }
 
 test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () => {
-  test('11-step Gingerbread Man tutorial stays crisp above dialogs, Back restores beacon, Smart Typography jumps to block, Signature Map & blanks work', async ({
+  test('10-step Gingerbread Man tutorial stays crisp above dialogs, Back restores beacon, Smart Typography jumps to block, Impose Options, Signature Map & Quick Find complete their steps', async ({
     page,
   }) => {
     await bootStudio(page);
@@ -45,16 +45,9 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
       timeout: 5_000,
     });
 
-    // Step 2: try each canvas view; once Spread, Sheets and Text were all seen the tour moves on.
+    // Step 2: switch to Text -> image blocks are non-editable cards (P0 guard!), delete REMOVE ME & save -> side-by-side Smart Typography (last card unblocked!) -> apply -> Step 3.
     await expect(page.getByTestId('tour-beacon')).toBeVisible();
-    await page.getByTestId('view-mode-imposed').click();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '2');
     await page.getByTestId('view-mode-edit').click();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '3', {
-      timeout: 5_000,
-    });
-
-    // Step 3: already in Text view -> image blocks are non-editable cards (P0 guard!), delete REMOVE ME & save -> side-by-side Smart Typography (last card unblocked!) -> apply -> Step 4.
     await expect(page.getByTestId('text-edit-view')).toBeVisible();
     const imgCard = page.locator('[data-testid^="image-block-card-"]').first();
     await expect(imgCard).toBeVisible();
@@ -82,7 +75,7 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await page.getByTestId('smart-scope-current').click();
     await expect(smartPanel).toContainText(/\d+ changes/);
     await page.getByTestId('btn-smart-apply').click();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '4', {
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '3', {
       timeout: 5_000,
     });
     await expect(smartPanel).toBeVisible();
@@ -91,16 +84,16 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await page.getByTestId('btn-smart-apply').click();
     await expect(smartPanel).toBeHidden();
 
-    // Clicking Back returns to Step 3, keeps the beacon ring lit, and MUST NOT bounce back to Step 4!
+    // Clicking Back returns to Step 2, keeps the beacon ring lit, and MUST NOT bounce back to Step 3!
     await page.getByTestId('tour-prev').click();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '3');
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '2');
     await expect(page.getByTestId('tour-beacon')).toBeVisible();
     await page.waitForTimeout(1000);
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '3');
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '2');
     await page.getByTestId('tour-next').click();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '4');
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '3');
 
-    // Step 4: Structure -> open Rename dialog and verify tour stays in Top Layer above the dialog backdrop,
+    // Step 3: Structure -> open Rename dialog and verify tour stays in Top Layer above the dialog backdrop,
     // ringing the dialog's exit (Save) with the card pointing at it.
     await page.getByTestId('ribbon-tab-structure').click();
     await page.getByTestId('ribbon-rename-node').click();
@@ -139,11 +132,11 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     const renameTitle = page.getByTestId('rename-node-title');
     await renameTitle.fill((await renameTitle.inputValue()).replace(/\s*\(draft\)/i, ''));
     await page.getByTestId('confirm-rename-node').click();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '5', {
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '4', {
       timeout: 5_000,
     });
 
-    // Step 5: Typeset -> Book Options (tour docks cleanly above xl dialog; Headers clickable; real TOC chapters; independent Binding vs Text flow) -> Compile Book -> Step 6.
+    // Step 4: Typeset -> Book Options (tour docks cleanly above xl dialog; Headers clickable; real TOC chapters; independent Binding vs Text flow) -> Compile Book -> Step 5.
     await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('btn-more-typeset-options').click();
     await expect(page.getByTestId('typeset-craft-dialog')).toBeVisible();
@@ -155,23 +148,11 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await page.getByTestId('typeset-craft-dialog').getByRole('button', { name: 'Close' }).click();
     await page.getByTestId('ribbon-compile-book').click();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 40_000 });
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '6', {
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '5', {
       timeout: 5_000,
     });
 
-    // Step 6: Status bar figures (read-only step) -> Next.
-    await expect(page.getByTestId('tour-beacon')).toBeVisible();
-    await page.getByTestId('tour-next').click();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '7');
-
-    // Step 7: open the Craft Inspector from the status bar -> auto-advances to Step 8.
-    await page.getByTestId('status-inspector-toggle').click();
-    await expect(page.getByTestId('craft-inspector')).toBeVisible();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '8', {
-      timeout: 5_000,
-    });
-
-    // Step 8: Spacious Illustrations Studio preview -> close -> auto-advances to Step 9.
+    // Step 5: Spacious Illustrations Studio preview -> close -> auto-advances to Step 6.
     await page.getByTestId('ribbon-tab-edit').click();
     await page.getByTestId('ribbon-open-images').click();
     await expect(page.getByTestId('images-dialog')).toBeVisible();
@@ -182,16 +163,16 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
       'full_page_plate',
     );
     await page.getByTestId('images-dialog').getByRole('button', { name: 'Close' }).click();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '9', {
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '6', {
       timeout: 5_000,
     });
 
-    // Step 9: Impose Sheets -> Signatures Map (Text / Blank / Flyleaf), blank placement & flyleaves work live!
+    // Step 6: Impose Sheets -> Impose Options -> Signatures Map (Text / Blank / Flyleaf), blank placement & flyleaves work live!
     await page.getByTestId('ribbon-tab-impose').click();
     await page.getByTestId('ribbon-impose-view').click();
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
     await expect(page.getByTestId('imposed-warnings-banner')).toHaveCount(0);
-    // Imposing alone does not finish the step: the Signatures Map is still to be opened.
+    // Imposing alone does not finish the step: Impose Options and the Signatures Map are still to be opened.
     await expect(page.getByTestId('tour-done-badge')).toHaveCount(0);
 
     // Toggling an imposition mark auto-reimposes in place without resetting to an empty prompt.
@@ -199,6 +180,21 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await expect(page.getByTestId('imposed-empty-stage')).toHaveCount(0);
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 20_000 });
+
+    // Impose Options gets its own guidance (never the generic "Close the dialog" hint), and
+    // turning sewing marks on scrolls the station fields it reveals into view.
+    await page.getByTestId('ribbon-impose-options').click();
+    const imposeOptions = page.getByTestId('impose-options-dialog');
+    await expect(imposeOptions).toBeVisible();
+    await expect(page.getByTestId('tour-body')).toContainText('Sewing station marks');
+    await page.getByTestId('select-sewing-mode').click();
+    await page.getByRole('option', { name: /Outside spine/i }).click();
+    await expect(page.getByTestId('input-sewing-stations')).toBeInViewport({ ratio: 1 });
+    await imposeOptions.getByRole('button', { name: 'Close' }).last().click();
+    await expect(imposeOptions).toBeHidden();
+    await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 20_000 });
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '6');
+    await expect(page.getByTestId('tour-done-badge')).toHaveCount(0);
 
     // Add 1 front flyleaf in the Signatures Map and verify it reflects 2 flyleaf pages live.
     await page.getByTestId('ribbon-signatures-map').click();
@@ -215,18 +211,10 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await expect(legend).toContainText(/Flyleaf \(2\)/i, { timeout: 20_000 });
     await sigMap.getByRole('button', { name: 'Close' }).last().click();
     await expect(sigMap).toBeHidden();
-    // Closing the map completes the step and the tour moves on by itself to Save (Step 10).
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '10', {
+    // Closing the map completes the step and the tour moves on by itself to the views (Step 7).
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '7', {
       timeout: 5_000,
     });
-    // Tour card clears the open Impose ribbon panel vertically instead of covering ribbon controls.
-    await expect
-      .poll(async () => {
-        const ribbonBox = await page.getByTestId('ribbon-panel-impose').boundingBox();
-        const tourBox = await page.getByTestId('tour-bar').boundingBox();
-        return Boolean(ribbonBox && tourBox && tourBox.y >= ribbonBox.y + ribbonBox.height - 1);
-      })
-      .toBe(true);
 
     // Non-printing fold guides show while Guides is on, and the pill toggle hides them.
     const foldGuides = page.getByTestId('sheet-fold-guides');
@@ -237,6 +225,39 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await page.getByTestId('toggle-print-guides').click();
     await expect(foldGuides).toHaveCount(1);
 
+    // Step 7: Sheets is already showing; once Text and Spread were seen too the tour moves on.
+    await expect(page.getByTestId('tour-beacon')).toBeVisible();
+    await page.getByTestId('view-mode-edit').click();
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '7');
+    await page.getByTestId('view-mode-spread').click();
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '8', {
+      timeout: 5_000,
+    });
+
+    // Step 8: highlights live status telemetry separately from Craft Inspector; completes once closed.
+    await expect(page.getByTestId('tour-done-badge')).toHaveCount(0);
+    await expect(page.getByTestId('tour-info-beacon')).toBeVisible();
+    await expect(page.getByTestId('tour-beacon')).toBeVisible();
+    await page.getByTestId('status-inspector-toggle').click();
+    await expect(page.getByTestId('craft-inspector')).toBeVisible();
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '8');
+    await expect(page.getByTestId('tour-info-beacon')).toHaveCount(0);
+    await page.getByTestId('craft-inspector-close').click();
+    await expect(page.getByTestId('craft-inspector')).toBeHidden();
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '9', {
+      timeout: 5_000,
+    });
+
+    // Tour card clears the open Impose ribbon panel vertically instead of covering ribbon controls.
+    await page.getByTestId('ribbon-tab-impose').click();
+    await expect
+      .poll(async () => {
+        const ribbonBox = await page.getByTestId('ribbon-panel-impose').boundingBox();
+        const tourBox = await page.getByTestId('tour-bar').boundingBox();
+        return Boolean(ribbonBox && tourBox && tourBox.y >= ribbonBox.y + ribbonBox.height - 1);
+      })
+      .toBe(true);
+
     // Clicking Download Sheets PDF with active craft warnings opens the Preflight dialog.
     await page.getByTestId('ribbon-impose-download').click();
     await expect(page.getByTestId('export-preflight-dialog')).toBeVisible();
@@ -244,15 +265,39 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await expect(page.getByTestId('export-preflight-dialog')).toBeHidden();
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
 
-    // Step 10: Save .quire (File tab) -> Step 11: Quick Find (Ctrl+K) -> Finish.
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '10');
+    // Step 9: Save .quire (File tab) -> Step 10: Quick Find.
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '9');
     await page.getByTestId('ribbon-tab-file').click();
     await page.getByTestId('tour-next').click();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '11');
-    await expect(page.getByTestId('tour-next')).toHaveText('Finish');
-    await page.getByTestId('tour-next').click();
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '10');
+    const finish = page.getByTestId('tour-next');
+    await expect(finish).toHaveText('Finish');
+
+    // Step 10 is not done on arrival: it rings the Quick Find button until a search is typed.
+    await expect(page.getByTestId('tour-done-badge')).toHaveCount(0);
+    await expect(finish).toHaveAttribute('data-q-variant', 'secondary');
+    await expect(page.getByTestId('tour-beacon')).toBeVisible();
+    await page.getByTestId('btn-command-palette').click();
+    const palette = page.getByTestId('command-palette');
+    await expect(palette).toBeVisible();
+    // The open palette gets its own guidance, and the tour never takes the keyboard from it.
+    await expect(page.getByTestId('tour-body')).toContainText('Type a setting');
+    const paletteInput = page.getByTestId('command-palette-input');
+    await expect(paletteInput).toBeFocused();
+    await page.keyboard.type('sewing');
+    await expect(paletteInput).toHaveValue('sewing');
+    await expect(page.getByTestId('palette-item-sewing-marks')).toBeVisible();
+    // Searching completes the step: Done badge, Finish highlighted, palette still usable.
+    await expect(page.getByTestId('tour-done-badge')).toBeVisible();
+    await expect(finish).toHaveAttribute('data-q-variant', 'primary');
+    await page.keyboard.press('Escape');
+    await expect(palette).toBeHidden();
+    await expect(page.getByTestId('tour-done-badge')).toBeVisible();
+    await finish.click();
+    await expect(page.getByTestId('tour-finish-burst')).toBeVisible();
     await expect(page.getByTestId('tour-bar')).toBeHidden();
     await expect(studio).toHaveAttribute('data-quire-tour-step', '');
+    await expect(page.getByTestId('tour-finish-burst')).toBeHidden({ timeout: 3_000 });
   });
 
   test('arrow keys turn pages after ribbon clicks, sidebar chapters navigate on every view, Ctrl+K finds RTL, and edge tooltips stay onscreen', async ({

@@ -454,6 +454,46 @@ describe('createStudioStore (Zustand)', () => {
     handle.dispose();
   });
 
+  it('keeps Text view scroll and selection per chapter, and runs a block jump only once', async () => {
+    const mockClient = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    const gen = store.getState().projectGen;
+
+    store.getState().setTextScrollTop(gen, 1, 420);
+    store.getState().setTextSelection({ nodeId: 1, indices: [0, 1] });
+    store.getState().switchCanvasView('spread');
+    store.getState().switchCanvasView('edit');
+    expect(store.getState().textScrollTops[1]).toBe(420);
+    expect(store.getState().textSelection).toEqual({ nodeId: 1, indices: [0, 1] });
+
+    await store.getState().jumpToBlock(1, 1);
+    const jump = store.getState().focusedBlock;
+    expect(jump).toMatchObject({ nodeId: 1, blockIndex: 1, scrolled: false });
+    store.getState().markFocusedBlockScrolled(jump!.token - 1);
+    expect(store.getState().focusedBlock?.scrolled).toBe(false);
+    store.getState().markFocusedBlockScrolled(jump!.token);
+    expect(store.getState().focusedBlock?.scrolled).toBe(true);
+
+    await store.getState().deleteBlock(1, 0);
+    expect(store.getState().textSelection).toBeNull();
+    expect(store.getState().textScrollTops[1]).toBe(420);
+
+    await store.getState().closeProject();
+    expect(store.getState().textScrollTops).toEqual({});
+    store.getState().setTextScrollTop(gen, 1, 999);
+    expect(store.getState().textScrollTops).toEqual({});
+
+    handle.dispose();
+  });
+
   it('boots cleanly when window.localStorage and window.sessionStorage throw SecurityError', () => {
     const blockedWindow = {
       location: { pathname: '/studio' },

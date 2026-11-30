@@ -36,8 +36,8 @@ export interface DialogBounds {
   headerBottom: number;
   /** Top edge of the dialog footer (or the dialog bottom when it has none). */
   footerTop: number;
-  /** The button that leaves the dialog (Save, Close...), if it has one on screen. */
-  exit: RectLike | null;
+  /** The control to ring: the step's target inside the dialog, else its exit (Save, Close...). */
+  anchor: RectLike | null;
 }
 
 export const TOUR_GAP = 14;
@@ -74,7 +74,7 @@ export function ringAround(target: RectLike, viewport: ViewportSize): Box {
 }
 
 /**
- * With a dialog open the card rings that dialog's exit button and points at it: beside the
+ * With a dialog open the card rings that dialog's anchor control and points at it: beside the
  * dialog when there is side room, else below it, else inside it just above the footer. The
  * card never covers the dialog's title bar.
  */
@@ -85,11 +85,11 @@ export function dockToDialog(
   viewport: ViewportSize,
 ): TourLayout {
   const { width: vw, height: vh } = viewport;
-  const { rect, exit } = dialog;
-  const ring = exit ? ringAround(exit, viewport) : null;
-  // Without an exit to point at, aim at the dialog's bottom-right corner.
-  const cx = exit ? exit.left + exit.width / 2 : rect.right - 16 - cardW / 2;
-  const cy = exit ? exit.top + exit.height / 2 : rect.bottom - cardH / 2;
+  const { rect, anchor } = dialog;
+  const ring = anchor ? ringAround(anchor, viewport) : null;
+  // Without an anchor to point at, aim at the dialog's bottom-right corner.
+  const cx = anchor ? anchor.left + anchor.width / 2 : rect.right - 16 - cardW / 2;
+  const cy = anchor ? anchor.top + anchor.height / 2 : rect.bottom - cardH / 2;
   const clampX = (x: number) =>
     Math.round(Math.min(Math.max(TOUR_MARGIN, x), vw - cardW - TOUR_MARGIN));
   const clampY = (y: number) =>
@@ -112,7 +112,7 @@ export function dockToDialog(
     return docked(sideTop, rect.left - TOUR_GAP - cardW, 'left', arrowY(sideTop));
   }
   // The header's dismiss button: sit inside, just under the title bar, pointing up at it.
-  if (exit && exit.bottom <= dialog.headerBottom + 1) {
+  if (anchor && anchor.bottom <= dialog.headerBottom + 1) {
     const left = clampX(Math.min(cx + 24 - cardW, rect.right - 12 - cardW));
     return docked(dialog.headerBottom + 8, left, 'below', arrowX(left));
   }

@@ -140,8 +140,8 @@ impl QuireSession {
                 if let Some(v) = patch.running_headers {
                     next_layout.running_headers = v;
                 }
-                if let Some(v) = patch.folio_position {
-                    next_layout.folio_position = v;
+                if let Some(v) = patch.page_number_position {
+                    next_layout.page_number_position = v;
                 }
                 if let Some(v) = patch.include_toc {
                     next_toc.enabled = v;

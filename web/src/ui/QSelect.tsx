@@ -1,6 +1,9 @@
 import {
+  type ListData,
   Select,
   SelectContent,
+  SelectGroup,
+  SelectGroupLabel,
   SelectItem,
   SelectItemIndicator,
   SelectItemText,
@@ -15,6 +18,22 @@ export interface QSelectOption<T extends string = string> {
   value: T;
   label: string;
   disabled?: boolean;
+  group?: string;
+}
+
+interface QSelectSection<T extends string> {
+  group?: string;
+  options: QSelectOption<T>[];
+}
+
+function sectionsOf<T extends string>(options: readonly QSelectOption<T>[]): QSelectSection<T>[] {
+  const sections: QSelectSection<T>[] = [];
+  for (const opt of options) {
+    const last = sections[sections.length - 1];
+    if (last && last.group === opt.group) last.options.push(opt);
+    else sections.push({ group: opt.group, options: [opt] });
+  }
+  return sections;
 }
 
 export interface QSelectProps<T extends string = string> {
@@ -47,11 +66,30 @@ export function QSelect<T extends string = string>({
   minWidth,
   fitOptions = false,
 }: QSelectProps<T>) {
-  const items = options.map((opt) => ({
+  const sections = sectionsOf(options);
+  const toItem = (opt: QSelectOption<T>) => ({
     value: opt.value,
     label: opt.label,
     disabled: opt.disabled,
-  }));
+  });
+  const items: ListData<T> = sections.flatMap<ListData<T>[number]>((section) =>
+    section.group === undefined
+      ? section.options.map(toItem)
+      : [{ type: 'group' as const, label: section.group, items: section.options.map(toItem) }],
+  );
+  const renderItem = (opt: QSelectOption<T>) => (
+    <SelectItem
+      key={opt.value}
+      value={opt.value}
+      disabled={opt.disabled}
+      className={styles.selectItem}
+    >
+      <SelectItemText>{opt.label}</SelectItemText>
+      <SelectItemIndicator>
+        <Check size={13} aria-hidden="true" />
+      </SelectItemIndicator>
+    </SelectItem>
+  );
 
   return (
     <div
@@ -91,19 +129,18 @@ export function QSelect<T extends string = string>({
           <ChevronDown size={13} aria-hidden="true" />
         </SelectTrigger>
         <SelectContent className={styles.selectContent} sideOffset={4}>
-          {options.map((opt) => (
-            <SelectItem
-              key={opt.value}
-              value={opt.value}
-              disabled={opt.disabled}
-              className={styles.selectItem}
-            >
-              <SelectItemText>{opt.label}</SelectItemText>
-              <SelectItemIndicator>
-                <Check size={13} aria-hidden="true" />
-              </SelectItemIndicator>
-            </SelectItem>
-          ))}
+          {sections.map((section, i) =>
+            section.group === undefined ? (
+              section.options.map(renderItem)
+            ) : (
+              <SelectGroup key={`group-${i}`} className={styles.selectGroup}>
+                <SelectGroupLabel className={styles.selectGroupLabel}>
+                  {section.group}
+                </SelectGroupLabel>
+                {section.options.map(renderItem)}
+              </SelectGroup>
+            ),
+          )}
         </SelectContent>
       </Select>
     </div>

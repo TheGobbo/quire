@@ -52,6 +52,7 @@
   flex-direction: column;
   gap: 6px;
   padding-inline-end: 4px;
+  padding-block-end: 28px;
 }
 
 .sigDialogRow {

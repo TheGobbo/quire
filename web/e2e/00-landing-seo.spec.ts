@@ -63,9 +63,9 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     expect(seoMeta.ogTitle).toContain('Quire');
     expect(seoMeta.ogImage).toBe('https://quire.magician.party/og-image.png');
     expect(seoMeta.twitterCard).toBe('summary_large_image');
-    // No inline code (the CSP forbids it); the only script is the same-origin locale glue.
+    // No inline code (the CSP forbids it); the only scripts are the same-origin theme and locale glue.
     expect(seoMeta.inlineScripts).toBe(0);
-    expect(seoMeta.execScriptSrcs).toEqual(['/landing-locale.js']);
+    expect(seoMeta.execScriptSrcs).toEqual(['/theme-init.js', '/landing-locale.js']);
     expect(seoMeta.ldTypes).toContain('SoftwareApplication');
     expect(seoMeta.ldTypes).toContain('FAQPage');
 
@@ -98,6 +98,8 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     await page.getByTestId('landing-download-app').click();
     await expect(page).toHaveURL(/\/download$/);
     await expect(page.getByTestId('download-view')).toBeVisible();
+    // The brand in the bare header is a link to the overview as well.
+    await expect(page.getByTestId('bare-brand-home')).toHaveAttribute('href', '/');
     await expect(page.getByTestId('download-home-link')).toBeVisible();
     await page.getByTestId('download-home-link').click();
     await expect(page).toHaveURL(/\/$/);
@@ -112,6 +114,36 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     await expect(page).toHaveURL(/\/studio$/);
   });
 
+  test('landing pages and the Studio share one saved theme (Browser Mode)', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'browser-wasm', 'Landing page is hosted on web/Cloudflare Pages');
+
+    const html = page.locator('html');
+    const savedTheme = () => page.evaluate(() => window.localStorage.getItem('quire.theme'));
+    await page.emulateMedia({ colorScheme: 'light' });
+
+    await page.goto('/');
+    await expect(html).toHaveAttribute('data-theme', 'light');
+    await page.locator('label.theme').click();
+    await expect(html).toHaveAttribute('data-theme', 'dark');
+    expect(await savedTheme()).toBe('dark');
+
+    await page.reload();
+    await expect(html).toHaveAttribute('data-theme', 'dark');
+    await expect(page.locator('#theme')).toBeChecked();
+
+    await page.goto('/pt-br/');
+    await expect(html).toHaveAttribute('data-theme', 'dark');
+
+    await page.goto('/studio');
+    await expect(html).toHaveAttribute('data-theme', 'dark');
+    await page.getByTestId('btn-theme-toggle').click();
+    await expect(html).toHaveAttribute('data-theme', 'light');
+
+    await page.goto('/');
+    await expect(html).toHaveAttribute('data-theme', 'light');
+    await expect(page.locator('#theme')).not.toBeChecked();
+  });
+
   test('Local Native mode opens directly into Studio at / without the marketing landing page', async ({
     page,
   }, testInfo) => {
@@ -124,5 +156,14 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     );
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
     await expect(page.getByTestId('landing-open-studio')).toHaveCount(0);
+
+    // With no overview page to go to, the brand on /download is a button back to the Studio.
+    await page.goto('/download');
+    await expect(page.getByTestId('download-view')).toBeVisible();
+    const brand = page.getByTestId('bare-brand-home');
+    await expect(brand).not.toHaveAttribute('href');
+    await brand.click();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
   });
 });

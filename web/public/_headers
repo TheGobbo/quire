@@ -17,6 +17,9 @@
 /landing-locale.js
   Cache-Control: no-cache
 
+/theme-init.js
+  Cache-Control: no-cache
+
 /studio
   Cache-Control: no-cache
 

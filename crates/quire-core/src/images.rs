@@ -4,7 +4,9 @@ use std::io::Cursor;
 use image::{ColorType, DynamicImage, GrayImage, ImageFormat, Luma, Rgb, Rgba};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Asset, AssetId, ImagePlacement, ImageSpec, LayoutSpec};
+use crate::model::{
+    Asset, AssetId, Block, Caption, ImagePlacement, ImageSpec, LayoutSpec, image_source_caption,
+};
 
 const MM_PER_INCH: f64 = 25.4;
 
@@ -36,6 +38,11 @@ pub struct ImageDiagnostic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub caption_override: Option<String>,
+    /// The caption the image carries from its source: its own caption, else a paired
+    /// figure-caption paragraph. `caption_override` replaces or hides it in print.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub source_caption: Option<String>,
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub effective_dpi: Option<f64>,
     pub severity: DpiSeverity,
@@ -59,7 +66,7 @@ pub fn effective_inline_width_mm(w_px: Option<u32>, body_w_mm: f64, spec: &Image
 }
 
 /// Computes the exact inline print box `(width_mm, height_mm)` bounded to BOTH column width
-/// and body text height so tall illustrations never overflow into the bottom margin or folio,
+/// and body text height so tall illustrations never overflow into the bottom margin or page number,
 /// and `inspect_images` DPI matches the exact printed dimensions.
 pub fn effective_inline_box_mm(
     w_px: Option<u32>,
@@ -114,54 +121,50 @@ pub fn inspect_image(
     spec: &ImageSpec,
     layout: &LayoutSpec,
 ) -> ImageDiagnostic {
-    inspect_image_with_caption(asset_id, asset, spec, layout, false)
+    inspect_image_with_caption(asset_id, asset, spec, layout, None)
 }
 
-/// Inspects an image asset while accounting for whether the block carries an inline/paired caption
-/// (which reduces the vertical height budget identically to `typeset.rs`).
+/// Inspects an image asset, reducing the height budget identically to `typeset` when a caption prints.
 pub fn inspect_image_with_caption(
     asset_id: &AssetId,
     asset: &Asset,
     spec: &ImageSpec,
     layout: &LayoutSpec,
-    block_has_caption: bool,
+    source_caption: Option<String>,
 ) -> ImageDiagnostic {
+    let has_caption = spec
+        .resolve_caption(source_caption.as_deref().map(Caption::Text))
+        .is_some();
+    let base = ImageDiagnostic {
+        asset_id: asset_id.clone(),
+        mime: asset.mime.clone(),
+        size_bytes: asset.bytes.len(),
+        width_px: None,
+        height_px: None,
+        placement: spec.placement,
+        grayscale: spec.grayscale,
+        contrast: spec.contrast,
+        brightness: spec.brightness,
+        width_percent: spec.width_percent,
+        cap_to_natural_size: spec.cap_to_natural_size,
+        caption_override: spec.caption_override.clone(),
+        source_caption,
+        effective_dpi: None,
+        severity: DpiSeverity::Ok,
+        note: None,
+    };
+
     if asset.mime.eq_ignore_ascii_case("image/svg+xml") {
-        if let Err(reason) = validate_image_bytes(&asset.mime, &asset.bytes) {
-            return ImageDiagnostic {
-                asset_id: asset_id.clone(),
-                mime: asset.mime.clone(),
-                size_bytes: asset.bytes.len(),
-                width_px: None,
-                height_px: None,
-                placement: spec.placement,
-                grayscale: spec.grayscale,
-                contrast: spec.contrast,
-                brightness: spec.brightness,
-                width_percent: spec.width_percent,
-                cap_to_natural_size: spec.cap_to_natural_size,
-                caption_override: spec.caption_override.clone(),
-                effective_dpi: None,
+        return match validate_image_bytes(&asset.mime, &asset.bytes) {
+            Err(reason) => ImageDiagnostic {
                 severity: DpiSeverity::Critical,
                 note: Some(format!("unreadable SVG image: {reason}")),
-            };
-        }
-        return ImageDiagnostic {
-            asset_id: asset_id.clone(),
-            mime: asset.mime.clone(),
-            size_bytes: asset.bytes.len(),
-            width_px: None,
-            height_px: None,
-            placement: spec.placement,
-            grayscale: spec.grayscale,
-            contrast: spec.contrast,
-            brightness: spec.brightness,
-            width_percent: spec.width_percent,
-            cap_to_natural_size: spec.cap_to_natural_size,
-            caption_override: spec.caption_override.clone(),
-            effective_dpi: None,
-            severity: DpiSeverity::Ok,
-            note: Some("vector SVG (resolution-independent)".into()),
+                ..base
+            },
+            Ok(_) => ImageDiagnostic {
+                note: Some("vector SVG (resolution-independent)".into()),
+                ..base
+            },
         };
     }
 
@@ -170,56 +173,30 @@ pub fn inspect_image_with_caption(
         Ok(None) => unreachable!("non-SVG image always returns raster dimensions"),
         Err(reason) => {
             return ImageDiagnostic {
-                asset_id: asset_id.clone(),
-                mime: asset.mime.clone(),
-                size_bytes: asset.bytes.len(),
-                width_px: None,
-                height_px: None,
-                placement: spec.placement,
-                grayscale: spec.grayscale,
-                contrast: spec.contrast,
-                brightness: spec.brightness,
-                width_percent: spec.width_percent,
-                cap_to_natural_size: spec.cap_to_natural_size,
-                caption_override: spec.caption_override.clone(),
-                effective_dpi: None,
                 severity: DpiSeverity::Critical,
                 note: Some(format!(
                     "undecodable raster image ({reason}); replace or set placement to 'hidden'"
                 )),
+                ..base
             };
         }
+    };
+    let base = ImageDiagnostic {
+        width_px: Some(w_px),
+        height_px: Some(h_px),
+        ..base
     };
 
     let body_w_mm =
         (layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm).max(10.0);
     let body_h_mm =
         (layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm).max(10.0);
-    let has_caption = block_has_caption
-        || spec
-            .caption_override
-            .as_deref()
-            .is_some_and(|c| !c.trim().is_empty());
-
     let mut height_clamped_note: Option<String> = None;
     let (target_w_mm, target_h_mm) = match spec.placement {
         ImagePlacement::Hidden => {
             return ImageDiagnostic {
-                asset_id: asset_id.clone(),
-                mime: asset.mime.clone(),
-                size_bytes: asset.bytes.len(),
-                width_px: Some(w_px),
-                height_px: Some(h_px),
-                placement: spec.placement,
-                grayscale: spec.grayscale,
-                contrast: spec.contrast,
-                brightness: spec.brightness,
-                width_percent: spec.width_percent,
-                cap_to_natural_size: spec.cap_to_natural_size,
-                caption_override: spec.caption_override.clone(),
-                effective_dpi: None,
-                severity: DpiSeverity::Ok,
                 note: Some("hidden from print".into()),
+                ..base
             };
         }
         ImagePlacement::Inline => {
@@ -261,7 +238,7 @@ pub fn inspect_image_with_caption(
     let (severity, mut note) = if dpi < 150.0 {
         let advice = if spec.cap_to_natural_size && w_px < 60 {
             format!(
-                "low print resolution ({dpi:.0} DPI < 150; tiny {w_px}x{h_px}px source hits 10 mm minimum inline size — use a higher-res asset, set an explicit small width_percent, or hide)"
+                "low print resolution ({dpi:.0} DPI < 150; tiny {w_px}x{h_px}px source hits 10 mm minimum inline size; use a higher-res asset, set an explicit small width_percent, or hide)"
             )
         } else {
             format!(
@@ -287,21 +264,10 @@ pub fn inspect_image_with_caption(
     }
 
     ImageDiagnostic {
-        asset_id: asset_id.clone(),
-        mime: asset.mime.clone(),
-        size_bytes: asset.bytes.len(),
-        width_px: Some(w_px),
-        height_px: Some(h_px),
-        placement: spec.placement,
-        grayscale: spec.grayscale,
-        contrast: spec.contrast,
-        brightness: spec.brightness,
-        width_percent: spec.width_percent,
-        cap_to_natural_size: spec.cap_to_natural_size,
-        caption_override: spec.caption_override.clone(),
         effective_dpi: Some(dpi),
         severity,
         note,
+        ..base
     }
 }
 
@@ -380,26 +346,41 @@ pub fn prepare_image_for_print(asset: &Asset, spec: &ImageSpec) -> (String, Vec<
     }
 }
 
-/// Inspects all image assets referenced by a set of blocks/nodes, accounting for inline captions.
+/// Collects each referenced image's first non-empty source caption.
+pub fn collect_source_captions(blocks: &[Block], out: &mut BTreeMap<AssetId, Option<String>>) {
+    for (idx, block) in blocks.iter().enumerate() {
+        match block {
+            Block::Image { asset_id, .. } => {
+                let entry = out.entry(asset_id.clone()).or_default();
+                if entry.is_none() {
+                    *entry = image_source_caption(blocks, idx).map(|c| c.plain_text());
+                }
+            }
+            Block::BlockQuote(inner) => collect_source_captions(inner, out),
+            _ => {}
+        }
+    }
+}
+
+/// Inspects each referenced image asset (see `collect_source_captions`).
 pub fn inspect_referenced_images(
-    referenced: &[(AssetId, bool)],
+    referenced: &BTreeMap<AssetId, Option<String>>,
     assets: &crate::model::AssetStore,
     overrides: &BTreeMap<AssetId, ImageSpec>,
     layout: &LayoutSpec,
 ) -> Vec<ImageDiagnostic> {
-    let mut captioned: BTreeMap<&AssetId, bool> = BTreeMap::new();
-    for (id, has_cap) in referenced {
-        let entry = captioned.entry(id).or_insert(false);
-        *entry |= *has_cap;
-    }
-    let mut out = Vec::new();
-    for (id, has_cap) in captioned {
-        if let Some(asset) = assets.get(id) {
+    referenced
+        .iter()
+        .filter_map(|(id, source_caption)| {
+            let asset = assets.get(id)?;
             let spec = overrides.get(id).cloned().unwrap_or_default();
-            out.push(inspect_image_with_caption(
-                id, asset, &spec, layout, has_cap,
-            ));
-        }
-    }
-    out
+            Some(inspect_image_with_caption(
+                id,
+                asset,
+                &spec,
+                layout,
+                source_caption.clone(),
+            ))
+        })
+        .collect()
 }

@@ -3,9 +3,10 @@ use std::fmt::Write as _;
 
 use crate::images::{effective_inline_box_mm, prepare_image_for_print, validate_image_bytes};
 use crate::model::{
-    AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition,
+    AssetId, AssetStore, Block, Caption, ChapterHeadingStyle, ChapterStart, DropCapStyle,
     ImagePlacement, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, PageDirection,
-    PhysicalBook, TextDirection, TocStyle, Work, is_short_figure_caption, primary_lang_subtag,
+    PageNumberPosition, PhysicalBook, TextDirection, TocStyle, Work, image_source_caption,
+    primary_lang_subtag,
 };
 
 use super::fonts::{
@@ -31,8 +32,10 @@ pub(super) fn prepare_virtual_assets(
     work_assets: &AssetStore,
     extra_assets: &AssetStore,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    layout: &LayoutSpec,
     filter: Option<&HashSet<AssetId>>,
 ) -> PreparedAssetsBundle {
+    let page_artwork: HashSet<&AssetId> = layout.page_artwork_assets().collect();
     let mut virtual_files: HashMap<String, Vec<u8>> = HashMap::new();
     let mut prepared: HashMap<AssetId, PreparedAsset> = HashMap::new();
     let mut bad_assets: HashMap<AssetId, String> = HashMap::new();
@@ -49,7 +52,8 @@ pub(super) fn prepare_virtual_assets(
                 continue;
             }
             let spec = image_overrides.get(id).cloned().unwrap_or_default();
-            if spec.placement == ImagePlacement::Hidden {
+            // Hiding a book image inline does not hide it as title, divider or end-page artwork.
+            if spec.placement == ImagePlacement::Hidden && !page_artwork.contains(id) {
                 continue;
             }
             let dims = match validate_image_bytes(&asset.mime, &asset.bytes) {
@@ -742,12 +746,12 @@ pub(super) fn build_header_snippet(l: &LayoutSpec, header_left: &str, book_title
         ("right", "left")
     };
 
-    match (l.running_headers, l.folio_position) {
-        (false, FolioPosition::TopOuter) => format!(
+    match (l.running_headers, l.page_number_position) {
+        (false, PageNumberPosition::TopOuter) => format!(
             "set text(size: 8.5pt)\n    if calc.even(p) {{ align({even_outer})[#p] }} else {{ align({odd_outer})[#p] }}"
         ),
         (false, _) => String::new(),
-        (true, FolioPosition::TopOuter) => {
+        (true, PageNumberPosition::TopOuter) => {
             // In Typst, `grid` places column 0 on the start edge (left in LTR text, right in RTL text).
             let even_folio_first = (even_outer == "left") != rtl_text;
             let odd_folio_first = (odd_outer == "left") != rtl_text;
@@ -790,14 +794,14 @@ pub(super) fn build_footer_snippet(l: &LayoutSpec) -> String {
     } else {
         ("left", "right")
     };
-    match l.folio_position {
-        FolioPosition::BottomCenter => {
+    match l.page_number_position {
+        PageNumberPosition::BottomCenter => {
             "set text(size: 8.5pt)\n    align(center)[#p]".to_string()
         }
-        FolioPosition::BottomOuter => format!(
+        PageNumberPosition::BottomOuter => format!(
             "set text(size: 8.5pt)\n    if calc.even(p) {{ align({even_outer})[#p] }} else {{ align({odd_outer})[#p] }}"
         ),
-        FolioPosition::TopOuter => {
+        PageNumberPosition::TopOuter => {
             "if not quire-is-chapter-open-page() { return }\n    set text(size: 8.5pt)\n    align(center)[#p]"
                 .to_string()
         }
@@ -1015,37 +1019,12 @@ pub(super) fn emit_chapter(
             drop_cap_applied = true;
         }
 
-        // Keep an image together with an immediately following short caption paragraph
-        // (e.g. "Fig. 32. ...") inside a single unbreakable block—ONLY when the image is
-        // visible and has no explicit caption or caption_override, so hiding or editing
-        // an image never silently swallows a separate following paragraph block.
-        if let Block::Image {
-            asset_id,
-            alt,
-            caption,
-        } = block
-        {
+        // Consume a paired "Fig. N" paragraph even when overridden, so it never prints twice.
+        if let Block::Image { asset_id, alt, .. } = block {
             let spec = image_overrides.get(asset_id).cloned().unwrap_or_default();
-            let allow_following_pair = spec.placement != ImagePlacement::Hidden
-                && caption.as_deref().is_none_or(|c| c.trim().is_empty())
-                && spec
-                    .caption_override
-                    .as_deref()
-                    .is_none_or(|c| c.trim().is_empty());
-            let following_caption = if allow_following_pair {
-                node.blocks.get(bi + 1).and_then(|next| {
-                    if let Block::Paragraph(inlines) = next {
-                        let plain = next.plain_text();
-                        if is_short_figure_caption(&plain) {
-                            return Some(inlines.as_slice());
-                        }
-                    }
-                    None
-                })
-            } else {
-                None
-            };
-            let consumed_caption = following_caption.is_some();
+            let source = image_source_caption(&node.blocks, bi);
+            let consumed_caption = spec.placement != ImagePlacement::Hidden
+                && matches!(source, Some(Caption::Paired(_)));
             // A consumed caption prints inside the image block, so a keep-with-next flag set on
             // the caption paragraph belongs to that block too.
             let sticky = keep_with_next
@@ -1054,8 +1033,7 @@ pub(super) fn emit_chapter(
                 out,
                 asset_id,
                 alt,
-                caption.as_deref(),
-                following_caption,
+                spec.resolve_caption(source),
                 &spec,
                 layout,
                 prepared_assets,
@@ -1402,8 +1380,7 @@ fn emit_image_block(
     out: &mut String,
     asset_id: &AssetId,
     alt: &str,
-    inline_caption: Option<&str>,
-    following_caption_inlines: Option<&[Inline]>,
+    caption: Option<Caption<'_>>,
     spec: &ImageSpec,
     layout: &LayoutSpec,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
@@ -1420,24 +1397,17 @@ fn emit_image_block(
     let body_h_mm =
         (layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm).max(20.0);
 
-    // Explicit `caption_override` replaces both inline caption and any paired caption paragraph,
-    // without Typst injecting a conflicting "Figure N:" prefix.
-    let caption_markup: Option<String> = if let Some(ov) = spec
-        .caption_override
-        .as_deref()
-        .filter(|c| !c.trim().is_empty())
-    {
-        Some(escape_leading_numbered_list(&escape_typst_markup(ov)))
-    } else if let Some(c) = inline_caption.filter(|c| !c.trim().is_empty()) {
-        Some(escape_leading_numbered_list(&escape_typst_markup(c)))
-    } else if let Some(inlines) = following_caption_inlines {
-        let mut buf = String::new();
-        emit_inlines(&mut buf, inlines);
-        let safe = escape_leading_numbered_list(&buf);
-        (!safe.trim().is_empty()).then_some(safe)
-    } else {
-        None
-    };
+    // Captions print as plain italic text, without Typst injecting a "Figure N:" prefix.
+    let caption_markup: Option<String> = match caption {
+        Some(Caption::Text(c)) => Some(escape_leading_numbered_list(&escape_typst_markup(c))),
+        Some(Caption::Paired(inlines)) => {
+            let mut buf = String::new();
+            emit_inlines(&mut buf, inlines);
+            Some(escape_leading_numbered_list(&buf))
+        }
+        None => None,
+    }
+    .filter(|c| !c.trim().is_empty());
 
     if let Some(pa) = prepared_assets.get(asset_id) {
         match spec.placement {
@@ -1597,12 +1567,15 @@ fn emit_block(
             caption,
         } => {
             let spec = image_overrides.get(asset_id).cloned().unwrap_or_default();
+            let source = caption
+                .as_deref()
+                .filter(|c| !c.trim().is_empty())
+                .map(Caption::Text);
             emit_image_block(
                 out,
                 asset_id,
                 alt,
-                caption.as_deref(),
-                None,
+                spec.resolve_caption(source),
                 &spec,
                 layout,
                 prepared_assets,

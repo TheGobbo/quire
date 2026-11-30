@@ -328,6 +328,7 @@ export function InspectorDrawer() {
             variant="ghost"
             size="xs"
             ariaLabel={t('inspector.closeAria')}
+            testId="craft-inspector-close"
             icon={<X size={14} />}
             onClick={() => setInspectorOpen(false)}
           />
@@ -433,7 +434,7 @@ export function InspectorDrawer() {
             shortTrailing.map((item) => (
               <div key={`${item.node_id}-${item.page}`} className={styles.diagRow}>
                 <span>
-                  <strong>{item.title}</strong> —{' '}
+                  <strong>{item.title}</strong>:{' '}
                   {tp('inspector.trailingLines', item.trailing_lines, {
                     lines: item.trailing_lines,
                     page: item.page,
@@ -533,7 +534,7 @@ export function InspectorDrawer() {
                     </QBadge>{' '}
                     {chapterMatch && <strong>{chapterMatch.title}</strong>}
                     {chapterMatch ? ' · ' : ''}
-                    <strong>{t('canvas.pageNum', { page: w.page })}</strong> — “{w.snippet}”
+                    <strong>{t('canvas.pageNum', { page: w.page })}</strong>: “{w.snippet}”
                   </span>
                   <div className={styles.ribbonRow}>
                     {chapterMatch && (
@@ -604,7 +605,7 @@ export function InspectorDrawer() {
                     {img.effective_dpi ? `${Math.floor(img.effective_dpi)} DPI` : img.severity}
                   </QBadge>{' '}
                   <strong>{img.asset_id}</strong>{' '}
-                  {img.note ? `— ${img.note.replace(/\bwidth_percent\b/g, 'Width %')}` : ''}
+                  {img.note ? `· ${img.note.replace(/\bwidth_percent\b/g, 'Width %')}` : ''}
                 </span>
                 <QButton
                   variant="ghost"
@@ -705,7 +706,7 @@ export function InspectorDrawer() {
                       <span>
                         <strong>{title}</strong>{' '}
                         <span style={{ color: 'var(--q-ink-secondary)' }}>
-                          — {parts.length > 0 ? parts.join(' · ') : 'default'}
+                          · {parts.length > 0 ? parts.join(' · ') : 'default'}
                         </span>
                       </span>
                       <div className={styles.ribbonRow}>

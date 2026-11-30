@@ -1,3 +1,5 @@
+import { type RefObject, useEffect, useRef } from 'react';
+
 /**
  * Scrolls `target` into view inside its nearest explicitly scrollable ancestor (`auto` / `scroll`)
  * without ever scrolling `overflow: hidden` / `overflow: clip` shell containers or the viewport.
@@ -52,4 +54,17 @@ export function scrollElementIntoContainer(
     top: Math.max(0, Math.min(maxScroll, Math.round(nextTop))),
     behavior,
   });
+}
+
+/** Scrolls the referenced element into its scroller when `shown` flips from false to true. */
+export function useRevealScroll<T extends HTMLElement>(shown: boolean): RefObject<T | null> {
+  const ref = useRef<T | null>(null);
+  const wasShown = useRef(shown);
+  useEffect(() => {
+    if (shown && !wasShown.current && ref.current) {
+      scrollElementIntoContainer(ref.current, { behavior: 'smooth' });
+    }
+    wasShown.current = shown;
+  }, [shown]);
+  return ref;
 }

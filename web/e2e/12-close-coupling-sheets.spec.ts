@@ -397,8 +397,8 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(settings).toBeHidden();
     await expect(tour).toHaveAttribute('data-quire-tour-step', '1');
 
-    // Walk to the Save .quire step (10 of 11) with Next.
-    for (let step = 2; step <= 10; step++) {
+    // Walk to the Save .quire step (9 of 10) with Next.
+    for (let step = 2; step <= 9; step++) {
       await page.getByTestId('tour-next').click();
       await expect(tour).toHaveAttribute('data-quire-tour-step', String(step));
       await expect(page.locator('[data-testid^="tour-action-"]')).toHaveCount(0);
@@ -429,7 +429,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     }
     const archive = await readFile((await (await download).path())!);
     expect(archive.byteLength).toBeGreaterThan(200);
-    await expect(tour).toHaveAttribute('data-quire-tour-step', '11', { timeout: 10_000 });
+    await expect(tour).toHaveAttribute('data-quire-tour-step', '10', { timeout: 10_000 });
     await expect(page.getByTestId('tour-next')).toHaveText('Finish');
   });
 });

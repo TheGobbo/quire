@@ -33,6 +33,7 @@ export function CommandPalette() {
   const {
     commandPaletteOpen,
     setCommandPaletteOpen,
+    noteCommandPaletteSearch,
     structure,
     capabilities,
     setRibbonTab,
@@ -58,6 +59,7 @@ export function CommandPalette() {
   } = useStudioShallow((s) => ({
     commandPaletteOpen: s.commandPaletteOpen,
     setCommandPaletteOpen: s.setCommandPaletteOpen,
+    noteCommandPaletteSearch: s.noteCommandPaletteSearch,
     structure: s.structure,
     capabilities: s.capabilities,
     setRibbonTab: s.setRibbonTab,
@@ -147,14 +149,14 @@ export function CommandPalette() {
               ),
       },
       {
-        id: 'folios',
-        label: t('palette.cmd.folios.label'),
+        id: 'pageNumbers',
+        label: t('palette.cmd.pageNumbers.label'),
         group: gBookOptions,
-        hint: t('palette.cmd.folios.hint'),
+        hint: t('palette.cmd.pageNumbers.hint'),
         keywords: 'page numbers folio footer pagination corner',
         requiresBook: true,
         requiresCapability: 'can_typeset',
-        run: () => goBookOpt('[data-testid="select-folio-position"]', t('palette.cmd.folios.beacon')),
+        run: () => goBookOpt('[data-testid="select-page-number-position"]', t('palette.cmd.pageNumbers.beacon')),
       },
       {
         id: 'headers',
@@ -643,6 +645,7 @@ export function CommandPalette() {
           onChange={(e) => {
             setQuery(e.target.value);
             setActiveIdx(0);
+            if (e.target.value.trim()) noteCommandPaletteSearch();
           }}
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown') {

@@ -2,13 +2,7 @@ import { Toolbar, ToolbarGroup, ToolbarSeparator } from '@ui-sdk/react/toolbar';
 import React from 'react';
 import styles from './ui.module.css';
 
-/**
- * The ribbon body shared by every tab. One grammar for all of them (e2e/13-ribbon-layout.spec.ts
- * measures it): every group has the same height, so large commands share one icon row and one
- * label baseline and group labels share one baseline; command labels stay on one line; a group
- * holds at least two controls (only a tab's output command stands alone); separators keep the
- * same clear space on both sides; ribbon fields carry no title above them.
- */
+/** Shared ribbon toolbar; layout invariants are enforced by `e2e/13-ribbon-layout.spec.ts`. */
 export function QToolbar({
   children,
   ariaLabel,

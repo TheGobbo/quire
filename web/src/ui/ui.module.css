@@ -1,4 +1,4 @@
-/* Quire Q* Primitive Facade Styles — 100% semantic --q-* tokens & logical CSS properties */
+/* Quire Q* Primitive Facade Styles: 100% semantic --q-* tokens & logical CSS properties */
 
 /* Button */
 .btn {
@@ -11,6 +11,7 @@
   font-size: var(--q-text-sm);
   font-weight: 500;
   line-height: 1.2;
+  text-decoration: none;
   cursor: pointer;
   white-space: nowrap;
   user-select: none;
@@ -471,6 +472,22 @@
 .selectItem[data-disabled] {
   opacity: var(--q-disabled-opacity);
   cursor: not-allowed;
+}
+
+.selectGroup + .selectGroup,
+.selectItem + .selectGroup {
+  margin-block-start: 4px;
+  padding-block-start: 4px;
+  border-block-start: 1px solid var(--q-border-subtle);
+}
+
+.selectGroupLabel {
+  padding-block: 4px 2px;
+  padding-inline: 9px;
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  color: var(--q-ink-muted);
+  user-select: none;
 }
 
 /* Switch */
@@ -1033,6 +1050,52 @@
   background: var(--q-bg-chrome);
 }
 
+.lightboxBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgb(12 10 8 / 0.9);
+}
+
+.lightboxContent {
+  position: fixed;
+  inset: 0;
+  z-index: 130;
+  display: flex;
+  flex-direction: column;
+  color: var(--q-ink-primary);
+}
+
+.lightboxBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--q-bg-chrome);
+  border-block-end: 1px solid var(--q-border-subtle);
+}
+
+.lightboxTitle {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--q-text-sm);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lightboxBody {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: safe center;
+  justify-content: safe center;
+  padding: 24px;
+}
+
 .dialogTitle {
   margin: 0;
   font-size: var(--q-text-lg);
@@ -1049,6 +1112,7 @@
   flex: 1;
   min-height: 0;
   padding: 16px;
+  padding-block-end: 28px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;

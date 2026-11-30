@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::collect_error_causes;
 use crate::impose::ImpositionSpec;
 use crate::model::{
-    ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition, LayoutSpec, PageDirection,
+    ChapterHeadingStyle, ChapterStart, DropCapStyle, LayoutSpec, PageDirection, PageNumberPosition,
     Project, QUIRE_VERSION, SourceKind, TextDirection, TocConfig, TocStyle,
 };
 
@@ -79,7 +79,7 @@ pub struct LayoutDiagnosticSummary {
     pub hyphenate: bool,
     pub widow_orphan_control: bool,
     pub running_headers: bool,
-    pub folio_position: FolioPosition,
+    pub page_number_position: PageNumberPosition,
     pub has_scene_break_asset: bool,
     pub drop_cap_kind: String,
     pub chapter_override_count: usize,
@@ -114,7 +114,7 @@ impl From<&LayoutSpec> for LayoutDiagnosticSummary {
             hyphenate: l.hyphenate,
             widow_orphan_control: l.widow_orphan_control,
             running_headers: l.running_headers,
-            folio_position: l.folio_position,
+            page_number_position: l.page_number_position,
             has_scene_break_asset: l.scene_break_asset.is_some(),
             drop_cap_kind,
             chapter_override_count: l.chapter_overrides.len(),
@@ -134,7 +134,7 @@ pub struct VolumeDiagnosticSummary {
 }
 
 /// Privacy-safe project metadata summary for bug reports.
-/// Contains counts and allowlisted numeric/enum settings — ZERO book text, titles, or file paths.
+/// Contains counts and allowlisted numeric/enum settings (no book text, titles, or file paths).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectDiagnosticSummary {
     #[serde(default)]

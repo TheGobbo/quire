@@ -38,6 +38,7 @@
   max-height: 100%;
   overflow-y: auto;
   padding-inline-end: 4px;
+  padding-block-end: 28px;
 }
 
 .imageRailItem {
@@ -205,14 +206,16 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  flex: 0 1 auto;
   gap: 6px;
   min-height: 0;
   max-height: 74%;
+  max-width: 100%;
   transition: width 120ms ease;
 }
 
 .imageMockPlate .mockFigure {
-  max-height: 94%;
+  max-height: 88%;
 }
 
 .mockFigureHidden .imagePreviewImg {
@@ -222,6 +225,7 @@
 
 .imagePreviewImg {
   display: block;
+  flex: 0 1 auto;
   max-width: 100%;
   max-height: 100%;
   width: auto;
@@ -229,6 +233,7 @@
   min-height: 0;
   object-fit: contain;
   border-radius: 2px;
+  cursor: zoom-in;
 }
 
 .imagePreviewPlaceholder {
@@ -238,12 +243,14 @@
 }
 
 .mockCaption {
+  /* Fixed dark ink on light paper in both themes. */
+  max-width: 100%;
   font-family: var(--q-font-serif);
-  font-size: 0.65rem;
   font-style: italic;
-  color: #574e44;
+  color: #3b332b;
   text-align: center;
-  line-height: 1.25;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
   flex-shrink: 0;
 }
 
@@ -289,4 +296,33 @@
   font-size: var(--q-text-xs);
   font-weight: 600;
   color: var(--q-ink-secondary);
+}
+
+.captionRow {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.captionField {
+  flex: 1;
+  min-width: 0;
+}
+
+.captionReset {
+  align-self: flex-start;
+}
+
+.inspectImgFit {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.inspectImgActual {
+  display: block;
+  max-width: none;
+  max-height: none;
+  flex-shrink: 0;
 }

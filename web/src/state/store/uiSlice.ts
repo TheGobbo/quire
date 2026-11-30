@@ -50,6 +50,7 @@ export type UiSliceActions = Pick<
   | 'setPageDesignTarget'
   | 'setRightToolPanel'
   | 'setCommandPaletteOpen'
+  | 'noteCommandPaletteSearch'
   | 'pulseSpotlight'
   | 'clearSpotlight'
   | 'setSelectedImageAssetId'
@@ -236,7 +237,10 @@ export function createUiSlice(
     },
 
     setImposeOptionsOpen: (open: boolean) => {
-      set({ imposeOptionsOpen: open });
+      set((s) => ({
+        imposeOptionsOpen: open,
+        sawImposeOptions: open ? true : s.sawImposeOptions,
+      }));
       const s = get();
       if (!open && !s.signaturesDialogOpen) {
         if (rt.pendingPreviewRefresh) {
@@ -279,6 +283,9 @@ export function createUiSlice(
 
     setRightToolPanel: (panel: RightToolPanel) => set({ rightToolPanel: panel }),
     setCommandPaletteOpen: (open: boolean) => set({ commandPaletteOpen: open }),
+    noteCommandPaletteSearch: () => {
+      if (!get().sawCommandPaletteSearch) set({ sawCommandPaletteSearch: true });
+    },
 
     clearSpotlight: () => {
       if (rt.spotlightTimer !== null) {

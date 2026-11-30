@@ -112,7 +112,7 @@ export async function createQuireClient(explicitToken?: string): Promise<QuireCl
       if (err instanceof NativeAuthRequiredError || confirmedLocalNative) {
         throw err;
       }
-      // Not served by Local Native binary — proceed with Browser WASM mode.
+      // Not served by Local Native binary; proceed with Browser WASM mode.
     } finally {
       window.clearTimeout(timer);
     }

@@ -292,6 +292,98 @@ fn pg_boilerplate_section_title(tag: &str, e: &BytesStart<'_>) -> Option<&'stati
     }
 }
 
+/// `<figure>` or classic figure wrapper div (whole class tokens only).
+fn is_figure_container(tag: &str, e: &BytesStart<'_>) -> bool {
+    tag == "figure"
+        || (tag == "div"
+            && has_class_token(e, |t| {
+                matches!(
+                    t,
+                    "figure"
+                        | "fig"
+                        | "figcenter"
+                        | "figleft"
+                        | "figright"
+                        | "illustration"
+                        | "plate"
+                )
+            }))
+}
+
+/// `<figcaption>`, or an element with a `caption` / `figcaption` class inside a figure container.
+fn is_figure_caption(tag: &str, e: &BytesStart<'_>) -> bool {
+    tag == "figcaption" || has_class_token(e, |t| matches!(t, "caption" | "figcaption"))
+}
+
+fn has_class_token(e: &BytesStart<'_>, pred: impl Fn(&str) -> bool) -> bool {
+    attr_value(e, "class").is_some_and(|c| {
+        c.split_whitespace()
+            .any(|t| pred(t.to_ascii_lowercase().as_str()))
+    })
+}
+
+struct FigureState {
+    depth: usize,
+    section_count: usize,
+    first_block: usize,
+    caption: Option<FigureCaption>,
+}
+
+struct FigureCaption {
+    depth: usize,
+    first_block: usize,
+    end_block: Option<usize>,
+}
+
+/// Moves a closed figure's caption paragraphs into its single uncaptioned image.
+fn attach_figure_caption(blocks: &mut Vec<Block>, figure: &FigureState) {
+    let Some(FigureCaption {
+        first_block: cap_start,
+        end_block: Some(cap_end),
+        ..
+    }) = figure.caption
+    else {
+        return;
+    };
+    if !(figure.first_block <= cap_start && cap_start < cap_end && cap_end <= blocks.len()) {
+        return;
+    }
+    let caption_blocks = &blocks[cap_start..cap_end];
+    if !caption_blocks
+        .iter()
+        .all(|b| matches!(b, Block::Paragraph(_)))
+    {
+        return;
+    }
+    let text = collapse_ws(
+        &caption_blocks
+            .iter()
+            .map(Block::plain_text)
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
+    let mut images = blocks[figure.first_block..]
+        .iter()
+        .enumerate()
+        .filter(|(i, b)| {
+            matches!(b, Block::Image { .. })
+                && !(cap_start..cap_end).contains(&(figure.first_block + i))
+        })
+        .map(|(i, _)| figure.first_block + i);
+    let (Some(image_idx), None) = (images.next(), images.next()) else {
+        return;
+    };
+    if text.is_empty() {
+        return;
+    }
+    if let Some(Block::Image { caption, .. }) = blocks.get_mut(image_idx)
+        && caption.is_none()
+    {
+        *caption = Some(text);
+        blocks.drain(cap_start..cap_end);
+    }
+}
+
 fn is_skipped_tag(tag: &str) -> bool {
     matches!(
         tag,
@@ -398,6 +490,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     let mut link_depth: usize = 0;
     let mut in_blockquote = false;
     let mut quote_blocks: Vec<Block> = Vec::new();
+    let mut figure: Option<FigureState> = None;
 
     let mut in_list: Option<bool> = None;
     let mut list_items: Vec<Vec<Inline>> = Vec::new();
@@ -657,6 +750,47 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
 
                 if link_depth > 0 && !is_void {
                     link_depth += 1;
+                }
+
+                if let Some(fig) = figure.as_mut() {
+                    if !is_void {
+                        fig.depth += 1;
+                        if fig.caption.is_none() && is_figure_caption(&tag, &e) {
+                            flush_text_block(
+                                &mut active_heading,
+                                &mut active_para,
+                                &mut inlines,
+                                in_blockquote,
+                                &mut quote_blocks,
+                                &mut cur_blocks,
+                            );
+                            fig.caption = Some(FigureCaption {
+                                depth: fig.depth,
+                                first_block: cur_blocks.len(),
+                                end_block: None,
+                            });
+                        }
+                    }
+                } else if !is_void
+                    && !in_blockquote
+                    && in_list.is_none()
+                    && table_depth == 0
+                    && is_figure_container(&tag, &e)
+                {
+                    flush_text_block(
+                        &mut active_heading,
+                        &mut active_para,
+                        &mut inlines,
+                        in_blockquote,
+                        &mut quote_blocks,
+                        &mut cur_blocks,
+                    );
+                    figure = Some(FigureState {
+                        depth: 1,
+                        section_count: sections.len(),
+                        first_block: cur_blocks.len(),
+                        caption: None,
+                    });
                 }
 
                 match tag.as_str() {
@@ -1313,6 +1447,33 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     _ => {}
                 }
 
+                if let Some(fig) = figure.as_mut() {
+                    let closes_caption = fig
+                        .caption
+                        .as_ref()
+                        .is_some_and(|c| c.end_block.is_none() && c.depth == fig.depth);
+                    if closes_caption || fig.depth == 1 {
+                        flush_text_block(
+                            &mut active_heading,
+                            &mut active_para,
+                            &mut inlines,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut cur_blocks,
+                        );
+                    }
+                    if closes_caption && let Some(c) = fig.caption.as_mut() {
+                        c.end_block = Some(cur_blocks.len());
+                    }
+                    fig.depth -= 1;
+                    if fig.depth == 0 {
+                        if fig.section_count == sections.len() {
+                            attach_figure_caption(&mut cur_blocks, fig);
+                        }
+                        figure = None;
+                    }
+                }
+
                 if pg_boilerplate_depth > 0 {
                     pg_boilerplate_depth -= 1;
                     if pg_boilerplate_depth == 0 {
@@ -1860,5 +2021,92 @@ pub(crate) fn push_entity_ref(raw: &str, out: &mut String) {
         out.push_str(&resolved);
     } else {
         out.push(' ');
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+
+    /// Parses `body` as a chapter file next to a one-image archive and returns its blocks.
+    fn parse_body(body: &str) -> Vec<Block> {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            zw.start_file("OEBPS/img.svg", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zw.write_all(br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#)
+                .unwrap();
+            zw.finish().unwrap();
+        }
+        let mut archive = ZipArchive::new(Cursor::new(buf.into_inner())).unwrap();
+        let mut warnings = Vec::new();
+        let zip_index = ZipIndex::build(&archive, &mut warnings);
+        let xhtml = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body>{body}</body></html>"#
+        );
+        let (sections, _) = parse_xhtml_sections(
+            &xhtml,
+            "OEBPS/ch1.xhtml",
+            "OEBPS",
+            "Chapter 1",
+            None,
+            false,
+            &mut archive,
+            &zip_index,
+            &mut ZipBudget::new(),
+            &HashMap::new(),
+            &mut quire_core::model::AssetStore::default(),
+            &mut HashMap::new(),
+            &mut 0,
+            &mut HashMap::new(),
+            &mut warnings,
+        )
+        .unwrap();
+        sections.into_iter().flat_map(|s| s.blocks).collect()
+    }
+
+    fn image_caption(blocks: &[Block]) -> Option<&str> {
+        blocks.iter().find_map(|b| match b {
+            Block::Image { caption, .. } => Some(caption.as_deref()),
+            _ => None,
+        })?
+    }
+
+    #[test]
+    fn figcaption_becomes_the_image_caption() {
+        let blocks = parse_body(
+            r#"<p>Before.</p><figure><img src="img.svg" alt="Press"/><figcaption>Fig. 1. The <em>standing</em> press.</figcaption></figure><p>After.</p>"#,
+        );
+        assert_eq!(image_caption(&blocks), Some("Fig. 1. The standing press."));
+        assert_eq!(blocks.len(), 3, "caption must not stay a loose paragraph");
+        assert_eq!(blocks[2].plain_text(), "After.");
+    }
+
+    #[test]
+    fn gutenberg_figure_wrapper_caption_becomes_the_image_caption() {
+        let blocks = parse_body(
+            r#"<div class="figcenter" style="width: 300px;"><img src="img.svg" alt=""/><div class="caption"><p>FIG. 3.—Sewing frame.</p></div></div><p>Body text.</p>"#,
+        );
+        assert_eq!(image_caption(&blocks), Some("FIG. 3.—Sewing frame."));
+        assert_eq!(blocks.len(), 2, "caption must not stay a loose paragraph");
+    }
+
+    #[test]
+    fn chapter_div_keeps_its_prose() {
+        // A chapter wrapper is not a figure container, so its `.caption`-looking prose stays.
+        let blocks = parse_body(
+            r#"<div class="chapter"><img src="img.svg" alt=""/><p class="caption">A long opening paragraph.</p><p>More prose.</p></div>"#,
+        );
+        assert_eq!(image_caption(&blocks), None);
+        assert_eq!(blocks.len(), 3);
+
+        // A figure container with two images cannot tell which one the caption belongs to.
+        let blocks = parse_body(
+            r#"<div class="figure"><img src="img.svg" alt="a"/><img src="img.svg" alt="b"/><p class="caption">Plates I and II.</p></div>"#,
+        );
+        assert_eq!(image_caption(&blocks), None);
+        assert!(blocks.iter().any(|b| b.plain_text() == "Plates I and II."));
     }
 }

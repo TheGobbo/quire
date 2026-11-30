@@ -1,6 +1,6 @@
 {
   "id": "/studio",
-  "name": "Quire — Craft Bookbinding Studio",
+  "name": "Quire: Craft Bookbinding Studio",
   "short_name": "Quire",
   "description": "Local-first craft bookbinding studio for turning EPUBs and pre-typeset PDFs into imposed, print-ready Folio, Quarto, Octavo, and Sextodecimo signature PDFs.",
   "start_url": "/studio",

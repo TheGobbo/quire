@@ -7,14 +7,14 @@ use crate::edit::{
     delete_blocks, detect_boilerplate, edit_block_text, read_chapter, replace_text,
 };
 use crate::error::SessionError;
-use crate::images::{ImageDiagnostic, inspect_image_with_caption};
+use crate::images::{ImageDiagnostic, collect_source_captions, inspect_image_with_caption};
 use crate::impose::{
     compute_imposition_summary, imposition_plan_warnings, plan_signatures_for_document,
 };
 use crate::model::{
-    AssetId, Block, ImagePlacement, ImageSpec, ImageSpecPatch, NodeId, NodeKind, PageDirection,
-    ProjectSource, QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection,
-    is_cjk_traditionally_vertical_language, is_rtl_language, is_short_figure_caption,
+    AssetId, ImageSpec, ImageSpecPatch, NodeId, NodeKind, PageDirection, ProjectSource,
+    QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection,
+    is_cjk_traditionally_vertical_language, is_rtl_language,
 };
 use crate::structure::{
     PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, estimate_volume_metrics,
@@ -109,7 +109,7 @@ impl QuireSession {
                     && any_vol_is_ltr_cjk
                 {
                     warnings.push(format!(
-                        "book language '{eff_lang}' has no OPF page-progression-direction or vertical CSS; defaulting to horizontal left-bound (LTR) layout — set page_direction: 'rtl' if you prefer right-bound pages"
+                        "book language '{eff_lang}' has no OPF page-progression-direction or vertical CSS; defaulting to horizontal left-bound (LTR) layout; set page_direction: 'rtl' if you prefer right-bound pages"
                     ));
                 }
 
@@ -611,7 +611,8 @@ impl QuireSession {
         let work = project
             .work()
             .ok_or(SessionError::UnsupportedForPdf("read_chapter"))?;
-        read_chapter(work, node_id, offset, limit).ok_or(SessionError::NodeNotFound(node_id.0))
+        read_chapter(work, &project.image_overrides, node_id, offset, limit)
+            .ok_or(SessionError::NodeNotFound(node_id.0))
     }
 
     pub fn edit_block(
@@ -847,68 +848,29 @@ impl QuireSession {
             return Ok(Vec::new());
         }
 
-        // Track whether each image renders with an inline or paired figure caption so the
-        // inline height budget matches `compile_book` identically.
-        let mut has_caption_by_id: HashMap<AssetId, bool> = HashMap::new();
-        fn collect_captions(
-            blocks: &[Block],
-            overrides: &BTreeMap<AssetId, ImageSpec>,
-            out: &mut HashMap<AssetId, bool>,
-        ) {
-            for (bi, block) in blocks.iter().enumerate() {
-                match block {
-                    Block::Image {
-                        asset_id, caption, ..
-                    } => {
-                        let spec = overrides.get(asset_id);
-                        let hidden = spec.is_some_and(|s| s.placement == ImagePlacement::Hidden);
-                        let has_inline_cap =
-                            caption.as_deref().is_some_and(|c| !c.trim().is_empty());
-                        let has_ov_cap = spec
-                            .and_then(|s| s.caption_override.as_deref())
-                            .is_some_and(|c| !c.trim().is_empty());
-                        let has_paired_cap = !hidden
-                            && !has_inline_cap
-                            && !has_ov_cap
-                            && blocks.get(bi + 1).is_some_and(|next| {
-                                matches!(next, Block::Paragraph(_))
-                                    && is_short_figure_caption(&next.plain_text())
-                            });
-                        if has_inline_cap || has_ov_cap || has_paired_cap {
-                            out.insert(asset_id.clone(), true);
-                        }
-                    }
-                    Block::BlockQuote(inner) => collect_captions(inner, overrides, out),
-                    _ => {}
-                }
-            }
-        }
         let Some(work) = project.work() else {
             return Ok(Vec::new());
         };
         let expanded = work
             .expand_node_ids(&vol.node_ids)
             .unwrap_or_else(|_| vol.node_ids.clone());
+        let mut source_captions = BTreeMap::new();
         for nid in expanded {
             if let Some(node) = work.find_node(nid) {
-                collect_captions(
-                    &node.blocks,
-                    &project.image_overrides,
-                    &mut has_caption_by_id,
-                );
+                collect_source_captions(&node.blocks, &mut source_captions);
             }
         }
 
         let mut out = Vec::with_capacity(work.assets.len());
         for (id, asset) in &work.assets.items {
             let spec = project.image_overrides.get(id).cloned().unwrap_or_default();
-            let block_has_caption = has_caption_by_id.get(id).copied().unwrap_or(false);
+            let source_caption = source_captions.get(id).cloned().flatten();
             out.push(inspect_image_with_caption(
                 id,
                 asset,
                 &spec,
                 &vol.layout,
-                block_has_caption,
+                source_caption,
             ));
         }
         Ok(out)

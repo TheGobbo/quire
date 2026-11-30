@@ -13,11 +13,19 @@ import { type MessageKey, useI18n } from '@/i18n';
 import {
   type CanvasViewMode,
   TUTORIAL_STEP_COUNT,
+  useStudioSelector,
   useStudioShallow,
 } from '@/state/studioStore';
 import { dialogExitButton, QBadge, QButton, QDialog, useTopLayer } from '@/ui';
 import styles from './GuidedTour.module.css';
-import { computeLayout, type DialogBounds, sameLayout, type TourLayout } from './tourLayout';
+import {
+  type Box,
+  computeLayout,
+  type DialogBounds,
+  ringAround,
+  sameLayout,
+  type TourLayout,
+} from './tourLayout';
 import {
   CELEBRATE_MS,
   DIALOG_BODIES,
@@ -33,8 +41,8 @@ import {
 
 export { TOUR_STEP_TITLES };
 
-/** The topmost visible modal dialog, with its header and footer edges. */
-function openDialogBounds(): DialogBounds | null {
+/** Topmost visible modal dialog and its anchor control (step target inside it, else exit button). */
+function openDialogBounds(target: Element | null): DialogBounds | null {
   const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]');
   for (let i = dialogs.length - 1; i >= 0; i -= 1) {
     const el = dialogs[i];
@@ -42,12 +50,14 @@ function openDialogBounds(): DialogBounds | null {
     if (rect.width <= 0 || rect.height <= 0) continue;
     const header = el.firstElementChild?.getBoundingClientRect();
     const footer = el.children.length >= 3 ? el.lastElementChild?.getBoundingClientRect() : undefined;
-    const exit = dialogExitButton(el)?.getBoundingClientRect();
+    const anchor = (
+      target && el.contains(target) ? target : dialogExitButton(el)
+    )?.getBoundingClientRect();
     return {
       rect,
       headerBottom: header ? header.bottom : rect.top,
       footerTop: footer ? footer.top : rect.bottom,
-      exit: exit && exit.width > 0 && exit.height > 0 ? exit : null,
+      anchor: anchor && anchor.width > 0 && anchor.height > 0 ? anchor : null,
     };
   }
   return null;
@@ -63,6 +73,76 @@ function openRibbonPanelBottom(): number | null {
   return null;
 }
 
+const FINISH_BURST_MS = 900;
+
+interface FinishBurst {
+  x: number;
+  y: number;
+  id: number;
+}
+
+const FINISH_FLECKS = [
+  { dx: -72, dy: -58, rot: -155, delay: 0, w: 6, h: 10, color: '#dfb046' },
+  { dx: -34, dy: -82, rot: 120, delay: 20, w: 5, h: 9, color: '#cf4e3c' },
+  { dx: 14, dy: -86, rot: -95, delay: 10, w: 7, h: 6, color: '#dfb046' },
+  { dx: 62, dy: -66, rot: 165, delay: 35, w: 5, h: 10, color: '#3b966b' },
+  { dx: 86, dy: -20, rot: -130, delay: 15, w: 6, h: 8, color: '#cf4e3c' },
+  { dx: 74, dy: 30, rot: 105, delay: 45, w: 5, h: 9, color: '#dfb046' },
+  { dx: 28, dy: 54, rot: -170, delay: 25, w: 6, h: 6, color: '#f3dfb0' },
+  { dx: -26, dy: 52, rot: 140, delay: 10, w: 5, h: 10, color: '#3b966b' },
+  { dx: -78, dy: 22, rot: -105, delay: 40, w: 7, h: 6, color: '#cf4e3c' },
+  { dx: -86, dy: -18, rot: 150, delay: 30, w: 5, h: 9, color: '#f3dfb0' },
+  { dx: -12, dy: -54, rot: 80, delay: 55, w: 5, h: 8, color: '#dfb046' },
+  { dx: 42, dy: -40, rot: -115, delay: 50, w: 6, h: 7, color: '#cf4e3c' },
+  { dx: -52, dy: -22, rot: 95, delay: 40, w: 5, h: 7, color: '#3b966b' },
+  { dx: 50, dy: 6, rot: -85, delay: 20, w: 6, h: 8, color: '#dfb046' },
+] as const;
+
+function TourFinishBurst({ burst }: { burst: FinishBurst }) {
+  const burstRef = useRef<HTMLDivElement | null>(null);
+  useTopLayer(burstRef, true, 1);
+
+  if (typeof document === 'undefined') return null;
+  return createPortal(
+    <div
+      ref={burstRef}
+      key={burst.id}
+      className={styles.tourLayer}
+      data-q-persistent-overlay=""
+      aria-hidden="true"
+    >
+      <div
+        className={styles.tourBurst}
+        style={{ top: burst.y, left: burst.x }}
+        data-testid="tour-finish-burst"
+      >
+        {FINISH_FLECKS.map((f, i) => (
+          <span
+            key={i}
+            className={styles.tourFleck}
+            style={{
+              width: f.w,
+              height: f.h,
+              background: f.color,
+              ['--dx' as string]: `${f.dx}px`,
+              ['--dy' as string]: `${f.dy}px`,
+              ['--rot' as string]: `${f.rot}deg`,
+              animationDelay: `${f.delay}ms`,
+            }}
+          />
+        ))}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+function sameBox(a: Box | null, b: Box | null): boolean {
+  return a === null
+    ? b === null
+    : b !== null && a.top === b.top && a.left === b.left && a.width === b.width && a.height === b.height;
+}
+
 /**
  * Event-driven layout tracker for the Guided Tour: re-measures only on DOM mutations,
  * target/card/viewport resizes, scrolls, or transitions (coalesced into one animation frame),
@@ -70,19 +150,23 @@ function openRibbonPanelBottom(): number | null {
  */
 function useTourLayout(
   selectorsKey: string,
+  infoSelector: string | null,
   layerRef: RefObject<HTMLElement | null>,
   cardRef: RefObject<HTMLElement | null>,
   frozen: boolean,
   setFlags: Dispatch<SetStateAction<DomFlags>>,
-) {
+): { layout: TourLayout | null; infoRing: Box | null } {
   const [layout, setLayout] = useState<TourLayout | null>(null);
+  const [infoRing, setInfoRing] = useState<Box | null>(null);
   if (!selectorsKey && layout !== null) setLayout(null);
+  if ((!selectorsKey || !infoSelector) && infoRing !== null) setInfoRing(null);
 
   useEffect(() => {
     if (!selectorsKey || frozen) return;
     const selectors = selectorsKey.split('\n').filter(Boolean);
     let frame = 0;
     let last: TourLayout | null = null;
+    let lastInfo: Box | null = null;
     let lastFlags: DomFlags | null = null;
     let observedTarget: Element | null = null;
 
@@ -107,8 +191,9 @@ function useTourLayout(
         observedTarget = targetEl;
       }
 
+      const viewport = { width: window.innerWidth, height: window.innerHeight };
       const card = cardRef.current;
-      const dialog = openDialogBounds();
+      const dialog = openDialogBounds(targetEl);
       const rightPanelRect =
         document
           .querySelector('[data-testid="smart-typography-dialog"], [data-testid="find-replace-dialog"]')
@@ -127,12 +212,24 @@ function useTourLayout(
         card?.offsetHeight ?? 160,
         dialog,
         rightPanelRect && rightPanelRect.width > 0 ? rightPanelRect : null,
-        { width: window.innerWidth, height: window.innerHeight },
+        viewport,
         openRibbonPanelBottom(),
       );
       if (!sameLayout(last, next)) {
         last = next;
         setLayout(next);
+      }
+
+      let nextInfo: Box | null = null;
+      if (infoSelector && !dialog) {
+        const infoRect = document.querySelector(infoSelector)?.getBoundingClientRect();
+        if (infoRect && infoRect.width > 0 && infoRect.height > 0) {
+          nextInfo = ringAround(infoRect, viewport);
+        }
+      }
+      if (!sameBox(lastInfo, nextInfo)) {
+        lastInfo = nextInfo;
+        setInfoRing(nextInfo);
       }
     };
 
@@ -188,16 +285,30 @@ function useTourLayout(
       document.removeEventListener('transitioncancel', schedule, true);
       document.removeEventListener('animationend', schedule, true);
     };
-  }, [selectorsKey, layerRef, cardRef, frozen, setFlags]);
-  return layout;
+  }, [selectorsKey, infoSelector, layerRef, cardRef, frozen, setFlags]);
+  return { layout, infoRing };
 }
 
-/**
- * Guided Tour: promotes into the browser's Top Layer above modal backdrops (never blurred),
- * rings only the exact control for the current step, and, while a dialog is open, rings and
- * points at that dialog's exit button from beside it, never over its title bar.
- */
+/** Top-layer guided tour overlay; keeps finish burst alive after the tour closes. */
 export function GuidedTour() {
+  const tourActive = useStudioSelector((s) => s.tourStep !== null && s.structure !== null);
+  const [finishBurst, setFinishBurst] = useState<FinishBurst | null>(null);
+
+  useEffect(() => {
+    if (!finishBurst) return;
+    const id = window.setTimeout(() => setFinishBurst(null), FINISH_BURST_MS);
+    return () => window.clearTimeout(id);
+  }, [finishBurst]);
+
+  return (
+    <>
+      {tourActive && <GuidedTourOverlay onFinishBurst={setFinishBurst} />}
+      {finishBurst && <TourFinishBurst burst={finishBurst} />}
+    </>
+  );
+}
+
+function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burst: FinishBurst) => void }) {
   const { t } = useI18n();
   const studio = useStudioShallow((s) => ({
     tourStep: s.tourStep,
@@ -223,8 +334,12 @@ export function GuidedTour() {
     setInspectorTab: s.setInspectorTab,
     imagesModalOpen: s.imagesModalOpen,
     imposedOutput: s.imposedOutput,
+    imposeOptionsOpen: s.imposeOptionsOpen,
+    sawImposeOptions: s.sawImposeOptions,
     signaturesDialogOpen: s.signaturesDialogOpen,
     exportedArchiveCount: s.exportedArchiveCount,
+    commandPaletteOpen: s.commandPaletteOpen,
+    sawCommandPaletteSearch: s.sawCommandPaletteSearch,
     switchCanvasView: s.switchCanvasView,
     setRibbonTab: s.setRibbonTab,
     setCanvasView: s.setCanvasView,
@@ -259,6 +374,7 @@ export function GuidedTour() {
 
   const [sawImages, setSawImages] = useState(false);
   const [sawSignaturesMap, setSawSignaturesMap] = useState(false);
+  const [sawInspector, setSawInspector] = useState(false);
   const [seenViews, setSeenViews] = useState<ReadonlySet<CanvasViewMode>>(() => new Set());
   const [markerRemoved, setMarkerRemoved] = useState(false);
 
@@ -266,6 +382,7 @@ export function GuidedTour() {
     const id = window.setTimeout(() => {
       setSawImages(false);
       setSawSignaturesMap(false);
+      setSawInspector(false);
       setSeenViews(new Set());
       setMarkerRemoved(false);
     }, 0);
@@ -306,9 +423,16 @@ export function GuidedTour() {
   }, [active, stepIndex, canvasView, seenViews]);
 
   useEffect(() => {
+    if (active && stepIndex === STEP.statusAndHealth && inspectorOpen && !sawInspector) {
+      const id = window.setTimeout(() => setSawInspector(true), 0);
+      return () => window.clearTimeout(id);
+    }
+  }, [active, stepIndex, inspectorOpen, sawInspector]);
+
+  useEffect(() => {
     if (
       active &&
-      stepIndex === STEP.inspector &&
+      stepIndex === STEP.statusAndHealth &&
       inspectorOpen &&
       (diagnostics?.image_warnings.length ?? 0) > 0
     ) {
@@ -322,6 +446,7 @@ export function GuidedTour() {
     markerRemoved,
     sawImages,
     sawSignaturesMap,
+    sawInspector,
     seenViews,
     ...domFlags,
   });
@@ -343,7 +468,15 @@ export function GuidedTour() {
     Boolean(resolved.autoAdvance);
 
   const selectorsKey = active ? resolved.selectors.join('\n') || '__corner__' : '';
-  const layout = useTourLayout(selectorsKey, layerRef, cardRef, celebrating, setDomFlags);
+  const infoSelector = active ? (resolved.infoSelector ?? null) : null;
+  const { layout, infoRing: rawInfoRing } = useTourLayout(
+    selectorsKey,
+    infoSelector,
+    layerRef,
+    cardRef,
+    celebrating,
+    setDomFlags,
+  );
   const body: MessageKey =
     domFlags.dialogOpen && !DIALOG_BODIES.has(resolved.body) && !celebrating
       ? 'tour.dialogOpen'
@@ -383,9 +516,23 @@ export function GuidedTour() {
 
   if (!active || tourStep === null || typeof document === 'undefined') return null;
   const ring = celebrating ? null : (layout?.ring ?? null);
+  const infoRing = celebrating ? null : rawInfoRing;
 
   return createPortal(
     <div ref={layerRef} className={styles.tourLayer} data-q-persistent-overlay="">
+      {infoRing && (
+        <div
+          className={styles.tourInfoBeacon}
+          style={{
+            top: infoRing.top,
+            left: infoRing.left,
+            width: infoRing.width,
+            height: infoRing.height,
+          }}
+          data-testid="tour-info-beacon"
+          aria-hidden="true"
+        />
+      )}
       {ring && (
         <div
           className={styles.tourBeacon}
@@ -431,7 +578,7 @@ export function GuidedTour() {
               />
             ))}
           </span>
-          {resolved.done && !resolved.informational && (
+          {resolved.done && (
             <QBadge tone="ok" className={styles.tourDoneBadge} testId="tour-done-badge">
               <Check size={11} strokeWidth={3} aria-hidden="true" />
               {t('tour.doneBadge')}
@@ -490,6 +637,22 @@ export function GuidedTour() {
             testId="tour-next"
             onClick={() => {
               if (isLast) {
+                const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+                const origin = (
+                  cardRef.current?.querySelector('[data-testid="tour-next"]') ?? cardRef.current
+                )?.getBoundingClientRect();
+                if (!reduced && origin && origin.width > 0) {
+                  const pad = 96;
+                  onFinishBurst({
+                    x: Math.round(
+                      Math.min(Math.max(pad, origin.left + origin.width / 2), window.innerWidth - pad),
+                    ),
+                    y: Math.round(
+                      Math.min(Math.max(pad, origin.top + origin.height / 2), window.innerHeight - pad),
+                    ),
+                    id: Date.now(),
+                  });
+                }
                 setTourStep(null);
                 pushToast('ok', t('tour.done'));
               } else {

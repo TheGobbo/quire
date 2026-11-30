@@ -5,6 +5,7 @@
          (vite.config.ts) fills every data-i18n element and attribute, once per locale. -->
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script src="/theme-init.js"></script>
     <title data-i18n="meta.title"></title>
     <meta name="description" data-i18n-attr="content:meta.description" />
     <link rel="canonical" href="https://quire.magician.party/" />
@@ -166,15 +167,23 @@
         --moon: block;
         --sun: none;
       }
-      /* The theme button is a checkbox with no script behind it: checked means "the opposite of
-         the system setting". It lasts for the visit and is not shared with the Studio. */
+      /* theme-init.js sets data-theme before paint; :not([data-theme]) is the no-JS fallback. */
+      :root[data-theme='light'] {
+        color-scheme: light;
+      }
+      :root[data-theme='dark'] {
+        color-scheme: dark;
+        --shot-filter: var(--dim);
+        --moon: none;
+        --sun: block;
+      }
       @media (prefers-color-scheme: dark) {
-        :root {
+        :root:not([data-theme]) {
           --shot-filter: var(--dim);
           --moon: none;
           --sun: block;
         }
-        :root:has(#theme:checked) {
+        :root:not([data-theme]):has(#theme:checked) {
           color-scheme: light;
           --shot-filter: none;
           --moon: block;
@@ -182,7 +191,7 @@
         }
       }
       @media (prefers-color-scheme: light) {
-        :root:has(#theme:checked) {
+        :root:not([data-theme]):has(#theme:checked) {
           color-scheme: dark;
           --shot-filter: var(--dim);
           --moon: none;
@@ -1201,7 +1210,7 @@
         </a>
         <div class="masthead-cta">
           <label class="theme" data-i18n-attr="title:nav.themeTitle">
-            <input type="checkbox" id="theme" data-i18n-attr="aria-label:nav.themeAria" />
+            <input type="checkbox" id="theme" autocomplete="off" data-i18n-attr="aria-label:nav.themeAria" />
             <svg class="moon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M20 14.4A8.2 8.2 0 0 1 9.6 4 8.2 8.2 0 1 0 20 14.4Z" />
             </svg>
@@ -1374,8 +1383,7 @@
               <span data-i18n="faq.a5Lead"></span>
               <a href="%QUIRE_REPO_URL%/issues/new/choose" rel="noopener" data-i18n="faq.a5Issue"></a>
               <span data-i18n="faq.a5Middle"></span>
-              <a href="%QUIRE_REPO_URL%" rel="noopener" data-i18n="footer.github"></a>
-              <span data-i18n="faq.a5Tail"></span>
+              <a href="%QUIRE_REPO_URL%" rel="noopener" data-i18n="footer.github"></a><span data-i18n="faq.a5Tail"></span>
             </p>
           </details>
         </div>

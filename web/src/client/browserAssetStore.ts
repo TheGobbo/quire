@@ -1,7 +1,7 @@
 /**
  * Best-effort Browser Mode asset persistence (IndexedDB) for user-uploaded fonts,
  * woodcut initials, and scene-break ornaments so they survive reloads and can be
- * uploaded before opening a book or removed later — matching Local Native Mode.
+ * uploaded before opening a book or removed later, matching Local Native Mode.
  */
 
 const DB_NAME = 'quire-browser-assets';

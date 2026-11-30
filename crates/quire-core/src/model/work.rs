@@ -611,6 +611,45 @@ pub fn is_auto_excluded_boilerplate(node: &LiteraryNode) -> bool {
     false
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Caption<'a> {
+    Text(&'a str),
+    /// Short figure-caption paragraph directly following the image ("Fig. 3. …").
+    Paired(&'a [Inline]),
+}
+
+impl Caption<'_> {
+    pub fn plain_text(&self) -> String {
+        match self {
+            Caption::Text(s) => s.trim().to_string(),
+            Caption::Paired(inlines) => {
+                let mut buf = String::new();
+                for i in *inlines {
+                    i.plain_text(&mut buf);
+                }
+                buf.trim().to_string()
+            }
+        }
+    }
+}
+
+/// Returns the source caption of the image block at `blocks[idx]`: its own non-blank `caption`,
+/// else a following paragraph that `is_short_figure_caption` accepts. `None` for any other block.
+pub fn image_source_caption(blocks: &[Block], idx: usize) -> Option<Caption<'_>> {
+    let Some(Block::Image { caption, .. }) = blocks.get(idx) else {
+        return None;
+    };
+    if let Some(c) = caption.as_deref().filter(|c| !c.trim().is_empty()) {
+        return Some(Caption::Text(c));
+    }
+    match blocks.get(idx + 1) {
+        Some(next @ Block::Paragraph(inlines)) if is_short_figure_caption(&next.plain_text()) => {
+            Some(Caption::Paired(inlines))
+        }
+        _ => None,
+    }
+}
+
 pub fn is_short_figure_caption(plain: &str) -> bool {
     let trimmed = plain.trim();
     if trimmed.is_empty() || trimmed.split_whitespace().count() > 35 {

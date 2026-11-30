@@ -15,15 +15,16 @@ pub use imposition::{
 };
 pub(crate) use layout::deserialize_double_option;
 pub use layout::{
-    ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, FolioPosition,
-    ImagePlacement, ImageSpec, ImageSpecPatch, LayoutSpec, PageDirection, SourceWritingMode,
+    ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, ImagePlacement, ImageSpec,
+    ImageSpecPatch, LayoutSpec, PageDirection, PageNumberPosition, SourceWritingMode,
     TextDirection, TocConfig, TocStyle, validate_text_field,
 };
 pub(crate) use work::is_cover_title;
 pub use work::{
-    Asset, AssetId, AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Work, WorkMetadata,
-    count_script_words, is_auto_excluded_boilerplate, is_cjk_traditionally_vertical_language,
-    is_rtl_language, is_short_figure_caption, primary_lang_subtag,
+    Asset, AssetId, AssetStore, Block, Caption, Inline, LiteraryNode, NodeId, NodeKind, Work,
+    WorkMetadata, count_script_words, image_source_caption, is_auto_excluded_boilerplate,
+    is_cjk_traditionally_vertical_language, is_rtl_language, is_short_figure_caption,
+    primary_lang_subtag,
 };
 
 /// ISO CalVer display version (`YYYY.MM.DD` or `YYYY.MM.DD.N`), derived by `build.rs` from the
@@ -33,7 +34,7 @@ pub const QUIRE_VERSION: &str = env!("QUIRE_CALVER");
 /// Default uncoated 80gsm book paper leaf caliper in millimeters (~0.105 mm per leaf).
 pub const DEFAULT_PAPER_CALIPER_MM: f64 = 0.105;
 
-/// One physical bindable volume — strictly decoupled from the literary hierarchy.
+/// One physical bindable volume, decoupled from the literary hierarchy.
 /// Can span any chosen subset of literary nodes (including splitting inside a literary volume).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PhysicalBook {

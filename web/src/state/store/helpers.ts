@@ -18,7 +18,7 @@ import type { StorageLike } from './types';
 export const TUTORIAL_BOOK_URL = '/samples/little-gingerbread-man.epub';
 export const TUTORIAL_BOOK_COVER_URL = '/samples/little-gingerbread-man-cover.jpg';
 /** Must match the STEP table in features/panels/tourSteps.ts. */
-export const TUTORIAL_STEP_COUNT = 11;
+export const TUTORIAL_STEP_COUNT = 10;
 /** Problems kept in the in-memory Diagnostics log. */
 export const MAX_PROBLEMS = 50;
 /** Mirrors the engine's MAX_UNDO_DEPTH so locally tracked undo depth never overshoots it. */
@@ -416,7 +416,7 @@ export function applyOptimisticTypography(
     nextLayout.widow_orphan_control = patch.widow_orphan_control;
   }
   if (patch.running_headers !== undefined) nextLayout.running_headers = patch.running_headers;
-  if (patch.folio_position !== undefined) nextLayout.folio_position = patch.folio_position;
+  if (patch.page_number_position !== undefined) nextLayout.page_number_position = patch.page_number_position;
   if (patch.include_toc !== undefined) nextToc.enabled = patch.include_toc;
   if (patch.toc) {
     if (patch.toc.enabled !== undefined) nextToc.enabled = patch.toc.enabled;

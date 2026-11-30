@@ -40,7 +40,7 @@ describe('tourLayout', () => {
     const dialogRect = rect(383, 180, 600, 480);
     const saveBtn = rect(880, 610, 80, 32);
     const layout = dockToDialog(
-      { rect: dialogRect, headerBottom: 230, footerTop: 600, exit: saveBtn },
+      { rect: dialogRect, headerBottom: 230, footerTop: 600, anchor: saveBtn },
       312,
       160,
       VIEWPORT,

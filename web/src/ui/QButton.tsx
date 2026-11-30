@@ -2,14 +2,7 @@ import { Button } from '@ui-sdk/react/button';
 import React from 'react';
 import styles from './ui.module.css';
 
-/**
- * `ribbon` is a large stacked ribbon command (icon over a one-line label, centred in the ribbon
- * body; the button is as wide as its label); `ribbonPrimary` is the same shape in accent fill.
- *
- * Accent rule: `ribbonPrimary` marks the one action that produces a tab's output (Compile Book,
- * Download PDF). It is always on, whatever the book state; when the action cannot run it is
- * disabled and dims like any other button. Steps on the way (Impose Sheets) stay `ribbon`.
- */
+/** `ribbonPrimary` is reserved for a tab's single output action (Compile Book, Download PDF). */
 export type QButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'ribbon' | 'ribbonPrimary';
 export type QButtonSize = 'xs' | 'sm' | 'md';
 
@@ -28,6 +21,7 @@ export interface QButtonProps {
   /** Hide the text label below 1366px wide; pass `ariaLabel` so the name survives. */
   collapseLabel?: boolean;
   type?: 'button' | 'submit' | 'reset';
+  href?: string;
   title?: string;
   ariaLabel?: string;
   testId?: string;
@@ -47,6 +41,7 @@ export function QButton({
   busy = false,
   collapseLabel = false,
   type = 'button',
+  href,
   title,
   ariaLabel,
   testId,
@@ -73,7 +68,8 @@ export function QButton({
   // same node, so it keeps keyboard focus and its tip suppression (aria-disabled, still hoverable).
   return (
     <Button
-      type={type}
+      type={href ? undefined : type}
+      render={href ? <a href={href} /> : undefined}
       disabled={isDisabled}
       focusableWhenDisabled
       aria-busy={busy ? true : undefined}

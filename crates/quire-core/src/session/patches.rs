@@ -10,9 +10,9 @@ use crate::impose::{
     SignaturePlan, SourceRotation,
 };
 use crate::model::{
-    AssetId, ChapterHeadingStyle, ChapterStart, DropCapStyle, FolioPosition, LayoutSpec, NodeId,
-    NodeKind, PageDirection, PdfSourceInfo, ProjectCapabilities, SourceKind, SourceWritingMode,
-    TextDirection, TocConfig, TocStyle,
+    AssetId, ChapterHeadingStyle, ChapterStart, DropCapStyle, LayoutSpec, NodeId, NodeKind,
+    PageDirection, PageNumberPosition, PdfSourceInfo, ProjectCapabilities, SourceKind,
+    SourceWritingMode, TextDirection, TocConfig, TocStyle,
 };
 use crate::structure::VolumeEstimate;
 
@@ -178,7 +178,7 @@ pub struct TypographyPatch {
     pub hyphenate: Option<bool>,
     pub widow_orphan_control: Option<bool>,
     pub running_headers: Option<bool>,
-    pub folio_position: Option<FolioPosition>,
+    pub page_number_position: Option<PageNumberPosition>,
     /// Shorthand for `toc.enabled`.
     pub include_toc: Option<bool>,
     /// Full TOC customization (`enabled`, `title`, `style`, `depth`).

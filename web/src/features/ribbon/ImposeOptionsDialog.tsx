@@ -18,7 +18,7 @@ import type {
 } from '@/client/types';
 import { type I18nContextValue, useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
-import { QButton, QDialog, QInput, QNumberInput, QSelect, QSwitch } from '@/ui';
+import { QButton, QDialog, QInput, QNumberInput, QSelect, QSwitch, useRevealScroll } from '@/ui';
 import styles from '@/components/studio.module.css';
 import {
   ImposePreview,
@@ -307,6 +307,7 @@ function ImposeOptionsBody({
   const summary = preview?.summary ?? fallbackSummary;
   const duplexMode = imp.duplex_mode ?? 'duplex';
   const sewing = { ...DEFAULT_SEWING, ...imp.sewing_marks };
+  const sewingFieldsRef = useRevealScroll<HTMLDivElement>(sewing.mode !== 'none');
   const totalSheets = sheetsPerSig.reduce((a, b) => a + b, 0) || 1;
   const maxSheets = Math.max(1, ...sheetsPerSig);
 
@@ -378,8 +379,7 @@ function ImposeOptionsBody({
           </div>
         )}
 
-        {/* Signatures → Signatures preview */}
-        <div>
+        <div className={styles.bookOptSection}>
           <div className={styles.optSectionTitle}>{t('impose.section.signatures')}</div>
           <div className={styles.formGrid}>
             <QSelect<SigPresetId>
@@ -756,7 +756,7 @@ function ImposeOptionsBody({
             )}
           </div>
           {sewing.mode !== 'none' && (
-            <div className={styles.formGrid3}>
+            <div ref={sewingFieldsRef} className={styles.formGrid3}>
               <QNumberInput
                 label={t('impose.sewingStations')}
                 ariaLabel={t('impose.sewingStations')}

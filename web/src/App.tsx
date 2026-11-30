@@ -196,7 +196,6 @@ function StudioOverlays() {
     exportPreflightOpen,
     tutorialConfirmOpen,
     pendingReplaceOpen,
-    tourActive,
     spotlightActive,
     toasts,
     dismissToast,
@@ -213,7 +212,6 @@ function StudioOverlays() {
     exportPreflightOpen: s.exportPreflight !== null,
     tutorialConfirmOpen: s.tutorialConfirmOpen,
     pendingReplaceOpen: s.pendingReplace !== null,
-    tourActive: s.tourStep !== null,
     spotlightActive: s.spotlight !== null,
     toasts: s.toasts,
     dismissToast: s.dismissToast,
@@ -244,7 +242,7 @@ function StudioOverlays() {
       {exportPreflightOpen && <ExportPreflightDialog />}
       {tutorialConfirmOpen && <TutorialConfirmDialog />}
       {pendingReplaceOpen && <ReplaceBookConfirmDialog />}
-      {tourActive && <GuidedTour />}
+      <GuidedTour />
       {spotlightActive && <SpotlightLayer />}
       <HoverTipLayer />
       <QToastStack toasts={toasts} onDismiss={dismissToast} />

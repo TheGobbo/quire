@@ -1,4 +1,4 @@
-/* Quire Studio Layout — Bindery / Editorial Craft Flavour (CSS Logical Properties) */
+/* Quire Studio Layout: Bindery / Editorial Craft Flavour (CSS Logical Properties) */
 
 .studioShell {
   position: fixed;
@@ -67,7 +67,6 @@
   border-inline-end: 1px solid var(--q-border-subtle);
 }
 
-/* With a book open the brand is a button: it closes the book and returns to the start screen. */
 .topGroup > .brandButton {
   font-family: var(--q-font-serif);
   font-size: var(--q-text-md);
@@ -1008,12 +1007,15 @@
 }
 
 .optSectionTitle {
-  font-size: 0.7rem;
-  font-weight: 650;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--q-ink-secondary);
-  margin: 0 0 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-md);
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--q-ink-primary);
+  margin: 0;
 }
 
 .optHint {
@@ -1273,12 +1275,7 @@
   background: var(--q-ink-primary);
 }
 
-/*
- * Non-printing guides (fold, trim, margins) on the Sheets canvas and the Impose options preview:
- * deepened-gilt dashes that breathe slowly so they never read as printed marks. `.npGuide`
- * styles SVG strokes; `.npGuideLine` styles absolutely positioned HTML rules (set one border
- * side to draw it).
- */
+/* Non-printing guides (fold, trim, margins). */
 .npGuide {
   fill: none;
   stroke: var(--q-guide-nonprint);
@@ -1449,7 +1446,7 @@
   display: block;
 }
 
-/* Spacious 2-column Studio Options (Book Options & Imposition Options) — ~55% preview canvas */
+/* Spacious 2-column Studio Options (Book Options & Imposition Options), ~55% preview canvas */
 .bookOptLayout {
   display: grid;
   grid-template-columns: minmax(340px, 0.88fr) minmax(0, 1.12fr);
@@ -1464,18 +1461,29 @@
 .bookOptControls {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 22px;
   min-height: 0;
   overflow-y: auto;
   padding-inline-end: 6px;
+  padding-block-end: 56px;
 }
 
 .bookOptSection {
   display: flex;
   flex-direction: column;
+  gap: 12px;
+}
+
+.bookOptSection > .optSectionTitle {
+  display: flex;
   gap: 10px;
-  padding-top: 12px;
-  border-block-start: 1px solid var(--q-border-subtle);
+}
+
+.bookOptSection > .optSectionTitle::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--q-border-subtle);
 }
 
 .bookOptPreviewPane {
@@ -1497,10 +1505,12 @@
     grid-template-columns: 1fr;
     grid-auto-rows: max-content;
     overflow-y: auto;
+    padding-block-end: 56px;
   }
 
   .bookOptControls {
     overflow: visible;
+    padding-block-end: 0;
   }
 
   .bookOptPreviewPane {

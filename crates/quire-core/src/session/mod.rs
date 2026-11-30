@@ -245,7 +245,7 @@ impl QuireSession {
     }
 
     /// Exports a privacy-safe diagnostic bundle (version, target, font count, project counts/settings,
-    /// and recent trace events — ZERO book text, titles, or file paths).
+    /// and recent trace events, with no book text, titles, or file paths).
     pub fn export_trace_report(&self) -> DiagnosticBundle {
         self.traces
             .build_bundle(self.fonts.face_count(), self.project.as_ref())

@@ -12,7 +12,7 @@ import {
   Undo2,
 } from '@/ui/icons';
 import { useEffect, useState } from 'react';
-import { useI18n } from '@/i18n';
+import { landingHrefFor, useI18n } from '@/i18n';
 import { type CanvasViewMode, useStudioShallow } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
 import { QButton, QDialog, QSegmentedControl } from '@/ui';
@@ -23,19 +23,39 @@ import styles from './studio.module.css';
  * `bare` drops the workspace controls (download page, loading and error screens).
  */
 export function TopBarStart({ bare = false }: { bare?: boolean }) {
-  const { t } = useI18n();
-  const { hasStructure, title, undoDepth, redoDepth, leftPaneOpen, setLeftPaneOpen, undo, redo, requestCloseProject } =
-    useStudioShallow((s) => ({
-      hasStructure: s.structure !== null,
-      title: s.structure?.title,
-      undoDepth: s.structure?.undo_depth ?? 0,
-      redoDepth: s.structure?.redo_depth ?? 0,
-      leftPaneOpen: s.leftPaneOpen,
-      setLeftPaneOpen: s.setLeftPaneOpen,
-      undo: s.undo,
-      redo: s.redo,
-      requestCloseProject: s.requestCloseProject,
-    }));
+  const { t, locale } = useI18n();
+  const {
+    hasStructure,
+    title,
+    undoDepth,
+    redoDepth,
+    leftPaneOpen,
+    setLeftPaneOpen,
+    undo,
+    redo,
+    requestCloseProject,
+    runtimeMode,
+    setRoute,
+  } = useStudioShallow((s) => ({
+    hasStructure: s.structure !== null,
+    title: s.structure?.title,
+    undoDepth: s.structure?.undo_depth ?? 0,
+    redoDepth: s.structure?.redo_depth ?? 0,
+    leftPaneOpen: s.leftPaneOpen,
+    setLeftPaneOpen: s.setLeftPaneOpen,
+    undo: s.undo,
+    redo: s.redo,
+    requestCloseProject: s.requestCloseProject,
+    runtimeMode: s.runtime?.mode,
+    setRoute: s.setRoute,
+  }));
+
+  const bareHome: { label: string; href?: string; onClick?: () => void } | null =
+    runtimeMode === 'browser_wasm'
+      ? { label: t('canvas.backToOverview'), href: landingHrefFor(locale) }
+      : runtimeMode === 'local_native'
+        ? { label: t('download.backToStudio'), onClick: () => setRoute('studio') }
+        : null;
 
   // Keyboard shortcuts: Ctrl/Cmd+Z for Undo, Ctrl/Cmd+Shift+Z or Ctrl+Y for Redo.
   useEffect(() => {
@@ -90,11 +110,25 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
           onClick={() => setLeftPaneOpen(!leftPaneOpen)}
         />
       )}
-      {bare && (
-        <span className={styles.brandMark}>
-          <span>{t('app.name')}</span>
-        </span>
-      )}
+      {bare &&
+        (bareHome ? (
+          <QButton
+            variant="ghost"
+            size="xs"
+            className={styles.brandButton}
+            ariaLabel={`${t('app.name')}: ${bareHome.label}`}
+            title={bareHome.label}
+            testId="bare-brand-home"
+            href={bareHome.href}
+            onClick={bareHome.onClick}
+          >
+            {t('app.name')}
+          </QButton>
+        ) : (
+          <span className={styles.brandMark}>
+            <span>{t('app.name')}</span>
+          </span>
+        ))}
       {!bare && (
         <span className={styles.projectTitle} data-testid="project-title" title={title}>
           {title ?? t('app.name')}

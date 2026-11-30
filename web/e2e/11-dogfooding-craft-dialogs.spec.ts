@@ -203,7 +203,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
 
     // Enabling TOC on a grouped book automatically selects Level 2 (Books & Chapters)
     await page.getByTestId('switch-toc-enabled').click();
-    await expect(page.getByTestId('select-toc-depth')).toContainText(/2 — Books & Chapters/i);
+    await expect(page.getByTestId('select-toc-depth')).toContainText(/2: Books & Chapters/i);
 
     // Enable End-of-Volume page
     await page.getByTestId('switch-end-page').click();

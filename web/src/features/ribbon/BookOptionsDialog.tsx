@@ -1,9 +1,9 @@
-import { RotateCcw, Sparkles } from '@/ui/icons';
+import { Image as ImageIcon, RotateCcw, Sparkles } from '@/ui/icons';
 import { useState } from 'react';
 import type {
   ChapterHeadingStyle,
   ChapterStart,
-  FolioPosition,
+  PageNumberPosition,
   PageDirection,
   TextDirection,
   TocConfig,
@@ -12,7 +12,7 @@ import type {
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QButton, QDialog, QInput, QNumberInput, QSelect, QSwitch } from '@/ui';
+import { QButton, QDialog, QInput, QNumberInput, QSelect, QSwitch, useRevealScroll } from '@/ui';
 import {
   BookOptionsPreview,
   type BookPreviewTab,
@@ -21,7 +21,7 @@ import {
 
 /** Book Options: spacious 2-column studio with large live Spread + TOC preview. */
 export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const {
     structure,
     volumeSettings,
@@ -48,6 +48,14 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
   const bookHasGroups = Boolean(structure && hasBookContainers(structure.tree));
   const layout = volumeSettings?.layout;
   const toc = volumeSettings?.toc;
+  const tocFieldsRef = useRevealScroll<HTMLDivElement>(Boolean(toc?.enabled));
+  const customPageCount = layout
+    ? [
+        layout.title_page_asset,
+        layout.end_page_asset,
+        ...Object.values(layout.divider_page_assets ?? {}),
+      ].filter(Boolean).length
+    : 0;
 
   return (
     <QDialog
@@ -69,7 +77,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                 chapter_heading_style: 'centered',
                 page_direction: 'ltr',
                 text_direction: 'ltr',
-                folio_position: 'bottom_center',
+                page_number_position: 'bottom_center',
                 scene_break_glyph: '* * *',
                 scene_break_asset: null,
                 scene_break_height_mm: 10,
@@ -104,7 +112,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
       {layout && toc && (
         <div className={styles.bookOptLayout}>
           <div className={styles.bookOptControls}>
-            <div>
+            <div className={styles.bookOptSection}>
               <div className={styles.optSectionTitle}>{t('bookOpt.sectionLayout')}</div>
               <div className={styles.formGrid}>
                 <QSelect<ChapterStart>
@@ -167,19 +175,19 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                   }}
                 />
 
-                <QSelect<FolioPosition>
-                  label={t('typeset.folioPosition')}
-                  title={t('bookOpt.folioHint')}
-                  value={layout.folio_position}
-                  testId="select-folio-position"
+                <QSelect<PageNumberPosition>
+                  label={t('typeset.pageNumberPosition')}
+                  title={t('bookOpt.pageNumberHint')}
+                  value={layout.page_number_position}
+                  testId="select-page-number-position"
                   options={[
-                    { value: 'bottom_center', label: t('typeset.folioBottomCenter') },
-                    { value: 'bottom_outer', label: t('typeset.folioBottomOuter') },
-                    { value: 'top_outer', label: t('typeset.folioTopOuter') },
+                    { value: 'bottom_center', label: t('typeset.pageNumberBottomCenter') },
+                    { value: 'bottom_outer', label: t('typeset.pageNumberBottomOuter') },
+                    { value: 'top_outer', label: t('typeset.pageNumberTopOuter') },
                   ]}
-                  onChange={(folio_position) => {
+                  onChange={(page_number_position) => {
                     setPreviewMode('body');
-                    void updateTypography({ folio_position });
+                    void updateTypography({ page_number_position });
                   }}
                 />
 
@@ -440,24 +448,8 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                 />
               </div>
 
-              <div>
-                <QButton
-                  variant="secondary"
-                  size="xs"
-                  icon={<Sparkles size={12} />}
-                  title={t('bookOpt.customPagesHint')}
-                  testId="book-options-customize-pages"
-                  onClick={() => {
-                    setBookOptionsOpen(false);
-                    setPageDesignTarget({ kind: 'title_page' });
-                  }}
-                >
-                  {t('bookOpt.customizePages')}
-                </QButton>
-              </div>
-
               {toc.enabled && (
-                <div className={styles.formGrid}>
+                <div ref={tocFieldsRef} className={styles.formGrid}>
                   <QInput
                     label={t('typeset.tocTitle')}
                     title={t('bookOpt.tocTitleHint')}
@@ -508,6 +500,26 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                   />
                 </div>
               )}
+
+              <div className={styles.bookOptAssetsBanner}>
+                <span>
+                  {t('bookOpt.customPagesBanner')}
+                  {customPageCount > 0 && ` · ${tp('bookOpt.customPagesCount', customPageCount)}`}
+                </span>
+                <QButton
+                  variant="secondary"
+                  size="xs"
+                  icon={<ImageIcon size={12} />}
+                  title={t('bookOpt.customPagesHint')}
+                  testId="book-options-customize-pages"
+                  onClick={() => {
+                    setBookOptionsOpen(false);
+                    setPageDesignTarget({ kind: 'title_page' });
+                  }}
+                >
+                  {t('bookOpt.customizePages')}
+                </QButton>
+              </div>
             </div>
           </div>
 

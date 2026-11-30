@@ -1,7 +1,8 @@
-import { RotateCcw } from '@/ui/icons';
+import { RotateCcw, ZoomIn } from '@/ui/icons';
 import { useEffect, useRef, useState } from 'react';
 import type { ImageDiagnostic, ImagePlacement, ImageSpecPatch } from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
+import { shortAssetName } from './assetNames';
 import styles from './ImagesDialog.module.css';
 import { CanvasPill, ZoomControls } from '@/features/canvas/CanvasPill';
 import { fitScale, useElementSize, useFitZoom } from '@/features/canvas/canvasHooks';
@@ -13,20 +14,11 @@ import {
   QCheckbox,
   QDialog,
   QInput,
+  QLightbox,
   QSegmentedControl,
   QSlider,
   QSwitch,
 } from '@/ui';
-
-function shortAssetName(assetId: string): string {
-  const parts = assetId.split('/').filter(Boolean);
-  const base = parts[parts.length - 1] ?? assetId;
-  const stem = base.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim();
-  if (/^\d+$/.test(stem) && parts.length >= 2) {
-    return `${parts[parts.length - 2]} / ${stem}`;
-  }
-  return stem || base;
-}
 
 function useAssetObjectUrl(assetId: string | null): string | null {
   const { client } = useStudio();
@@ -81,7 +73,7 @@ function FilmstripItem({
       {thumbUrl ? (
         <img
           src={thumbUrl}
-          alt={item.caption_override ?? shortAssetName(item.asset_id)}
+          alt={item.caption_override || item.source_caption || shortAssetName(item.asset_id)}
           loading="lazy"
           decoding="async"
           className={styles.imageRailThumb}
@@ -123,6 +115,8 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
   const [draftBrightness, setDraftBrightness] = useState<number | null>(null);
   const [captionDraft, setCaptionDraft] = useState<string | null>(null);
   const [showOriginal, setShowOriginal] = useState(false);
+  const [inspectOpen, setInspectOpen] = useState(false);
+  const [inspectActualSize, setInspectActualSize] = useState(false);
   const zoomState = useFitZoom();
   const [stageRef, stageSize] = useElementSize();
 
@@ -181,7 +175,26 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
   const widthPercent = draftWidth ?? item.width_percent;
   const contrast = draftContrast ?? item.contrast;
   const brightness = draftBrightness ?? item.brightness;
-  const caption = captionDraft ?? item.caption_override ?? '';
+  // A null override prints the source caption, a blank one hides it, any other text replaces it.
+  const sourceCaption = item.source_caption ?? '';
+  const savedOverride = item.caption_override ?? null;
+  const savedCaption = savedOverride ?? sourceCaption;
+  const caption = captionDraft ?? savedCaption;
+  const isCaptionDirty = caption.trim() !== savedCaption.trim();
+
+  const saveCaption = async () => {
+    if (!isCaptionDirty) return;
+    const next = caption.trim();
+    await configureImage(item.asset_id, {
+      caption_override: next === sourceCaption.trim() ? null : next,
+    });
+    setCaptionDraft(null);
+  };
+
+  const restoreSourceCaption = async () => {
+    await configureImage(item.asset_id, { caption_override: null });
+    setCaptionDraft(null);
+  };
 
   const layout = volumeSettings?.layout;
   const trimWmm = layout?.trim_width_mm ?? 148;
@@ -229,7 +242,7 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
     Math.abs(brightness) > 0.01 ||
     widthPercent !== 100 ||
     !item.cap_to_natural_size ||
-    Boolean(item.caption_override);
+    savedOverride !== null;
 
   const resetDefaults = async () => {
     cancelPendingPatch();
@@ -266,6 +279,16 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
                 ? `${item.width_px}×${item.height_px} px · ${Math.max(1, Math.round(item.size_bytes / 1024))} KB`
                 : `${Math.max(1, Math.round(item.size_bytes / 1024))} KB`}
             </span>
+            <QButton
+              variant="ghost"
+              size="xs"
+              icon={<ZoomIn size={12} />}
+              disabled={!previewUrl}
+              ariaLabel={t('images.inspectOriginal')}
+              testId="image-inspect-original"
+              title={t('images.inspectOriginalTip')}
+              onClick={() => setInspectOpen(true)}
+            />
             <QButton
               variant="ghost"
               size="xs"
@@ -320,20 +343,29 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
                 {previewUrl ? (
                   <img
                     src={previewUrl}
-                    alt={caption || shortAssetName(item.asset_id)}
+                    alt={caption.trim() || shortAssetName(item.asset_id)}
                     className={styles.imagePreviewImg}
                     style={{ filter: filterCss }}
                     data-testid="image-live-preview"
+                    title={t('images.inspectOriginalTip')}
+                    onClick={() => setInspectOpen(true)}
                   />
                 ) : (
                   <div className={styles.imagePreviewPlaceholder}>{item.mime}</div>
                 )}
-                {item.placement === 'hidden' ? (
+                {item.placement === 'hidden' && (
                   <span className={styles.mockHiddenBadge}>{t('images.hiddenLabel')}</span>
-                ) : (
-                  caption.trim() && <span className={styles.mockCaption}>{caption.trim()}</span>
                 )}
               </div>
+              {item.placement !== 'hidden' && caption.trim() && (
+                <span
+                  className={styles.mockCaption}
+                  style={{ fontSize: `${Math.max(7, 8.5 * scale)}px` }}
+                  data-testid="image-preview-caption"
+                >
+                  {caption.trim()}
+                </span>
+              )}
 
               {item.placement === 'inline' && (
                 <div className={styles.mockLines} aria-hidden="true">
@@ -462,31 +494,84 @@ function ImageInspectorPane({ item }: { item: ImageDiagnostic }) {
           }
         />
 
-        <div className={studioStyles.ribbonRow} style={{ alignItems: 'flex-end' }}>
-          <div style={{ flex: 1 }}>
-            <QInput
-              label={t('images.captionOverride')}
-              value={caption}
-              onChange={setCaptionDraft}
-              placeholder={t('images.captionPlaceholder')}
-              title={t('images.captionOverrideTip')}
-            />
-          </div>
+        <form
+          className={styles.captionRow}
+          onSubmit={(e) => {
+            e.preventDefault();
+            void saveCaption();
+          }}
+        >
+          <QInput
+            label={t('images.caption')}
+            value={caption}
+            onChange={setCaptionDraft}
+            placeholder={
+              sourceCaption && savedOverride !== null && !savedOverride.trim()
+                ? t('images.captionHiddenPlaceholder')
+                : t('images.captionPlaceholder')
+            }
+            title={t('images.captionTip')}
+            testId="image-caption-input"
+            className={styles.captionField}
+          />
           <QButton
-            variant="secondary"
+            type="submit"
+            variant={isCaptionDirty ? 'primary' : 'secondary'}
             size="xs"
+            disabled={!isCaptionDirty}
             ariaLabel={t('images.saveCaptionAria', { id: item.asset_id })}
-            onClick={async () => {
-              await configureImage(item.asset_id, {
-                caption_override: caption.trim() || null,
-              });
-              setCaptionDraft(null);
-            }}
+            testId="image-caption-save"
           >
             {t('common.save')}
           </QButton>
-        </div>
+        </form>
+        {savedOverride !== null && (
+          <QButton
+            variant="ghost"
+            size="xs"
+            icon={<RotateCcw size={12} />}
+            className={styles.captionReset}
+            title={t('images.captionResetTip')}
+            testId="image-caption-reset"
+            onClick={() => void restoreSourceCaption()}
+          >
+            {t('images.captionReset')}
+          </QButton>
+        )}
       </div>
+
+      <QLightbox
+        open={inspectOpen && previewUrl !== null}
+        onOpenChange={setInspectOpen}
+        title={
+          item.width_px && item.height_px
+            ? `${shortAssetName(item.asset_id)} · ${item.width_px}×${item.height_px} px`
+            : shortAssetName(item.asset_id)
+        }
+        closeLabel={t('common.close')}
+        testId="image-inspect-viewer"
+        toolbar={
+          <QSegmentedControl<'fit' | 'actual'>
+            ariaLabel={t('images.inspectScale')}
+            value={inspectActualSize ? 'actual' : 'fit'}
+            testId="image-inspect-scale"
+            options={[
+              { value: 'fit', label: t('images.inspectFit') },
+              { value: 'actual', label: '100%' },
+            ]}
+            onChange={(v) => setInspectActualSize(v === 'actual')}
+          />
+        }
+      >
+        {previewUrl && (
+          <img
+            src={previewUrl}
+            alt={shortAssetName(item.asset_id)}
+            className={inspectActualSize ? styles.inspectImgActual : styles.inspectImgFit}
+            data-testid="image-inspect-img"
+          />
+        )}
+      </QLightbox>
     </div>
   );
 }

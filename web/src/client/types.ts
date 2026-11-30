@@ -48,7 +48,7 @@ export type {
   FeedToken,
   FeedTokenKind,
   FlipEdge,
-  FolioPosition,
+  PageNumberPosition,
   ImageDiagnostic,
   ImagePlacement,
   ImageSpec,

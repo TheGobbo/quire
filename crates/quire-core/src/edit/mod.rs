@@ -1,10 +1,15 @@
 pub mod replace;
 pub mod smarten;
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 pub use crate::model::is_auto_excluded_boilerplate;
-use crate::model::{AssetId, Block, Inline, NodeId, NodeKind, Work, is_cover_title};
+use crate::model::{
+    AssetId, Block, Caption, ImageSpec, Inline, NodeId, NodeKind, Work, image_source_caption,
+    is_cover_title,
+};
 
 pub use replace::{
     DiffSegment, MAX_SAMPLE_LIMIT, NodeMatchCount, ReplaceOptions, ReplaceReport, SampleWindow,
@@ -61,9 +66,10 @@ pub struct BoilerplateCandidate {
     pub reason: String,
 }
 
-/// Returns a numbered, human/agent-readable slice of blocks in a node.
+/// Returns a numbered slice of blocks in a node, with `image_overrides` applied to image captions.
 pub fn read_chapter(
     work: &Work,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
     node_id: NodeId,
     offset: usize,
     limit: usize,
@@ -80,20 +86,26 @@ pub fn read_chapter(
         .iter()
         .enumerate()
         .map(|(i, b)| {
+            let index = offset + i;
             let (asset_id, caption, alt) = match b {
-                Block::Image {
-                    asset_id,
-                    alt,
-                    caption,
-                } => (
-                    Some(asset_id.clone()),
-                    caption.clone(),
-                    (!alt.is_empty()).then(|| alt.clone()),
-                ),
+                Block::Image { asset_id, alt, .. } => {
+                    let spec = image_overrides.get(asset_id).cloned().unwrap_or_default();
+                    let caption = spec
+                        .resolve_caption(image_source_caption(&node.blocks, index))
+                        .and_then(|c| match c {
+                            Caption::Text(text) => Some(text.trim().to_string()),
+                            Caption::Paired(_) => None,
+                        });
+                    (
+                        Some(asset_id.clone()),
+                        caption,
+                        (!alt.is_empty()).then(|| alt.clone()),
+                    )
+                }
                 _ => (None, None, None),
             };
             ReadableBlock {
-                index: offset + i,
+                index,
                 kind: match b {
                     Block::Paragraph(_) => "paragraph",
                     Block::Heading { .. } => "heading",

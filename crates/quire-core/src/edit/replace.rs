@@ -443,8 +443,8 @@ pub(super) fn replace_in_block(
     }
 }
 
-/// Replaces matches across an inline sequence—including phrases that cross `Emphasis`/`Strong`
-/// boundaries or `LineBreak`s—so `replace_text` matches the exact visible text shown by `read_chapter`.
+/// Replaces matches across an inline sequence (including phrases crossing `Emphasis`/`Strong`
+/// boundaries or `LineBreak`s) so `replace_text` matches the exact visible text shown by `read_chapter`.
 fn replace_in_inlines(
     inlines: &mut Vec<Inline>,
     find: &str,

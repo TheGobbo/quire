@@ -198,9 +198,10 @@ export function createRuntimeHelpers(
     }
   };
 
+  // Drop drafts and selection whenever block indices can shift.
   const clearTextDrafts = () => {
     const dirty = rt.editRevision !== rt.savedRevision;
-    set({ textDrafts: {}, hasUnsavedChanges: dirty });
+    set({ textDrafts: {}, textSelection: null, hasUnsavedChanges: dirty });
   };
 
   const scheduleDraftSnapshot = (title: string, assetBytes?: number) => {

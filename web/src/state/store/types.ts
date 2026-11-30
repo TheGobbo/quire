@@ -98,6 +98,9 @@ export interface StudioState {
   selectedImageAssetId: string | null;
   smartTypographyCount: number;
   sawBookOptions: boolean;
+  sawImposeOptions: boolean;
+  /** True once a query was typed into Quick Find for the active book. */
+  sawCommandPaletteSearch: boolean;
   renamedNodeCount: number;
   /** Incremented every time an archive is exported for the active book; reset on load or close. */
   exportedArchiveCount: number;
@@ -150,8 +153,10 @@ export interface StudioState {
   tourStep: number | null;
   /** Incremented every time a fresh tutorial starts so tour refs/checklists always reset. */
   tourRunId: number;
-  /** Block scrolled into focus from Smart Typography / Find & Replace diff cards. */
-  focusedBlock: { nodeId: number; blockIndex: number; token: number } | null;
+  /** One-shot block highlight from diff jumps; `scrolled` prevents re-scrolling on remount. */
+  focusedBlock: { nodeId: number; blockIndex: number; token: number; scrolled: boolean } | null;
+  textScrollTops: Record<number, number>;
+  textSelection: { nodeId: number; indices: number[] } | null;
   tutorialConfirmOpen: boolean;
   /** Non-null when opening another book or closing the current book would discard unsaved edits. */
   pendingReplace: { kind: 'replace' | 'close'; title: string; incomingName?: string } | null;
@@ -180,6 +185,9 @@ export interface StudioActions {
   setMaxCompilePagesOverride: (maxPages: number | null) => Promise<void>;
   setShowPrintGuides: (show: boolean) => void;
   setTextDraft: (key: string, value: string | null) => void;
+  setTextScrollTop: (projectGen: number, nodeId: number, scrollTop: number) => void;
+  setTextSelection: (selection: { nodeId: number; indices: number[] } | null) => void;
+  markFocusedBlockScrolled: (token: number) => void;
   /** Close Book: asks first (pendingReplace.kind 'close') when edits or drafts would be lost. */
   requestCloseProject: () => void;
   /** Closes the open book immediately, resetting every book-scoped view, dialog and timer. */
@@ -211,6 +219,7 @@ export interface StudioActions {
   setPageDesignTarget: (target: PageDesignTarget | null) => void;
   setRightToolPanel: (panel: RightToolPanel) => void;
   setCommandPaletteOpen: (open: boolean) => void;
+  noteCommandPaletteSearch: () => void;
   pulseSpotlight: (selector: string, label?: string) => void;
   clearSpotlight: () => void;
   requestExportPdf: (kind: 'reading' | 'imposed') => void;

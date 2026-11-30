@@ -5,6 +5,7 @@ import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { type PageDesignTarget, useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput, QSelect, QSeparator, QSwitch } from '@/ui';
+import { shortAssetName } from './assetNames';
 
 function collectContainerNodes(nodes: NodeSummary[], out: NodeSummary[] = []): NodeSummary[] {
   for (const n of nodes) {
@@ -99,12 +100,6 @@ function PageArtworkPreview({
   );
 }
 
-/**
- * Lightweight, craft-focused customizer for auto-generated book chrome pages
- * (Title page, Book/Part half-title dividers, and optional End-of-Volume / Colophon page).
- * Lets users edit plain typography fields or drop in external full-page artwork (PNG/JPEG/SVG)
- * created in Inkscape, Figma, or Canva — without adding an in-app graphics editor.
- */
 function PageDesignTextForm({
   activeTarget,
   volumeSettings,
@@ -297,6 +292,7 @@ export function PageDesignDialog() {
   const {
     structure,
     volumeSettings,
+    images,
     localAssets,
     pageDesignTarget,
     setPageDesignTarget,
@@ -365,10 +361,26 @@ export function PageDesignDialog() {
         ? (layout.end_page_asset ?? null)
         : (layout.divider_page_assets?.[String(activeTarget.nodeId)] ?? null);
 
-  const savedPages = localAssets?.pages ?? [];
-  const allArtworkChoices = Array.from(
-    new Set([...savedPages, ...(currentAssetId ? [currentAssetId] : [])]),
-  );
+  const bookImageIdSet = new Set(images.map((img) => img.asset_id));
+  const savedPages = (localAssets?.pages ?? []).filter((id) => !bookImageIdSet.has(id));
+  const listed = new Set([...bookImageIdSet, ...savedPages]);
+  const savedChoices =
+    currentAssetId && !listed.has(currentAssetId) ? [...savedPages, currentAssetId] : savedPages;
+  const formatBookImageLabel = (img: (typeof images)[number]) => {
+    const name = shortAssetName(img.asset_id);
+    const cap = (img.caption_override ?? img.source_caption ?? '').trim();
+    if (!cap) return name;
+    const snippet = cap.length > 40 ? `${cap.slice(0, 39).trimEnd()}…` : cap;
+    return `${name} · ${snippet}`;
+  };
+  const artworkOptions = [
+    ...images.map((img) => ({
+      value: img.asset_id,
+      label: formatBookImageLabel(img),
+      group: t('pageDesign.bookImages'),
+    })),
+    ...savedChoices.map((id) => ({ value: id, label: id, group: t('pageDesign.savedArtwork') })),
+  ];
 
   const assignArtwork = async (assetId: string | null) => {
     if (activeTarget.kind === 'title_page') {
@@ -499,14 +511,10 @@ export function PageDesignDialog() {
 
         <QSeparator />
 
-        {/* External Full-Page Artwork section */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div className={styles.blockCardHeader}>
-            <span
-              className={styles.optSectionTitle}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
-            >
-              <ImageIcon size={12} aria-hidden="true" />
+            <span className={styles.optSectionTitle}>
+              <ImageIcon size={13} aria-hidden="true" />
               {t('pageDesign.artworkHeading')}
             </span>
             <input
@@ -548,16 +556,13 @@ export function PageDesignDialog() {
             </div>
           </div>
 
-          {allArtworkChoices.length > 0 && (
+          {artworkOptions.length > 0 && (
             <QSelect<string>
               label={t('pageDesign.assignedArtwork')}
               title={t('pageDesign.assignedArtworkTip')}
               value={currentAssetId ?? '__none__'}
               testId="page-design-artwork-select"
-              options={[
-                { value: '__none__', label: t('pageDesign.noArtwork') },
-                ...allArtworkChoices.map((id) => ({ value: id, label: id })),
-              ]}
+              options={[{ value: '__none__', label: t('pageDesign.noArtwork') }, ...artworkOptions]}
               onChange={(val) => void assignArtwork(val === '__none__' ? null : val)}
             />
           )}

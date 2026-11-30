@@ -26,6 +26,9 @@ import type {
 export type EditorSliceActions = Pick<
   StudioActions,
   | 'setTextDraft'
+  | 'setTextScrollTop'
+  | 'setTextSelection'
+  | 'markFocusedBlockScrolled'
   | 'selectNode'
   | 'jumpToBlock'
   | 'loadMoreBlocks'
@@ -192,6 +195,22 @@ export function createEditorSlice(
       });
     },
 
+    setTextScrollTop: (projectGen: number, nodeId: number, scrollTop: number) => {
+      set((s) =>
+        s.projectGen !== projectGen || s.textScrollTops[nodeId] === scrollTop
+          ? s
+          : { textScrollTops: { ...s.textScrollTops, [nodeId]: scrollTop } },
+      );
+    },
+
+    setTextSelection: (selection) => set({ textSelection: selection }),
+
+    markFocusedBlockScrolled: (token: number) => {
+      set((s) =>
+        s.focusedBlock?.token === token ? { focusedBlock: { ...s.focusedBlock, scrolled: true } } : s,
+      );
+    },
+
     selectNode: async (nodeId: number, switchToEdit = false) => {
       set({ selectedNodeId: nodeId });
       if (switchToEdit) get().switchCanvasView('edit');
@@ -354,7 +373,7 @@ export function createEditorSlice(
         if (get().projectGen === gen) set({ activeChapter: ch });
       });
       if (get().projectGen === gen) {
-        set({ focusedBlock: { nodeId, blockIndex, token: Date.now() } });
+        set({ focusedBlock: { nodeId, blockIndex, token: Date.now(), scrolled: false } });
       }
     },
 
@@ -533,6 +552,8 @@ export function createEditorSlice(
         ]);
         if (gen !== get().projectGen) return;
         set({ images: imgs, ...structureSlicePatch(struct) });
+        if (patch.caption_override !== undefined) await refreshLoadedChapter(client);
+        if (gen !== get().projectGen) return;
         h.markUnsaved();
         const s = get();
         if (s.imagesModalOpen) {

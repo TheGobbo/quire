@@ -112,6 +112,53 @@ export function QDialog({
   );
 }
 
+export interface QLightboxProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  closeLabel: string;
+  toolbar?: React.ReactNode;
+  testId?: string;
+  children: React.ReactNode;
+}
+
+/** Full-bleed media viewer stacking above an open QDialog. */
+export function QLightbox({
+  open,
+  onOpenChange,
+  title,
+  closeLabel,
+  toolbar,
+  testId,
+  children,
+}: QLightboxProps) {
+  return (
+    <Dialog open={open} onOpenChange={(next) => onOpenChange(next)}>
+      <DialogBackdrop className={styles.lightboxBackdrop} />
+      <DialogContent data-testid={testId} className={styles.lightboxContent}>
+        <div className={styles.lightboxBar}>
+          <DialogTitle className={styles.lightboxTitle}>{title}</DialogTitle>
+          {toolbar}
+          <DialogClose
+            aria-label={closeLabel}
+            className={`${styles.btn} ${styles['btn-ghost']} ${styles['btn-sm']} ${styles['btn-iconOnly']}`}
+          >
+            <X size={16} aria-hidden="true" />
+          </DialogClose>
+        </div>
+        <div
+          className={styles.lightboxBody}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onOpenChange(false);
+          }}
+        >
+          {children}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /**
  * The control that leaves an open QDialog: the last primary button in its footer (Save, Close,
  * Apply), else the header's dismiss button. Guidance overlays point here while a dialog is open.

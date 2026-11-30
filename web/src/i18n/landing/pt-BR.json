@@ -1,10 +1,10 @@
 {
-  "meta.title": "Quire — Estúdio de encadernação offline (alternativa ao Bookbinder-JS)",
+  "meta.title": "Quire | Estúdio de encadernação offline (alternativa ao Bookbinder-JS)",
   "meta.description": "O Quire transforma um EPUB, ou um PDF diagramado em outro programa, em cadernos Fólio, Quarto, Oitavo e Dezesseis-avos para imprimir, dobrar e costurar. Um estúdio de encadernação gratuito que roda inteiro na sua máquina, no navegador ou como app de desktop.",
-  "meta.ogTitle": "Quire — Do EPUB ao livro",
+  "meta.ogTitle": "Quire: Do EPUB ao livro",
   "meta.ogDescription": "Diagrame um livro e imponha as páginas em cadernos para imprimir, dobrar e costurar. Gratuito, e roda na sua máquina.",
   "meta.ogImageAlt": "Quire: do EPUB ao livro. Uma página dupla diagramada, pronta para a imposição.",
-  "meta.twitterTitle": "Quire — Do EPUB ao livro",
+  "meta.twitterTitle": "Quire: Do EPUB ao livro",
   "meta.twitterDescription": "Diagrame um livro e imponha as páginas em cadernos para imprimir, dobrar e costurar. Gratuito, e roda na sua máquina.",
 
   "ld.description": "O Quire transforma um EPUB, ou um PDF diagramado em outro programa, em cadernos Fólio, Quarto, Oitavo e Dezesseis-avos para imprimir, dobrar e costurar. Um estúdio de encadernação gratuito que roda inteiro na sua máquina, no navegador ou como app de desktop.",
@@ -65,11 +65,11 @@
   "faq.q4": "Para que tipo de encadernação ele serve?",
   "faq.a4": "Cadernos costurados: folhas em Fólio, Quarto, Oitavo e Dezesseis-avos que você imprime, dobra e costura à mão.",
   "faq.q5": "Encontrou um bug, tem uma ideia ou quer contribuir?",
-  "faq.a5": "Abra uma issue ou contribua no GitHub — relatos de bugs, sugestões de recursos e pull requests são muito bem-vindos.",
+  "faq.a5": "Abra uma issue ou contribua no GitHub. Relatos de bugs, sugestões de recursos e pull requests são muito bem-vindos.",
   "faq.a5Lead": "Abra uma",
   "faq.a5Issue": "issue",
   "faq.a5Middle": "ou contribua no",
-  "faq.a5Tail": "— relatos de bugs, sugestões de recursos e pull requests são muito bem-vindos.",
+  "faq.a5Tail": ". Relatos de bugs, sugestões de recursos e pull requests são muito bem-vindos.",
 
   "footer.tagline": "Quire. Do EPUB ao livro, na sua máquina.",
   "footer.navAria": "Rodapé",

@@ -321,8 +321,13 @@ pub fn preview_chapter_window(
     let effective_node = sliced_node_owned.as_ref().unwrap_or(node);
 
     let needed = collect_needed_assets(effective_node, &preview_book.layout);
-    let (virtual_files, prepared_assets, bad_assets) =
-        prepare_virtual_assets(&work.assets, extra_assets, image_overrides, Some(&needed));
+    let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets(
+        &work.assets,
+        extra_assets,
+        image_overrides,
+        &preview_book.layout,
+        Some(&needed),
+    );
 
     // Never spend preview pages on outer Volume/Part half-title dividers; preview the chapter itself.
     let markup = generate_typst_source_with_options(
@@ -479,8 +484,13 @@ pub fn preview_divider_page(
     if let Some(aid) = preview_book.layout.divider_page_assets.get(&container.id) {
         needed.insert(aid.clone());
     }
-    let (virtual_files, prepared_assets, bad_assets) =
-        prepare_virtual_assets(&work.assets, extra_assets, image_overrides, Some(&needed));
+    let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets(
+        &work.assets,
+        extra_assets,
+        image_overrides,
+        &preview_book.layout,
+        Some(&needed),
+    );
 
     let depth = (work.ancestor_containers(container.id).len() + 1).min(2);
     let mut markup = generate_typst_source_with_options(
@@ -701,6 +711,7 @@ pub fn compile_document_with_options(
         &work.assets,
         extra_assets,
         image_overrides,
+        &book.layout,
         Some(&needed_assets),
     );
 
@@ -951,8 +962,13 @@ mod tests {
         filter.insert(shared_id.clone());
         filter.insert(extra_only_id.clone());
 
-        let (vfiles, prepared, bad) =
-            prepare_virtual_assets(&work_assets, &extra_assets, &BTreeMap::new(), Some(&filter));
+        let (vfiles, prepared, bad) = prepare_virtual_assets(
+            &work_assets,
+            &extra_assets,
+            &BTreeMap::new(),
+            &crate::model::LayoutSpec::default(),
+            Some(&filter),
+        );
 
         assert!(
             !bad.contains_key(&unused_corrupt_id),
@@ -965,6 +981,56 @@ mod tests {
             shared_bytes.as_slice(),
             work_svg,
             "work_assets must take precedence over extra_assets, matching QuireSession::get_asset"
+        );
+    }
+
+    #[test]
+    fn hidden_inline_image_still_prints_as_title_page_artwork() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>"#;
+        let mut work = Work::default();
+        let plate = work.assets.insert("plate", "image/svg+xml", svg.to_vec());
+        let other = work.assets.insert("other", "image/svg+xml", svg.to_vec());
+        work.tree = vec![LiteraryNode {
+            id: NodeId(1),
+            kind: crate::model::NodeKind::Chapter,
+            title: "One".into(),
+            blocks: vec![Block::Image {
+                asset_id: plate.clone(),
+                alt: String::new(),
+                caption: None,
+            }],
+            children: Vec::new(),
+        }];
+        let hidden = crate::model::ImageSpec {
+            placement: crate::model::ImagePlacement::Hidden,
+            ..Default::default()
+        };
+        let overrides = BTreeMap::from([(plate.clone(), hidden.clone()), (other.clone(), hidden)]);
+        let mut book = crate::model::Project::from_work(work.clone()).volumes[0].clone();
+        book.layout.title_page_asset = Some(plate.clone());
+
+        let nodes: Vec<&LiteraryNode> = work.tree.iter().collect();
+        let needed = collect_book_needed_assets(&book, &nodes);
+        let (_, prepared, _) = prepare_virtual_assets(
+            &work.assets,
+            &AssetStore::default(),
+            &overrides,
+            &book.layout,
+            Some(&needed),
+        );
+        assert!(prepared.contains_key(&plate));
+        assert!(!prepared.contains_key(&other));
+
+        let src = generate_typst_source(&work, &book, &nodes, &prepared, &overrides);
+        let art = format!("#quire-full-page-art(\"{}\")", prepared[&plate].vpath);
+        assert!(
+            src.contains(&art),
+            "title page must print the artwork:\n{src}"
+        );
+        assert_eq!(
+            src.matches(prepared[&plate].vpath.as_str()).count(),
+            1,
+            "the hidden inline copy must stay hidden:\n{src}"
         );
     }
 }

@@ -6,7 +6,9 @@ use typst::introspection::{MetadataElem, PagedPosition};
 use typst::layout::{Frame, FrameItem, Transform};
 use typst_layout::PagedDocument;
 
-use crate::images::{DpiSeverity, ImageDiagnostic, inspect_referenced_images};
+use crate::images::{
+    DpiSeverity, ImageDiagnostic, collect_source_captions, inspect_referenced_images,
+};
 use crate::impose::{
     ImpositionSpec, SignaturePlan, imposition_plan_warnings, parse_page_range,
     plan_signatures_for_document,
@@ -412,9 +414,9 @@ pub fn analyze_document(
     let widows_and_orphans =
         detect_widows_and_orphans(document, &book.layout, &chapter_start_pages, &heading_texts);
 
-    let mut referenced_images = Vec::new();
+    let mut referenced_images = BTreeMap::new();
     for node in nodes {
-        collect_node_images(&node.blocks, &mut referenced_images);
+        collect_source_captions(&node.blocks, &mut referenced_images);
     }
     let image_warnings =
         inspect_referenced_images(&referenced_images, assets, image_overrides, &book.layout)
@@ -801,26 +803,6 @@ fn collect_heading_texts(blocks: &[Block], out: &mut std::collections::HashSet<S
                 }
             }
             Block::BlockQuote(inner) => collect_heading_texts(inner, out),
-            _ => {}
-        }
-    }
-}
-
-fn collect_node_images(blocks: &[Block], out: &mut Vec<(AssetId, bool)>) {
-    for (idx, b) in blocks.iter().enumerate() {
-        match b {
-            Block::Image {
-                asset_id, caption, ..
-            } => {
-                let has_inline_cap = caption.as_deref().is_some_and(|c| !c.trim().is_empty());
-                let has_paired_cap = !has_inline_cap
-                    && blocks.get(idx + 1).is_some_and(|next| {
-                        matches!(next, Block::Paragraph(_))
-                            && crate::model::is_short_figure_caption(&next.plain_text())
-                    });
-                out.push((asset_id.clone(), has_inline_cap || has_paired_cap));
-            }
-            Block::BlockQuote(inner) => collect_node_images(inner, out),
             _ => {}
         }
     }

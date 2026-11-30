@@ -254,9 +254,9 @@ export function BookOptionsPreview({
     const x = side === 'left' ? 14 : 196;
     const isOuterLeft = side === 'left';
     const isEven = pageNum % 2 === 0;
-    const isTopOuter = layout.folio_position === 'top_outer';
+    const isTopOuter = layout.page_number_position === 'top_outer';
     const folioX =
-      layout.folio_position === 'bottom_center'
+      layout.page_number_position === 'bottom_center'
         ? x + 84
         : isOuterLeft
           ? x + 22

@@ -1,5 +1,5 @@
 import { Check, Image as ImageIcon, Link2, Sparkles, Trash2 } from '@/ui/icons';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { findNodeSummary } from '@/state/structureTree';
 import { useStudioShallow } from '@/state/studioStore';
@@ -10,7 +10,6 @@ import styles from './TextEditView.module.css';
 const EDITABLE_KINDS = new Set(['paragraph', 'heading']);
 // Headings are left out: the engine already keeps every subheading with the text below it.
 const KEEP_WITH_NEXT_KINDS = new Set(['paragraph', 'scene_break', 'image']);
-const EMPTY_SELECTION: ReadonlySet<number> = new Set();
 
 /** Renders a translated template with its one `{slot}` placeholder filled by bold text. */
 function withStrong(template: string, slot: string, strong: string) {
@@ -32,9 +31,15 @@ export function TextEditView() {
     activeChapter,
     volumeSettings,
     focusedBlock,
+    projectGen,
+    savedScrollTop,
+    textSelection,
     textDrafts,
     tourStep,
     setTextDraft,
+    setTextScrollTop,
+    setTextSelection,
+    markFocusedBlockScrolled,
     setImagesModalOpen,
     setPageDesignTarget,
     editBlock,
@@ -49,9 +54,15 @@ export function TextEditView() {
     activeChapter: s.activeChapter,
     volumeSettings: s.volumeSettings,
     focusedBlock: s.focusedBlock,
+    projectGen: s.projectGen,
+    savedScrollTop: s.activeChapter ? (s.textScrollTops[s.activeChapter.node_id] ?? 0) : 0,
+    textSelection: s.textSelection,
     textDrafts: s.textDrafts,
     tourStep: s.tourStep,
     setTextDraft: s.setTextDraft,
+    setTextScrollTop: s.setTextScrollTop,
+    setTextSelection: s.setTextSelection,
+    markFocusedBlockScrolled: s.markFocusedBlockScrolled,
     setImagesModalOpen: s.setImagesModalOpen,
     setPageDesignTarget: s.setPageDesignTarget,
     editBlock: s.editBlock,
@@ -70,12 +81,12 @@ export function TextEditView() {
 
   // Block selection belongs to one chapter: switching chapters drops it, so a bulk delete can
   // never act on indices picked in another chapter.
-  const [selection, setSelection] = useState<{ nodeId: number | null; indices: Set<number> }>(
-    () => ({ nodeId: null, indices: new Set() }),
-  );
   const chapterNodeId = activeChapter?.node_id ?? null;
-  const selectedIndices = selection.nodeId === chapterNodeId ? selection.indices : EMPTY_SELECTION;
-  const clearSelection = () => setSelection({ nodeId: null, indices: new Set() });
+  const selectedIndices = useMemo(
+    () =>
+      new Set(textSelection && textSelection.nodeId === chapterNodeId ? textSelection.indices : []),
+    [textSelection, chapterNodeId],
+  );
   // One delete at a time: block indices shift after a delete, so a second click that lands before
   // the re-render would remove the paragraph that moved into place. The ref closes that window;
   // the state disables the buttons.
@@ -98,8 +109,24 @@ export function TextEditView() {
     textDraftsRef.current = textDrafts;
   }, [textDrafts]);
 
+  // Tracked on scroll because stageRef is detached by the time cleanup runs.
+  const scrollTopRef = useRef(0);
+  useLayoutEffect(() => {
+    if (chapterNodeId === null) return;
+    if (stageRef.current) stageRef.current.scrollTop = savedScrollTop;
+    scrollTopRef.current = savedScrollTop;
+    return () => setTextScrollTop(projectGen, chapterNodeId, scrollTopRef.current);
+  }, [chapterNodeId, savedScrollTop, projectGen, setTextScrollTop]);
+
   useEffect(() => {
-    if (!focusedBlock || !activeChapter || activeChapter.node_id !== focusedBlock.nodeId) return;
+    if (
+      !focusedBlock ||
+      focusedBlock.scrolled ||
+      !activeChapter ||
+      activeChapter.node_id !== focusedBlock.nodeId
+    ) {
+      return;
+    }
     const id = window.requestAnimationFrame(() => {
       const el = document.querySelector(
         `[data-testid="block-card-${focusedBlock.nodeId}-${focusedBlock.blockIndex}"]`,
@@ -111,9 +138,10 @@ export function TextEditView() {
           container: stageRef.current,
         });
       }
+      markFocusedBlockScrolled(focusedBlock.token);
     });
     return () => window.cancelAnimationFrame(id);
-  }, [focusedBlock, activeChapter]);
+  }, [focusedBlock, activeChapter, markFocusedBlockScrolled]);
 
   if (!activeChapter) {
     return (
@@ -124,18 +152,16 @@ export function TextEditView() {
   }
 
   const bookDir = volumeSettings?.layout.text_direction ?? 'ltr';
-  const placementByAsset = new Map(images.map((img) => [img.asset_id, img.placement]));
+  const imageByAsset = new Map(images.map((img) => [img.asset_id, img]));
   const keepWithNextSet = new Set(
     volumeSettings?.layout.keep_with_next_blocks?.[String(activeChapter.node_id)] ?? [],
   );
 
   const toggleSelect = (nodeId: number, idx: number, checked: boolean) => {
-    setSelection((prev) => {
-      const next = new Set(prev.nodeId === nodeId ? prev.indices : []);
-      if (checked) next.add(idx);
-      else next.delete(idx);
-      return { nodeId, indices: next };
-    });
+    const next = new Set(selectedIndices);
+    if (checked) next.add(idx);
+    else next.delete(idx);
+    setTextSelection({ nodeId, indices: [...next].sort((a, b) => a - b) });
   };
 
   return (
@@ -143,6 +169,9 @@ export function TextEditView() {
       ref={stageRef}
       className={`${studioStyles.canvasStage} ${styles.manuscriptStage}`}
       data-testid="text-edit-view"
+      onScroll={(e) => {
+        scrollTopRef.current = e.currentTarget.scrollTop;
+      }}
     >
       <div className={styles.editorContainer}>
         {selectedContainer && (
@@ -184,10 +213,7 @@ export function TextEditView() {
               disabled={deleting}
               testId="btn-delete-selected-blocks"
               onClick={() =>
-                void runDelete(async () => {
-                  await deleteBlocks(activeChapter.node_id, Array.from(selectedIndices));
-                  clearSelection();
-                })
+                void runDelete(() => deleteBlocks(activeChapter.node_id, Array.from(selectedIndices)))
               }
             >
               {t('edit.deleteSelectedBlocks')} ({selectedIndices.size})
@@ -202,16 +228,20 @@ export function TextEditView() {
             const draftValue = textDrafts[draftKey] ?? block.text;
             const isDirty = draftValue !== block.text;
             const hasRemoveMe = tourStep !== null && draftValue.includes('REMOVE ME');
+            const assetId = block.kind === 'image' ? block.asset_id?.trim() || null : null;
+            const imageItem = assetId ? imageByAsset.get(assetId) : undefined;
+            // Don't fall back to alt when a caption override explicitly hid the caption.
             const parsedImage =
               block.kind === 'image'
                 ? {
-                    assetId: block.asset_id?.trim() || null,
-                    caption: (block.caption ?? block.alt ?? '').trim() || null,
+                    assetId,
+                    caption:
+                      block.caption?.trim() ||
+                      ((imageItem?.caption_override ?? null) === null ? block.alt?.trim() : null) ||
+                      null,
                   }
                 : null;
-            const imagePlacement = parsedImage?.assetId
-              ? (placementByAsset.get(parsedImage.assetId) ?? 'inline')
-              : 'inline';
+            const imagePlacement = imageItem?.placement ?? 'inline';
             // Keep with next acts only on an image in the text flow.
             const keepWithNextBlockedTip =
               imagePlacement === 'full_page_plate'
@@ -299,13 +329,7 @@ export function TextEditView() {
                     title={t('common.delete')}
                     disabled={deleting}
                     testId={`delete-block-${activeChapter.node_id}-${block.index}`}
-                    onClick={() =>
-                      void runDelete(async () => {
-                        await deleteBlock(activeChapter.node_id, block.index);
-                        // Later indices shifted down by one, so a kept selection would be wrong.
-                        clearSelection();
-                      })
-                    }
+                    onClick={() => void runDelete(() => deleteBlock(activeChapter.node_id, block.index))}
                   />
                 </div>
                 {hasRemoveMe && (

@@ -58,7 +58,7 @@ export function makeTestVolumeSettings(): VolumeSettingsView {
       hyphenate: true,
       widow_orphan_control: true,
       running_headers: true,
-      folio_position: 'bottom_center',
+      page_number_position: 'bottom_center',
       scene_break_glyph: '* * *',
       scene_break_height_mm: 6,
       include_end_page: false,

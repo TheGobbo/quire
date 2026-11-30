@@ -24,8 +24,8 @@ use quire_core::impose::{
     SignaturePlan, SourceRotation, SourceTurnSuggestion,
 };
 use quire_core::model::{
-    AssetId, ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, FolioPosition,
-    ImagePlacement, ImageSpec, ImageSpecPatch, LayoutSpec, NodeId, NodeKind, PageDirection,
+    AssetId, ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, ImagePlacement,
+    ImageSpec, ImageSpecPatch, LayoutSpec, NodeId, NodeKind, PageDirection, PageNumberPosition,
     PdfSourceInfo, ProjectCapabilities, SourceKind, SourceWritingMode, TextDirection, TocConfig,
     TocStyle,
 };
@@ -67,7 +67,7 @@ fn render_core_ts() -> String {
     export_decl::<SourceWritingMode>(&cfg, &mut out);
     export_decl::<ChapterStart>(&cfg, &mut out);
     export_decl::<ChapterHeadingStyle>(&cfg, &mut out);
-    export_decl::<FolioPosition>(&cfg, &mut out);
+    export_decl::<PageNumberPosition>(&cfg, &mut out);
     export_decl::<TocStyle>(&cfg, &mut out);
     export_decl::<TocConfig>(&cfg, &mut out);
     export_decl::<DropCapStyle>(&cfg, &mut out);

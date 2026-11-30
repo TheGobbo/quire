@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::work::{AssetId, AssetStore, NodeId};
+use super::work::{AssetId, AssetStore, Caption, NodeId};
 
 /// Reading / binding progression of physical pages across spreads and signatures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -74,11 +74,11 @@ pub enum ChapterHeadingStyle {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
-pub enum FolioPosition {
+pub enum PageNumberPosition {
     #[default]
     BottomCenter,
     BottomOuter,
-    /// Classic trade-book folio placed on the outer edge of the running header.
+    /// Classic trade-book page number on the outer edge of the running header.
     TopOuter,
 }
 
@@ -266,6 +266,7 @@ pub struct ImageSpec {
     /// is explicitly set via `configure_image` unless specified.
     #[serde(default = "default_true")]
     pub cap_to_natural_size: bool,
+    /// `None` prints the source caption, a blank string hides it, any other text replaces it.
     #[serde(default)]
     pub caption_override: Option<String>,
 }
@@ -323,6 +324,7 @@ pub struct ImageSpecPatch {
     pub width_percent: Option<f64>,
     /// Cap inline images so small logos are not upscaled below ~150 DPI (auto-disabled if `width_percent` is set explicitly).
     pub cap_to_natural_size: Option<bool>,
+    /// Printed caption: `null` restores the source caption, `""` hides it, other text replaces it.
     #[serde(default, deserialize_with = "deserialize_double_option")]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
@@ -330,6 +332,16 @@ pub struct ImageSpecPatch {
 }
 
 impl ImageSpec {
+    /// Resolves the caption that prints, given the image's `source` caption
+    /// (see `image_source_caption`) and this spec's `caption_override`.
+    pub fn resolve_caption<'a>(&'a self, source: Option<Caption<'a>>) -> Option<Caption<'a>> {
+        match self.caption_override.as_deref() {
+            None => source,
+            Some(ov) if ov.trim().is_empty() => None,
+            Some(ov) => Some(Caption::Text(ov)),
+        }
+    }
+
     pub fn apply_patch(&mut self, patch: ImageSpecPatch) {
         if let Some(v) = patch.placement {
             self.placement = v;
@@ -434,8 +446,9 @@ pub struct LayoutSpec {
     pub widow_orphan_control: bool,
     #[serde(default = "default_true")]
     pub running_headers: bool,
+    /// Where the page number sits on each body page.
     #[serde(default)]
-    pub folio_position: FolioPosition,
+    pub page_number_position: PageNumberPosition,
     pub scene_break_glyph: String,
     /// Optional custom fleuron / ornament image asset for scene breaks.
     #[serde(default)]
@@ -478,6 +491,15 @@ pub struct LayoutSpec {
 }
 
 impl LayoutSpec {
+    /// Assets assigned as full-page artwork for the title, divider and end pages. They print as
+    /// page artwork whatever their inline `ImageSpec.placement` says.
+    pub fn page_artwork_assets(&self) -> impl Iterator<Item = &AssetId> {
+        self.title_page_asset
+            .iter()
+            .chain(self.end_page_asset.iter())
+            .chain(self.divider_page_assets.values())
+    }
+
     pub fn validate(
         &self,
         work_assets: Option<&AssetStore>,
@@ -704,7 +726,7 @@ impl Default for LayoutSpec {
             hyphenate: true,
             widow_orphan_control: true,
             running_headers: true,
-            folio_position: FolioPosition::BottomCenter,
+            page_number_position: PageNumberPosition::BottomCenter,
             scene_break_glyph: "* * *".to_string(),
             scene_break_asset: None,
             scene_break_height_mm: default_scene_break_height_mm(),

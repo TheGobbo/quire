@@ -4,28 +4,26 @@ import type { CanvasViewMode, StudioStore } from '@/state/studioStore';
 /** Step indexes, in tour order. TUTORIAL_STEP_COUNT in the store must match the length. */
 export const STEP = {
   turnPage: 0,
-  views: 1,
-  editText: 2,
-  structure: 3,
-  typeset: 4,
-  statusBar: 5,
-  inspector: 6,
-  images: 7,
-  impose: 8,
-  save: 9,
-  quickFind: 10,
+  editText: 1,
+  structure: 2,
+  typeset: 3,
+  images: 4,
+  impose: 5,
+  views: 6,
+  statusAndHealth: 7,
+  save: 8,
+  quickFind: 9,
 } as const;
 
 const STEP_TITLES: Record<keyof typeof STEP, MessageKey> = {
   turnPage: 'tour.step1.title',
-  views: 'tour.stepViews.title',
   editText: 'tour.step2.title',
   structure: 'tour.step3.title',
   typeset: 'tour.step4.title',
-  statusBar: 'tour.stepStatus.title',
-  inspector: 'tour.step5.title',
   images: 'tour.step6.title',
   impose: 'tour.step7.title',
+  views: 'tour.stepViews.title',
+  statusAndHealth: 'tour.stepStatus.title',
   save: 'tour.step8.title',
   quickFind: 'tour.step9.title',
 };
@@ -42,7 +40,10 @@ export const DIALOG_BODIES: ReadonlySet<MessageKey> = new Set<MessageKey>([
   'tour.step3.bodyDialogOpen',
   'tour.step4.bodyOptionsOpen',
   'tour.step6.bodyOpen',
+  'tour.step7.bodyOptionsOpen',
   'tour.step7.bodyMapOpen',
+  'tour.step9.bodyOpen',
+  'tour.step9.bodyDone',
 ]);
 
 /** How long a just-completed step stays still, with its ticks drawn, before the tour moves on. */
@@ -53,18 +54,23 @@ export interface ResolvedStep {
   body: MessageKey;
   /** CSS selector(s) for the exact clickable control to ring (first visible wins). */
   selectors: string[];
+  /** Optional non-interactive visual readout to outline separately from the clickable control. */
+  infoSelector?: string;
   /** Optional compact checklist for multi-part steps. */
   checks?: Array<{ label: MessageKey; done: boolean }>;
   /** True when the user has completed this step through the real UI. */
   done: boolean;
-  /** Read-only step: nothing to do, so no "Done" badge. */
-  informational?: boolean;
   /** Move on once when the step goes from not-done to done while it is showing. */
   autoAdvance?: boolean;
 }
 
-/** The canvas views in the order the views step rings them: it ends on Text, where the next step starts. */
-export const VIEW_ORDER: readonly CanvasViewMode[] = ['spread', 'imposed', 'edit'];
+export const VIEW_ORDER: readonly CanvasViewMode[] = ['edit', 'spread', 'imposed'];
+
+const VIEW_LABELS: Record<CanvasViewMode, MessageKey> = {
+  edit: 'topbar.viewEdit',
+  spread: 'topbar.viewSpread',
+  imposed: 'topbar.viewImposed',
+};
 
 /** Facts the tour reads from the DOM when layout changes. */
 export interface DomFlags {
@@ -86,6 +92,7 @@ export interface StepFlags extends DomFlags {
   markerRemoved: boolean;
   sawImages: boolean;
   sawSignaturesMap: boolean;
+  sawInspector: boolean;
   /** Canvas views shown while the views step was showing, this run. */
   seenViews: ReadonlySet<CanvasViewMode>;
 }
@@ -110,8 +117,12 @@ export type TourStudioSlice = Pick<
   | 'inspectorOpen'
   | 'imagesModalOpen'
   | 'imposedOutput'
+  | 'imposeOptionsOpen'
+  | 'sawImposeOptions'
   | 'signaturesDialogOpen'
   | 'exportedArchiveCount'
+  | 'commandPaletteOpen'
+  | 'sawCommandPaletteSearch'
   | 'switchCanvasView'
   | 'setRibbonTab'
   | 'setCanvasView'
@@ -174,24 +185,6 @@ export function resolveStep(
         body: 'tour.step1.body',
         selectors: ['[data-testid="btn-next-spread"]', '[data-testid="btn-prev-spread"]'],
         done: turned,
-        autoAdvance: true,
-      };
-    }
-
-    case STEP.views: {
-      const nextView = VIEW_ORDER.find((v) => !flags.seenViews.has(v));
-      return {
-        title: 'tour.stepViews.title',
-        body: 'tour.stepViews.body',
-        selectors: nextView
-          ? [`[data-testid="view-mode-${nextView}"]`]
-          : ['[data-testid="canvas-view-switch"]'],
-        checks: [
-          { label: 'topbar.viewEdit', done: flags.seenViews.has('edit') },
-          { label: 'topbar.viewSpread', done: flags.seenViews.has('spread') },
-          { label: 'topbar.viewImposed', done: flags.seenViews.has('imposed') },
-        ],
-        done: nextView === undefined,
         autoAdvance: true,
       };
     }
@@ -287,24 +280,6 @@ export function resolveStep(
       };
     }
 
-    case STEP.statusBar:
-      return {
-        title: 'tour.stepStatus.title',
-        body: 'tour.stepStatus.body',
-        selectors: ['[data-testid="status-telemetry"]'],
-        done: true,
-        informational: true,
-      };
-
-    case STEP.inspector:
-      return {
-        title: 'tour.step5.title',
-        body: 'tour.step5.body',
-        selectors: ['[data-testid="status-inspector-toggle"]'],
-        done: studio.inspectorOpen,
-        autoAdvance: true,
-      };
-
     case STEP.images: {
       const modalOpen = studio.imagesModalOpen;
       const onEdit = studio.ribbonTab === 'edit';
@@ -324,31 +299,74 @@ export function resolveStep(
     case STEP.impose: {
       const imposed = studio.imposedOutput !== null;
       const onImpose = studio.ribbonTab === 'impose';
+      const optionsOpen = studio.imposeOptionsOpen;
       const mapOpen = studio.signaturesDialogOpen;
-      const checks = [
-        { label: 'tour.step7.checkImpose' as const, done: imposed },
-        { label: 'tour.step7.checkMap' as const, done: flags.sawSignaturesMap },
-      ];
-      if (imposed) {
-        return {
-          title: 'tour.step7.title',
-          body: mapOpen ? 'tour.step7.bodyMapOpen' : 'tour.step7.bodyDone',
-          selectors: onImpose
-            ? ['[data-testid="ribbon-signatures-map"]', '[data-testid="status-open-signatures-map"]']
-            : ['[data-testid="ribbon-tab-impose"]', '[data-testid="status-open-signatures-map"]'],
-          checks,
-          done: flags.sawSignaturesMap && !mapOpen,
-          autoAdvance: true,
-        };
+      const tab = '[data-testid="ribbon-tab-impose"]';
+
+      let body: MessageKey = onImpose ? 'tour.step7.body' : 'tour.step7.bodyTab';
+      let selectors = onImpose
+        ? ['[data-testid="ribbon-impose-view"]', '[data-testid="btn-impose-from-canvas"]']
+        : [tab];
+      if (optionsOpen) {
+        body = 'tour.step7.bodyOptionsOpen';
+        selectors = [];
+      } else if (mapOpen) {
+        body = 'tour.step7.bodyMapOpen';
+        selectors = [];
+      } else if (imposed && !studio.sawImposeOptions) {
+        body = 'tour.step7.bodyOptions';
+        selectors = onImpose ? ['[data-testid="ribbon-impose-options"]'] : [tab];
+      } else if (imposed) {
+        body = 'tour.step7.bodyDone';
+        selectors = [
+          onImpose ? '[data-testid="ribbon-signatures-map"]' : tab,
+          '[data-testid="status-open-signatures-map"]',
+        ];
       }
+
       return {
         title: 'tour.step7.title',
-        body: onImpose ? 'tour.step7.body' : 'tour.step7.bodyTab',
-        selectors: onImpose
-          ? ['[data-testid="ribbon-impose-view"]', '[data-testid="btn-impose-from-canvas"]']
-          : ['[data-testid="ribbon-tab-impose"]'],
-        checks,
-        done: false,
+        body,
+        selectors,
+        checks: [
+          { label: 'tour.step7.checkImpose', done: imposed },
+          { label: 'tour.step7.checkOptions', done: studio.sawImposeOptions },
+          { label: 'tour.step7.checkMap', done: flags.sawSignaturesMap },
+        ],
+        done:
+          imposed &&
+          studio.sawImposeOptions &&
+          !optionsOpen &&
+          flags.sawSignaturesMap &&
+          !mapOpen,
+        autoAdvance: true,
+      };
+    }
+
+    case STEP.views: {
+      const nextView = VIEW_ORDER.find((v) => !flags.seenViews.has(v));
+      return {
+        title: 'tour.stepViews.title',
+        body: 'tour.stepViews.body',
+        selectors: nextView
+          ? [`[data-testid="view-mode-${nextView}"]`]
+          : ['[data-testid="canvas-view-switch"]'],
+        checks: VIEW_ORDER.map((v) => ({ label: VIEW_LABELS[v], done: flags.seenViews.has(v) })),
+        done: nextView === undefined,
+        autoAdvance: true,
+      };
+    }
+
+    case STEP.statusAndHealth: {
+      const open = studio.inspectorOpen;
+      return {
+        title: 'tour.stepStatus.title',
+        body: open ? 'tour.stepStatus.bodyOpen' : 'tour.stepStatus.body',
+        selectors: open
+          ? ['[data-testid="craft-inspector-close"]', '[data-testid="status-inspector-toggle"]']
+          : ['[data-testid="status-inspector-toggle"]'],
+        infoSelector: open || flags.sawInspector ? undefined : '[data-testid="status-telemetry"]',
+        done: flags.sawInspector && !open,
         autoAdvance: true,
       };
     }
@@ -366,13 +384,19 @@ export function resolveStep(
       };
     }
 
-    default:
+    default: {
+      const searched = studio.sawCommandPaletteSearch;
+      const paletteOpen = studio.commandPaletteOpen;
       return {
         title: 'tour.step9.title',
-        body: 'tour.step9.body',
-        selectors: ['[data-testid="btn-command-palette"]'],
-        done: true,
-        informational: true,
+        body: searched ? 'tour.step9.bodyDone' : paletteOpen ? 'tour.step9.bodyOpen' : 'tour.step9.body',
+        selectors: searched
+          ? []
+          : paletteOpen
+            ? ['[data-testid="command-palette-input"]']
+            : ['[data-testid="btn-command-palette"]'],
+        done: searched,
       };
+    }
   }
 }

@@ -6,10 +6,10 @@ Turning an EPUB into a sewn book usually means bouncing between Calibre, a word 
 
 Quire was inspired by how cumbersome and varied existing EPUB-to-imposition workflows and tutorials were. Special thanks to:
 
-- [Bookbinder-JS](https://github.com/momijizukamori/bookbinder-js) — browser-based bookbinding imposition
-- [Four Keys Book Arts](https://www.youtube.com/watch?v=Aump7R8eVyk) — EPUB bookbinding tutorial
-- [Bitter Melon Bindery](https://www.youtube.com/watch?v=Pd3rSTje5Cs) — EPUB bookbinding tutorial
-- [MatthewsBindery](https://www.youtube.com/watch?v=sx-k85GNWa8) — EPUB bookbinding tutorial
+- [Bookbinder-JS](https://github.com/momijizukamori/bookbinder-js): browser-based bookbinding imposition
+- [Four Keys Book Arts](https://www.youtube.com/watch?v=Aump7R8eVyk): EPUB bookbinding tutorial
+- [Bitter Melon Bindery](https://www.youtube.com/watch?v=Pd3rSTje5Cs): EPUB bookbinding tutorial
+- [MatthewsBindery](https://www.youtube.com/watch?v=sx-k85GNWa8): EPUB bookbinding tutorial
 
 ## About
 

@@ -9,8 +9,8 @@ use quire_core::images::{
 use quire_core::impose::ImpositionSpec;
 use quire_core::model::{
     Asset, AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterStart, DEFAULT_PAPER_CALIPER_MM,
-    DropCapStyle, FolioPosition, ImagePlacement, ImageSpec, ImageSpecPatch, Inline, LayoutSpec,
-    LiteraryNode, NodeId, NodeKind, PageDirection, PhysicalBook, Project, SourceWritingMode,
+    DropCapStyle, ImagePlacement, ImageSpec, ImageSpecPatch, Inline, LayoutSpec, LiteraryNode,
+    NodeId, NodeKind, PageDirection, PageNumberPosition, PhysicalBook, Project, SourceWritingMode,
     TextDirection, TocConfig, TocStyle, Work, WorkMetadata,
 };
 use quire_core::session::{ImpositionPatch, TocPatch, TypographyPatch};
@@ -694,7 +694,7 @@ fn chapter_start_modes_preview_chapter_nudge_and_layout_warnings() {
             TypographyPatch {
                 chapter_start: Some(ChapterStart::NextPage),
                 chapter_heading_style: Some(ChapterHeadingStyle::Ornamental),
-                folio_position: Some(FolioPosition::TopOuter),
+                page_number_position: Some(PageNumberPosition::TopOuter),
                 toc: Some(TocPatch {
                     enabled: Some(true),
                     title: Some("Table of Contents".into()),
@@ -991,7 +991,7 @@ fn rtl_arabic_mirrored_folios_sync_warnings_and_japanese_ruby_layout() {
 
     let mut ar_book = ar_proj.volumes[0].clone();
     ar_book.layout.include_title_page = false;
-    ar_book.layout.folio_position = FolioPosition::TopOuter;
+    ar_book.layout.page_number_position = PageNumberPosition::TopOuter;
     ar_book.layout.running_headers = true;
     ar_book.layout.margin_inner_mm = 22.0;
     ar_book.layout.margin_outer_mm = 10.0;
@@ -2540,4 +2540,167 @@ fn continuation_physical_book_does_not_repeat_divider_of_volume_opened_earlier()
         "{:?}",
         book2.special_pages
     );
+}
+
+/// `caption_override`: `None` prints the source caption, a blank string hides it, any other text
+/// replaces it. A paired "Fig. N" paragraph never prints next to the caption that replaced it.
+#[test]
+fn caption_override_replaces_or_hides_the_paired_source_caption() {
+    let fig = AssetId("fig".into());
+    let mut assets = AssetStore::default();
+    assets.insert("fig", "image/png", common::make_png(600, 400));
+    let work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Ch 1".into(),
+            blocks: vec![
+                Block::Image {
+                    asset_id: fig.clone(),
+                    alt: "Plough".into(),
+                    caption: None,
+                },
+                Block::Paragraph(vec![Inline::Text("Fig. 2. The plough.".into())]),
+                Block::Paragraph(vec![Inline::Text("Body text.".into())]),
+            ],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+    let mut session = common::make_session(work, false).unwrap();
+
+    let typst_src = |session: &quire_core::session::QuireSession| {
+        let proj = session.project().unwrap();
+        let work = proj.work().unwrap();
+        let nodes = vec![work.find_node(NodeId(1)).unwrap()];
+        let prepared = std::collections::HashMap::from([(
+            fig.clone(),
+            quire_core::typeset::PreparedAsset {
+                vpath: "/assets/fig.png".into(),
+                width_px: Some(600),
+                height_px: Some(400),
+            },
+        )]);
+        quire_core::typeset::generate_typst_source(
+            work,
+            proj.volume(1).unwrap(),
+            &nodes,
+            &prepared,
+            &proj.image_overrides,
+        )
+    };
+    let set_override = |session: &mut quire_core::session::QuireSession, value: &str| {
+        session
+            .configure_image(
+                fig.clone(),
+                ImageSpecPatch {
+                    caption_override: Some(Some(value.into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    let image_caption = |session: &quire_core::session::QuireSession| {
+        session.read_chapter(NodeId(1), 0, 10).unwrap().blocks[0]
+            .caption
+            .clone()
+    };
+
+    let diag = &session.inspect_images(1).unwrap()[0];
+    assert_eq!(diag.source_caption.as_deref(), Some("Fig. 2. The plough."));
+    assert_eq!(typst_src(&session).matches("The plough.").count(), 1);
+    // The paired paragraph is listed as block 1, so the image block does not repeat it.
+    assert_eq!(image_caption(&session), None);
+
+    set_override(&mut session, "The heavy plough.");
+    let src = typst_src(&session);
+    assert!(src.contains("The heavy plough."), "{src}");
+    assert!(
+        !src.contains("Fig. 2."),
+        "the replaced paired caption must not print as a paragraph:\n{src}"
+    );
+    assert!(src.contains("Body text."));
+    assert_eq!(
+        image_caption(&session).as_deref(),
+        Some("The heavy plough.")
+    );
+    let diag = &session.inspect_images(1).unwrap()[0];
+    assert_eq!(diag.source_caption.as_deref(), Some("Fig. 2. The plough."));
+
+    set_override(&mut session, "");
+    let src = typst_src(&session);
+    assert!(
+        !src.contains("plough") && !src.contains("#v(1.8mm)"),
+        "a blank override hides the caption:\n{src}"
+    );
+    assert!(src.contains("Body text."));
+    assert_eq!(image_caption(&session), None);
+}
+
+/// A blank `caption_override` also hides an image's own caption, and frees its height budget.
+#[test]
+fn blank_caption_override_hides_an_inline_source_caption() {
+    let fig = AssetId("fig".into());
+    let mut assets = AssetStore::default();
+    assets.insert("fig", "image/png", common::make_png(400, 1200));
+    let work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Ch 1".into(),
+            blocks: vec![Block::Image {
+                asset_id: fig.clone(),
+                alt: String::new(),
+                caption: Some("Plate IV. The bindery.".into()),
+            }],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+    let mut session = common::make_session(work, false).unwrap();
+    let captioned = session.inspect_images(1).unwrap()[0].clone();
+    assert_eq!(
+        session.read_chapter(NodeId(1), 0, 1).unwrap().blocks[0]
+            .caption
+            .as_deref(),
+        Some("Plate IV. The bindery.")
+    );
+
+    session
+        .configure_image(
+            fig.clone(),
+            ImageSpecPatch {
+                caption_override: Some(Some(" ".into())),
+                width_percent: Some(100.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let hidden = session.inspect_images(1).unwrap()[0].clone();
+    assert_eq!(
+        hidden.source_caption.as_deref(),
+        Some("Plate IV. The bindery.")
+    );
+    assert_eq!(
+        session.read_chapter(NodeId(1), 0, 1).unwrap().blocks[0].caption,
+        None
+    );
+
+    session
+        .configure_image(
+            fig,
+            ImageSpecPatch {
+                caption_override: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let restored = session.inspect_images(1).unwrap()[0].clone();
+    assert!(
+        hidden.effective_dpi.unwrap() < restored.effective_dpi.unwrap(),
+        "an uncaptioned tall image gets the larger height budget: {hidden:?} vs {restored:?}"
+    );
+    assert_eq!(captioned.effective_dpi, restored.effective_dpi);
 }
