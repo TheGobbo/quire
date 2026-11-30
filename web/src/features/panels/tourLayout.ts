@@ -19,23 +19,19 @@ export interface Box {
   height: number;
 }
 
-export type Placement = 'below' | 'above' | 'right' | 'left' | 'corner';
+export type Placement = 'below' | 'above' | 'right' | 'left' | 'corner' | 'banner';
 
 export interface TourLayout {
   ring: Box | null;
   card: { top: number; left: number };
   placement: Placement;
   arrow: number;
-  /** Docked beside or inside an open dialog, clear of its header and footer. */
+  /** Docked beside, below, or (as a banner) above an open dialog, never over its content. */
   docked: boolean;
 }
 
 export interface DialogBounds {
   rect: RectLike;
-  /** Bottom edge of the dialog header: the card never goes above this line. */
-  headerBottom: number;
-  /** Top edge of the dialog footer (or the dialog bottom when it has none). */
-  footerTop: number;
   /** The control to ring: the step's target inside the dialog, else its exit (Save, Close...). */
   anchor: RectLike | null;
 }
@@ -43,6 +39,8 @@ export interface DialogBounds {
 export const TOUR_GAP = 14;
 export const TOUR_MARGIN = 14;
 export const TOUR_RING_PAD = 4;
+/** Card width while docked to a dialog; matches `.tourCard[data-docked='true']`. */
+export const TOUR_DOCKED_WIDTH = 312;
 
 export function sameLayout(a: TourLayout | null, b: TourLayout): boolean {
   return (
@@ -75,8 +73,9 @@ export function ringAround(target: RectLike, viewport: ViewportSize): Box {
 
 /**
  * With a dialog open the card rings that dialog's anchor control and points at it: beside the
- * dialog when there is side room, else below it, else inside it just above the footer. The
- * card never covers the dialog's title bar.
+ * dialog when there is side room, else below it. When neither fits, the card becomes a banner
+ * across the top of the viewport and the dialog moves down under it (`--q-tour-dock-top`), so
+ * the card never covers dialog content such as live previews.
  */
 export function dockToDialog(
   dialog: DialogBounds,
@@ -99,7 +98,7 @@ export function dockToDialog(
   const docked = (top: number, left: number, placement: Placement, arrow: number): TourLayout => ({
     ring,
     card: { top: Math.round(top), left: Math.round(left) },
-    placement: ring ? placement : 'corner',
+    placement: ring || placement === 'banner' ? placement : 'corner',
     arrow: ring ? arrow : 0,
     docked: true,
   });
@@ -111,18 +110,13 @@ export function dockToDialog(
   if (rect.left >= cardW + TOUR_GAP + TOUR_MARGIN) {
     return docked(sideTop, rect.left - TOUR_GAP - cardW, 'left', arrowY(sideTop));
   }
-  // The header's dismiss button: sit inside, just under the title bar, pointing up at it.
-  if (anchor && anchor.bottom <= dialog.headerBottom + 1) {
-    const left = clampX(Math.min(cx + 24 - cardW, rect.right - 12 - cardW));
-    return docked(dialog.headerBottom + 8, left, 'below', arrowX(left));
-  }
-  if (vh - rect.bottom >= cardH + TOUR_GAP + TOUR_MARGIN) {
+  // Room below a centered dialog, measured from its height alone: the banner shifts the dialog
+  // down, and judging by its current bottom edge would flip between banner and below.
+  if (Math.floor((vh - rect.height) / 2) >= cardH + TOUR_GAP + TOUR_MARGIN) {
     const left = clampX(cx - cardW / 2);
     return docked(rect.bottom + TOUR_GAP, left, 'below', arrowX(left));
   }
-  const top = Math.max(dialog.headerBottom + 12, dialog.footerTop - TOUR_GAP - cardH);
-  const left = clampX(Math.min(cx + 24 - cardW, rect.right - 16 - cardW));
-  return docked(top, left, 'above', arrowX(left));
+  return docked(0, 0, 'banner', 0);
 }
 
 /**

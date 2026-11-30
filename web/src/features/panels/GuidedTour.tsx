@@ -4,7 +4,9 @@ import {
   type ReactNode,
   type RefObject,
   type SetStateAction,
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -24,6 +26,7 @@ import {
   type DialogBounds,
   ringAround,
   sameLayout,
+  TOUR_DOCKED_WIDTH,
   type TourLayout,
 } from './tourLayout';
 import {
@@ -48,15 +51,11 @@ function openDialogBounds(target: Element | null): DialogBounds | null {
     const el = dialogs[i];
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) continue;
-    const header = el.firstElementChild?.getBoundingClientRect();
-    const footer = el.children.length >= 3 ? el.lastElementChild?.getBoundingClientRect() : undefined;
     const anchor = (
       target && el.contains(target) ? target : dialogExitButton(el)
     )?.getBoundingClientRect();
     return {
       rect,
-      headerBottom: header ? header.bottom : rect.top,
-      footerTop: footer ? footer.top : rect.bottom,
       anchor: anchor && anchor.width > 0 && anchor.height > 0 ? anchor : null,
     };
   }
@@ -108,7 +107,6 @@ function TourFinishBurst({ burst }: { burst: FinishBurst }) {
       ref={burstRef}
       key={burst.id}
       className={styles.tourLayer}
-      data-q-persistent-overlay=""
       aria-hidden="true"
     >
       <div
@@ -155,9 +153,13 @@ function useTourLayout(
   cardRef: RefObject<HTMLElement | null>,
   frozen: boolean,
   setFlags: Dispatch<SetStateAction<DomFlags>>,
-): { layout: TourLayout | null; infoRing: Box | null } {
+): { layout: TourLayout | null; infoRing: Box | null; remeasure: () => void } {
   const [layout, setLayout] = useState<TourLayout | null>(null);
   const [infoRing, setInfoRing] = useState<Box | null>(null);
+  const scheduleRef = useRef<(() => void) | null>(null);
+  // The banner is short and full-width, so placement is judged on the floating card's height.
+  const floatingHeight = useRef(160);
+  const remeasure = useCallback(() => scheduleRef.current?.(), []);
   if (!selectorsKey && layout !== null) setLayout(null);
   if ((!selectorsKey || !infoSelector) && infoRing !== null) setInfoRing(null);
 
@@ -206,10 +208,11 @@ function useTourLayout(
         lastFlags = flags;
         setFlags((prev) => (sameFlags(prev, flags) ? prev : flags));
       }
+      if (card && card.dataset.placement !== 'banner') floatingHeight.current = card.offsetHeight;
       const next = computeLayout(
         rect,
-        card?.offsetWidth ?? 344,
-        card?.offsetHeight ?? 160,
+        dialog ? Math.min(TOUR_DOCKED_WIDTH, viewport.width - 24) : (card?.offsetWidth ?? 344),
+        floatingHeight.current,
         dialog,
         rightPanelRect && rightPanelRect.width > 0 ? rightPanelRect : null,
         viewport,
@@ -238,6 +241,7 @@ function useTourLayout(
       frame = window.requestAnimationFrame(measure);
     };
 
+    scheduleRef.current = schedule;
     const resizeObserver = new ResizeObserver(() => schedule());
     resizeObserver.observe(document.body);
     if (cardRef.current) resizeObserver.observe(cardRef.current);
@@ -275,6 +279,7 @@ function useTourLayout(
     schedule();
 
     return () => {
+      scheduleRef.current = null;
       if (frame !== 0) window.cancelAnimationFrame(frame);
       resizeObserver.disconnect();
       targetResizeObserver.disconnect();
@@ -286,7 +291,36 @@ function useTourLayout(
       document.removeEventListener('animationend', schedule, true);
     };
   }, [selectorsKey, infoSelector, layerRef, cardRef, frozen, setFlags]);
-  return { layout, infoRing };
+  return { layout, infoRing, remeasure };
+}
+
+/**
+ * While the card is a banner, publishes its height as `--q-tour-dock-top` so dialogs move down
+ * under it, then re-measures so the ring follows the moved anchor.
+ */
+function useBannerDock(
+  banner: boolean,
+  cardRef: RefObject<HTMLElement | null>,
+  remeasure: () => void,
+): void {
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    if (!banner || !card) return;
+    const root = document.documentElement;
+    const publish = () => {
+      const next = `${Math.ceil(card.getBoundingClientRect().height)}px`;
+      if (root.style.getPropertyValue('--q-tour-dock-top') === next) return;
+      root.style.setProperty('--q-tour-dock-top', next);
+      remeasure();
+    };
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(card);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty('--q-tour-dock-top');
+    };
+  }, [banner, cardRef, remeasure]);
 }
 
 /** Top-layer guided tour overlay; keeps finish burst alive after the tour closes. */
@@ -469,7 +503,11 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burst: FinishBur
 
   const selectorsKey = active ? resolved.selectors.join('\n') || '__corner__' : '';
   const infoSelector = active ? (resolved.infoSelector ?? null) : null;
-  const { layout, infoRing: rawInfoRing } = useTourLayout(
+  const {
+    layout,
+    infoRing: rawInfoRing,
+    remeasure,
+  } = useTourLayout(
     selectorsKey,
     infoSelector,
     layerRef,
@@ -477,6 +515,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burst: FinishBur
     celebrating,
     setDomFlags,
   );
+  useBannerDock(active && layout?.placement === 'banner', cardRef, remeasure);
   const body: MessageKey =
     domFlags.dialogOpen && !DIALOG_BODIES.has(resolved.body) && !celebrating
       ? 'tour.dialogOpen'
@@ -519,7 +558,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burst: FinishBur
   const infoRing = celebrating ? null : rawInfoRing;
 
   return createPortal(
-    <div ref={layerRef} className={styles.tourLayer} data-q-persistent-overlay="">
+    <div ref={layerRef} className={styles.tourLayer}>
       {infoRing && (
         <div
           className={styles.tourInfoBeacon}
@@ -557,6 +596,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burst: FinishBur
         aria-label={t('tour.label')}
         aria-live="polite"
         data-testid="tour-bar"
+        data-q-persistent-overlay=""
         data-quire-tour-step={stepIndex + 1}
       >
         <div className={styles.tourCardHead}>

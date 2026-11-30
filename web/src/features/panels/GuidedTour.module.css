@@ -173,6 +173,66 @@
   display: none;
 }
 
+/* No room beside or below a large dialog: a slim bar across the top. The dialog moves down
+   under it (--q-tour-dock-top), so the card covers none of its content. */
+.tourCard[data-placement='banner'] {
+  inset-inline: 0;
+  width: auto;
+  max-width: none;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 8px 16px;
+  border: 0;
+  border-block-end: 1.5px solid var(--q-accent);
+  border-radius: 0;
+  box-shadow: var(--q-shadow-md);
+}
+
+.tourCard[data-placement='banner'][data-settled='true'] {
+  transition: opacity 200ms ease;
+}
+
+.tourCard[data-placement='banner'] .tourCardHead {
+  display: contents;
+}
+
+.tourCard[data-placement='banner'] .tourDots,
+.tourCard[data-placement='banner'] .tourChecklist {
+  display: none;
+}
+
+.tourCard[data-placement='banner'] .tourTitle {
+  order: 1;
+  font-size: 1rem;
+  white-space: nowrap;
+}
+
+.tourCard[data-placement='banner'] .tourBody {
+  order: 2;
+  flex: 1;
+  min-width: 200px;
+  font-size: var(--q-text-sm);
+  line-height: 1.35;
+}
+
+.tourCard[data-placement='banner'] .tourDoneBadge {
+  order: 3;
+}
+
+.tourCard[data-placement='banner'] .tourNav {
+  order: 4;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.tourCard[data-placement='banner'] .tourClose {
+  order: 5;
+  margin-inline: 0 -4px;
+}
+
 /* Arrow pointing directly at the highlighted control (offset set inline via --tour-arrow). */
 .tourCard::before {
   content: '';

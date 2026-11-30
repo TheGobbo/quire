@@ -1052,12 +1052,13 @@
 
 .dialogContent {
   position: fixed;
-  top: 50%;
+  /* --q-tour-dock-top: height of the Guided Tour banner, set only while it is shown. */
+  top: calc(50% + var(--q-tour-dock-top, 0px) / 2);
   left: 50%;
   transform: translate(-50%, -50%);
   z-index: 90;
   width: min(640px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
+  max-height: calc(100dvh - 32px - var(--q-tour-dock-top, 0px));
   display: flex;
   flex-direction: column;
   background: var(--q-bg-surface);
@@ -1074,25 +1075,25 @@
 
 .dialogWide {
   width: min(960px, calc(100vw - 32px));
-  max-height: min(88dvh, 820px);
+  max-height: min(88dvh, 820px, calc(100dvh - 32px - var(--q-tour-dock-top, 0px)));
 }
 
 .dialogXl {
   width: min(1240px, calc(100vw - 32px));
-  height: min(88dvh, 840px);
-  max-height: calc(100dvh - 32px);
+  height: min(88dvh, 840px, calc(100dvh - 32px - var(--q-tour-dock-top, 0px)));
+  max-height: calc(100dvh - 32px - var(--q-tour-dock-top, 0px));
 }
 
 /* On smaller monitors / laptops, promote large workspace dialogs to clean full-screen sheets. */
 @media (max-width: 1120px), (max-height: 700px) {
   .dialogWide,
   .dialogXl {
-    top: 0;
+    top: var(--q-tour-dock-top, 0px);
     left: 0;
     transform: none;
     width: 100vw;
-    height: 100dvh;
-    max-height: 100dvh;
+    height: calc(100dvh - var(--q-tour-dock-top, 0px));
+    max-height: calc(100dvh - var(--q-tour-dock-top, 0px));
     border-radius: 0;
     border: 0;
     box-shadow: none;

@@ -19,6 +19,68 @@ async function bootStudio(page: Page) {
   await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 }
 
+/** Tutorial book open on Quick Preview page 1 at `viewport`, tour still running on step 1. */
+async function openTutorialBook(page: Page, viewport: { width: number; height: number }) {
+  await page.setViewportSize(viewport);
+  await bootStudio(page);
+  await page.getByTestId('welcome-tutorial-book').click();
+  await expect(page.getByTestId('project-title')).toHaveText('The Little Gingerbread Man');
+  await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '1');
+}
+
+/** How much of each page slot shows inside the stage's scroll viewport, and how centred it is. */
+async function stageFraming(page: Page, stageId: string, pageIds: string[]) {
+  return page.evaluate(
+    ({ stageId, pageIds }) => {
+      const stage = document.querySelector<HTMLElement>(`[data-testid="${stageId}"]`)!;
+      const s = stage.getBoundingClientRect();
+      const viewLeft = s.left + stage.clientLeft;
+      const viewRight = viewLeft + stage.clientWidth;
+      const spacers = stage.querySelectorAll('[data-testid="spread-book"] > [aria-hidden="true"]');
+      return {
+        // The spine is a hairline; a blank page spacer is page-wide.
+        blankSpacers: [...spacers].filter((el) => el.getBoundingClientRect().width > 20).length,
+        pages: pageIds.map((id) => {
+          const r = document.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect();
+          const shownW = Math.max(0, Math.min(r.right, viewRight) - Math.max(r.left, viewLeft));
+          return {
+            shownRatio: shownW / Math.min(r.width, stage.clientWidth),
+            centreOffset: Math.abs((r.left + r.right) / 2 - (viewLeft + viewRight) / 2),
+            width: r.width,
+          };
+        }),
+        viewWidth: stage.clientWidth,
+      };
+    },
+    { stageId, pageIds },
+  );
+}
+
+/** Zooms in step by step; a solo page stays centred and in view, never pushed off by a blank slot. */
+async function expectSoloPageFramedWhileZooming(page: Page, stageId: string, pageId: string) {
+  let lastWidth = 0;
+  for (let click = 1; click <= 4; click++) {
+    await page.getByTestId('btn-zoom-in').click();
+    await expect
+      .poll(async () => (await stageFraming(page, stageId, [pageId])).pages[0].width)
+      .toBeGreaterThan(lastWidth + 1);
+    const framing = await stageFraming(page, stageId, [pageId]);
+    const [solo] = framing.pages;
+    lastWidth = solo.width;
+    expect(solo.shownRatio, `${pageId} after ${click} zoom-in clicks`).toBeGreaterThanOrEqual(0.8);
+    // While the two-page spread still fits, the page keeps its recto or verso side.
+    if (solo.width * 2 + 48 > framing.viewWidth + 8) {
+      expect(solo.centreOffset, `${pageId} centred after ${click} clicks`).toBeLessThanOrEqual(4);
+      expect(framing.blankSpacers).toBe(0);
+    } else {
+      expect(solo.shownRatio).toBeGreaterThanOrEqual(0.99);
+    }
+  }
+  expect(lastWidth * 2 + 48, 'zooming reached an overflowing spread').toBeGreaterThan(
+    (await stageFraming(page, stageId, [pageId])).viewWidth,
+  );
+}
+
 test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () => {
   test('10-step Gingerbread Man tutorial stays crisp above dialogs, Back restores beacon, Smart Typography jumps to block, Impose Options, Signature Map & Quick Find complete their steps', async ({
     page,
@@ -299,6 +361,123 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await expect(studio).toHaveAttribute('data-quire-tour-step', '');
     await expect(page.getByTestId('tour-finish-burst')).toBeHidden({ timeout: 3_000 });
   });
+
+  test('Spread zoom keeps a solo page 1 centred in Quick Preview and Compiled Spread, and a double spread reachable', async ({
+    page,
+  }) => {
+    await openTutorialBook(page, { width: 1366, height: 768 });
+    await page.getByTestId('tour-exit').click();
+    await expect(page.getByTestId('tour-bar')).toBeHidden();
+
+    const preview = page.getByTestId('preview-toolbar');
+    await expect(preview).toHaveAttribute('data-quire-spread-right-page', '1');
+    await expectSoloPageFramedWhileZooming(page, 'svg-preview-stage', 'preview-svg-page-1');
+
+    // Turning to pages 2-3 frames the spine; both facing pages stay in view at every zoom step.
+    await page.getByTestId('btn-zoom-fit').click();
+    await page.getByTestId('btn-next-spread').click();
+    await expect(preview).toHaveAttribute('data-quire-spread-left-page', '2');
+    for (let click = 1; click <= 4; click++) {
+      await page.getByTestId('btn-zoom-in').click();
+      await expect
+        .poll(async () => {
+          const { pages } = await stageFraming(page, 'svg-preview-stage', [
+            'preview-svg-page-2',
+            'preview-svg-page-3',
+          ]);
+          return pages.every((p) => p.shownRatio > 0.05);
+        })
+        .toBe(true);
+    }
+
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('ribbon-compile-book').click();
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-compile-state', 'ready', {
+      timeout: 40_000,
+    });
+    await expect(page.getByTestId('spread-stage')).toBeVisible();
+    const spreadBar = page.getByTestId('spread-toolbar');
+    await expect(spreadBar).toHaveAttribute('data-quire-spread-right-page', '1');
+    await expectSoloPageFramedWhileZooming(page, 'spread-stage', 'spread-page-1');
+  });
+
+  for (const viewport of [
+    { width: 1366, height: 768 },
+    { width: 1024, height: 768 },
+  ]) {
+    test(`Guided Tour docks as a banner over live-preview dialogs at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      test.setTimeout(180_000);
+      await openTutorialBook(page, viewport);
+      const tour = page.getByTestId('tour-bar');
+      for (let step = 2; step <= 4; step++) {
+        await page.getByTestId('tour-next').click();
+        await expect(tour).toHaveAttribute('data-quire-tour-step', String(step));
+      }
+
+      const expectClearOf = async (dialogId: string) => {
+        const dialog = page.getByTestId(dialogId);
+        await expect(dialog).toBeVisible();
+        await expect(tour).toHaveAttribute('data-docked', 'true');
+        await expect(tour).toHaveAttribute('data-placement', 'banner');
+        await expect(page.getByTestId('tour-beacon')).toBeVisible();
+        await expect
+          .poll(async () => {
+            const report = await page.evaluate(() =>
+              (
+                window as unknown as {
+                  __quireAgent: {
+                    auditLayout: () => { overlayOverlaps: unknown[]; occludedControls: unknown[] };
+                  };
+                }
+              ).__quireAgent.auditLayout(),
+            );
+            return { overlayOverlaps: report.overlayOverlaps, occludedControls: report.occludedControls };
+          }, `${dialogId} unobstructed`)
+          .toEqual({ overlayOverlaps: [], occludedControls: [] });
+        // The banner sits above the dialog, and the ring has followed the dialog down under it.
+        await expect
+          .poll(async () => {
+            const card = (await tour.boundingBox())!;
+            const box = (await dialog.boundingBox())!;
+            const ring = (await page.getByTestId('tour-beacon').boundingBox())!;
+            const cardBottom = card.y + card.height;
+            return box.y >= cardBottom - 1 && ring.y >= cardBottom - 1;
+          }, `${dialogId} below the banner`)
+          .toBe(true);
+      };
+
+      await page.getByTestId('ribbon-tab-typeset').click();
+      await page.getByTestId('btn-more-typeset-options').click();
+      await expectClearOf('typeset-craft-dialog');
+      await page.getByTestId('typeset-craft-dialog').getByRole('button', { name: 'Close' }).click();
+      await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
+      await expect(tour).not.toHaveAttribute('data-placement', 'banner');
+
+      await page.getByTestId('ribbon-compile-book').click();
+      await expect(page.locator('[data-quire-studio]')).toHaveAttribute(
+        'data-quire-compile-state',
+        'ready',
+        { timeout: 40_000 },
+      );
+
+      await page.getByTestId('ribbon-tab-edit').click();
+      await page.getByTestId('ribbon-open-images').click();
+      await expectClearOf('images-dialog');
+      await page.getByTestId('images-dialog').getByRole('button', { name: 'Close' }).click();
+      await expect(page.getByTestId('images-dialog')).toBeHidden();
+
+      await page.getByTestId('ribbon-tab-impose').click();
+      await page.getByTestId('ribbon-impose-view').click();
+      await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
+      await page.getByTestId('ribbon-impose-options').click();
+      await expectClearOf('impose-options-dialog');
+      await page.getByTestId('impose-options-dialog').getByRole('button', { name: 'Close' }).last().click();
+      await expect(page.getByTestId('impose-options-dialog')).toBeHidden();
+      await expect(tour).not.toHaveAttribute('data-placement', 'banner');
+    });
+  }
 
   test('arrow keys turn pages after ribbon clicks, sidebar chapters navigate on every view, Ctrl+K finds RTL, and edge tooltips stay onscreen', async ({
     page,

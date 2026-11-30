@@ -1,5 +1,13 @@
 import { ChevronLeft, ChevronRight, Play, Printer, Sparkles, X } from '@/ui/icons';
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type ReactNode,
+  type UIEvent,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
 import type { PageDirection } from '@/client/types';
@@ -40,6 +48,8 @@ interface SpreadBookProps {
   pageSizePt: { width: number; height: number };
   /** CSS px per pt, already fitted to the stage. */
   scale: number;
+  /** Measured stage width in CSS px (0 before the first measure). */
+  stageWidth: number;
   /** Optional predicate filtering which absolute page numbers are currently loaded into memory. */
   isPageLoaded?: (page: number) => boolean;
   renderPage: (page: number, scale: number) => ReactNode;
@@ -53,7 +63,32 @@ interface SpreadBookProps {
   captionFor?: (page: number) => string | null;
 }
 
-/** Facing-page book spread fitted to the canvas. Page 1 sits alone beside an empty spacer. */
+interface StageView {
+  /** Viewport centre as a fraction of the scrolled content. */
+  cx: number;
+  cy: number;
+  overflowing: boolean;
+}
+
+function stageView(el: HTMLElement): StageView {
+  return {
+    cx: (el.scrollLeft + el.clientWidth / 2) / Math.max(1, el.scrollWidth),
+    cy: (el.scrollTop + el.clientHeight / 2) / Math.max(1, el.scrollHeight),
+    overflowing: el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1,
+  };
+}
+
+function centerScrollX(el: HTMLElement): void {
+  if (el.scrollWidth > el.clientWidth + 1) {
+    el.scrollLeft = Math.round((el.scrollWidth - el.clientWidth) / 2);
+  }
+}
+
+/**
+ * Facing-page book spread fitted to the canvas. A solo page (page 1, a lone last page) sits
+ * beside an empty spacer at Fit, so it keeps its recto or verso side. Once zoom makes the
+ * spread wider than the stage, the spacer collapses so the page itself stays in view.
+ */
 function SpreadBook({
   testId,
   pageTestId,
@@ -62,6 +97,7 @@ function SpreadBook({
   dir,
   pageSizePt,
   scale,
+  stageWidth,
   isPageLoaded,
   renderPage,
   renderEmptySlot,
@@ -83,11 +119,6 @@ function SpreadBook({
   const ph = Math.round(pageSizePt.height * scale);
   const spreadStartVal = spread?.start ?? 1;
 
-  // A page turn starts reading the new spread from its top (matters in Fit width).
-  useEffect(() => {
-    stageRef.current?.scrollTo({ top: 0 });
-  }, [spreadStartVal]);
-
   const effectiveLeft =
     spread?.leftPage !== null && spread?.leftPage !== undefined && (!isPageLoaded || isPageLoaded(spread.leftPage))
       ? spread.leftPage
@@ -97,10 +128,48 @@ function SpreadBook({
       ? spread.rightPage
       : null;
   const solo = effectiveLeft === null || effectiveRight === null;
+  const leftEmpty = effectiveLeft === null ? (renderEmptySlot?.('left', pw, ph) ?? null) : null;
+  const rightEmpty = effectiveRight === null ? (renderEmptySlot?.('right', pw, ph) ?? null) : null;
+  const leftBlank = effectiveLeft === null && !leftEmpty;
+  const rightBlank = effectiveRight === null && !rightEmpty;
+  // fitScale rounds to 0.01 px/pt, so a spread fitted to the stage width can overshoot it by
+  // up to 1% of a page width (plus pixel rounding); only a real overflow collapses the spacer.
+  const fitSlack = pageSizePt.width * 0.01 + 2;
+  const collapseSpacer =
+    leftBlank !== rightBlank &&
+    stageWidth > 0 &&
+    pw * 2 + STAGE_PAD.inline * 2 > stageWidth + fitSlack;
+
+  // A page turn starts at the top of the new spread, centred when it is wider than the stage.
+  // A zoom step keeps the point the reader was looking at, or centres a newly overflowing spread.
+  const lastLayout = useRef<{ start: number; scale: number; collapse: boolean } | null>(null);
+  const lastView = useRef<StageView | null>(null);
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const prev = lastLayout.current;
+    const view = lastView.current;
+    if (!prev || prev.start !== spreadStartVal) {
+      el.scrollTop = 0;
+      centerScrollX(el);
+    } else if (prev.scale !== scale) {
+      if (view?.overflowing && prev.collapse === collapseSpacer) {
+        el.scrollLeft = Math.round(view.cx * el.scrollWidth - el.clientWidth / 2);
+        el.scrollTop = Math.round(view.cy * el.scrollHeight - el.clientHeight / 2);
+      } else {
+        centerScrollX(el);
+      }
+    }
+    lastLayout.current = { start: spreadStartVal, scale, collapse: collapseSpacer };
+    lastView.current = stageView(el);
+  }, [scale, spreadStartVal, collapseSpacer]);
+  const onStageScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
+    lastView.current = stageView(e.currentTarget);
+  }, []);
 
   const slot = (side: 'left' | 'right', p: number | null) => {
     if (p === null) {
-      const custom = renderEmptySlot?.(side, pw, ph);
+      const custom = side === 'left' ? leftEmpty : rightEmpty;
       if (custom) return custom;
       return <div className={styles.pageSpacer} style={{ width: pw, height: ph }} aria-hidden="true" />;
     }
@@ -126,16 +195,16 @@ function SpreadBook({
   };
 
   return (
-    <div className={styles.spreadStage} data-testid={testId} ref={setStageEl}>
+    <div className={styles.spreadStage} data-testid={testId} ref={setStageEl} onScroll={onStageScroll}>
       {spread && scale > 0 && (
         <div className={styles.spreadBook}>
           <div
             className={styles.spreadContainer}
-            style={{ width: pw * 2, height: ph }}
+            style={{ width: collapseSpacer ? pw : pw * 2, height: ph }}
             data-testid="spread-book"
           >
-            {slot('left', effectiveLeft)}
-            {slot('right', effectiveRight)}
+            {!(collapseSpacer && leftBlank) && slot('left', effectiveLeft)}
+            {!(collapseSpacer && rightBlank) && slot('right', effectiveRight)}
             {effectiveLeft !== null && effectiveRight !== null && (
               <div className={styles.spine} aria-hidden="true" />
             )}
@@ -360,7 +429,7 @@ function useSpreadScale(pageSizePt: { width: number; height: number }, zoomState
   const content = { width: pageSizePt.width * 2, height: pageSizePt.height };
   const scale = fitScale(stage, content, STAGE_PAD, zoomState.zoom, zoomState.mode);
   const base = fitScale(stage, content, STAGE_PAD, 1, 'spread');
-  return [ref, scale, base > 0 ? scale / base : 1] as const;
+  return [ref, scale, base > 0 ? scale / base : 1, stage.width] as const;
 }
 
 export function SpreadView() {
@@ -415,7 +484,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
   const [testPrintOpen, setTestPrintOpen] = useState(false);
   const zoomState = useFitZoom();
   const pageSize = usePdfPageSize(doc) ?? A5_PT;
-  const [measureRef, scale, relative] = useSpreadScale(pageSize, zoomState);
+  const [measureRef, scale, relative, stageWidth] = useSpreadScale(pageSize, zoomState);
   const dir: PageDirection = volumeSettings?.layout.page_direction ?? 'ltr';
   const blankVersoSet = useMemo(
     () => new Set(diagnostics?.blank_verso_pages ?? []),
@@ -451,6 +520,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
         dir={dir}
         pageSizePt={pageSize}
         scale={scale}
+        stageWidth={stageWidth}
         onPageDoubleClick={isPdfProject ? undefined : (p) => void jumpToPageChapter(p)}
         captionFor={(p) => (blankVersoSet.has(p) ? t('canvas.blankVerso') : null)}
         renderPage={(p, s) => (
@@ -588,7 +658,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     (layout
       ? { width: (layout.trim_width_mm * 72) / 25.4, height: (layout.trim_height_mm * 72) / 25.4 }
       : A5_PT);
-  const [measureRef, scale, relative] = useSpreadScale(pageSize, zoomState);
+  const [measureRef, scale, relative, stageWidth] = useSpreadScale(pageSize, zoomState);
   const dir: PageDirection = layout?.page_direction ?? 'ltr';
   const clampedAbsPage = Math.max(shownStart, Math.min(Math.max(shownStart, shownEnd), previewSpreadPage));
   const spread = spreadFor(clampedAbsPage, totalChapterPages, dir);
@@ -753,6 +823,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           dir={dir}
           pageSizePt={pageSize}
           scale={scale}
+          stageWidth={stageWidth}
           isPageLoaded={isLoaded}
           onPageDoubleClick={
             isContainerDividerPreview && selectedSummary
