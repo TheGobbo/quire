@@ -279,9 +279,9 @@ export function volumeSpec(
 }
 
 /**
- * Classifies a dropped file by extension and first-1KB magic bytes so extensionless PDFs
- * route consistently across WASM and Native while ZIP/EPUB archives containing stored PDFs
- * never misroute to PDF import.
+ * Classifies a dropped file by extension first, then first-1KB magic bytes for extensionless
+ * files, matching `ImporterRegistry::sniff` so mismatched `.epub`/`.pdf`/`.quire` files route
+ * to their declared handler and fail consistently across WASM and Native.
  */
 export function sniffDroppedFileKind(
   fileName: string,
@@ -289,27 +289,25 @@ export function sniffDroppedFileKind(
 ): 'archive' | 'pdf' | 'epub' {
   const lower = fileName.toLowerCase();
   if (lower.endsWith('.quire')) return 'archive';
+  if (lower.endsWith('.epub')) return 'epub';
+  if (lower.endsWith('.pdf')) return 'pdf';
   const isZip =
     head.length >= 4 &&
     head[0] === 0x50 &&
     head[1] === 0x4b &&
     (head[2] === 0x03 || head[2] === 0x05 || head[2] === 0x07);
-  let hasPdfMagic = false;
-  if (!isZip) {
-    for (let i = 0; i + 5 <= head.length; i++) {
-      if (
-        head[i] === 0x25 &&
-        head[i + 1] === 0x50 &&
-        head[i + 2] === 0x44 &&
-        head[i + 3] === 0x46 &&
-        head[i + 4] === 0x2d
-      ) {
-        hasPdfMagic = true;
-        break;
-      }
+  if (isZip) return 'epub';
+  for (let i = 0; i + 5 <= head.length; i++) {
+    if (
+      head[i] === 0x25 &&
+      head[i + 1] === 0x50 &&
+      head[i + 2] === 0x44 &&
+      head[i + 3] === 0x46 &&
+      head[i + 4] === 0x2d
+    ) {
+      return 'pdf';
     }
   }
-  if (!isZip && (lower.endsWith('.pdf') || hasPdfMagic)) return 'pdf';
   return 'epub';
 }
 

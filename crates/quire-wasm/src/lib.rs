@@ -215,25 +215,19 @@ impl WasmQuireSession {
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    /// Imports a pre-typeset PDF directly for signature imposition, rejecting non-PDF files
-    /// and recording privacy-safe (filename-free) pre-parse rejections into the engine trace buffer.
+    /// Imports a pre-typeset PDF directly for signature imposition, applying the same filename
+    /// and magic-byte sniffing rules as native MCP `import_source` and recording privacy-safe
+    /// pre-parse rejections into the engine trace buffer.
     pub fn import_pdf_named(
         &mut self,
         filename: &str,
         pdf_bytes: Vec<u8>,
     ) -> Result<String, JsValue> {
-        if !is_pdf_bytes(&pdf_bytes) {
-            self.inner.record_trace_error(
-                "import_pdf",
-                &SessionError::InvalidInput("source file is not a valid PDF document".into()),
-            );
-            let user_msg = format!("file '{filename}' is not a valid PDF document");
-            return Err(session_err(SessionError::InvalidInput(user_msg)));
-        }
         self.last_imposed = None;
+        let registry = ImporterRegistry::new().with_importer(EpubImporter);
         let report = self
             .inner
-            .import_pdf(Some(filename), pdf_bytes)
+            .import_with_registry(&registry, Some(filename), pdf_bytes)
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }

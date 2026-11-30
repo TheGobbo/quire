@@ -1090,3 +1090,172 @@ fn source_rotation_prints_landscape_pdf_pages_one_to_one_and_round_trips() {
     let reopened_imposed = reopened.impose_volume(1).expect("impose reopened");
     assert!((reopened_imposed.scale_factor - 1.0).abs() < 0.001);
 }
+
+#[test]
+fn damaged_or_truncated_pdf_repairs_reading_pdf_while_keeping_intact_pdfs_verbatim() {
+    let intact = build_synthetic_pdf(&SyntheticPdfOpts {
+        pages: a5_pages(4),
+        title: Some("Truncated Monograph"),
+        title_utf16be: false,
+        author: Some("Binder"),
+        rtl_viewer: false,
+        indirect_contents_array: false,
+    });
+
+    // 1. Intact PDF keeps its original bytes bit-for-bit untouched.
+    let inspected_intact = inspect_pdf(&intact, Some("intact.pdf")).expect("inspect intact");
+    assert!(inspected_intact.repaired_bytes.is_none());
+    assert!(inspected_intact.warnings.is_empty());
+    let mut intact_session = QuireSession::new();
+    intact_session
+        .import_pdf(Some("intact.pdf"), intact.clone())
+        .expect("import intact");
+    assert_eq!(intact_session.compiled_pdf(1), Some(intact.as_slice()));
+
+    // 2. Truncate the PDF before `xref` so `startxref` and `%%EOF` are missing.
+    let xref_pos = intact
+        .windows(4)
+        .rposition(|w| w == b"xref")
+        .expect("synthetic pdf has xref");
+    let truncated = intact[..xref_pos].to_vec();
+    assert!(!truncated.windows(5).any(|w| w == b"%%EOF"));
+
+    let mut session = QuireSession::new();
+    let report = session
+        .import_pdf(Some("truncated.pdf"), truncated.clone())
+        .expect("truncated PDF imports with recovery");
+    assert!(
+        report
+            .import_warnings
+            .iter()
+            .any(|w| w.contains("source PDF appears damaged or truncated")),
+        "expected damaged/truncated warning, got {:?}",
+        report.import_warnings
+    );
+
+    let diag = session
+        .compile_and_inspect(1)
+        .expect("compile_book on truncated PDF");
+    assert_eq!(diag.total_pages, 4);
+    let reading_pdf = session
+        .compiled_pdf(1)
+        .expect("reading PDF bytes available");
+    assert_ne!(reading_pdf, truncated.as_slice());
+    let tail = &reading_pdf[reading_pdf.len().saturating_sub(2048)..];
+    assert!(tail.windows(5).any(|w| w == b"%%EOF"));
+    assert!(tail.windows(9).any(|w| w == b"startxref"));
+
+    // Re-inspecting the repaired Reading PDF yields zero damaged warnings and no further repair.
+    let reinspected = inspect_pdf(reading_pdf, Some("repaired.pdf")).expect("reinspect repaired");
+    assert!(
+        reinspected.warnings.is_empty(),
+        "repaired Reading PDF should inspect cleanly, got {:?}",
+        reinspected.warnings
+    );
+    assert!(reinspected.repaired_bytes.is_none());
+    assert_eq!(reinspected.info.page_count, 4);
+    let parsed = Document::load_mem(reading_pdf).expect("strict load_mem on repaired PDF");
+    assert_eq!(parsed.get_pages().len(), 4);
+
+    // If poppler's `pdfinfo` is installed on the host, confirm it reads the repaired Reading PDF
+    // cleanly (whereas it fails on the truncated source bytes).
+    if let Ok(mut child) = std::process::Command::new("pdfinfo")
+        .arg("-")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        use std::io::Write;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(reading_pdf);
+        }
+        let out = child.wait_with_output().expect("wait pdfinfo");
+        assert!(
+            out.status.success(),
+            "pdfinfo failed on repaired Reading PDF: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout
+                .lines()
+                .any(|l| l.starts_with("Pages:") && l.ends_with(" 4")),
+            "expected pdfinfo to report 4 pages, got:\n{stdout}"
+        );
+    }
+
+    // 3. Dangling `/Contents` reference (single ref + array ref) is stripped from Reading PDF.
+    let mut dangling_doc = Document::load_mem(&intact).unwrap();
+    let pages: Vec<ObjectId> = dangling_doc.get_pages().into_values().collect();
+    let missing_id = (dangling_doc.max_id + 50, 0);
+    if let Ok(p2) = dangling_doc.get_dictionary_mut(pages[1]) {
+        p2.set("Contents", Object::Reference(missing_id));
+    }
+    if let Ok(p3) = dangling_doc.get_dictionary_mut(pages[2]) {
+        let valid_c = p3.get(b"Contents").unwrap().clone();
+        p3.set(
+            "Contents",
+            Object::Array(vec![valid_c, Object::Reference((missing_id.0 + 1, 0))]),
+        );
+    }
+    let mut dangling_bytes = Vec::new();
+    dangling_doc.save_to(&mut dangling_bytes).unwrap();
+    let mut dangling_session = QuireSession::new();
+    let d_report = dangling_session
+        .import_pdf(Some("dangling.pdf"), dangling_bytes)
+        .expect("import dangling PDF");
+    assert!(
+        d_report
+            .import_warnings
+            .iter()
+            .any(|w| w.contains("source PDF appears damaged or truncated"))
+    );
+    let repaired_dangling = dangling_session
+        .compiled_pdf(1)
+        .expect("repaired dangling reading PDF");
+    let reinspected_d =
+        inspect_pdf(repaired_dangling, Some("repaired.pdf")).expect("reinspect repaired dangling");
+    assert!(reinspected_d.warnings.is_empty());
+    assert!(reinspected_d.repaired_bytes.is_none());
+
+    // 4. Reloading a `.quire` archive carrying damaged source.pdf repairs it on load.
+    let valid_archive = intact_session.export_project_archive().unwrap();
+    let mut archive_with_truncated = Vec::new();
+    {
+        let mut cur = std::io::Cursor::new(&mut archive_with_truncated);
+        let mut zw = zip::ZipWriter::new(&mut cur);
+        let opts = zip::write::SimpleFileOptions::default();
+        let mut zr = zip::ZipArchive::new(std::io::Cursor::new(&valid_archive)).unwrap();
+        let mut manifest = Vec::new();
+        std::io::Read::read_to_end(&mut zr.by_name("project.json").unwrap(), &mut manifest)
+            .unwrap();
+        zw.start_file("project.json", opts).unwrap();
+        std::io::Write::write_all(&mut zw, &manifest).unwrap();
+        zw.start_file("source.pdf", opts).unwrap();
+        std::io::Write::write_all(&mut zw, &truncated).unwrap();
+        zw.finish().unwrap();
+    }
+    let mut reloaded = QuireSession::new();
+    let reload_report = reloaded
+        .load_project_archive(&archive_with_truncated)
+        .expect("reload archive with truncated source.pdf");
+    assert!(
+        reload_report
+            .import_warnings
+            .iter()
+            .any(|w| w.contains("source PDF appears damaged or truncated"))
+    );
+    let reloaded_reading = reloaded.compiled_pdf(1).expect("reloaded reading pdf");
+    assert!(
+        reloaded_reading[reloaded_reading.len().saturating_sub(2048)..]
+            .windows(5)
+            .any(|w| w == b"%%EOF")
+    );
+    assert!(
+        inspect_pdf(reloaded_reading, None)
+            .unwrap()
+            .repaired_bytes
+            .is_none()
+    );
+}

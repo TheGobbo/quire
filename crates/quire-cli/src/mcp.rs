@@ -3550,6 +3550,33 @@ mod tests {
         );
         assert!(bad.is_err());
 
+        // Symmetric sniffing: PDF bytes renamed .epub or .quire are rejected cleanly,
+        // and ZIP/EPUB bytes renamed .pdf or .quire are rejected cleanly.
+        let pdf_as_epub = srv
+            .dispatch_tool(
+                "import_source",
+                &json!({ "base64_data": b64, "filename": "disguised.epub" }),
+                None,
+            )
+            .expect_err("PDF renamed .epub must fail");
+        assert!(pdf_as_epub.contains("named .epub"));
+        let pdf_as_quire = srv
+            .dispatch_tool(
+                "import_source",
+                &json!({ "base64_data": b64, "filename": "disguised.quire" }),
+                None,
+            )
+            .expect_err("PDF renamed .quire must fail");
+        assert!(pdf_as_quire.contains("named .quire"));
+        let zip_as_pdf = srv
+            .dispatch_tool(
+                "import_source",
+                &json!({ "base64_data": encode_base64(b"PK\x03\x04\x14\x00\x00\x00"), "filename": "disguised.pdf" }),
+                None,
+            )
+            .expect_err("ZIP/EPUB renamed .pdf must fail");
+        assert!(zip_as_pdf.contains("named .pdf"));
+
         // Real PDF imports with source_kind = "pdf".
         let report = srv
             .dispatch_tool(

@@ -669,23 +669,29 @@ fn emit_toc(out: &mut String, toc: &crate::model::TocConfig, has_containers: boo
     } else {
         ""
     };
+    // Custom outline.entry show rules avoid Typst's built-in `it.inner()`, which injects
+    // U+2060 (Word Joiner) before every page number and U+202B/U+202C bidi controls in RTL
+    // into the PDF text layer. A 2-column `(1fr, auto)` grid isolates body and page number
+    // across LTR/RTL and multi-line wrapping without invisible formatting characters.
+    let dotted_entry = "  #show outline.entry: it => link(it.element.location(), it.indented(it.prefix(), grid(columns: (1fr, auto), column-gutter: 0.35em, align: (start + bottom, end + bottom), [#it.body()#h(0.25em, weak: true)#box(width: 1fr, it.fill)], it.page())))\n";
+    let clean_entry = "  #show outline.entry: it => link(it.element.location(), it.indented(it.prefix(), grid(columns: (1fr, auto), column-gutter: 0.8em, align: (start + bottom, end + bottom), it.body(), it.page())))\n";
     match toc.style {
         TocStyle::Classic => {
             let _ = writeln!(
                 out,
-                "#[\n  #set par(first-line-indent: 0pt, justify: false)\n{bold_l1}  #outline(title: [{title}], depth: {depth}, indent: 1.2em)\n]\n"
+                "#[\n  #set par(first-line-indent: 0pt, justify: false)\n{bold_l1}{dotted_entry}  #outline(title: [{title}], depth: {depth}, indent: 1.2em)\n]\n"
             );
         }
         TocStyle::Clean => {
             let _ = writeln!(
                 out,
-                "#[\n  #set par(first-line-indent: 0pt, justify: false)\n{bold_l1}  #show outline.entry: it => link(it.element.location(), it.indented(it.prefix(), it.body() + h(1fr) + it.page()))\n  #outline(title: [{title}], depth: {depth}, indent: 1.2em)\n]\n"
+                "#[\n  #set par(first-line-indent: 0pt, justify: false)\n{bold_l1}{clean_entry}  #outline(title: [{title}], depth: {depth}, indent: 1.2em)\n]\n"
             );
         }
         TocStyle::Compact => {
             let _ = writeln!(
                 out,
-                "#[\n  #set text(size: 8.8pt)\n  #set par(first-line-indent: 0pt, justify: false, leading: 2.2pt, spacing: 2.4pt)\n{bold_l1}  #outline(title: [{title}], depth: {depth}, indent: 0.9em)\n]\n"
+                "#[\n  #set text(size: 8.8pt)\n  #set par(first-line-indent: 0pt, justify: false, leading: 2.2pt, spacing: 2.4pt)\n{bold_l1}{dotted_entry}  #outline(title: [{title}], depth: {depth}, indent: 0.9em)\n]\n"
             );
         }
     }

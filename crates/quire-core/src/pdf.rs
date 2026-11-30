@@ -34,6 +34,9 @@ pub struct InspectedPdf {
     pub page_direction: Option<PageDirection>,
     pub info: PdfSourceInfo,
     pub warnings: Vec<String>,
+    /// Re-serialized valid PDF bytes when the source PDF was damaged or truncated;
+    /// `None` for intact PDFs so clean source files remain bit-for-bit untouched.
+    pub repaired_bytes: Option<Vec<u8>>,
 }
 
 /// Returns `true` if `bytes` starts with a `%PDF-` signature within the first 1,024 bytes
@@ -115,12 +118,13 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
             MAX_SOURCE_PDF_BYTES / (1024 * 1024)
         )));
     }
-    let doc = load_and_decrypt_pdf(bytes)?;
+    let mut doc = load_and_decrypt_pdf(bytes)?;
     let page_map: BTreeMap<u32, ObjectId> = doc.get_pages();
     if page_map.is_empty() {
         return Err(ImposeError::EmptyDocument);
     }
-    let page_count = page_map.len();
+    let page_ids: Vec<ObjectId> = page_map.into_values().collect();
+    let page_count = page_ids.len();
     if page_count > MAX_PAGE_RANGE_PAGES {
         return Err(ImposeError::InvalidStructure(format!(
             "source PDF has {page_count} pages, exceeding the {MAX_PAGE_RANGE_PAGES}-page limit"
@@ -136,7 +140,7 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
     let mut max_h = 0.0f64;
     let mut pages_with_missing_contents = 0usize;
 
-    for page_id in page_map.into_values() {
+    for &page_id in &page_ids {
         let (eff_w_pt, eff_h_pt) = effective_page_size_pt(&doc, page_id)?;
         all_dims_pt.push((eff_w_pt, eff_h_pt));
         let w_mm = eff_w_pt / MM_TO_PT;
@@ -169,8 +173,10 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
 
     let mut warnings = Vec::new();
     let tail = &bytes[bytes.len().saturating_sub(2048)..];
-    let missing_eof = !tail.windows(5).any(|w| w == b"%%EOF");
-    if missing_eof || pages_with_missing_contents > 0 {
+    let missing_eof =
+        !tail.windows(5).any(|w| w == b"%%EOF") || !tail.windows(9).any(|w| w == b"startxref");
+    let is_damaged = missing_eof || pages_with_missing_contents > 0;
+    if is_damaged {
         let detail = match (missing_eof, pages_with_missing_contents) {
             (true, n) if n > 0 => format!(
                 "missing %%EOF marker and {n} page(s) reference missing content objects (those pages will render blank)"
@@ -198,6 +204,11 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
         .unwrap_or_else(|| "Untitled PDF".to_string());
     let authors = meta_author.into_iter().collect();
     let page_direction = read_pdf_viewer_direction(&doc);
+    let repaired_bytes = if is_damaged {
+        Some(repair_damaged_pdf_doc(&mut doc, &page_ids)?)
+    } else {
+        None
+    };
 
     Ok(InspectedPdf {
         title,
@@ -212,7 +223,134 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
             mixed_page_sizes,
         },
         warnings,
+        repaired_bytes,
     })
+}
+
+fn strip_dangling_page_contents(
+    doc: &mut Document,
+    page_ids: &[ObjectId],
+    existing: &HashSet<ObjectId>,
+) {
+    for &page_id in page_ids {
+        let contents = doc
+            .get_dictionary(page_id)
+            .ok()
+            .and_then(|d| d.get(b"Contents").ok().cloned());
+        match contents {
+            Some(Object::Reference(id)) if !existing.contains(&id) => {
+                if let Ok(dict) = doc.get_dictionary_mut(page_id) {
+                    dict.remove(b"Contents");
+                }
+            }
+            Some(Object::Reference(arr_id)) => {
+                let mut empty_array = false;
+                if let Some(Object::Array(items)) = doc.objects.get_mut(&arr_id) {
+                    items.retain(|it| {
+                        !matches!(it, Object::Reference(r) if !existing.contains(r))
+                            && !matches!(it, Object::Null)
+                    });
+                    empty_array = items.is_empty();
+                }
+                if empty_array && let Ok(dict) = doc.get_dictionary_mut(page_id) {
+                    dict.remove(b"Contents");
+                }
+            }
+            Some(Object::Array(mut items)) => {
+                items.retain(|it| {
+                    !matches!(it, Object::Reference(r) if !existing.contains(r))
+                        && !matches!(it, Object::Null)
+                });
+                if let Ok(dict) = doc.get_dictionary_mut(page_id) {
+                    if items.is_empty() {
+                        dict.remove(b"Contents");
+                    } else {
+                        dict.set("Contents", Object::Array(items));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn prune_dangling_page_tree_kids(doc: &mut Document, existing: &HashSet<ObjectId>) {
+    let mut modified = false;
+    for obj in doc.objects.values_mut() {
+        if let Object::Dictionary(dict) = obj
+            && dict.get(b"Type").and_then(Object::as_name).ok() == Some(b"Pages")
+            && let Ok(Object::Array(kids)) = dict.get_mut(b"Kids")
+        {
+            let before = kids.len();
+            kids.retain(|it| matches!(it, Object::Reference(r) if existing.contains(r)));
+            if kids.len() != before {
+                modified = true;
+            }
+        }
+    }
+    if !modified {
+        return;
+    }
+    fn recount(doc: &mut Document, node_id: ObjectId, visited: &mut HashSet<ObjectId>) -> i64 {
+        if !visited.insert(node_id) {
+            return 0;
+        }
+        let Ok(dict) = doc.get_dictionary(node_id) else {
+            return 0;
+        };
+        if dict.get(b"Type").and_then(Object::as_name).ok() != Some(b"Pages") {
+            return 1;
+        }
+        let kids: Vec<ObjectId> = dict
+            .get(b"Kids")
+            .and_then(Object::as_array)
+            .map(|arr| arr.iter().filter_map(|o| o.as_reference().ok()).collect())
+            .unwrap_or_default();
+        let total: i64 = kids.into_iter().map(|k| recount(doc, k, visited)).sum();
+        if let Ok(dict) = doc.get_dictionary_mut(node_id) {
+            dict.set("Count", Object::Integer(total));
+        }
+        total
+    }
+    if let Ok(catalog_id) = doc.trailer.get(b"Root").and_then(Object::as_reference)
+        && let Ok(pages_id) = doc
+            .get_dictionary(catalog_id)
+            .and_then(|c| c.get(b"Pages"))
+            .and_then(Object::as_reference)
+    {
+        let mut visited = HashSet::new();
+        recount(doc, pages_id, &mut visited);
+    }
+}
+
+fn repair_damaged_pdf_doc(
+    doc: &mut Document,
+    page_ids: &[ObjectId],
+) -> Result<Vec<u8>, ImposeError> {
+    let existing: HashSet<ObjectId> = doc.objects.keys().copied().collect();
+    strip_dangling_page_contents(doc, page_ids, &existing);
+    prune_dangling_page_tree_kids(doc, &existing);
+    nullify_dangling_references(doc, &existing);
+    let null_trailer_keys: Vec<Vec<u8>> = doc
+        .trailer
+        .iter()
+        .filter(|(_, v)| matches!(v, Object::Null))
+        .map(|(k, _)| k.clone())
+        .collect();
+    for key in null_trailer_keys {
+        doc.trailer.remove(&key);
+    }
+    if doc.version.is_empty() {
+        doc.version = "1.5".to_string();
+    }
+    if doc.max_id >= 1_000_000 {
+        doc.renumber_objects();
+    } else {
+        doc.max_id = doc.objects.keys().map(|&(n, _)| n).max().unwrap_or(0);
+    }
+    let mut out = Vec::with_capacity(16_384);
+    doc.save_to(&mut out)?;
+    Ok(out)
 }
 
 fn page_has_dangling_contents(doc: &Document, page_id: ObjectId) -> bool {

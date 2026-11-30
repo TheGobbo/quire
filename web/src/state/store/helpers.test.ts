@@ -34,12 +34,16 @@ describe('studioStore helpers', () => {
     ).toBe('vol2-imposed-sextodecimo-manual-a4.pdf');
   });
 
-  it('sniffs dropped file kinds reliably without misrouting ZIPs containing %PDF-', () => {
+  it('sniffs dropped file kinds reliably without misrouting mismatched extensions or ZIPs containing %PDF-', () => {
     const enc = (s: string) => new TextEncoder().encode(s);
     expect(sniffDroppedFileKind('book.quire', enc('PK\x03\x04'))).toBe('archive');
+    expect(sniffDroppedFileKind('fake.quire', enc('%PDF-1.7\n'))).toBe('archive');
     expect(sniffDroppedFileKind('manuscript', enc('%PDF-1.7\n'))).toBe('pdf');
+    expect(sniffDroppedFileKind('manuscript', enc('PK\x03\x04'))).toBe('epub');
     expect(sniffDroppedFileKind('book.epub', enc('PK\x03\x04...%PDF-1.4...'))).toBe('epub');
+    expect(sniffDroppedFileKind('fake.epub', enc('%PDF-1.7\n'))).toBe('epub');
     expect(sniffDroppedFileKind('book.pdf', enc('garbage'))).toBe('pdf');
+    expect(sniffDroppedFileKind('fake.pdf', enc('PK\x03\x04'))).toBe('pdf');
   });
 
   it('merges queued typography patches preserving clear-then-override and null-reset semantics', () => {

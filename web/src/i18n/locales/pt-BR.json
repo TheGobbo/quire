@@ -1035,6 +1035,7 @@
   "errors.nothingToRedo": "Nada para refazer.",
   "errors.importFailed": "Não foi possível ler este EPUB. {cause}",
   "errors.unsupportedFormat": "Formato de arquivo não suportado. Abra um arquivo .epub, .pdf ou .quire.",
+  "errors.quireAsSource": "Este arquivo é um projeto .quire. Use Abrir .quire para abri-lo em vez de importá-lo como livro de origem.",
   "errors.emptyFile": "Este arquivo está vazio (0 bytes) e não pode ser aberto.",
   "errors.pdfImportFailed": "Não foi possível ler este PDF. {cause}",
   "errors.pdfEncrypted": "Este PDF está protegido por senha ou criptografado. Remova a senha e importe de novo.",

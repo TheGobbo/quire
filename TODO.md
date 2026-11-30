@@ -6,16 +6,9 @@ Remove an item when it is done. Do not keep a record of completed work here.
 
 Priority fixes and verified defects, ordered by severity.
 
-### Medium
-
-- **Smart Typography rule subsets and touching quotes.** When quote marks touch (`'''`, `"'`) or a quote touches a URL, a run with only some rules ticked can give a different result than a run with all rules. A fix changes the all-rules output, so it needs new expected results in `crates/quire-core/src/edit.rs` tests.
-
 ### Low
 
 - **Typed numeric values silently snap to step.** Typing `41` in Book Options `input-chapter-top-space` (`step={2}`) stores `42` with no feedback.
-- **`compile_book` on a damaged PDF returns unreadable source bytes for Reading PDF.** Importing a truncated PDF warns on import and `impose_pdf`/`export_test_print` emit valid PDFs, but `reading_pdf_download_url` returns the damaged source bytes unchanged (`pdfinfo` fails).
-- **TOC page numbers carry invisible U+2060 (and U+202C in RTL) in the PDF text layer.** `pdftotext` shows word-joiner bytes before every TOC page number, affecting PDF copy and search.
-- **File-type sniffing is inconsistent between PDF and EPUB.** A PDF renamed `.epub` or `.quire` imports as a PDF, while an EPUB renamed `.pdf` is refused (`named .pdf but is not a valid PDF document`).
 - **Hover tips on SVG marks are checked in Chromium only.** The Signatures diagram and sheet preview tips use invisible hit rectangles. Check them in Firefox and Safari.
 - **Guided Tour floating card briefly covers a dialog opened during the 1.1 s step-celebration pause.** While `celebrating` freezes tour layout between steps (for example, opening Illustrations right after Compile finishes step 4), the floating card waits until the next step starts before switching to its top banner.
 

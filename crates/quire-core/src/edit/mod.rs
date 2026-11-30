@@ -788,12 +788,12 @@ mod tests {
         out
     }
 
-    /// Prose where no two quote marks touch and no quote is glued to a link: here every way of
-    /// splitting the rules into passes must land on the all-rules result. Touching quotes (a
-    /// `'` right after `"`) and a quote glued to a URL are decided from their raw neighbours,
-    /// so a pass that curls one of them first can change how the other reads later.
+    /// Prose covering every rule interaction, including touching quotes (`"'`, `'"`, `'''`, `""`),
+    /// nested quotes (`"'hello'"`, `'"hello"'`, `'''hello'''`), and quotes touching URLs across
+    /// languages: every way of splitting the rules into passes must land on the all-rules result.
     const PROSE: &[(Option<&str>, &str)] = &[
         (None, "An Ordinary Person“s Daily Life -- \"hello\"..."),
+        (None, "An Ordinary Person\"s Daily Life -- Person''s"),
         (
             None,
             "Cut 12\" x 5' 6\" board -- '90s rock 'n' roll, 'tis 'em",
@@ -803,14 +803,232 @@ mod tests {
             None,
             "In \"1999\" we cut 12\" boards; he is 5'11\" and ran 1'30\".",
         ),
+        (None, "\"He is 5'11\"\" and 5''' and 12\"' and 5'\"hello\""),
         (None, "She said -- \"it's 'fine' ...\"  really,   truly."),
         (None, "See https://example.com/a--b/it's...ok -- \"nice\"."),
+        (None, "\"'hello'\""),
+        (None, "'\"hello\"'"),
+        (None, "'''hello'''"),
+        (None, "\"hello'\""),
+        (None, "'hello\"'"),
+        (None, "'''"),
+        (None, "\"\""),
+        (None, "\"'"),
+        (None, "'\""),
+        (None, "'''''"),
+        (None, "\"'90s\" and '\"hello --\"' and '\"...\"'"),
+        (None, "\"https://example.com\""),
+        (None, "'https://example.com'"),
+        (None, "\"'https://example.com'\""),
+        (None, "'\"https://example.com\"'"),
+        (None, "'''https://example.com'''"),
+        (None, "See \"https://example.com/a--b/it's...ok\"."),
+        (None, "See 'https://example.com/a--b/it's...ok'."),
+        (None, "https://example.com\" said"),
+        (
+            None,
+            "https://example.com/2024\" and \"https://example.com/\"",
+        ),
+        (None, "See https://example.com...\"hello\"."),
+        (
+            Some("en"),
+            "\"'hello'\" '\"hello\"' '''hello''' \"https://example.com\"",
+        ),
         (Some("de"), "Er sagte \"Hallo\" -- und 'ja' ... 5' 6\""),
+        (
+            Some("de"),
+            "\"'Hallo'\" '\"Hallo\"' '''Hallo''' \"https://example.com\"",
+        ),
         (Some("fr"), "Il a dit \"bonjour\"... -- c'est 'bien'"),
+        (
+            Some("fr"),
+            "\"'bonjour'\" '\"bonjour\"' '''bonjour''' \"https://example.com\"",
+        ),
         (Some("pl"), "Powiedział \"cześć\" -- 'twixt..."),
+        (
+            Some("pl"),
+            "\"'cześć'\" '\"cześć\"' '''cześć''' \"https://example.com\"",
+        ),
         (Some("he"), "צה\"ל ור' יוסף אמרו \"שלום\" -- 12\""),
+        (
+            Some("he"),
+            "\"'שלום'\" '\"שלום\"' ר'\" ר\"' \"'ר'\" \"https://example.com\"",
+        ),
         (Some("ja"), "「'き'」、'x' ... --"),
+        (
+            Some("ja"),
+            "\"'き'\" '\"き\"' '''き''' \"https://example.com\"",
+        ),
     ];
+
+    #[test]
+    fn smarten_handles_touching_quotes_and_quotes_touching_urls() {
+        assert_eq!(smarten_text("\"'hello'\""), "“‘hello’”");
+        assert_eq!(smarten_text("'\"hello\"'"), "‘“hello”’");
+        assert_eq!(smarten_text("'''hello'''"), "“‘hello”’");
+        assert_eq!(smarten_text("\"hello'\""), "“hello’”");
+        assert_eq!(smarten_text("'hello\"'"), "‘hello”’");
+        assert_eq!(smarten_text("'''"), "“‘");
+        assert_eq!(smarten_text("\"\""), "“”");
+        assert_eq!(smarten_text("\"'"), "“‘");
+        assert_eq!(smarten_text("'\""), "‘”");
+        assert_eq!(smarten_text("\"'90s\""), "“’90s”");
+        assert_eq!(smarten_text("'\"hello --\"'"), "‘“hello —”’");
+        assert_eq!(
+            smarten_text("\"https://example.com\""),
+            "“https://example.com”"
+        );
+        assert_eq!(
+            smarten_text("'https://example.com'"),
+            "‘https://example.com’"
+        );
+        assert_eq!(
+            smarten_text("See \"https://example.com/a--b/it's...ok\"."),
+            "See “https://example.com/a--b/it's...ok”."
+        );
+        assert_eq!(
+            smarten_text("https://example.com\" said"),
+            "https://example.com” said"
+        );
+        assert_eq!(
+            smarten_text("\"https://example.com/\""),
+            "“https://example.com/”"
+        );
+        assert_eq!(
+            smarten_text_for_lang("'\"Hallo\"'", Some("de")),
+            "‘„Hallo“’"
+        );
+        assert_eq!(
+            smarten_text_for_lang("\"'bonjour'\" \"https://example.com\"", Some("fr")),
+            "«‘bonjour’» «https://example.com»"
+        );
+        assert_eq!(
+            smarten_text_for_lang("\"'cześć'\"", Some("pl")),
+            "„‘cześć’”"
+        );
+    }
+
+    #[test]
+    fn smart_rule_subsets_commute_on_combinatorial_touching_patterns() {
+        let all = SmartRule::ALL;
+        let tokens = [
+            "\"",
+            "'",
+            "''",
+            "'''",
+            "“",
+            "”",
+            "‘",
+            "’",
+            "«",
+            "»",
+            "„",
+            "--",
+            "...",
+            " ",
+            "  ",
+            "a",
+            "s",
+            "n'",
+            "5",
+            "5'",
+            "11\"",
+            "90s",
+            "ר",
+            "ה",
+            "https://x.co",
+            "https://x.co/",
+            "https://x.co/1",
+            "www.x.co",
+            ".",
+            ")",
+        ];
+        // Deterministic PRNG over 3- to 5-token concatenations to catch cross-rule edge cases.
+        let mut seed: u64 = 0x5EED_CAFE_1234_5678;
+        let mut next_u64 = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            seed
+        };
+        let langs = [None, Some("de"), Some("fr"), Some("pl"), Some("he")];
+        let mut samples = Vec::with_capacity(600);
+        for _ in 0..400 {
+            let count = 3 + (next_u64() as usize % 3);
+            let mut s = String::new();
+            for _ in 0..count {
+                s.push_str(tokens[next_u64() as usize % tokens.len()]);
+            }
+            samples.push(s);
+        }
+        // Plus all 2-token pairs of the most quote-dense tokens.
+        let dense = [
+            "\"",
+            "'",
+            "''",
+            "'''",
+            "“",
+            "”",
+            "5",
+            "a",
+            "s",
+            "ר",
+            "https://x.co",
+            "--",
+            "...",
+        ];
+        for &a in &dense {
+            for &b in &dense {
+                samples.push(format!("{a}{b}"));
+            }
+        }
+        for lang in langs {
+            for sample in &samples {
+                let full = smarten_text_for_lang(sample, lang);
+                assert_eq!(
+                    smarten_text_for_lang(&full, lang),
+                    full,
+                    "not idempotent for lang={lang:?} sample={sample:?} -> {full:?}"
+                );
+                // Check single-rule chains (forward & reverse) and complement 2-pass splits.
+                for order in [all.to_vec(), all.iter().rev().copied().collect()] {
+                    let mut text = sample.clone();
+                    for rule in order {
+                        let once = smarten_with(&text, lang, &[rule]);
+                        assert_eq!(
+                            smarten_with(&once, lang, &[rule]),
+                            once,
+                            "{rule:?} not idempotent on {sample:?} ({lang:?}) -> {once:?}"
+                        );
+                        text = once;
+                    }
+                    assert_eq!(text, full, "rule-by-rule != full on {sample:?} ({lang:?})");
+                }
+                for mask in [
+                    SmartRule::DoubleQuotes.bit(),
+                    SmartRule::SingleQuotes.bit(),
+                    SmartRule::Primes.bit(),
+                    SmartRule::Hebrew.bit(),
+                    SmartRule::DoubleQuotes.bit() | SmartRule::SingleQuotes.bit(),
+                ] {
+                    let a: Vec<SmartRule> =
+                        all.into_iter().filter(|r| mask & r.bit() != 0).collect();
+                    let b: Vec<SmartRule> =
+                        all.into_iter().filter(|r| mask & r.bit() == 0).collect();
+                    let ab = smarten_with(&smarten_with(sample, lang, &a), lang, &b);
+                    let ba = smarten_with(&smarten_with(sample, lang, &b), lang, &a);
+                    assert_eq!(
+                        ab, full,
+                        "{a:?} then {b:?} != full on {sample:?} ({lang:?})"
+                    );
+                    assert_eq!(
+                        ba, full,
+                        "{b:?} then {a:?} != full on {sample:?} ({lang:?})"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn smart_rule_subsets_are_idempotent_and_compose_to_the_all_rules_result() {

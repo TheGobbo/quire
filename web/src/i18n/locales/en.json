@@ -1035,6 +1035,7 @@
   "errors.nothingToRedo": "Nothing to redo.",
   "errors.importFailed": "Couldn't read this EPUB. {cause}",
   "errors.unsupportedFormat": "Unsupported file format. Open an .epub, .pdf, or .quire file.",
+  "errors.quireAsSource": "This is a .quire project archive. Use Open .quire to open it instead of importing it as a source book.",
   "errors.emptyFile": "This file is empty (0 bytes) and can't be opened.",
   "errors.pdfImportFailed": "Couldn't read this PDF. {cause}",
   "errors.pdfEncrypted": "This PDF is password-protected or encrypted. Remove the password first, then import again.",

@@ -308,7 +308,8 @@ impl SmartPass {
                 None => (input.len(), None),
             };
             if prose_end > pos {
-                subs += self.prose(&input[pos..prose_end], out, &mut st);
+                let next_after = url.and_then(|(start, _)| input[start..].chars().next());
+                subs += self.prose(&input[pos..prose_end], next_after, out, &mut st);
             }
             match url {
                 Some((start, end)) => {
@@ -316,6 +317,7 @@ impl SmartPass {
                     out.push_str(link);
                     self.literal(link);
                     st.last = link.chars().next_back();
+                    st.last_was_url = true;
                     pos = end;
                 }
                 None => break,
@@ -324,7 +326,13 @@ impl SmartPass {
         subs
     }
 
-    fn prose(&mut self, input: &str, out: &mut String, st: &mut LeafState) -> usize {
+    fn prose(
+        &mut self,
+        input: &str,
+        next_after: Option<char>,
+        out: &mut String,
+        st: &mut LeafState,
+    ) -> usize {
         let units = pre_pass_units(input);
         let chars: Vec<char> = units.iter().map(|u| u.ch).collect();
         let (open_dq, close_dq) = (self.open_dq, self.close_dq);
@@ -332,8 +340,9 @@ impl SmartPass {
 
         for (i, unit) in units.iter().enumerate() {
             let ch = chars[i];
-            let prev = i.checked_sub(1).map(|p| chars[p]);
-            let next = chars.get(i + 1).copied();
+            let prev = st.last;
+            let prev_is_url = st.last_was_url;
+            let next = chars.get(i + 1).copied().or(next_after);
             let rest = &chars[i + 1..];
 
             let outcome = match ch {
@@ -342,9 +351,11 @@ impl SmartPass {
                 // `d`, `m`, `re`, `ve`, `ll`), so malformed titles like `Mysterious”Philosopher”`
                 // stay idempotent instead of degrading.
                 '“' | '”'
-                    if prev.is_some_and(|c| c.is_ascii_alphabetic())
+                    if !prev_is_url
+                        && prev.is_some_and(|c| c.is_ascii_alphabetic())
                         && is_contraction_suffix(rest) =>
                 {
+                    st.single_open = false;
                     Outcome::Sub(SmartRule::SingleQuotes, '’')
                 }
                 '“' => {
@@ -368,33 +379,35 @@ impl SmartPass {
                     Outcome::Keep
                 }
                 '"' => {
-                    if prev.is_some_and(is_hebrew_letter) && next.is_some_and(is_hebrew_letter) {
+                    if !prev_is_url
+                        && prev.is_some_and(is_hebrew_letter)
+                        && next.is_some_and(is_hebrew_letter)
+                    {
                         // Hebrew acronym gershayim (e.g. צה"ל -> צה״ל).
                         Outcome::Sub(SmartRule::Hebrew, '\u{05F4}')
-                    } else if !st.double_open
+                    } else if !prev_is_url
+                        && matches!(close_dq, '“' | '”')
+                        && prev.is_some_and(|c| c.is_ascii_alphabetic())
+                        && is_contraction_suffix(rest)
+                    {
+                        // Matches the stray-curly-quote contraction rule above so `Person"s` is
+                        // idempotent and subset-commutative.
+                        st.single_open = false;
+                        Outcome::Sub(SmartRule::SingleQuotes, '’')
+                    } else if !prev_is_url
+                        && !st.double_open
                         && is_measurement_base(prev)
                         && !next.is_some_and(char::is_alphanumeric)
                     {
                         Outcome::Sub(SmartRule::Primes, '″')
                     } else {
-                        let next_closes = next.is_none_or(|n| {
-                            n.is_whitespace()
-                                || matches!(
-                                    n,
-                                    '.' | ','
-                                        | ';'
-                                        | ':'
-                                        | '!'
-                                        | '?'
-                                        | ')'
-                                        | ']'
-                                        | '」'
-                                        | '』'
-                                        | '、'
-                                        | '。'
-                                )
-                        });
-                        let open = !next_closes
+                        let after_next = rest.get(1).copied().or(next_after);
+                        let next_closes = is_quote_close_boundary(next)
+                            || (st.double_open
+                                && next.is_some_and(|n| matches!(n, '\'' | '‘' | '’'))
+                                && is_quote_close_boundary(after_next));
+                        let open = !prev_is_url
+                            && !next_closes
                             && prev.is_none_or(|p| {
                                 p.is_whitespace()
                                     || is_cjk_open_boundary(p)
@@ -403,6 +416,7 @@ impl SmartPass {
                                         '(' | '[' | '{' | '—' | '–' | '‘' | ':' | '=' | '/'
                                     )
                                     || (!p.is_alphanumeric()
+                                        && p != close_dq
                                         && !matches!(
                                             p,
                                             '.' | ','
@@ -414,6 +428,7 @@ impl SmartPass {
                                                 | '}'
                                                 | '’'
                                                 | '”'
+                                                | '»'
                                         ))
                             });
                         st.double_open = open;
@@ -424,26 +439,32 @@ impl SmartPass {
                     }
                 }
                 '\'' => {
-                    let is_compound_measurement = is_measurement_base(prev)
+                    let is_compound_measurement = !prev_is_url
+                        && is_measurement_base(prev)
                         && next.is_some_and(|n| n.is_ascii_digit())
                         && rest
                             .iter()
                             .find(|c| !c.is_ascii_digit())
-                            .is_some_and(|&c| matches!(c, '"' | '″'));
-                    if is_measurement_base(prev)
+                            .is_some_and(|&c| matches!(c, '"' | '″') || c == close_dq);
+                    if !prev_is_url
+                        && is_measurement_base(prev)
                         && (!next.is_some_and(char::is_alphanumeric) || is_compound_measurement)
                     {
                         Outcome::Sub(SmartRule::Primes, '′')
-                    } else if !st.single_open && prev.is_some_and(is_hebrew_letter) {
+                    } else if !prev_is_url && !st.single_open && prev.is_some_and(is_hebrew_letter)
+                    {
                         // Hebrew abbreviation / letter geresh (e.g. ר' -> ר׳, ג' -> ג׳).
                         Outcome::Sub(SmartRule::Hebrew, '\u{05F3}')
                     } else {
-                        let open_pos = prev.is_none_or(|p| {
-                            p.is_whitespace()
-                                || is_cjk_open_boundary(p)
-                                || matches!(p, '(' | '[' | '{' | '—' | '–' | '“' | '«' | '„')
-                        });
+                        let open_pos = !prev_is_url
+                            && prev.is_none_or(|p| {
+                                p.is_whitespace()
+                                    || is_cjk_open_boundary(p)
+                                    || matches!(p, '(' | '[' | '{' | '—' | '–' | '«' | '„')
+                                    || (p == '“' && close_dq != '“')
+                            });
                         if open_pos && is_leading_elision(rest) {
+                            st.single_open = false;
                             Outcome::Sub(SmartRule::SingleQuotes, '’')
                         } else if open_pos {
                             st.single_open = true;
@@ -460,8 +481,14 @@ impl SmartPass {
 
             // What the full pass emits, which drives the next decisions.
             match outcome {
-                Outcome::Sub(_, c) => st.last = Some(c),
-                Outcome::Keep => st.last = Some(ch),
+                Outcome::Sub(_, c) => {
+                    st.last = Some(c);
+                    st.last_was_url = false;
+                }
+                Outcome::Keep => {
+                    st.last = Some(ch);
+                    st.last_was_url = false;
+                }
                 Outcome::Drop(_) => {}
             }
 
@@ -502,6 +529,9 @@ struct LeafState {
     single_open: bool,
     /// Last character the full pass emitted in this leaf.
     last: Option<char>,
+    /// True immediately after a copied URL span so a quote touching the URL's
+    /// end closes even if the URL ends with `/`, a digit, or a letter.
+    last_was_url: bool,
 }
 
 enum Outcome {
@@ -739,21 +769,39 @@ fn find_next_url_span(s: &str, from: usize) -> Option<(usize, usize)> {
     let start = best?;
     let mut end = start;
     for (rel, ch) in s[start..].char_indices() {
-        if ch.is_whitespace() || matches!(ch, '<' | '>' | '"' | '“' | '”' | ')' | ']' | '}') {
+        if ch.is_whitespace()
+            || matches!(
+                ch,
+                '<' | '>' | '"' | '“' | '”' | '«' | '»' | '„' | ')' | ']' | '}' | '」' | '』'
+            )
+        {
             break;
         }
         end = start + rel + ch.len_utf8();
     }
-    // Trim trailing sentence punctuation (`.`, `,`, `;`, `!`, `?`) outside the URL.
+    // Trim trailing sentence punctuation and closing single quotes outside the URL.
     while end > start {
         let last = s[start..end].chars().next_back()?;
-        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?') {
+        if matches!(
+            last,
+            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '‘' | '’' | '…'
+        ) {
             end -= last.len_utf8();
         } else {
             break;
         }
     }
     (end > start).then_some((start, end))
+}
+
+fn is_quote_close_boundary(c: Option<char>) -> bool {
+    c.is_none_or(|n| {
+        n.is_whitespace()
+            || matches!(
+                n,
+                '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '」' | '』' | '、' | '。'
+            )
+    })
 }
 
 fn is_measurement_base(prev: Option<char>) -> bool {
@@ -778,7 +826,7 @@ fn is_leading_elision(rest: &[char]) -> bool {
     // Common English leading-apostrophe elisions: `'tis`, `'twas`, `'twixt`, `'em`, `'til`, `'cause`, `'round`, `'n'`
     let word: String = rest.iter().take_while(|c| c.is_alphabetic()).collect();
     let low = word.to_ascii_lowercase();
-    if low == "n" && rest.get(1) == Some(&'\'') {
+    if low == "n" && matches!(rest.get(1), Some('\'' | '’')) {
         return true;
     }
     matches!(

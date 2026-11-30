@@ -69,13 +69,14 @@ impl QuireSession {
         let input_bytes = bytes.len();
         let res = (|| {
             let inspected = inspect_pdf(&bytes, filename).map_err(SessionError::PdfImport)?;
+            let stored_bytes = inspected.repaired_bytes.unwrap_or(bytes);
             let project = Project::from_pdf(
                 inspected.title,
                 inspected.authors,
                 inspected.page_direction,
                 inspected.warnings,
                 inspected.info,
-                bytes,
+                stored_bytes,
             );
             self.replace_project(project, AssetStore::default());
             self.inspect_structure(0, 40)
@@ -102,6 +103,9 @@ impl QuireSession {
                         "invalid embedded PDF: {e}"
                     )))
                 })?;
+                if let Some(repaired) = inspected.repaired_bytes {
+                    pdf.bytes = repaired;
+                }
                 pdf.info = inspected.info;
                 pdf.import_warnings = inspected.warnings;
                 if let Some(vol) = project.volumes.first()
@@ -205,11 +209,15 @@ impl QuireSession {
                 let raw_pdf = project
                     .source_pdf_bytes()
                     .ok_or_else(|| SessionError::InvalidInput("missing source PDF bytes".into()))?;
-                return Ok(impose_pdf_with_options(
-                    raw_pdf,
-                    &imp_spec,
-                    signature_index,
-                )?);
+                let mut imposed = impose_pdf_with_options(raw_pdf, &imp_spec, signature_index)?;
+                for warn in project.source.import_warnings() {
+                    if warn.starts_with("source PDF appears damaged or truncated:")
+                        && !imposed.warnings.iter().any(|w| w == warn)
+                    {
+                        imposed.warnings.push(warn.clone());
+                    }
+                }
+                return Ok(imposed);
             }
 
             if !self.compiled_cache.contains_key(&volume_id) {

@@ -3511,3 +3511,371 @@ fn truncated_chapter_preview_total_uses_raw_page_estimate() {
     assert!(preview.truncated && preview.total_pages_estimated);
     assert_eq!(preview.total_chapter_pages, raw_pages);
 }
+
+#[test]
+fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_and_directions() {
+    let Some(mut fonts) = common::load_test_font() else {
+        return;
+    };
+    for extra in [
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ] {
+        if let Ok(bytes) = std::fs::read(extra) {
+            fonts.add_font_bytes(bytes);
+        }
+    }
+    let library = new_library();
+
+    let build_work = |rtl: bool| -> Work {
+        let body_text = if rtl {
+            "هذا نص تجريبي لفصل في الكتاب العربي. ".repeat(12)
+        } else {
+            "The bookbinder folded linen sheets into crisp signatures. ".repeat(12)
+        };
+        Work {
+            metadata: WorkMetadata {
+                title: if rtl {
+                    "كتاب تجريبي"
+                } else {
+                    "Clean TOC Book"
+                }
+                .into(),
+                language: Some(if rtl { "ar" } else { "en" }.into()),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(10),
+                kind: NodeKind::Part,
+                title: if rtl {
+                    "الجزء الأول"
+                } else {
+                    "Part I: Prologue"
+                }
+                .into(),
+                blocks: Vec::new(),
+                children: vec![
+                    LiteraryNode {
+                        id: NodeId(1),
+                        kind: NodeKind::Chapter,
+                        title: if rtl {
+                            "الفصل الأول: البداية".into()
+                        } else {
+                            "Chapter 1: A Long Opening Title That Wraps Cleanly Across Two Lines in Print".into()
+                        },
+                        blocks: vec![Block::Paragraph(vec![Inline::Text(body_text.clone())])],
+                        children: Vec::new(),
+                    },
+                    LiteraryNode {
+                        id: NodeId(2),
+                        kind: NodeKind::Chapter,
+                        title: if rtl {
+                            "Chapter 2"
+                        } else {
+                            "Chapter 2: Epilogue"
+                        }
+                        .into(),
+                        blocks: vec![Block::Paragraph(vec![Inline::Text(body_text)])],
+                        children: Vec::new(),
+                    },
+                ],
+            }],
+            source_page_direction: Some(if rtl {
+                PageDirection::Rtl
+            } else {
+                PageDirection::Ltr
+            }),
+            source_writing_mode: Some(if rtl {
+                SourceWritingMode::HorizontalRtl
+            } else {
+                SourceWritingMode::HorizontalLtr
+            }),
+            ..Default::default()
+        }
+    };
+
+    for rtl in [false, true] {
+        let work = build_work(rtl);
+        for style in [TocStyle::Classic, TocStyle::Clean, TocStyle::Compact] {
+            let layout = LayoutSpec {
+                include_title_page: false,
+                text_direction: if rtl {
+                    TextDirection::Rtl
+                } else {
+                    TextDirection::Ltr
+                },
+                page_direction: if rtl {
+                    PageDirection::Rtl
+                } else {
+                    PageDirection::Ltr
+                },
+                ..LayoutSpec::default()
+            };
+            let book = PhysicalBook {
+                id: 1,
+                title: work.metadata.title.clone(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(1), NodeId(2)],
+                toc: TocConfig {
+                    enabled: true,
+                    title: if rtl {
+                        "المحتويات"
+                    } else {
+                        "Contents"
+                    }
+                    .into(),
+                    style,
+                    depth: 2,
+                },
+                layout,
+                imposition: ImpositionSpec::default(),
+                paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
+            };
+
+            let (doc, diag, _) = compile_document_with_library(
+                &work,
+                &book,
+                &fonts,
+                &library,
+                &AssetStore::default(),
+                &BTreeMap::new(),
+                &ImpositionSpec::default(),
+            )
+            .expect("compile document with TOC");
+            let non_glyph_warnings: Vec<&String> = diag
+                .warnings
+                .iter()
+                .filter(|w| !w.contains("have no glyph in loaded fonts"))
+                .collect();
+            assert!(
+                non_glyph_warnings.is_empty(),
+                "unexpected compile warnings for rtl={rtl} style={style:?}: {non_glyph_warnings:?}"
+            );
+
+            // Check Typst frame text on page 1 (TOC page) has zero invisible U+2060 / U+202B / U+202C.
+            let toc_lines = common::extract_frame_lines(&doc.pages()[0].frame, 0.0, 700.0);
+            let frame_text: String = toc_lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            for forbidden in ['\u{2060}', '\u{202B}', '\u{202C}'] {
+                assert!(
+                    !frame_text.contains(forbidden),
+                    "TOC frame text contains U+{:04X} for rtl={rtl} style={style:?}: {frame_text:?}",
+                    forbidden as u32
+                );
+            }
+            let expects_dots = matches!(style, TocStyle::Classic | TocStyle::Compact);
+            assert_eq!(
+                frame_text.contains(". . ."),
+                expects_dots,
+                "leader dot mismatch for rtl={rtl} style={style:?}: {frame_text:?}"
+            );
+
+            // Compile full PDF bytes and inspect both extracted text and ToUnicode CMaps.
+            let compiled = compile_book(
+                &work,
+                &book,
+                &fonts,
+                &AssetStore::default(),
+                &ImpositionSpec::default(),
+            )
+            .expect("compile PDF with TOC");
+            let pdf_doc = lopdf::Document::load_mem(&compiled.pdf_bytes).expect("parse PDF");
+            let extracted = pdf_doc.extract_text(&[1]).unwrap_or_default();
+            for forbidden in ['\u{2060}', '\u{202B}', '\u{202C}'] {
+                assert!(
+                    !extracted.contains(forbidden),
+                    "PDF extracted TOC text contains U+{:04X} for rtl={rtl} style={style:?}: {extracted:?}",
+                    forbidden as u32
+                );
+            }
+            // Verify neither ToUnicode CMaps nor page 1 content-stream `/ActualText` emit
+            // U+2060 (Word Joiner) or U+202B/U+202C (RLE/PDF bidi controls).
+            let toc_page_id = *pdf_doc.get_pages().get(&1).expect("TOC page 1");
+            let page1_content = pdf_doc.get_page_content(toc_page_id);
+            let s = String::from_utf8_lossy(&page1_content);
+            for hex in ["2060", "202B", "202b", "202C", "202c"] {
+                assert!(
+                    !s.contains(hex),
+                    "TOC page 1 PDF content stream contains {hex} for rtl={rtl} style={style:?}"
+                );
+            }
+            for obj in pdf_doc.objects.values() {
+                if let lopdf::Object::Stream(st) = obj {
+                    let raw = st
+                        .decompressed_content()
+                        .unwrap_or_else(|_| st.content.clone());
+                    let text = String::from_utf8_lossy(&raw);
+                    if text.contains("begincmap") {
+                        assert!(
+                            !text.contains("<2060>")
+                                && !text.contains("<202B>")
+                                && !text.contains("<202b>")
+                                && !text.contains("<202C>")
+                                && !text.contains("<202c>"),
+                            "PDF ToUnicode CMap maps invisible control char for rtl={rtl} style={style:?}:\n{text}"
+                        );
+                    }
+                }
+            }
+            // If `pdftotext` (poppler) is installed, verify its extracted text layer too.
+            // (In RTL Arabic PDFs, poppler itself wraps Arabic words with synthetic U+202B/U+202C
+            // during visual-to-logical reordering, while TOC page numbers and LTR text stay clean.)
+            let run_pdftotext = |args: &[&str]| -> Option<String> {
+                let mut child = std::process::Command::new("pdftotext")
+                    .args(args)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .ok()?;
+                use std::io::Write;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(&compiled.pdf_bytes);
+                }
+                let out = child.wait_with_output().expect("wait pdftotext");
+                assert!(
+                    out.status.success(),
+                    "pdftotext {args:?} failed: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                Some(String::from_utf8_lossy(&out.stdout).into_owned())
+            };
+            if let Some(raw_text) = run_pdftotext(&["-raw", "-", "-"]) {
+                assert!(
+                    !raw_text.contains('\u{2060}'),
+                    "pdftotext -raw contains U+2060 for rtl={rtl} style={style:?}: {raw_text:?}"
+                );
+                if !rtl {
+                    assert!(
+                        !raw_text.contains('\u{202B}') && !raw_text.contains('\u{202C}'),
+                        "pdftotext -raw LTR contains bidi controls for style={style:?}: {raw_text:?}"
+                    );
+                } else {
+                    let toc_page_raw = raw_text.split('\u{c}').next().unwrap_or("");
+                    let ch2_page = diag
+                        .chapters
+                        .iter()
+                        .find(|c| c.title.contains("Chapter 2"))
+                        .expect("Chapter 2 diagnostic")
+                        .start_page
+                        .to_string();
+                    assert!(
+                        toc_page_raw.lines().any(|l| l.trim() == ch2_page),
+                        "expected bare TOC page number {ch2_page:?} with no bidi/WJ wrapper in RTL pdftotext -raw:\n{toc_page_raw:?}"
+                    );
+                }
+            }
+            if let Some(layout_text) = run_pdftotext(&["-", "-"]) {
+                assert!(
+                    !layout_text.contains('\u{2060}'),
+                    "pdftotext contains U+2060 for rtl={rtl} style={style:?}: {layout_text:?}"
+                );
+                if !rtl {
+                    assert!(
+                        !layout_text.contains('\u{202B}') && !layout_text.contains('\u{202C}'),
+                        "pdftotext LTR contains bidi controls for style={style:?}: {layout_text:?}"
+                    );
+                }
+            }
+
+            // Verify clickable link annotations exist on the TOC page (one per outline entry).
+            let toc_dict = pdf_doc.get_dictionary(toc_page_id).unwrap();
+            let annots = toc_dict
+                .get(b"Annots")
+                .ok()
+                .and_then(|o| match o {
+                    lopdf::Object::Reference(r) => pdf_doc.get_object(*r).ok()?.as_array().ok(),
+                    lopdf::Object::Array(a) => Some(a),
+                    _ => None,
+                })
+                .expect("TOC page must carry clickable /Annots links");
+            assert!(
+                annots.len() >= 3,
+                "expected >=3 clickable TOC links (Part + 2 Chapters) for rtl={rtl} style={style:?}, got {}",
+                annots.len()
+            );
+
+            // Verify RTL vs LTR horizontal ordering of entry body vs page number on Chapter 2.
+            let ch2_line = toc_lines
+                .iter()
+                .find(|l| l.text.contains("Chapter 2"))
+                .expect("Chapter 2 TOC entry line");
+            let page_num_str = diag
+                .chapters
+                .iter()
+                .find(|c| c.title.contains("Chapter 2"))
+                .expect("Chapter 2 diagnostic")
+                .start_page
+                .to_string();
+            assert!(
+                ch2_line.text.contains(&page_num_str),
+                "expected Chapter 2 page number {page_num_str} on TOC line, got {:?}",
+                ch2_line.text
+            );
+            // Collect exact X and baseline Y positions of "Chapter 2" and its page number.
+            let mut title_pos: Option<(f64, f64)> = None;
+            let mut num_pos: Option<(f64, f64)> = None;
+            fn walk_items(
+                frame: &typst::layout::Frame,
+                ox: f64,
+                oy: f64,
+                target_y: f64,
+                page_num: &str,
+                title_pos: &mut Option<(f64, f64)>,
+                num_pos: &mut Option<(f64, f64)>,
+            ) {
+                for (pos, item) in frame.items() {
+                    let x = ox + pos.x.to_pt();
+                    let y = oy + pos.y.to_pt();
+                    match item {
+                        typst::layout::FrameItem::Group(g) => {
+                            walk_items(&g.frame, x, y, target_y, page_num, title_pos, num_pos);
+                        }
+                        typst::layout::FrameItem::Text(t) if (y - target_y).abs() < 4.0 => {
+                            let s = t.text.as_str().trim();
+                            if s.contains("Chapter") {
+                                *title_pos = Some((x, y));
+                            } else if s == page_num {
+                                *num_pos = Some((x, y));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            walk_items(
+                &doc.pages()[0].frame,
+                0.0,
+                0.0,
+                ch2_line.y_pt,
+                &page_num_str,
+                &mut title_pos,
+                &mut num_pos,
+            );
+            let ((tx, ty), (nx, ny)) = (
+                title_pos.expect("Chapter 2 title position"),
+                num_pos.expect("Chapter 2 page number position"),
+            );
+            assert!(
+                (ty - ny).abs() <= 0.5,
+                "TOC title baseline ({ty:.2}pt) and page number baseline ({ny:.2}pt) drifted for rtl={rtl} style={style:?}"
+            );
+            if rtl {
+                assert!(
+                    nx < tx,
+                    "RTL TOC must place page number ({nx:.1}pt) left of title ({tx:.1}pt) for style={style:?}"
+                );
+            } else {
+                assert!(
+                    tx < nx,
+                    "LTR TOC must place title ({tx:.1}pt) left of page number ({nx:.1}pt) for style={style:?}"
+                );
+            }
+        }
+    }
+}

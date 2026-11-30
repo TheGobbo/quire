@@ -249,6 +249,9 @@ export function humanizeError(raw: string, t: Translate): HumanError {
     return generic(t('errors.pdfInvalid'));
   }
   if (/empty upload body|0 bytes/i.test(raw)) return generic(t('errors.emptyFile'));
+  if (/named \.quire|cannot be imported as a source book/i.test(raw)) {
+    return generic(t('errors.quireAsSource'));
+  }
   if (/unsupported source format/i.test(raw)) return generic(t('errors.unsupportedFormat'));
   if (/source PDF contains no pages/i.test(raw)) return generic(t('errors.pdfEmpty'));
   if (/PDF import failed/i.test(raw)) {

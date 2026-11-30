@@ -219,6 +219,21 @@ describe('humanizeError', () => {
     expectCleanPtBr(resPt.message);
   });
 
+  it('translates .quire-sent-to-source-import error cleanly in en and pt-BR', () => {
+    const raw =
+      "file 'backup.quire' is named .quire (project archive) and cannot be imported as a source book; open it with load_project_archive";
+    const resEn = humanizeError(raw, en.t);
+    expect(resEn.localized).toBe(true);
+    expect(resEn.message).toContain('Open .quire');
+    expect(resEn.message).not.toContain('load_project_archive');
+
+    const resPt = humanizeError(raw, pt.t);
+    expect(resPt.localized).toBe(true);
+    expect(resPt.message).toContain('Abrir .quire');
+    expect(resPt.message).not.toContain('load_project_archive');
+    expectCleanPtBr(resPt.message);
+  });
+
   it('translates Native HTTP 503 session cap without leaking DELETE /mcp', () => {
     const raw =
       'HTTP 503: maximum active MCP sessions with loaded projects reached (8); close an unused session with DELETE /mcp or retry later';
