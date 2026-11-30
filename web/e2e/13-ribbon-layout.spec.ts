@@ -304,7 +304,11 @@ const readCatalog = (rel: string): Catalog =>
 const CATALOGS = {
   en: readCatalog('../src/i18n/locales/en.json'),
   'pt-BR': readCatalog('../src/i18n/locales/pt-BR.json'),
+  es: readCatalog('../src/i18n/locales/es.json'),
+  fr: readCatalog('../src/i18n/locales/fr.json'),
+  de: readCatalog('../src/i18n/locales/de.json'),
 };
+const ALL_LOCALES = ['en', 'pt-BR', 'es', 'fr', 'de'] as const;
 
 /** Tutorial book open, tour closed: the tour card is meant to cover the canvas. */
 async function openTutorial(page: Page, viewport: { width: number; height: number }) {
@@ -345,38 +349,40 @@ async function pinnedClearOfTrack(page: Page, tab: string) {
   });
 }
 
-test.describe('compact header at 1024px in pt-BR', () => {
-  test.use({ locale: 'pt-BR' });
+for (const locale of ['pt-BR', 'es', 'fr', 'de'] as const) {
+  test.describe(`compact header at 1024px in ${locale}`, () => {
+    test.use({ locale });
 
-  test('header and ribbon controls never overlap, and dialog labels stay in their column', async ({ page }) => {
-    const viewport = { width: 1024, height: 768 };
-    await openTutorial(page, viewport);
-    for (const tab of TABS) {
-      await page.getByTestId(`ribbon-tab-${tab}`).click();
-      await expectCleanBars(page, tab);
-    }
-    const redo = (await page.getByTestId('btn-redo').boundingBox())!;
-    const firstTab = (await page.getByTestId('ribbon-tab-file').boundingBox())!;
-    expect(firstTab.x, 'redo stays clear of the first ribbon tab').toBeGreaterThanOrEqual(redo.x + redo.width);
-    const title = (await page.getByTestId('project-title').boundingBox())!;
-    expect(title.width, 'book title stays legible').toBeGreaterThanOrEqual(80);
+    test('header and ribbon controls never overlap, and dialog labels stay in their column', async ({ page }) => {
+      const viewport = { width: 1024, height: 768 };
+      await openTutorial(page, viewport);
+      for (const tab of TABS) {
+        await page.getByTestId(`ribbon-tab-${tab}`).click();
+        await expectCleanBars(page, tab);
+      }
+      const redo = (await page.getByTestId('btn-redo').boundingBox())!;
+      const firstTab = (await page.getByTestId('ribbon-tab-file').boundingBox())!;
+      expect(firstTab.x, 'redo stays clear of the first ribbon tab').toBeGreaterThanOrEqual(redo.x + redo.width);
+      const title = (await page.getByTestId('project-title').boundingBox())!;
+      expect(title.width, 'book title stays legible').toBeGreaterThanOrEqual(80);
 
-    await page.getByTestId('ribbon-tab-impose').click();
-    await page.getByTestId('ribbon-impose-options').click();
-    const dialog = page.getByTestId('impose-options-dialog');
-    await expect(dialog).toBeVisible();
-    expect((await auditLayout(page)).clippedControls, 'impose options: clipped controls').toEqual([]);
-    const pt = CATALOGS['pt-BR'];
-    const custom = (await dialog.locator('label', { hasText: pt['impose.customSigs'] }).boundingBox())!;
-    const range = (await dialog.locator('label', { hasText: pt['impose.pageRange'] }).boundingBox())!;
-    expect(
-      custom.x + custom.width <= range.x || range.x + range.width <= custom.x,
-      'custom signatures label stays out of the page range column',
-    ).toBe(true);
+      await page.getByTestId('ribbon-tab-impose').click();
+      await page.getByTestId('ribbon-impose-options').click();
+      const dialog = page.getByTestId('impose-options-dialog');
+      await expect(dialog).toBeVisible();
+      expect((await auditLayout(page)).clippedControls, 'impose options: clipped controls').toEqual([]);
+      const cat = CATALOGS[locale];
+      const custom = (await dialog.locator('label', { hasText: cat['impose.customSigs'] }).boundingBox())!;
+      const range = (await dialog.locator('label', { hasText: cat['impose.pageRange'] }).boundingBox())!;
+      expect(
+        custom.x + custom.width <= range.x || range.x + range.width <= custom.x,
+        'custom signatures label stays out of the page range column',
+      ).toBe(true);
+    });
   });
-});
+}
 
-for (const locale of ['en', 'pt-BR'] as const) {
+for (const locale of ALL_LOCALES) {
   test.describe(`two-row header at 760px in ${locale}`, () => {
     test.use({ locale });
 
@@ -412,7 +418,8 @@ for (const locale of ['en', 'pt-BR'] as const) {
         lastCommand.evaluate((el) => {
           const t = el.closest('[data-q-slot="ribbon-track"]')!.getBoundingClientRect();
           const r = el.getBoundingClientRect();
-          return r.left >= t.left - 0.5 && r.right <= t.right + 0.5;
+          // Integer scrollWidth and clientWidth round independently at DPR 1, so the clamped max scrollLeft can sit up to 1px shy of fractional edges.
+          return r.left >= t.left - 1 && r.right <= t.right + 1;
         });
       expect(await inTrack(), 'last command starts hidden').toBe(false);
       // Scrolling is smooth, and the button it moves toward goes away at the end of the track.

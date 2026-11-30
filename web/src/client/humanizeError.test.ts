@@ -1,13 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import { createTranslator } from '@/i18n';
+import deMessages from '@/i18n/locales/de.json';
+import esMessages from '@/i18n/locales/es.json';
+import frMessages from '@/i18n/locales/fr.json';
 import ptBrMessages from '@/i18n/locales/pt-BR.json';
 import { formatSmartTypographyToast } from '@/state/store/editorSlice';
 import { humanizeError, humanizeWarningText } from './humanizeError';
 
 const en = createTranslator('en', null);
 const pt = createTranslator('pt-BR', ptBrMessages);
+const es = createTranslator('es', esMessages);
+const fr = createTranslator('fr', frMessages);
+const de = createTranslator('de', deMessages);
 
-const FORBIDDEN_PT_SNIPPETS = [
+const NON_ENGLISH = [
+  { code: 'pt-BR', tr: pt },
+  { code: 'es', tr: es },
+  { code: 'fr', tr: fr },
+  { code: 'de', tr: de },
+] as const;
+
+const FORBIDDEN_SNIPPETS = [
   'Duplicate node_id',
   'duplicate node_id',
   'Unknown node_id',
@@ -25,9 +38,9 @@ const FORBIDDEN_PT_SNIPPETS = [
   'unrecognized rust detail',
 ];
 
-function expectCleanPtBr(text: string) {
-  for (const forbidden of FORBIDDEN_PT_SNIPPETS) {
-    expect(text, `pt-BR text leaked "${forbidden}": ${text}`).not.toContain(forbidden);
+function expectCleanTranslated(locale: string, text: string) {
+  for (const forbidden of FORBIDDEN_SNIPPETS) {
+    expect(text, `${locale} text leaked "${forbidden}": ${text}`).not.toContain(forbidden);
   }
 }
 
@@ -90,19 +103,24 @@ describe('humanizeError', () => {
   ];
 
   for (const tc of archiveCases) {
-    it(`frames .quire archive error cleanly in en and pt-BR: ${tc.name}`, () => {
+    it(`frames .quire archive error cleanly across all locales: ${tc.name}`, () => {
       const resEn = humanizeError(tc.raw, en.t);
       expect(resEn.raw).toBe(tc.raw);
       expect(resEn.localized).toBe(true);
       expect(resEn.message).toContain("Couldn't open this .quire file.");
       expect(resEn.message).toContain(tc.enCause);
 
+      for (const { code, tr } of NON_ENGLISH) {
+        const res = humanizeError(tc.raw, tr.t);
+        expect(res.raw).toBe(tc.raw);
+        expect(res.localized).toBe(true);
+        expect(res.message).toContain(tr.t('errors.archiveFailed'));
+        expect(res.message).not.toBe(resEn.message);
+        expectCleanTranslated(code, res.message);
+      }
+
       const resPt = humanizeError(tc.raw, pt.t);
-      expect(resPt.raw).toBe(tc.raw);
-      expect(resPt.localized).toBe(true);
-      expect(resPt.message).toContain('Não foi possível abrir este arquivo .quire.');
       expect(resPt.message).toContain(tc.ptCause);
-      expectCleanPtBr(resPt.message);
     });
   }
 
@@ -114,31 +132,12 @@ describe('humanizeError', () => {
     );
     expect(structEn.message).not.toContain('.quire');
 
-    const structPt = humanizeError('duplicate node_id 7 in member_ids', pt.t);
-    expect(structPt.localized).toBe(true);
-    expect(structPt.message).toContain('A estrutura do livro contém referências duplicadas ou inválidas');
-    expect(structPt.message).not.toContain('.quire');
-    expectCleanPtBr(structPt.message);
-
     const trimEn = humanizeError('trim_width_mm must be between 50 and 500 mm (got 10)', en.t);
     expect(trimEn.localized).toBe(true);
     expect(trimEn.message).toBe('Trim width must be between 50 and 500 mm.');
 
-    const trimPt = humanizeError('trim_width_mm must be between 50 and 500 mm (got 10)', pt.t);
-    expect(trimPt.localized).toBe(true);
-    expect(trimPt.message).toBe('Largura do formato deve ficar entre 50 e 500 mm.');
-    expect(trimPt.message).not.toContain('.quire');
-    expectCleanPtBr(trimPt.message);
-
-    const titlePt = humanizeError('volume title must be between 1 and 300 characters', pt.t);
-    expect(titlePt.message).toBe('Título do livro deve ficar entre 1 e 300 caracteres.');
-    expectCleanPtBr(titlePt.message);
-
     const targetEn = humanizeError('target_pages must be between 24 and 1200', en.t);
     expect(targetEn.message).toBe('Target pages per book must be between 24 and 1200.');
-
-    const imgWidthPt = humanizeError('image width_percent must be between 5 and 100', pt.t);
-    expect(imgWidthPt.message).toBe('Largura % deve ficar entre 5 e 100.');
 
     const marginEn = humanizeError('horizontal margins exceed trim_width_mm', en.t);
     expect(marginEn.message).toBe('One or more layout or imposition settings are out of range.');
@@ -151,16 +150,61 @@ describe('humanizeError', () => {
     expect(mcpTrimEn.localized).toBe(true);
     expect(mcpTrimEn.message).toBe('Trim width must be between 50 and 500.');
 
-    const mcpTrimPt = humanizeError(
-      "invalid argument 'patch.trim_width_mm': must be between 50 and 500 (got 1e308)",
-      pt.t,
+    for (const { code, tr } of NON_ENGLISH) {
+      const struct = humanizeError('duplicate node_id 7 in member_ids', tr.t);
+      expect(struct.localized).toBe(true);
+      expect(struct.message).toBe(tr.t('errors.invalidStructure'));
+      expect(struct.message).not.toContain('.quire');
+      expectCleanTranslated(code, struct.message);
+
+      const trim = humanizeError('trim_width_mm must be between 50 and 500 mm (got 10)', tr.t);
+      expect(trim.localized).toBe(true);
+      expect(trim.message).toBe(
+        tr.t('errors.valueBetween', { field: tr.t('errors.field.trimWidth'), min: '50', max: '500 mm' }),
+      );
+      expect(trim.message).not.toContain('.quire');
+      expectCleanTranslated(code, trim.message);
+
+      const mcpTrim = humanizeError(
+        "invalid argument 'patch.trim_width_mm': must be between 50 and 500 (got 1e308)",
+        tr.t,
+      );
+      expect(mcpTrim.localized).toBe(true);
+      expect(mcpTrim.message).toBe(
+        tr.t('errors.valueBetween', { field: tr.t('errors.field.trimWidth'), min: '50', max: '500' }),
+      );
+      expectCleanTranslated(code, mcpTrim.message);
+
+      const title = humanizeError('volume title must be between 1 and 300 characters', tr.t);
+      expect(title.message).toBe(
+        tr.t('errors.valueBetween', {
+          field: tr.t('errors.field.volumeTitle'),
+          min: '1',
+          max: `300 ${tr.t('errors.field.characters')}`,
+        }),
+      );
+      expectCleanTranslated(code, title.message);
+
+      const imgWidth = humanizeError('image width_percent must be between 5 and 100', tr.t);
+      expect(imgWidth.message).toBe(
+        tr.t('errors.valueBetween', { field: tr.t('images.widthPercent'), min: '5', max: '100' }),
+      );
+      expectCleanTranslated(code, imgWidth.message);
+
+      const margin = humanizeError('horizontal margins exceed trim_width_mm', tr.t);
+      expect(margin.message).toBe(tr.t('errors.invalidSettings'));
+      expectCleanTranslated(code, margin.message);
+    }
+
+    expect(humanizeError('trim_width_mm must be between 50 and 500 mm (got 10)', pt.t).message).toBe(
+      'Largura do formato deve ficar entre 50 e 500 mm.',
     );
-    expect(mcpTrimPt.localized).toBe(true);
-    expect(mcpTrimPt.message).toBe('Largura do formato deve ficar entre 50 e 500.');
-    expectCleanPtBr(mcpTrimPt.message);
+    expect(
+      humanizeError("invalid argument 'patch.trim_width_mm': must be between 50 and 500 (got 1e308)", pt.t).message,
+    ).toBe('Largura do formato deve ficar entre 50 e 500.');
   });
 
-  it('translates corrupt EPUB tails without leaking raw Rust parser errors in pt-BR', () => {
+  it('translates corrupt EPUB tails without leaking raw Rust parser errors across all locales', () => {
     const cases = [
       {
         raw: "file 'corrupt.epub' is named .epub but is not a valid ZIP/EPUB archive",
@@ -200,26 +244,34 @@ describe('humanizeError', () => {
       expect(resEn.message).toContain(tc.enMust);
       expect(resEn.raw).toBe(tc.raw);
 
+      for (const { code, tr } of NON_ENGLISH) {
+        const res = humanizeError(tc.raw, tr.t);
+        expect(res.localized).toBe(true);
+        expect(res.raw).toBe(tc.raw);
+        expect(res.message).not.toBe(resEn.message);
+        expectCleanTranslated(code, res.message);
+      }
+
       const resPt = humanizeError(tc.raw, pt.t);
       expect(resPt.message).toContain('Não foi possível ler este EPUB.');
       expect(resPt.message).toContain(tc.ptMust);
-      expect(resPt.raw).toBe(tc.raw);
-      expectCleanPtBr(resPt.message);
     }
   });
 
-  it('translates PDF import structure errors cleanly in en and pt-BR', () => {
+  it('translates PDF import structure errors cleanly across all locales', () => {
     const raw = 'PDF import failed: invalid PDF structure: page missing MediaBox';
     const resEn = humanizeError(raw, en.t);
     expect(resEn.message).toContain("Couldn't read this PDF.");
     expect(resEn.message).not.toContain('MediaBox');
 
-    const resPt = humanizeError(raw, pt.t);
-    expect(resPt.message).toContain('Não foi possível ler este PDF.');
-    expectCleanPtBr(resPt.message);
+    for (const { code, tr } of NON_ENGLISH) {
+      const res = humanizeError(raw, tr.t);
+      expect(res.message).toBe(tr.t('errors.pdfInvalid'));
+      expectCleanTranslated(code, res.message);
+    }
   });
 
-  it('translates .quire-sent-to-source-import error cleanly in en and pt-BR', () => {
+  it('translates .quire-sent-to-source-import error cleanly across all locales', () => {
     const raw =
       "file 'backup.quire' is named .quire (project archive) and cannot be imported as a source book; open it with load_project_archive";
     const resEn = humanizeError(raw, en.t);
@@ -227,11 +279,13 @@ describe('humanizeError', () => {
     expect(resEn.message).toContain('Open .quire');
     expect(resEn.message).not.toContain('load_project_archive');
 
-    const resPt = humanizeError(raw, pt.t);
-    expect(resPt.localized).toBe(true);
-    expect(resPt.message).toContain('Abrir .quire');
-    expect(resPt.message).not.toContain('load_project_archive');
-    expectCleanPtBr(resPt.message);
+    for (const { code, tr } of NON_ENGLISH) {
+      const res = humanizeError(raw, tr.t);
+      expect(res.localized).toBe(true);
+      expect(res.message).toContain(tr.t('file.openArchive'));
+      expect(res.message).not.toContain('load_project_archive');
+      expectCleanTranslated(code, res.message);
+    }
   });
 
   it('translates Native HTTP 503 session cap without leaking DELETE /mcp', () => {
@@ -246,37 +300,38 @@ describe('humanizeError', () => {
     expect(resEn.message).not.toContain('DELETE /mcp');
     expect(resEn.message).not.toContain('MCP');
 
-    const resPt = humanizeError(raw, pt.t);
-    expect(resPt.localized).toBe(true);
-    expect(resPt.message).toBe(
-      'O Quire já atingiu o limite de livros abertos ao mesmo tempo. Feche uma janela ou aba sem uso e tente novamente.',
-    );
-    expectCleanPtBr(resPt.message);
-
     const connEn = humanizeError('HTTP 503: Too many concurrent connections', en.t);
     expect(connEn.message).toBe(
       'Quire is handling too many requests right now. Wait a moment and try again.',
     );
     expect(connEn.message).not.toContain('open books');
 
-    const connPt = humanizeError('HTTP 503: Too many concurrent connections', pt.t);
-    expect(connPt.message).toBe(
-      'O Quire está atendendo muitas solicitações no momento. Aguarde um instante e tente novamente.',
-    );
-    expectCleanPtBr(connPt.message);
+    for (const { code, tr } of NON_ENGLISH) {
+      const res = humanizeError(raw, tr.t);
+      expect(res.localized).toBe(true);
+      expect(res.message).toBe(tr.t('errors.serverBusy'));
+      expectCleanTranslated(code, res.message);
+
+      const conn = humanizeError('HTTP 503: Too many concurrent connections', tr.t);
+      expect(conn.localized).toBe(true);
+      expect(conn.message).toBe(tr.t('errors.tooManyConnections'));
+      expectCleanTranslated(code, conn.message);
+    }
   });
 
-  it('localizes field names in humanizeWarningText for pt-BR', () => {
-    const out = humanizeWarningText('margin_inner_mm and width_percent', pt.t);
-    expect(out).toContain('Margem interna');
-    expect(out).toContain('Largura %');
-    expect(out).not.toContain('Inner margin');
-    expect(out).not.toContain('Width %');
+  it('localizes field names in humanizeWarningText across all locales', () => {
+    for (const { code, tr } of NON_ENGLISH) {
+      const out = humanizeWarningText('margin_inner_mm and width_percent', tr.t);
+      expect(out, code).toContain(tr.t('inspector.actInnerMargin'));
+      expect(out, code).toContain(tr.t('images.widthPercent'));
+      expect(out, code).not.toContain('Inner margin');
+      expect(out, code).not.toContain('Width %');
+    }
   });
 });
 
 describe('formatSmartTypographyToast', () => {
-  it('uses natural singular/plural bookbinding prose in English and pt-BR', () => {
+  it('uses natural singular/plural bookbinding prose across all locales', () => {
     expect(formatSmartTypographyToast(3, 0, en)).toBe('Smart typography updated 3 paragraphs');
     expect(formatSmartTypographyToast(1, 0, en)).toBe('Smart typography updated 1 paragraph');
     expect(formatSmartTypographyToast(0, 2, en)).toBe('Smart typography updated 2 headings');
@@ -299,6 +354,16 @@ describe('formatSmartTypographyToast', () => {
     );
     expect(formatSmartTypographyToast(0, 0, pt)).toBe(
       'A tipografia inteligente não encontrou alterações',
+    );
+
+    expect(formatSmartTypographyToast(3, 1, es)).toBe(
+      'Tipografía inteligente actualizó 3 párrafos y 1 título',
+    );
+    expect(formatSmartTypographyToast(3, 1, fr)).toBe(
+      'Typographie fine\u00a0: 3 paragraphes et 1 titre mis à jour',
+    );
+    expect(formatSmartTypographyToast(3, 1, de)).toBe(
+      'Typografie-Korrektur aktualisierte 3 Absätze und 1 Überschrift',
     );
   });
 });

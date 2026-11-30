@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { foldSearch } from '@/features/panels/CommandPalette';
 import {
   createTranslator,
   dateFormat,
@@ -85,6 +86,13 @@ function expectParity(
   const extra = keys.filter((k) => !(k in reference));
   expect(missing, `${name}: keys missing versus en`).toEqual([]);
   expect(extra, `${name}: keys absent from en`).toEqual([]);
+  const firstOutOfOrder = keys.findIndex((k, i) => k !== refKeys[i]);
+  expect(
+    firstOutOfOrder,
+    firstOutOfOrder >= 0
+      ? `${name}: key order differs from en at index ${firstOutOfOrder} (got "${keys[firstOutOfOrder]}", expected "${refKeys[firstOutOfOrder]}")`
+      : `${name}: key order`,
+  ).toBe(-1);
   const mismatched = refKeys.filter(
     (k) =>
       typeof catalog[k] === 'string' &&
@@ -154,12 +162,43 @@ describe('landing catalogs', () => {
   it('has an en.json whenever any landing catalog exists', () => {
     if (landing.size > 0) expect(landingEn).not.toBeNull();
   });
+
+  it('matches SUPPORTED_LOCALES one-to-one', () => {
+    const supported = SUPPORTED_LOCALES.map((l) => l.code).sort();
+    const landingCodes = [...landing.keys()].sort();
+    expect(landingCodes).toEqual(supported);
+  });
+
+  it('uses non-breaking spaces before French double punctuation (; : ? !)', () => {
+    const frStudio = studio.get('fr') as Record<string, string>;
+    const frLanding = landing.get('fr') as Record<string, string>;
+    for (const [source, catalog] of [
+      ['locales/fr.json', frStudio],
+      ['landing/fr.json', frLanding],
+    ] as const) {
+      const bad = Object.entries(catalog)
+        .filter(([, value]) => / [;:?!]/.test(value))
+        .map(([key]) => key);
+      expect(bad, `${source}: plain space before ; : ? !`).toEqual([]);
+    }
+  });
+});
+
+describe('CommandPalette foldSearch', () => {
+  it('folds diacritics, German ß, and French œ case-insensitively', () => {
+    expect(foldSearch('Configurações')).toBe('configuracoes');
+    expect(foldSearch('Estantería')).toBe('estanteria');
+    expect(foldSearch('Paramètres')).toBe('parametres');
+    expect(foldSearch('Grouper nœuds')).toBe('grouper noeuds');
+    expect(foldSearch('Ausschießen')).toBe('ausschiessen');
+    expect(foldSearch('Satzprüfer & Stände')).toBe('satzprufer & stande');
+  });
 });
 
 describe('locale resolution', () => {
   const meta = (code: string): LocaleMeta => ({ code, label: code, dir: 'ltr', landingPath: '/' });
   const enPt = [meta('en'), meta('pt-BR')];
-  const four = [meta('en'), meta('pt-BR'), meta('es'), meta('fr')];
+  const allFive = [meta('en'), meta('pt-BR'), meta('es'), meta('fr'), meta('de')];
 
   it.each([
     [['pt-BR'], 'pt-BR'],
@@ -179,12 +218,19 @@ describe('locale resolution', () => {
 
   it.each([
     [['es-MX'], 'es'],
+    [['es-ES'], 'es'],
     [['fr-CA', 'pt-BR'], 'fr'],
-    [['de', 'es'], 'es'],
+    [['fr-FR'], 'fr'],
+    [['de-DE'], 'de'],
+    [['de-AT', 'es'], 'de'],
+    [['de-CH'], 'de'],
+    [['ja-JP', 'de-DE'], 'de'],
     [['pt-PT', 'es'], 'pt-BR'],
     [['en-GB', 'fr'], 'en'],
-  ])('resolveLocale(%j) → %s with [en, pt-BR, es, fr]', (candidates, expected) => {
-    expect(resolveLocale(candidates, four)).toBe(expected);
+    [['ja-JP', 'ko-KR'], 'en'],
+  ])('resolveLocale(%j) → %s with [en, pt-BR, es, fr, de]', (candidates, expected) => {
+    expect(resolveLocale(candidates, allFive)).toBe(expected);
+    expect(resolveLocale(candidates, SUPPORTED_LOCALES)).toBe(expected);
   });
 
   it('matchLocale returns null instead of defaulting to en', () => {
@@ -258,7 +304,12 @@ describe('formatters', () => {
   it('formats numbers per locale and caches formatters', () => {
     expect(numberFormat('en', 1).format(1234.56)).toBe('1,234.6');
     expect(numberFormat('pt-BR', 1).format(1234.56)).toBe('1.234,6');
-    expect(numberFormat('pt-BR', 1)).toBe(numberFormat('pt-BR', 1));
+    expect(numberFormat('es', 1).format(12345.56)).toBe('12.345,6');
+    expect(numberFormat('fr', 1).format(1234.56)).toMatch(/^1[\s\u00a0\u202f]234,6$/);
+    expect(numberFormat('de', 1).format(1234.56)).toBe('1.234,6');
+    for (const code of ['pt-BR', 'es', 'fr', 'de']) {
+      expect(numberFormat(code, 1)).toBe(numberFormat(code, 1));
+    }
   });
 
   it('formats dates per locale and caches formatters', () => {
@@ -266,7 +317,12 @@ describe('formatters', () => {
     const d = new Date(Date.UTC(2026, 0, 15, 12, 0));
     expect(dateFormat('en').format(d)).toMatch(/Jan 15, 2026/);
     expect(dateFormat('pt-BR').format(d)).toMatch(/15 de jan\.? de 2026/);
-    expect(dateFormat('pt-BR')).toBe(dateFormat('pt-BR'));
+    expect(dateFormat('es').format(d)).toMatch(/15 ene\.? 2026/);
+    expect(dateFormat('fr').format(d)).toMatch(/15 janv\.? 2026/);
+    expect(dateFormat('de').format(d)).toMatch(/15\.01\.2026/);
+    for (const code of ['pt-BR', 'es', 'fr', 'de']) {
+      expect(dateFormat(code)).toBe(dateFormat(code));
+    }
   });
 });
 
@@ -275,6 +331,9 @@ describe('plurals', () => {
     'images.countSummary.one': '{count} imagem',
     'images.countSummary.other': '{count} imagens',
   };
+  const esMessages = studio.get('es') as LocaleMessages;
+  const frMessages = studio.get('fr') as LocaleMessages;
+  const deMessages = studio.get('de') as LocaleMessages;
 
   it.each([
     [0, '0 images'],
@@ -294,13 +353,46 @@ describe('plurals', () => {
     expect(createTranslator('pt-BR', ptMessages).tp('images.countSummary', count)).toBe(expected);
   });
 
+  it.each([
+    [0, '0 imágenes'],
+    [1, '1 imagen'],
+    [2, '2 imágenes'],
+    [1_000_000, '1000000 imágenes'],
+  ])('es: %d → %s', (count, expected) => {
+    expect(createTranslator('es', esMessages).tp('images.countSummary', count)).toBe(expected);
+  });
+
+  it.each([
+    [0, '0 feuille'],
+    [1, '1 feuille'],
+    [2, '2 feuilles'],
+    [1_000_000, '1000000 feuilles'],
+  ])('fr: %d → %s (0 uses singular in French)', (count, expected) => {
+    expect(createTranslator('fr', frMessages).tp('impose.preview.sheetCount', count)).toBe(expected);
+  });
+
+  it.each([
+    [0, '0 Bilder'],
+    [1, '1 Bild'],
+    [2, '2 Bilder'],
+    [1_000_000, '1000000 Bilder'],
+  ])('de: %d → %s', (count, expected) => {
+    expect(createTranslator('de', deMessages).tp('images.countSummary', count)).toBe(expected);
+  });
+
   it('maps 0 to other in Portuguese and keeps CLDR elsewhere', () => {
     expect(pluralCategory('pt-BR', 0)).toBe('other');
     expect(pluralCategory('pt', 0)).toBe('other');
     expect(pluralCategory('pt-BR', 1)).toBe('one');
     expect(pluralCategory('en', 0)).toBe('other');
     expect(pluralCategory('en', 1)).toBe('one');
+    expect(pluralCategory('es', 0)).toBe('other');
+    expect(pluralCategory('es', 1)).toBe('one');
     expect(pluralCategory('fr', 0)).toBe('one');
+    expect(pluralCategory('fr', 1)).toBe('one');
+    expect(pluralCategory('fr', 2)).toBe('other');
+    expect(pluralCategory('de', 0)).toBe('other');
+    expect(pluralCategory('de', 1)).toBe('one');
   });
 
   it('prefers an explicit .zero form', () => {

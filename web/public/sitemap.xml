@@ -2,31 +2,73 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
     <loc>https://quire.magician.party/</loc>
-    <lastmod>2026-11-29</lastmod>
+    <lastmod>2026-11-30</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://quire.magician.party/" />
     <xhtml:link rel="alternate" hreflang="pt-BR" href="https://quire.magician.party/pt-br/" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://quire.magician.party/es/" />
+    <xhtml:link rel="alternate" hreflang="fr" href="https://quire.magician.party/fr/" />
+    <xhtml:link rel="alternate" hreflang="de" href="https://quire.magician.party/de/" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://quire.magician.party/" />
   </url>
   <url>
     <loc>https://quire.magician.party/pt-br/</loc>
-    <lastmod>2026-11-29</lastmod>
+    <lastmod>2026-11-30</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://quire.magician.party/" />
     <xhtml:link rel="alternate" hreflang="pt-BR" href="https://quire.magician.party/pt-br/" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://quire.magician.party/es/" />
+    <xhtml:link rel="alternate" hreflang="fr" href="https://quire.magician.party/fr/" />
+    <xhtml:link rel="alternate" hreflang="de" href="https://quire.magician.party/de/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://quire.magician.party/" />
+  </url>
+  <url>
+    <loc>https://quire.magician.party/es/</loc>
+    <lastmod>2026-11-30</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://quire.magician.party/" />
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://quire.magician.party/pt-br/" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://quire.magician.party/es/" />
+    <xhtml:link rel="alternate" hreflang="fr" href="https://quire.magician.party/fr/" />
+    <xhtml:link rel="alternate" hreflang="de" href="https://quire.magician.party/de/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://quire.magician.party/" />
+  </url>
+  <url>
+    <loc>https://quire.magician.party/fr/</loc>
+    <lastmod>2026-11-30</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://quire.magician.party/" />
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://quire.magician.party/pt-br/" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://quire.magician.party/es/" />
+    <xhtml:link rel="alternate" hreflang="fr" href="https://quire.magician.party/fr/" />
+    <xhtml:link rel="alternate" hreflang="de" href="https://quire.magician.party/de/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://quire.magician.party/" />
+  </url>
+  <url>
+    <loc>https://quire.magician.party/de/</loc>
+    <lastmod>2026-11-30</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://quire.magician.party/" />
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://quire.magician.party/pt-br/" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://quire.magician.party/es/" />
+    <xhtml:link rel="alternate" hreflang="fr" href="https://quire.magician.party/fr/" />
+    <xhtml:link rel="alternate" hreflang="de" href="https://quire.magician.party/de/" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://quire.magician.party/" />
   </url>
   <url>
     <loc>https://quire.magician.party/studio</loc>
-    <lastmod>2026-11-29</lastmod>
+    <lastmod>2026-11-30</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
     <loc>https://quire.magician.party/download</loc>
-    <lastmod>2026-11-29</lastmod>
+    <lastmod>2026-11-30</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>

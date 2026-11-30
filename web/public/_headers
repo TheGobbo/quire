@@ -14,6 +14,24 @@
 /pt-br/
   Cache-Control: no-cache
 
+/es
+  Cache-Control: no-cache
+
+/es/
+  Cache-Control: no-cache
+
+/fr
+  Cache-Control: no-cache
+
+/fr/
+  Cache-Control: no-cache
+
+/de
+  Cache-Control: no-cache
+
+/de/
+  Cache-Control: no-cache
+
 /landing-locale.js
   Cache-Control: no-cache
 

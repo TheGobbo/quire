@@ -77,8 +77,9 @@ screenshots in Light and Dark before and after.
 - Write plain, factual prose without filler or em-dashes. Comments explain invariants the code
   cannot show and never narrate what the code already says.
 - Colors come from tokens in `web/src/styles/tokens.css`. Every user-facing string goes through
-  i18n, in both `web/src/i18n/locales/en.json` and `pt-BR.json`. Unit suffixes, `aria-label`s,
-  `title`s, and core diagnostics shown to the user count as user-facing strings.
+  i18n across all shipped catalogs in `web/src/i18n/locales/` (`en`, `pt-BR`, `es`, `fr`, `de`).
+  Unit suffixes, `aria-label`s, `title`s, and core diagnostics shown to the user count as
+  user-facing strings.
 
 **Scope.** Do the task you were given. Every new layer, dependency, control, or string must
 justify itself (see the Manifesto in FOUNDATION.md). Record deferred work in

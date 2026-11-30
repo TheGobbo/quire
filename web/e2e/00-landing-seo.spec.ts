@@ -22,6 +22,9 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     expect(sitemapXml).toContain('https://quire.magician.party/studio');
     expect(sitemapXml).toContain('https://quire.magician.party/download');
     expect(sitemapXml).toContain('https://quire.magician.party/pt-br/');
+    expect(sitemapXml).toContain('https://quire.magician.party/es/');
+    expect(sitemapXml).toContain('https://quire.magician.party/fr/');
+    expect(sitemapXml).toContain('https://quire.magician.party/de/');
 
     const ogResp = await request.get('/og-image.png');
     expect(ogResp.status()).toBe(200);
@@ -140,8 +143,10 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     await expect(html).toHaveAttribute('data-theme', 'dark');
     await expect(page.locator('#theme')).toBeChecked();
 
-    await page.goto('/pt-br/');
-    await expect(html).toHaveAttribute('data-theme', 'dark');
+    for (const route of ['/pt-br/', '/es/', '/fr/', '/de/']) {
+      await page.goto(route);
+      await expect(html).toHaveAttribute('data-theme', 'dark');
+    }
 
     await page.goto('/studio');
     await expect(html).toHaveAttribute('data-theme', 'dark');

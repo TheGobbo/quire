@@ -18,9 +18,14 @@ interface CommandItem {
   run: () => void;
 }
 
-/** Lowercases and strips diacritics, so `imposicao` finds `Imposição`. */
-function foldSearch(s: string): string {
-  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+/** Lowercases and folds diacritics/ligatures, so `imposicao` finds `Imposição` and `ausschiessen` finds `Ausschießen`. */
+export function foldSearch(s: string): string {
+  return s
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/ß/g, 'ss')
+    .replace(/œ/g, 'oe');
 }
 
 /**

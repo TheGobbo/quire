@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { ChapterView, ImageDiagnostic, WarningCode } from '@/client/types';
 import { createTranslator, defaultTranslator } from '@/i18n';
+import deMessages from '@/i18n/locales/de.json';
+import esMessages from '@/i18n/locales/es.json';
+import frMessages from '@/i18n/locales/fr.json';
 import ptBrMessages from '@/i18n/locales/pt-BR.json';
 import { makeTestImageDiagnostic } from '@/state/store/testFixtures';
 import {
@@ -17,6 +20,9 @@ import {
 
 const t = defaultTranslator.t;
 const pt = createTranslator('pt-BR', ptBrMessages).t;
+const es = createTranslator('es', esMessages).t;
+const fr = createTranslator('fr', frMessages).t;
+const de = createTranslator('de', deMessages).t;
 
 describe('inspectorWarnings', () => {
   it('routes every actionable WarningCode to its target tab, selector, and modal flag', () => {
@@ -181,10 +187,13 @@ describe('inspectorWarnings', () => {
     expect(withoutImposed).toEqual([scaleDiag]);
   });
 
-  it('imageWarningHint and dpiSeverityLabel use consistent 200+ DPI thresholds in en and pt-BR', () => {
+  it('imageWarningHint and dpiSeverityLabel use consistent 200+ DPI thresholds across all locales', () => {
     const translators = [
       { locale: 'en', tr: t },
       { locale: 'pt-BR', tr: pt },
+      { locale: 'es', tr: es },
+      { locale: 'fr', tr: fr },
+      { locale: 'de', tr: de },
     ] as const;
 
     const cases: Array<{

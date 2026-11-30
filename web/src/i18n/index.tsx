@@ -16,15 +16,21 @@ export interface LocaleMeta {
 export const SUPPORTED_LOCALES: readonly LocaleMeta[] = [
   { code: 'en', label: 'English', dir: 'ltr', landingPath: '/' },
   { code: 'pt-BR', label: 'Português (Brasil)', dir: 'ltr', landingPath: '/pt-br/' },
+  { code: 'es', label: 'Español', dir: 'ltr', landingPath: '/es/' },
+  { code: 'fr', label: 'Français', dir: 'ltr', landingPath: '/fr/' },
+  { code: 'de', label: 'Deutsch', dir: 'ltr', landingPath: '/de/' },
 ];
 
 const DEFAULT_LOCALE = 'en';
 
 type LocaleLoader = () => Promise<{ default: LocaleMessages }>;
 
-/** Non-English catalogs load as their own chunk so English visitors download nothing extra. */
+/** Non-English catalogs load in their own chunks so only the active locale is parsed at startup. */
 const LOCALE_LOADERS: Record<string, LocaleLoader> = {
   'pt-BR': () => import('./locales/pt-BR.json'),
+  es: () => import('./locales/es.json'),
+  fr: () => import('./locales/fr.json'),
+  de: () => import('./locales/de.json'),
 };
 
 export const STORAGE_KEY = 'quire.locale';

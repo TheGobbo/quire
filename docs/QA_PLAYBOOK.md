@@ -256,17 +256,17 @@ person reading the screen notices.
 
 ### Charter 1A: Mechanical Matrix & Structural Sweeps
 
-Run every probe on the matrix `{Browser WASM, Local Native} x {light, dark} x {en, pt-BR} x
+Run every probe on the matrix `{Browser WASM, Local Native} x {light, dark} x {en, pt-BR, es, fr, de} x
 {1366x768, 1024x768, 760x700}`. Take `auditLayout()` after each step that changes the layout.
 
 1. **Audit sweep.** For each ribbon tab (`ribbon-tab-file`, `-structure`, `-edit`, `-typeset`,
    `-impose`) and each canvas view (Spread, Text, Sheets), and with each dialog and docked panel
    open, record `auditLayout()`. Read `overlappingControls`, `belowFoldControls`, and
    `contrastIssues` (with `count`) on every screen. Compare the same screen across locales:
-   pt-BR strings are longer and clip first.
-2. **Untranslated strings.** Take the same screen in `en` and `pt-BR` and diff the visible
+   non-English strings (especially German, French, Spanish, and pt-BR) are longer and clip first.
+2. **Untranslated strings.** Take the same screen in `en` and each translated locale and diff the visible
    text, `aria-label`, and `title` values. A string that is the same in both is a likely English
-   leak. Check it against `web/src/i18n/locales/pt-BR.json` before you report it.
+   leak. Check it against `web/src/i18n/locales/<locale>.json` before you report it.
 
    ```js
    const strings = () => page.evaluate(() => {

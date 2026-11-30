@@ -139,6 +139,9 @@ interface LandingLocaleMeta {
 const LANDING_LOCALE_META: Record<string, LandingLocaleMeta> = {
   en: { route: '/', label: 'English', dir: 'ltr' },
   'pt-BR': { route: '/pt-br/', label: 'Português (Brasil)', dir: 'ltr' },
+  es: { route: '/es/', label: 'Español', dir: 'ltr' },
+  fr: { route: '/fr/', label: 'Français', dir: 'ltr' },
+  de: { route: '/de/', label: 'Deutsch', dir: 'ltr' },
 };
 
 /** Locales of {@link LANDING_LOCALE_META} whose catalog is on disk, in table order. */

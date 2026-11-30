@@ -2,9 +2,10 @@ import { readFileSync } from 'node:fs';
 import { expect, type Page, test } from './test';
 
 /**
- * Locale coverage for `en` and `pt-BR`: the static `/pt-br/` landing page, the landing language
- * menu and its hand-off to the Studio, browser-language detection, and the live switch in Studio
- * Settings. Every test pins the browser locale, because Playwright otherwise uses the system one.
+ * Locale coverage for `en`, `pt-BR`, `es`, `fr`, and `de`: static localized landing pages, the
+ * landing language menu and its hand-off to the Studio and Download views, browser-language
+ * detection, and live switching + diacritic/umlaut-insensitive Command Palette search in Studio.
+ * Every test pins the browser locale, because Playwright otherwise uses the system one.
  */
 
 const SITE = 'https://quire.magician.party';
@@ -15,9 +16,53 @@ const readCatalog = (rel: string): Catalog =>
   JSON.parse(readFileSync(new URL(rel, import.meta.url), 'utf8')) as Catalog;
 const en = readCatalog('../src/i18n/locales/en.json');
 const pt = readCatalog('../src/i18n/locales/pt-BR.json');
-const landingPt = readCatalog('../src/i18n/landing/pt-BR.json');
+const es = readCatalog('../src/i18n/locales/es.json');
+const fr = readCatalog('../src/i18n/locales/fr.json');
+const de = readCatalog('../src/i18n/locales/de.json');
 
-/** Studio strings on the welcome screen; in Portuguese none of the English ones may show. */
+const LOCALIZED_PAGES = [
+  {
+    code: 'pt-BR',
+    label: 'Português (Brasil)',
+    route: '/pt-br/',
+    studio: pt,
+    landing: readCatalog('../src/i18n/landing/pt-BR.json'),
+  },
+  {
+    code: 'es',
+    label: 'Español',
+    route: '/es/',
+    studio: es,
+    landing: readCatalog('../src/i18n/landing/es.json'),
+  },
+  {
+    code: 'fr',
+    label: 'Français',
+    route: '/fr/',
+    studio: fr,
+    landing: readCatalog('../src/i18n/landing/fr.json'),
+  },
+  {
+    code: 'de',
+    label: 'Deutsch',
+    route: '/de/',
+    studio: de,
+    landing: readCatalog('../src/i18n/landing/de.json'),
+  },
+] as const;
+
+const ALL_AUTONYMS = ['English', ...LOCALIZED_PAGES.map((l) => l.label)];
+
+const EXPECTED_HREFLANGS: Record<string, string> = {
+  en: `${SITE}/`,
+  'pt-BR': `${SITE}/pt-br/`,
+  es: `${SITE}/es/`,
+  fr: `${SITE}/fr/`,
+  de: `${SITE}/de/`,
+  'x-default': `${SITE}/`,
+};
+
+/** Studio strings on the welcome screen; in a non-English locale none of the English ones may show. */
 const WELCOME_KEYS = ['canvas.welcomeTitle', 'canvas.welcomeBody'];
 
 const savedLocale = (page: Page) =>
@@ -41,67 +86,65 @@ async function pickLandingLanguage(page: Page, label: string) {
 test.describe('Locale: static landing pages', () => {
   test.use({ locale: 'en-US' });
 
-  test('serves /pt-br/ as a localized static page with hreflang, JSON-LD, and no inline scripts (Browser Mode)', async ({
-    page,
-    request,
-  }, testInfo) => {
-    test.skip(testInfo.project.name !== 'browser-wasm', 'Landing pages are hosted on web/Cloudflare Pages');
+  for (const loc of LOCALIZED_PAGES) {
+    test(`serves ${loc.route} as a localized static page with hreflang, JSON-LD, and no inline scripts (Browser Mode)`, async ({
+      page,
+      request,
+    }, testInfo) => {
+      test.skip(testInfo.project.name !== 'browser-wasm', 'Landing pages are hosted on web/Cloudflare Pages');
 
-    const resp = await request.get('/pt-br/');
-    expect(resp.status()).toBe(200);
-    expect(resp.headers()['content-type']).toContain('text/html');
+      const resp = await request.get(loc.route);
+      expect(resp.status()).toBe(200);
+      expect(resp.headers()['content-type']).toContain('text/html');
 
-    await page.goto('/pt-br/');
-    await expect(page).toHaveURL(/\/pt-br\/$/);
-    await expect(page).toHaveTitle(landingPt['meta.title']);
-    await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
-    await expect(page.locator('html')).toHaveAttribute('dir', 'ltr');
+      await page.goto(loc.route);
+      await expect(page).toHaveURL(new RegExp(`${loc.route.replace(/\//g, '\\/')}$`));
+      await expect(page).toHaveTitle(loc.landing['meta.title']);
+      await expect(page.locator('html')).toHaveAttribute('lang', loc.code);
+      await expect(page.locator('html')).toHaveAttribute('dir', 'ltr');
 
-    const head = await page.evaluate(() => {
-      const scripts = Array.from(document.querySelectorAll('script'));
-      const exec = scripts.filter((s) => s.type !== 'application/ld+json');
-      const ld = JSON.parse(
-        document.querySelector('script[type="application/ld+json"]')?.textContent ?? '{}',
-      ) as { '@graph'?: Array<Record<string, unknown>> };
-      return {
-        canonical: document.querySelector('link[rel="canonical"]')?.getAttribute('href'),
-        ogUrl: document.querySelector('meta[property="og:url"]')?.getAttribute('content'),
-        alternates: Object.fromEntries(
-          Array.from(document.querySelectorAll('link[rel="alternate"][hreflang]')).map((l) => [
-            l.getAttribute('hreflang'),
-            l.getAttribute('href'),
-          ]),
-        ),
-        execScriptSrcs: exec.map((s) => s.getAttribute('src')),
-        inlineScripts: exec.filter((s) => !s.hasAttribute('src') || s.textContent?.trim()).length,
-        graph: ld['@graph'] ?? [],
-      };
+      const head = await page.evaluate(() => {
+        const scripts = Array.from(document.querySelectorAll('script'));
+        const exec = scripts.filter((s) => s.type !== 'application/ld+json');
+        const ld = JSON.parse(
+          document.querySelector('script[type="application/ld+json"]')?.textContent ?? '{}',
+        ) as { '@graph'?: Array<Record<string, unknown>> };
+        return {
+          canonical: document.querySelector('link[rel="canonical"]')?.getAttribute('href'),
+          ogUrl: document.querySelector('meta[property="og:url"]')?.getAttribute('content'),
+          alternates: Object.fromEntries(
+            Array.from(document.querySelectorAll('link[rel="alternate"][hreflang]')).map((l) => [
+              l.getAttribute('hreflang'),
+              l.getAttribute('href'),
+            ]),
+          ),
+          execScriptSrcs: exec.map((s) => s.getAttribute('src')),
+          inlineScripts: exec.filter((s) => !s.hasAttribute('src') || s.textContent?.trim()).length,
+          graph: ld['@graph'] ?? [],
+        };
+      });
+
+      expect(head.canonical).toBe(`${SITE}${loc.route}`);
+      expect(head.ogUrl).toBe(`${SITE}${loc.route}`);
+      expect(head.alternates).toEqual(EXPECTED_HREFLANGS);
+      expect(head.inlineScripts).toBe(0);
+      expect(head.execScriptSrcs).toEqual(['/theme-init.js', '/landing-locale.js']);
+
+      const app = head.graph.find((n) => n['@type'] === 'SoftwareApplication');
+      const faq = head.graph.find((n) => n['@type'] === 'FAQPage');
+      expect(app?.description).toBe(loc.landing['ld.description']);
+      expect(faq).toBeTruthy();
+      const questions = (faq?.mainEntity ?? []) as Array<{ name: string }>;
+      expect(questions.map((q) => q.name)).toContain(loc.landing['faq.q1']);
+
+      const body = page.locator('body');
+      await expect(body).toContainText(/bookbinder-js/i);
+      await expect(body).toContainText(/bookbinding js/i);
+      await expect(body).toContainText(/bookbind js/i);
     });
+  }
 
-    expect(head.canonical).toBe(`${SITE}/pt-br/`);
-    expect(head.ogUrl).toBe(`${SITE}/pt-br/`);
-    expect(head.alternates).toEqual({
-      en: `${SITE}/`,
-      'pt-BR': `${SITE}/pt-br/`,
-      'x-default': `${SITE}/`,
-    });
-    expect(head.inlineScripts).toBe(0);
-    expect(head.execScriptSrcs).toEqual(['/theme-init.js', '/landing-locale.js']);
-
-    const app = head.graph.find((n) => n['@type'] === 'SoftwareApplication');
-    const faq = head.graph.find((n) => n['@type'] === 'FAQPage');
-    expect(app?.description).toBe(landingPt['ld.description']);
-    expect(faq).toBeTruthy();
-    const questions = (faq?.mainEntity ?? []) as Array<{ name: string }>;
-    expect(questions.map((q) => q.name)).toContain(landingPt['faq.q1']);
-
-    const body = page.locator('body');
-    await expect(body).toContainText(/bookbinder-js/i);
-    await expect(body).toContainText(/bookbinding js/i);
-    await expect(body).toContainText(/bookbind js/i);
-  });
-
-  test('language menu switches landing pages and hands the choice to /studio and /download (Browser Mode)', async ({
+  test('language menu lists all 5 native autonyms without flags and syncs across /, /studio, and /download (Browser Mode)', async ({
     page,
   }, testInfo) => {
     test.skip(testInfo.project.name !== 'browser-wasm', 'Landing pages are hosted on web/Cloudflare Pages');
@@ -113,32 +156,37 @@ test.describe('Locale: static landing pages', () => {
     const menu = page.getByTestId('landing-lang-switcher');
     await menu.locator('summary').click();
     const labels = await menu.getByRole('link').allTextContents();
-    expect(labels.map((l) => l.trim())).toEqual(['English', 'Português (Brasil)']);
+    expect(labels.map((l) => l.trim())).toEqual(ALL_AUTONYMS);
     for (const label of labels) {
       expect(label).not.toMatch(/\p{Extended_Pictographic}|\p{Regional_Indicator}/u);
     }
-    await menu.getByRole('link', { name: 'Português (Brasil)', exact: true }).click();
-    await expect(page).toHaveURL(/\/pt-br\/$/);
-    await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
-    expect(await savedLocale(page)).toBe('pt-BR');
+    // Close the menu before stepping through each language.
+    await page.keyboard.press('Escape');
 
-    // The Studio opens in the language of the page it was launched from.
-    await page.getByTestId('landing-open-studio').click();
-    await expect(page).toHaveURL(/\/studio$/);
-    await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
-    await expectWelcomeIn(page, pt, en);
-    await expect(page.getByTestId('welcome-back-to-overview')).toHaveText(pt['canvas.backToOverview']);
+    for (const loc of LOCALIZED_PAGES) {
+      await pickLandingLanguage(page, loc.label);
+      await expect(page).toHaveURL(new RegExp(`${loc.route.replace(/\//g, '\\/')}$`));
+      await expect(page.locator('html')).toHaveAttribute('lang', loc.code);
+      expect(await savedLocale(page)).toBe(loc.code);
 
-    await page.getByTestId('welcome-back-to-overview').click();
-    await expect(page).toHaveURL(/\/pt-br\/$/);
+      // The Studio opens in the language of the page it was launched from.
+      await page.getByTestId('landing-open-studio').click();
+      await expect(page).toHaveURL(/\/studio$/);
+      await expect(page.locator('html')).toHaveAttribute('lang', loc.code);
+      await expectWelcomeIn(page, loc.studio, en);
+      await expect(page.getByTestId('welcome-back-to-overview')).toHaveText(loc.studio['canvas.backToOverview']);
 
-    // /download follows the saved language, and its brand and Overview button return to /pt-br/.
-    await page.goto('/download');
-    await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
-    await expect(page.getByTestId('download-view')).toContainText(pt['download.title']);
-    await expect(page.getByTestId('bare-brand-home')).toHaveAttribute('href', '/pt-br/');
-    await page.getByTestId('download-home-link').click();
-    await expect(page).toHaveURL(/\/pt-br\/$/);
+      await page.getByTestId('welcome-back-to-overview').click();
+      await expect(page).toHaveURL(new RegExp(`${loc.route.replace(/\//g, '\\/')}$`));
+
+      // /download follows the saved language, and its brand and Overview link return to the locale route.
+      await page.goto('/download');
+      await expect(page.locator('html')).toHaveAttribute('lang', loc.code);
+      await expect(page.getByTestId('download-view')).toContainText(loc.studio['download.title']);
+      await expect(page.getByTestId('bare-brand-home')).toHaveAttribute('href', loc.route);
+      await page.getByTestId('download-home-link').click();
+      await expect(page).toHaveURL(new RegExp(`${loc.route.replace(/\//g, '\\/')}$`));
+    }
 
     // Back to English: `/` keeps it, on reload too.
     await pickLandingLanguage(page, 'English');
@@ -151,33 +199,40 @@ test.describe('Locale: static landing pages', () => {
   });
 });
 
-test.describe('Locale: Portuguese browser', () => {
-  test.use({ locale: 'pt-BR' });
+for (const autoDetect of [
+  { browserLocale: 'pt-BR', code: 'pt-BR', route: '/pt-br/', studio: pt },
+  { browserLocale: 'es-MX', code: 'es', route: '/es/', studio: es },
+  { browserLocale: 'fr-CA', code: 'fr', route: '/fr/', studio: fr },
+  { browserLocale: 'de-DE', code: 'de', route: '/de/', studio: de },
+] as const) {
+  test.describe(`Locale: ${autoDetect.browserLocale} browser auto-detect`, () => {
+    test.use({ locale: autoDetect.browserLocale });
 
-  test('/ redirects to /pt-br/, /studio boots in pt-BR, and choosing English sticks (Browser Mode)', async ({
-    page,
-  }, testInfo) => {
-    test.skip(testInfo.project.name !== 'browser-wasm', 'Landing pages are hosted on web/Cloudflare Pages');
+    test(`/ redirects to ${autoDetect.route}, /studio boots in ${autoDetect.code}, and choosing English sticks (Browser Mode)`, async ({
+      page,
+    }, testInfo) => {
+      test.skip(testInfo.project.name !== 'browser-wasm', 'Landing pages are hosted on web/Cloudflare Pages');
 
-    await page.goto('/');
-    await expect(page).toHaveURL(/\/pt-br\/$/);
-    await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
+      await page.goto('/');
+      await expect(page).toHaveURL(new RegExp(`${autoDetect.route.replace(/\//g, '\\/')}$`));
+      await expect(page.locator('html')).toHaveAttribute('lang', autoDetect.code);
 
-    await page.goto('/studio');
-    await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
-    await expectWelcomeIn(page, pt, en);
-    await expect(page.getByTestId('welcome-back-to-overview')).toHaveAttribute('href', '/pt-br/');
+      await page.goto('/studio');
+      await expect(page.locator('html')).toHaveAttribute('lang', autoDetect.code);
+      await expectWelcomeIn(page, autoDetect.studio, en);
+      await expect(page.getByTestId('welcome-back-to-overview')).toHaveAttribute('href', autoDetect.route);
 
-    // A saved English choice wins over the browser language, so `/` stops redirecting.
-    await page.goto('/pt-br/');
-    await pickLandingLanguage(page, 'English');
-    await expect(page).toHaveURL(/\/$/);
-    expect(await savedLocale(page)).toBe('en');
-    await page.reload();
-    await expect(page).toHaveURL(/\/$/);
-    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+      // A saved English choice wins over the browser language, so `/` stops redirecting.
+      await page.goto(autoDetect.route);
+      await pickLandingLanguage(page, 'English');
+      await expect(page).toHaveURL(/\/$/);
+      expect(await savedLocale(page)).toBe('en');
+      await page.reload();
+      await expect(page).toHaveURL(/\/$/);
+      await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    });
   });
-});
+}
 
 test.describe('Locale: unsupported browser language', () => {
   test.use({ locale: 'ja-JP' });
@@ -198,49 +253,101 @@ test.describe('Locale: unsupported browser language', () => {
 test.describe('Locale: Studio Settings and Command Palette', () => {
   test.use({ locale: 'en-US' });
 
-  test('switches the Studio language live and finds commands by Portuguese and English words', async ({
+  test('switches Studio language live across all 5 locales with diacritic/umlaut-insensitive Command Palette search', async ({
     page,
   }) => {
     await page.goto('/studio');
     await expectWelcomeIn(page, en, pt);
 
-    await page.getByTestId('btn-settings').click();
-    const settings = page.getByTestId('settings-dialog');
-    await expect(settings).toContainText(en['settings.title']);
-    await page.getByTestId('settings-locale-select').click();
-    await page.getByRole('option', { name: 'Português (Brasil)' }).click();
+    const switchInSettings = async (label: string, code: string, catalog: Catalog) => {
+      await page.getByTestId('btn-settings').click();
+      const settings = page.getByTestId('settings-dialog');
+      await expect(settings).toBeVisible();
+      await page.getByTestId('settings-locale-select').click();
+      await page.getByRole('option', { name: label, exact: true }).click();
+      await expect(page.locator('html')).toHaveAttribute('lang', code);
+      await expect(settings).toContainText(catalog['settings.title']);
+      expect(await savedLocale(page)).toBe(code);
+      await page.keyboard.press('Escape');
+      await expect(settings).toBeHidden();
+    };
 
-    await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
-    await expect(settings).toContainText(pt['settings.title']);
-    expect(await savedLocale(page)).toBe('pt-BR');
-    await page.keyboard.press('Escape');
-    await expect(settings).toBeHidden();
-    await expectWelcomeIn(page, pt, en);
+    const paletteChecks = [
+      {
+        label: 'Português (Brasil)',
+        code: 'pt-BR',
+        catalog: pt,
+        foldedQuery: 'configuracoes',
+        expectedItemId: 'palette-item-settings',
+        expectedKey: 'palette.cmd.settings.label',
+      },
+      {
+        label: 'Español',
+        code: 'es',
+        catalog: es,
+        foldedQuery: 'estanteria',
+        expectedItemId: 'palette-item-bookshelf',
+        expectedKey: 'palette.cmd.bookshelf.label',
+      },
+      {
+        label: 'Français',
+        code: 'fr',
+        catalog: fr,
+        foldedQuery: 'parametres',
+        expectedItemId: 'palette-item-settings',
+        expectedKey: 'palette.cmd.settings.label',
+      },
+      {
+        label: 'Deutsch',
+        code: 'de',
+        catalog: de,
+        foldedQuery: 'stande',
+        expectedItemId: 'palette-item-bookshelf',
+        expectedKey: 'palette.cmd.bookshelf.label',
+      },
+    ] as const;
 
-    // Accents are optional, and the English keywords still match in Portuguese.
-    await page.keyboard.press('Control+k');
     const palette = page.getByTestId('command-palette');
-    await expect(palette).toBeVisible();
     const input = page.getByTestId('command-palette-input');
-    await input.fill('configuracoes');
-    await expect(page.getByTestId('palette-item-settings')).toContainText(pt['palette.cmd.settings.label']);
-    await input.fill('settings');
-    await expect(page.getByTestId('palette-item-settings')).toBeVisible();
-    await input.fill('theme');
-    await expect(page.getByTestId('palette-item-theme')).toContainText(pt['palette.cmd.theme.label']);
+
+    for (const check of paletteChecks) {
+      await switchInSettings(check.label, check.code, check.catalog);
+      await expectWelcomeIn(page, check.catalog, en);
+
+      // Diacritics/umlauts are optional, and English keywords still match in every locale.
+      await page.keyboard.press('Control+k');
+      await expect(palette).toBeVisible();
+      await input.fill(check.foldedQuery);
+      await expect(page.getByTestId(check.expectedItemId)).toContainText(check.catalog[check.expectedKey]);
+      await input.fill('settings');
+      await expect(page.getByTestId('palette-item-settings')).toContainText(
+        check.catalog['palette.cmd.settings.label'],
+      );
+      await input.fill('theme');
+      await expect(page.getByTestId('palette-item-theme')).toContainText(
+        check.catalog['palette.cmd.theme.label'],
+      );
+      await page.keyboard.press('Escape');
+      await expect(palette).toBeHidden();
+    }
+
+    // With a book open in German, `ausschiessen` (ss) matches `Ausschießen` (ß) and `satzprufer` matches `Satzprüfer`.
+    await page.getByTestId('welcome-tutorial-book').click();
+    await expect(page.getByTestId('project-title')).toHaveText('The Little Gingerbread Man');
+    await page.getByTestId('tour-exit').click();
+    await expect(page.getByTestId('tour-bar')).toBeHidden();
+
+    await page.keyboard.press('Control+k');
+    await expect(palette).toBeVisible();
+    await input.fill('ausschiessen');
+    await expect(page.getByTestId('palette-item-impose')).toContainText(de['palette.cmd.impose.label']);
+    await input.fill('satzprufer');
+    await expect(page.getByTestId('palette-item-inspector')).toContainText(de['palette.cmd.inspector.label']);
     await page.keyboard.press('Escape');
     await expect(palette).toBeHidden();
 
     // And back to English.
-    await page.getByTestId('btn-settings').click();
-    await page.getByTestId('settings-locale-select').click();
-    await page.getByRole('option', { name: 'English' }).click();
-    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-    await expect(settings).toContainText(en['settings.title']);
-    expect(await savedLocale(page)).toBe('en');
-    await page.keyboard.press('Escape');
-    await expectWelcomeIn(page, en, pt);
-
+    await switchInSettings('English', 'en', en);
     await page.getByTestId('btn-command-palette').click();
     await input.fill('settings');
     await expect(page.getByTestId('palette-item-settings')).toContainText(en['palette.cmd.settings.label']);
