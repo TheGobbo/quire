@@ -3,12 +3,12 @@ use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat, dictio
 use quire_core::archive::import_project_archive;
 use quire_core::error::SessionError;
 use quire_core::impose::{ImposeError, ImpositionFormat, impose_folio_pdf, inspect_pdf};
-use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, PageDirection, SourceKind};
+use quire_core::model::{
+    AssetId, ImageSpecPatch, MM_TO_PT, NodeId, NodeKind, PageDirection, SourceKind,
+};
 use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch};
 use quire_core::structure::PhysicalSplitSpec;
 use quire_core::typeset::PreviewFormat;
-
-const MM_TO_PT: f64 = 72.0 / 25.4;
 
 /// Builds a real multi-page vector PDF in memory using `lopdf` with optional `/CropBox`,
 /// `/Rotate`, `/Info` metadata (ASCII or UTF-16BE), `/ViewerPreferences /Direction`, and

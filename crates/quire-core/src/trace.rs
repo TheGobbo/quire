@@ -282,22 +282,6 @@ impl TraceBuffer {
         );
     }
 
-    pub fn record_warn(
-        &mut self,
-        op: impl Into<String>,
-        duration_ms: Option<f64>,
-        summary: impl Into<String>,
-    ) {
-        self.push(
-            TraceLevel::Warn,
-            op.into(),
-            duration_ms,
-            summary.into(),
-            None,
-            Vec::new(),
-        );
-    }
-
     pub fn record_err(
         &mut self,
         op: impl Into<String>,

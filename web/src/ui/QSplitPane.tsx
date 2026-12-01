@@ -51,7 +51,6 @@ export interface QSplitPanelProps {
   defaultSize?: number | `${number}px`;
   minSize?: number | `${number}px`;
   maxSize?: number | `${number}px`;
-  collapsible?: boolean;
   className?: string;
   children: React.ReactNode;
 }
@@ -61,7 +60,6 @@ export function QSplitPanel({
   defaultSize,
   minSize,
   maxSize,
-  collapsible,
   className,
   children,
 }: QSplitPanelProps) {
@@ -71,7 +69,6 @@ export function QSplitPanel({
       defaultSize={defaultSize}
       minSize={minSize}
       maxSize={maxSize}
-      collapsible={collapsible}
       className={`${styles.splitPanel} ${className ?? ''}`}
     >
       {children}

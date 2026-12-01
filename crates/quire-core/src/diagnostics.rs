@@ -15,12 +15,10 @@ use crate::impose::{
     plan_signatures_for_document,
 };
 use crate::model::{
-    AssetId, AssetStore, Block, ChapterStart, ImageSpec, LayoutSpec, LiteraryNode, NodeId,
-    PageDirection, PdfSourceInfo, PhysicalBook, TextDirection, Work,
+    AssetId, AssetStore, Block, ChapterStart, ImageSpec, LayoutSpec, LiteraryNode, MM_TO_PT,
+    NodeId, PageDirection, PdfSourceInfo, PhysicalBook, TextDirection, Work,
 };
 use crate::structure::estimate_spine_thickness_mm;
-
-const MM_TO_PT: f64 = 72.0 / 25.4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]

@@ -3,9 +3,9 @@ use std::collections::{BTreeMap, HashSet};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use thiserror::Error;
 
-use crate::model::{MAX_PAGE_RANGE_PAGES, MAX_SOURCE_PDF_BYTES, PageDirection, PdfSourceInfo};
-
-const MM_TO_PT: f64 = 72.0 / 25.4;
+use crate::model::{
+    MAX_PAGE_RANGE_PAGES, MAX_SOURCE_PDF_BYTES, MM_TO_PT, PageDirection, PdfSourceInfo,
+};
 
 #[derive(Debug, Error)]
 #[non_exhaustive]

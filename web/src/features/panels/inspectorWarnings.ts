@@ -84,7 +84,7 @@ export function warningActionsFor(
       };
     case 'inner_gutter_narrow':
       return {
-        text: warn.message,
+        text: humanizeWarningText(warn.message, t),
         actions: [
           {
             label: t('inspector.actInnerMargin'),
@@ -96,7 +96,7 @@ export function warningActionsFor(
       };
     case 'missing_glyphs':
       return {
-        text: warn.message,
+        text: humanizeWarningText(warn.message, t),
         actions: [
           {
             label: t('inspector.actFontsOrnaments'),

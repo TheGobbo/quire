@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Maximum size of a single stored upload/download artifact (132 MiB — leaves overhead for
+/// Maximum size of a single stored upload/download artifact (132 MiB; leaves overhead for
 /// `.quire` archives wrapping a maximum-size 128 MiB source PDF).
 pub const MAX_FILE_BYTES: usize = 132 * 1024 * 1024;
 /// Maximum number of stored temporary artifacts before oldest entries are evicted.

@@ -177,7 +177,7 @@ export function encodeOutputSide(
 /**
  * Resolves a 1-based page-range expression (e.g. `"10-20, 25"`) against `totalPages` into
  * the ordered list of selected source page numbers. Falls back to `1..totalPages` on empty or
- * invalid input (matching engine parsing in `impose.rs`).
+ * invalid input (matching engine parsing in `crates/quire-core/src/impose/plan.rs`).
  */
 export function resolveSelectedPages(
   pageRange: string | null | undefined,

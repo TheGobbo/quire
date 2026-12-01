@@ -4,7 +4,7 @@ pub mod geometry;
 pub mod plan;
 pub mod render;
 
-pub(crate) const MM_TO_PT: f64 = 72.0 / 25.4;
+pub(crate) use crate::model::MM_TO_PT;
 
 pub use crate::model::{
     BlankPlacement, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, MAX_CUSTOM_SIGNATURES,

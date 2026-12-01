@@ -5,9 +5,7 @@ use quire_core::impose::{
     generate_calibration_sheet_pdf, impose_folio_pdf, impose_pdf_with_options, parse_page_range,
     plan_signatures, plan_signatures_for_document, plan_signatures_for_spec, sheet_size_slug,
 };
-use quire_core::model::PageDirection;
-
-const MM_TO_PT: f64 = 72.0 / 25.4;
+use quire_core::model::{MM_TO_PT, PageDirection};
 
 /// Builds a minimal synthetic multi-page PDF of given trim size (`w_mm x h_mm`).
 fn synthetic_pdf(page_count: usize, w_mm: f64, h_mm: f64) -> Vec<u8> {

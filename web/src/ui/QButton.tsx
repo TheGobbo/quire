@@ -18,8 +18,6 @@ export interface QButtonProps {
   disabled?: boolean;
   /** Long-running command in flight: shows a spinner and stays legible while disabled. */
   busy?: boolean;
-  /** Hide the text label below 1366px wide; pass `ariaLabel` so the name survives. */
-  collapseLabel?: boolean;
   type?: 'button' | 'submit' | 'reset';
   href?: string;
   title?: string;
@@ -39,7 +37,6 @@ export function QButton({
   pressed,
   disabled = false,
   busy = false,
-  collapseLabel = false,
   type = 'button',
   href,
   title,
@@ -88,8 +85,6 @@ export function QButton({
         <span className={styles.ribbonLabel} data-q-slot="ribbon-label">
           {children}
         </span>
-      ) : collapseLabel && children !== undefined ? (
-        <span className={styles.collapsibleLabel}>{children}</span>
       ) : (
         children
       )}

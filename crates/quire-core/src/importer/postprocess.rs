@@ -278,13 +278,9 @@ pub fn split_single_file_heading_chapters(work: &mut Work) {
         let preamble_title = match blocks.first() {
             Some(Block::Heading { .. }) => {
                 let t = collapse_ws(&blocks[0].plain_text());
-                if !t.is_empty() {
-                    t
-                } else {
-                    original.title.clone()
-                }
+                if !t.is_empty() { t } else { original.title }
             }
-            _ => original.title.clone(),
+            _ => original.title,
         };
         let preamble_kind = if blocks.len() <= 4 && preamble_words <= 120 {
             NodeKind::FrontMatter

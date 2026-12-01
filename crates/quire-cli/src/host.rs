@@ -59,10 +59,10 @@ pub struct HostServices {
 
 impl HostServices {
     pub fn from_env() -> Self {
-        Self::from_paths(AppPaths::from_env())
+        Self::from_paths(&AppPaths::from_env())
     }
 
-    pub fn from_paths(paths: AppPaths) -> Self {
+    pub fn from_paths(paths: &AppPaths) -> Self {
         Self {
             bookshelf: BookshelfStore::new(paths.bookshelf_dir()),
             assets: AssetLibrary::new(paths.assets_dir()),
@@ -72,7 +72,7 @@ impl HostServices {
 
     #[cfg(test)]
     pub fn with_data_root(root: PathBuf) -> Self {
-        Self::from_paths(AppPaths::with_root(root))
+        Self::from_paths(&AppPaths::with_root(root))
     }
 
     #[cfg(test)]

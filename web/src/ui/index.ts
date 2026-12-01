@@ -1,11 +1,4 @@
-export {
-  quireAgent,
-  initQuireAgentBridge,
-  getCraftTelemetry,
-  visibleSnapshot,
-  waitForCompile,
-  type CraftTelemetrySnapshot,
-} from './agent';
+export { initQuireAgentBridge } from './agent';
 export { QButton, type QButtonProps, type QButtonSize, type QButtonVariant } from './QButton';
 export { HoverTipLayer } from './HoverTipLayer';
 export { QUiLabelsProvider, type QUiLabels } from './labels';

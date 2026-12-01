@@ -5,11 +5,9 @@ use serde::{Deserialize, Serialize};
 use crate::diagnostics::{BookDiagnostics, SpecialPageKind};
 use crate::impose::{SignaturePlan, plan_signatures_for_document};
 use crate::model::{
-    Block, ChapterStart, DEFAULT_PAPER_CALIPER_MM, LayoutSpec, LiteraryNode, NodeId, NodeKind,
-    PhysicalBook, Project, TocConfig, TocStyle, Work, validate_text_field,
+    Block, ChapterStart, DEFAULT_PAPER_CALIPER_MM, LayoutSpec, LiteraryNode, MM_TO_PT, NodeId,
+    NodeKind, PhysicalBook, Project, TocConfig, TocStyle, Work, validate_text_field,
 };
-
-const MM_TO_PT: f64 = 72.0 / 25.4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

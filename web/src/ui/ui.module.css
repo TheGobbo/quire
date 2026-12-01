@@ -208,12 +208,6 @@
   min-width: 0;
 }
 
-.fieldInline {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .fieldLabel {
   font-size: var(--q-text-sm);
   color: var(--q-ink-primary);

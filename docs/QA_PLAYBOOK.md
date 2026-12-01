@@ -126,15 +126,16 @@ for `getCraftTelemetry().compileState === 'ready'` or the Sheets canvas.
 An import shows a toast for about 5 seconds. Wait it out or dismiss it before you audit a
 dialog footer.
 
-Two errors are known and not findings: the `404` for `/api/info` in Browser WASM (the runtime
-probe) and "Refused to apply style" for `/api/theme.css` in Local Native (listed in TODO.md).
+One error is known and not a finding: the `404` for `/api/info` in Browser WASM (the runtime
+probe).
 
 ### `window.__quireAgent` recipes
 
 The bridge wraps `@ui-sdk/react/agent`. Refs like `c12` are stable while a component stays on
 the page. Labels work as refs too, matched as whole words regardless of case and accents.
-Labels follow the locale: the recipes below use `en` labels, so in pt-BR use the pt-BR label
-(from `web/src/i18n/locales/pt-BR.json`) or a ref read from `visibleSnapshot()`.
+Labels follow the locale: the recipes below use `en` labels, so in a translated locale use its
+label (from `web/src/i18n/locales/<locale>.json`, e.g. `pt-BR.json`) or a ref read from
+`visibleSnapshot()`.
 
 ```js
 // Visible components only, with their actions.
@@ -231,7 +232,7 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
 | `assets-dialog` | File | `ribbon-manage-assets` |
 | `assets-remove-inuse-confirm`, `assets-overwrite-confirm` | File | inside `assets-dialog` |
 | `tutorial-confirm-dialog` | File | `ribbon-tutorial-book` (book open) |
-| `replace-book-confirm` | File | `ribbon-import-epub` or `ribbon-close-book` (unsaved book) |
+| `replace-book-confirm` | File, top bar | `ribbon-import-epub`, `ribbon-import-pdf`, `ribbon-open-archive`, `ribbon-close-book`, or `btn-close-book-home` (unsaved book) |
 | `export-preflight-dialog` | File, Impose | `ribbon-export-reading-pdf`, `ribbon-impose-download` (when warnings exist) |
 | `auto-split-dialog` | Structure | `ribbon-auto-split` |
 | `explicit-splits-dialog` | Structure | `ribbon-explicit-splits` |
@@ -239,9 +240,9 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
 | `rename-node-dialog` | Structure | `ribbon-rename-node` |
 | `find-replace-dialog` (docked `<aside>`) | Edit | `ribbon-find-replace` |
 | `smart-typography-dialog` (docked `<aside>`) | Edit | `ribbon-smart-typography` |
-| `images-dialog` | Edit | `ribbon-open-images` |
+| `images-dialog` | Edit | `ribbon-open-images` (opens `image-inspect-viewer` lightbox via `image-inspect-original`) |
 | `typeset-craft-dialog` (Book Options) | Typeset | `btn-more-typeset-options` |
-| `page-design-dialog` | Typeset | Book Options > Custom Pages (`book-options-customize-pages`), or `btn-customize-special-page` on the canvas |
+| `page-design-dialog` | Typeset | Book Options > Custom Pages (`book-options-customize-pages`), or `btn-customize-special-page` / `btn-customize-divider-page` on the canvas |
 | `impose-options-dialog` | Impose | `ribbon-impose-options` |
 | `signatures-dialog` | Impose | `ribbon-signatures-map` |
 | `test-print-dialog` | canvas | `btn-open-test-print` |
@@ -312,9 +313,9 @@ Run every probe on the matrix `{Browser WASM, Local Native} x {light, dark} x {e
 
 Work as a bookbinder making a real book. Look at a screenshot of every key state, whether or
 not a script flagged it: the landing page, the download page, each Studio ribbon tab, each open
-dialog, each tour step, and each of these again in dark and pt-BR. Read each screenshot for
-overlap, clipping, wrong or untranslated text, stale previews, and anything a bookbinder would
-not trust.
+dialog, each tour step, and each of these again in dark and translated locales (`pt-BR`, `es`,
+`fr`, `de`). Read each screenshot for overlap, clipping, wrong or untranslated text, stale
+previews, and anything a bookbinder would not trust.
 
 1. **Cross-route entry and continuity.** Go `/` to `/download` to `/studio`. Set the theme and
    locale on one route and check every later route keeps them. Check the back link and the logo
@@ -345,6 +346,13 @@ not trust.
 5. **Craft health and diagnostic consistency.** Compare the status bar warning or clean count
    with the Craft Inspector and with the Images and Illustrations thresholds and labels. Every
    place that counts the same thing must give the same number and use the same words.
+6. **Visual Hierarchy Critique (from screenshots).** Inspect every dialog and docked panel in
+   Light and Dark screenshots for clear visual hierarchy (dialog title > section header > field
+   label > helper hint), spacing rhythm, and scannability. Flag cases where distinct levels look
+   visually identical.
+7. **Workflow Dead-End Check.** For every warning or diagnostic Quire shows, verify the user has
+   a clear, actionable path to resolve it inside or out of the app rather than hitting a dead
+   end.
 
 ## 4. Charter 2: Backend MCP, HTTP, and Core
 
@@ -379,8 +387,10 @@ For stdio, pipe one JSON-RPC message per line into `"$REPO/target/debug/quire" m
    pipelined requests, and a request that stops halfway. The server must answer or close
    cleanly and stay up for the next client. Send `Host: 127.0.0.1:<port>`, matching the bound
    address: any other Host gets `403` from the DNS-rebinding guard before the parser runs.
-   Also open half-finished requests up to the connection cap (32) and one past it: the extra
-   one must be refused, and the server must recover once they close.
+   Also open half-finished requests up to the loopback connection cap (32) and one past it: the
+   extra one must be refused, and the server must recover once they close. With `--lan`, verify
+   the separate LAN pool cap (24 total, 8 per IPv4 address or IPv6 `/64`) refuses excess LAN
+   peers without starving loopback clients.
 5. **Auth and LAN.** Restart with `--token <random>` and check `/mcp`, `/api/*`, and the
    Studio without a token, with a wrong one, and with the right one. Over HTTP, host file paths
    (`path`, `write_raw_pdf_path`) must be refused. With `--lan`, check that host-changing

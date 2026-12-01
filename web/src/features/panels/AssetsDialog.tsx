@@ -7,7 +7,7 @@ import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useDirtyGuard } from '@/features/useDirtyGuard';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput, QNumberInput, QSelect, QSeparator } from '@/ui';
-import { dpiSeverityLabel, imageWarningHint } from './inspectorWarnings';
+import { dpiSeverityLabel, imageWarningHint, inferInitialLetter } from './inspectorWarnings';
 
 const INITIAL_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 
@@ -29,19 +29,16 @@ function ArtworkDpiBadge({ diagnostic }: { diagnostic: ImageDiagnostic }) {
   const { t } = useI18n();
   const tip = imageWarningHint(diagnostic, t) ?? dpiSeverityLabel(diagnostic.severity, t);
   return (
-    <span title={tip} data-testid={`assets-dpi-${diagnostic.role}-${diagnostic.asset_id}`}>
-      <QBadge tone={diagnostic.severity === 'critical' ? 'danger' : 'warn'}>
-        {diagnostic.effective_dpi != null
-          ? t('images.dpiValue', { dpi: Math.floor(diagnostic.effective_dpi) })
-          : dpiSeverityLabel(diagnostic.severity, t)}
-      </QBadge>
-    </span>
+    <QBadge
+      tone={diagnostic.severity === 'critical' ? 'danger' : 'warn'}
+      title={tip}
+      testId={`assets-dpi-${diagnostic.role}-${diagnostic.asset_id}`}
+    >
+      {diagnostic.effective_dpi != null
+        ? t('images.dpiValue', { dpi: Math.floor(diagnostic.effective_dpi) })
+        : dpiSeverityLabel(diagnostic.severity, t)}
+    </QBadge>
   );
-}
-
-function inferLetter(id: string): string | null {
-  const match = /(?:^|[-_])([a-zA-Z])$/.exec(id) ?? /^([a-zA-Z])/.exec(id);
-  return match ? match[1].toUpperCase() : null;
 }
 
 /**
@@ -240,7 +237,7 @@ export function AssetsDialog() {
     }
     const byLetter: Record<string, string> = { ...volumeSettings.layout.drop_cap.assets_by_letter };
     for (const id of allInitialIds) {
-      const ch = inferLetter(id);
+      const ch = inferInitialLetter(id);
       if (ch) byLetter[ch] = id;
     }
     await updateTypography({
@@ -256,7 +253,7 @@ export function AssetsDialog() {
   const applyWoodcutDropCaps = async () => {
     const byLetter: Record<string, string> = {};
     for (const id of initials) {
-      const ch = inferLetter(id);
+      const ch = inferInitialLetter(id);
       if (ch) byLetter[ch] = id;
     }
     if (Object.keys(byLetter).length === 0) return;
@@ -650,7 +647,7 @@ export function AssetsDialog() {
                   return (
                     <div key={id} className={styles.diagRow} style={{ gap: 8 }}>
                       <AssetThumb category="initials" assetId={id} rev={thumbRev} />
-                      <QBadge tone="accent">{inferLetter(id) ?? '?'}</QBadge>
+                      <QBadge tone="accent">{inferInitialLetter(id) ?? '?'}</QBadge>
                       <code>{id}</code>
                       {dpiWarning && <ArtworkDpiBadge diagnostic={dpiWarning} />}
                       {canRemove && (

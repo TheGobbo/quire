@@ -10,15 +10,13 @@ use quire_core::impose::ImpositionSpec;
 use quire_core::model::{
     Asset, AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterStart, DEFAULT_PAPER_CALIPER_MM,
     DropCapStyle, ImagePlacement, ImageSpec, ImageSpecPatch, Inline, LayoutSpec, LiteraryNode,
-    NodeId, NodeKind, PageDirection, PageNumberPosition, PhysicalBook, Project, SourceWritingMode,
-    TextDirection, TocConfig, TocStyle, Work, WorkMetadata,
+    MM_TO_PT, NodeId, NodeKind, PageDirection, PageNumberPosition, PhysicalBook, Project,
+    SourceWritingMode, TextDirection, TocConfig, TocStyle, Work, WorkMetadata,
 };
 use quire_core::session::{ImpositionPatch, TocPatch, TypographyPatch};
 use quire_core::typeset::{
     PreviewFormat, compile_book, compile_document_with_library, new_library,
 };
-
-const MM_TO_PT: f64 = 72.0 / 25.4;
 
 #[test]
 fn exact_baseline_leading_and_chapter_top_space_measured_on_frames() {

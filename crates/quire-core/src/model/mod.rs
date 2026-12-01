@@ -34,6 +34,9 @@ pub const QUIRE_VERSION: &str = env!("QUIRE_CALVER");
 /// Default uncoated 80gsm book paper leaf caliper in millimeters (~0.105 mm per leaf).
 pub const DEFAULT_PAPER_CALIPER_MM: f64 = 0.105;
 
+/// PostScript points per millimeter (72 pt / 25.4 mm).
+pub const MM_TO_PT: f64 = 72.0 / 25.4;
+
 /// One physical bindable volume, decoupled from the literary hierarchy.
 /// Can span any chosen subset of literary nodes (including splitting inside a literary volume).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -382,13 +385,6 @@ impl Project {
 
     pub fn pdf_project(&self) -> Option<&PdfProject> {
         match &self.source {
-            ProjectSource::PreTypesetPdf(p) => Some(p),
-            ProjectSource::Literary(_) => None,
-        }
-    }
-
-    pub fn pdf_project_mut(&mut self) -> Option<&mut PdfProject> {
-        match &mut self.source {
             ProjectSource::PreTypesetPdf(p) => Some(p),
             ProjectSource::Literary(_) => None,
         }
