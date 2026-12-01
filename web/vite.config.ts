@@ -173,7 +173,7 @@ function inlineTagsOf(text: string): string {
 /**
  * The messages of one locale, with English for every key the locale lacks. A translation must
  * carry exactly the inline tags of its English text. That is the whole rule for markup: a key
- * may hold HTML only where `en.json` does (`hero.h1`, `vs.body`), and every other key is plain
+ * may hold HTML only where `en.json` does (`vs.body`), and every other key is plain
  * text.
  */
 function loadLandingMessages(code: string, warn: (message: string) => void): LandingMessages {

@@ -77,15 +77,11 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     await expect(page.locator('body')).toContainText(/bookbinding js/i);
     await expect(page.locator('body')).toContainText(/bookbind js/i);
 
-    // Real Studio screenshots load cleanly (scroll lazy image into view first).
-    const imgs = page.locator('figure.shot-frame img');
-    await expect(imgs).toHaveCount(2);
-    for (let i = 0; i < 2; i++) {
-      await imgs.nth(i).scrollIntoViewIfNeeded();
-      await expect
-        .poll(async () => imgs.nth(i).evaluate((el: HTMLImageElement) => el.naturalWidth))
-        .toBeGreaterThan(500);
-    }
+    const spread = page.locator('figure.shot-frame img');
+    await expect(spread).toHaveCount(1);
+    await expect
+      .poll(async () => spread.evaluate((el: HTMLImageElement) => el.naturalWidth))
+      .toBeGreaterThan(500);
 
     // 3. CTA: Open Studio in Browser -> /studio boots WASM Studio.
     await page.getByTestId('landing-open-studio').click();

@@ -30,7 +30,6 @@
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="preload" href="/fonts/LiberationSerif-Regular.ttf" as="font" type="font/ttf" crossorigin />
-    <link rel="preload" href="/fonts/LiberationSerif-Italic.ttf" as="font" type="font/ttf" crossorigin />
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
@@ -117,27 +116,6 @@
         font-style: normal;
         font-display: swap;
       }
-      @font-face {
-        font-family: 'Liberation Serif';
-        src: url('/fonts/LiberationSerif-Italic.ttf') format('truetype');
-        font-weight: 400;
-        font-style: italic;
-        font-display: swap;
-      }
-      @font-face {
-        font-family: 'Liberation Serif';
-        src: url('/fonts/LiberationSerif-Bold.ttf') format('truetype');
-        font-weight: 700;
-        font-style: normal;
-        font-display: swap;
-      }
-      @font-face {
-        font-family: 'Liberation Serif';
-        src: url('/fonts/LiberationSerif-BoldItalic.ttf') format('truetype');
-        font-weight: 700;
-        font-style: italic;
-        font-display: swap;
-      }
 
       /* Palette follows the Studio's tokens (web/src/styles/tokens.css): rag paper, linen
          workbench, oxblood accent. Each colour is written once as light-dark(light, dark) and
@@ -146,7 +124,6 @@
         color-scheme: light dark;
         --ground: light-dark(#f3eee5, #1e1915);
         --bench: light-dark(#e8e1d3, #15110e);
-        --paper: light-dark(#fffdf8, #fbf8f1);
         --ink: light-dark(#221d18, #f1ebe1);
         --ink-2: light-dark(#4a4239, #d4cabd);
         --ink-3: light-dark(#61584d, #b7ab9b);
@@ -164,8 +141,7 @@
           0 18px 44px light-dark(rgba(40, 30, 18, 0.16), rgba(0, 0, 0, 0.55));
         --serif: 'Liberation Serif', 'Times New Roman', Times, serif;
         --mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
-        /* What light-dark() cannot carry: the dimming of the pictures and the theme icon. */
-        --dim: brightness(0.9) sepia(0.08);
+        /* What light-dark() cannot carry: the dimming of the spread and the theme icon. */
         --shot-filter: none;
         --moon: block;
         --sun: none;
@@ -176,13 +152,13 @@
       }
       :root[data-theme='dark'] {
         color-scheme: dark;
-        --shot-filter: var(--dim);
+        --shot-filter: brightness(0.9) sepia(0.08);
         --moon: none;
         --sun: block;
       }
       @media (prefers-color-scheme: dark) {
         :root:not([data-theme]) {
-          --shot-filter: var(--dim);
+          --shot-filter: brightness(0.9) sepia(0.08);
           --moon: none;
           --sun: block;
         }
@@ -196,7 +172,7 @@
       @media (prefers-color-scheme: light) {
         :root:not([data-theme]):has(#theme:checked) {
           color-scheme: dark;
-          --shot-filter: var(--dim);
+          --shot-filter: brightness(0.9) sepia(0.08);
           --moon: none;
           --sun: block;
         }
@@ -215,8 +191,8 @@
         border-top: 3px solid var(--accent-fill);
         background: var(--ground);
         color: var(--ink);
-        font-family: var(--serif);
-        font-size: 1.1875rem;
+        font-family: system-ui, sans-serif;
+        font-size: 1rem;
         line-height: 1.5;
         font-kerning: normal;
         text-rendering: optimizeLegibility;
@@ -253,13 +229,6 @@
         width: min(1120px, 100% - 48px);
         margin-inline: auto;
       }
-      .label {
-        font-size: 0.78rem;
-        line-height: 1.5;
-        letter-spacing: 0.14em;
-        text-transform: uppercase;
-        color: var(--ink-3);
-      }
       .btn {
         display: inline-flex;
         align-items: baseline;
@@ -268,7 +237,7 @@
         border-radius: 3px;
         background: var(--accent-fill);
         color: var(--on-accent);
-        font-size: 1.125rem;
+        font-size: 0.9375rem;
         line-height: 1.2;
         text-decoration: none;
         white-space: nowrap;
@@ -278,17 +247,10 @@
         background: var(--accent-fill-hover);
         color: var(--on-accent);
       }
-      .btn-sm {
-        padding: 0.45em 0.95em 0.5em;
-        font-size: 1rem;
-      }
-
       /* Masthead */
       .masthead {
         border-bottom: 1px solid var(--rule);
       }
-      /* It wraps only when a translation is too long for a narrow screen: the buttons then
-         take a second row instead of being cut off. */
       .masthead-in {
         display: flex;
         flex-wrap: wrap;
@@ -299,6 +261,7 @@
         padding-block: 8px;
       }
       .brand {
+        font-family: var(--serif);
         display: inline-flex;
         align-items: center;
         gap: 11px;
@@ -431,222 +394,81 @@
         outline-offset: -2px;
       }
 
-      /* Plates: the two Studio screenshots, mounted on the linen workbench colour */
-      .shot-mat {
-        padding: clamp(12px, 4vw, 52px);
-        background: var(--bench);
+      .hero {
+        display: grid;
+        grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+        align-items: center;
+        gap: clamp(36px, 6vw, 88px);
+        padding-block: clamp(64px, 11vh, 120px);
+      }
+      h1 {
+        font-family: var(--serif);
+        margin: 0;
+        text-wrap: balance;
+        font-size: clamp(3rem, 6.2vw, 5.5rem);
+        font-weight: 400;
+        line-height: 0.99;
+        letter-spacing: -0.035em;
+      }
+      .lead {
+        max-width: 34ch;
+        margin-top: 24px;
+        color: var(--ink-2);
+        font-size: 1.125rem;
+        line-height: 1.55;
+      }
+      .cta-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px 20px;
+        margin-top: 26px;
+        font-size: 0.9375rem;
+      }
+      .shot-frame {
+        margin: 0;
+        min-width: 0;
       }
       .shot-frame img {
         display: block;
         width: 100%;
         height: auto;
-        border: 1px solid var(--rule-strong);
-        border-radius: 4px;
+        border-radius: 2px;
         box-shadow: var(--shot-shadow);
         filter: var(--shot-filter);
       }
       .shot-frame figcaption {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: baseline;
-        gap: 4px 20px;
-        padding-top: 14px;
+        margin-top: 18px;
+        color: var(--ink-3);
+        font-size: 0.8125rem;
       }
-      .plate-cap {
-        max-width: 40em;
-        font-size: 1.0625rem;
-        line-height: 1.45;
-        color: var(--ink-2);
-      }
-      .plate-cap b {
-        font-weight: 400;
-        font-style: italic;
-        color: var(--ink);
-      }
-
-
-
-      /* Title page */
-      .hero {
-        display: grid;
-        grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
-        align-items: center;
-        column-gap: clamp(32px, 5vw, 72px);
-        padding: clamp(40px, 8vh, 84px) 0 clamp(44px, 8vh, 84px);
-      }
-      h1 {
-        margin: 0;
-        font-size: clamp(3.3rem, 8vw, 6.5rem);
-        font-weight: 400;
-        line-height: 0.96;
-        letter-spacing: -0.025em;
-        text-wrap: balance;
-      }
-      h1 em {
-        color: var(--accent);
-      }
-      .lead {
-        max-width: 21em;
-        margin-top: clamp(20px, 4vh, 32px);
-        font-size: 1.45rem;
-        line-height: 1.35;
-      }
-      .cta-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: baseline;
-        gap: 14px 28px;
-        margin-top: 30px;
-        font-size: 1.125rem;
-      }
-      .facts {
-        margin-top: 30px;
-      }
-      .hero-fig {
-        margin: 0;
-        padding-top: 40px;
-        text-align: center;
-      }
-      .hero-fig .fold {
-        --pw: clamp(84px, 9.6vw, 124px);
-        --ph: calc(var(--pw) * 1.414);
-        --fold-paper: var(--paper);
-        --fold-rule: var(--rule-strong);
-        min-height: calc(var(--ph) * 2 + 24px);
-      }
-      .hero-fig figcaption {
-        margin-top: 4px;
-      }
-
-      /* Sections */
       .sec {
-        margin-top: clamp(56px, 10vh, 96px);
-        padding-top: clamp(22px, 4vh, 32px);
+        display: grid;
+        grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+        gap: clamp(24px, 6vw, 88px);
+        padding-block: clamp(32px, 6vw, 64px);
         border-top: 1px solid var(--rule-strong);
       }
       h2 {
         margin: 0;
-        font-size: clamp(1.7rem, 3.4vw, 2.3rem);
+        font-family: var(--serif);
+        font-size: clamp(1.8rem, 3.4vw, 2.65rem);
         font-weight: 400;
         line-height: 1.1;
-        letter-spacing: -0.012em;
       }
-      .sec > p,
-      .twin p {
-        max-width: 32em;
-        margin-top: 14px;
+      .sec p {
+        max-width: 48ch;
         color: var(--ink-2);
       }
-      .shot-frame {
-        margin-top: clamp(32px, 6vh, 56px);
-        margin-bottom: 0;
-      }
-      .sec .shot-frame {
-        margin-inline: 0;
-      }
-      .hero + .shot-frame {
-        margin-top: 0;
-      }
-
-      /* Four steps */
-      .steps {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        margin: clamp(24px, 5vh, 40px) 0 0;
-        padding: 0;
-        list-style: none;
-      }
-      .steps li {
-        padding: 2px 26px 4px;
-        border-left: 1px solid var(--rule);
-      }
-      .steps li:first-child {
-        padding-left: 0;
-        border-left: 0;
-      }
-      .steps .num {
-        font-size: 2rem;
-        font-style: italic;
-        line-height: 1;
-        color: var(--accent);
-      }
-      .steps h3 {
-        margin: 14px 0 6px;
-        font-size: 1.35rem;
-        font-weight: 400;
-        line-height: 1.2;
-      }
-      .steps li > p:last-child {
-        color: var(--ink-2);
-      }
-
-      /* Comparison and runtimes, side by side */
-      .twin {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        column-gap: clamp(40px, 7vw, 96px);
-      }
-      .routes {
-        display: grid;
-        grid-template-columns: auto minmax(0, 1fr);
-        align-items: center;
-        gap: 18px 24px;
-        margin-top: clamp(24px, 5vh, 40px);
-      }
-      .routes .label.ours {
-        color: var(--accent);
-      }
-      .route {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        max-width: none;
-        margin: 0;
-        font-size: 1.5rem;
-        line-height: 1.2;
-        color: var(--ink-2);
-      }
-      .route.ours {
-        color: var(--ink);
-      }
-      .route i {
-        position: relative;
-        flex: 1;
-        min-width: 18px;
-        height: 1px;
-        background: currentColor;
-        opacity: 0.55;
-      }
-      .route i::after {
-        content: '';
-        position: absolute;
-        right: 0;
-        top: -3px;
-        width: 7px;
-        height: 7px;
-        border-top: 1px solid currentColor;
-        border-right: 1px solid currentColor;
-        transform: rotate(45deg);
-      }
-      .twin .cta-row {
-        margin-top: 22px;
-      }
-      /* The spread is a picture of a book: no border, only the shadow it casts on the bench. */
-      .shot-frame img.book {
-        border: 0;
-        border-radius: 2px;
+      .sec .cta-row {
+        margin-top: 16px;
       }
 
       /* Footer */
       .foot {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: space-between;
-        gap: 10px 32px;
-        margin-top: clamp(64px, 11vh, 112px);
         padding: 22px 0 44px;
         border-top: 1px solid var(--rule-strong);
-        font-size: 1rem;
+        font-size: 0.8125rem;
         color: var(--ink-2);
       }
       .foot nav {
@@ -656,9 +478,7 @@
       }
       /* Questions */
       .faq {
-        max-width: 760px;
-        margin: clamp(20px, 4vh, 32px) 0 0;
-        border-top: 1px solid var(--rule);
+        min-width: 0;
       }
       .faq details {
         border-bottom: 1px solid var(--rule);
@@ -669,7 +489,7 @@
         justify-content: space-between;
         gap: 24px;
         padding: 17px 0 18px;
-        font-size: 1.3rem;
+        font-size: 1rem;
         line-height: 1.3;
         cursor: pointer;
         list-style: none;
@@ -696,505 +516,19 @@
         padding: 0 0 24px;
         color: var(--ink-2);
       }
-      .faq details p b {
-        font-weight: 400;
-        font-style: italic;
-        color: var(--ink);
-      }
-
-      /* One sheet, start to finish, on a 28 s loop. It lies with one printed side up, is turned
-         over once, folds twice into a signature (flaps, then the left half) and is sewn. Four
-         loose leaves then stand in for it and are leafed through, which leaves the signature back
-         cover up; unfolding it from that side brings back the side the loop began with. CSS
-         only. */
-      .fold {
-        --pw: 112px;
-        --ph: 158px;
-        --t: 28s;
-        --ease: cubic-bezier(0.6, 0, 0.3, 1);
-        display: grid;
-        place-items: center;
-        perspective: 1100px;
-      }
-      .fold-sheet {
-        position: relative;
-        width: calc(var(--pw) * 2);
-        height: calc(var(--ph) * 2);
-        transform: rotateX(34deg) rotateZ(-7deg);
-        transform-style: preserve-3d;
-        animation: fold-centre var(--t) var(--ease) infinite both;
-      }
-      .fold-turn {
-        position: absolute;
-        inset: 0;
-        transform-style: preserve-3d;
-        animation:
-          fold-turn var(--t) cubic-bezier(0.45, 0, 0.25, 1) infinite both,
-          fold-hop var(--t) ease-in-out infinite both;
-      }
-      .fold-half {
-        position: absolute;
-        top: 0;
-        width: var(--pw);
-        height: 100%;
-        transform-style: preserve-3d;
-        animation: fold-out var(--t) step-end infinite both;
-      }
-      .fold-l {
-        left: 0;
-        transform-origin: right center;
-        animation:
-          fold-half var(--t) var(--ease) infinite both,
-          fold-out var(--t) step-end infinite both;
-      }
-      .fold-r {
-        left: var(--pw);
-      }
-      .fold-pg {
-        position: absolute;
-        top: var(--ph);
-        left: 0;
-        width: var(--pw);
-        height: var(--ph);
-        transform-style: preserve-3d;
-      }
-      .fold-flap {
-        top: 0;
-        transform-origin: center bottom;
-        animation: fold-flap var(--t) var(--ease) infinite both;
-      }
-      .fold-book {
-        position: absolute;
-        left: var(--pw);
-        top: var(--ph);
-        width: var(--pw);
-        height: var(--ph);
-        transform-style: preserve-3d;
-        visibility: hidden;
-        animation: fold-in var(--t) step-end infinite both;
-      }
-      .fold-leaf {
-        position: absolute;
-        inset: 0;
-        transform: translateZ(var(--z));
-        transform-origin: left center;
-        transform-style: preserve-3d;
-        animation: var(--t) var(--ease) infinite both;
-      }
-      .fold-leaf:nth-child(1) {
-        --z: 9px;
-        animation-name: fold-leaf-1;
-      }
-      .fold-leaf:nth-child(2) {
-        --z: 6px;
-        animation-name: fold-leaf-2;
-      }
-      .fold-leaf:nth-child(3) {
-        --z: 3px;
-        animation-name: fold-leaf-3;
-      }
-      .fold-leaf:nth-child(4) {
-        --z: 0px;
-        animation-name: fold-leaf-4;
-      }
-      .fold-pg b,
-      .fold-leaf b {
-        position: absolute;
-        inset: 0;
-        display: grid;
-        place-items: center;
-        border: 1px solid var(--fold-rule, #c9bfb0);
-        background: var(--fold-paper, #fffdf8);
-        color: var(--fold-ink, #221d18);
-        font: 400 calc(var(--pw) * 0.36) / 1 var(--serif, 'Liberation Serif', serif);
-        backface-visibility: hidden;
-      }
-      .fold-pg b::after,
-      .fold-leaf b::after {
-        content: '';
-        position: absolute;
-        left: 38%;
-        right: 38%;
-        bottom: 27%;
-        border-bottom: 1px solid currentColor;
-        opacity: 0.5;
-      }
-      .fold b.inv {
-        transform: rotate(180deg);
-      }
-      .fold b.kx {
-        transform: rotateX(180deg);
-      }
-      .fold b.ky {
-        transform: rotateY(180deg);
-      }
-      .fold b.first {
-        color: var(--fold-accent, #83291d);
-      }
-      .fold-thread {
-        position: absolute;
-        left: calc(var(--pw) - 2px);
-        top: calc(var(--ph) + 14%);
-        width: 4px;
-        height: 22%;
-        background: repeating-linear-gradient(
-          to bottom,
-          var(--fold-accent, #83291d) 0 16%,
-          transparent 16% 42%
-        );
-        opacity: 0;
-        transform: translateZ(12px);
-        animation: fold-thread var(--t) linear infinite both;
-      }
-      .fold-shadow {
-        position: absolute;
-        inset: 6% 2% -8%;
-        background: radial-gradient(closest-side, rgba(40, 30, 18, 0.2), rgba(40, 30, 18, 0));
-        transform: translateZ(-30px);
-        animation:
-          fold-shadow var(--t) var(--ease) infinite both,
-          fold-shade var(--t) ease-in-out infinite both;
-      }
-      /* One turn, in a single eased sweep. It snaps back at 76.1%, on the same frame the leaves
-         hand over to the folded sheet, so the sheet returns already turned over. */
-      @keyframes fold-turn {
-        0%,
-        4.3%,
-        76.1%,
-        100% {
-          transform: rotateY(180deg);
-        }
-        12.1% {
-          transform: rotateY(360deg);
-          animation-timing-function: step-end;
-        }
-      }
-      /* The sheet leaves the bench while it turns, and while it unfolds from underneath. */
-      @keyframes fold-hop {
-        0%,
-        4.3%,
-        12.1%,
-        76.8%,
-        96.8%,
-        100% {
-          translate: 0 0 0;
-        }
-        4.3% {
-          animation-timing-function: ease-out;
-        }
-        8.2% {
-          translate: 0 0 64px;
-          animation-timing-function: ease-in;
-        }
-        80.5%,
-        93% {
-          translate: 0 0 48px;
-        }
-      }
-      @keyframes fold-shade {
-        0%,
-        4.3%,
-        12.1%,
-        76.8%,
-        96.8%,
-        100% {
-          opacity: 1;
-        }
-        8.2% {
-          opacity: 0.3;
-        }
-        80.5%,
-        93% {
-          opacity: 0.25;
-        }
-      }
-      @keyframes fold-flap {
-        0%,
-        15.7%,
-        96.8%,
-        100% {
-          transform: rotateX(0deg);
-        }
-        25%,
-        87.5% {
-          transform: rotateX(-178.5deg);
-        }
-      }
-      @keyframes fold-half {
-        0%,
-        26.8%,
-        86.1%,
-        100% {
-          transform: rotateY(0deg) translateZ(0);
-        }
-        36.1%,
-        76.8% {
-          transform: rotateY(178deg) translateZ(-9px);
-        }
-      }
-      @keyframes fold-centre {
-        0%,
-        15.7%,
-        96.8%,
-        100% {
-          translate: 0 0;
-        }
-        36.1%,
-        42.5% {
-          translate: -25% -25%;
-        }
-        48.2%,
-        66.8%,
-        86.1% {
-          translate: 0 -25%;
-        }
-        72.5%,
-        76.8% {
-          translate: 25% -25%;
-        }
-      }
-      @keyframes fold-shadow {
-        0%,
-        15.7%,
-        96.8%,
-        100% {
-          inset: 6% 2% -8%;
-        }
-        36.1%,
-        42.5% {
-          inset: 50% -4% -10% 44%;
-        }
-        48.2%,
-        66.8%,
-        86.1% {
-          inset: 50% -6% -10%;
-        }
-        72.5%,
-        76.8% {
-          inset: 50% 44% -10% -4%;
-        }
-      }
-      /* The folded sheet and the four loose leaves trade places while both show the same page.
-         Both run with step-end, so each swap lands on one exact frame. */
-      @keyframes fold-out {
-        0%,
-        76.1%,
-        100% {
-          visibility: visible;
-        }
-        41.8% {
-          visibility: hidden;
-        }
-      }
-      @keyframes fold-in {
-        0%,
-        76.1%,
-        100% {
-          visibility: hidden;
-        }
-        41.8% {
-          visibility: visible;
-        }
-      }
-      @keyframes fold-leaf-1 {
-        0%,
-        42.5%,
-        78%,
-        100% {
-          transform: rotateY(0deg) translateZ(var(--z));
-        }
-        48.2%,
-        77% {
-          transform: rotateY(-180deg) translateZ(var(--z));
-        }
-      }
-      @keyframes fold-leaf-2 {
-        0%,
-        50%,
-        78%,
-        100% {
-          transform: rotateY(0deg) translateZ(var(--z));
-        }
-        55.7%,
-        77% {
-          transform: rotateY(-180deg) translateZ(var(--z));
-        }
-      }
-      @keyframes fold-leaf-3 {
-        0%,
-        59.3%,
-        78%,
-        100% {
-          transform: rotateY(0deg) translateZ(var(--z));
-        }
-        65%,
-        77% {
-          transform: rotateY(-180deg) translateZ(var(--z));
-        }
-      }
-      @keyframes fold-leaf-4 {
-        0%,
-        66.8%,
-        78%,
-        100% {
-          transform: rotateY(0deg) translateZ(var(--z));
-        }
-        72.5%,
-        77% {
-          transform: rotateY(-180deg) translateZ(var(--z));
-        }
-      }
-      /* The thread shows on the spine whenever the signature is closed, and in the gutter of the
-         centre spread. */
-      @keyframes fold-thread {
-        0%,
-        36.1%,
-        44%,
-        55.7%,
-        59.3%,
-        72.5%,
-        76%,
-        100% {
-          opacity: 0;
-        }
-        38.2%,
-        42.5%,
-        56.5%,
-        58.5%,
-        73.5%,
-        75.5% {
-          opacity: 1;
-        }
-      }
-
-      /* A picture lifts like a sheet picked up by its edge. */
-      .lift {
-        transition:
-          transform 0.4s cubic-bezier(0.2, 0.7, 0.2, 1),
-          box-shadow 0.4s cubic-bezier(0.2, 0.7, 0.2, 1);
-      }
-      .lift:hover {
-        transform: translateY(-6px) rotate(-0.35deg);
-        box-shadow:
-          0 2px 3px rgba(40, 30, 18, 0.1),
-          0 30px 60px rgba(40, 30, 18, 0.24);
-      }
-
-      @media (prefers-reduced-motion: reduce) {
-        .fold,
-        .fold * {
-          animation: none;
-        }
-        .lift {
-          transition: none;
-        }
-        .lift:hover {
-          transform: none;
-        }
-      }
-
-      @media (max-width: 900px) {
-        .hero,
-        .twin {
-          grid-template-columns: minmax(0, 1fr);
-        }
-        .hero-fig {
-          margin-top: 44px;
-        }
-        .hero-fig .fold {
-          --pw: clamp(84px, 22vw, 124px);
-        }
-        .twin > div + div {
-          margin-top: clamp(56px, 10vh, 96px);
-          padding-top: clamp(22px, 4vh, 32px);
-          border-top: 1px solid var(--rule-strong);
-        }
-        .steps {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-          row-gap: 28px;
-        }
-        .steps li:nth-child(odd) {
-          padding-left: 0;
-          border-left: 0;
-        }
-      }
-      @media (max-width: 680px) {
-        body {
-          font-size: 1.125rem;
-        }
+      @media (max-width: 760px) {
         .wrap {
-          width: calc(100% - 36px);
+          width: min(560px, 100% - 48px);
         }
-        .lead {
-          font-size: 1.3rem;
-        }
-        .shot-frame.wrap {
-          width: 100%;
-        }
-        .shot-frame figcaption {
-          padding-inline: 18px;
-        }
-        .steps {
+        .hero,
+        .sec {
           grid-template-columns: minmax(0, 1fr);
-          row-gap: 0;
         }
-        .steps li,
-        .steps li:nth-child(even) {
-          display: grid;
-          grid-template-columns: 2.6rem minmax(0, 1fr);
-          padding: 16px 0;
-          border-left: 0;
-          border-top: 1px solid var(--rule);
+        .hero {
+          padding-block: 48px 56px;
         }
-        .steps .num {
-          grid-row: span 2;
-          font-size: 1.6rem;
-        }
-        .steps h3 {
-          margin: 0 0 2px;
-        }
-        .routes {
-          grid-template-columns: minmax(0, 1fr);
-          row-gap: 6px;
-        }
-        .routes .route + .label {
-          margin-top: 14px;
-        }
-        .routes > span:empty {
-          display: none;
-        }
-        .route {
-          font-size: 1.25rem;
-        }
-        .sec .shot-frame {
-          margin-inline: -18px;
-        }
-      }
-      /* At 441–480px the English row (brand, theme, language, Download, Open Studio) wraps, so
-         the quiet Download link goes a little earlier than the tighter spacing below. */
-      @media (max-width: 480px) {
-        .masthead-cta .quiet {
-          display: none;
-        }
-      }
-      @media (max-width: 440px) {
-        .masthead-in {
-          position: relative;
-          column-gap: 8px;
-        }
-        .masthead-cta {
-          gap: 10px;
-        }
-        /* The list hangs from the right edge of the masthead, so it stays on screen wherever
-           the button lands. */
-        .lang-menu {
-          position: static;
-        }
-        .lang-list {
-          top: calc(100% - 6px);
-        }
-        .masthead-cta .btn-sm {
-          padding-inline: 0.7em;
+        .sec {
+          gap: 20px;
         }
       }
       @media (prefers-reduced-motion: reduce) {
@@ -1232,8 +566,7 @@
               <!-- lang-switcher -->
             </ul>
           </details>
-          <a href="/download" class="quiet" data-i18n="nav.download"></a>
-          <a href="/studio" class="btn btn-sm" data-testid="landing-open-studio-nav" data-i18n="nav.openStudio"></a>
+
         </div>
       </div>
     </header>
@@ -1241,122 +574,31 @@
     <main>
       <div class="wrap hero">
         <div>
-          <h1 data-i18n-html="hero.h1"></h1>
+          <h1 data-i18n="hero.h1"></h1>
           <p class="lead" data-i18n="hero.lead"></p>
           <div class="cta-row">
-            <a href="/studio" class="btn" data-testid="landing-open-studio">
-              <span data-i18n="hero.openStudio"></span> <span aria-hidden="true">→</span>
-            </a>
+            <a href="/studio" class="btn" data-testid="landing-open-studio" data-i18n="hero.openStudio"></a>
             <a href="/studio?tutorial=1" data-testid="landing-try-tutorial" data-i18n="hero.tryTutorial"></a>
-            <a href="/download" data-testid="landing-download-app" data-i18n="hero.downloadApp"></a>
           </div>
-          <p class="label facts" data-i18n="hero.facts"></p>
         </div>
-        <figure class="hero-fig">
-          <div class="fold" aria-hidden="true">
-            <div class="fold-sheet">
-              <i class="fold-shadow"></i>
-              <div class="fold-turn">
-              <div class="fold-half fold-l">
-                <div class="fold-pg"><b>2</b><b class="ky first">1</b></div>
-                <div class="fold-pg fold-flap"><b class="inv">3</b><b class="kx">4</b></div>
-              </div>
-              <div class="fold-half fold-r">
-                <div class="fold-pg"><b>7</b><b class="ky">8</b></div>
-                <div class="fold-pg fold-flap"><b class="inv">6</b><b class="kx">5</b></div>
-              </div>
-              <div class="fold-book">
-                <div class="fold-leaf"><b class="first">1</b><b class="ky">2</b></div>
-                <div class="fold-leaf"><b>3</b><b class="ky">4</b></div>
-                <div class="fold-leaf"><b>5</b><b class="ky">6</b></div>
-                <div class="fold-leaf"><b>7</b><b class="ky">8</b></div>
-              </div>
-              <i class="fold-thread"></i>
-              </div>
-            </div>
-          </div>
-          <figcaption class="label" data-i18n="hero.figCaption"></figcaption>
-        </figure>
-      </div>
-
-      <figure class="shot-frame wrap">
-        <div class="shot-mat">
+        <figure class="shot-frame">
           <img
-            class="book lift"
             src="/screenshots/typeset-spread.webp"
             data-i18n-attr="alt:plate1.alt"
             width="1400"
             height="989"
             fetchpriority="high"
           />
-        </div>
-        <figcaption>
-          <span class="label" data-i18n="plate1.label"></span>
-          <span class="plate-cap" data-i18n="plate1.caption"></span>
-        </figcaption>
-      </figure>
-
-      <section class="sec wrap" id="workflow" aria-labelledby="h-workflow">
-        <h2 id="h-workflow" data-i18n="workflow.heading"></h2>
-        <ol class="steps">
-          <li>
-            <p class="num" aria-hidden="true">I</p>
-            <h3 data-i18n="workflow.step1Title"></h3>
-            <p data-i18n="workflow.step1Body"></p>
-          </li>
-          <li>
-            <p class="num" aria-hidden="true">II</p>
-            <h3 data-i18n="workflow.step2Title"></h3>
-            <p data-i18n="workflow.step2Body"></p>
-          </li>
-          <li>
-            <p class="num" aria-hidden="true">III</p>
-            <h3 data-i18n="workflow.step3Title"></h3>
-            <p data-i18n="workflow.step3Body"></p>
-          </li>
-          <li>
-            <p class="num" aria-hidden="true">IV</p>
-            <h3 data-i18n="workflow.step4Title"></h3>
-            <p data-i18n="workflow.step4Body"></p>
-          </li>
-        </ol>
-        <figure class="shot-frame">
-          <div class="shot-mat">
-            <img
-              class="lift"
-              src="/screenshots/sheet-octavo.webp"
-              data-i18n-attr="alt:plate2.alt"
-              width="1480"
-              height="1045"
-              loading="lazy"
-            />
-          </div>
-          <figcaption>
-            <span class="label" data-i18n="plate2.label"></span>
-            <span class="plate-cap" data-i18n="plate2.caption"></span>
-          </figcaption>
+          <figcaption data-i18n="plate1.caption"></figcaption>
         </figure>
-      </section>
+      </div>
 
-      <section class="sec wrap twin">
-        <div id="vs-bookbinder-js">
-          <h2 data-i18n="vs.heading"></h2>
-          <p data-i18n-html="vs.body"></p>
-          <div class="routes">
-            <span class="label">Bookbinder-JS</span>
-            <p class="route"><span>PDF</span><i></i><span data-i18n="vs.sheets"></span></p>
-            <span class="label ours">Quire</span>
-            <p class="route ours"><span>PDF</span><i></i><span data-i18n="vs.sheets"></span></p>
-            <span></span>
-            <p class="route ours"><span>EPUB</span><i></i><span data-i18n="vs.pages"></span><i></i><span data-i18n="vs.sheets"></span></p>
-          </div>
-        </div>
-        <div id="runtimes">
-          <h2 data-i18n="runtimes.heading"></h2>
+      <section class="sec wrap" id="runtimes" aria-labelledby="h-runtimes">
+        <h2 id="h-runtimes" data-i18n="runtimes.heading"></h2>
+        <div>
           <p data-i18n="runtimes.body"></p>
           <div class="cta-row">
-            <a href="/studio" data-i18n="runtimes.openStudio"></a>
-            <a href="/download" data-i18n="runtimes.downloadApp"></a>
+            <a href="/download" data-testid="landing-download-app" data-i18n="hero.downloadApp"></a>
           </div>
         </div>
       </section>
@@ -1364,9 +606,9 @@
       <section class="sec wrap" id="faq" aria-labelledby="h-faq">
         <h2 id="h-faq" data-i18n="faq.heading"></h2>
         <div class="faq">
-          <details open>
+          <details>
             <summary data-i18n="faq.q1"></summary>
-            <p data-i18n="faq.a1"></p>
+            <p data-i18n-html="vs.body"></p>
           </details>
           <details>
             <summary data-i18n="faq.q2"></summary>
@@ -1394,7 +636,6 @@
     </main>
 
     <footer class="foot wrap">
-      <p data-i18n="footer.tagline"></p>
       <nav data-i18n-attr="aria-label:footer.navAria">
         <a href="/studio" data-i18n="footer.studio"></a>
         <a href="/studio?tutorial=1" data-i18n="footer.tutorial"></a>
