@@ -807,11 +807,6 @@ export class LocalHttpQuireClient implements QuireClient {
     });
   }
 
-  async listFontFamilies(): Promise<string[]> {
-    const res = await this.listLocalAssets();
-    return res.loaded_font_families;
-  }
-
   async registerUserFont(
     filename: string,
     bytes: Uint8Array,

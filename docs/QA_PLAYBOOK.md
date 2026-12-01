@@ -370,7 +370,7 @@ mcp "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\
 
 For stdio, pipe one JSON-RPC message per line into `"$REPO/target/debug/quire" mcp`.
 
-1. **Every tool, from the live list.** Iterate the tools in `tools.json` (26 today; read the
+1. **Every tool, from the live list.** Iterate the tools in `tools.json` (28 today; read the
    count, do not assume it). For each, call it with: valid arguments from its schema, no
    arguments, `null` for each field, the wrong type for each field, unknown keys, and boundary
    numbers (0, -1, the schema min and max, one past them, very large, fractional). Expect a

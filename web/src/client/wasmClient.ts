@@ -430,10 +430,6 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('loadProjectArchive', [copy], [copy.buffer]);
   }
 
-  listFontFamilies(): Promise<string[]> {
-    return this.call('listFontFamilies');
-  }
-
   async registerUserFont(
     filename: string,
     bytes: Uint8Array,

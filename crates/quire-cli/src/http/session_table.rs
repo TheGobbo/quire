@@ -27,7 +27,7 @@ pub(super) const IDLE_LOADED_EVICT_AFTER: Duration = Duration::from_secs(30 * 60
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionOccupancy {
-    /// Currently executing a tool call (mutex locked on another thread) — never evict.
+    /// Currently executing a tool call (mutex locked on another thread): never evict.
     Busy,
     /// Idle with a loaded book project.
     Loaded,

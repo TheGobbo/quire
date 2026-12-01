@@ -6,12 +6,10 @@ use quire_core::diagnostics::classify_warnings;
 use quire_core::edit::{ReplaceOptions, SampleWindow, SmartTypographyOptions};
 use quire_core::error::{SessionError, format_error_chain};
 use quire_core::images::validate_image_bytes;
-use quire_core::importer::{ImporterRegistry, SniffedSource};
-use quire_core::impose::{
-    ImpositionPreviewQuery, ImpositionSpec, is_pdf_bytes, preview_imposition,
-};
+use quire_core::importer::ImporterRegistry;
+use quire_core::impose::{ImpositionPreviewQuery, ImpositionSpec, preview_imposition};
 use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
-use quire_core::session::{ImpositionPatch, QuireSession, SewingMarksPatch, TypographyPatch};
+use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch};
 use quire_core::structure::PhysicalSplitSpec;
 use quire_core::typeset::{MemoryProfile, PreviewFormat};
 use quire_import_epub::EpubImporter;
@@ -181,10 +179,6 @@ impl WasmQuireSession {
             .ok_or_else(|| session_err(SessionError::AssetNotFound(asset_id.to_string())))
     }
 
-    pub fn import_epub(&mut self, epub_bytes: Vec<u8>) -> Result<String, JsValue> {
-        self.import_epub_named("book.epub", epub_bytes)
-    }
-
     /// Sniffs `bytes` (and `filename`) identically to the native MCP `import_source` path,
     /// dispatching to either pre-typeset PDF import or EPUB import and recording privacy-safe
     /// (filename-free) pre-parse rejections into the engine trace buffer.
@@ -199,83 +193,6 @@ impl WasmQuireSession {
             .inner
             .import_with_registry(&registry, Some(filename), bytes)
             .map_err(session_err)?;
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    /// Imports an EPUB source with filename/magic validation; refuses PDFs instead of silently
-    /// switching source modes.
-    pub fn import_epub_named(
-        &mut self,
-        filename: &str,
-        epub_bytes: Vec<u8>,
-    ) -> Result<String, JsValue> {
-        self.last_imposed = None;
-        let registry = ImporterRegistry::new().with_importer(EpubImporter);
-        let report = match registry.sniff(Some(filename), &epub_bytes) {
-            Ok(SniffedSource::Literary(imp)) => self
-                .inner
-                .import_source(imp, &epub_bytes)
-                .map_err(session_err)?,
-            Ok(SniffedSource::Pdf) => {
-                let trace_err = SessionError::InvalidInput(
-                    "source file is not a valid ZIP/EPUB archive".into(),
-                );
-                self.inner.record_trace_error("import_source", &trace_err);
-                return Err(session_err(SessionError::InvalidInput(format!(
-                    "file '{filename}' is not a valid ZIP/EPUB archive"
-                ))));
-            }
-            Err(rej) => {
-                self.inner
-                    .record_trace_error(rej.op, &SessionError::InvalidInput(rej.trace_message));
-                return Err(session_err(SessionError::InvalidInput(rej.user_message)));
-            }
-        };
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn import_pdf(&mut self, pdf_bytes: Vec<u8>) -> Result<String, JsValue> {
-        if !is_pdf_bytes(&pdf_bytes) {
-            let err = SessionError::InvalidInput("file is not a valid PDF document".into());
-            self.inner.record_trace_error("import_pdf", &err);
-            return Err(session_err(err));
-        }
-        self.last_imposed = None;
-        let report = self
-            .inner
-            .import_pdf(None, pdf_bytes)
-            .map_err(session_err)?;
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    /// Imports a pre-typeset PDF with filename/magic validation; refuses EPUBs instead of silently
-    /// switching source modes.
-    pub fn import_pdf_named(
-        &mut self,
-        filename: &str,
-        pdf_bytes: Vec<u8>,
-    ) -> Result<String, JsValue> {
-        self.last_imposed = None;
-        let registry = ImporterRegistry::new().with_importer(EpubImporter);
-        let report = match registry.sniff(Some(filename), &pdf_bytes) {
-            Ok(SniffedSource::Pdf) => self
-                .inner
-                .import_pdf(Some(filename), pdf_bytes)
-                .map_err(session_err)?,
-            Ok(SniffedSource::Literary(_)) => {
-                let trace_err =
-                    SessionError::InvalidInput("source file is not a valid PDF document".into());
-                self.inner.record_trace_error("import_pdf", &trace_err);
-                return Err(session_err(SessionError::InvalidInput(format!(
-                    "file '{filename}' is not a valid PDF document"
-                ))));
-            }
-            Err(rej) => {
-                self.inner
-                    .record_trace_error(rej.op, &SessionError::InvalidInput(rej.trace_message));
-                return Err(session_err(SessionError::InvalidInput(rej.user_message)));
-            }
-        };
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
@@ -537,16 +454,6 @@ impl WasmQuireSession {
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    /// Fast single-chapter preview rendered to vector SVGs (instant typography feedback in browser).
-    pub fn preview_chapter_svg(
-        &mut self,
-        volume_id: u32,
-        node_id: Option<u32>,
-        max_pages: usize,
-    ) -> Result<String, JsValue> {
-        self.preview_chapter_svg_window(volume_id, node_id, max_pages, 0, false)
-    }
-
     /// Sliding-window single-chapter SVG preview starting at 0-based `page_offset`,
     /// optionally allowing preview of excluded/unassigned chapters.
     pub fn preview_chapter_svg_window(
@@ -571,27 +478,6 @@ impl WasmQuireSession {
         serde_json::to_string(&preview).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    /// Fast single-chapter preview rendered to a compact PDF (capped at `max_pages`).
-    pub fn preview_chapter_pdf(
-        &mut self,
-        volume_id: u32,
-        node_id: Option<u32>,
-        max_pages: usize,
-    ) -> Result<Vec<u8>, JsValue> {
-        let preview = self
-            .inner
-            .preview_chapter(
-                volume_id,
-                node_id.map(NodeId),
-                max_pages,
-                PreviewFormat::Pdf,
-            )
-            .map_err(session_err)?;
-        preview
-            .pdf_bytes
-            .ok_or_else(|| JsValue::from_str("preview did not produce PDF bytes"))
-    }
-
     pub fn compile_book(&mut self, volume_id: u32) -> Result<String, JsValue> {
         self.last_imposed = None;
         let diag = self
@@ -607,11 +493,6 @@ impl WasmQuireSession {
             .compiled_pdf(volume_id)
             .map(|b| b.to_vec())
             .ok_or_else(|| JsValue::from_str("volume has not been compiled yet"))
-    }
-
-    pub fn impose_pdf(&mut self, volume_id: u32) -> Result<Vec<u8>, JsValue> {
-        let imposed = self.inner.impose_volume(volume_id).map_err(session_err)?;
-        Ok(imposed.pdf_bytes)
     }
 
     /// Imposes a volume (or a single 1-based `signature_index`) and returns full metadata JSON
@@ -725,109 +606,4 @@ impl Default for WasmQuireSession {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Stateless one-shot helper for quick browser smoke tests.
-#[wasm_bindgen]
-pub fn compile_and_impose_epub(
-    epub_bytes: &[u8],
-    font_bytes: &[u8],
-    font_family: &str,
-    chapter_start: usize,
-    chapter_count: usize,
-    imposition_json: &str,
-) -> Result<Vec<u8>, JsValue> {
-    let mut session = QuireSession::new();
-    session.add_font_bytes(font_bytes.to_vec());
-    session
-        .import_source(&EpubImporter, epub_bytes)
-        .map_err(session_err)?;
-
-    let project = session.project().map_err(session_err)?;
-    let chapters = project
-        .work()
-        .ok_or_else(|| session_err(SessionError::UnsupportedForPdf("compile_and_impose_epub")))?
-        .chapter_nodes();
-    let end = chapter_start
-        .saturating_add(chapter_count)
-        .min(chapters.len());
-    let node_ids = chapters[chapter_start.min(end)..end]
-        .iter()
-        .map(|n| n.id)
-        .collect();
-    let title = project.title().to_string();
-
-    session
-        .set_physical_splits(vec![PhysicalSplitSpec {
-            title,
-            subtitle: None,
-            author_line: None,
-            node_ids,
-            include_toc: Some(false),
-            toc: None,
-        }])
-        .map_err(session_err)?;
-
-    if !font_family.is_empty() {
-        session
-            .set_typography(
-                1,
-                TypographyPatch {
-                    font_family: Some(font_family.to_string()),
-                    ..Default::default()
-                },
-            )
-            .map_err(session_err)?;
-    }
-
-    if !imposition_json.trim().is_empty() {
-        let imp: ImpositionSpec =
-            serde_json::from_str(imposition_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        session
-            .set_imposition(
-                1,
-                ImpositionPatch {
-                    sheet_width_mm: Some(imp.sheet_width_mm),
-                    sheet_height_mm: Some(imp.sheet_height_mm),
-                    format: Some(imp.format),
-                    sheets_per_signature: Some(imp.sheets_per_signature),
-                    balance_signatures: Some(imp.balance_signatures),
-                    uniform_signatures: Some(imp.uniform_signatures),
-                    custom_signatures: Some(imp.custom_signatures),
-                    flip_edge: Some(imp.flip_edge),
-                    duplex_mode: Some(imp.duplex_mode),
-                    reverse_manual_backs: Some(imp.reverse_manual_backs),
-                    creep_mm: Some(imp.creep_mm),
-                    back_offset_x_mm: Some(imp.back_offset_x_mm),
-                    back_offset_y_mm: Some(imp.back_offset_y_mm),
-                    sheet_margin_mm: Some(imp.sheet_margin_mm),
-                    scaling_mode: Some(imp.scaling_mode),
-                    page_positioning: Some(imp.page_positioning),
-                    fold_marks: Some(imp.fold_marks),
-                    trim_marks: Some(imp.trim_marks),
-                    collation_marks: Some(imp.collation_marks),
-                    spine_bounds_marks: Some(imp.spine_bounds_marks),
-                    mark_tone: Some(imp.mark_tone),
-                    mark_line_style: Some(imp.mark_line_style),
-                    sewing_marks: Some(SewingMarksPatch {
-                        mode: Some(imp.sewing_marks.mode),
-                        stations: Some(imp.sewing_marks.stations),
-                        margin_mm: Some(imp.sewing_marks.margin_mm),
-                        tape_width_mm: Some(imp.sewing_marks.tape_width_mm),
-                        style: Some(imp.sewing_marks.style),
-                    }),
-                    page_direction: Some(imp.page_direction),
-                    blank_placement: Some(imp.blank_placement),
-                    front_flyleaves: Some(imp.front_flyleaves),
-                    back_flyleaves: Some(imp.back_flyleaves),
-                    page_range: Some(imp.page_range),
-                    source_rotation: Some(imp.source_rotation),
-                    paper_caliper_mm: None,
-                },
-            )
-            .map_err(session_err)?;
-    }
-
-    let imposed = session.impose_volume(1).map_err(session_err)?;
-    Ok(imposed.pdf_bytes)
 }

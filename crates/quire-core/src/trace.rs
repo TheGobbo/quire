@@ -262,10 +262,6 @@ impl TraceBuffer {
         self.verbose_stderr = enabled;
     }
 
-    pub fn is_verbose_stderr(&self) -> bool {
-        self.verbose_stderr
-    }
-
     pub fn record_ok(
         &mut self,
         op: impl Into<String>,

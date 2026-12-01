@@ -1,41 +1,29 @@
 {
   "app.name": "Quire",
-  "app.tagline": "Buchbinde-Studio",
   "app.untitled": "Unbenanntes Buch",
   "app.docTitleStudio": "Quire Studio | Handbuchbinderei & Ausschießen",
   "app.docTitleDownload": "Quire herunterladen | Lokale Desktop-App für Buchbinderei",
   "app.initFailed": "Quire-Engine konnte nicht gestartet werden: {error}",
-
   "common.apply": "Anwenden",
   "common.cancel": "Abbrechen",
   "common.close": "Schließen",
-  "common.confirm": "Bestätigen",
-  "common.copy": "Kopieren",
   "common.copied": "Kopiert",
   "common.customMm": "Eigene (mm)",
   "common.delete": "Löschen",
   "common.discard": "Verwerfen",
   "common.download": "Herunterladen",
   "common.loading": "Laden…",
-  "common.none": "Keine",
   "common.open": "Öffnen",
-  "common.preview": "Vorschau",
   "common.refresh": "Aktualisieren",
   "common.remove": "Entfernen",
   "common.reset": "Zurücksetzen",
-  "common.restore": "Wiederherstellen",
   "common.save": "Speichern",
-  "common.search": "Suchen",
-  "common.upload": "Hochladen",
-  "common.yes": "Ja",
-  "common.no": "Nein",
   "common.done": "Fertig",
   "common.dismissDialog": "Dialog schließen",
   "common.dismissNotice": "Hinweis schließen",
   "common.increaseValue": "{label} erhöhen",
   "common.decreaseValue": "{label} verringern",
   "common.value": "Wert",
-
   "unit.width": "B",
   "unit.height": "H",
   "unit.inner": "In",
@@ -44,10 +32,8 @@
   "unit.bottom": "Un",
   "unit.leading": "ZA",
   "unit.pages": "S.",
-
   "dialog.unsavedChanges": "Ungespeicherte Änderungen verwerfen?",
   "dialog.keepEditing": "Weiter bearbeiten",
-
   "topbar.undo": "Rückgängig",
   "topbar.redo": "Wiederholen",
   "topbar.viewSpread": "Doppelseite",
@@ -62,7 +48,6 @@
   "topbar.quitConfirmAgent": "Lokalen Quire-Server stoppen?",
   "topbar.quitDone": "Lokales Quire beendet. Du kannst diesen Tab schließen.",
   "topbar.canvasViewAria": "Ansicht",
-
   "ribbon.tab.file": "Datei",
   "ribbon.tab.structure": "Struktur",
   "ribbon.tab.edit": "Bearbeiten",
@@ -74,7 +59,6 @@
   "ribbon.tabsAria": "Reiter der Werkzeugleiste",
   "ribbon.scrollLeft": "Leiste nach links scrollen",
   "ribbon.scrollRight": "Leiste nach rechts scrollen",
-
   "file.group.open": "Öffnen",
   "file.group.book": "Buch",
   "file.group.library": "Bibliothek",
@@ -88,7 +72,6 @@
   "file.manageAssets": "Ressourcen",
   "file.downloadNative": "Desktop-App",
   "file.tutorialBook": "Tutorial",
-
   "bookshelf.title": "Buchregal",
   "bookshelf.empty": "Noch keine gespeicherten Bücher.",
   "bookshelf.saveLabel": "Stand-Bezeichnung (optional)",
@@ -106,7 +89,6 @@
   "bookshelf.pdfPages": "{pages} S.",
   "bookshelf.epubSummary": "{volumes} Bd. · {words} Wörter",
   "bookshelf.sizeKb": "{size} KB",
-
   "assets.title": "Schriften & Ornamente",
   "assets.fontsSection": "Buchschriften",
   "assets.fontsHint": "Lade .ttf-, .otf- oder .ttc-Dateien hoch, um sie unter Satz → Schrift auszuwählen.",
@@ -135,8 +117,6 @@
   "assets.ornamentNameLabel": "Kurzname",
   "assets.useInBook": "Im Buch nutzen",
   "assets.activeInBook": "Aktiv",
-  "assets.assetIdLabel": "Ressourcen-ID (ohne Endung)",
-  "assets.assetIdPlaceholder": "z. B. fleuron oder init-a",
   "assets.uploadAsset": "Bild hochladen",
   "assets.empty": "Noch nichts hinzugefügt.",
   "assets.browserNote": "Im Browser gespeichert und in .quire-Exporten enthalten.",
@@ -159,7 +139,6 @@
   "assets.category.initials": "Initiale",
   "assets.category.ornaments": "Ornament",
   "assets.category.pages": "Seitengrafik",
-
   "structure.group.splits": "Physische Bücher",
   "structure.group.literary": "Gliederung",
   "structure.autoSplit": "Auto-Teilen",
@@ -175,7 +154,6 @@
   "structure.targetPages": "Ziel-Seitenzahl pro Buch",
   "structure.titlePrefix": "Titelpräfix (optional)",
   "structure.subtitlePattern": "Untertitel-Muster",
-  "structure.subtitleHint": "Platzhalter: {n}, {total}, {volume}",
   "structure.respectContainers": "Teile / Bände zusammenhalten",
   "structure.respectContainersHint": "Hält jeden Teil oder Band in einem einzigen physischen Buch",
   "structure.explicitTitle": "Manuelle Buchteilung",
@@ -216,9 +194,7 @@
   "structure.groupFillRange": "Bereich füllen",
   "structure.groupItemsCount": "{count} Einträge",
   "structure.excludeBoilerplate": "Beiwerk ausschließen",
-
   "edit.group.tools": "Inhalt",
-  "edit.group.blocks": "Blöcke",
   "edit.findReplace": "Suchen & Ersetzen",
   "edit.smartTypography": "Typografie-Korrektur",
   "edit.openIllustrations": "Abbildungen",
@@ -248,13 +224,10 @@
   "edit.rule.hebrew": "Hebräische Zeichen",
   "edit.rule.spaces": "Leerzeichen",
   "edit.noChanges": "Keine passenden Änderungen.",
-  "edit.blockPlaceholder": "Absatztext bearbeiten…",
   "edit.saveBlock": "Block speichern",
   "edit.figureBlock": "Abbildung · Alternativtext",
   "edit.loadMoreBlocks": "Weitere Blöcke laden",
   "edit.selectChapterPrompt": "Wähle links ein Kapitel, um seinen Text zu bearbeiten.",
-  "edit.nonEditableBlock": "Strukturblock ({kind}): nur ansehen oder löschen.",
-
   "typeset.group.page": "Seite (mm)",
   "typeset.group.type": "Schrift",
   "typeset.group.paragraph": "Absatz & Buch",
@@ -312,7 +285,6 @@
   "typeset.trimTrade": "Trade 6×9\" (152 × 229 mm)",
   "typeset.trimPocket": "Taschenbuch (110 × 178 mm)",
   "typeset.trimRoyal": "Royal (156 × 234 mm)",
-
   "bookOpt.previewLabel": "Live-Schema des Seitenlayouts",
   "bookOpt.chapterStartHint": "Rekto beginnt jedes Kapitel auf einer ungeraden rechten Seite",
   "bookOpt.directionHint": "Rückenseite und Blättrichtung",
@@ -441,7 +413,6 @@
   "bookOpt.previewTocOff": "Inhaltsverzeichnis aus",
   "bookOpt.previewTocHeading": "Inhalt",
   "bookOpt.chipToc": "Inhalt · {style} · E{depth}",
-
   "images.openGallery": "Abbildungen",
   "images.empty": "Keine Bilder in diesem EPUB.",
   "images.placement": "Platzierung",
@@ -513,7 +484,6 @@
   "images.showInTextTip": "Zum Kapitel dieser Illustration in der Textansicht springen",
   "images.showInSpread": "In Doppelseite zeigen",
   "images.showInSpreadTip": "Zum Kapitel dieser Illustration in der Doppelseitenansicht springen",
-
   "impose.group.sheet": "Bogen",
   "impose.group.blanks": "Leerseiten & Vorsatz",
   "impose.group.marks": "Marken & Lagen",
@@ -586,7 +556,6 @@
   "impose.bindingDirectionHint": "Rückenseite und Seitenfolge (linksgebunden LTR oder rechtsgebunden RTL / Manga)",
   "impose.sheetsPerSig": "Bogen pro Lage",
   "impose.balanceSigs": "Ausgleichen",
-  "impose.blankPlacement": "Leerseiten",
   "impose.blanksBack": "Alle hinten",
   "impose.blanksMoreBack": "Mehr hinten",
   "impose.blanksSplit": "Vorn / hinten teilen",
@@ -701,7 +670,6 @@
   "impose.preview.foreEdge": "Vorderschnitt",
   "impose.preview.creepLine": "Bundzuwachs {total} mm · {step} mm je Doppelblatt zum Rücken",
   "impose.preview.creepNone": "Kein Bundzuwachs · innerster Bogen ragt {drift} mm vor",
-
   "pane.literary": "Kapitel",
   "pane.physical": "Bücher",
   "pane.collapse": "Navigationsleiste umschalten",
@@ -727,10 +695,8 @@
   "pane.pdfMixedSizes": "Gemischte Seitengrößen",
   "pane.pdfSignatures": "Lagen",
   "pane.pdfSigItem": "Lage {sig}",
-  "pane.pdfSigPages": "S. {start}–{end}",
   "pane.pdfSigFlyleaves": "Vorsatz",
   "pane.pdfNote": "Bereits gesetztes PDF. Struktur, Bearbeiten und Satz erfordern ein EPUB. Nutze Ausschießen → Optionen → Seitenbereich, um dicke PDFs in mehrere Bücher zu teilen.",
-
   "canvas.welcomeTitle": "EPUB, PDF oder .quire hier ablegen",
   "canvas.welcomeBody": "Läuft 100 % lokal. Setze EPUBs oder schieße jedes gesetzte PDF direkt in gefalzte Lagen aus.",
   "canvas.backToOverview": "Zur Übersicht",
@@ -768,27 +734,18 @@
   "canvas.totalEst": "~{total}",
   "canvas.zoomFitLabel": "Doppelseite einpassen",
   "canvas.spreadOf": "Doppelseite {index} von {count}",
-  "canvas.previewTruncated": "{shown} von {total} Seiten in der Vorschau",
-  "canvas.leafHint": "← → zum Blättern",
   "canvas.previewEmpty": "Wähle links ein Kapitel für die Vorschau.",
-  "canvas.welcomeOr": "oder",
   "canvas.tutorialTitle": "Teste ein echtes Buch von 1910",
   "canvas.tutorialBody": "Illustrierter Klassiker (gemeinfrei) mit einer {count}-teiligen Führung durch das Studio.",
   "canvas.tutorialCta": "Tutorial starten",
   "canvas.tutorialBookTitle": "The Little Gingerbread Man",
-
   "edit.clickToJump": "Zu diesem Absatz springen",
-  "sig.contentPages": "Inhaltsseiten",
-  "sig.blankPages": "Leerseiten",
-  "sig.sheets": "Bogen",
   "sig.mapLabel": "Seitenplan der Lage",
   "sig.legendText": "Text",
   "sig.legendBlank": "Leer (Füllseite)",
   "sig.legendFlyleaf": "Vorsatz",
   "sig.estimated": "Geschätzt",
   "sig.estimatedTip": "Basiert auf der Seitenschätzung. Setze das Buch für den exakten Plan.",
-  "sig.showMap": "Plan zeigen",
-  "sig.hideMap": "Plan ausblenden",
   "sig.dialogTitle.one": "Lagenplan ({count} Lage · {sheets})",
   "sig.dialogTitle.other": "Lagenplan ({count} Lagen · {sheets})",
   "sig.jumpToSheet": "Bogen ansehen",
@@ -818,7 +775,6 @@
   "warn.trimMarksOmitted": "Beschnittmarken entfallen: Seiten füllen die Bogenzelle ohne Beschnittrand.",
   "warn.pagesScaledTo": "Seiten ({page}) überschreiten {cell} und wurden auf {pct} verkleinert.",
   "warn.pagesWillScale": "Seiten ({page}) überschreiten {cell} und werden passend verkleinert.",
-
   "palette.title": "Funktion oder Einstellung suchen",
   "palette.trigger": "Suchen (Ctrl+K)",
   "palette.triggerHint": "Jede Einstellung oder Funktion finden (Ctrl+K)",
@@ -947,7 +903,6 @@
   "palette.cmd.theme.hint": "Erscheinungsbild des Studios umschalten",
   "palette.cmd.settings.label": "Studio-Einstellungen & Diagnose",
   "palette.cmd.settings.hint": "Design, Sprache, lokale MCP-Adresse, Diagnosebericht, Updates",
-
   "preflight.title": "Satzhinweise vor dem Export",
   "preflight.body": "Im Satzprüfer gibt es offene Hinweise zu diesem Buch. Prüfe sie zuerst oder lade trotzdem herunter.",
   "preflight.inspect": "Hinweise prüfen",
@@ -958,7 +913,6 @@
   "preflight.shortItem.one": "{title} endet mit {count} Zeile auf S. {page}",
   "preflight.shortItem.other": "{title} endet mit {count} Zeilen auf S. {page}",
   "preflight.breakItem": "{kind} auf S. {page}",
-
   "busy.importEpub": "{name} wird importiert…",
   "busy.importPdf": "{name} wird importiert…",
   "busy.openArchive": "{name} wird geöffnet…",
@@ -1039,7 +993,6 @@
   "toast.includedNode": "„{title}“ in den Druck aufgenommen",
   "toast.keepWithNextRemoved": "Zusammenhalten vom Block entfernt",
   "toast.keepWithNextAdded": "Block bleibt auf derselben Seite wie der nächste Block",
-
   "errors.oversize": "Buch {id} ist zu dick für ein einzelnes Buch (~{pages} Seiten; Grenze {maxPages}). Teile es zuerst in physische Bücher.",
   "errors.noProject": "Kein Buch geöffnet. Importiere ein EPUB oder PDF, oder öffne eine .quire-Datei.",
   "errors.volumeNotFound": "Buch {id} existiert nicht mehr.",
@@ -1112,14 +1065,12 @@
   "errors.field.sheets": "Bogen",
   "errors.field.lines": "Zeilen",
   "errors.field.stations": "Stationen",
-
   "auth.title": "Server-Zugriffstoken",
   "auth.body": "Dieser lokale Server benötigt das Token aus --token oder QUIRE_TOKEN.",
   "auth.tokenLabel": "Zugriffstoken",
   "auth.tokenPlaceholder": "Server-Token einfügen…",
   "auth.connect": "Verbinden",
   "auth.invalidToken": "Token abgelehnt. Prüfe den Wert von --token.",
-
   "oversize.title": "Buch {id} ist zu dick ({pct} % des Limits). In ~{count} Bücher teilen.",
   "oversize.tip": "~{pages} Seiten, {words} Wörter. Ein Buch fasst bis zu {maxPages} Seiten oder {maxWords} Wörter.",
   "oversize.autoSplit": "Auto-Teilen",
@@ -1128,7 +1079,6 @@
   "oversize.editSplitsTip": "Festlegen, wo jedes Buch beginnt",
   "oversize.dismiss": "Hinweis ausblenden",
   "oversize.reopen": "Buch zu dick",
-
   "tour.label": "Geführtes Tutorial",
   "tour.stepOf": "{step} / {total}",
   "tour.prev": "Zurück",
@@ -1141,7 +1091,6 @@
   "tour.confirmTitle": "Tutorial-Buch öffnen?",
   "tour.confirmBody": "Ersetzt das offene Buch. Speichere Änderungen vorher bei Bedarf.",
   "tour.confirmOpen": "Tutorial öffnen",
-
   "replace.confirmTitle": "Aktuelles Buch ersetzen?",
   "replace.confirmBody": "„{title}“ hat ungespeicherte Änderungen. Beim Öffnen von „{incoming}“ werden sie verworfen und der Verlauf gelöscht.",
   "replace.saveFirst": "Erst .quire speichern",
@@ -1149,28 +1098,23 @@
   "close.confirmTitle": "Aktuelles Buch schließen?",
   "close.confirmBody": "„{title}“ hat ungespeicherte Änderungen. Beim Schließen gehen sie samt Verlauf verloren.",
   "close.confirmAction": "Verwerfen & schließen",
-
   "glyphBanner.title": "Fehlende Schriftzeichen: Einige Seiten könnten leer wirken.",
   "glyphBanner.body": "Die eingebettete Browser-Schrift deckt nicht alle Schriften dieses Buches ab (etwa Arabisch, Hebräisch oder CJK). Lade eine passende .ttf- oder .otf-Schrift hoch.",
   "glyphBanner.addFont": "Schrift hinzufügen",
-
   "tour.step1.title": "Eine Seite umblättern",
   "tour.step1.body": "Klicke auf die markierte ›-Schaltfläche (oder drücke →) für die erste Doppelseite.",
-
   "tour.step2.title": "Text ändern & Anführungszeichen",
   "tour.step2.bodySwitch": "Klicke auf Text, um Absätze zu bearbeiten.",
   "tour.step2.bodyEdit": "Lösche REMOVE ME aus Absatz 1 und klicke auf Speichern.",
   "tour.step2.bodyQuotes": "Öffne Typografie-Korrektur für die Vorschau und wende sie an, um gerade Anführungszeichen umzuwandeln.",
   "tour.step2.checkRemove": "„REMOVE ME“ löschen & speichern",
   "tour.step2.checkQuotes": "Typografie-Korrektur anwenden",
-
   "tour.step3.title": "Kapitelstruktur aufräumen",
   "tour.step3.bodyTab": "Öffne Struktur, um Kapitel umzubenennen, Teile zu gruppieren oder dicke Bücher zu teilen.",
   "tour.step3.bodySelect": "Wähle links Chapter III (draft) aus.",
   "tour.step3.bodyRename": "Klicke auf Umbenennen, um „(draft)“ aus Chapter III zu entfernen.",
   "tour.step3.bodyDialogOpen": "Entferne „(draft)“ aus dem Titel und klicke auf Speichern.",
   "tour.step3.bodyDone": "Struktur aktualisiert. Hier kannst du dicke Bücher auch automatisch in physische Bücher teilen.",
-
   "tour.step4.title": "Seitenzahlen, Kolumnentitel & Satz",
   "tour.step4.bodyTab": "Öffne Satz für Endformat, Stege, Schriften und Buchlayout.",
   "tour.step4.bodyOptions": "Klicke auf Buchoptionen für Seitenzahlen, Kolumnentitel, Initialen und LTR/RTL.",
@@ -1178,12 +1122,10 @@
   "tour.step4.bodyCompile": "Klicke nun auf Buch setzen, um das komplette Buch zu erstellen.",
   "tour.step4.checkOptions": "Buchoptionen erkunden (Seitenzahlen & Kolumnentitel)",
   "tour.step4.checkCompile": "Buch setzen",
-
   "tour.step6.title": "Abbildungen prüfen",
   "tour.step6.bodyTab": "Öffne Bearbeiten, um die Druckabbildungen zu prüfen.",
   "tour.step6.body": "Klicke auf Abbildungen für Druck-DPI, Breite, S/W und Tafel-Layout.",
   "tour.step6.bodyOpen": "Teste S/W oder Tafel in der Vorschau und schließe danach.",
-
   "tour.step7.title": "Ausschießen, Optionen & Lagenplan",
   "tour.step7.bodyTab": "Öffne Ausschießen, um Seiten auf A4-Duplexbogen zu falzen.",
   "tour.step7.body": "Klicke auf Bogen ausschießen, um die Seiten in druckbare Lagen anzuordnen.",
@@ -1194,26 +1136,20 @@
   "tour.step7.checkImpose": "Bogen ausschießen",
   "tour.step7.checkOptions": "Ausschießoptionen öffnen",
   "tour.step7.checkMap": "Lagenplan öffnen",
-
   "tour.stepViews.title": "Ansichten wechseln",
   "tour.stepViews.body": "Text zeigt das Manuskript, Doppelseite den gesetzten Buchblock, Bogen die Druckbogen. Probiere alle aus.",
-
   "tour.stepStatus.title": "Statusleiste & Satzqualität",
   "tour.stepStatus.body": "Links siehst du Live-Werte: Satzstatus, Seiten, Lagen, Bogen, Leerseiten, Rückenstärke und Layout-Status. Klicke rechts auf Satzprüfer für DPI, Hurenkinder, kurze Enden und Warnungen.",
   "tour.stepStatus.bodyOpen": "Prüfe hier kurze Enden, Hurenkinder, Bild-DPI und Warnungen und schließe den Satzprüfer zum Fortfahren.",
-
   "tour.step8.title": "Buch sichern & exportieren",
   "tour.step8.bodyTab": "Öffne Datei, um .quire-Archive zu speichern, Lese-PDFs zu exportieren oder Ressourcen zu verwalten.",
   "tour.step8.body": "Klicke auf .quire speichern, um ein wiederverwendbares Archiv zu behalten.",
-
   "tour.step9.title": "Jede Einstellung sofort finden",
   "tour.step9.body": "Klicke auf die markierte Ctrl+K-Schaltfläche (oder drücke Ctrl+K) für die Schnellsuche.",
   "tour.step9.bodyOpen": "Gib eine Einstellung ein, etwa Bundsteg oder Heftstich.",
   "tour.step9.bodyDone": "Die Schnellsuche springt direkt zu RTL, Seitenzahlen, Bundzuwachs oder jedem Werkzeug. Drücke jederzeit Ctrl+K.",
   "tour.done": "Tutorial abgeschlossen. Lege dein eigenes EPUB ab oder drücke jederzeit Ctrl+K.",
-
   "diagnostics.toastDetails": "Details",
-
   "status.noProject": "Kein Buch geladen",
   "status.preview": "Vorschau",
   "status.compiled": "Gesetzt",
@@ -1244,13 +1180,11 @@
   "status.layoutClean": "Satz sauber",
   "status.warnings.one": "{count} Warnung",
   "status.warnings.other": "{count} Warnungen",
-
   "inspector.tab.trailing": "Kurze Enden",
   "inspector.tab.widows": "Hurenkinder & Schusterjungen",
   "inspector.tab.images": "Bild-DPI",
   "inspector.tab.overrides": "Kapitel-Abweichungen",
   "inspector.tab.warnings": "Satz & Bindung",
-  "inspector.overridesHint": "Zeilenabstand, Laufweite oder Holzschnitt-Initiale für ein einzelnes Kapitel feinjustieren.",
   "inspector.overridesEmpty": "Keine Kapitel-Abweichungen aktiv. Wähle oben ein Kapitel für Zeilenabstand, Laufweite oder Initiale.",
   "inspector.overrideChapter": "Kapitel",
   "inspector.overrideLeading": "Zeilenabstand Δ (pt)",
@@ -1312,7 +1246,6 @@
   "inspector.trailingFill": "({pct}% voll)",
   "inspector.breakWidow": "Hurenkind",
   "inspector.breakOrphan": "Schusterjunge",
-
   "settings.title": "Studio-Einstellungen",
   "settings.runtime": "Laufzeit",
   "settings.runtimeBrowser": "Browser (WASM)",
@@ -1379,7 +1312,6 @@
   "settings.saveReport": "Bericht speichern",
   "settings.clearProblems": "Protokoll leeren",
   "settings.reportCopied": "Diagnosebericht kopiert",
-
   "download.title": "Quire für Desktop herunterladen",
   "download.subtitle": "Offline-Desktop-App für große Bücher mit schnellerem Satz, lokalem Buchregal auf der Festplatte, Systemschriften und integriertem MCP.",
   "download.backToStudio": "Zurück zum Studio",
@@ -1401,7 +1333,6 @@
   "download.noteMacosArm": "Schlankes {file}-Paket für Macs mit Apple Silicon",
   "download.noteMacosIntel": "Schlankes {file}-Paket für Intel-Macs",
   "download.noteWindows": "Einzelne {file}: Doppelklick startet dein lokales Studio",
-
   "tip.leftPane": "Kapitelleiste ein- oder ausblenden",
   "tip.viewSpread": "Buchvorschau als Doppelseiten",
   "tip.viewEdit": "Textblöcke des Kapitels bearbeiten",
@@ -1468,13 +1399,11 @@
   "tip.imposeView": "Seiten auf Duplex-Druckbogen anordnen",
   "tip.imposeDownload": "Druckfertiges PDF der ausgeschossenen Bogen herunterladen",
   "tip.inspector": "Bericht zu Satzqualität und Bild-DPI öffnen",
-
   "busy.imposeZip": "Alle Lagen von Buch {id} werden als .zip gepackt…",
   "busy.allSignaturesZip": ".zip wird gepackt…",
   "busy.testPrint": "Probedruck-PDF wird erstellt…",
   "busy.replaceImage": "Illustration wird ersetzt…",
   "busy.exportImagesZip": "Alle Illustrationen werden in .zip gepackt…",
-
   "canvas.quickPreviewBadge": "Schnellvorschau",
   "canvas.previewWindowEndTitle": "Ende der Schnellvorschau",
   "canvas.previewChapterEndTitle": "Ende der Kapitelvorschau",
@@ -1505,7 +1434,6 @@
   "canvas.passBacks": "Durchgang 2 · Rückseiten",
   "canvas.scaleBadge": "Maßstab {pct}%",
   "canvas.imposedSheetAria": "Ausgeschossener Bogen {sheet} von {total} ({side})",
-
   "pane.excludedTag": "Ausgeschlossen",
   "pane.excludeChapterAria": "{title} vom Druck ausschließen",
   "pane.includeChapterAria": "{title} in den Druck aufnehmen",
@@ -1513,12 +1441,10 @@
   "pane.includeChapterTip": "Wieder in gedruckte Bücher aufnehmen",
   "pane.resizeNav": "Navigationsleiste in der Breite ändern",
   "pane.sheetsAbbrev": "{sheets} Bg.",
-
   "structure.includeInPrint": "Dieses Kapitel in gedruckte Bücher aufnehmen",
   "structure.subtitlePatternDefault": "Buch {n}",
   "structure.topLevel": "Oberste Ebene",
   "structure.untitledVolume": "Unbenannt",
-
   "edit.keepWithNextAria": "Mit nächstem Block zusammenhalten für Block {index} umschalten",
   "edit.keepWithNextOnTip": "Zusammenhalten AN: bleibt auf derselben Seite wie der nächste Block (klicken zum Aufheben)",
   "edit.keepWithNextOffTip": "Zusammenhalten: hält diesen Block auf derselben Seite wie den nächsten Block",
@@ -1534,12 +1460,10 @@
   "edit.blockKind.paragraph": "Absatz",
   "edit.blockKind.heading": "Überschrift",
   "edit.removeMeHint": "Lösche {marker} und klicke auf Speichern",
-
   "oversize.raiseLimit": "Limit erhöhen",
   "oversize.raiseLimitTip": "Seitenlimit in den Einstellungen ändern",
   "oversize.turnSummary": "Um 90° gedreht drucken die Seiten mit {pct}%.",
   "oversize.turnPages": "Seiten um 90° drehen",
-
   "settings.compileLimitTitle": "Seitenlimit pro Buch",
   "settings.compileLimitDefault": "Standard (1.500 S., empfohlen)",
   "settings.compileLimitDefaultLow": "Standard (500 S. im Modus „Sparsam“)",
@@ -1549,8 +1473,6 @@
   "settings.compileLimitWarnWasm": "Warnung: Mehr als 1.500 Seiten im Browser (WASM) zu setzen kann den Speicher erschöpfen und den Tab abstürzen lassen. Speichere zuvor eine .quire-Datei oder nutze die lokale Desktop-App.",
   "settings.compileLimitWarnNative": "Warnung: Sehr dicke Einzelbücher (>1.500 S.) dauern deutlich länger und brauchen viel mehr RAM. Teile das Buch möglichst in mehrere bindbare Bücher, sofern du nicht ausdrücklich einen dicken Block brauchst.",
   "settings.compileLimitLanRestricted": "Nur der Host-Rechner kann das Seitenlimit ändern (--lan).",
-
-  "impose.markAppearance": "Marken-Darstellung",
   "impose.markTone": "Markenton",
   "impose.markToneBlack": "Schwarz (am schärfsten auf Laser)",
   "impose.markToneDarkGray": "Dunkelgrau (65%)",
@@ -1563,7 +1485,6 @@
   "impose.sewingStyleCrosshair": "Fadenkreuz + Punkt",
   "impose.sewingStyleTick": "Haarstrich",
   "impose.sewingStyleMicroDot": "Mikropunkt (dezent)",
-
   "sig.downloadAllZip": "Alle herunterladen",
   "sig.downloadAllZipTip": "Alle Lagen-PDFs in einer .zip-Datei"
 }

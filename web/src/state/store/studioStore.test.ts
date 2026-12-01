@@ -273,7 +273,6 @@ function createMockClient(overrides?: Partial<QuireClient>): QuireClient {
       after_short_trailing: 0,
       actions: [],
     })),
-    listFontFamilies: vi.fn(async () => ['EB Garamond']),
     listLocalAssets: vi.fn(async () => ({
       fonts: [],
       initials: [],

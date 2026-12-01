@@ -163,10 +163,6 @@ impl QuireSession {
         self.traces.set_verbose_stderr(enabled);
     }
 
-    pub fn is_verbose_logging(&self) -> bool {
-        self.traces.is_verbose_stderr()
-    }
-
     pub fn undo_depth(&self) -> usize {
         self.undo_stack.len()
     }

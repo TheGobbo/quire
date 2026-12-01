@@ -1,41 +1,29 @@
 {
   "app.name": "Quire",
-  "app.tagline": "Ateliê de Encadernação",
   "app.untitled": "Livro sem título",
   "app.docTitleStudio": "Quire Studio | Encadernação artesanal e imposição",
   "app.docTitleDownload": "Baixar o Quire | App nativo local de encadernação",
   "app.initFailed": "Falha ao iniciar o motor do Quire: {error}",
-
   "common.apply": "Aplicar",
   "common.cancel": "Cancelar",
   "common.close": "Fechar",
-  "common.confirm": "Confirmar",
-  "common.copy": "Copiar",
   "common.copied": "Copiado",
   "common.customMm": "Personalizado (mm)",
   "common.delete": "Excluir",
   "common.discard": "Descartar",
   "common.download": "Baixar",
   "common.loading": "Carregando…",
-  "common.none": "Nenhum",
   "common.open": "Abrir",
-  "common.preview": "Prévia",
   "common.refresh": "Atualizar",
   "common.remove": "Remover",
   "common.reset": "Redefinir",
-  "common.restore": "Restaurar",
   "common.save": "Salvar",
-  "common.search": "Buscar",
-  "common.upload": "Enviar",
-  "common.yes": "Sim",
-  "common.no": "Não",
   "common.done": "Concluir",
   "common.dismissDialog": "Fechar janela",
   "common.dismissNotice": "Dispensar aviso",
   "common.increaseValue": "Aumentar {label}",
   "common.decreaseValue": "Diminuir {label}",
   "common.value": "valor",
-
   "unit.width": "L",
   "unit.height": "A",
   "unit.inner": "Int",
@@ -44,10 +32,8 @@
   "unit.bottom": "Inf",
   "unit.leading": "ent",
   "unit.pages": "pág",
-
   "dialog.unsavedChanges": "Há alterações não salvas. Descartá-las?",
   "dialog.keepEditing": "Continuar editando",
-
   "topbar.undo": "Desfazer",
   "topbar.redo": "Refazer",
   "topbar.viewSpread": "Dupla",
@@ -62,7 +48,6 @@
   "topbar.quitConfirmAgent": "Parar o servidor local do Quire?",
   "topbar.quitDone": "Quire local encerrado. Você pode fechar esta aba.",
   "topbar.canvasViewAria": "Visualização da tela",
-
   "ribbon.tab.file": "Arquivo",
   "ribbon.tab.structure": "Estrutura",
   "ribbon.tab.edit": "Editar",
@@ -74,7 +59,6 @@
   "ribbon.tabsAria": "Abas da faixa",
   "ribbon.scrollLeft": "Rolar faixa para a esquerda",
   "ribbon.scrollRight": "Rolar faixa para a direita",
-
   "file.group.open": "Abrir",
   "file.group.book": "Livro",
   "file.group.library": "Biblioteca",
@@ -88,7 +72,6 @@
   "file.manageAssets": "Recursos",
   "file.downloadNative": "App nativo",
   "file.tutorialBook": "Tutorial",
-
   "bookshelf.title": "Estante local",
   "bookshelf.empty": "Nenhum livro salvo ainda.",
   "bookshelf.saveLabel": "Etiqueta do ponto de restauração (opcional)",
@@ -106,7 +89,6 @@
   "bookshelf.pdfPages": "{pages} pp",
   "bookshelf.epubSummary": "{volumes} vol · {words} palavras",
   "bookshelf.sizeKb": "{size} KB",
-
   "assets.title": "Recursos e fontes",
   "assets.fontsSection": "Fontes do livro",
   "assets.fontsHint": "Envie arquivos .ttf, .otf ou .ttc para escolhê-los em Diagramar → Fonte.",
@@ -135,8 +117,6 @@
   "assets.ornamentNameLabel": "Nome curto",
   "assets.useInBook": "Usar no livro",
   "assets.activeInBook": "Ativo",
-  "assets.assetIdLabel": "ID do recurso (sem extensão)",
-  "assets.assetIdPlaceholder": "ex.: vinheta ou init-a",
   "assets.uploadAsset": "Enviar imagem",
   "assets.empty": "Nada adicionado ainda.",
   "assets.browserNote": "Salvo no armazenamento do navegador e incluído nas exportações .quire.",
@@ -159,7 +139,6 @@
   "assets.category.initials": "capitular",
   "assets.category.ornaments": "ornamento",
   "assets.category.pages": "arte de página",
-
   "structure.group.splits": "Livros físicos",
   "structure.group.literary": "Literária",
   "structure.autoSplit": "Dividir automático",
@@ -175,7 +154,6 @@
   "structure.targetPages": "Páginas desejadas por livro",
   "structure.titlePrefix": "Prefixo do título (opcional)",
   "structure.subtitlePattern": "Padrão do subtítulo",
-  "structure.subtitleHint": "Marcadores: {n}, {total}, {volume}",
   "structure.respectContainers": "Manter grupos de Parte / Volume inteiros",
   "structure.respectContainersHint": "Mantém cada Parte ou Volume dentro de um único livro físico",
   "structure.explicitTitle": "Divisões físicas explícitas",
@@ -216,9 +194,7 @@
   "structure.groupFillRange": "Preencher intervalo",
   "structure.groupItemsCount": "{count} itens",
   "structure.excludeBoilerplate": "Excluir páginas acessórias",
-
   "edit.group.tools": "Conteúdo",
-  "edit.group.blocks": "Blocos",
   "edit.findReplace": "Localizar e substituir",
   "edit.smartTypography": "Tipografia inteligente",
   "edit.openIllustrations": "Ilustrações",
@@ -248,13 +224,10 @@
   "edit.rule.hebrew": "Sinais hebraicos",
   "edit.rule.spaces": "Espaços",
   "edit.noChanges": "Nenhuma alteração encontrada.",
-  "edit.blockPlaceholder": "Edite o texto do parágrafo…",
   "edit.saveBlock": "Salvar bloco",
   "edit.figureBlock": "Ilustração · texto alternativo",
   "edit.loadMoreBlocks": "Carregar mais blocos",
   "edit.selectChapterPrompt": "Escolha um capítulo à esquerda para editar o texto.",
-  "edit.nonEditableBlock": "Bloco estrutural ({kind}): só visualizar ou excluir.",
-
   "typeset.group.page": "Página (mm)",
   "typeset.group.type": "Tipo",
   "typeset.group.paragraph": "Parágrafo e livro",
@@ -312,7 +285,6 @@
   "typeset.trimTrade": "Comercial 6×9\" (152 × 229 mm)",
   "typeset.trimPocket": "Bolso (110 × 178 mm)",
   "typeset.trimRoyal": "Royal (156 × 234 mm)",
-
   "bookOpt.previewLabel": "Esquema ao vivo do layout da página",
   "bookOpt.chapterStartHint": "Frente abre os capítulos nas páginas ímpares, à direita",
   "bookOpt.directionHint": "Lado da lombada e sentido de virar as páginas",
@@ -441,7 +413,6 @@
   "bookOpt.previewTocOff": "Sumário desativado",
   "bookOpt.previewTocHeading": "Sumário",
   "bookOpt.chipToc": "Sumário · {style} · N{depth}",
-
   "images.openGallery": "Ilustrações",
   "images.empty": "Nenhuma imagem neste EPUB.",
   "images.placement": "Posição",
@@ -456,8 +427,8 @@
   "images.caption": "Legenda",
   "images.dpiOk": "OK",
   "images.dpiLow": "DPI no limite",
-  "images.lowDpiCount.one": "{count}\u00a0ilustração abaixo da resolução de impressão",
-  "images.lowDpiCount.other": "{count}\u00a0ilustrações abaixo da resolução de impressão",
+  "images.lowDpiCount.one": "{count} ilustração abaixo da resolução de impressão",
+  "images.lowDpiCount.other": "{count} ilustrações abaixo da resolução de impressão",
   "images.dpiCritical": "DPI baixo",
   "images.countSummary.one": "{count} imagem",
   "images.countSummary.other": "{count} imagens",
@@ -513,7 +484,6 @@
   "images.showInTextTip": "Ir para o capítulo desta ilustração na visualização de Texto",
   "images.showInSpread": "Mostrar na Dupla",
   "images.showInSpreadTip": "Ir para o capítulo desta ilustração na visualização Dupla",
-
   "impose.group.sheet": "Folha",
   "impose.group.blanks": "Brancos e guardas",
   "impose.group.marks": "Marcas e cadernos",
@@ -586,7 +556,6 @@
   "impose.bindingDirectionHint": "Lado da lombada e ordem das páginas (lombada à esquerda LTR ou à direita RTL / mangá)",
   "impose.sheetsPerSig": "Folhas por caderno",
   "impose.balanceSigs": "Equilibrar",
-  "impose.blankPlacement": "Páginas em branco",
   "impose.blanksBack": "Todas no fim",
   "impose.blanksMoreBack": "Mais no fim",
   "impose.blanksSplit": "Dividir início / fim",
@@ -701,7 +670,6 @@
   "impose.preview.foreEdge": "Goteira",
   "impose.preview.creepLine": "Creep {total} mm · {step} mm por folha dobrada em direção à lombada",
   "impose.preview.creepNone": "Sem creep · bloco mais interno {drift} mm mais para fora",
-
   "pane.literary": "Capítulos",
   "pane.physical": "Livros",
   "pane.collapse": "Mostrar/ocultar painel de navegação",
@@ -727,10 +695,8 @@
   "pane.pdfMixedSizes": "Tamanhos de página variados",
   "pane.pdfSignatures": "Cadernos",
   "pane.pdfSigItem": "Cad. {sig}",
-  "pane.pdfSigPages": "pp. {start}–{end}",
   "pane.pdfSigFlyleaves": "Guardas",
   "pane.pdfNote": "PDF já diagramado. Estrutura, Editar e Diagramar exigem um EPUB. Use Impor → Opções → Intervalo de páginas para encadernar PDFs grossos em livros separados.",
-
   "canvas.welcomeTitle": "Solte um arquivo EPUB, PDF ou .quire",
   "canvas.welcomeBody": "Roda 100% local. Diagrame EPUBs ou imponha qualquer PDF já diagramado em cadernos dobrados.",
   "canvas.backToOverview": "Voltar à visão geral",
@@ -768,27 +734,18 @@
   "canvas.totalEst": "~{total}",
   "canvas.zoomFitLabel": "Ajustar à dupla",
   "canvas.spreadOf": "Dupla {index} de {count}",
-  "canvas.previewTruncated": "{shown} de {total} páginas na prévia",
-  "canvas.leafHint": "← → para virar as páginas",
   "canvas.previewEmpty": "Selecione um capítulo à esquerda para ver a prévia.",
-  "canvas.welcomeOr": "ou",
   "canvas.tutorialTitle": "Experimente um livro real de 1910",
   "canvas.tutorialBody": "Clássico ilustrado em domínio público, com um passo a passo de {count} etapas pelo ateliê.",
   "canvas.tutorialCta": "Começar tutorial guiado",
   "canvas.tutorialBookTitle": "The Little Gingerbread Man",
-
   "edit.clickToJump": "Ir para este parágrafo",
-  "sig.contentPages": "pp de conteúdo",
-  "sig.blankPages": "pp em branco",
-  "sig.sheets": "folhas",
   "sig.mapLabel": "Mapa de páginas do caderno",
   "sig.legendText": "Texto",
   "sig.legendBlank": "Branco (adicionado na impressão)",
   "sig.legendFlyleaf": "Guarda",
   "sig.estimated": "Estimativa",
   "sig.estimatedTip": "Plano feito com a estimativa de páginas. Compile para ver o plano exato.",
-  "sig.showMap": "Mostrar mapa",
-  "sig.hideMap": "Ocultar mapa",
   "sig.dialogTitle.one": "Mapa de cadernos ({count} caderno · {sheets})",
   "sig.dialogTitle.other": "Mapa de cadernos ({count} cadernos · {sheets})",
   "sig.jumpToSheet": "Ver folha",
@@ -818,7 +775,6 @@
   "warn.trimMarksOmitted": "Marcas de corte dos cantos omitidas: as páginas ocupam a célula inteira, sem margem de corte.",
   "warn.pagesScaledTo": "As páginas ({page}) excedem {cell} e foram reduzidas para {pct}.",
   "warn.pagesWillScale": "As páginas ({page}) excedem {cell} e serão reduzidas para caber.",
-
   "palette.title": "Buscar recurso ou configuração",
   "palette.trigger": "Buscar recursos (Ctrl+K)",
   "palette.triggerHint": "Encontre qualquer configuração ou ferramenta (Ctrl+K)",
@@ -947,7 +903,6 @@
   "palette.cmd.theme.hint": "Muda a aparência do ateliê",
   "palette.cmd.settings.label": "Configurações e diagnóstico",
   "palette.cmd.settings.hint": "Tema, idioma, endereço do MCP local, relatório de diagnóstico, atualizações",
-
   "preflight.title": "Avisos de acabamento antes de exportar",
   "preflight.body": "O Inspetor de Acabamento tem observações pendentes sobre este livro. Revise antes ou baixe mesmo assim.",
   "preflight.inspect": "Ver avisos",
@@ -958,7 +913,6 @@
   "preflight.shortItem.one": "{title} termina com {count} linha na p. {page}",
   "preflight.shortItem.other": "{title} termina com {count} linhas na p. {page}",
   "preflight.breakItem": "{kind} na p. {page}",
-
   "busy.importEpub": "Importando {name}…",
   "busy.importPdf": "Importando {name}…",
   "busy.openArchive": "Abrindo {name}…",
@@ -1039,7 +993,6 @@
   "toast.includedNode": "\"{title}\" incluído na impressão",
   "toast.keepWithNextRemoved": "Manter com o próximo removido do bloco",
   "toast.keepWithNextAdded": "O bloco ficará junto do bloco seguinte",
-
   "errors.oversize": "O Livro {id} é grosso demais para encadernar como um só livro (~{pages} páginas; limite {maxPages}). Divida-o em livros físicos antes.",
   "errors.noProject": "Nenhum livro aberto. Importe um EPUB ou PDF, ou abra um arquivo .quire.",
   "errors.volumeNotFound": "O Livro {id} não existe mais.",
@@ -1112,14 +1065,12 @@
   "errors.field.sheets": "folhas",
   "errors.field.lines": "linhas",
   "errors.field.stations": "estações",
-
   "auth.title": "Token de acesso ao servidor",
   "auth.body": "Este servidor local exige o token passado em --token ou QUIRE_TOKEN.",
   "auth.tokenLabel": "Token de acesso",
   "auth.tokenPlaceholder": "Cole o token do servidor…",
   "auth.connect": "Conectar",
   "auth.invalidToken": "Token recusado. Confira o valor de --token.",
-
   "oversize.title": "O Livro {id} está grosso demais ({pct}% do limite). Divida em ~{count} livros.",
   "oversize.tip": "~{pages} páginas, {words} palavras. Um livro comporta até {maxPages} páginas ou {maxWords} palavras.",
   "oversize.autoSplit": "Dividir automático",
@@ -1128,7 +1079,6 @@
   "oversize.editSplitsTip": "Escolha onde cada livro começa",
   "oversize.dismiss": "Ocultar aviso",
   "oversize.reopen": "Livro grosso demais",
-
   "tour.label": "Tour guiado",
   "tour.stepOf": "{step} / {total}",
   "tour.prev": "Voltar",
@@ -1141,7 +1091,6 @@
   "tour.confirmTitle": "Abrir o livro do tutorial?",
   "tour.confirmBody": "Substitui o livro aberto. Salve as alterações antes, se precisar.",
   "tour.confirmOpen": "Abrir tutorial",
-
   "replace.confirmTitle": "Substituir o livro atual?",
   "replace.confirmBody": "\"{title}\" tem edições não salvas. Abrir \"{incoming}\" vai substituí-lo e limpar o histórico de desfazer.",
   "replace.saveFirst": "Salvar .quire antes",
@@ -1149,28 +1098,23 @@
   "close.confirmTitle": "Fechar o livro atual?",
   "close.confirmBody": "\"{title}\" tem edições não salvas. Fechar descarta as edições e o histórico de desfazer.",
   "close.confirmAction": "Descartar e fechar",
-
   "glyphBanner.title": "Faltam glifos na fonte: algumas páginas podem parecer vazias.",
   "glyphBanner.body": "A fonte embutida do navegador não cobre todas as escritas deste livro (como árabe, hebraico ou CJK). Adicione uma fonte .ttf ou .otf compatível para exibi-lo corretamente.",
   "glyphBanner.addFont": "Adicionar fonte",
-
   "tour.step1.title": "Vire uma página",
   "tour.step1.body": "Clique no botão › destacado (ou pressione →) para ir à primeira dupla.",
-
   "tour.step2.title": "Edite o texto e curve as aspas",
   "tour.step2.bodySwitch": "Clique em Texto para editar os parágrafos.",
   "tour.step2.bodyEdit": "Apague REMOVE ME do parágrafo 1 e clique em Salvar.",
   "tour.step2.bodyQuotes": "Abra Tipografia inteligente para ver as mudanças e aplique para curvar as aspas retas.",
   "tour.step2.checkRemove": "Apagar \"REMOVE ME\" e salvar",
   "tour.step2.checkQuotes": "Aplicar tipografia inteligente",
-
   "tour.step3.title": "Organize a estrutura dos capítulos",
   "tour.step3.bodyTab": "Abra Estrutura para renomear capítulos, agrupar Partes ou dividir livros grandes.",
   "tour.step3.bodySelect": "Selecione Chapter III (draft) na barra lateral esquerda.",
   "tour.step3.bodyRename": "Clique em Renomear para tirar \"(draft)\" do Chapter III.",
   "tour.step3.bodyDialogOpen": "Tire \"(draft)\" do título e clique em Salvar.",
   "tour.step3.bodyDone": "Estrutura atualizada. Aqui você também pode dividir livros grossos em livros físicos automaticamente.",
-
   "tour.step4.title": "Numeração, cabeçalhos e compilação",
   "tour.step4.bodyTab": "Abra Diagramar para ajustar formato, margens, fontes e layout do livro.",
   "tour.step4.bodyOptions": "Clique em Opções do livro para controlar numeração, cabeçalhos correntes, capitulares e LTR/RTL.",
@@ -1178,12 +1122,10 @@
   "tour.step4.bodyCompile": "Agora clique em Compilar livro para gerar o livro completo.",
   "tour.step4.checkOptions": "Explorar Opções do livro (numeração e cabeçalhos)",
   "tour.step4.checkCompile": "Compilar livro",
-
   "tour.step6.title": "Veja as ilustrações",
   "tour.step6.bodyTab": "Abra Editar para verificar as ilustrações de impressão.",
   "tour.step6.body": "Clique em Ilustrações para ver DPI de impressão, largura, P&B e layout em prancha.",
   "tour.step6.bodyOpen": "Experimente a prévia em P&B ou Prancha e feche quando quiser.",
-
   "tour.step7.title": "Imposição, opções e mapa de cadernos",
   "tour.step7.bodyTab": "Abra Impor para dobrar as páginas em folhas A4 frente e verso.",
   "tour.step7.body": "Clique em Impor folhas para dobrar as páginas em cadernos imprimíveis.",
@@ -1194,26 +1136,20 @@
   "tour.step7.checkImpose": "Impor folhas",
   "tour.step7.checkOptions": "Abrir Opções de imposição",
   "tour.step7.checkMap": "Abrir o Mapa de cadernos",
-
   "tour.stepViews.title": "Troque a visualização",
   "tour.stepViews.body": "Texto mostra o manuscrito, Dupla as páginas diagramadas, Folhas as folhas da impressora. Experimente cada uma.",
-
   "tour.stepStatus.title": "Barra de status e acabamento",
   "tour.stepStatus.body": "O trecho destacado à esquerda mostra os números ao vivo: compilação, páginas, cadernos, folhas, brancos, espessura da lombada e saúde do layout. Clique em Inspetor de Acabamento à direita para conferir DPI, viúvas, páginas curtas e avisos.",
   "tour.stepStatus.bodyOpen": "Veja aqui páginas curtas, viúvas, DPI das imagens e avisos e feche o Inspetor de Acabamento para continuar.",
-
   "tour.step8.title": "Salve e exporte seu livro",
   "tour.step8.bodyTab": "Abra Arquivo para salvar arquivos .quire, exportar o PDF de leitura ou abrir Recursos.",
   "tour.step8.body": "Clique em Salvar .quire para guardar um arquivo que você pode reabrir depois.",
-
   "tour.step9.title": "Ache qualquer configuração rápido",
   "tour.step9.body": "Clique no botão Ctrl+K destacado (ou pressione Ctrl+K) para abrir a busca rápida.",
   "tour.step9.bodyOpen": "Digite uma configuração, como margens ou costura.",
   "tour.step9.bodyDone": "A busca rápida leva direto a RTL, numeração, creep ou qualquer ferramenta de encadernação. Pressione Ctrl+K quando quiser.",
   "tour.done": "Tutorial concluído. Solte seu próprio EPUB ou pressione Ctrl+K quando quiser.",
-
   "diagnostics.toastDetails": "Detalhes",
-
   "status.noProject": "Nenhum livro carregado",
   "status.preview": "Prévia",
   "status.compiled": "Compilado",
@@ -1244,13 +1180,11 @@
   "status.layoutClean": "Layout limpo",
   "status.warnings.one": "{count} aviso",
   "status.warnings.other": "{count} avisos",
-
   "inspector.tab.trailing": "Páginas finais curtas",
   "inspector.tab.widows": "Viúvas e órfãs",
   "inspector.tab.images": "DPI das imagens",
   "inspector.tab.overrides": "Ajustes por capítulo",
   "inspector.tab.warnings": "Layout e encadernação",
-  "inspector.overridesHint": "Ajuste fino da entrelinha, do espacejamento ou da capitular xilogravada de um só capítulo.",
   "inspector.overridesEmpty": "Nenhum ajuste por capítulo ativo. Escolha um capítulo acima para ajustar entrelinha, espacejamento ou capitular.",
   "inspector.overrideChapter": "Capítulo",
   "inspector.overrideLeading": "Entrelinha Δ (pt)",
@@ -1312,7 +1246,6 @@
   "inspector.trailingFill": "({pct}% cheia)",
   "inspector.breakWidow": "viúva",
   "inspector.breakOrphan": "órfã",
-
   "settings.title": "Configurações do ateliê",
   "settings.runtime": "Execução",
   "settings.runtimeBrowser": "Navegador (WASM)",
@@ -1379,7 +1312,6 @@
   "settings.saveReport": "Salvar relatório",
   "settings.clearProblems": "Limpar registro",
   "settings.reportCopied": "Relatório de diagnóstico copiado",
-
   "download.title": "Baixar o Quire para desktop",
   "download.subtitle": "App para desktop offline para livros grandes, com diagramação mais rápida, Estante local em disco, fontes do sistema e MCP embutido.",
   "download.backToStudio": "Voltar ao Studio",
@@ -1401,7 +1333,6 @@
   "download.noteMacosArm": "Pacote {file} leve para Macs com Apple Silicon",
   "download.noteMacosIntel": "Pacote {file} leve para Macs com Intel",
   "download.noteWindows": "Um só {file}: clique duas vezes para abrir seu Studio local",
-
   "tip.leftPane": "Mostrar ou ocultar o painel de capítulos",
   "tip.viewSpread": "Prévia do livro em páginas duplas",
   "tip.viewEdit": "Editar os blocos de texto do capítulo",
@@ -1468,13 +1399,11 @@
   "tip.imposeView": "Dispor as páginas em folhas frente e verso para a impressora",
   "tip.imposeDownload": "Baixar o PDF das folhas impostas, pronto para impressão",
   "tip.inspector": "Abrir o relatório de layout e DPI das imagens",
-
   "busy.imposeZip": "Juntando todos os cadernos do Livro {id} num .zip…",
   "busy.allSignaturesZip": "Gerando o .zip…",
   "busy.testPrint": "Preparando o PDF de impressão de teste…",
   "busy.replaceImage": "Substituindo ilustração…",
   "busy.exportImagesZip": "Empacotando todas as ilustrações em .zip…",
-
   "canvas.quickPreviewBadge": "Prévia rápida",
   "canvas.previewWindowEndTitle": "Fim da janela de prévia rápida",
   "canvas.previewChapterEndTitle": "Fim da prévia do capítulo",
@@ -1505,7 +1434,6 @@
   "canvas.passBacks": "Passada 2 · Versos",
   "canvas.scaleBadge": "Escala {pct}%",
   "canvas.imposedSheetAria": "Folha imposta {sheet} de {total} ({side})",
-
   "pane.excludedTag": "Excluído",
   "pane.excludeChapterAria": "Excluir {title} da impressão",
   "pane.includeChapterAria": "Incluir {title} na impressão",
@@ -1513,12 +1441,10 @@
   "pane.includeChapterTip": "Voltar para os livros impressos",
   "pane.resizeNav": "Redimensionar o painel de navegação",
   "pane.sheetsAbbrev": "{sheets} fl.",
-
   "structure.includeInPrint": "Incluir este capítulo nos livros impressos",
   "structure.subtitlePatternDefault": "Livro {n}",
   "structure.topLevel": "Nível superior",
   "structure.untitledVolume": "Sem título",
-
   "edit.keepWithNextAria": "Alternar manter com o próximo no bloco {index}",
   "edit.keepWithNextOnTip": "Manter com o próximo está LIGADO: fica na mesma página do bloco seguinte (clique para desligar)",
   "edit.keepWithNextOffTip": "Manter com o próximo: mantém este bloco na mesma página do bloco seguinte",
@@ -1534,12 +1460,10 @@
   "edit.blockKind.paragraph": "parágrafo",
   "edit.blockKind.heading": "título",
   "edit.removeMeHint": "Apague {marker} e clique em Salvar",
-
   "oversize.raiseLimit": "Aumentar limite",
   "oversize.raiseLimitTip": "Mude o limite de páginas em Configurações",
   "oversize.turnSummary": "Girando 90°, as páginas saem em {pct}%.",
   "oversize.turnPages": "Girar páginas 90°",
-
   "settings.compileLimitTitle": "Limite de páginas por livro",
   "settings.compileLimitDefault": "Padrão (1.500 pp, recomendado)",
   "settings.compileLimitDefaultLow": "Padrão (500 pp no modo de pouca memória)",
@@ -1549,8 +1473,6 @@
   "settings.compileLimitWarnWasm": "Atenção: compilar mais de 1.500 páginas no navegador (WASM) pode esgotar a memória e derrubar a aba. Salve um arquivo .quire antes ou use o app nativo local para livros enormes.",
   "settings.compileLimitWarnNative": "Atenção: compilar livros únicos muito grandes (mais de 1.500 pp) demora mais e usa bem mais RAM. Considere dividir em vários livros encadernáveis, a não ser que você precise mesmo de um miolo grosso só.",
   "settings.compileLimitLanRestricted": "Só a máquina host pode mudar o limite de compilação (--lan).",
-
-  "impose.markAppearance": "Aparência das marcas",
   "impose.markTone": "Tom das marcas",
   "impose.markToneBlack": "Preto (mais nítido no laser)",
   "impose.markToneDarkGray": "Cinza-escuro (65%)",
@@ -1563,7 +1485,6 @@
   "impose.sewingStyleCrosshair": "Mira + ponto",
   "impose.sewingStyleTick": "Traço fino",
   "impose.sewingStyleMicroDot": "Micropontos (discreto)",
-
   "sig.downloadAllZip": "Baixar todos",
   "sig.downloadAllZipTip": "Todos os PDFs de cadernos num só .zip"
 }

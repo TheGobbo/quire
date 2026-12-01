@@ -1,6 +1,5 @@
 import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
 import type { QuireClient } from '@/client/types';
-import { nextSpreadStart, prevSpreadStart } from '@/features/canvas/spreadMath';
 import { activeImageWarnings } from '@/features/panels/inspectorWarnings';
 import { imposedFilenameSuffix, sheetSizeSlug, slugFile } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
@@ -23,7 +22,6 @@ export type RenderSliceActions = Pick<
   | 'downloadTestPrint'
   | 'downloadReadingPdf'
   | 'downloadCalibrationSheet'
-  | 'turnSpread'
   | 'jumpToPageChapter'
   | 'requestExportPdf'
   | 'confirmExportPreflight'
@@ -472,20 +470,6 @@ export function createRenderSlice(
         deps.triggerDownload(bytes, fname, 'application/pdf');
         h.pushToast('ok', deps.i18n.t('toast.downloaded', { filename: fname }));
       });
-    },
-
-    turnSpread: (direction: 'next' | 'prev') => {
-      const s = get();
-      const step = direction === 'next' ? nextSpreadStart : prevSpreadStart;
-      if (s.compiledPdfBytes && s.diagnostics) {
-        const target = step(s.activeSpreadPage, s.diagnostics.total_pages);
-        if (target !== null) set({ activeSpreadPage: target });
-        return;
-      }
-      const shownStart = (s.chapterPreview?.page_offset ?? 0) + 1;
-      const shownEnd = shownStart + Math.max(0, (s.chapterPreview?.svgs?.length ?? 0) - 1);
-      const target = step(s.previewSpreadPage, shownEnd);
-      if (target !== null && target >= shownStart) set({ previewSpreadPage: target });
     },
 
     jumpToPageChapter: async (pageNumber: number) => {

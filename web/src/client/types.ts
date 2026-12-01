@@ -290,7 +290,6 @@ export interface QuireClient {
   exportProjectArchive(): Promise<Uint8Array>;
   loadProjectArchive(filename: string, bytes: Uint8Array): Promise<StructureReport>;
 
-  listFontFamilies(): Promise<string[]>;
   registerUserFont(filename: string, bytes: Uint8Array, overwrite?: boolean): Promise<string[]>;
   registerCraftAsset(
     category: 'initials' | 'ornaments' | 'pages',

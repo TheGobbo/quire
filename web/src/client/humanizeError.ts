@@ -22,9 +22,6 @@ export interface HumanError {
   oversize?: OversizeDetails;
 }
 
-/** Mirrors `MAX_COMPILE_WORDS` / `MAX_COMPILE_EST_PAGES` in `crates/quire-core/src/session.rs` & `MemoryProfile`. */
-export const SINGLE_VOLUME_LIMITS = { maxWords: 450_000, maxPages: 1_500 } as const;
-
 export const MEMORY_PROFILE_LIMITS: Record<
   MemoryProfile,
   { maxWords: number; maxPages: number; previewPages: number; maxCanvasDpr: number }
@@ -361,9 +358,7 @@ export function humanizeWarningText(raw: string, t: Translate = defaultTranslato
       : t('warn.pagesWillScale', { page: pageDim, cell: cellLabel });
   }
   const cleaned = stripToolHints(raw, t)
-    .replace(/\bwidth_percent\b/g, t('images.widthPercent'))
     .replace(/\bcollation_marks\b/g, t('impose.collationMarks'))
-    .replace(/\bcreep_mm\b/g, t('impose.creep'))
     .trim();
   return sentence(cleaned);
 }

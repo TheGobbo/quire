@@ -425,9 +425,6 @@ async function handleCall(
       replayCustomAssetsIntoProject(s);
       return { value: report };
     }
-    case 'listFontFamilies': {
-      return { value: JSON.parse(s.font_families()) };
-    }
     case 'registerUserFont': {
       const [filename, bytes, overwrite = true] = args as [string, Uint8Array, boolean?];
       if (!overwrite && registeredUserFontNames.has(filename)) {

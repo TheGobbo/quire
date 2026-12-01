@@ -235,8 +235,6 @@ export interface StudioActions {
   setActiveSpreadPage: (page: number) => void;
   setActiveSheetIndex: (idx: number) => void;
   setPreviewSpreadPage: (page: number) => void;
-  /** Leaf one spread forward/back in whichever spread view is active. */
-  turnSpread: (direction: 'next' | 'prev') => void;
   openAutoSplit: (targetPages?: number) => void;
   closeAutoSplit: () => void;
   setExplicitSplitsOpen: (open: boolean) => void;

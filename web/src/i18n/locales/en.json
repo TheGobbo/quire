@@ -1,41 +1,29 @@
 {
   "app.name": "Quire",
-  "app.tagline": "Bookbinding Studio",
   "app.untitled": "Untitled Book",
   "app.docTitleStudio": "Quire Studio | Craft Bookbinding & Imposition",
   "app.docTitleDownload": "Download Quire | Local Native Bookbinding App",
   "app.initFailed": "Failed to initialize Quire engine: {error}",
-
   "common.apply": "Apply",
   "common.cancel": "Cancel",
   "common.close": "Close",
-  "common.confirm": "Confirm",
-  "common.copy": "Copy",
   "common.copied": "Copied",
   "common.customMm": "Custom (mm)",
   "common.delete": "Delete",
   "common.discard": "Discard",
   "common.download": "Download",
   "common.loading": "Loading…",
-  "common.none": "None",
   "common.open": "Open",
-  "common.preview": "Preview",
   "common.refresh": "Refresh",
   "common.remove": "Remove",
   "common.reset": "Reset",
-  "common.restore": "Restore",
   "common.save": "Save",
-  "common.search": "Search",
-  "common.upload": "Upload",
-  "common.yes": "Yes",
-  "common.no": "No",
   "common.done": "Done",
   "common.dismissDialog": "Dismiss dialog",
   "common.dismissNotice": "Dismiss notification",
   "common.increaseValue": "Increase {label}",
   "common.decreaseValue": "Decrease {label}",
   "common.value": "value",
-
   "unit.width": "W",
   "unit.height": "H",
   "unit.inner": "In",
@@ -44,10 +32,8 @@
   "unit.bottom": "Bot",
   "unit.leading": "ld",
   "unit.pages": "pp",
-
   "dialog.unsavedChanges": "You have unsaved changes. Discard them?",
   "dialog.keepEditing": "Keep editing",
-
   "topbar.undo": "Undo",
   "topbar.redo": "Redo",
   "topbar.viewSpread": "Spread",
@@ -62,7 +48,6 @@
   "topbar.quitConfirmAgent": "Stop the local Quire server?",
   "topbar.quitDone": "Local Quire stopped. You can close this tab.",
   "topbar.canvasViewAria": "Canvas view",
-
   "ribbon.tab.file": "File",
   "ribbon.tab.structure": "Structure",
   "ribbon.tab.edit": "Edit",
@@ -74,7 +59,6 @@
   "ribbon.tabsAria": "Ribbon tabs",
   "ribbon.scrollLeft": "Scroll ribbon left",
   "ribbon.scrollRight": "Scroll ribbon right",
-
   "file.group.open": "Open",
   "file.group.book": "Book",
   "file.group.library": "Library",
@@ -88,7 +72,6 @@
   "file.manageAssets": "Assets",
   "file.downloadNative": "Native App",
   "file.tutorialBook": "Tutorial",
-
   "bookshelf.title": "Local Bookshelf",
   "bookshelf.empty": "No saved books yet.",
   "bookshelf.saveLabel": "Checkpoint tag (optional)",
@@ -106,7 +89,6 @@
   "bookshelf.pdfPages": "{pages} pp",
   "bookshelf.epubSummary": "{volumes} vol · {words} words",
   "bookshelf.sizeKb": "{size} KB",
-
   "assets.title": "Craft Assets & Fonts",
   "assets.fontsSection": "Book Fonts",
   "assets.fontsHint": "Upload .ttf, .otf, or .ttc files to select them under Typeset → Font.",
@@ -135,8 +117,6 @@
   "assets.ornamentNameLabel": "Short name",
   "assets.useInBook": "Use in book",
   "assets.activeInBook": "Active",
-  "assets.assetIdLabel": "Asset ID (no extension)",
-  "assets.assetIdPlaceholder": "e.g. fleuron or init-a",
   "assets.uploadAsset": "Upload Image",
   "assets.empty": "None added yet.",
   "assets.browserNote": "Saved in browser storage and bundled inside .quire exports.",
@@ -159,7 +139,6 @@
   "assets.category.initials": "woodcut initial",
   "assets.category.ornaments": "ornament",
   "assets.category.pages": "page artwork",
-
   "structure.group.splits": "Physical Books",
   "structure.group.literary": "Literary",
   "structure.autoSplit": "Auto-Split",
@@ -175,7 +154,6 @@
   "structure.targetPages": "Target pages per book",
   "structure.titlePrefix": "Title prefix (optional)",
   "structure.subtitlePattern": "Subtitle pattern",
-  "structure.subtitleHint": "Placeholders: {n}, {total}, {volume}",
   "structure.respectContainers": "Keep Part / Volume groups intact",
   "structure.respectContainersHint": "Keep each Part or Volume inside one physical book",
   "structure.explicitTitle": "Explicit Physical Splits",
@@ -216,9 +194,7 @@
   "structure.groupFillRange": "Fill range",
   "structure.groupItemsCount": "{count} items",
   "structure.excludeBoilerplate": "Exclude Boilerplate",
-
   "edit.group.tools": "Content",
-  "edit.group.blocks": "Blocks",
   "edit.findReplace": "Find & Replace",
   "edit.smartTypography": "Smart Typography",
   "edit.openIllustrations": "Illustrations",
@@ -248,13 +224,10 @@
   "edit.rule.hebrew": "Hebrew marks",
   "edit.rule.spaces": "Spaces",
   "edit.noChanges": "No matching changes.",
-  "edit.blockPlaceholder": "Edit paragraph text…",
   "edit.saveBlock": "Save Block",
   "edit.figureBlock": "Illustration · alt text",
   "edit.loadMoreBlocks": "Load more blocks",
   "edit.selectChapterPrompt": "Pick a chapter on the left to edit its text.",
-  "edit.nonEditableBlock": "Structural block ({kind}): view only or delete.",
-
   "typeset.group.page": "Page (mm)",
   "typeset.group.type": "Type",
   "typeset.group.paragraph": "Paragraph & Book",
@@ -312,7 +285,6 @@
   "typeset.trimTrade": "Trade 6×9\" (152 × 229 mm)",
   "typeset.trimPocket": "Pocket (110 × 178 mm)",
   "typeset.trimRoyal": "Royal (156 × 234 mm)",
-
   "bookOpt.previewLabel": "Live page layout schematic",
   "bookOpt.chapterStartHint": "Recto begins chapters on right-hand odd pages",
   "bookOpt.directionHint": "Spine side and page-turning direction",
@@ -441,7 +413,6 @@
   "bookOpt.previewTocOff": "Table of Contents is off",
   "bookOpt.previewTocHeading": "Contents",
   "bookOpt.chipToc": "TOC · {style} · L{depth}",
-
   "images.openGallery": "Illustrations",
   "images.empty": "No images in this EPUB.",
   "images.placement": "Placement",
@@ -456,8 +427,8 @@
   "images.caption": "Caption",
   "images.dpiOk": "OK",
   "images.dpiLow": "Borderline DPI",
-  "images.lowDpiCount.one": "{count}\u00a0illustration below print resolution",
-  "images.lowDpiCount.other": "{count}\u00a0illustrations below print resolution",
+  "images.lowDpiCount.one": "{count} illustration below print resolution",
+  "images.lowDpiCount.other": "{count} illustrations below print resolution",
   "images.dpiCritical": "Low DPI",
   "images.countSummary.one": "{count} image",
   "images.countSummary.other": "{count} images",
@@ -513,7 +484,6 @@
   "images.showInTextTip": "Jump to this illustration's chapter in Text view",
   "images.showInSpread": "Show in Spread",
   "images.showInSpreadTip": "Jump to this illustration's chapter in Spread view",
-
   "impose.group.sheet": "Sheet",
   "impose.group.blanks": "Blanks & Flyleaves",
   "impose.group.marks": "Marks & Signatures",
@@ -586,7 +556,6 @@
   "impose.bindingDirectionHint": "Spine side and page order (left-bound LTR or right-bound RTL / manga)",
   "impose.sheetsPerSig": "Sheets per signature",
   "impose.balanceSigs": "Balance",
-  "impose.blankPlacement": "Blank pages",
   "impose.blanksBack": "All in back",
   "impose.blanksMoreBack": "More in back",
   "impose.blanksSplit": "Split front / back",
@@ -701,7 +670,6 @@
   "impose.preview.foreEdge": "Fore-edge",
   "impose.preview.creepLine": "Creep {total} mm · {step} mm per bifolium toward the spine",
   "impose.preview.creepNone": "No creep · innermost block {drift} mm further out",
-
   "pane.literary": "Chapters",
   "pane.physical": "Books",
   "pane.collapse": "Toggle navigation pane",
@@ -727,10 +695,8 @@
   "pane.pdfMixedSizes": "Mixed page sizes",
   "pane.pdfSignatures": "Signatures",
   "pane.pdfSigItem": "Sig {sig}",
-  "pane.pdfSigPages": "pp. {start}–{end}",
   "pane.pdfSigFlyleaves": "Flyleaves",
   "pane.pdfNote": "Pre-typeset PDF. Structure, Edit, and Typeset require an EPUB. Use Impose → Options → Page range to bind thick PDFs in separate books.",
-
   "canvas.welcomeTitle": "Drop an EPUB, PDF, or .quire file",
   "canvas.welcomeBody": "Runs 100% locally. Typeset EPUBs or impose any pre-typeset PDF into folded signatures.",
   "canvas.backToOverview": "Back to Overview",
@@ -768,27 +734,18 @@
   "canvas.totalEst": "~{total}",
   "canvas.zoomFitLabel": "Fit spread",
   "canvas.spreadOf": "Spread {index} of {count}",
-  "canvas.previewTruncated": "{shown} of {total} pages previewed",
-  "canvas.leafHint": "← → to turn pages",
   "canvas.previewEmpty": "Select a chapter on the left to preview.",
-  "canvas.welcomeOr": "or",
   "canvas.tutorialTitle": "Try a real 1910 book",
   "canvas.tutorialBody": "Illustrated public-domain classic with a {count}-step studio walkthrough.",
   "canvas.tutorialCta": "Start Guided Tutorial",
   "canvas.tutorialBookTitle": "The Little Gingerbread Man",
-
   "edit.clickToJump": "Jump to this paragraph",
-  "sig.contentPages": "content pp",
-  "sig.blankPages": "blank pp",
-  "sig.sheets": "sheets",
   "sig.mapLabel": "Signature page map",
   "sig.legendText": "Text",
   "sig.legendBlank": "Blank (printer adds)",
   "sig.legendFlyleaf": "Flyleaf",
   "sig.estimated": "Estimated",
   "sig.estimatedTip": "Planned from the page estimate. Compile for the exact plan.",
-  "sig.showMap": "Show map",
-  "sig.hideMap": "Hide map",
   "sig.dialogTitle.one": "Signatures Map ({count} signature · {sheets})",
   "sig.dialogTitle.other": "Signatures Map ({count} signatures · {sheets})",
   "sig.jumpToSheet": "View Sheet",
@@ -818,7 +775,6 @@
   "warn.trimMarksOmitted": "Corner trim marks omitted: pages fill the sheet cell with no trim margin.",
   "warn.pagesScaledTo": "Pages ({page}) exceed {cell} and were scaled down to {pct}.",
   "warn.pagesWillScale": "Pages ({page}) exceed {cell} and will be scaled down to fit.",
-
   "palette.title": "Find Feature or Setting",
   "palette.trigger": "Search features (Ctrl+K)",
   "palette.triggerHint": "Find any setting or tool (Ctrl+K)",
@@ -947,7 +903,6 @@
   "palette.cmd.theme.hint": "Toggle studio appearance",
   "palette.cmd.settings.label": "Studio Settings & Diagnostics",
   "palette.cmd.settings.hint": "Theme, language, Local MCP address, diagnostic report, updates",
-
   "preflight.title": "Craft Warnings Before Export",
   "preflight.body": "Craft Inspector has open notes on this book. Review them first, or download anyway.",
   "preflight.inspect": "Inspect Warnings",
@@ -958,7 +913,6 @@
   "preflight.shortItem.one": "{title} ends with {count} line on p. {page}",
   "preflight.shortItem.other": "{title} ends with {count} lines on p. {page}",
   "preflight.breakItem": "{kind} on p. {page}",
-
   "busy.importEpub": "Importing {name}…",
   "busy.importPdf": "Importing {name}…",
   "busy.openArchive": "Opening {name}…",
@@ -1039,7 +993,6 @@
   "toast.includedNode": "Included \"{title}\" in print",
   "toast.keepWithNextRemoved": "Removed Keep with next from block",
   "toast.keepWithNextAdded": "Block will stay attached to the following block",
-
   "errors.oversize": "Book {id} is too thick to bind as one book (~{pages} pages; limit {maxPages}). Split it into physical books first.",
   "errors.noProject": "No book open. Import an EPUB, PDF, or open a .quire file first.",
   "errors.volumeNotFound": "Book {id} no longer exists.",
@@ -1112,14 +1065,12 @@
   "errors.field.sheets": "sheets",
   "errors.field.lines": "lines",
   "errors.field.stations": "stations",
-
   "auth.title": "Server Access Token",
   "auth.body": "This local server requires the token passed to --token or QUIRE_TOKEN.",
   "auth.tokenLabel": "Access token",
   "auth.tokenPlaceholder": "Paste server token…",
   "auth.connect": "Connect",
   "auth.invalidToken": "Token rejected. Check your --token value.",
-
   "oversize.title": "Book {id} is too thick ({pct}% of the limit). Split into ~{count} books.",
   "oversize.tip": "~{pages} pages, {words} words. One book holds up to {maxPages} pages or {maxWords} words.",
   "oversize.autoSplit": "Auto-Split",
@@ -1128,7 +1079,6 @@
   "oversize.editSplitsTip": "Choose where each book starts",
   "oversize.dismiss": "Hide notice",
   "oversize.reopen": "Book too thick",
-
   "tour.label": "Guided tour",
   "tour.stepOf": "{step} / {total}",
   "tour.prev": "Back",
@@ -1141,7 +1091,6 @@
   "tour.confirmTitle": "Open tutorial book?",
   "tour.confirmBody": "Replaces the open book. Save changes first if needed.",
   "tour.confirmOpen": "Open Tutorial",
-
   "replace.confirmTitle": "Replace current book?",
   "replace.confirmBody": "\"{title}\" has unsaved edits. Opening \"{incoming}\" will replace it and clear the current undo history.",
   "replace.saveFirst": "Save .quire First",
@@ -1149,28 +1098,23 @@
   "close.confirmTitle": "Close current book?",
   "close.confirmBody": "\"{title}\" has unsaved edits. Closing discards them and the undo history.",
   "close.confirmAction": "Discard & Close",
-
   "glyphBanner.title": "Missing font glyphs: some pages may look blank.",
   "glyphBanner.body": "The bundled browser font does not cover all scripts in this book (such as Arabic, Hebrew, or CJK). Add a matching .ttf or .otf font to render it cleanly.",
   "glyphBanner.addFont": "Add Font",
-
   "tour.step1.title": "Turn a page",
   "tour.step1.body": "Click the highlighted › button (or press →) to leaf to the first spread.",
-
   "tour.step2.title": "Edit text & curl quotes",
   "tour.step2.bodySwitch": "Click Text to edit paragraphs.",
   "tour.step2.bodyEdit": "Delete REMOVE ME from paragraph 1 and click Save.",
   "tour.step2.bodyQuotes": "Open Smart Typography to preview the changes, then apply it to curl straight quotes.",
   "tour.step2.checkRemove": "Delete \"REMOVE ME\" & save",
   "tour.step2.checkQuotes": "Apply Smart Typography",
-
   "tour.step3.title": "Clean up chapter structure",
   "tour.step3.bodyTab": "Open Structure to rename chapters, group Parts, or split large books.",
   "tour.step3.bodySelect": "Select Chapter III (draft) in the left sidebar.",
   "tour.step3.bodyRename": "Click Rename to remove \"(draft)\" from Chapter III.",
   "tour.step3.bodyDialogOpen": "Remove \"(draft)\" from the title and click Save.",
   "tour.step3.bodyDone": "Structure updated. You can also Auto-Split thick books into physical books here.",
-
   "tour.step4.title": "Page numbers, headers & compile",
   "tour.step4.bodyTab": "Open Typeset to tune trim, margins, fonts, and book layout.",
   "tour.step4.bodyOptions": "Click Book Options to control page numbers, running headers, drop caps, and LTR/RTL.",
@@ -1178,12 +1122,10 @@
   "tour.step4.bodyCompile": "Now click Compile Book to build the full book.",
   "tour.step4.checkOptions": "Explore Book Options (page numbers & headers)",
   "tour.step4.checkCompile": "Compile Book",
-
   "tour.step6.title": "Preview illustrations",
   "tour.step6.bodyTab": "Open Edit to inspect print illustrations.",
   "tour.step6.body": "Click Illustrations to preview print DPI, width, B&W, and Plate layout.",
   "tour.step6.bodyOpen": "Try B&W or Plate preview, then close when ready.",
-
   "tour.step7.title": "Impose, options & signature map",
   "tour.step7.bodyTab": "Open Impose to fold pages onto duplex A4 sheets.",
   "tour.step7.body": "Click Impose Sheets to fold the pages onto printable signatures.",
@@ -1194,26 +1136,20 @@
   "tour.step7.checkImpose": "Impose Sheets",
   "tour.step7.checkOptions": "Open Impose Options",
   "tour.step7.checkMap": "Open the Signatures Map",
-
   "tour.stepViews.title": "Switch canvas views",
   "tour.stepViews.body": "Text shows the manuscript, Spread the typeset pages, Sheets the printer sheets. Try each one.",
-
   "tour.stepStatus.title": "Status bar & craft health",
   "tour.stepStatus.body": "The highlighted status bar on the left shows live figures: compile state, pages, signatures, sheets, blanks, spine thickness, and layout health. Click Craft Inspector on the right to inspect DPI, widows, short pages, and binding warnings.",
   "tour.stepStatus.bodyOpen": "Review trailing pages, widows, image DPI, and warnings here, then close Craft Inspector to continue.",
-
   "tour.step8.title": "Save & export your book",
   "tour.step8.bodyTab": "Open File to save .quire archives, export Reading PDF, or open Assets.",
   "tour.step8.body": "Click Save .quire to keep an archive you can reopen later.",
-
   "tour.step9.title": "Find any setting fast",
   "tour.step9.body": "Click the highlighted Ctrl+K button (or press Ctrl+K) to open Quick Find.",
   "tour.step9.bodyOpen": "Type a setting, such as margins or sewing.",
   "tour.step9.bodyDone": "Quick Find jumps straight to RTL, page numbers, creep, or any bindery tool. Press Ctrl+K anytime.",
   "tour.done": "Tutorial complete. Drop your own EPUB or press Ctrl+K anytime.",
-
   "diagnostics.toastDetails": "Details",
-
   "status.noProject": "No book loaded",
   "status.preview": "Preview",
   "status.compiled": "Compiled",
@@ -1244,13 +1180,11 @@
   "status.layoutClean": "Layout clean",
   "status.warnings.one": "{count} warning",
   "status.warnings.other": "{count} warnings",
-
   "inspector.tab.trailing": "Short Trailing Pages",
   "inspector.tab.widows": "Widows & Orphans",
   "inspector.tab.images": "Image DPI",
   "inspector.tab.overrides": "Chapter Overrides",
   "inspector.tab.warnings": "Layout & Binding",
-  "inspector.overridesHint": "Fine-tune line spacing, letter tracking, or a woodcut initial for a single chapter.",
   "inspector.overridesEmpty": "No per-chapter overrides active. Pick a chapter above to adjust leading, tracking, or its drop cap.",
   "inspector.overrideChapter": "Chapter",
   "inspector.overrideLeading": "Leading Δ (pt)",
@@ -1312,7 +1246,6 @@
   "inspector.trailingFill": "({pct}% full)",
   "inspector.breakWidow": "widow",
   "inspector.breakOrphan": "orphan",
-
   "settings.title": "Studio Settings",
   "settings.runtime": "Runtime",
   "settings.runtimeBrowser": "Browser (WASM)",
@@ -1379,7 +1312,6 @@
   "settings.saveReport": "Save Report",
   "settings.clearProblems": "Clear Log",
   "settings.reportCopied": "Diagnostic report copied",
-
   "download.title": "Download Quire Desktop",
   "download.subtitle": "Offline desktop app for large books, with faster typesetting, a local Bookshelf on disk, system fonts, and built-in MCP.",
   "download.backToStudio": "Back to Studio",
@@ -1401,7 +1333,6 @@
   "download.noteMacosArm": "Lightweight {file} bundle for Apple Silicon Macs",
   "download.noteMacosIntel": "Lightweight {file} bundle for Intel Macs",
   "download.noteWindows": "Single {file}: double-click to launch your local Studio",
-
   "tip.leftPane": "Show or hide chapters pane",
   "tip.viewSpread": "Facing-page book preview",
   "tip.viewEdit": "Edit chapter text blocks",
@@ -1468,13 +1399,11 @@
   "tip.imposeView": "Arrange pages onto duplex printer sheets",
   "tip.imposeDownload": "Download print-ready imposed sheets PDF",
   "tip.inspector": "Open layout and image DPI health report",
-
   "busy.imposeZip": "Bundling all signatures for Book {id} into .zip…",
   "busy.allSignaturesZip": "Bundling .zip…",
   "busy.testPrint": "Preparing test print PDF…",
   "busy.replaceImage": "Replacing illustration…",
   "busy.exportImagesZip": "Bundling all illustrations into .zip…",
-
   "canvas.quickPreviewBadge": "Quick Preview",
   "canvas.previewWindowEndTitle": "End of Quick Preview Window",
   "canvas.previewChapterEndTitle": "End of Chapter Preview",
@@ -1505,7 +1434,6 @@
   "canvas.passBacks": "Pass 2 · Backs",
   "canvas.scaleBadge": "Scale {pct}%",
   "canvas.imposedSheetAria": "Imposed sheet {sheet} of {total} ({side})",
-
   "pane.excludedTag": "Excluded",
   "pane.excludeChapterAria": "Exclude {title} from print",
   "pane.includeChapterAria": "Include {title} in print",
@@ -1513,12 +1441,10 @@
   "pane.includeChapterTip": "Put back into the printed books",
   "pane.resizeNav": "Resize navigation pane",
   "pane.sheetsAbbrev": "{sheets} sh",
-
   "structure.includeInPrint": "Include this chapter in the printed books",
   "structure.subtitlePatternDefault": "Book {n}",
   "structure.topLevel": "Top level",
   "structure.untitledVolume": "Untitled",
-
   "edit.keepWithNextAria": "Toggle keep with next on block {index}",
   "edit.keepWithNextOnTip": "Keep with next is ON: stays on the same page as the block that follows (click to clear)",
   "edit.keepWithNextOffTip": "Keep with next: keep this block on the same page as the block that follows",
@@ -1534,12 +1460,10 @@
   "edit.blockKind.paragraph": "paragraph",
   "edit.blockKind.heading": "heading",
   "edit.removeMeHint": "Delete {marker}, then click Save",
-
   "oversize.raiseLimit": "Raise limit",
   "oversize.raiseLimitTip": "Change the page limit in Settings",
   "oversize.turnSummary": "Turned 90°, pages print at {pct}%.",
   "oversize.turnPages": "Rotate pages 90°",
-
   "settings.compileLimitTitle": "Single-book page limit",
   "settings.compileLimitDefault": "Default (1,500 pp, recommended)",
   "settings.compileLimitDefaultLow": "Default (500 pp in Low Memory mode)",
@@ -1549,8 +1473,6 @@
   "settings.compileLimitWarnWasm": "Warning: compiling >1,500 pages in Browser (WASM) can exhaust browser memory and crash the tab. Save a .quire archive first, or use the Local Native desktop app for massive books.",
   "settings.compileLimitWarnNative": "Warning: compiling very large single books (>1,500 pp) takes longer and uses significantly more RAM. Consider splitting into multiple bindable books unless you specifically need one thick block.",
   "settings.compileLimitLanRestricted": "Only the host machine can change the compile limit (--lan).",
-
-  "impose.markAppearance": "Mark appearance",
   "impose.markTone": "Mark tone",
   "impose.markToneBlack": "Black (sharpest on laser)",
   "impose.markToneDarkGray": "Dark gray (65%)",
@@ -1563,7 +1485,6 @@
   "impose.sewingStyleCrosshair": "Crosshair + dot",
   "impose.sewingStyleTick": "Hairline tick",
   "impose.sewingStyleMicroDot": "Micro-dot (subtle)",
-
   "sig.downloadAllZip": "Download All",
   "sig.downloadAllZipTip": "Every signature PDF in one .zip"
 }
