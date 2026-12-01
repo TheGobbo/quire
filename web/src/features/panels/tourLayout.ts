@@ -46,8 +46,19 @@ export const TOUR_DOCKED_WIDTH = 312;
 /** Viewport limits at or below which large dialogs become full-screen sheets (`ui.module.css`). */
 export const TOUR_SHEET_MAX_WIDTH = 1120;
 export const TOUR_SHEET_MAX_HEIGHT = 700;
+/** Viewport limits at or below which every tour step renders as a top banner pushing the shell down. */
+export const TOUR_MOBILE_BANNER_MAX_WIDTH = 720;
+export const TOUR_MOBILE_BANNER_MAX_HEIGHT = 500;
 /** Width dialogs give up on their right (`--q-tour-dock-right`) so the docked card fits beside. */
 export const TOUR_RIGHT_LANE = TOUR_DOCKED_WIDTH + TOUR_GAP;
+
+/** True on phones and short landscape viewports where floating cards risk covering controls. */
+export function prefersBannerTour(viewport: ViewportSize): boolean {
+  return (
+    viewport.width <= TOUR_MOBILE_BANNER_MAX_WIDTH ||
+    viewport.height <= TOUR_MOBILE_BANNER_MAX_HEIGHT
+  );
+}
 
 /** Target pixel width of the tour card for floating or docked mode, matching CSS rules. */
 export function tourCardWidth(docked: boolean, viewport: ViewportSize): number {
@@ -204,12 +215,27 @@ export function computeLayout(
   viewport: ViewportSize,
   ribbonPanelBottom: number | null = null,
 ): TourLayout {
+  if (prefersBannerTour(viewport)) {
+    const ringTarget = dialog ? dialog.anchor : target;
+    return {
+      ring: ringTarget ? ringAround(ringTarget, viewport) : null,
+      card: { top: 0, left: 0 },
+      placement: 'banner',
+      arrow: 0,
+      docked: Boolean(dialog),
+    };
+  }
+
   if (dialog) return dockToDialog(dialog, cardW, cardH, viewport);
 
   const { width: vw, height: vh } = viewport;
   const marginX = Math.min(TOUR_MARGIN, Math.max(0, Math.floor((vw - cardW) / 2)));
-  const maxRight = rightPanelRect
-    ? Math.min(vw - marginX, Math.max(cardW + marginX * 2, rightPanelRect.left - TOUR_GAP))
+  // Only treat rightPanelRect as a side column when a floating card actually fits to its left;
+  // below 640px canvas width the panel stacks at the bottom and spans the full width.
+  const sidePanelRect =
+    rightPanelRect && rightPanelRect.left >= cardW + TOUR_GAP + TOUR_MARGIN ? rightPanelRect : null;
+  const maxRight = sidePanelRect
+    ? Math.min(vw - marginX, Math.max(cardW + marginX * 2, sidePanelRect.left - TOUR_GAP))
     : vw - marginX;
   const clampX = (x: number) =>
     Math.round(Math.min(Math.max(marginX, x), Math.max(marginX, maxRight - cardW)));
@@ -250,8 +276,8 @@ export function computeLayout(
   }
 
   // Target inside a right-side tool panel: sit to its left so the diff cards stay clickable.
-  if (rightPanelRect && target.left >= rightPanelRect.left - 12) {
-    const left = clampX(rightPanelRect.left - TOUR_GAP - cardW);
+  if (sidePanelRect && target.left >= sidePanelRect.left - 12) {
+    const left = clampX(sidePanelRect.left - TOUR_GAP - cardW);
     const top = clampY(target.top + target.height / 2 - cardH / 2);
     return {
       ring,

@@ -121,6 +121,19 @@
   --q-ribbon-panel-h: 86px;
   --q-statusbar-h: 26px;
   --q-tree-row-h: 28px;
+  --q-canvas-pill-h: 32px;
+}
+
+/* Touch devices: comfortably sized controls without altering desktop fine-pointer geometry. */
+@media (pointer: coarse) {
+  :root {
+    --q-topbar-h: 44px;
+    --q-ribbon-tabs-h: 38px;
+    --q-ribbon-panel-h: 96px;
+    --q-statusbar-h: 32px;
+    --q-tree-row-h: 40px;
+    --q-canvas-pill-h: 42px;
+  }
 }
 
 /* Curated Bookcloth Accent Presets (Light, specificity 0,1,0 via :where) */

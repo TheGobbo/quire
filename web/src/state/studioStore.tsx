@@ -186,7 +186,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
-function useStudioStoreApi(): StoreApi<StudioStore> {
+export function useStudioStoreApi(): StoreApi<StudioStore> {
   const store = useContext(StudioStoreContext);
   if (!store) throw new Error('useStudio must be used inside StudioProvider');
   return store;

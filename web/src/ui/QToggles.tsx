@@ -201,6 +201,7 @@ export function QSegmentedControl<T extends string = string>({
           value={opt.value}
           disabled={disabled || opt.disabled}
           data-testid={opt.testId}
+          data-q-slot="segmented-item"
           aria-label={collapseLabels ? opt.label : undefined}
           data-q-tip={opt.title ?? (collapseLabels ? opt.label : undefined)}
           className={styles.segItem}

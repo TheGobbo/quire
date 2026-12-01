@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { fitScale, STAGE_PAD, stepZoomIn, stepZoomOut, ZOOM_STEPS } from './canvasHooks';
+import {
+  classifySwipeTurn,
+  fitScale,
+  SINGLE_PAGE_MAX_STAGE_WIDTH,
+  STAGE_PAD,
+  stepZoomIn,
+  stepZoomOut,
+  ZOOM_STEPS,
+} from './canvasHooks';
 
 describe('stepZoomIn / stepZoomOut', () => {
   it('walks strictly monotonically across every step even when rounded fitScale drifts', () => {
@@ -40,5 +48,31 @@ describe('stepZoomIn / stepZoomOut', () => {
     expect(stepZoomIn('width', 1, 1.494)).toBe(2);
     expect(stepZoomOut('width', 1, 1.85)).toBe(1.5);
     expect(stepZoomIn('width', 1, 1.85)).toBe(2);
+  });
+});
+
+describe('classifySwipeTurn', () => {
+  it('maps horizontal swipes cleanly in LTR and RTL while rejecting vertical or short gestures', () => {
+    expect(classifySwipeTurn(-72, 10, 180, 'ltr')).toBe('next');
+    expect(classifySwipeTurn(72, -12, 180, 'ltr')).toBe('prev');
+    expect(classifySwipeTurn(-72, 10, 180, 'rtl')).toBe('prev');
+    expect(classifySwipeTurn(72, -12, 180, 'rtl')).toBe('next');
+
+    // Too short, too vertical, or too slow
+    expect(classifySwipeTurn(-30, 0, 120, 'ltr')).toBeNull();
+    expect(classifySwipeTurn(-60, 50, 180, 'ltr')).toBeNull();
+    expect(classifySwipeTurn(-90, 5, 950, 'ltr')).toBeNull();
+  });
+
+  it('keeps fit-mode sheet scales within the stage width across phone widths and leaves 760px desktop in 2-up', () => {
+    const a4Landscape = { width: 841.89, height: 595.28 };
+    for (const width of [360, 375, 390, 393, 412, 414, 430]) {
+      const stage = { width, height: 620 };
+      const scale = fitScale(stage, a4Landscape, STAGE_PAD, 1, 'spread');
+      expect(Math.floor(a4Landscape.width * scale) + STAGE_PAD.inline * 2).toBeLessThanOrEqual(width);
+    }
+    // 760px desktop with 261px docked left pane leaves 499px stage width, which stays 2-up.
+    expect(SINGLE_PAGE_MAX_STAGE_WIDTH).toBeLessThan(499);
+    expect(SINGLE_PAGE_MAX_STAGE_WIDTH).toBeGreaterThanOrEqual(430);
   });
 });

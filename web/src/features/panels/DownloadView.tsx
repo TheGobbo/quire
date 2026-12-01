@@ -53,9 +53,14 @@ function renderWithCode(template: string, file: string): ReactNode {
   ));
 }
 
-function detectVisitorPlatform(): PlatformKey | null {
-  if (typeof navigator === 'undefined') return null;
-  const ua = `${navigator.userAgent ?? ''} ${navigator.platform ?? ''}`.toLowerCase();
+export function detectVisitorPlatform(
+  nav: Pick<Navigator, 'userAgent' | 'platform' | 'maxTouchPoints'> | undefined =
+    typeof navigator === 'undefined' ? undefined : navigator,
+): PlatformKey | null {
+  if (!nav) return null;
+  const ua = `${nav.userAgent ?? ''} ${nav.platform ?? ''}`.toLowerCase();
+  if (/android|iphone|ipad|ipod|mobile|crios|fxios/.test(ua)) return null;
+  if ((nav.maxTouchPoints ?? 0) > 1 && ua.includes('macintosh')) return null;
   if (ua.includes('win')) return 'windows_x86_64';
   if (ua.includes('mac') || ua.includes('darwin')) {
     return ua.includes('intel') && !ua.includes('arm') ? 'macos_x86_64' : 'macos_arm64';

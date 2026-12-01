@@ -4,10 +4,13 @@ import {
   computeLayout,
   dockToDialog,
   needsDialogRightLane,
+  prefersBannerTour,
   TOUR_CARD_WIDTH,
   TOUR_DOCKED_WIDTH,
   TOUR_GAP,
   TOUR_MARGIN,
+  TOUR_MOBILE_BANNER_MAX_HEIGHT,
+  TOUR_MOBILE_BANNER_MAX_WIDTH,
   TOUR_RIGHT_LANE,
   TOUR_SHEET_MAX_HEIGHT,
   TOUR_SHEET_MAX_WIDTH,
@@ -233,6 +236,43 @@ describe('tourLayout', () => {
         expect(layout.card.left + cardW).toBeLessThanOrEqual(vp.width);
         expect(layout.card.top + cardH).toBeLessThanOrEqual(vp.height);
       }
+    });
+
+    it('uses the top banner on mobile widths and short landscape heights, never on desktop test sizes', () => {
+      expect(TOUR_MOBILE_BANNER_MAX_WIDTH).toBe(720);
+      expect(TOUR_MOBILE_BANNER_MAX_HEIGHT).toBe(500);
+      for (const mobile of [
+        { width: 360, height: 740 },
+        { width: 390, height: 844 },
+        { width: 720, height: 800 },
+        { width: 844, height: 390 },
+      ]) {
+        expect(prefersBannerTour(mobile)).toBe(true);
+        const applyBtn = rect(240, 760, 120, 32);
+        const stackedPanel = rect(0, 480, mobile.width, 320);
+        const layout = computeLayout(applyBtn, 344, 160, null, stackedPanel, mobile, 128);
+        expect(layout.placement).toBe('banner');
+        expect(layout.docked).toBe(false);
+        expect(layout.card).toEqual({ top: 0, left: 0 });
+        expect(layout.ring).not.toBeNull();
+      }
+      for (const desktop of [
+        { width: 760, height: 700 },
+        { width: 1000, height: 680 },
+        { width: 1024, height: 768 },
+        { width: 1366, height: 768 },
+      ]) {
+        expect(prefersBannerTour(desktop)).toBe(false);
+      }
+    });
+
+    it('places the floating card above a bottom-stacked tool panel on narrow desktop viewports', () => {
+      const vp = { width: 760, height: 700 };
+      const stackedPanel = rect(220, 380, 540, 290);
+      const applyBtn = rect(600, 620, 120, 32);
+      const layout = computeLayout(applyBtn, TOUR_CARD_WIDTH, 160, null, stackedPanel, vp, 128);
+      expect(layout.placement).toBe('above');
+      expect(layout.card.top + 160).toBeLessThanOrEqual(applyBtn.top - TOUR_GAP);
     });
   });
 });

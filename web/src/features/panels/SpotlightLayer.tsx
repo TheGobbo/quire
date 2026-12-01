@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useStudioShallow } from '@/state/studioStore';
-import { scrollElementIntoContainer, useTopLayer } from '@/ui';
+import { clipRectToScrollAncestors, scrollElementIntoContainer, useTopLayer } from '@/ui';
 import styles from './GuidedTour.module.css';
 
 interface RingBox {
@@ -44,12 +44,16 @@ export function SpotlightLayer() {
       }
       if (el && !focusedTarget) {
         focusedTarget = true;
-        scrollElementIntoContainer(el, { block: 'nearest' });
+        scrollElementIntoContainer(el, { inline: 'center', block: 'nearest', behavior: 'auto' });
         if (el instanceof HTMLElement) {
           el.focus({ preventScroll: true });
         }
       }
-      const r = el?.getBoundingClientRect();
+      const rawRect = el?.getBoundingClientRect();
+      const r =
+        el && rawRect && rawRect.width > 0 && rawRect.height > 0
+          ? clipRectToScrollAncestors(el, rawRect)
+          : null;
       if (r && r.width > 0 && r.height > 0) {
         const left = Math.max(2, r.left - PAD);
         const top = Math.max(2, r.top - PAD);

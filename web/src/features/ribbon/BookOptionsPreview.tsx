@@ -1,3 +1,5 @@
+import { ChevronDown, ChevronUp } from '@/ui/icons';
+import { useState } from 'react';
 import type {
   LayoutSpec,
   NodeSummary,
@@ -9,7 +11,7 @@ import studioStyles from '@/components/studio.module.css';
 import styles from './OptionsDialog.module.css';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { type MessageKey, useI18n } from '@/i18n';
-import { QBadge, QSegmentedControl } from '@/ui';
+import { matchesMedia, QBadge, QButton, QSegmentedControl, useMediaQuery } from '@/ui';
 
 export type BookPreviewTab = 'chapter' | 'body' | 'toc';
 
@@ -661,9 +663,17 @@ export function BookOptionsPreview({
   const [leftPage, rightPage] = isPageRtl ? [recto, verso] : [verso, recto];
   const bodyLeftNum = isPageRtl ? 5 : 4;
   const bodyRightNum = isPageRtl ? 4 : 5;
+  const narrowPreview = useMediaQuery('(max-width: 900px)');
+  const [collapsed, setCollapsed] = useState(() => matchesMedia('(max-height: 500px)'));
+  const isCollapsed = narrowPreview && collapsed;
 
   return (
-    <div className={styles.bookOptPreviewPane} data-testid="book-options-preview" data-agent-watch="">
+    <div
+      className={styles.bookOptPreviewPane}
+      data-testid="book-options-preview"
+      data-collapsed={isCollapsed ? 'true' : undefined}
+      data-agent-watch=""
+    >
       <div className={styles.bookOptPreviewHeader}>
         <span className={styles.bookOptPreviewTitle}>
           <span className={styles.bookOptPreviewLabel}>{t('bookOpt.livePreview')}</span>
@@ -699,6 +709,19 @@ export function BookOptionsPreview({
             { value: 'toc', label: t('bookOpt.previewToc'), testId: 'book-preview-toc' },
           ]}
         />
+        {narrowPreview && (
+          <QButton
+            variant="ghost"
+            size="xs"
+            icon={isCollapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+            ariaLabel={isCollapsed ? t('bookOpt.showPreview') : t('bookOpt.hidePreview')}
+            title={isCollapsed ? t('bookOpt.showPreview') : t('bookOpt.hidePreview')}
+            pressed={!isCollapsed}
+            testId="btn-toggle-options-preview"
+            className={styles.bookOptPreviewToggle}
+            onClick={() => setCollapsed((v) => !v)}
+          />
+        )}
       </div>
 
       <div className={styles.bookOptPreviewStage}>
@@ -742,7 +765,7 @@ export function BookOptionsPreview({
         </svg>
       </div>
 
-      <div className={studioStyles.bookOptChips}>
+      <div className={studioStyles.bookOptChips} data-q-preview-chips="">
         <QBadge tone="neutral">
           {isPageRtl ? t('bookOpt.chipBindingRtl') : t('bookOpt.chipBindingLtr')}
           {layout.text_direction !== layout.page_direction

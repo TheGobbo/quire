@@ -676,11 +676,18 @@
 .segRoot {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
   background: var(--q-bg-active);
   border: 1px solid var(--q-border-subtle);
   border-radius: var(--q-radius-sm);
   padding: 1px;
   gap: 2px;
+}
+
+.segRoot::-webkit-scrollbar {
+  display: none;
 }
 
 .segRoot[data-disabled] {
@@ -749,8 +756,32 @@
   padding-inline: 6px;
 }
 
+.tabsList[data-scroll-start] {
+  --q-tabs-fade-start: 16px;
+}
+.tabsList[data-scroll-end] {
+  --q-tabs-fade-end: 16px;
+}
+.tabsList:is([data-scroll-start], [data-scroll-end]) {
+  --q-tabs-fade-dir: to right;
+  mask-image: linear-gradient(
+    var(--q-tabs-fade-dir),
+    transparent,
+    black var(--q-tabs-fade-start, 0px),
+    black calc(100% - var(--q-tabs-fade-end, 0px)),
+    transparent
+  );
+}
+.tabsList:is([data-scroll-start], [data-scroll-end]):dir(rtl) {
+  --q-tabs-fade-dir: to left;
+}
+
 .tabsTab {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   border: 0;
   background: transparent;
   color: var(--q-ink-secondary);
@@ -763,6 +794,14 @@
   border-radius: var(--q-radius-sm) var(--q-radius-sm) 0 0;
   white-space: nowrap;
   user-select: none;
+}
+
+/* Tab icons stay hidden on desktop/tablet so headers remain calm text-only; phone widths reveal them on inactive tabs. */
+.tabsTabIcon {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .tabsTab:hover:not([disabled]):not([aria-disabled='true']):not([data-disabled]) {
@@ -815,6 +854,11 @@
   min-height: 0;
 }
 
+/* Hide inert outgoing tab panels immediately so flex rows (e.g. ribbon) never split width during exit frames. */
+.tabsPanel[data-ending-style] {
+  display: none;
+}
+
 /* Toolbar / Ribbon Groups. One grammar for every tab (see QToolbar.tsx): groups are as tall as
    the panel, so bodies, command icons and group labels line up across tabs; only separators
    space groups apart, with the same clear space on both sides. */
@@ -851,6 +895,7 @@
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
+  scroll-padding-inline: 24px;
   scrollbar-width: none;
 }
 .toolbarTrack::-webkit-scrollbar {
@@ -1126,7 +1171,7 @@
 
 .lightboxContent {
   position: fixed;
-  inset: 0;
+  inset: var(--q-tour-dock-top, 0px) 0 0 0;
   z-index: 130;
   display: flex;
   flex-direction: column;
@@ -1343,6 +1388,28 @@
   padding-inline-start: 18px;
 }
 
+@container left-pane (max-width: 210px) {
+  .treeRow {
+    height: auto;
+    min-height: var(--q-tree-row-h);
+    padding-block: 3px;
+    padding-inline: 4px;
+    gap: 4px;
+  }
+
+  .treeLabel {
+    white-space: normal;
+    line-height: 1.25;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .treeGroup {
+    padding-inline-start: 12px;
+  }
+}
+
 /* Resizable Split Pane */
 .splitRoot {
   display: flex;
@@ -1487,6 +1554,14 @@
   max-width: min(400px, calc(100vw - 28px));
 }
 
+/* Clear the bottom canvas pill on phones, landscape screens, and narrow desktop windows so
+   notices never block page navigation buttons. */
+@media (max-width: 900px), (max-height: 500px) {
+  .toastStack {
+    inset-block-end: calc(var(--q-statusbar-h) + var(--q-canvas-pill-h, 32px) + 20px);
+  }
+}
+
 .toastStack::backdrop {
   display: none;
 }
@@ -1518,6 +1593,86 @@
 
 .toast-danger {
   border-inline-start: 4px solid var(--q-danger);
+}
+
+/* Coarse touch pointers: larger tap targets and 16px input font floor to avoid iOS focus zoom.
+   Desktop fine-pointer sizing is left completely untouched. */
+@media (pointer: coarse) {
+  .btn-xs {
+    min-height: 36px;
+    padding-inline: 10px;
+  }
+  .btn-xs.btn-iconOnly {
+    min-width: 36px;
+  }
+  .btn-sm {
+    min-height: 40px;
+  }
+  .btn-sm.btn-iconOnly {
+    min-width: 40px;
+  }
+  .btn-md {
+    min-height: 44px;
+  }
+  .btn-md.btn-iconOnly {
+    min-width: 44px;
+  }
+
+  .input,
+  .textarea {
+    min-height: 40px;
+    font-size: max(16px, var(--q-text-md));
+  }
+
+  .numGroup {
+    height: 40px;
+  }
+
+  .numControl {
+    font-size: max(16px, var(--q-text-sm));
+  }
+
+  .numStepBtn {
+    width: 24px;
+  }
+
+  .selectTrigger {
+    min-height: 40px;
+    font-size: max(16px, var(--q-text-md));
+  }
+
+  .selectTriggerSm {
+    min-height: 36px;
+    font-size: max(16px, var(--q-text-sm));
+  }
+
+  .segItem {
+    min-height: 36px;
+  }
+
+  /* Ribbon tracks fit two stacked field rows inside --q-ribbon-panel-h (96px). */
+  .toolbar .btn-xs,
+  .toolbar .btn-xs.btn-iconOnly {
+    min-height: 32px;
+    min-width: 32px;
+  }
+
+  .toolbar .numGroup {
+    height: 32px;
+  }
+
+  .toolbar .numControl {
+    width: 46px;
+    font-size: max(16px, var(--q-text-sm));
+  }
+
+  .toolbar .selectTriggerSm {
+    min-height: 32px;
+  }
+
+  .toolbarScroll {
+    width: 28px;
+  }
 }
 
 .toast-ok {

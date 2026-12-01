@@ -113,8 +113,9 @@
   .rightToolPanel {
     width: 100%;
     max-width: none;
-    height: min(58%, 350px);
-    min-height: 220px;
+    height: min(62%, 350px);
+    min-height: min(160px, 62%);
+    max-height: 100%;
     border-inline-start: 0;
     border-block-start: 1px solid var(--q-border-strong);
   }
@@ -128,6 +129,53 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
+  }
+}
+
+/* Short landscape phones (e.g. 844x390): dock side-by-side and bound controls so Apply stays above the status bar. */
+@media (max-height: 500px) and (min-width: 560px) {
+  .rightToolPanel {
+    width: min(300px, 48%);
+    max-width: 50%;
+    height: auto;
+    min-height: 0;
+    overflow: hidden;
+    border-inline-start: 1px solid var(--q-border-strong);
+    border-block-start: 0;
+  }
+
+  .rightPanelHeader,
+  .rightPanelFooter {
+    padding: 4px 10px;
+  }
+
+  .rightPanelTitle {
+    font-size: var(--q-text-md);
+  }
+
+  .rightPanelHeader [data-q-slot='button'],
+  .rightPanelFooter [data-q-slot='button'] {
+    min-height: 30px;
+    min-width: 30px;
+    padding-block: 3px;
+  }
+
+  .rightPanelControls {
+    flex: 0 1 auto;
+    padding: 4px 10px;
+    gap: 4px;
+    max-height: 36%;
+    overflow-y: auto;
+  }
+
+  .rightPanelList {
+    padding: 6px 10px;
+  }
+
+  .findInputsRow {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
   }
 }
 

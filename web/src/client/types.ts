@@ -179,6 +179,12 @@ export interface LocalAssetListing {
 
 export type RuntimeMode = 'browser_wasm' | 'local_native';
 
+export interface BootProgress {
+  loaded: number;
+  total: number;
+  phase: 'downloading' | 'compiling';
+}
+
 export interface RuntimeCapabilities {
   bookshelf: boolean;
   localAssets: boolean;

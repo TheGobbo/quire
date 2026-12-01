@@ -1,10 +1,13 @@
 import { Toolbar, ToolbarGroup, ToolbarSeparator } from '@ui-sdk/react/toolbar';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from './icons';
+import { matchesMedia } from './useMediaQuery';
 import styles from './ui.module.css';
 
 /** Share of the visible track one scroll button click moves. */
-const SCROLL_STEP = 0.8;
+const SCROLL_STEP = 0.7;
+/** Below this toolbar width, trailing pinned groups join the scroll track so other controls stay usable. */
+const TOOLBAR_UNPIN_WIDTH = 540;
 
 /**
  * Shared ribbon toolbar; layout invariants are enforced by `e2e/13-ribbon-layout.spec.ts`.
@@ -24,16 +27,25 @@ export function QToolbar({
   scrollLeftLabel?: string;
   scrollRightLabel?: string;
 }) {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [unpinTrailing, setUnpinTrailing] = useState(() =>
+    matchesMedia(`(max-width: ${TOOLBAR_UNPIN_WIDTH - 1}px)`),
+  );
+
   const items = React.Children.toArray(children);
   const last = items.at(-1);
   let pinned: React.ReactNode[] = [];
-  if (React.isValidElement<{ pinned?: boolean }>(last) && last.type === QToolbarGroup && last.props.pinned) {
+  if (
+    !unpinTrailing &&
+    React.isValidElement<{ pinned?: boolean }>(last) &&
+    last.type === QToolbarGroup &&
+    last.props.pinned
+  ) {
     const before = items.at(-2);
     const cut = React.isValidElement(before) && before.type === QToolbarSeparator ? 2 : 1;
     pinned = items.splice(items.length - cut, cut);
   }
 
-  const trackRef = useRef<HTMLDivElement>(null);
   const [canScrollStart, setCanScrollStart] = useState(false);
   const [canScrollEnd, setCanScrollEnd] = useState(false);
 
@@ -47,19 +59,34 @@ export function QToolbar({
     setCanScrollEnd(offset < max - 1);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const track = trackRef.current;
     if (!track) return;
-    measure();
-    const observer = new ResizeObserver(measure);
+    const toolbar = track.closest<HTMLElement>('[data-q-slot="ribbon-toolbar"]');
+    const mediaQuery = `(max-width: ${TOOLBAR_UNPIN_WIDTH - 1}px)`;
+    const syncWidth = () => {
+      if (!toolbar) return;
+      const width = toolbar.clientWidth;
+      const narrow = width > 0 ? width < TOOLBAR_UNPIN_WIDTH : matchesMedia(mediaQuery);
+      setUnpinTrailing((prev) => (prev === narrow ? prev : narrow));
+      if (width > 0) measure();
+    };
+    syncWidth();
+    const observer = new ResizeObserver(syncWidth);
+    if (toolbar) observer.observe(toolbar);
     observer.observe(track);
     for (const child of track.children) observer.observe(child);
+    const mql = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(mediaQuery)
+      : null;
+    mql?.addEventListener('change', syncWidth);
     track.addEventListener('scroll', measure, { passive: true });
     return () => {
       observer.disconnect();
+      mql?.removeEventListener('change', syncWidth);
       track.removeEventListener('scroll', measure);
     };
-  }, [measure]);
+  }, [measure, unpinTrailing]);
 
   const scrollTrack = (towardEnd: boolean) => {
     const track = trackRef.current;

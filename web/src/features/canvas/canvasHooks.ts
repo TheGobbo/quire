@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { type RefObject, useCallback, useEffect, useState } from 'react';
 
 /** CSS pixels per PDF point at 100% (96 dpi screen / 72 pt per inch). */
 export const PX_PER_PT = 96 / 72;
@@ -37,6 +37,10 @@ export interface StagePad {
 }
 
 export const STAGE_PAD: StagePad = { top: 16, inline: 24, bottom: 52 };
+/** Tighter horizontal stage pad on narrow phone widths so single pages fill the screen. */
+export const STAGE_PAD_COMPACT: StagePad = { top: 12, inline: 12, bottom: 52 };
+/** Below this measured stage width, Spread view defaults to single-page (1-up) mode. */
+export const SINGLE_PAGE_MAX_STAGE_WIDTH = 480;
 
 /**
  * `spread`: the whole spread (or sheet) fits the stage. `width`: it fills the stage width and
@@ -64,7 +68,9 @@ export function fitScale(
     mode === 'width'
       ? availW / content.width
       : Math.min(availW / content.width, availH / content.height) * zoom;
-  return Math.max(0.05, Math.round(fit * 100) / 100);
+  // Floor fit modes to 1% so rounded scales never exceed the stage width and block swipe turning.
+  const rounded = mode === 'stepped' ? Math.round(fit * 100) / 100 : Math.floor(fit * 100) / 100;
+  return Math.max(0.05, rounded);
 }
 
 export const ZOOM_STEPS = [0.5, 0.67, 0.8, 1, 1.25, 1.5, 2, 2.5, 3] as const;
@@ -195,6 +201,137 @@ export function usePageTurnKeys(
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [enabled, dir, onPrev, onNext]);
+}
+
+/** Minimum horizontal distance (px) and direction ratio required for a swipe page turn. */
+const SWIPE_MIN_PX = 48;
+const SWIPE_DIRECTION_RATIO = 1.5;
+const SWIPE_MAX_DURATION_MS = 800;
+
+/**
+ * Classifies a completed touch gesture into a page turn direction, or `null` for taps,
+ * vertical scrolls, slow drags, and diagonal gestures.
+ */
+export function classifySwipeTurn(
+  dx: number,
+  dy: number,
+  dtMs: number,
+  dir: 'ltr' | 'rtl',
+): 'next' | 'prev' | null {
+  if (dtMs > SWIPE_MAX_DURATION_MS) return null;
+  if (Math.abs(dx) < SWIPE_MIN_PX) return null;
+  if (Math.abs(dx) <= Math.abs(dy) * SWIPE_DIRECTION_RATIO) return null;
+  const swipedLeft = dx < 0;
+  if (dir === 'rtl') return swipedLeft ? 'prev' : 'next';
+  return swipedLeft ? 'next' : 'prev';
+}
+
+const SWIPE_IGNORE_SELECTOR = 'button, a, input, textarea, select, [role="slider"]';
+
+/**
+ * Binds horizontal touch swipes on a canvas stage to page/sheet turning when the stage is not
+ * horizontally panned (zoomed in). Multi-touch pinch gestures cancel cleanly.
+ */
+export function useSwipeTurn(
+  stageRef: RefObject<HTMLElement | null>,
+  opts: {
+    enabled: boolean;
+    dir: 'ltr' | 'rtl';
+    onPrev: () => void;
+    onNext: () => void;
+  },
+): void {
+  const { enabled, dir, onPrev, onNext } = opts;
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+
+    const syncSwipeAttr = () => {
+      const canPanX = el.scrollWidth > el.clientWidth + 2;
+      if (enabled && !canPanX) {
+        el.dataset.swipeTurn = 'true';
+      } else {
+        delete el.dataset.swipeTurn;
+      }
+    };
+    syncSwipeAttr();
+
+    const ro = new ResizeObserver(syncSwipeAttr);
+    const observeChildren = () => {
+      ro.disconnect();
+      ro.observe(el);
+      for (const child of el.children) ro.observe(child);
+      syncSwipeAttr();
+    };
+    observeChildren();
+    const mo = new MutationObserver(observeChildren);
+    mo.observe(el, { childList: true });
+
+    if (!enabled) {
+      return () => {
+        mo.disconnect();
+        ro.disconnect();
+        delete el.dataset.swipeTurn;
+      };
+    }
+
+    const activePointers = new Set<number>();
+    let tracking: { id: number; startX: number; startY: number; startAt: number } | null = null;
+    let multiTouch = false;
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch') return;
+      activePointers.add(e.pointerId);
+      if (activePointers.size > 1) {
+        multiTouch = true;
+        tracking = null;
+        return;
+      }
+      if (el.scrollWidth > el.clientWidth + 2 || hasVisibleOverlay()) return;
+      const target = e.target as Element | null;
+      if (target?.closest?.(SWIPE_IGNORE_SELECTOR)) return;
+      multiTouch = false;
+      tracking = { id: e.pointerId, startX: e.clientX, startY: e.clientY, startAt: performance.now() };
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch') return;
+      activePointers.delete(e.pointerId);
+      if (multiTouch) {
+        if (activePointers.size === 0) multiTouch = false;
+        tracking = null;
+        return;
+      }
+      if (!tracking || tracking.id !== e.pointerId) return;
+      const dx = e.clientX - tracking.startX;
+      const dy = e.clientY - tracking.startY;
+      const dt = performance.now() - tracking.startAt;
+      tracking = null;
+      if (el.scrollWidth > el.clientWidth + 2 || hasVisibleOverlay()) return;
+      const turn = classifySwipeTurn(dx, dy, dt, dir);
+      if (turn === 'next') onNext();
+      else if (turn === 'prev') onPrev();
+    };
+
+    const onPointerCancel = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch') return;
+      activePointers.delete(e.pointerId);
+      if (tracking?.id === e.pointerId) tracking = null;
+      if (activePointers.size === 0) multiTouch = false;
+    };
+
+    el.addEventListener('pointerdown', onPointerDown, { passive: true });
+    el.addEventListener('pointerup', onPointerUp, { passive: true });
+    el.addEventListener('pointercancel', onPointerCancel, { passive: true });
+    return () => {
+      mo.disconnect();
+      ro.disconnect();
+      delete el.dataset.swipeTurn;
+      el.removeEventListener('pointerdown', onPointerDown);
+      el.removeEventListener('pointerup', onPointerUp);
+      el.removeEventListener('pointercancel', onPointerCancel);
+    };
+  }, [stageRef, enabled, dir, onPrev, onNext]);
 }
 
 /** Reads `viewBox` (or width/height in pt) from a Typst SVG page; null if unparseable. */

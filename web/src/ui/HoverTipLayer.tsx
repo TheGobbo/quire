@@ -6,11 +6,16 @@ interface TipAnchor {
   text: string;
   rect: DOMRect;
   preferAbove: boolean;
+  fromTouch?: boolean;
 }
 
 const SHOW_DELAY_MS = 380;
+const LONG_PRESS_MS = 450;
+const TOUCH_MOVE_SLOP_PX = 10;
+const TOUCH_AUTO_DISMISS_MS = 2200;
 const EDGE_PAD = 8;
 const GAP = 7;
+const TOUCH_GAP = 16;
 
 const POPOVER_OPEN_SELECTORS =
   '[role="listbox"]:popover-open, [role="menu"]:popover-open, [data-slot="popover-content"]:popover-open, [data-q-slot="popover"]:popover-open';
@@ -78,21 +83,42 @@ export function HoverTipLayer() {
 
   useEffect(() => {
     let timer: number | null = null;
+    let autoDismissTimer: number | null = null;
     let activeTarget: Element | null = null;
     let suppressedTarget: Element | null = null;
+    let suppressClickUntil = 0;
+    let touchPending: {
+      id: number;
+      el: Element;
+      startX: number;
+      startY: number;
+      timer: number;
+    } | null = null;
+
+    const cancelTouchPending = () => {
+      if (touchPending !== null) {
+        window.clearTimeout(touchPending.timer);
+        touchPending = null;
+      }
+    };
 
     const clear = () => {
+      cancelTouchPending();
       if (timer !== null) {
         window.clearTimeout(timer);
         timer = null;
+      }
+      if (autoDismissTimer !== null) {
+        window.clearTimeout(autoDismissTimer);
+        autoDismissTimer = null;
       }
       activeTarget = null;
       setAnchor(null);
     };
 
-    const showFor = (el: Element) => {
+    const showFor = (el: Element, fromTouch = false) => {
       timer = null;
-      if (!el.isConnected || el === suppressedTarget || hasActiveFloatingControl()) {
+      if (!el.isConnected || (!fromTouch && el === suppressedTarget) || hasActiveFloatingControl()) {
         clear();
         return;
       }
@@ -100,7 +126,13 @@ export function HoverTipLayer() {
       if (!text) return;
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) return;
-      setAnchor({ text, rect, preferAbove: shouldPreferAbove(el) });
+      activeTarget = el;
+      setAnchor({ text, rect, preferAbove: fromTouch || shouldPreferAbove(el), fromTouch });
+      if (fromTouch) {
+        suppressClickUntil = performance.now() + 800;
+        if (autoDismissTimer !== null) window.clearTimeout(autoDismissTimer);
+        autoDismissTimer = window.setTimeout(() => clear(), TOUCH_AUTO_DISMISS_MS);
+      }
     };
 
     const onOver = (e: PointerEvent) => {
@@ -122,6 +154,7 @@ export function HoverTipLayer() {
     };
 
     const onOut = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
       const related = e.relatedTarget instanceof Node ? e.relatedTarget : null;
       if (suppressedTarget && (!related || !suppressedTarget.contains(related))) {
         const leftTarget = e.target instanceof Node ? e.target : null;
@@ -134,15 +167,66 @@ export function HoverTipLayer() {
       clear();
     };
 
-    const onMove = () => {
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType === 'touch' && touchPending && touchPending.id === e.pointerId) {
+        if (
+          Math.hypot(e.clientX - touchPending.startX, e.clientY - touchPending.startY) >
+          TOUCH_MOVE_SLOP_PX
+        ) {
+          cancelTouchPending();
+        }
+        return;
+      }
       if ((activeTarget !== null || timer !== null) && hasActiveFloatingControl()) {
         clear();
       }
     };
 
     const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        clear();
+        const el = findTipTarget(e.target);
+        if (!el || !el.getAttribute('data-q-tip')?.trim() || hasActiveFloatingControl()) return;
+        // Let native text selection long-press work untouched inside editable fields.
+        if (el.matches('input, textarea, [contenteditable]')) return;
+        const pressId = e.pointerId;
+        const pressTimer = window.setTimeout(() => {
+          if (touchPending?.id !== pressId) return;
+          touchPending = null;
+          showFor(el, true);
+        }, LONG_PRESS_MS);
+        touchPending = {
+          id: pressId,
+          el,
+          startX: e.clientX,
+          startY: e.clientY,
+          timer: pressTimer,
+        };
+        return;
+      }
       suppressedTarget = findTipTarget(e.target);
       clear();
+    };
+
+    const onPointerUpOrCancel = (e: PointerEvent) => {
+      if (e.pointerType === 'touch' && touchPending && touchPending.id === e.pointerId) {
+        cancelTouchPending();
+      }
+    };
+
+    const onClick = (e: MouseEvent) => {
+      if (performance.now() < suppressClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
+        suppressClickUntil = 0;
+      }
+    };
+
+    const onContextMenu = (e: MouseEvent) => {
+      if (performance.now() < suppressClickUntil || touchPending !== null) {
+        const el = findTipTarget(e.target);
+        if (el) e.preventDefault();
+      }
     };
 
     const onFocusIn = (e: FocusEvent) => {
@@ -173,6 +257,10 @@ export function HoverTipLayer() {
     document.addEventListener('pointermove', onMove, true);
     document.addEventListener('focusin', onFocusIn, true);
     window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('pointerup', onPointerUpOrCancel, true);
+    window.addEventListener('pointercancel', onPointerUpOrCancel, true);
+    window.addEventListener('click', onClick, true);
+    window.addEventListener('contextmenu', onContextMenu, true);
     window.addEventListener('scroll', clear, true);
     window.addEventListener('keydown', clear, true);
     window.addEventListener('blur', clear);
@@ -185,6 +273,10 @@ export function HoverTipLayer() {
       document.removeEventListener('pointermove', onMove, true);
       document.removeEventListener('focusin', onFocusIn, true);
       window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('pointerup', onPointerUpOrCancel, true);
+      window.removeEventListener('pointercancel', onPointerUpOrCancel, true);
+      window.removeEventListener('click', onClick, true);
+      window.removeEventListener('contextmenu', onContextMenu, true);
       window.removeEventListener('scroll', clear, true);
       window.removeEventListener('keydown', clear, true);
       window.removeEventListener('blur', clear);
@@ -198,15 +290,16 @@ export function HoverTipLayer() {
     const vh = window.innerHeight;
     const w = el.offsetWidth;
     const h = el.offsetHeight;
-    const { rect, preferAbove } = anchor;
+    const { rect, preferAbove, fromTouch } = anchor;
+    const gap = fromTouch ? TOUCH_GAP : GAP;
 
     const idealLeft = rect.left + rect.width / 2 - w / 2;
     const left = Math.round(Math.max(EDGE_PAD, Math.min(vw - w - EDGE_PAD, idealLeft)));
 
-    const fitsAbove = rect.top - GAP - h >= EDGE_PAD;
-    const fitsBelow = rect.bottom + GAP + h + EDGE_PAD <= vh;
+    const fitsAbove = rect.top - gap - h >= EDGE_PAD;
+    const fitsBelow = rect.bottom + gap + h + EDGE_PAD <= vh;
     const placeAbove = preferAbove ? fitsAbove : !fitsBelow && fitsAbove;
-    const idealTop = placeAbove ? rect.top - GAP - h : rect.bottom + GAP;
+    const idealTop = placeAbove ? rect.top - gap - h : rect.bottom + gap;
     const top = Math.round(Math.max(EDGE_PAD, Math.min(vh - h - EDGE_PAD, idealTop)));
 
     el.style.left = `${left}px`;

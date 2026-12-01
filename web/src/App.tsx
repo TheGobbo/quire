@@ -40,6 +40,7 @@ import {
   QToastStack,
   QUiLabelsProvider,
   type QUiLabels,
+  useMediaQuery,
 } from '@/ui';
 import { BookOpen, X } from '@/ui/icons';
 
@@ -304,9 +305,10 @@ function usePinnedPanelWidth(panelId: string, active: boolean) {
 }
 
 function StudioShell() {
-  const { t } = useI18n();
+  const { t, formatNumber } = useI18n();
   const {
     ready,
+    bootProgress,
     initError,
     authRequired,
     serverStopped,
@@ -325,6 +327,7 @@ function StudioShell() {
     diagnostics,
     canvasView,
     leftPaneOpen,
+    setLeftPaneOpen,
     busyLabel,
     tourStep,
     importDroppedFile,
@@ -332,6 +335,7 @@ function StudioShell() {
     retryConnect,
   } = useStudioShallow((s) => ({
     ready: s.ready,
+    bootProgress: s.bootProgress,
     initError: s.initError,
     authRequired: s.authRequired,
     serverStopped: s.serverStopped,
@@ -350,6 +354,7 @@ function StudioShell() {
     diagnostics: s.diagnostics,
     canvasView: s.canvasView,
     leftPaneOpen: s.leftPaneOpen,
+    setLeftPaneOpen: s.setLeftPaneOpen,
     busyLabel: s.busyLabel,
     tourStep: s.tourStep,
     importDroppedFile: s.importDroppedFile,
@@ -357,10 +362,23 @@ function StudioShell() {
     retryConnect: s.retryConnect,
   }));
 
-  const navSplit = usePinnedPanelWidth('left-nav', hasStructure && leftPaneOpen);
+  const isMobileDrawer = useMediaQuery('(max-width: 720px)');
+  const navSplit = usePinnedPanelWidth('left-nav', hasStructure && leftPaneOpen && !isMobileDrawer);
   const [windowDragOver, setWindowDragOver] = useState(false);
   const [tokenInput, setTokenInput] = useState('');
   const [tokenBusy, setTokenBusy] = useState(false);
+
+  useEffect(() => {
+    if (!isMobileDrawer || !leftPaneOpen || !hasStructure) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      e.preventDefault();
+      setLeftPaneOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isMobileDrawer, leftPaneOpen, hasStructure, setLeftPaneOpen]);
 
   // Global drag-and-drop for .epub / .pdf / .quire anywhere on the Studio window
   useEffect(() => {
@@ -525,14 +543,66 @@ function StudioShell() {
               <span className={styles.busyMark} aria-hidden="true">
                 <BookOpen />
               </span>
-              <p className={styles.busyTitle}>
-                <span>{t('common.loading').replace(/(?:\u2026|\.{3})$/, '')}</span>
-                <span className={styles.loadingDots} aria-hidden="true">
-                  <span className={styles.loadingDot}>.</span>
-                  <span className={styles.loadingDot}>.</span>
-                  <span className={styles.loadingDot}>.</span>
-                </span>
-              </p>
+              <div className={styles.bootCardBody}>
+                <p className={styles.busyTitle}>
+                  <span>{t('common.loading').replace(/(?:\u2026|\.{3})$/, '')}</span>
+                  <span className={styles.loadingDots} aria-hidden="true">
+                    <span className={styles.loadingDot}>.</span>
+                    <span className={styles.loadingDot}>.</span>
+                    <span className={styles.loadingDot}>.</span>
+                  </span>
+                </p>
+                {bootProgress && (
+                  <div className={styles.bootProgressWrap} data-testid="boot-progress">
+                    <div
+                      className={styles.bootProgressTrack}
+                      role="progressbar"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={
+                        bootProgress.phase === 'compiling'
+                          ? 100
+                          : bootProgress.total > 0
+                            ? Math.min(100, Math.round((bootProgress.loaded / bootProgress.total) * 100))
+                            : undefined
+                      }
+                    >
+                      <div
+                        className={`${styles.bootProgressFill} ${
+                          bootProgress.phase === 'downloading' && bootProgress.total <= 0
+                            ? styles.bootProgressIndeterminate
+                            : ''
+                        }`}
+                        style={
+                          bootProgress.phase === 'compiling'
+                            ? { width: '100%' }
+                            : bootProgress.total > 0
+                              ? {
+                                  width: `${Math.min(100, Math.round((bootProgress.loaded / bootProgress.total) * 100))}%`,
+                                }
+                              : undefined
+                        }
+                      />
+                    </div>
+                    <p className={styles.bootProgressText}>
+                      {bootProgress.phase === 'compiling'
+                        ? t('common.compilingEngine')
+                        : bootProgress.total > 0
+                          ? t('common.loadingEnginePct', {
+                              pct: Math.min(
+                                100,
+                                Math.round((bootProgress.loaded / bootProgress.total) * 100),
+                              ),
+                              loaded: formatNumber(bootProgress.loaded / (1024 * 1024), 1, 1),
+                              total: formatNumber(bootProgress.total / (1024 * 1024), 1, 1),
+                            })
+                          : t('common.loadingEngineMb', {
+                              loaded: formatNumber(bootProgress.loaded / (1024 * 1024), 1, 1),
+                            })}
+                    </p>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </>
@@ -548,7 +618,7 @@ function StudioShell() {
                 </div>
                 <BusyOverlay />
               </div>
-            ) : leftPaneOpen ? (
+            ) : leftPaneOpen && !isMobileDrawer ? (
               <QSplitPane
                 orientation="horizontal"
                 autoSaveId="quire-main-split-v2"
@@ -565,9 +635,24 @@ function StudioShell() {
                 </QSplitPanel>
               </QSplitPane>
             ) : (
-              <div className={styles.mainSplit}>
-                <CanvasArea />
-              </div>
+              <>
+                <div className={styles.mainSplit}>
+                  <CanvasArea />
+                </div>
+                {leftPaneOpen && isMobileDrawer && (
+                  <>
+                    <div
+                      className={styles.drawerScrim}
+                      data-testid="left-pane-scrim"
+                      aria-hidden="true"
+                      onClick={() => setLeftPaneOpen(false)}
+                    />
+                    <div className={styles.leftPaneDrawer} data-testid="left-pane-drawer">
+                      <LeftPane onRequestClose={() => setLeftPaneOpen(false)} />
+                    </div>
+                  </>
+                )}
+              </>
             )}
           </div>
 

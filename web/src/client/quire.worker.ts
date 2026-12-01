@@ -22,6 +22,72 @@ const DEFAULT_BROWSER_FONTS = [
   '/fonts/LiberationSerif-BoldItalic.ttf',
 ];
 
+const WASM_BINARY_URL = new URL('../wasm-pkg/quire_wasm_bg.wasm', import.meta.url);
+
+/**
+ * Streams the WASM binary through a byte-counting ReadableStream so Browser Mode can report real
+ * download progress while still using `WebAssembly.instantiateStreaming`.
+ */
+async function initWasmWithProgress(): Promise<void> {
+  try {
+    const resp = await fetch(WASM_BINARY_URL);
+    if (!resp.ok || !resp.body) {
+      await initWasm({ module_or_path: resp });
+      return;
+    }
+    const contentLength = Number(resp.headers.get('content-length') ?? 0);
+    const total = Number.isFinite(contentLength) && contentLength > 0 ? contentLength : 0;
+    let loaded = 0;
+    let lastPosted = 0;
+    const post = (phase: 'downloading' | 'compiling', force = false) => {
+      const now = performance.now();
+      if (!force && now - lastPosted < 80) return;
+      lastPosted = now;
+      self.postMessage({
+        type: 'boot-progress',
+        loaded,
+        // Encoded Content-Length can be smaller than decoded bytes under transparent compression.
+        total: total > 0 && loaded > total ? 0 : total,
+        phase,
+      });
+    };
+    post('downloading', true);
+
+    const reader = resp.body.getReader();
+    const meteredStream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const { done, value } = await reader.read();
+        if (done) {
+          post('compiling', true);
+          controller.close();
+          return;
+        }
+        if (value) {
+          loaded += value.byteLength;
+          post('downloading');
+          controller.enqueue(value);
+        }
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      },
+    });
+
+    const headers = new Headers(resp.headers);
+    if (!headers.get('Content-Type')?.includes('application/wasm')) {
+      headers.set('Content-Type', 'application/wasm');
+    }
+    const meteredResp = new Response(meteredStream, {
+      status: resp.status,
+      statusText: resp.statusText,
+      headers,
+    });
+    await initWasm({ module_or_path: meteredResp });
+  } catch {
+    await initWasm();
+  }
+}
+
 let session: WasmQuireSession | null = null;
 
 /** Scope ids as the engine's JSON argument; none means the whole book. */
@@ -98,7 +164,7 @@ async function handleCall(
         }
       }),
     );
-    await initWasm();
+    await initWasmWithProgress();
     session = new WasmQuireSession();
     cachedDefaultFonts = [];
     for (const buf of await fontsPromise) {

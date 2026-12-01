@@ -1,8 +1,8 @@
 import { Maximize, MoveHorizontal, Ruler, ZoomIn, ZoomOut } from '@/ui/icons';
-import type { ReactNode } from 'react';
+import { type ReactNode, useRef } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
-import { QButton } from '@/ui';
+import { QButton, useHorizontalScrollEdges } from '@/ui';
 import styles from '@/components/studio.module.css';
 import { type FitZoomState, PX_PER_PT } from './canvasHooks';
 
@@ -21,8 +21,19 @@ export function CanvasPill({
   attrs?: Record<`data-${string}`, string | number>;
   children: ReactNode;
 }) {
+  const pillRef = useRef<HTMLDivElement | null>(null);
+  const { canScrollStart, canScrollEnd } = useHorizontalScrollEdges(pillRef);
   return (
-    <div className={styles.canvasPill} role="group" aria-label={ariaLabel} data-testid={testId} {...attrs}>
+    <div
+      ref={pillRef}
+      className={styles.canvasPill}
+      role="group"
+      aria-label={ariaLabel}
+      data-testid={testId}
+      data-scroll-start={canScrollStart ? '' : undefined}
+      data-scroll-end={canScrollEnd ? '' : undefined}
+      {...attrs}
+    >
       {children}
     </div>
   );
@@ -44,13 +55,14 @@ export function GuidesToggle() {
       variant="ghost"
       size="xs"
       icon={<Ruler />}
+      ariaLabel={t('canvas.guides')}
       title={t('canvas.guidesTip')}
       active={showPrintGuides}
       pressed={showPrintGuides}
       testId="toggle-print-guides"
       onClick={() => setShowPrintGuides(!showPrintGuides)}
     >
-      {t('canvas.guides')}
+      <span className={styles.pillBtnLabel}>{t('canvas.guides')}</span>
     </QButton>
   );
 }

@@ -3,6 +3,7 @@ import type { StoredDraft, StoredDraftMeta } from '@/client/draftStore';
 import type {
   BookDiagnostics,
   BookshelfEntry,
+  BootProgress,
   ChapterPreview,
   ChapterView,
   EditBlockResult,
@@ -70,6 +71,7 @@ export interface PendingImposition {
 
 export interface StudioState {
   ready: boolean;
+  bootProgress: BootProgress | null;
   initError: string | null;
   authRequired: { invalid: boolean } | null;
   serverStopped: boolean;
@@ -397,7 +399,10 @@ export interface StorageLike {
 }
 
 export interface StudioDeps {
-  createClient: (explicitToken?: string) => Promise<QuireClient>;
+  createClient: (
+    explicitToken?: string,
+    onBootProgress?: (progress: BootProgress) => void,
+  ) => Promise<QuireClient>;
   draftStore: DraftStoreBridge;
   localStorage: StorageLike | null;
   sessionStorage: StorageLike | null;

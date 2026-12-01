@@ -207,6 +207,127 @@
   margin-inline: 0 -4px;
 }
 
+/* Compact mobile top banner: full-width body on row 2 so long steps never crush into a narrow
+   column beside Back/Next, while the close button stays inline on row 1. */
+@media (max-width: 720px) {
+  .tourCard[data-placement='banner'] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto auto;
+    align-items: center;
+    gap: 2px 8px;
+    padding: 5px 10px;
+  }
+
+  .tourCard[data-placement='banner'] .tourEyebrow {
+    grid-column: 1;
+    grid-row: 1;
+    order: initial;
+  }
+
+  .tourCard[data-placement='banner'] .tourTitle {
+    grid-column: 2;
+    grid-row: 1;
+    order: initial;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: var(--q-text-sm);
+    line-height: 1.2;
+  }
+
+  .tourCard[data-placement='banner'] .tourClose {
+    grid-column: 3;
+    grid-row: 1;
+    order: initial;
+    justify-self: end;
+    margin: 0;
+  }
+
+  .tourCard[data-placement='banner'] .tourBody {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    order: initial;
+    min-width: 0;
+    font-size: var(--q-text-xs);
+    line-height: 1.3;
+  }
+
+  .tourCard[data-placement='banner'] .tourDoneBadge {
+    grid-column: 1 / 2;
+    grid-row: 3;
+    order: initial;
+    justify-self: start;
+  }
+
+  .tourCard[data-placement='banner'] .tourNav {
+    grid-column: 2 / -1;
+    grid-row: 3;
+    order: initial;
+    justify-self: end;
+    gap: 4px;
+  }
+}
+
+@media (pointer: coarse) {
+  .tourCard[data-placement='banner'] [data-q-slot='button'] {
+    min-height: 30px;
+  }
+}
+
+/* Single-row strip on short landscape phones (e.g. 844x390, 667x375). */
+@media (max-height: 500px) and (min-width: 560px) {
+  .tourCard[data-placement='banner'] {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+  }
+
+  .tourCard[data-placement='banner'] .tourEyebrow {
+    order: 0;
+    flex-shrink: 0;
+  }
+
+  .tourCard[data-placement='banner'] .tourTitle {
+    order: 1;
+    flex-shrink: 0;
+    font-size: var(--q-text-sm);
+    line-height: 1.2;
+  }
+
+  .tourCard[data-placement='banner'] .tourBody {
+    order: 2;
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: var(--q-text-xs);
+    line-height: 1.25;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .tourCard[data-placement='banner'] .tourDoneBadge {
+    order: 3;
+    flex-shrink: 0;
+  }
+
+  .tourCard[data-placement='banner'] .tourNav {
+    order: 4;
+    flex-shrink: 0;
+    gap: 4px;
+  }
+
+  .tourCard[data-placement='banner'] .tourClose {
+    order: 5;
+    flex-shrink: 0;
+    margin: 0;
+  }
+}
+
 /* Arrow pointing directly at the highlighted control (offset set inline via --tour-arrow). */
 .tourCard::before {
   content: '';

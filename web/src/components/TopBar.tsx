@@ -93,7 +93,15 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
           testId="btn-close-book-home"
           onClick={requestCloseProject}
         >
-          {t('app.name')}
+          <img
+            src="/favicon.svg"
+            alt=""
+            width={18}
+            height={18}
+            className={`${styles.brandLogo} ${styles.brandCompactIcon}`}
+            aria-hidden="true"
+          />
+          <span className={styles.brandCompactLabel}>{t('app.name')}</span>
         </QButton>
       )}
       {!bare && (
@@ -180,34 +188,19 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
 }
 
 /**
- * Trailing half of the header row: view switch, theme, Settings and (Native) Quit, plus the
- * busy progress thread along the header's bottom edge.
+ * Canvas view mode switcher (Text, Spread, Sheets). Lives inline in the header row on desktop and
+ * pairs with the workflow tabs on Row 2 on compact phone widths.
  */
-export function TopBarEnd({ bare = false }: { bare?: boolean }) {
+export function CanvasViewSwitch() {
   const { t } = useI18n();
-  const { resolved, toggle } = useTheme();
-  const {
-    canShutdown,
-    hasStructure,
-    canEditText,
-    canvasView,
-    switchCanvasView,
-    setSettingsOpen,
-    setCommandPaletteOpen,
-    shutdownLocalServer,
-    busyLabel,
-  } = useStudioShallow((s) => ({
-    canShutdown: s.runtime?.capabilities.canShutdown ?? false,
+  const { hasStructure, canEditText, canvasView, switchCanvasView } = useStudioShallow((s) => ({
     hasStructure: s.structure !== null,
     canEditText: s.capabilities.can_edit_text,
     canvasView: s.canvasView,
     switchCanvasView: s.switchCanvasView,
-    setSettingsOpen: s.setSettingsOpen,
-    setCommandPaletteOpen: s.setCommandPaletteOpen,
-    shutdownLocalServer: s.shutdownLocalServer,
-    busyLabel: s.busyLabel,
   }));
-  const [quitOpen, setQuitOpen] = useState(false);
+
+  if (!hasStructure) return null;
 
   // Workflow order, matching the ribbon tabs they pair with (Edit, Typeset, Impose).
   const viewOptions = [
@@ -239,20 +232,46 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
   ];
 
   return (
+    <div className={styles.topViewSwitch}>
+      <QSegmentedControl<CanvasViewMode>
+        ariaLabel={t('topbar.canvasViewAria')}
+        value={canvasView}
+        testId="canvas-view-switch"
+        collapseLabels
+        // The store keeps view and ribbon tab coupled (Text -> Edit, Sheets -> Impose,
+        // Spread leaves Impose for Typeset).
+        onChange={switchCanvasView}
+        options={viewOptions}
+      />
+    </div>
+  );
+}
+
+/**
+ * Trailing half of the header row: Search, Theme, Settings and (Native) Quit, plus the
+ * busy progress thread along the header's bottom edge.
+ */
+export function TopBarEnd({ bare = false }: { bare?: boolean }) {
+  const { t } = useI18n();
+  const { resolved, toggle } = useTheme();
+  const {
+    canShutdown,
+    setSettingsOpen,
+    setCommandPaletteOpen,
+    shutdownLocalServer,
+    busyLabel,
+  } = useStudioShallow((s) => ({
+    canShutdown: s.runtime?.capabilities.canShutdown ?? false,
+    setSettingsOpen: s.setSettingsOpen,
+    setCommandPaletteOpen: s.setCommandPaletteOpen,
+    shutdownLocalServer: s.shutdownLocalServer,
+    busyLabel: s.busyLabel,
+  }));
+  const [quitOpen, setQuitOpen] = useState(false);
+
+  return (
     <>
       <div className={`${styles.topGroup} ${styles.topGroupEnd}`}>
-        {!bare && hasStructure && (
-          <QSegmentedControl<CanvasViewMode>
-            ariaLabel={t('topbar.canvasViewAria')}
-            value={canvasView}
-            testId="canvas-view-switch"
-            collapseLabels
-            // The store keeps view and ribbon tab coupled (Text -> Edit, Sheets -> Impose,
-            // Spread leaves Impose for Typeset).
-            onChange={switchCanvasView}
-            options={viewOptions}
-          />
-        )}
         {!bare && (
           <QButton
             variant="ghost"
@@ -269,6 +288,7 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
         <QButton
           variant="ghost"
           size="xs"
+          className={!bare ? styles.phoneHideTheme : undefined}
           icon={resolved === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
           ariaLabel={t('topbar.toggleTheme')}
           title={t('topbar.toggleTheme')}
@@ -346,7 +366,7 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
 /** Header row without ribbon tabs, for screens outside the Studio workspace. */
 export function BareTopBar() {
   return (
-    <header className={styles.topBar} data-testid="top-bar">
+    <header className={styles.topBar} data-testid="top-bar" data-bare="">
       <TopBarStart bare />
       <span className={styles.topSpacer} />
       <TopBarEnd bare />

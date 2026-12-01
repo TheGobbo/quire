@@ -159,6 +159,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
 
     const initialState: StudioState = {
       ready: false,
+      bootProgress: null,
       initError: null,
       authRequired: null,
       serverStopped: false,

@@ -1,5 +1,5 @@
 import { LocalHttpQuireClient } from './httpClient';
-import type { QuireClient } from './types';
+import type { BootProgress, QuireClient } from './types';
 import { APP_VERSION } from './version';
 import { WasmWorkerQuireClient } from './wasmClient';
 
@@ -55,7 +55,10 @@ export function writeStoredAuthToken(token: string | null): void {
  * native server is token-protected, and falls back cleanly to Browser WASM Worker mode on
  * static hosting.
  */
-export async function createQuireClient(explicitToken?: string): Promise<QuireClient> {
+export async function createQuireClient(
+  explicitToken?: string,
+  onBootProgress?: (progress: BootProgress) => void,
+): Promise<QuireClient> {
   const forcedMode = new URLSearchParams(window.location.search).get('runtime');
   const token = explicitToken?.trim() || readStoredAuthToken();
 
@@ -118,7 +121,7 @@ export async function createQuireClient(explicitToken?: string): Promise<QuireCl
     }
   }
 
-  const wasmClient = new WasmWorkerQuireClient();
+  const wasmClient = new WasmWorkerQuireClient(onBootProgress);
   await wasmClient.init();
   return wasmClient;
 }

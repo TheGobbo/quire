@@ -46,6 +46,7 @@
 .paletteItem {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   gap: 2px;
   padding: 8px 10px;
   border-radius: var(--q-radius-sm);
@@ -73,4 +74,16 @@
 .paletteItemHint {
   font-size: var(--q-text-xs);
   color: var(--q-ink-secondary);
+}
+
+@media (pointer: coarse) {
+  .paletteInput {
+    min-height: 42px;
+    font-size: max(16px, var(--q-text-md));
+  }
+
+  .paletteItem {
+    min-height: 44px;
+    justify-content: center;
+  }
 }

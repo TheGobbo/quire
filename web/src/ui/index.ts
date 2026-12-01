@@ -2,7 +2,12 @@ export { initQuireAgentBridge } from './agent';
 export { QButton, type QButtonProps, type QButtonSize, type QButtonVariant } from './QButton';
 export { HoverTipLayer } from './HoverTipLayer';
 export { QUiLabelsProvider, type QUiLabels } from './labels';
-export { scrollElementIntoContainer, useRevealScroll } from './scroll';
+export { clipRectToScrollAncestors, scrollElementIntoContainer, useRevealScroll } from './scroll';
+export {
+  useHorizontalScrollEdges,
+  type HorizontalScrollEdges,
+} from './useHorizontalScrollEdges';
+export { matchesMedia, useMediaQuery } from './useMediaQuery';
 export { useTopLayer } from './topLayer';
 export { QInput, QTextarea, type QInputProps, type QTextareaProps } from './QInput';
 export { QNumberInput, type QNumberInputProps } from './QNumberInput';

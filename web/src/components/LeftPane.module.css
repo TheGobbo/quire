@@ -18,9 +18,17 @@
   border-block-end: 1px solid var(--q-border-subtle);
 }
 
-.leftPaneHeader [data-q-slot='segmented-control'],
-.leftPaneHeader > div {
-  width: 100%;
+.leftPaneHeaderRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.leftPaneHeader [data-q-slot='segmented-control'] {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .leftPaneHeader [role='radio'] {
@@ -259,6 +267,10 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
+
+  .bookFolderBody > [data-q-slot='tree'] {
+    padding-inline: 10px 4px;
+  }
 }
 
 .treeContTag {
@@ -298,4 +310,17 @@
 .treeExcludeBtnActive {
   opacity: 0.95;
   color: var(--q-warn);
+}
+
+@media (pointer: coarse) {
+  .treeExcludeBtn {
+    width: 34px;
+    height: 34px;
+    opacity: 0.85;
+  }
+
+  .bookFolderChevron {
+    width: 34px;
+    height: 34px;
+  }
 }

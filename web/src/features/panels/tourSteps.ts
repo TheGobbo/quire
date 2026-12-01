@@ -44,6 +44,7 @@ export const DIALOG_BODIES: ReadonlySet<MessageKey> = new Set<MessageKey>([
   'tour.step7.bodyMapOpen',
   'tour.step9.bodyOpen',
   'tour.step9.bodyDone',
+  'tour.step9.bodyDoneTouch',
 ]);
 
 /** How long a just-completed step stays still, with its ticks drawn, before the tour moves on. */
@@ -95,6 +96,8 @@ export interface StepFlags extends DomFlags {
   sawInspector: boolean;
   /** Canvas views shown while the views step was showing, this run. */
   seenViews: ReadonlySet<CanvasViewMode>;
+  /** True on coarse touch pointers so tour hints use touch wording instead of mouse/keyboard shortcuts. */
+  coarsePointer?: boolean;
 }
 
 /** Subset of StudioStore fields needed to resolve tour steps and focus context. */
@@ -106,6 +109,7 @@ export type TourStudioSlice = Pick<
   | 'activeSpreadPage'
   | 'smartTypographyCount'
   | 'canvasView'
+  | 'leftPaneOpen'
   | 'rightToolPanel'
   | 'ribbonTab'
   | 'renamedNodeCount'
@@ -182,7 +186,7 @@ export function resolveStep(
       const turned = studio.previewSpreadPage > 1 || studio.activeSpreadPage > 1;
       return {
         title: 'tour.step1.title',
-        body: 'tour.step1.body',
+        body: flags.coarsePointer ? 'tour.step1.bodyTouch' : 'tour.step1.body',
         selectors: ['[data-testid="btn-next-spread"]', '[data-testid="btn-prev-spread"]'],
         done: turned,
         autoAdvance: true,
@@ -239,6 +243,9 @@ export function resolveStep(
       } else if (flags.renameDialogOpen) {
         body = 'tour.step3.bodyDialogOpen';
         selectors = [];
+      } else if (onStructure && !draftSelected && draftId !== null && !studio.leftPaneOpen) {
+        body = 'tour.step3.bodyOpenPane';
+        selectors = ['[data-testid="toggle-left-pane"]'];
       } else if (onStructure && !draftSelected && draftId !== null) {
         body = 'tour.step3.bodySelect';
         selectors = [`[data-testid="tree-node-${draftId}"]`];
@@ -389,7 +396,15 @@ export function resolveStep(
       const paletteOpen = studio.commandPaletteOpen;
       return {
         title: 'tour.step9.title',
-        body: searched ? 'tour.step9.bodyDone' : paletteOpen ? 'tour.step9.bodyOpen' : 'tour.step9.body',
+        body: searched
+          ? flags.coarsePointer
+            ? 'tour.step9.bodyDoneTouch'
+            : 'tour.step9.bodyDone'
+          : paletteOpen
+            ? 'tour.step9.bodyOpen'
+            : flags.coarsePointer
+              ? 'tour.step9.bodyTouch'
+              : 'tour.step9.body',
         selectors: searched
           ? []
           : paletteOpen

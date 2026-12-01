@@ -4,11 +4,14 @@ import {
   decodeOutputSide,
   encodeOutputSide,
   formatPageRuns,
+  nextSinglePage,
   nextSpreadStart,
+  prevSinglePage,
   prevSpreadStart,
   resolveSelectedPages,
   sheetIndexForPage,
   sheetLocationForPage,
+  singlePageSpread,
   spreadCount,
   spreadFor,
   spreadIndex,
@@ -132,5 +135,18 @@ describe('spreadMath', () => {
     expect(formatPageRuns([])).toBe('');
     expect(formatPageRuns([5])).toBe('p. 5');
     expect(formatPageRuns([2, 3, 4, 7, 9, 10])).toBe('pp. 2–4, 7, 9–10');
+  });
+
+  it('computes single-page spread geometry and 1-page stepping in LTR and RTL', () => {
+    expect(singlePageSpread(1, 5, 'ltr')).toEqual({ leftPage: null, rightPage: 1, start: 1, end: 1 });
+    expect(singlePageSpread(2, 5, 'ltr')).toEqual({ leftPage: 2, rightPage: null, start: 2, end: 2 });
+    expect(singlePageSpread(1, 5, 'rtl')).toEqual({ leftPage: 1, rightPage: null, start: 1, end: 1 });
+    expect(singlePageSpread(2, 5, 'rtl')).toEqual({ leftPage: null, rightPage: 2, start: 2, end: 2 });
+    expect(singlePageSpread(0, 0, 'ltr')).toBeNull();
+
+    expect(prevSinglePage(1, 5)).toBeNull();
+    expect(nextSinglePage(1, 5)).toBe(2);
+    expect(prevSinglePage(2, 5)).toBe(1);
+    expect(nextSinglePage(5, 5)).toBeNull();
   });
 });

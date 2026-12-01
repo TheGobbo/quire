@@ -27,6 +27,7 @@ function studio(patch: Partial<TourStudioSlice> = {}): TourStudioSlice {
     activeSpreadPage: 1,
     smartTypographyCount: 0,
     canvasView: 'spread',
+    leftPaneOpen: true,
     rightToolPanel: null,
     ribbonTab: 'impose',
     renamedNodeCount: 0,
@@ -125,5 +126,41 @@ describe('tourSteps', () => {
     );
     expect(searched.done).toBe(true);
     expect(DIALOG_BODIES.has(searched.body)).toBe(true);
+  });
+
+  it('guides the user to open the left pane on Step 3 when it starts closed on narrow screens', () => {
+    const structure = {
+      tree: [{ id: 10, title: 'Chapter III (draft)' }],
+      volumes: [],
+    } as unknown as TourStudioSlice['structure'];
+
+    const closedPane = resolveStep(
+      STEP.structure,
+      studio({ structure, ribbonTab: 'structure', leftPaneOpen: false }),
+      FLAGS,
+    );
+    expect(closedPane.body).toBe('tour.step3.bodyOpenPane');
+    expect(closedPane.selectors).toEqual(['[data-testid="toggle-left-pane"]']);
+
+    const openPane = resolveStep(
+      STEP.structure,
+      studio({ structure, ribbonTab: 'structure', leftPaneOpen: true }),
+      FLAGS,
+    );
+    expect(openPane.body).toBe('tour.step3.bodySelect');
+    expect(openPane.selectors).toEqual(['[data-testid="tree-node-10"]']);
+  });
+
+  it('uses touch-appropriate tour wording on coarse touch pointers', () => {
+    const touchFlags = { ...FLAGS, coarsePointer: true };
+    expect(resolveStep(STEP.turnPage, studio(), touchFlags).body).toBe('tour.step1.bodyTouch');
+    expect(resolveStep(STEP.quickFind, studio(), touchFlags).body).toBe('tour.step9.bodyTouch');
+    const done = resolveStep(
+      STEP.quickFind,
+      studio({ commandPaletteOpen: true, sawCommandPaletteSearch: true }),
+      touchFlags,
+    );
+    expect(done.body).toBe('tour.step9.bodyDoneTouch');
+    expect(DIALOG_BODIES.has(done.body)).toBe(true);
   });
 });

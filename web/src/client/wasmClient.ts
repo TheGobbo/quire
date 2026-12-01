@@ -7,6 +7,7 @@ import {
 import type {
   AssetBinary,
   BookDiagnostics,
+  BootProgress,
   ChapterPreview,
   ChapterView,
   EditBlockResult,
@@ -77,6 +78,11 @@ export class WasmWorkerQuireClient implements QuireClient {
   private seq = 1;
   private pending = new Map<number, PendingCall>();
   private fatalListeners = new Set<(rawError: string) => void>();
+  private onBootProgress?: (progress: BootProgress) => void;
+
+  constructor(onBootProgress?: (progress: BootProgress) => void) {
+    this.onBootProgress = onBootProgress;
+  }
 
   public info: RuntimeInfo = {
     mode: 'browser_wasm',
@@ -122,9 +128,23 @@ export class WasmWorkerQuireClient implements QuireClient {
       type: 'module',
     });
     this.worker.onmessage = (
-      event: MessageEvent<{ id: number; ok: boolean; result?: unknown; error?: string }>,
+      event: MessageEvent<
+        | ({ type: 'boot-progress' } & BootProgress)
+        | { id: number; ok: boolean; result?: unknown; error?: string }
+      >,
     ) => {
-      const { id, ok, result, error } = event.data;
+      const data = event.data;
+      if (data && 'type' in data) {
+        if (data.type === 'boot-progress') {
+          this.onBootProgress?.({
+            loaded: data.loaded,
+            total: data.total,
+            phase: data.phase,
+          });
+        }
+        return;
+      }
+      const { id, ok, result, error } = data;
       const entry = this.pending.get(id);
       if (!entry) return;
       this.pending.delete(id);

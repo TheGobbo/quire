@@ -2,10 +2,9 @@
 
 .studioShell {
   position: fixed;
-  inset: 0;
+  inset: var(--q-tour-dock-top, 0px) 0 0 0;
   display: flex;
   flex-direction: column;
-  height: 100%;
   width: 100%;
   overflow: clip;
   background: var(--q-bg-workbench);
@@ -51,6 +50,16 @@
   justify-content: flex-end;
 }
 
+.topViewSwitch {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+.phoneHideTheme {
+  display: inline-flex;
+}
+
 .topSpacer {
   flex: 1 1 0;
   min-width: 8px;
@@ -83,6 +92,15 @@
   height: 18px;
   flex-shrink: 0;
   border-radius: 4px;
+}
+
+/* Declared after .brandLogo so desktop stays text-only; phone widths reveal the mark instead. */
+.brandCompactIcon {
+  display: none;
+}
+
+.brandCompactLabel {
+  display: inline;
 }
 
 .topGroup > .projectTitle {
@@ -188,11 +206,34 @@
 
 /* Workspace Body (Left Pane + Center Canvas) */
 .workspaceBody {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: clip;
+}
+
+.drawerScrim {
+  position: absolute;
+  inset: 0;
+  z-index: 24;
+  background: var(--q-bg-backdrop);
+  animation: q-fade-in 140ms ease-out;
+}
+
+.leftPaneDrawer {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  z-index: 25;
+  width: min(300px, 84vw);
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  border-inline-end: 1px solid var(--q-border-strong);
+  box-shadow: var(--q-shadow-lg);
+  background: var(--q-bg-chrome);
 }
 
 .mainSplit {
@@ -219,6 +260,13 @@
 @container canvas-area (max-width: 640px) {
   .canvasRow {
     flex-direction: column;
+  }
+}
+
+/* Short landscape viewports (e.g. 844x390): keep docked tool panels side-by-side so they stay above the status bar. */
+@media (max-height: 500px) and (min-width: 560px) {
+  .canvasRow {
+    flex-direction: row;
   }
 }
 
@@ -290,8 +338,53 @@
   display: none;
 }
 
+.canvasPill[data-scroll-start] {
+  --q-pill-fade-start: 16px;
+}
+
+.canvasPill[data-scroll-end] {
+  --q-pill-fade-end: 16px;
+}
+
+.canvasPill:is([data-scroll-start], [data-scroll-end]) {
+  --q-pill-fade-dir: to right;
+  mask-image: linear-gradient(
+    var(--q-pill-fade-dir),
+    transparent,
+    black var(--q-pill-fade-start, 0px),
+    black calc(100% - var(--q-pill-fade-end, 0px)),
+    transparent
+  );
+}
+
+.canvasPill:is([data-scroll-start], [data-scroll-end]):dir(rtl) {
+  --q-pill-fade-dir: to left;
+}
+
+.canvasPill > * {
+  flex-shrink: 0;
+}
+
 .canvasPill > [data-q-slot='button'] {
   border-radius: 999px;
+}
+
+@media (max-width: 430px) {
+  .pillBtnLabel {
+    display: none;
+  }
+
+  .pageIndicator {
+    min-width: 64px;
+  }
+
+  .zoomReadout {
+    min-width: 34px;
+  }
+
+  .pillDivider {
+    margin-inline: 2px;
+  }
 }
 
 .pillDivider {
@@ -311,6 +404,12 @@
   align-items: center;
   padding: 20px 24px;
   gap: 14px;
+}
+
+@media (max-width: 480px) {
+  .canvasStage {
+    padding: 14px 12px;
+  }
 }
 
 /* Welcome / Empty Dropzone */
@@ -487,7 +586,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  flex-wrap: wrap;
+  gap: 10px 14px;
   padding-block: 12px;
   padding-inline: 16px;
   border-radius: var(--q-radius-md);
@@ -514,6 +614,10 @@
   background:
     radial-gradient(70% 60% at 50% 45%, var(--q-stage-glow), transparent 70%),
     var(--q-bg-workbench);
+}
+
+.spreadStage[data-swipe-turn='true'] {
+  touch-action: pan-y pinch-zoom;
 }
 
 .stageMeasure {
@@ -603,12 +707,13 @@
 
 /* Inspector Drawer */
 .inspectorDrawer {
-  height: 260px;
+  height: min(260px, 36%);
+  min-height: min(110px, 30%);
   background: var(--q-bg-surface);
   border-block-start: 1px solid var(--q-border-strong);
   display: flex;
   flex-direction: column;
-  flex-shrink: 0;
+  flex-shrink: 1;
   min-width: 0;
 }
 
@@ -623,14 +728,15 @@
   background: var(--q-bg-chrome);
 }
 
-.inspectorTabsScroll {
+.inspectorHeader > [data-q-slot='tabs-list'] {
   flex: 1 1 auto;
   min-width: 0;
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
 }
 
-.inspectorTabsScroll::-webkit-scrollbar {
+.inspectorHeader > [data-q-slot='tabs-list']::-webkit-scrollbar {
   display: none;
 }
 
@@ -651,7 +757,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   padding: 8px 12px;
   border-radius: var(--q-radius-sm);
   background: var(--q-bg-surface-subtle);
@@ -664,6 +771,12 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+}
+
+@media (max-width: 420px) {
+  .formGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .formRow {
@@ -755,6 +868,10 @@
     row-gap: 0;
     padding-block: 4px 0;
   }
+  .topGroupStart {
+    min-width: 0;
+    max-width: 100%;
+  }
   .topGroup > .projectTitle {
     min-width: 0;
     max-width: 220px;
@@ -776,8 +893,165 @@
     overflow-x: auto;
     overflow-y: hidden;
   }
-  .topGroupEnd {
+  .topViewSwitch {
     margin-inline-start: auto;
+  }
+  .topBar:not(:has(.topViewSwitch)) .topGroupEnd {
+    margin-inline-start: auto;
+  }
+}
+
+/* Compact phone header: 2 rows instead of 3 (3 total with ribbon open, 2 when collapsed).
+   Row 1: brand icon, sidebar, book title, Undo/Redo, Search, Settings (+ Native Quit).
+   Row 2: icon-only inactive workflow tabs + active tab text label paired with Text/Spread/Sheets. */
+@media (max-width: 560px) {
+  .topBar:not([data-bare]) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    align-items: center;
+    gap: 0;
+    padding-block: 3px 0;
+    padding-inline: 0;
+  }
+
+  .topBar:not([data-bare]) .topGroupStart {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+    max-width: 100%;
+    gap: 2px;
+    padding-inline: 6px 2px;
+    padding-block-end: 3px;
+  }
+
+  .topBar:not([data-bare]) .brandCompactIcon {
+    display: block;
+  }
+
+  .topBar:not([data-bare]) .brandCompactLabel {
+    display: none;
+  }
+
+  .topBar:not([data-bare]) .brandButton {
+    padding-inline: 5px;
+    min-width: 30px;
+  }
+
+  .topBar:not([data-bare]) .topGroup > .projectTitle {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
+    font-size: var(--q-text-sm);
+    padding-inline: 2px;
+  }
+
+  .topBar:not([data-bare]) .topGroupEnd {
+    grid-column: 2;
+    grid-row: 1;
+    margin-inline-start: 0;
+    gap: 2px;
+    padding-inline: 2px 6px;
+    padding-block-end: 3px;
+  }
+
+  .topBar:not([data-bare]) .phoneHideTheme {
+    display: none;
+  }
+
+  .topBar:not([data-bare]) > [data-q-slot='tabs-list'] {
+    grid-column: 1;
+    grid-row: 2;
+    order: initial;
+    flex-basis: auto;
+    min-width: 0;
+    margin: 0;
+    padding-block: 2px 0;
+    padding-inline: 6px 2px;
+    gap: 1px;
+    align-self: stretch;
+    align-items: stretch;
+    height: auto;
+    min-height: var(--q-ribbon-tabs-h);
+    border-block-start: 1px solid var(--q-border-subtle);
+  }
+
+  .topBar:not([data-bare]):not(:has(.topViewSwitch)) > [data-q-slot='tabs-list'] {
+    grid-column: 1 / -1;
+    padding-inline: 6px;
+  }
+
+  .topBar:not([data-bare]) > [data-q-slot='tabs-list'] > [data-q-slot='tabs-tab'] {
+    height: auto;
+    min-height: var(--q-ribbon-tabs-h);
+    padding-inline: 6px;
+    font-size: var(--q-text-sm);
+  }
+
+  .topBar:not([data-bare])
+    > [data-q-slot='tabs-list']
+    > [data-q-slot='tabs-tab'][data-has-icon]:not([data-selected]):not([aria-selected='true']) {
+    min-width: 32px;
+    padding-inline: 7px;
+  }
+
+  .topBar:not([data-bare])
+    > [data-q-slot='tabs-list']
+    > [data-q-slot='tabs-tab'][data-has-icon]:not([data-selected]):not([aria-selected='true'])
+    > [data-q-slot='tabs-tab-icon'] {
+    display: inline-flex;
+  }
+
+  .topBar:not([data-bare])
+    > [data-q-slot='tabs-list']
+    > [data-q-slot='tabs-tab'][data-has-icon]:not([data-selected]):not([aria-selected='true'])
+    > [data-q-slot='tabs-tab-label'] {
+    display: none;
+  }
+
+  .topBar:not([data-bare])
+    > [data-q-slot='tabs-list']
+    > [data-q-slot='tabs-tab'][data-selected]::after,
+  .topBar:not([data-bare])
+    > [data-q-slot='tabs-list']
+    > [data-q-slot='tabs-tab'][aria-selected='true']::after {
+    inset-inline: 6px;
+  }
+
+  .topBar:not([data-bare]) .topViewSwitch {
+    grid-column: 2;
+    grid-row: 2;
+    margin-inline-start: 0;
+    justify-content: flex-end;
+    align-self: stretch;
+    padding: 3px 6px 3px 4px;
+    border-block-start: 1px solid var(--q-border-subtle);
+  }
+}
+
+@media (max-width: 560px) and (pointer: coarse) {
+  .topBar:not([data-bare]) .brandButton {
+    min-width: 34px;
+    min-height: 34px;
+    padding-inline: 4px;
+  }
+
+  .topBar:not([data-bare]) .topGroup [data-q-slot='button'] {
+    min-width: 34px;
+    min-height: 34px;
+    padding-inline: 6px;
+  }
+
+  .topBar:not([data-bare])
+    > [data-q-slot='tabs-list']
+    > [data-q-slot='tabs-tab'][data-has-icon]:not([data-selected]):not([aria-selected='true']) {
+    min-width: 32px;
+    padding-inline: 6px;
+  }
+
+  .topBar:not([data-bare]) .topViewSwitch [data-q-slot='segmented-item'] {
+    min-height: 32px;
+    padding-inline: 7px;
   }
 }
 
@@ -846,6 +1120,57 @@
   justify-content: center;
   padding: 24px;
   background: var(--q-bg-workbench);
+}
+
+.bootCardBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.bootProgressWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.bootProgressTrack {
+  position: relative;
+  height: 5px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--q-bg-active);
+  overflow: hidden;
+}
+
+.bootProgressFill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--q-accent-fill);
+  transition: width 120ms ease-out;
+}
+
+.bootProgressIndeterminate {
+  width: 38%;
+  animation: q-boot-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes q-boot-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.bootProgressText {
+  margin: 0;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 .loadingDots {
@@ -1084,8 +1409,9 @@
   align-items: center;
   text-align: center;
   gap: 12px;
-  max-width: 520px;
-  padding: 36px 40px;
+  width: min(520px, 100%);
+  max-width: 100%;
+  padding: clamp(18px, 4vw, 36px) clamp(16px, 4vw, 40px);
   border-radius: var(--q-radius-lg);
   background: var(--q-bg-surface);
   border: 1px solid var(--q-border-subtle);
@@ -1189,7 +1515,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   width: 100%;
 }
 
@@ -1197,6 +1524,12 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
+}
+
+@media (max-width: 600px) {
+  .formGrid3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Itemized Preflight Warning List */
@@ -1400,4 +1733,21 @@
   align-items: flex-end;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+@media (pointer: coarse) {
+  .canvasPill {
+    height: var(--q-canvas-pill-h, 42px);
+    padding-inline: 4px;
+  }
+
+  .ribbonCollapse {
+    width: 28px;
+    height: 24px;
+  }
+
+  /* Matches COARSE_PICKER_ROW_HEIGHT (40px row + 2px margin = 42px) in windowed lists. */
+  .nodePickerRowFixed {
+    height: 40px;
+  }
 }

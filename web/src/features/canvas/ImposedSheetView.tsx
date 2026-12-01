@@ -6,7 +6,14 @@ import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QSegmentedControl } from '@/ui';
 import styles from '@/components/studio.module.css';
-import { STAGE_PAD, fitScale, useElementSize, useFitZoom, usePageTurnKeys } from './canvasHooks';
+import {
+  STAGE_PAD,
+  fitScale,
+  useElementSize,
+  useFitZoom,
+  usePageTurnKeys,
+  useSwipeTurn,
+} from './canvasHooks';
 import { CanvasPill, GuidesToggle, PillDivider, ZoomControls } from './CanvasPill';
 import { useOversizeInfo, useSourceTurnSuggestion } from './OversizeGuidance';
 import { PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
@@ -50,6 +57,7 @@ export function ImposedSheetView() {
   const [dismissedScaleKey, setDismissedScaleKey] = useState<string | null>(null);
   const zoomState = useFitZoom();
   const [stageRef, stage] = useElementSize();
+  const scrollStageRef = useRef<HTMLDivElement | null>(null);
   const { doc, numPages, error: pdfError } = usePdfDocument(imposedOutput?.pdfBytes ?? null);
   const sheetSize = usePdfPageSize(doc) ?? A4_LANDSCAPE_PT;
   const scale = fitScale(stage, sheetSize, STAGE_PAD, zoomState.zoom, zoomState.mode);
@@ -100,6 +108,12 @@ export function ImposedSheetView() {
     [clampedIdx, numPages, setActiveSheetIndex],
   );
   usePageTurnKeys(Boolean(doc) && numPages > 0, 'ltr', goPrev, goNext);
+  useSwipeTurn(scrollStageRef, {
+    enabled: Boolean(doc) && numPages > 1,
+    dir: 'ltr',
+    onPrev: goPrev,
+    onNext: goNext,
+  });
 
   const plan = imposedOutput?.plan ?? diagnostics?.signature_plan ?? null;
 
@@ -232,7 +246,11 @@ export function ImposedSheetView() {
       )}
 
       <div className={styles.stageMeasure} ref={stageRef}>
-        <div className={styles.spreadStage} data-testid="imposed-sheet-stage">
+        <div
+          className={styles.spreadStage}
+          ref={scrollStageRef}
+          data-testid="imposed-sheet-stage"
+        >
           {scale > 0 && (
             <div className={styles.sheetBook}>
               <div
@@ -245,8 +263,8 @@ export function ImposedSheetView() {
                 })}
                 data-testid={`imposed-side-${clampedIdx + 1}`}
                 style={{
-                  width: Math.round(sheetSize.width * scale),
-                  height: Math.round(sheetSize.height * scale),
+                  width: Math.floor(sheetSize.width * scale),
+                  height: Math.floor(sheetSize.height * scale),
                 }}
               >
                 <PdfPageCanvas doc={doc} pageNumber={clampedIdx + 1} scale={scale} fill />

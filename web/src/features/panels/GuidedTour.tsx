@@ -18,7 +18,16 @@ import {
   useStudioSelector,
   useStudioShallow,
 } from '@/state/studioStore';
-import { dialogExitButton, QBadge, QButton, QDialog, useTopLayer } from '@/ui';
+import {
+  clipRectToScrollAncestors,
+  dialogExitButton,
+  QBadge,
+  QButton,
+  QDialog,
+  scrollElementIntoContainer,
+  useMediaQuery,
+  useTopLayer,
+} from '@/ui';
 import styles from './GuidedTour.module.css';
 import {
   DEFAULT_CONFETTI_MAX_DURATION_MS,
@@ -32,6 +41,7 @@ import {
   type DialogBounds,
   needsDialogRightLane,
   type Placement,
+  prefersBannerTour,
   ringAround,
   sameLayout,
   TOUR_RIGHT_LANE,
@@ -70,12 +80,15 @@ function openDialogBounds(target: Element | null): DialogBounds | null {
   const el = topOpenDialog();
   if (!el) return null;
   const rect = el.getBoundingClientRect();
-  const anchor = (
-    target && el.contains(target) ? target : dialogExitButton(el)
-  )?.getBoundingClientRect();
+  const anchorEl = target && el.contains(target) ? target : dialogExitButton(el);
+  const rawAnchor = anchorEl?.getBoundingClientRect();
+  const clippedAnchor =
+    anchorEl && rawAnchor && rawAnchor.width > 0 && rawAnchor.height > 0
+      ? clipRectToScrollAncestors(anchorEl, rawAnchor)
+      : null;
   return {
     rect,
-    anchor: anchor && anchor.width > 0 && anchor.height > 0 ? anchor : null,
+    anchor: clippedAnchor,
   };
 }
 
@@ -89,13 +102,15 @@ function openRibbonPanelBottom(): number | null {
   return null;
 }
 
-function findVisibleTarget(selectors: readonly string[]): { el: Element; rect: DOMRect } | null {
+function findVisibleTarget(
+  selectors: readonly string[],
+): { el: Element; rect: DOMRect; selector: string } | null {
   for (const sel of selectors) {
     if (sel === '__corner__') continue;
     const el = document.querySelector(sel);
     const rect = el?.getBoundingClientRect();
     if (el && rect && rect.width > 0 && rect.height > 0) {
-      return { el, rect };
+      return { el, rect, selector: sel };
     }
   }
   return null;
@@ -278,6 +293,20 @@ function useTourLayout(
             }
             return;
           }
+          if (prefersBannerTour(viewport)) {
+            const next: TourLayout = {
+              ring: null,
+              card: { top: 0, left: 0 },
+              placement: 'banner',
+              arrow: 0,
+              docked: false,
+            };
+            if (!sameLayout(last, next)) {
+              last = next;
+              commitLayout(next);
+            }
+            return;
+          }
           if (last && last.placement !== 'banner') {
             const clamped = clampLayout(last, cardW, floatingHeight.current, viewport);
             if (!sameLayout(last, clamped)) {
@@ -349,6 +378,9 @@ function useTourLayout(
     let lastInfo: Box | null = null;
     let lastFlags: DomFlags | null = null;
     let observedTarget: Element | null = null;
+    // Keyed by matched selector rather than DOM node identity so remounting the same target
+    // (e.g. toggling the docked left pane while scrolled in Text view) never snaps scroll back.
+    let scrolledSelector: string | null = null;
 
     const targetResizeObserver = new ResizeObserver(() => schedule());
 
@@ -356,12 +388,20 @@ function useTourLayout(
       frame = 0;
       const found = findVisibleTarget(selectors);
       const targetEl = found?.el ?? null;
-      const rect = found?.rect ?? null;
       if (targetEl !== observedTarget) {
         if (observedTarget) targetResizeObserver.unobserve(observedTarget);
         if (targetEl) targetResizeObserver.observe(targetEl);
         observedTarget = targetEl;
       }
+      if (found && found.selector !== scrolledSelector) {
+        scrolledSelector = found.selector;
+        scrollElementIntoContainer(found.el, { inline: 'center', block: 'nearest', behavior: 'auto' });
+      }
+      const rawRect = targetEl ? targetEl.getBoundingClientRect() : null;
+      const rect =
+        targetEl && rawRect && rawRect.width > 0 && rawRect.height > 0
+          ? clipRectToScrollAncestors(targetEl, rawRect)
+          : null;
 
       const viewport = { width: window.innerWidth, height: window.innerHeight };
       const card = cardRef.current;
@@ -401,9 +441,14 @@ function useTourLayout(
 
       let nextInfo: Box | null = null;
       if (infoSelector && !dialog) {
-        const infoRect = document.querySelector(infoSelector)?.getBoundingClientRect();
-        if (infoRect && infoRect.width > 0 && infoRect.height > 0) {
-          nextInfo = ringAround(infoRect, viewport);
+        const infoEl = document.querySelector(infoSelector);
+        const infoRect = infoEl?.getBoundingClientRect();
+        const clippedInfo =
+          infoEl && infoRect && infoRect.width > 0 && infoRect.height > 0
+            ? clipRectToScrollAncestors(infoEl, infoRect)
+            : null;
+        if (clippedInfo) {
+          nextInfo = ringAround(clippedInfo, viewport);
         }
       }
       if (!sameBox(lastInfo, nextInfo)) {
@@ -540,6 +585,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
     activeSpreadPage: s.activeSpreadPage,
     smartTypographyCount: s.smartTypographyCount,
     canvasView: s.canvasView,
+    leftPaneOpen: s.leftPaneOpen,
     rightToolPanel: s.rightToolPanel,
     ribbonTab: s.ribbonTab,
     renamedNodeCount: s.renamedNodeCount,
@@ -660,12 +706,14 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
 
   // DOM flags come from the layout observer; `done` never depends on them.
   const [domFlags, setDomFlags] = useState<DomFlags>(NO_DOM_FLAGS);
+  const coarsePointer = useMediaQuery('(pointer: coarse)');
   const resolved = resolveStep(stepIndex, studio, {
     markerRemoved,
     sawImages,
     sawSignaturesMap,
     sawInspector,
     seenViews,
+    coarsePointer,
     ...domFlags,
   });
 
@@ -735,7 +783,13 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
     // Escape closes only the open dialog, never the tour.
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [data-testid="smart-typography-dialog"], [data-testid="find-replace-dialog"], [data-testid="left-pane-drawer"]',
+        )
+      ) {
+        return;
+      }
       const openListbox = Array.from(document.querySelectorAll<HTMLElement>('[role="listbox"]')).some(
         (el) => el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0,
       );
@@ -874,7 +928,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
                   onFinishBurst(Date.now());
                 }
                 setTourStep(null);
-                pushToast('ok', t('tour.done'));
+                pushToast('ok', t(coarsePointer ? 'tour.doneTouch' : 'tour.done'));
               } else {
                 setTourStep(stepIndex + 1);
               }

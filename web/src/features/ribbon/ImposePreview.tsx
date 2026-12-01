@@ -1,4 +1,5 @@
-import { useId } from 'react';
+import { ChevronDown, ChevronUp } from '@/ui/icons';
+import { useId, useState } from 'react';
 import type {
   FeedToken,
   ImpositionFormat,
@@ -12,7 +13,7 @@ import type {
   SheetGeometry,
 } from '@/client/types';
 import { useI18n } from '@/i18n';
-import { QSegmentedControl, QSwitch } from '@/ui';
+import { matchesMedia, QButton, QSegmentedControl, QSwitch, useMediaQuery } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './OptionsDialog.module.css';
 import { SignatureDiagram3D } from './SignatureDiagram3D';
@@ -95,9 +96,23 @@ export function ImposePreview(props: ImposePreviewProps) {
         ? 'balanced'
         : 'fixed';
 
+  const narrowPreview = useMediaQuery('(max-width: 900px)');
+  const [collapsed, setCollapsed] = useState(() => matchesMedia('(max-height: 500px)'));
+  const isCollapsed = narrowPreview && collapsed;
+
   return (
-    <div className={styles.bookOptPreviewPane} data-testid="impose-options-preview" data-agent-watch="">
+    <div
+      className={styles.bookOptPreviewPane}
+      data-testid="impose-options-preview"
+      data-collapsed={isCollapsed ? 'true' : undefined}
+      data-agent-watch=""
+    >
       <div className={styles.bookOptPreviewHeader}>
+        {narrowPreview && (
+          <span className={styles.bookOptPreviewTitle}>
+            <span className={styles.bookOptPreviewLabel}>{t('bookOpt.livePreview')}</span>
+          </span>
+        )}
         <QSegmentedControl<ImposePreviewTab>
           ariaLabel={t('impose.preview.tabsLabel')}
           value={tab}
@@ -109,13 +124,26 @@ export function ImposePreview(props: ImposePreviewProps) {
             { value: 'duplex', label: t('impose.preview.tabDuplex'), testId: 'impose-preview-duplex' },
           ]}
         />
-        {tab !== 'signatures' && (
+        {tab !== 'signatures' && !isCollapsed && (
           <QSwitch
             label={t('impose.preview.guides')}
             title={t('impose.preview.guidesHint')}
             checked={props.showGuides}
             testId="toggle-print-guides-dialog"
             onChange={props.onShowGuidesChange}
+          />
+        )}
+        {narrowPreview && (
+          <QButton
+            variant="ghost"
+            size="xs"
+            icon={isCollapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+            ariaLabel={isCollapsed ? t('bookOpt.showPreview') : t('bookOpt.hidePreview')}
+            title={isCollapsed ? t('bookOpt.showPreview') : t('bookOpt.hidePreview')}
+            pressed={!isCollapsed}
+            testId="btn-toggle-options-preview"
+            className={styles.bookOptPreviewToggle}
+            onClick={() => setCollapsed((v) => !v)}
           />
         )}
       </div>
@@ -226,7 +254,7 @@ export function ImposePreview(props: ImposePreviewProps) {
         </div>
       )}
 
-      <div className={studioStyles.bookOptChips}>
+      <div className={studioStyles.bookOptChips} data-q-preview-chips="">
         <span className={styles.bookOptChip}>{formatLabel}</span>
         <span className={styles.bookOptChip}>
           {imp.page_direction === 'rtl' ? t('impose.preview.rtl') : t('impose.preview.ltr')}

@@ -316,29 +316,31 @@ export function InspectorDrawer() {
     >
       <QTabs<InspectorTabId> value={effectiveInspectorTab} onChange={setInspectorTab}>
         <div className={styles.inspectorHeader}>
-          <div className={styles.inspectorTabsScroll}>
-            <QTabsList compact ariaLabel={t('status.inspectorToggle')}>
-              {canTypeset && (
-                <>
-                  <QTabsTab value="trailing" testId="inspector-tab-trailing">
-                    {t('inspector.tab.trailing')} ({shortTrailing.length})
-                  </QTabsTab>
-                  <QTabsTab value="widows" testId="inspector-tab-widows">
-                    {t('inspector.tab.widows')} ({widows.length})
-                  </QTabsTab>
-                  <QTabsTab value="images" testId="inspector-tab-images">
-                    {t('inspector.tab.images')} ({imageWarnings.length})
-                  </QTabsTab>
-                  <QTabsTab value="overrides" testId="inspector-tab-overrides">
-                    {t('inspector.tab.overrides')} ({overrideCount})
-                  </QTabsTab>
-                </>
-              )}
-              <QTabsTab value="warnings" testId="inspector-tab-warnings">
-                {t('inspector.tab.warnings')} ({allWarnings.length})
-              </QTabsTab>
-            </QTabsList>
-          </div>
+          <QTabsList
+            compact
+            ariaLabel={t('status.inspectorToggle')}
+            scrollKey={`${canTypeset}:${shortTrailing.length}:${widows.length}:${imageWarnings.length}:${overrideCount}:${allWarnings.length}`}
+          >
+            {canTypeset && (
+              <>
+                <QTabsTab value="trailing" testId="inspector-tab-trailing">
+                  {t('inspector.tab.trailing')} ({shortTrailing.length})
+                </QTabsTab>
+                <QTabsTab value="widows" testId="inspector-tab-widows">
+                  {t('inspector.tab.widows')} ({widows.length})
+                </QTabsTab>
+                <QTabsTab value="images" testId="inspector-tab-images">
+                  {t('inspector.tab.images')} ({imageWarnings.length})
+                </QTabsTab>
+                <QTabsTab value="overrides" testId="inspector-tab-overrides">
+                  {t('inspector.tab.overrides')} ({overrideCount})
+                </QTabsTab>
+              </>
+            )}
+            <QTabsTab value="warnings" testId="inspector-tab-warnings">
+              {t('inspector.tab.warnings')} ({allWarnings.length})
+            </QTabsTab>
+          </QTabsList>
 
           <QButton
             variant="ghost"

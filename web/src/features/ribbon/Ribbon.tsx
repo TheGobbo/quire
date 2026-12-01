@@ -1,22 +1,22 @@
-import { useRef } from 'react';
-import { TopBarEnd, TopBarStart } from '@/components/TopBar';
+import { type ReactNode, useRef } from 'react';
+import { CanvasViewSwitch, TopBarEnd, TopBarStart } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
 import { type MessageKey, useI18n } from '@/i18n';
 import { type RibbonTabId, useStudioShallow } from '@/state/studioStore';
-import { ChevronUp } from '@/ui/icons';
-import { QTabs, QTabsList, QTabsPanel, QTabsTab } from '@/ui';
+import { ChevronUp, FolderOpen, FolderTree, Pencil, Printer, Type } from '@/ui/icons';
+import { QTabs, QTabsList, QTabsPanel, QTabsTab, useMediaQuery } from '@/ui';
 import { EditTab } from './EditTab';
 import { FileTab } from './FileTab';
 import { ImpositionTab } from './ImpositionTab';
 import { StructureTab } from './StructureTab';
 import { TypesetTab } from './TypesetTab';
 
-const TABS: { id: RibbonTabId; label: MessageKey }[] = [
-  { id: 'file', label: 'ribbon.tab.file' },
-  { id: 'structure', label: 'ribbon.tab.structure' },
-  { id: 'edit', label: 'ribbon.tab.edit' },
-  { id: 'typeset', label: 'ribbon.tab.typeset' },
-  { id: 'impose', label: 'ribbon.tab.impose' },
+const TABS: { id: RibbonTabId; label: MessageKey; icon: ReactNode }[] = [
+  { id: 'file', label: 'ribbon.tab.file', icon: <FolderOpen size={15} /> },
+  { id: 'structure', label: 'ribbon.tab.structure', icon: <FolderTree size={15} /> },
+  { id: 'edit', label: 'ribbon.tab.edit', icon: <Pencil size={15} /> },
+  { id: 'typeset', label: 'ribbon.tab.typeset', icon: <Type size={15} /> },
+  { id: 'impose', label: 'ribbon.tab.impose', icon: <Printer size={15} /> },
 ];
 
 /**
@@ -43,6 +43,7 @@ export function Ribbon() {
   // True when the first click of the current gesture expanded the ribbon, so the double-click
   // that completes the same gesture must not fold it again.
   const gestureExpanded = useRef(false);
+  const compactTabs = useMediaQuery('(max-width: 560px)');
 
   return (
     <QTabs<RibbonTabId>
@@ -57,7 +58,7 @@ export function Ribbon() {
         data-ribbon-collapsed={ribbonCollapsed ? '' : undefined}
       >
         <TopBarStart />
-        <QTabsList ariaLabel={t('ribbon.tabsAria')}>
+        <QTabsList ariaLabel={t('ribbon.tabsAria')} scrollKey={`${compactTabs}:${hasStructure}`}>
           {TABS.map((tab) => {
             // Without a book only File has anything to act on.
             const noBook = !hasStructure && tab.id !== 'file';
@@ -68,20 +69,29 @@ export function Ribbon() {
                 (tab.id === 'typeset' && !capabilities.can_typeset) ||
                 (tab.id === 'impose' && !capabilities.can_impose));
             const disabled = noBook || capabilityDisabled;
+            const labelText = t(tab.label);
             return (
               <QTabsTab
                 key={tab.id}
                 value={tab.id}
+                icon={tab.icon}
+                ariaLabel={labelText}
                 disabled={disabled}
                 testId={`ribbon-tab-${tab.id}`}
                 title={
                   noBook
-                    ? undefined
+                    ? compactTabs
+                      ? labelText
+                      : undefined
                     : capabilityDisabled
                       ? tab.id === 'impose'
-                        ? undefined
+                        ? compactTabs
+                          ? labelText
+                          : undefined
                         : t('ribbon.pdfOnlyEpub')
-                      : t('ribbon.toggleHint')
+                      : compactTabs
+                        ? labelText
+                        : t('ribbon.toggleHint')
                 }
                 onClick={(clickCount) => {
                   if (disabled || clickCount > 1) return;
@@ -97,12 +107,13 @@ export function Ribbon() {
                   setRibbonCollapsed(!ribbonCollapsed);
                 }}
               >
-                {t(tab.label)}
+                {labelText}
               </QTabsTab>
             );
           })}
         </QTabsList>
         <span className={styles.topSpacer} />
+        <CanvasViewSwitch />
         <TopBarEnd />
       </header>
 

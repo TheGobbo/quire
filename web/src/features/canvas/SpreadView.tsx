@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Play, Printer, Sparkles, X } from '@/ui/icons';
+import { BookOpen, ChevronLeft, ChevronRight, FileText, Play, Printer, Sparkles, X } from '@/ui/icons';
 import {
   type ReactNode,
   type UIEvent,
@@ -19,18 +19,24 @@ import studioStyles from '@/components/studio.module.css';
 import styles from './SpreadView.module.css';
 import {
   type FitZoomState,
+  SINGLE_PAGE_MAX_STAGE_WIDTH,
   STAGE_PAD,
+  STAGE_PAD_COMPACT,
   fitScale,
   svgPageSize,
   useElementSize,
   useFitZoom,
   usePageTurnKeys,
+  useSwipeTurn,
 } from './canvasHooks';
 import { CanvasPill, PillDivider, ZoomControls } from './CanvasPill';
 import { PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
 import {
+  nextSinglePage,
   nextSpreadStart,
+  prevSinglePage,
   prevSpreadStart,
+  singlePageSpread,
   spreadCount,
   spreadFor,
   spreadIndex,
@@ -46,6 +52,8 @@ interface SpreadBookProps {
   numPages: number;
   page: number;
   dir: PageDirection;
+  /** Render a single fitted page (1-up) instead of a facing pair (2-up). */
+  singlePage?: boolean;
   pageSizePt: { width: number; height: number };
   /** CSS px per pt, already fitted to the stage. */
   scale: number;
@@ -58,6 +66,9 @@ interface SpreadBookProps {
   renderEmptySlot?: (side: 'left' | 'right', width: number, height: number) => ReactNode;
   /** Double-clicking a page opens its chapter in Text view. */
   onPageDoubleClick?: (page: number) => void;
+  /** Touch swipe page-turn callbacks. */
+  onPrev?: () => void;
+  onNext?: () => void;
   /** Receives the scroll box the spread is fitted to (it shrinks when a banner sits above it). */
   measureRef?: (el: HTMLElement | null) => void;
   /** Quiet note laid over a page that prints empty (e.g. an intentional blank verso). Not printed. */
@@ -96,6 +107,7 @@ function SpreadBook({
   numPages,
   page,
   dir,
+  singlePage = false,
   pageSizePt,
   scale,
   stageWidth,
@@ -103,6 +115,8 @@ function SpreadBook({
   renderPage,
   renderEmptySlot,
   onPageDoubleClick,
+  onPrev,
+  onNext,
   captionFor,
   measureRef,
 }: SpreadBookProps) {
@@ -114,7 +128,14 @@ function SpreadBook({
     },
     [measureRef],
   );
-  const spread = spreadFor(page, numPages, dir);
+  const noop = useCallback(() => {}, []);
+  useSwipeTurn(stageRef, {
+    enabled: numPages > 1 && Boolean(onPrev || onNext),
+    dir,
+    onPrev: onPrev ?? noop,
+    onNext: onNext ?? noop,
+  });
+  const spread = singlePage ? singlePageSpread(page, numPages, dir) : spreadFor(page, numPages, dir);
   const pw = Math.round(pageSizePt.width * scale);
   const ph = Math.round(pageSizePt.height * scale);
   const spreadStartVal = spread?.start ?? 1;
@@ -127,18 +148,19 @@ function SpreadBook({
     spread?.rightPage !== null && spread?.rightPage !== undefined && (!isPageLoaded || isPageLoaded(spread.rightPage))
       ? spread.rightPage
       : null;
-  const solo = effectiveLeft === null || effectiveRight === null;
-  const leftEmpty = effectiveLeft === null ? (renderEmptySlot?.('left', pw, ph) ?? null) : null;
-  const rightEmpty = effectiveRight === null ? (renderEmptySlot?.('right', pw, ph) ?? null) : null;
+  const solo = singlePage || effectiveLeft === null || effectiveRight === null;
+  const leftEmpty = !singlePage && effectiveLeft === null ? (renderEmptySlot?.('left', pw, ph) ?? null) : null;
+  const rightEmpty = !singlePage && effectiveRight === null ? (renderEmptySlot?.('right', pw, ph) ?? null) : null;
   const leftBlank = effectiveLeft === null && !leftEmpty;
   const rightBlank = effectiveRight === null && !rightEmpty;
   // fitScale rounds to 0.01 px/pt, so a spread fitted to the stage width can overshoot it by
   // up to 1% of a page width (plus pixel rounding); only a real overflow collapses the spacer.
   const fitSlack = pageSizePt.width * 0.01 + 2;
   const collapseSpacer =
-    leftBlank !== rightBlank &&
-    stageWidth > 0 &&
-    pw * 2 + STAGE_PAD.inline * 2 > stageWidth + fitSlack;
+    singlePage ||
+    (leftBlank !== rightBlank &&
+      stageWidth > 0 &&
+      pw * 2 + STAGE_PAD.inline * 2 > stageWidth + fitSlack);
 
   // A page turn starts at the top of the new spread, centred when it is wider than the stage.
   // A zoom step keeps the point the reader was looking at, or centres a newly overflowing spread.
@@ -201,6 +223,7 @@ function SpreadBook({
             className={styles.spreadContainer}
             style={{ width: collapseSpacer ? pw : pw * 2, height: ph }}
             data-testid="spread-book"
+            data-layout-mode={singlePage ? 'single' : 'spread'}
           >
             {!(collapseSpacer && leftBlank) && slot('left', effectiveLeft)}
             {!(collapseSpacer && rightBlank) && slot('right', effectiveRight)}
@@ -218,6 +241,7 @@ function SpreadIndicator({
   page,
   numPages,
   dir,
+  singlePage = false,
   visibleMin,
   visibleMax,
   estimated,
@@ -225,13 +249,14 @@ function SpreadIndicator({
   page: number;
   numPages: number;
   dir: PageDirection;
+  singlePage?: boolean;
   visibleMin?: number;
   visibleMax?: number;
   /** `numPages` is the core's page estimate, not a typeset count. */
   estimated?: boolean;
 }) {
   const { t } = useI18n();
-  const spread = spreadFor(page, numPages, dir);
+  const spread = singlePage ? singlePageSpread(page, numPages, dir) : spreadFor(page, numPages, dir);
   if (!spread) {
     return <span className={studioStyles.pageIndicator}>—</span>;
   }
@@ -244,10 +269,14 @@ function SpreadIndicator({
     <span
       className={studioStyles.pageIndicator}
       data-testid="spread-indicator"
-      data-q-tip={t('canvas.spreadOf', {
-        index: spreadIndex(page, numPages),
-        count: spreadCount(numPages),
-      })}
+      data-q-tip={
+        singlePage
+          ? t('canvas.spreadPage', { page: safeStart, total })
+          : t('canvas.spreadOf', {
+              index: spreadIndex(page, numPages),
+              count: spreadCount(numPages),
+            })
+      }
     >
       {safeStart === safeEnd
         ? t('canvas.spreadPage', { page: safeStart, total })
@@ -261,6 +290,7 @@ function SpreadPager({
   page,
   numPages,
   dir,
+  singlePage = false,
   visibleMin,
   visibleMax,
   estimated,
@@ -272,6 +302,7 @@ function SpreadPager({
   page: number;
   numPages: number;
   dir: PageDirection;
+  singlePage?: boolean;
   visibleMin?: number;
   visibleMax?: number;
   estimated?: boolean;
@@ -281,8 +312,10 @@ function SpreadPager({
   onNext: () => void;
 }) {
   const { t } = useI18n();
-  const prevAllowed = canPrev ?? prevSpreadStart(page, numPages) !== null;
-  const nextAllowed = canNext ?? nextSpreadStart(page, numPages) !== null;
+  const prevAllowed =
+    canPrev ?? (singlePage ? prevSinglePage(page, numPages) !== null : prevSpreadStart(page, numPages) !== null);
+  const nextAllowed =
+    canNext ?? (singlePage ? nextSinglePage(page, numPages) !== null : nextSpreadStart(page, numPages) !== null);
   return (
     <>
       <QButton
@@ -299,6 +332,7 @@ function SpreadPager({
         page={page}
         numPages={numPages}
         dir={dir}
+        singlePage={singlePage}
         visibleMin={visibleMin}
         visibleMax={visibleMax}
         estimated={estimated}
@@ -415,15 +449,54 @@ function TestPrintDialog({
 }
 
 /**
- * Measures the canvas stage and returns [ref, on-screen scale, zoom relative to the spread fit]
- * for a two-page spread.
+ * Measures the canvas stage and returns fitted scale, zoom relative to fit, stage width, and
+ * whether the stage is in single-page (1-up) mode. Stages at or below `SINGLE_PAGE_MAX_STAGE_WIDTH`
+ * default to 1-up so mobile pages stay full-width and legible unless the reader switches to 2-up.
  */
-function useSpreadScale(pageSizePt: { width: number; height: number }, zoomState: FitZoomState) {
+function useSpreadScale(
+  pageSizePt: { width: number; height: number },
+  zoomState: FitZoomState,
+  layoutOverride: 'single' | 'spread' | null,
+) {
   const [ref, stage] = useElementSize();
-  const content = { width: pageSizePt.width * 2, height: pageSizePt.height };
-  const scale = fitScale(stage, content, STAGE_PAD, zoomState.zoom, zoomState.mode);
-  const base = fitScale(stage, content, STAGE_PAD, 1, 'spread');
-  return [ref, scale, base > 0 ? scale / base : 1, stage.width] as const;
+  const autoSingle = stage.width > 0 && stage.width <= SINGLE_PAGE_MAX_STAGE_WIDTH;
+  const singlePage = layoutOverride ? layoutOverride === 'single' : autoSingle;
+  const pad = autoSingle ? STAGE_PAD_COMPACT : STAGE_PAD;
+  const content = {
+    width: singlePage ? pageSizePt.width : pageSizePt.width * 2,
+    height: pageSizePt.height,
+  };
+  const scale = fitScale(stage, content, pad, zoomState.zoom, zoomState.mode);
+  const base = fitScale(stage, content, pad, 1, 'spread');
+  return [ref, scale, base > 0 ? scale / base : 1, stage.width, singlePage] as const;
+}
+
+function SpreadLayoutToggle({
+  stageWidth,
+  singlePage,
+  hasOverride,
+  onToggle,
+}: {
+  stageWidth: number;
+  singlePage: boolean;
+  hasOverride: boolean;
+  onToggle: () => void;
+}) {
+  const { t } = useI18n();
+  if (!hasOverride && (stageWidth <= 0 || stageWidth > 900)) return null;
+  const label = singlePage ? t('canvas.switchToTwoPage') : t('canvas.switchToSinglePage');
+  return (
+    <QButton
+      variant="ghost"
+      size="xs"
+      icon={singlePage ? <BookOpen size={13} /> : <FileText size={13} />}
+      ariaLabel={label}
+      title={label}
+      pressed={singlePage}
+      testId="toggle-spread-layout"
+      onClick={onToggle}
+    />
+  );
 }
 
 export function SpreadView() {
@@ -476,15 +549,22 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
     setPageDesignTarget,
   } = useStudio();
   const [testPrintOpen, setTestPrintOpen] = useState(false);
+  const [layoutOverride, setLayoutOverride] = useState<'single' | 'spread' | null>(null);
   const zoomState = useFitZoom();
   const pageSize = usePdfPageSize(doc) ?? A5_PT;
-  const [measureRef, scale, relative, stageWidth] = useSpreadScale(pageSize, zoomState);
+  const [measureRef, scale, relative, stageWidth, singlePage] = useSpreadScale(
+    pageSize,
+    zoomState,
+    layoutOverride,
+  );
   const dir: PageDirection = volumeSettings?.layout.page_direction ?? 'ltr';
   const blankVersoSet = useMemo(
     () => new Set(diagnostics?.blank_verso_pages ?? []),
     [diagnostics?.blank_verso_pages],
   );
-  const spread = spreadFor(activeSpreadPage, numPages, dir);
+  const spread = singlePage
+    ? singlePageSpread(activeSpreadPage, numPages, dir)
+    : spreadFor(activeSpreadPage, numPages, dir);
   const visibleSpecialPage = useMemo(() => {
     const specials = diagnostics?.special_pages ?? [];
     if (specials.length === 0 || !spread) return null;
@@ -494,13 +574,17 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
   }, [diagnostics?.special_pages, spread]);
 
   const goPrev = useCallback(() => {
-    const target = prevSpreadStart(activeSpreadPage, numPages);
+    const target = singlePage
+      ? prevSinglePage(activeSpreadPage, numPages)
+      : prevSpreadStart(activeSpreadPage, numPages);
     if (target !== null) setActiveSpreadPage(target);
-  }, [activeSpreadPage, numPages, setActiveSpreadPage]);
+  }, [singlePage, activeSpreadPage, numPages, setActiveSpreadPage]);
   const goNext = useCallback(() => {
-    const target = nextSpreadStart(activeSpreadPage, numPages);
+    const target = singlePage
+      ? nextSinglePage(activeSpreadPage, numPages)
+      : nextSpreadStart(activeSpreadPage, numPages);
     if (target !== null) setActiveSpreadPage(target);
-  }, [activeSpreadPage, numPages, setActiveSpreadPage]);
+  }, [singlePage, activeSpreadPage, numPages, setActiveSpreadPage]);
   usePageTurnKeys(true, dir, goPrev, goNext);
 
   return (
@@ -512,9 +596,12 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
         numPages={numPages}
         page={activeSpreadPage}
         dir={dir}
+        singlePage={singlePage}
         pageSizePt={pageSize}
         scale={scale}
         stageWidth={stageWidth}
+        onPrev={goPrev}
+        onNext={goNext}
         onPageDoubleClick={isPdfProject ? undefined : (p) => void jumpToPageChapter(p)}
         captionFor={(p) => (blankVersoSet.has(p) ? t('canvas.blankVerso') : null)}
         renderPage={(p, s) => (
@@ -539,8 +626,15 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
           page={activeSpreadPage}
           numPages={numPages}
           dir={dir}
+          singlePage={singlePage}
           onPrev={goPrev}
           onNext={goNext}
+        />
+        <SpreadLayoutToggle
+          stageWidth={stageWidth}
+          singlePage={singlePage}
+          hasOverride={layoutOverride !== null}
+          onToggle={() => setLayoutOverride(singlePage ? 'spread' : 'single')}
         />
         <PillDivider />
         <ZoomControls
@@ -557,6 +651,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
               variant="secondary"
               size="xs"
               icon={<Sparkles size={12} />}
+              ariaLabel={t('canvas.customizePage')}
               title={t('canvas.customizePageTip')}
               testId="btn-customize-special-page"
               onClick={() => {
@@ -576,7 +671,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
                 }
               }}
             >
-              {t('canvas.customizePage')}
+              <span className={studioStyles.pillBtnLabel}>{t('canvas.customizePage')}</span>
             </QButton>
             <PillDivider />
           </>
@@ -585,11 +680,12 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
           variant="ghost"
           size="xs"
           icon={<Printer size={13} />}
+          ariaLabel={t('canvas.testPrintBtn')}
           title={t('canvas.testPrintTip')}
           testId="btn-open-test-print"
           onClick={() => setTestPrintOpen(true)}
         >
-          {t('canvas.testPrintBtn')}
+          <span className={studioStyles.pillBtnLabel}>{t('canvas.testPrintBtn')}</span>
         </QButton>
       </CanvasPill>
       <TestPrintDialog
@@ -624,6 +720,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     memoryProfile,
   } = useStudio();
   const [testPrintOpen, setTestPrintOpen] = useState(false);
+  const [layoutOverride, setLayoutOverride] = useState<'single' | 'spread' | null>(null);
   const [dismissedExcludedNodeId, setDismissedExcludedNodeId] = useState<number | null>(null);
   const selectedSummary = useMemo(
     () => (structure && selectedNodeId !== null ? findNodeSummary(structure.tree, selectedNodeId) : null),
@@ -652,10 +749,16 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     (layout
       ? { width: (layout.trim_width_mm * 72) / 25.4, height: (layout.trim_height_mm * 72) / 25.4 }
       : A5_PT);
-  const [measureRef, scale, relative, stageWidth] = useSpreadScale(pageSize, zoomState);
+  const [measureRef, scale, relative, stageWidth, singlePage] = useSpreadScale(
+    pageSize,
+    zoomState,
+    layoutOverride,
+  );
   const dir: PageDirection = layout?.page_direction ?? 'ltr';
   const clampedAbsPage = Math.max(shownStart, Math.min(Math.max(shownStart, shownEnd), previewSpreadPage));
-  const spread = spreadFor(clampedAbsPage, totalChapterPages, dir);
+  const spread = singlePage
+    ? singlePageSpread(clampedAbsPage, totalChapterPages, dir)
+    : spreadFor(clampedAbsPage, totalChapterPages, dir);
 
   const hasMoreAfterWindow =
     chapterPreview !== null && shownEnd < totalChapterPages;
@@ -668,8 +771,11 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     spread !== null && hasMoreAfterWindow && spread.end > shownEnd;
   const atWindowEnd =
     numPages > 0 &&
-    (spreadHasUnloadedNext || nextSpreadStart(clampedAbsPage, shownEnd) === null);
-  const showEndCard = atWindowEnd && (hasMoreAfterWindow || hasPrevWindow);
+    (spreadHasUnloadedNext ||
+      (singlePage
+        ? nextSinglePage(clampedAbsPage, shownEnd) === null
+        : nextSpreadStart(clampedAbsPage, shownEnd) === null));
+  const showEndCard = !singlePage && atWindowEnd && (hasMoreAfterWindow || hasPrevWindow);
 
   const remainingPages = Math.max(0, totalChapterPages - shownEnd);
   const nextBatch = Math.min(windowSize, remainingPages);
@@ -683,9 +789,9 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     const overlap = Math.max(0, firstUnloaded - nextSpread);
     void loadPreviewWindow(nextOffset, {
       maxPages: windowSize + overlap,
-      targetSpreadPage: nextSpread,
+      targetSpreadPage: singlePage ? firstUnloaded : nextSpread,
     });
-  }, [shownEnd, totalChapterPages, windowSize, loadPreviewWindow]);
+  }, [shownEnd, totalChapterPages, windowSize, singlePage, loadPreviewWindow]);
 
   const loadPrevWindow = useCallback(
     (targetPage?: number) => {
@@ -700,21 +806,33 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
   );
 
   const goPrev = useCallback(() => {
-    const target = prevSpreadStart(clampedAbsPage, totalChapterPages);
+    const target = singlePage
+      ? prevSinglePage(clampedAbsPage, totalChapterPages)
+      : prevSpreadStart(clampedAbsPage, totalChapterPages);
     if (target === null) return;
     if (target >= shownStart) {
       setPreviewSpreadPage(target);
     } else if (hasPrevWindow) {
       loadPrevWindow(target);
     }
-  }, [clampedAbsPage, totalChapterPages, shownStart, hasPrevWindow, setPreviewSpreadPage, loadPrevWindow]);
+  }, [
+    singlePage,
+    clampedAbsPage,
+    totalChapterPages,
+    shownStart,
+    hasPrevWindow,
+    setPreviewSpreadPage,
+    loadPrevWindow,
+  ]);
 
   const goNext = useCallback(() => {
     if (spreadHasUnloadedNext) {
       loadNextWindow();
       return;
     }
-    const target = nextSpreadStart(clampedAbsPage, totalChapterPages);
+    const target = singlePage
+      ? nextSinglePage(clampedAbsPage, totalChapterPages)
+      : nextSpreadStart(clampedAbsPage, totalChapterPages);
     if (target === null) return;
     if (target <= shownEnd) {
       setPreviewSpreadPage(target);
@@ -722,6 +840,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
       loadNextWindow();
     }
   }, [
+    singlePage,
     spreadHasUnloadedNext,
     clampedAbsPage,
     totalChapterPages,
@@ -815,10 +934,13 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           numPages={totalChapterPages}
           page={clampedAbsPage}
           dir={dir}
+          singlePage={singlePage}
           pageSizePt={pageSize}
           scale={scale}
           stageWidth={stageWidth}
           isPageLoaded={isLoaded}
+          onPrev={goPrev}
+          onNext={goNext}
           onPageDoubleClick={
             isContainerDividerPreview && selectedSummary
               ? () =>
@@ -932,12 +1054,20 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           page={clampedAbsPage}
           numPages={totalChapterPages}
           dir={dir}
+          singlePage={singlePage}
           visibleMin={shownStart}
           visibleMax={shownEnd}
           estimated={totalPagesEstimated}
-          canPrev={prevSpreadStart(clampedAbsPage, totalChapterPages) !== null}
+          canPrev={
+            singlePage
+              ? prevSinglePage(clampedAbsPage, totalChapterPages) !== null
+              : prevSpreadStart(clampedAbsPage, totalChapterPages) !== null
+          }
           canNext={
-            spreadHasUnloadedNext || nextSpreadStart(clampedAbsPage, totalChapterPages) !== null
+            spreadHasUnloadedNext ||
+            (singlePage
+              ? nextSinglePage(clampedAbsPage, totalChapterPages) !== null
+              : nextSpreadStart(clampedAbsPage, totalChapterPages) !== null)
           }
           onPrev={goPrev}
           onNext={goNext}
@@ -953,6 +1083,12 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
             {t('canvas.previewNextWindowShort', { count: nextBatch })}
           </QButton>
         )}
+        <SpreadLayoutToggle
+          stageWidth={stageWidth}
+          singlePage={singlePage}
+          hasOverride={layoutOverride !== null}
+          onToggle={() => setLayoutOverride(singlePage ? 'spread' : 'single')}
+        />
         <PillDivider />
         <ZoomControls
           zoomState={zoomState}
@@ -968,11 +1104,12 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
               variant="ghost"
               size="xs"
               icon={<Printer size={13} />}
+              ariaLabel={t('canvas.testPrintBtn')}
               title={t('canvas.testPrintTip')}
               testId="btn-open-test-print"
               onClick={() => setTestPrintOpen(true)}
             >
-              {t('canvas.testPrintBtn')}
+              <span className={studioStyles.pillBtnLabel}>{t('canvas.testPrintBtn')}</span>
             </QButton>
           </>
         )}

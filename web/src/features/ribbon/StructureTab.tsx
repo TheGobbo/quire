@@ -22,6 +22,7 @@ import {
   QToolbarGroup,
   QToolbarSeparator,
   QWindowedList,
+  useMediaQuery,
 } from '@/ui';
 import styles from '@/components/studio.module.css';
 
@@ -46,11 +47,13 @@ function useInFlight() {
   return [pending, run] as const;
 }
 
-/** One member row in the Group Nodes picker: a 28px row plus its 2px gap. */
+/** One member row in the Group Nodes picker: a 28px (or 40px coarse) row plus its 2px gap. */
 const GROUP_ROW_HEIGHT = 30;
+const COARSE_GROUP_ROW_HEIGHT = 42;
 
 export function StructureTab() {
   const { t, tp } = useI18n();
+  const coarsePointer = useMediaQuery('(pointer: coarse)');
   const {
     structure,
     canSplitVolumes,
@@ -430,7 +433,7 @@ export function StructureTab() {
           <QWindowedList
             key={activeSiblingGroup?.parentId ?? 'root'}
             items={activeSiblingGroup?.children ?? []}
-            rowHeight={GROUP_ROW_HEIGHT}
+            rowHeight={coarsePointer ? COARSE_GROUP_ROW_HEIGHT : GROUP_ROW_HEIGHT}
             initialIndex={groupFirstSelectedIndex}
             className={styles.nodePickerList}
             testId="group-node-picker"

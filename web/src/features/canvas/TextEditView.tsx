@@ -2,7 +2,7 @@ import { Check, Image as ImageIcon, Link2, Sparkles, Trash2 } from '@/ui/icons';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { type MessageKey, useI18n } from '@/i18n';
 import { findNodeSummary } from '@/state/structureTree';
-import { useStudioShallow } from '@/state/studioStore';
+import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QButton, QCheckbox, QTextarea, scrollElementIntoContainer } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './TextEditView.module.css';
@@ -39,6 +39,7 @@ function withStrong(template: string, slot: string, strong: string) {
 
 export function TextEditView() {
   const { t, formatNumber } = useI18n();
+  const storeApi = useStudioStoreApi();
   const {
     structure,
     selectedNodeId,
@@ -46,7 +47,6 @@ export function TextEditView() {
     volumeSettings,
     focusedBlock,
     projectGen,
-    savedScrollTop,
     textSelection,
     textDrafts,
     tourStep,
@@ -69,7 +69,6 @@ export function TextEditView() {
     volumeSettings: s.volumeSettings,
     focusedBlock: s.focusedBlock,
     projectGen: s.projectGen,
-    savedScrollTop: s.activeChapter ? (s.textScrollTops[s.activeChapter.node_id] ?? 0) : 0,
     textSelection: s.textSelection,
     textDrafts: s.textDrafts,
     tourStep: s.tourStep,
@@ -124,13 +123,17 @@ export function TextEditView() {
   }, [textDrafts]);
 
   // Tracked on scroll because stageRef is detached by the time cleanup runs.
+  // Read the latest saved offset imperatively so unmounting/remounting TextEditView in one commit
+  // (e.g. toggling the docked left pane) restores the offset written by the old instance's cleanup
+  // without re-triggering this effect in a loop.
   const scrollTopRef = useRef(0);
   useLayoutEffect(() => {
     if (chapterNodeId === null) return;
-    if (stageRef.current) stageRef.current.scrollTop = savedScrollTop;
-    scrollTopRef.current = savedScrollTop;
+    const saved = storeApi.getState().textScrollTops[chapterNodeId] ?? 0;
+    if (stageRef.current) stageRef.current.scrollTop = saved;
+    scrollTopRef.current = saved;
     return () => setTextScrollTop(projectGen, chapterNodeId, scrollTopRef.current);
-  }, [chapterNodeId, savedScrollTop, projectGen, setTextScrollTop]);
+  }, [chapterNodeId, projectGen, storeApi, setTextScrollTop]);
 
   useEffect(() => {
     if (

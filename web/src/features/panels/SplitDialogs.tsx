@@ -14,6 +14,7 @@ import {
   QInput,
   QNumberInput,
   QWindowedList,
+  useMediaQuery,
 } from '@/ui';
 import styles from '@/components/studio.module.css';
 
@@ -247,6 +248,7 @@ function splitsValidationError(
 
 /** One chapter row in a picker: a 28px row plus the 2px gap below it (see `.nodePickerRowFixed`). */
 const PICKER_ROW_HEIGHT = 30;
+const COARSE_PICKER_ROW_HEIGHT = 42;
 
 type SplitPatch = Partial<Pick<DraftSplit, 'title' | 'subtitle' | 'author_line'>>;
 
@@ -512,6 +514,7 @@ const SplitCard = memo(function SplitCard({
         : t('structure.splitRange', { first: firstTitle, last: lastTitle });
   const panelId = `split-card-panel-${split.key}`;
 
+  const coarsePointer = useMediaQuery('(pointer: coarse)');
   return (
     <div className={styles.blockCard} data-testid={`split-card-${index}`}>
       <div className={styles.blockCardHeader}>
@@ -609,7 +612,7 @@ const SplitCard = memo(function SplitCard({
 
             <QWindowedList
               items={leafEntries}
-              rowHeight={PICKER_ROW_HEIGHT}
+              rowHeight={coarsePointer ? COARSE_PICKER_ROW_HEIGHT : PICKER_ROW_HEIGHT}
               initialIndex={Math.max(0, firstPos)}
               className={styles.nodePickerList}
               testId={`split-picker-${index}`}

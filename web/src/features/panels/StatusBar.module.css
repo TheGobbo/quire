@@ -88,12 +88,15 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .statusWarnings {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  flex-shrink: 0;
+  white-space: nowrap;
   min-height: 20px;
   padding-inline: 8px;
   border: 1px solid transparent;
@@ -133,5 +136,41 @@
 @keyframes q-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 480px) {
+  .statusBar {
+    gap: 6px;
+    padding-inline: 8px 4px;
+    font-size: var(--q-text-xs);
+  }
+}
+
+/* Declared after base rules so compact narrow overrides win the cascade. */
+@container (max-width: 480px) {
+  .statusMetrics,
+  .statusSeg {
+    gap: 5px;
+  }
+
+  .statusSegClean {
+    display: none;
+  }
+
+  .statusWarnings {
+    padding-inline: 6px;
+    gap: 4px;
+  }
+}
+
+@media (pointer: coarse) {
+  .statusWarnings {
+    min-height: 26px;
+    padding-inline: 10px;
+  }
+
+  .statusLink {
+    padding-block: 4px;
   }
 }

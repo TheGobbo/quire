@@ -512,7 +512,11 @@ export function createProjectSlice(
   const actions: ProjectSliceActions = {
     connectClient: async (explicitToken?: string, isCancelled?: () => boolean) => {
       try {
-        const client = await deps.createClient(explicitToken);
+        const client = await deps.createClient(explicitToken, (progress) => {
+          if (!isCancelled?.() && !rt.disposed) {
+            set({ bootProgress: progress });
+          }
+        });
         if (isCancelled?.() || rt.disposed) {
           await client.dispose();
           return;
@@ -569,18 +573,19 @@ export function createProjectSlice(
           const draft = await deps.draftStore.loadDraftMeta();
           if (!isCancelled?.() && !rt.disposed && draft) set({ recoveredDraft: draft });
         }
-        if (!isCancelled?.() && !rt.disposed) set({ ready: true });
+        if (!isCancelled?.() && !rt.disposed) set({ ready: true, bootProgress: null });
       } catch (err) {
         if (isCancelled?.() || rt.disposed) return;
         if (err instanceof NativeAuthRequiredError) {
           set({
             initError: null,
+            bootProgress: null,
             authRequired: { invalid: err.invalidToken },
             ready: false,
           });
           return;
         }
-        set({ initError: err instanceof Error ? err.message : String(err) });
+        set({ bootProgress: null, initError: err instanceof Error ? err.message : String(err) });
       }
     },
 

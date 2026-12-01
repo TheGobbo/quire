@@ -205,7 +205,10 @@ export function StatusBar() {
               </span>
             )}
             {diagnostics && !isPdfProject && (
-              <span className={styles.statusSeg} data-seg="layout">
+              <span
+                className={`${styles.statusSeg} ${shortEnds === 0 && widows === 0 ? styles.statusSegClean : ''}`}
+                data-seg="layout"
+              >
                 {shortEnds === 0 && widows === 0 ? (
                   <span data-testid="status-layout-clean">{t('status.layoutClean')}</span>
                 ) : (

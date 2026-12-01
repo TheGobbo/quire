@@ -37,6 +37,29 @@ export function spreadFor(page: number, numPages: number, dir: PageDirection): S
     : { leftPage: start, rightPage: second, start, end };
 }
 
+/** Single-page spread descriptor used on narrow mobile stages (1-up view). */
+export function singlePageSpread(page: number, numPages: number, dir: PageDirection): Spread | null {
+  if (numPages <= 0) return null;
+  const p = Math.max(1, Math.min(numPages, Math.round(page)));
+  const isRecto = p % 2 === 1;
+  const onLeft = dir === 'rtl' ? isRecto : !isRecto;
+  return onLeft
+    ? { leftPage: p, rightPage: null, start: p, end: p }
+    : { leftPage: null, rightPage: p, start: p, end: p };
+}
+
+export function nextSinglePage(page: number, numPages: number): number | null {
+  if (numPages <= 0) return null;
+  const p = Math.max(1, Math.min(numPages, Math.round(page)));
+  return p < numPages ? p + 1 : null;
+}
+
+export function prevSinglePage(page: number, numPages: number): number | null {
+  if (numPages <= 0) return null;
+  const p = Math.max(1, Math.min(numPages, Math.round(page)));
+  return p > 1 ? p - 1 : null;
+}
+
 export function nextSpreadStart(page: number, numPages: number): number | null {
   const start = spreadStart(page, numPages);
   const next = start === 1 ? 2 : start + 2;

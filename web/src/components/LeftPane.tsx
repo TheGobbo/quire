@@ -1,4 +1,4 @@
-import { Book, ChevronRight, Eye, EyeOff, FileText, FolderTree, Layers } from '@/ui/icons';
+import { Book, ChevronRight, Eye, EyeOff, FileText, FolderTree, Layers, X } from '@/ui/icons';
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/types';
 import {
@@ -246,7 +246,7 @@ function useBookFolders(structure: StructureReport | null) {
   return { shelves, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen };
 }
 
-export function LeftPane() {
+export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {}) {
   const { t, tp, formatNumber } = useI18n();
   const {
     structure,
@@ -327,10 +327,23 @@ export function LeftPane() {
     return (
       <aside className={styles.leftPane} aria-label={t('pane.pdfSource')} data-testid="left-pane">
         <div className={styles.leftPaneHeader}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <FileText size={14} aria-hidden="true" />
-            <strong style={{ fontSize: 'var(--q-text-xs)' }}>{t('pane.pdfSource')}</strong>
-            <QBadge tone="accent">PDF</QBadge>
+          <div className={styles.leftPaneHeaderRow}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              <FileText size={14} aria-hidden="true" />
+              <strong style={{ fontSize: 'var(--q-text-xs)' }}>{t('pane.pdfSource')}</strong>
+              <QBadge tone="accent">PDF</QBadge>
+            </div>
+            {onRequestClose && (
+              <QButton
+                variant="ghost"
+                size="xs"
+                icon={<X size={14} />}
+                ariaLabel={t('common.close')}
+                title={t('common.close')}
+                testId="left-pane-close"
+                onClick={onRequestClose}
+              />
+            )}
           </div>
         </div>
 
@@ -391,6 +404,7 @@ export function LeftPane() {
                         );
                         setActiveSheetIndex(targetSide);
                       }
+                      onRequestClose?.();
                     }}
                   >
                     <div
@@ -437,16 +451,29 @@ export function LeftPane() {
   return (
     <aside className={styles.leftPane} aria-label={t('pane.navAria')} data-testid="left-pane">
       <div className={styles.leftPaneHeader}>
-        <QSegmentedControl<LeftPaneTab>
-          ariaLabel={t('pane.navModeAria')}
-          value={leftPaneTab}
-          onChange={setLeftPaneTab}
-          testId="left-pane-switch"
-          options={[
-            { value: 'literary', label: t('pane.literary'), testId: 'left-tab-literary' },
-            { value: 'physical', label: t('pane.physical'), testId: 'left-tab-physical' },
-          ]}
-        />
+        <div className={styles.leftPaneHeaderRow}>
+          <QSegmentedControl<LeftPaneTab>
+            ariaLabel={t('pane.navModeAria')}
+            value={leftPaneTab}
+            onChange={setLeftPaneTab}
+            testId="left-pane-switch"
+            options={[
+              { value: 'literary', label: t('pane.literary'), testId: 'left-tab-literary' },
+              { value: 'physical', label: t('pane.physical'), testId: 'left-tab-physical' },
+            ]}
+          />
+          {onRequestClose && (
+            <QButton
+              variant="ghost"
+              size="xs"
+              icon={<X size={14} />}
+              ariaLabel={t('common.close')}
+              title={t('common.close')}
+              testId="left-pane-close"
+              onClick={onRequestClose}
+            />
+          )}
+        </div>
       </div>
 
       <div className={styles.leftPaneScroll}>
@@ -455,7 +482,12 @@ export function LeftPane() {
             {t('status.noProject')}
           </div>
         ) : leftPaneTab === 'literary' ? (
-          <ChaptersView key={projectGen} structure={structure} folders={folders} />
+          <ChaptersView
+            key={projectGen}
+            structure={structure}
+            folders={folders}
+            onSelectItem={onRequestClose}
+          />
         ) : (
           <div className={styles.volumeList} data-testid="physical-books-list">
             {structure.volumes.map((vol) => (
@@ -466,7 +498,10 @@ export function LeftPane() {
                 className={`${styles.volumeCard} ${
                   vol.volume_id === activeVolumeId ? styles.volumeCardActive : ''
                 }`}
-                onClick={() => void selectVolume(vol.volume_id)}
+                onClick={() => {
+                  void selectVolume(vol.volume_id);
+                  onRequestClose?.();
+                }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <Book size={14} aria-hidden="true" />
@@ -504,7 +539,15 @@ export function LeftPane() {
  * collapsible folder per book, derived from `structure.volumes`, plus an Excluded section.
  * Folder expansion comes from LeftPane (`useBookFolders`) so it outlives a trip to the Books tab.
  */
-function ChaptersView({ structure, folders }: { structure: StructureReport; folders: BookFolders }) {
+function ChaptersView({
+  structure,
+  folders,
+  onSelectItem,
+}: {
+  structure: StructureReport;
+  folders: BookFolders;
+  onSelectItem?: () => void;
+}) {
   const { t, formatNumber } = useI18n();
   const {
     activeVolumeId,
@@ -626,10 +669,14 @@ function ChaptersView({ structure, folders }: { structure: StructureReport; fold
     if (row?.sn.cont) {
       if (row.volId !== activeVolumeId) await selectVolume(row.volId);
       void selectNode(firstShelfLeaf(row.sn));
+      onSelectItem?.();
       return;
     }
     const id = Number.parseInt(val, 10);
-    if (Number.isFinite(id)) void selectNode(id);
+    if (Number.isFinite(id)) {
+      void selectNode(id);
+      onSelectItem?.();
+    }
   };
   const activateRow = (val: string) => void openRow(val);
 
