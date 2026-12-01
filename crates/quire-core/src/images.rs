@@ -1,8 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
+use std::sync::OnceLock;
 
 use image::{ColorType, DynamicImage, GrayImage, ImageFormat, Luma, Rgb, Rgba};
 use serde::{Deserialize, Serialize};
+use typst::diag::{FileError, FileResult, LoadedWithin};
+use typst::foundations::{Bytes, Datetime, Duration};
+use typst::loading::{LoadSource, Loaded};
+use typst::syntax::{FileId, RootedPath, Source, Spanned, VirtualPath, VirtualRoot};
+use typst::text::{Font, FontBook};
+use typst::utils::LazyHash;
+use typst::visualize::SvgImage;
+use typst::{Library, LibraryExt, World};
 
 use crate::model::{
     Asset, AssetId, AssetStore, Block, Caption, DropCapStyle, ImagePlacement, ImageSpec,
@@ -207,10 +216,16 @@ pub fn canonical_image_mime(mime_hint: &str, bytes: &[u8]) -> Result<&'static st
         validate_image_bytes("image/svg+xml", bytes)?;
         return Ok("image/svg+xml");
     }
-    if (trimmed_hint.is_empty() || trimmed_hint.eq_ignore_ascii_case("application/octet-stream"))
-        && validate_svg_text(bytes).is_ok()
-    {
-        return Ok("image/svg+xml");
+    if trimmed_hint.is_empty() || trimmed_hint.eq_ignore_ascii_case("application/octet-stream") {
+        let looks_like_markup = std::str::from_utf8(bytes).ok().is_some_and(|s| {
+            s.trim_start_matches('\u{feff}')
+                .trim_start()
+                .starts_with('<')
+        });
+        if looks_like_markup {
+            validate_svg_text(bytes)?;
+            return Ok("image/svg+xml");
+        }
     }
     validate_image_bytes(trimmed_hint, bytes)?;
     match trimmed_hint.to_ascii_lowercase().as_str() {
@@ -225,6 +240,65 @@ pub fn canonical_image_mime(mime_hint: &str, bytes: &[u8]) -> Result<&'static st
     }
 }
 
+/// Empty virtual Typst `World` used solely to parse SVGs through Typst's exact `usvg` + linked-image
+/// resolver before storing them, preventing compile-breaking SVGs from entering the project.
+struct SvgValidationWorld {
+    library: LazyHash<Library>,
+    book: LazyHash<FontBook>,
+    main: FileId,
+    source: Source,
+}
+
+impl SvgValidationWorld {
+    fn shared() -> &'static Self {
+        static WORLD: OnceLock<SvgValidationWorld> = OnceLock::new();
+        WORLD.get_or_init(|| {
+            let vpath = VirtualPath::new("svg-validate.typ").expect("valid virtual path");
+            let main = RootedPath::new(VirtualRoot::Project, vpath).intern();
+            Self {
+                library: LazyHash::new(Library::default()),
+                book: LazyHash::new(FontBook::new()),
+                main,
+                source: Source::new(main, String::new()),
+            }
+        })
+    }
+}
+
+impl World for SvgValidationWorld {
+    fn library(&self) -> &LazyHash<Library> {
+        &self.library
+    }
+
+    fn book(&self) -> &LazyHash<FontBook> {
+        &self.book
+    }
+
+    fn main(&self) -> FileId {
+        self.main
+    }
+
+    fn source(&self, id: FileId) -> FileResult<Source> {
+        if id == self.main {
+            Ok(self.source.clone())
+        } else {
+            Err(FileError::NotFound(id.vpath().get_without_slash().into()))
+        }
+    }
+
+    fn file(&self, id: FileId) -> FileResult<Bytes> {
+        Err(FileError::NotFound(id.vpath().get_without_slash().into()))
+    }
+
+    fn font(&self, _index: usize) -> Option<Font> {
+        None
+    }
+
+    fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
+        None
+    }
+}
+
 fn validate_svg_text(bytes: &[u8]) -> Result<(), String> {
     let txt =
         std::str::from_utf8(bytes).map_err(|_| "SVG asset is not valid UTF-8 text".to_string())?;
@@ -232,20 +306,13 @@ fn validate_svg_text(bytes: &[u8]) -> Result<(), String> {
     if !trimmed.starts_with('<') {
         return Err("SVG asset is not valid XML markup".into());
     }
-    let Some(svg_start) = trimmed.find("<svg") else {
-        return Err("SVG asset is missing a root <svg> element".into());
-    };
-    let after_tag = &trimmed[svg_start + 4..];
-    if !after_tag.starts_with(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/') {
-        return Err("SVG asset is missing a root <svg> element".into());
-    }
-    let Some(open_end) = after_tag.find('>') else {
-        return Err("SVG asset has an unclosed <svg> start tag".into());
-    };
-    let self_closing = after_tag[..open_end].trim_end().ends_with('/');
-    if !self_closing && !after_tag[open_end + 1..].contains("</svg>") {
-        return Err("SVG asset is missing a closing </svg> tag".into());
-    }
+    let data = Bytes::new(bytes.to_vec());
+    let world = SvgValidationWorld::shared();
+    let tracked = comemo::Track::track(world as &dyn World);
+    SvgImage::with_fonts_images(data.clone(), tracked, &[], Some(world.main())).map_err(|err| {
+        let diag = err.within(&Loaded::new(Spanned::detached(LoadSource::Bytes), data));
+        format!("invalid SVG image: {}", diag.message)
+    })?;
     Ok(())
 }
 

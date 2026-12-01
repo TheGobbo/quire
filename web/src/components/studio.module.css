@@ -609,6 +609,33 @@
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
+  min-width: 0;
+}
+
+.inspectorHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  border-block-end: 1px solid var(--q-border-subtle);
+  padding-inline-end: 8px;
+  background: var(--q-bg-chrome);
+}
+
+.inspectorTabsScroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.inspectorTabsScroll::-webkit-scrollbar {
+  display: none;
+}
+
+.inspectorCloseBtn {
+  flex-shrink: 0;
 }
 
 .inspectorBody {

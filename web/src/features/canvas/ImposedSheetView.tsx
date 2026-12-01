@@ -22,7 +22,7 @@ const A4_LANDSCAPE_PT = { width: 841.89, height: 595.28 };
 let imposedProjectGen: number | null = null;
 
 export function ImposedSheetView() {
-  const { t } = useI18n();
+  const { t, formatNumber } = useI18n();
   const {
     structure,
     isPdfProject,
@@ -332,7 +332,7 @@ export function ImposedSheetView() {
           )}
           {isScaled && imposedOutput?.scaleFactor !== undefined && (
             <QBadge tone="warn">
-              {t('canvas.scaleBadge', { pct: (imposedOutput.scaleFactor * 100).toFixed(1) })}
+              {t('canvas.scaleBadge', { pct: formatNumber(imposedOutput.scaleFactor * 100, 1, 1) })}
             </QBadge>
           )}
           <PillDivider />

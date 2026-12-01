@@ -339,6 +339,14 @@ describe('humanizeError', () => {
       expect(hugeImg.localized).toBe(true);
       expect(hugeImg.message).toBe(tr.t('errors.imageTooLarge'));
       expectCleanTranslated(code, hugeImg.message);
+
+      const badSvg = humanizeError(
+        'invalid SVG image: failed to parse SVG (width, height, or viewbox is invalid)',
+        tr.t,
+      );
+      expect(badSvg.localized).toBe(true);
+      expect(badSvg.message).toBe(tr.t('errors.invalidImage'));
+      expectCleanTranslated(code, badSvg.message);
     }
   });
 

@@ -266,10 +266,12 @@ export function SettingsDialog() {
     window.setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
 
-  const handleReportOnGithub = async () => {
+  // Synchronous click handler: always opens within the user gesture so browser popup blockers
+  // never drop the tab when the engine is busy compiling.
+  const handleReportOnGithub = () => {
     const traces = cachedTracesRef.current.ready
       ? cachedTracesRef.current.value
-      : await getTraces(false);
+      : '(engine traces pending: engine was busy; use Copy Report once current work finishes)';
     const diagnostics = buildGithubIssueDiagnostics(buildReportInput(traces));
     const { url, truncated } = buildGithubIssueUrl(undefined, {
       version: currentVersion,
@@ -323,7 +325,7 @@ export function SettingsDialog() {
       wide
       testId="settings-dialog"
       footer={
-        <QButton variant="primary" size="sm" onClick={() => setSettingsOpen(false)}>
+        <QButton variant="secondary" size="sm" onClick={() => setSettingsOpen(false)}>
           {t('common.close')}
         </QButton>
       }
@@ -727,7 +729,7 @@ export function SettingsDialog() {
                 testId="settings-github-issues"
                 title={t('settings.reportOnGithubTip')}
                 icon={<ExternalLink size={13} />}
-                onClick={() => void handleReportOnGithub()}
+                onClick={handleReportOnGithub}
               >
                 {t('settings.reportOnGithub')}
               </QButton>

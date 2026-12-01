@@ -261,7 +261,7 @@ export function humanizeError(raw: string, t: Translate): HumanError {
     return generic(t('errors.imageTooLarge'));
   }
   if (
-    /failed to decode raster image|raster image has zero width or height|SVG asset is not valid UTF-8|SVG asset is missing a root <svg>|unsupported (?:raster )?image (?:format|MIME type)/i.test(
+    /failed to decode raster image|raster image has zero width or height|invalid SVG image|SVG asset is not valid|SVG asset is missing|unsupported (?:raster )?image (?:format|MIME type)/i.test(
       raw,
     )
   ) {

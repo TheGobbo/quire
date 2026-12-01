@@ -106,7 +106,6 @@ function SpreadBook({
   captionFor,
   measureRef,
 }: SpreadBookProps) {
-  const { t } = useI18n();
   const stageRef = useRef<HTMLDivElement | null>(null);
   const setStageEl = useCallback(
     (el: HTMLDivElement | null) => {
@@ -182,7 +181,6 @@ function SpreadBook({
         }`}
         style={{ width: pw, height: ph }}
         data-testid={pageTestId(p)}
-        data-q-tip={onPageDoubleClick ? t('canvas.editChapterFromPage') : undefined}
         onDoubleClick={onPageDoubleClick ? () => onPageDoubleClick(p) : undefined}
       >
         {scale > 0 && renderPage(p, scale)}

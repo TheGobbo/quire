@@ -259,19 +259,17 @@
 }
 
 .diffRows {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 8px;
+  align-items: baseline;
   font-size: 0.76rem;
   line-height: 1.45;
 }
 
 .diffRowBefore,
 .diffRowAfter {
-  display: grid;
-  grid-template-columns: 30px minmax(0, 1fr);
-  gap: 6px;
-  align-items: baseline;
+  display: contents;
 }
 
 .diffRowTag {
@@ -280,6 +278,7 @@
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--q-ink-muted);
+  white-space: nowrap;
 }
 
 .diffRowText {

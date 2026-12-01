@@ -306,6 +306,7 @@ export function InspectorDrawer() {
   };
 
   const effectiveInspectorTab: InspectorTabId = canTypeset ? inspectorTab : 'warnings';
+  const canNudge = Boolean(structure) && shortTrailing.length > 0 && !nudgeBusy;
 
   return (
     <section
@@ -314,41 +315,35 @@ export function InspectorDrawer() {
       data-testid="craft-inspector"
     >
       <QTabs<InspectorTabId> value={effectiveInspectorTab} onChange={setInspectorTab}>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            borderBlockEnd: '1px solid var(--q-border-subtle)',
-            paddingInlineEnd: 8,
-            background: 'var(--q-bg-chrome)',
-          }}
-        >
-          <QTabsList compact ariaLabel={t('status.inspectorToggle')}>
-            {canTypeset && (
-              <>
-                <QTabsTab value="trailing" testId="inspector-tab-trailing">
-                  {t('inspector.tab.trailing')} ({shortTrailing.length})
-                </QTabsTab>
-                <QTabsTab value="widows" testId="inspector-tab-widows">
-                  {t('inspector.tab.widows')} ({widows.length})
-                </QTabsTab>
-                <QTabsTab value="images" testId="inspector-tab-images">
-                  {t('inspector.tab.images')} ({imageWarnings.length})
-                </QTabsTab>
-                <QTabsTab value="overrides" testId="inspector-tab-overrides">
-                  {t('inspector.tab.overrides')} ({overrideCount})
-                </QTabsTab>
-              </>
-            )}
-            <QTabsTab value="warnings" testId="inspector-tab-warnings">
-              {t('inspector.tab.warnings')} ({allWarnings.length})
-            </QTabsTab>
-          </QTabsList>
+        <div className={styles.inspectorHeader}>
+          <div className={styles.inspectorTabsScroll}>
+            <QTabsList compact ariaLabel={t('status.inspectorToggle')}>
+              {canTypeset && (
+                <>
+                  <QTabsTab value="trailing" testId="inspector-tab-trailing">
+                    {t('inspector.tab.trailing')} ({shortTrailing.length})
+                  </QTabsTab>
+                  <QTabsTab value="widows" testId="inspector-tab-widows">
+                    {t('inspector.tab.widows')} ({widows.length})
+                  </QTabsTab>
+                  <QTabsTab value="images" testId="inspector-tab-images">
+                    {t('inspector.tab.images')} ({imageWarnings.length})
+                  </QTabsTab>
+                  <QTabsTab value="overrides" testId="inspector-tab-overrides">
+                    {t('inspector.tab.overrides')} ({overrideCount})
+                  </QTabsTab>
+                </>
+              )}
+              <QTabsTab value="warnings" testId="inspector-tab-warnings">
+                {t('inspector.tab.warnings')} ({allWarnings.length})
+              </QTabsTab>
+            </QTabsList>
+          </div>
 
           <QButton
             variant="ghost"
             size="xs"
+            className={styles.inspectorCloseBtn}
             ariaLabel={t('inspector.closeAria')}
             testId="craft-inspector-close"
             icon={<X size={14} />}
@@ -377,7 +372,7 @@ export function InspectorDrawer() {
             <QButton
               variant="secondary"
               size="xs"
-              disabled={!structure || nudgeBusy}
+              disabled={!canNudge}
               icon={<Sparkles size={13} />}
               testId="inspector-nudge-preview"
               onClick={() => void handleNudge(true)}
@@ -387,7 +382,7 @@ export function InspectorDrawer() {
             <QButton
               variant="primary"
               size="xs"
-              disabled={!structure || nudgeBusy}
+              disabled={!canNudge}
               testId="inspector-nudge-apply"
               onClick={() => void handleNudge(false)}
             >
@@ -721,7 +716,7 @@ export function InspectorDrawer() {
                     const sign = ov.leading_delta_pt > 0 ? '+' : '';
                     parts.push(
                       t('inspector.overrideLeadingVal', {
-                        delta: `${sign}${ov.leading_delta_pt.toFixed(2)}`,
+                        delta: `${sign}${formatNumber(ov.leading_delta_pt, 2, 2)}`,
                       }),
                     );
                   }
@@ -729,7 +724,7 @@ export function InspectorDrawer() {
                     const sign = ov.tracking_em > 0 ? '+' : '';
                     parts.push(
                       t('inspector.overrideTrackingVal', {
-                        delta: `${sign}${ov.tracking_em.toFixed(3)}`,
+                        delta: `${sign}${formatNumber(ov.tracking_em, 3, 3)}`,
                       }),
                     );
                   }

@@ -308,8 +308,14 @@ describe('formatters', () => {
     expect(numberFormat('es', 1).format(12345.56)).toBe('12.345,6');
     expect(numberFormat('fr', 1).format(1234.56)).toMatch(/^1[\s\u00a0\u202f]234,6$/);
     expect(numberFormat('de', 1).format(1234.56)).toBe('1.234,6');
+    expect(numberFormat('en', 2, 2).format(0.2)).toBe('0.20');
+    expect(numberFormat('pt-BR', 2, 2).format(0.2)).toBe('0,20');
+    expect(numberFormat('de', 2, 2).format(1)).toBe('1,00');
+    expect(numberFormat('fr', 3, 3).format(0.05)).toBe('0,050');
+    expect(numberFormat('es', 1, 1).format(100)).toBe('100,0');
     for (const code of ['pt-BR', 'es', 'fr', 'de']) {
       expect(numberFormat(code, 1)).toBe(numberFormat(code, 1));
+      expect(numberFormat(code, 2, 2)).toBe(numberFormat(code, 2, 2));
     }
   });
 

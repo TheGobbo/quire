@@ -47,6 +47,39 @@
 /* Text Edit: one continuous manuscript sheet; block controls sit inside each block's padded margins so moving laterally never breaks :hover. */
 .manuscriptStage {
   padding-block-start: 16px;
+  container-type: inline-size;
+  container-name: manuscript;
+}
+
+@container canvas-area (max-width: 860px) {
+  .manuscriptStage {
+    padding-inline: 12px;
+  }
+}
+
+@container manuscript (max-width: 560px) {
+  .manuscriptSheet {
+    padding: 14px 6px 20px 6px;
+  }
+
+  .msBlock {
+    padding-inline: 34px 12px;
+  }
+
+  .msBlock::before {
+    inset-inline-start: 24px;
+  }
+
+  .msGutter {
+    inset-inline-start: 6px;
+  }
+
+  .msTools {
+    padding: 2px;
+    border-radius: var(--q-radius-sm);
+    background: var(--q-bg-surface);
+    box-shadow: var(--q-shadow-sm);
+  }
 }
 
 .manuscriptSheet {

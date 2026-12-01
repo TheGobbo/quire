@@ -439,6 +439,37 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     const spreadBar = page.getByTestId('spread-toolbar');
     await expect(spreadBar).toHaveAttribute('data-quire-spread-right-page', '1');
     await expectSoloPageFramedWhileZooming(page, 'spread-stage', 'spread-page-1');
+
+    // At 1024x768, zooming in twice and zooming back out must never stall on a rounded step.
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.getByTestId('btn-zoom-fit').click();
+    const readout = page.getByTestId('zoom-readout');
+    const parsePct = async () => Number.parseInt((await readout.innerText()).replace('%', ''), 10);
+    await page.getByTestId('btn-zoom-in').click();
+    const pct1 = await parsePct();
+    await page.getByTestId('btn-zoom-in').click();
+    const pct2 = await parsePct();
+    expect(pct2).toBeGreaterThan(pct1);
+    await page.getByTestId('btn-zoom-out').click();
+    const pctBack = await parsePct();
+    expect(pctBack).toBeLessThan(pct2);
+
+    // At 760x700, opening the Craft Inspector keeps its close button inside the viewport.
+    await page.setViewportSize({ width: 760, height: 700 });
+    await page.getByTestId('status-inspector-toggle').click();
+    const closeBtn = page.getByTestId('craft-inspector-close');
+    await expect(closeBtn).toBeVisible();
+    const closeBox = (await closeBtn.boundingBox())!;
+    expect(closeBox.x + closeBox.width).toBeLessThanOrEqual(760);
+    const inspAudit = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __quireAgent: { auditLayout: () => { clippedControls: unknown[] } };
+        }
+      ).__quireAgent.auditLayout(),
+    );
+    expect(inspAudit.clippedControls).toEqual([]);
+    await closeBtn.click();
   });
 
   // Desktop viewports keep the floating card in a lane right of the dialog; at the full-screen

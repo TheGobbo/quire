@@ -730,7 +730,7 @@ function CreepPanel({
   showGuides: boolean;
   y: number;
 }) {
-  const { t } = useI18n();
+  const { t, formatNumber } = useI18n();
   const k = Math.max(1, maxSheets);
   // A folded quarto sheet is 2 nested bifolia, octavo 4, sextodecimo 8. The engine compensates
   // every nested bifolium individually by its physical depth (`sheet * perSheet + leaf_depth`).
@@ -784,12 +784,15 @@ function CreepPanel({
         );
   const outer = leaves[0];
   const drawn = bifolia > 1;
-  const fmt = (mm: number) => mm.toFixed(2);
+  const fmt = (mm: number) => formatNumber(mm, 2, 2);
 
   const line = !drawn
     ? null
     : creep > 0
-      ? t('impose.preview.creepLine', { total: creep.toFixed(2), step: step.toFixed(3) })
+      ? t('impose.preview.creepLine', {
+          total: formatNumber(creep, 2, 2),
+          step: formatNumber(step, 3, 3),
+        })
       : t('impose.preview.creepNone', { drift: fmt(caliper * (bifolia - 1)) });
 
   return (

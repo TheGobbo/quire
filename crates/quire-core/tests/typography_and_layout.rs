@@ -4124,15 +4124,57 @@ fn replace_book_asset_updates_dpi_invalidates_cache_and_roundtrips_undo_redo() {
         .replace_book_asset(&fig1, "image/svg+xml", high_res_png.clone())
         .unwrap();
     assert_eq!(misnamed_png.mime, "image/png");
-    // Truncated SVG without closing tag is rejected before compile.
-    assert!(matches!(
-        session.replace_book_asset(
+    // Truncated SVG without closing tag is rejected before compile, even without a MIME hint,
+    // and reports an SVG error rather than a raster decode failure.
+    let truncated_err = session
+        .replace_book_asset(
             &fig1,
-            "image/svg+xml",
+            "",
             b"<svg xmlns='http://www.w3.org/2000/svg'><rect".to_vec(),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        truncated_err.contains("SVG"),
+        "expected SVG error, got: {truncated_err}"
+    );
+    // Compile-breaking SVGs (0x0, negative size, undeclared XML entity, external linked hrefs)
+    // must be refused upfront so they cannot poison `compile_book`.
+    for (label, bad_svg) in [
+        ("zero size", &b"<svg xmlns='http://www.w3.org/2000/svg' width='0' height='0'/>"[..]),
+        (
+            "negative size",
+            &b"<svg xmlns='http://www.w3.org/2000/svg' width='-10' height='20'/>"[..],
         ),
-        Err(SessionError::InvalidInput(_))
-    ));
+        (
+            "undeclared entity",
+            &b"<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><text>&xxe;</text></svg>"[..],
+        ),
+        (
+            "file href",
+            &b"<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><image href='file:///etc/passwd' width='10' height='10'/></svg>"[..],
+        ),
+        (
+            "http href",
+            &b"<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><image href='https://example.com/a.png' width='10' height='10'/></svg>"[..],
+        ),
+        (
+            "non-svg xml",
+            &b"<html><body>not an svg</body></html>"[..],
+        ),
+    ] {
+        let err = session
+            .replace_book_asset(&fig1, "image/svg+xml", bad_svg.to_vec())
+            .expect_err(&format!("{label} SVG must be rejected upfront"));
+        assert!(
+            matches!(err, SessionError::InvalidInput(_)),
+            "{label}: expected InvalidInput, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("SVG"),
+            "{label}: expected SVG diagnostic, got {err}"
+        );
+    }
     assert!(matches!(
         session.replace_book_asset(&AssetId("missing.png".into()), "image/png", high_res_png),
         Err(SessionError::AssetNotFound(_))

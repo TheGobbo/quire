@@ -91,7 +91,7 @@ function ImageInspectorPane({
   onDirtyChange: (dirty: boolean) => void;
   requestCloseAnd: (afterClose: () => void) => void;
 }) {
-  const { t } = useI18n();
+  const { t, formatNumber } = useI18n();
   const {
     configureImage,
     replaceBookAsset,
@@ -214,7 +214,7 @@ function ImageInspectorPane({
   // dragging, a capped image keeps that ceiling so the preview never grows past what prints.
   const effectivePct = item.effective_width_percent ?? null;
   const capBinds =
-    item.cap_to_natural_size && effectivePct != null && effectivePct < item.width_percent - 0.5;
+    item.cap_to_natural_size && effectivePct != null && effectivePct < widthPercent - 0.5;
   const visualWidthPct =
     item.placement === 'full_page_plate'
       ? 100
@@ -435,7 +435,11 @@ function ImageInspectorPane({
           max={100}
           step={5}
           disabled={item.placement !== 'inline'}
-          displayValue={`${widthPercent}%`}
+          displayValue={
+            item.placement === 'inline' && capBinds && effectivePct != null
+              ? `${widthPercent}% → ${formatNumber(Math.round(effectivePct), 0)}%`
+              : `${widthPercent}%`
+          }
           title={t('images.widthPercentTip')}
           testId="image-slider-width"
           onChange={(v) => {
@@ -450,7 +454,7 @@ function ImageInspectorPane({
           min={0.1}
           max={5.0}
           step={0.05}
-          displayValue={`${contrast.toFixed(2)}×`}
+          displayValue={`${formatNumber(contrast, 2, 2)}×`}
           title={t('images.contrastTip')}
           testId="image-slider-contrast"
           onChange={(v) => {
@@ -465,7 +469,11 @@ function ImageInspectorPane({
           min={-1.0}
           max={1.0}
           step={0.05}
-          displayValue={brightness >= 0 ? `+${brightness.toFixed(2)}` : brightness.toFixed(2)}
+          displayValue={
+            brightness >= 0
+              ? `+${formatNumber(brightness, 2, 2)}`
+              : formatNumber(brightness, 2, 2)
+          }
           title={t('images.brightnessTip')}
           testId="image-slider-brightness"
           onChange={(v) => {

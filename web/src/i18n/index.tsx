@@ -214,11 +214,20 @@ export function createTranslator(
 const numberFormats = new Map<string, Intl.NumberFormat>();
 const dateFormats = new Map<string, Intl.DateTimeFormat>();
 
-export function numberFormat(locale: string, maxFractionDigits: number): Intl.NumberFormat {
-  const key = `${locale}|${maxFractionDigits}`;
+export function numberFormat(
+  locale: string,
+  maxFractionDigits: number,
+  minFractionDigits?: number,
+): Intl.NumberFormat {
+  const min =
+    minFractionDigits !== undefined ? Math.min(minFractionDigits, maxFractionDigits) : undefined;
+  const key = `${locale}|${maxFractionDigits}|${min ?? ''}`;
   let fmt = numberFormats.get(key);
   if (!fmt) {
-    fmt = new Intl.NumberFormat(locale, { maximumFractionDigits: maxFractionDigits });
+    fmt = new Intl.NumberFormat(locale, {
+      maximumFractionDigits: maxFractionDigits,
+      ...(min !== undefined ? { minimumFractionDigits: min } : {}),
+    });
     numberFormats.set(key, fmt);
   }
   return fmt;
@@ -240,7 +249,7 @@ export interface I18nContextValue {
   setLocale: (code: string) => Promise<void>;
   t: Translate;
   tp: (baseKey: string, count: number, params?: TemplateParams) => string;
-  formatNumber: (value: number, maxFractionDigits?: number) => string;
+  formatNumber: (value: number, maxFractionDigits?: number, minFractionDigits?: number) => string;
   formatDate: (unixSeconds: number) => string;
 }
 
@@ -329,7 +338,10 @@ export function I18nProvider({
   const { t, tp } = useMemo(() => createTranslator(locale, messages), [locale, messages]);
 
   const formatNumber = useCallback(
-    (value: number, maxFractionDigits = 1) => numberFormat(locale, maxFractionDigits).format(value),
+    (value: number, maxFractionDigits = 1, minFractionDigits?: number) => {
+      const normalized = Object.is(value, -0) || Math.abs(value) < 1e-12 ? 0 : value;
+      return numberFormat(locale, maxFractionDigits, minFractionDigits).format(normalized);
+    },
     [locale],
   );
 

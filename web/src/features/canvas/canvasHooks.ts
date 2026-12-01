@@ -67,44 +67,62 @@ export function fitScale(
   return Math.max(0.05, Math.round(fit * 100) / 100);
 }
 
-const ZOOM_STEPS = [0.5, 0.67, 0.8, 1, 1.25, 1.5, 2, 2.5, 3];
+export const ZOOM_STEPS = [0.5, 0.67, 0.8, 1, 1.25, 1.5, 2, 2.5, 3] as const;
+
+/**
+ * Next discrete zoom step upward. Uses the exact stored step in `spread`/`stepped` modes so
+ * 1%-rounded `fitScale()` ratios never trap the user on the same step; in `width` mode, steps
+ * cleanly away from the measured width-fit ratio.
+ */
+export function stepZoomIn(mode: FitMode, zoom: number, current?: number): number {
+  const useMeasured = mode === 'width' && current !== undefined && Number.isFinite(current);
+  const from = useMeasured ? current : zoom;
+  const threshold = useMeasured ? from * 1.02 : from + 0.001;
+  return ZOOM_STEPS.find((s) => s > threshold) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
+}
+
+/** Next discrete zoom step downward (mirror of {@link stepZoomIn}). */
+export function stepZoomOut(mode: FitMode, zoom: number, current?: number): number {
+  const useMeasured = mode === 'width' && current !== undefined && Number.isFinite(current);
+  const from = useMeasured ? current : zoom;
+  const threshold = useMeasured ? from * 0.98 : from - 0.001;
+  return [...ZOOM_STEPS].reverse().find((s) => s < threshold) ?? ZOOM_STEPS[0];
+}
 
 /** Canvas zoom state: a fit mode plus a zoom step relative to "fit spread" (1 = Fit). */
 export function useFitZoom() {
-  const [mode, setMode] = useState<FitMode>('spread');
-  const [zoom, setZoom] = useState(1);
-  // `current` is the zoom on screen relative to the spread fit (it differs in `width` mode).
+  const [state, setState] = useState<{ mode: FitMode; zoom: number }>({
+    mode: 'spread',
+    zoom: 1,
+  });
+  // `current` is the zoom on screen relative to the spread fit (used only when leaving `width` mode).
   const zoomIn = useCallback((current?: number) => {
-    setMode('stepped');
-    setZoom((z) => {
-      const from = current ?? z;
-      return ZOOM_STEPS.find((s) => s > from + 0.001) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
-    });
+    setState((prev) => ({
+      mode: 'stepped',
+      zoom: stepZoomIn(prev.mode, prev.zoom, current),
+    }));
   }, []);
   const zoomOut = useCallback((current?: number) => {
-    setMode('stepped');
-    setZoom((z) => {
-      const from = current ?? z;
-      return [...ZOOM_STEPS].reverse().find((s) => s < from - 0.001) ?? ZOOM_STEPS[0];
-    });
+    setState((prev) => ({
+      mode: 'stepped',
+      zoom: stepZoomOut(prev.mode, prev.zoom, current),
+    }));
   }, []);
   const zoomFit = useCallback(() => {
-    setMode('spread');
-    setZoom(1);
+    setState({ mode: 'spread', zoom: 1 });
   }, []);
   const zoomWidth = useCallback(() => {
-    setMode('width');
-    setZoom(1);
+    setState({ mode: 'width', zoom: 1 });
   }, []);
   return {
-    mode,
-    zoom,
+    mode: state.mode,
+    zoom: state.zoom,
     zoomIn,
     zoomOut,
     zoomFit,
     zoomWidth,
-    canZoomIn: zoom < ZOOM_STEPS[ZOOM_STEPS.length - 1],
-    canZoomOut: zoom > ZOOM_STEPS[0],
+    canZoomIn: state.mode === 'width' || state.zoom < ZOOM_STEPS[ZOOM_STEPS.length - 1],
+    canZoomOut: state.mode === 'width' || state.zoom > ZOOM_STEPS[0],
   };
 }
 

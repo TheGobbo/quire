@@ -68,7 +68,7 @@ export function BookshelfDialog() {
               {t('common.refresh')}
             </QButton>
           )}
-          <QButton variant="primary" size="sm" onClick={requestClose}>
+          <QButton variant="secondary" size="sm" onClick={requestClose}>
             {t('common.close')}
           </QButton>
         </>
@@ -160,7 +160,7 @@ export function BookshelfDialog() {
                     </div>
                     <div className={styles.ribbonRow}>
                       <QButton
-                        variant="primary"
+                        variant="secondary"
                         size="xs"
                         icon={<FolderOpen size={13} />}
                         testId={`bookshelf-open-${entry.project_id}`}

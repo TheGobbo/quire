@@ -22,7 +22,7 @@ const SHEET_PRESETS = [
  * Signatures Map, the rest (sheets per signature among them) in Impose & Sewing Options.
  */
 export function ImpositionTab() {
-  const { t } = useI18n();
+  const { t, formatNumber } = useI18n();
   const {
     volumeSettings,
     compileState,
@@ -71,7 +71,7 @@ export function ImpositionTab() {
   const trimTip =
     trimSuppressed && summary
       ? t('impose.trimSuppressed', {
-          gap: summary.trim_clearance_mm.toFixed(1),
+          gap: formatNumber(summary.trim_clearance_mm, 1, 1),
           min: summary.trim_min_margin_mm,
         })
       : t('tip.trimMarks');

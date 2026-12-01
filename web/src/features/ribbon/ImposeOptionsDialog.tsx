@@ -292,7 +292,7 @@ function ImposeOptionsBody({
   onPageRangeDirtyChange,
   onPatch,
 }: BodyProps) {
-  const { t } = useI18n();
+  const { t, formatNumber } = useI18n();
   const { showPrintGuides, setShowPrintGuides } = useStudio();
   const [customResetNonce, setCustomResetNonce] = useState(0);
   // Front / Back shows most settings at once, so the dialog opens on it.
@@ -674,7 +674,7 @@ function ImposeOptionsBody({
           {showCreepHint && (
             <div className={styles.bookOptSuggest} data-testid="creep-suggestion">
               <span className={studioStyles.optHint}>
-                {t('impose.creepSuggested', { mm: suggestedCreep.toFixed(2) })}
+                {t('impose.creepSuggested', { mm: formatNumber(suggestedCreep, 2, 2) })}
               </span>
               <QButton
                 variant="ghost"
@@ -714,7 +714,7 @@ function ImposeOptionsBody({
               role="note"
               data-testid="trim-marks-suppressed-note"
               data-q-tip={t('impose.trimSuppressed', {
-                gap: trimClearanceMm.toFixed(1),
+                gap: formatNumber(trimClearanceMm, 1, 1),
                 min: trimMinMarginMm,
               })}
             >
