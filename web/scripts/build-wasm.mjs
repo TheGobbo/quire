@@ -36,9 +36,11 @@ run('cargo', [
   'quire-wasm',
 ]);
 
+const targetDir = process.env.CARGO_TARGET_DIR
+  ? path.resolve(process.env.CARGO_TARGET_DIR)
+  : path.join(repoRoot, 'target');
 const wasmPath = path.join(
-  repoRoot,
-  'target',
+  targetDir,
   'wasm32-unknown-unknown',
   targetProfileDir,
   'quire_wasm.wasm',
