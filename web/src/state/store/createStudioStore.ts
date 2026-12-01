@@ -195,6 +195,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       exportedArchiveCount: 0,
       showPrintGuides: readShowPrintGuides(deps.localStorage),
       projectGen: 0,
+      assetVersion: 0,
 
       structure: null,
       isPdfProject: false,

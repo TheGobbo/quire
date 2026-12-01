@@ -131,14 +131,15 @@ export function useAssetObjectUrl(
   rev = 0,
 ): string | null {
   const client = useStudioSelector((s) => s.client);
+  const assetVersion = useStudioSelector((s) => s.assetVersion);
   const [entry, setEntry] = useState<LoadedAssetUrl | null>(null);
   const controllerRef = useRef<AssetObjectUrlController | null>(null);
 
   useEffect(() => {
     const controller = controllerRef.current ?? createAssetObjectUrlController(setEntry);
     controllerRef.current = controller;
-    controller.sync(client, assetId, category, rev);
-  }, [client, assetId, category, rev]);
+    controller.sync(client, assetId, category, rev + assetVersion);
+  }, [client, assetId, category, rev, assetVersion]);
 
   useEffect(() => {
     return () => {

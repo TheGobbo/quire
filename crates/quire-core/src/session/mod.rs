@@ -11,7 +11,9 @@ use typst::utils::LazyHash;
 use crate::error::SessionError;
 use crate::images::validate_image_bytes;
 use crate::impose::{ImpositionSpec, SourceRotation};
-use crate::model::{AssetId, AssetStore, ImageSpec, LiteraryNode, NodeId, PhysicalBook, Project};
+use crate::model::{
+    Asset, AssetId, AssetStore, ImageSpec, LiteraryNode, NodeId, PhysicalBook, Project,
+};
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::{CompiledBook, FontRegistry, MemoryProfile, evict_typst_cache, new_library};
 pub use crate::typeset::{MAX_COMPILE_EST_PAGES, MAX_COMPILE_WORDS};
@@ -33,12 +35,14 @@ enum TreeSnapshot {
     Full(Vec<LiteraryNode>),
 }
 
-/// Lightweight project state snapshot for undo (omits binary `AssetStore` buffers and unchanged text).
+/// Lightweight project state snapshot for undo (omits unchanged text and only stores a single
+/// swapped binary asset when an illustration is replaced).
 struct ProjectSnapshot {
     action: String,
     tree: TreeSnapshot,
     volumes: Vec<PhysicalBook>,
     image_overrides: BTreeMap<AssetId, ImageSpec>,
+    replaced_book_asset: Option<(AssetId, Asset)>,
 }
 
 /// User-registered font buffer tracked separately from system/bundled fallback fonts
@@ -461,6 +465,7 @@ impl QuireSession {
             tree: TreeSnapshot::Unchanged,
             volumes: p.volumes.clone(),
             image_overrides: p.image_overrides.clone(),
+            replaced_book_asset: None,
         })
     }
 
@@ -479,6 +484,7 @@ impl QuireSession {
             tree,
             volumes: p.volumes.clone(),
             image_overrides: p.image_overrides.clone(),
+            replaced_book_asset: None,
         })
     }
 
@@ -493,6 +499,7 @@ impl QuireSession {
             tree,
             volumes: p.volumes.clone(),
             image_overrides: p.image_overrides.clone(),
+            replaced_book_asset: None,
         })
     }
 
@@ -529,6 +536,19 @@ impl QuireSession {
                 None => TreeSnapshot::Unchanged,
             },
         };
+        let inverse_asset = match snap.replaced_book_asset {
+            Some((aid, saved_asset)) => {
+                if let Some(work) = project.work_mut()
+                    && let Some(slot) = work.assets.items.get_mut(&aid)
+                {
+                    let prev = std::mem::replace(slot, saved_asset);
+                    Some((aid, prev))
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
         let inverse_volumes = std::mem::replace(&mut project.volumes, snap.volumes);
         let inverse_images = std::mem::replace(&mut project.image_overrides, snap.image_overrides);
         self.compiled_cache.clear();
@@ -539,6 +559,7 @@ impl QuireSession {
                 tree: inverse_tree,
                 volumes: inverse_volumes,
                 image_overrides: inverse_images,
+                replaced_book_asset: inverse_asset,
             },
         ))
     }

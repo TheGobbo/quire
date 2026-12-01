@@ -313,6 +313,7 @@ export class LocalHttpQuireClient implements QuireClient {
       case 'undo':
       case 'redo':
       case 'configure_image':
+      case 'replace_book_asset':
         this.compiledPdfUrls.clear();
         break;
       case 'project_archive':
@@ -557,6 +558,30 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async configureImage(assetId: string, patch: ImageSpecPatch): Promise<void> {
     await this.callTool('configure_image', { asset_id: assetId, spec: patch });
+  }
+
+  async replaceBookAsset(
+    assetId: string,
+    filename: string,
+    bytes: Uint8Array,
+    mime?: string,
+  ): Promise<ImageDiagnostic> {
+    const uploadId = await this.uploadFile(filename, bytes);
+    const args: Record<string, unknown> = {
+      asset_id: assetId,
+      upload_id: uploadId,
+      filename,
+    };
+    if (mime?.trim()) args.mime = mime.trim();
+    return this.callTool<ImageDiagnostic>('replace_book_asset', args);
+  }
+
+  async exportBookAssetsZip(): Promise<Uint8Array> {
+    const res = await this.callTool<{ download_url?: string }>('export_book_assets_zip');
+    if (!res.download_url) {
+      throw new Error('Server did not return illustrations ZIP download_url');
+    }
+    return this.fetchBinary(res.download_url);
   }
 
   async getAssetBytes(

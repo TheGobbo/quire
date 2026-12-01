@@ -254,6 +254,22 @@ export function humanizeError(raw: string, t: Translate): HumanError {
   }
   if (/unsupported source format/i.test(raw)) return generic(t('errors.unsupportedFormat'));
   if (/source PDF contains no pages/i.test(raw)) return generic(t('errors.pdfEmpty'));
+  if (/book contains no illustrations to export/i.test(raw)) {
+    return generic(t('errors.noIllustrations'));
+  }
+  if (/asset ['"][^'"]+['"] not found/i.test(raw)) {
+    return generic(t('errors.assetNotFound'));
+  }
+  if (/image file exceeds maximum size/i.test(raw)) {
+    return generic(t('errors.imageTooLarge'));
+  }
+  if (
+    /failed to decode raster image|raster image has zero width or height|SVG asset is not valid UTF-8|SVG asset is missing a root <svg>|unsupported (?:raster )?image (?:format|MIME type)/i.test(
+      raw,
+    )
+  ) {
+    return generic(t('errors.invalidImage'));
+  }
   if (/PDF import failed/i.test(raw)) {
     if (/exceeds|size limit|too large|maximum.*pages/i.test(raw)) {
       return generic(t('errors.pdfImportFailed', { cause: t('errors.pdfCauseTooLarge') }));

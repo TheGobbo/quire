@@ -246,6 +246,13 @@ pub struct ConfigureImageArgs {
     pub spec: ImageSpecPatch,
 }
 
+#[derive(Debug, Clone)]
+pub struct ReplaceBookAssetCommand {
+    pub asset_id: AssetId,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -771,6 +778,8 @@ pub enum CoreCommand {
     Redo,
     InspectImages(InspectImagesArgs),
     ConfigureImage(ConfigureImageArgs),
+    ReplaceBookAsset(ReplaceBookAssetCommand),
+    ExportBookAssetsZip,
     SetTypography(Box<SetTypographyArgs>),
     SetImposition(Box<SetImpositionArgs>),
     NudgeTrailingPages(NudgeTrailingPagesArgs),
@@ -814,6 +823,11 @@ pub enum CoreOutput {
     ImageConfigured {
         asset_id: AssetId,
         spec: ImageSpec,
+    },
+    BookAssetReplaced(ImageDiagnostic),
+    BookAssetsZip {
+        zip_bytes: Vec<u8>,
+        asset_count: usize,
     },
     Nudged(NudgeReport),
     ChapterPreview(ChapterPreview),
@@ -969,6 +983,21 @@ impl QuireSession {
                 Ok(CoreOutput::ImageConfigured {
                     asset_id: args.asset_id,
                     spec,
+                })
+            }
+            CoreCommand::ReplaceBookAsset(args) => Ok(CoreOutput::BookAssetReplaced(
+                self.replace_book_asset(&args.asset_id, &args.mime, args.bytes)?,
+            )),
+            CoreCommand::ExportBookAssetsZip => {
+                let zip_bytes = self.export_book_assets_zip()?;
+                let asset_count = self
+                    .project()
+                    .ok()
+                    .and_then(|p| p.work())
+                    .map_or(0, |w| w.assets.len());
+                Ok(CoreOutput::BookAssetsZip {
+                    zip_bytes,
+                    asset_count,
                 })
             }
             CoreCommand::SetTypography(args) => {

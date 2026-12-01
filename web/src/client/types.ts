@@ -245,6 +245,13 @@ export interface QuireClient {
 
   inspectImages(volumeId: number): Promise<ImageDiagnostic[]>;
   configureImage(assetId: string, patch: ImageSpecPatch): Promise<void>;
+  replaceBookAsset(
+    assetId: string,
+    filename: string,
+    bytes: Uint8Array,
+    mime?: string,
+  ): Promise<ImageDiagnostic>;
+  exportBookAssetsZip(): Promise<Uint8Array>;
   getAssetBytes(assetId: string, category?: 'initials' | 'ornaments' | 'pages'): Promise<AssetBinary>;
   getCompiledPdf?(volumeId: number): Promise<Uint8Array>;
   setMemoryProfile?(profile: MemoryProfile): Promise<void>;

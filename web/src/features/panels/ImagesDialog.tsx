@@ -1,8 +1,8 @@
-import { RotateCcw, ZoomIn } from '@/ui/icons';
-import { useEffect, useRef, useState } from 'react';
+import { BookOpen, Download, FileText, RotateCcw, Upload, ZoomIn } from '@/ui/icons';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ImageDiagnostic, ImagePlacement, ImageSpecPatch } from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
-import { shortAssetName } from './assetNames';
+import { pickIllustrationTargetNodeId, shortAssetName } from './assetNames';
 import { dpiSeverityLabel, imageWarningHint } from './inspectorWarnings';
 import styles from './ImagesDialog.module.css';
 import { CanvasPill, ZoomControls } from '@/features/canvas/CanvasPill';
@@ -85,13 +85,31 @@ function FilmstripItem({
 function ImageInspectorPane({
   item,
   onDirtyChange,
+  requestCloseAnd,
 }: {
   item: ImageDiagnostic;
   onDirtyChange: (dirty: boolean) => void;
+  requestCloseAnd: (afterClose: () => void) => void;
 }) {
   const { t } = useI18n();
-  const { configureImage, volumeSettings } = useStudio();
+  const {
+    configureImage,
+    replaceBookAsset,
+    downloadBookAsset,
+    showImageInView,
+    structure,
+    activeVolumeId,
+    structuralBusy,
+    volumeSettings,
+  } = useStudio();
   const previewUrl = useAssetObjectUrl(item.asset_id);
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
+
+  const targetNodeId = useMemo(() => {
+    const activeVol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
+    const activeIds = new Set(activeVol?.node_ids ?? []);
+    return pickIllustrationTargetNodeId(item, activeIds);
+  }, [item, structure, activeVolumeId]);
 
   // Instant local drafts keep sliders buttery 60fps; commits coalesce onto the engine.
   const [draftWidth, setDraftWidth] = useState<number | null>(null);
@@ -509,6 +527,81 @@ function ImageInspectorPane({
             {t('images.captionReset')}
           </QButton>
         )}
+
+        {(item.role === 'illustration' || targetNodeId !== null) && (
+          <div className={styles.imageActionsSection}>
+            <span className={styles.controlLabel}>{t('images.actions')}</span>
+            {item.role === 'illustration' && (
+              <div className={styles.imageActionRow}>
+                <QButton
+                  variant="secondary"
+                  size="xs"
+                  icon={<Download size={12} />}
+                  testId="image-download-btn"
+                  title={t('images.downloadTip')}
+                  onClick={() => void downloadBookAsset(item.asset_id)}
+                >
+                  {t('images.download')}
+                </QButton>
+                <QButton
+                  variant="secondary"
+                  size="xs"
+                  icon={<Upload size={12} />}
+                  disabled={structuralBusy}
+                  testId="image-replace-btn"
+                  title={t('images.replaceTip')}
+                  onClick={() => replaceInputRef.current?.click()}
+                >
+                  {t('images.replace')}
+                </QButton>
+                <input
+                  ref={replaceInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml,.png,.jpg,.jpeg,.webp,.svg"
+                  aria-label={t('images.replaceFileAria', { name: shortAssetName(item.asset_id) })}
+                  data-testid="image-replace-input"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    void replaceBookAsset(item.asset_id, file);
+                  }}
+                />
+              </div>
+            )}
+            {targetNodeId !== null && (
+              <div className={styles.imageActionRow}>
+                <QButton
+                  variant="ghost"
+                  size="xs"
+                  icon={<FileText size={12} />}
+                  testId="image-show-in-text"
+                  title={t('images.showInTextTip')}
+                  onClick={() =>
+                    requestCloseAnd(() => void showImageInView(item.asset_id, 'edit', targetNodeId))
+                  }
+                >
+                  {t('images.showInText')}
+                </QButton>
+                <QButton
+                  variant="ghost"
+                  size="xs"
+                  icon={<BookOpen size={12} />}
+                  testId="image-show-in-spread"
+                  title={t('images.showInSpreadTip')}
+                  onClick={() =>
+                    requestCloseAnd(
+                      () => void showImageInView(item.asset_id, 'spread', targetNodeId),
+                    )
+                  }
+                >
+                  {t('images.showInSpread')}
+                </QButton>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <QLightbox
@@ -555,10 +648,13 @@ export function ImagesDialog() {
     images,
     selectedImageAssetId,
     setSelectedImageAssetId,
+    downloadAllBookAssetsZip,
+    structuralBusy,
   } = useStudio();
 
   const activeItem =
     images.find((i) => i.asset_id === selectedImageAssetId) ?? images[0] ?? null;
+  const hasBookIllustrations = images.some((i) => i.role === 'illustration');
   // The inspector pane owns the caption draft; it unmounts on close or image switch, dropping it.
   const [captionDirty, setCaptionDirty] = useState(false);
   const dirtyGuard = useDirtyGuard(captionDirty);
@@ -582,29 +678,52 @@ export function ImagesDialog() {
         </QButton>
       )}
     >
-      {images.length === 0 ? (
-        <div style={{ color: 'var(--q-ink-muted)', fontSize: 'var(--q-text-sm)' }}>
-          {t('images.empty')}
-        </div>
-      ) : (
-        <div className={styles.imagesStudio}>
-          <div className={styles.imageRail} role="list" aria-label={t('images.openGallery')}>
-            {images.map((item) => (
-              <FilmstripItem
-                key={item.asset_id}
-                item={item}
-                selected={activeItem?.asset_id === item.asset_id}
-                onSelect={() => setSelectedImageAssetId(item.asset_id)}
-              />
-            ))}
+      {({ requestCloseAnd }) =>
+        images.length === 0 ? (
+          <div style={{ color: 'var(--q-ink-muted)', fontSize: 'var(--q-text-sm)' }}>
+            {t('images.empty')}
           </div>
-          {activeItem && <ImageInspectorPane
-              key={activeItem.asset_id}
-              item={activeItem}
-              onDirtyChange={setCaptionDirty}
-            />}
-        </div>
-      )}
+        ) : (
+          <div className={styles.imagesStudio}>
+            <div className={styles.imageRailColumn}>
+              {hasBookIllustrations && (
+                <div className={styles.imageRailActions}>
+                  <QButton
+                    variant="secondary"
+                    size="xs"
+                    icon={<Download size={12} />}
+                    className={styles.downloadAllBtn}
+                    disabled={structuralBusy}
+                    testId="images-download-all"
+                    title={t('images.downloadAllTip')}
+                    onClick={() => void downloadAllBookAssetsZip()}
+                  >
+                    {t('images.downloadAll')}
+                  </QButton>
+                </div>
+              )}
+              <div className={styles.imageRail} role="list" aria-label={t('images.openGallery')}>
+                {images.map((item) => (
+                  <FilmstripItem
+                    key={item.asset_id}
+                    item={item}
+                    selected={activeItem?.asset_id === item.asset_id}
+                    onSelect={() => setSelectedImageAssetId(item.asset_id)}
+                  />
+                ))}
+              </div>
+            </div>
+            {activeItem && (
+              <ImageInspectorPane
+                key={activeItem.asset_id}
+                item={activeItem}
+                onDirtyChange={setCaptionDirty}
+                requestCloseAnd={requestCloseAnd}
+              />
+            )}
+          </div>
+        )
+      }
     </QDialog>
   );
 }

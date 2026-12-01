@@ -10,8 +10,13 @@ import {
   sheetIndexForPage,
   sheetLocationForPage,
 } from '@/features/canvas/spreadMath';
+import {
+  bookAssetDownloadFilename,
+  pickIllustrationTargetNodeId,
+  shortAssetName,
+} from '@/features/panels/assetNames';
 import { collectLeafIds, findNodeSummary, firstLeafIdOf } from '@/state/structureTree';
-import { readChapterBlocks, structureSlicePatch } from './helpers';
+import { readChapterBlocks, slugFile, structureSlicePatch } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
   CanvasViewMode,
@@ -41,6 +46,10 @@ export type EditorSliceActions = Pick<
   | 'undo'
   | 'redo'
   | 'configureImage'
+  | 'replaceBookAsset'
+  | 'downloadBookAsset'
+  | 'downloadAllBookAssetsZip'
+  | 'showImageInView'
 >;
 
 export function formatSmartTypographyToast(
@@ -127,6 +136,7 @@ export function createEditorSlice(
           { fromHistory: true },
         );
         if (!refreshed || gen !== get().projectGen) return;
+        set((s) => ({ assetVersion: s.assetVersion + 1 }));
         const volId = refreshed.volumeId;
         const nodeId = refreshed.selectedNodeId;
         if (get().isPdfProject) {
@@ -586,6 +596,171 @@ export function createEditorSlice(
         }
         h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);
       });
+    },
+
+    replaceBookAsset: async (assetId: string, file: File) => {
+      return h.runAction(
+        async (client) => {
+          const gen = get().projectGen;
+          const volId = get().activeVolumeId;
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const updated = await client.replaceBookAsset(
+            assetId,
+            file.name,
+            bytes,
+            file.type || undefined,
+          );
+          if (gen !== get().projectGen) return updated;
+          const [imgs, struct, settings] = await Promise.all([
+            client.inspectImages(volId),
+            client.inspectStructure(0, get().treeLimit),
+            client.getVolumeSettings(volId),
+          ]);
+          if (gen !== get().projectGen) return updated;
+          set((s) => ({
+            images: imgs,
+            volumeSettings: h.withQueuedOptimistic(volId, settings),
+            ...structureSlicePatch(struct),
+            assetVersion: s.assetVersion + 1,
+          }));
+          h.markUnsaved();
+          const s = get();
+          if (s.imagesModalOpen) {
+            rt.pendingPreviewRefresh = true;
+            await internals.invalidateCompiled(false, volId, s.selectedNodeId);
+          } else {
+            await internals.invalidateCompiled(true, volId, s.selectedNodeId);
+          }
+          h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);
+          h.pushToast('ok', deps.i18n.t('toast.imageReplaced', { name: shortAssetName(assetId) }));
+          return updated;
+        },
+        deps.i18n.t('busy.replaceImage'),
+        'structural',
+      );
+    },
+
+    downloadBookAsset: async (assetId: string) => {
+      await h.runAction(async (client) => {
+        const gen = get().projectGen;
+        const bin = await client.getAssetBytes(assetId);
+        if (gen !== get().projectGen) return;
+        const fname = bookAssetDownloadFilename(assetId, bin.mime);
+        deps.triggerDownload(bin.bytes, fname, bin.mime || 'application/octet-stream');
+        h.pushToast('ok', deps.i18n.t('toast.downloaded', { filename: fname }));
+      });
+    },
+
+    downloadAllBookAssetsZip: async () => {
+      await h.runAction(
+        async (client) => {
+          const gen = get().projectGen;
+          const zipBytes = await client.exportBookAssetsZip();
+          if (gen !== get().projectGen) return;
+          const title = get().structure?.title ?? 'book';
+          const fname = slugFile(title, 'illustrations.zip');
+          deps.triggerDownload(zipBytes, fname, 'application/zip');
+          h.pushToast('ok', deps.i18n.t('toast.downloadedAllImages', { filename: fname }));
+        },
+        deps.i18n.t('busy.exportImagesZip'),
+        'structural',
+      );
+    },
+
+    showImageInView: async (
+      assetId: string,
+      view: 'edit' | 'spread',
+      explicitTargetNodeId?: number | null,
+    ) => {
+      const initial = get();
+      if (!initial.structure || initial.isPdfProject) return;
+      const activeVol = initial.structure.volumes.find(
+        (v) => v.volume_id === initial.activeVolumeId,
+      );
+      const activeNodeIds = new Set(activeVol?.node_ids ?? []);
+      const resolvedNodeId =
+        explicitTargetNodeId !== undefined && explicitTargetNodeId !== null
+          ? explicitTargetNodeId
+          : (() => {
+              const item = initial.images.find((i) => i.asset_id === assetId);
+              return item ? pickIllustrationTargetNodeId(item, activeNodeIds) : null;
+            })();
+      if (resolvedNodeId === null) return;
+
+      const gen = initial.projectGen;
+      const hadPendingPreview = rt.pendingPreviewRefresh;
+      rt.pendingPreviewRefresh = false;
+      if (initial.imagesModalOpen) {
+        set({ imagesModalOpen: false });
+      }
+
+      const targetVol = initial.structure.volumes.find((v) =>
+        (v.node_ids ?? []).includes(resolvedNodeId),
+      );
+
+      if (view === 'spread') {
+        if (targetVol && targetVol.volume_id !== get().activeVolumeId) {
+          await get().selectVolume(targetVol.volume_id);
+          if (get().projectGen !== gen) return;
+        }
+        get().switchCanvasView('spread');
+        await get().selectNode(resolvedNodeId, false);
+        return;
+      }
+
+      const nodeSeq = ++rt.selectNodeSeq;
+      set({ selectedNodeId: resolvedNodeId });
+      get().switchCanvasView('edit');
+      await h.withBusy(
+        deps.i18n.t('busy.openChapter'),
+        async () => {
+          await h.runAction(async (client) => {
+            const pageSize = 80;
+            const maxBlocksToScan = 2000;
+            let loaded = await client.readChapter(resolvedNodeId, 0, pageSize);
+            if (nodeSeq !== rt.selectNodeSeq || gen !== get().projectGen) return;
+            let match = loaded.blocks.find(
+              (b) => b.kind === 'image' && b.asset_id?.trim() === assetId,
+            );
+            while (
+              !match &&
+              loaded.blocks.length < loaded.total_blocks &&
+              loaded.blocks.length < maxBlocksToScan
+            ) {
+              const next = await client.readChapter(
+                resolvedNodeId,
+                loaded.blocks.length,
+                pageSize,
+              );
+              if (nodeSeq !== rt.selectNodeSeq || gen !== get().projectGen) return;
+              if (next.blocks.length === 0) break;
+              loaded = { ...next, blocks: [...loaded.blocks, ...next.blocks] };
+              match = next.blocks.find(
+                (b) => b.kind === 'image' && b.asset_id?.trim() === assetId,
+              );
+            }
+            if (nodeSeq !== rt.selectNodeSeq || gen !== get().projectGen) return;
+            set({
+              activeChapter: loaded,
+              ...(match
+                ? {
+                    focusedBlock: {
+                      nodeId: resolvedNodeId,
+                      blockIndex: match.index,
+                      token: Date.now(),
+                      scrolled: false,
+                    },
+                  }
+                : {}),
+            });
+          });
+        },
+        'preview',
+      );
+      if (hadPendingPreview && gen === get().projectGen) {
+        const previewVolId = targetVol?.volume_id ?? get().activeVolumeId;
+        void internals.refreshQuickPreview(previewVolId, resolvedNodeId);
+      }
     },
   };
 

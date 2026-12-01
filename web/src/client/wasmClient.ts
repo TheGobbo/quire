@@ -41,8 +41,10 @@ interface PendingCall {
   reject: (err: Error) => void;
 }
 
-function guessImageMime(filename: string): string {
-  const ext = filename.toLowerCase().split('.').pop();
+function guessImageMimeOptional(filename: string): string {
+  const dot = filename.lastIndexOf('.');
+  if (dot < 0) return '';
+  const ext = filename.slice(dot + 1).toLowerCase();
   switch (ext) {
     case 'svg':
       return 'image/svg+xml';
@@ -53,9 +55,15 @@ function guessImageMime(filename: string): string {
       return 'image/webp';
     case 'gif':
       return 'image/gif';
-    default:
+    case 'png':
       return 'image/png';
+    default:
+      return '';
   }
+}
+
+function guessImageMime(filename: string): string {
+  return guessImageMimeOptional(filename) || 'image/png';
 }
 
 const FATAL_WASM_ERROR_RE =
@@ -311,6 +319,21 @@ export class WasmWorkerQuireClient implements QuireClient {
 
   configureImage(assetId: string, patch: ImageSpecPatch): Promise<void> {
     return this.call('configureImage', [assetId, patch]);
+  }
+
+  replaceBookAsset(
+    assetId: string,
+    filename: string,
+    bytes: Uint8Array,
+    mime?: string,
+  ): Promise<ImageDiagnostic> {
+    const resolvedMime = mime?.trim() || guessImageMimeOptional(filename);
+    const copy = new Uint8Array(bytes);
+    return this.call('replaceBookAsset', [assetId, resolvedMime, copy], [copy.buffer]);
+  }
+
+  exportBookAssetsZip(): Promise<Uint8Array> {
+    return this.call('exportBookAssetsZip');
   }
 
   getAssetBytes(assetId: string, category?: 'initials' | 'ornaments' | 'pages'): Promise<AssetBinary> {

@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use crate::images::{effective_inline_box_mm, prepare_image_for_print, validate_image_bytes};
+use crate::images::{
+    effective_inline_box_mm, image_mime_to_ext, prepare_image_for_print, validate_image_bytes,
+};
 use crate::model::{
     AssetId, AssetStore, Block, Caption, ChapterHeadingStyle, ChapterStart, DropCapStyle,
     ImagePlacement, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, PageDirection,
@@ -63,7 +65,7 @@ pub(super) fn prepare_virtual_assets(
                 }
             };
             let (mime, bytes) = prepare_image_for_print(asset, &spec);
-            let ext = mime_to_ext(&mime);
+            let ext = image_mime_to_ext(&mime);
             seq += 1;
             let vpath = format!("/assets/a{seq:04}.{ext}");
             prepared.insert(
@@ -1776,15 +1778,4 @@ pub(super) fn escape_typst_string(s: &str) -> String {
         }
     }
     out
-}
-
-fn mime_to_ext(mime: &str) -> &'static str {
-    match mime.to_ascii_lowercase().as_str() {
-        "image/png" => "png",
-        "image/jpeg" | "image/jpg" => "jpg",
-        "image/gif" => "gif",
-        "image/svg+xml" => "svg",
-        "image/webp" => "webp",
-        _ => "bin",
-    }
 }

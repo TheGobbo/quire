@@ -11,6 +11,9 @@ use crate::model::{
 
 const MM_PER_INCH: f64 = 25.4;
 
+/// Maximum allowed single image asset size (matches `.quire` archive per-entry cap: 64 MiB).
+pub const MAX_IMAGE_ASSET_BYTES: usize = crate::archive::MAX_ARCHIVE_ENTRY_BYTES;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -44,6 +47,10 @@ pub struct ImageDiagnostic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub node_id: Option<NodeId>,
+    /// Reading-order literary node IDs where this book illustration is referenced.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub used_in_node_ids: Vec<NodeId>,
     pub asset_id: AssetId,
     pub mime: String,
     pub size_bytes: usize,
@@ -155,6 +162,69 @@ pub fn resolve_asset<'a>(
     work_assets.get(id).or_else(|| extra_assets.get(id))
 }
 
+/// Maps a canonical image MIME type to its lowercase file extension (`"bin"` if unrecognized).
+pub fn image_mime_to_ext(mime: &str) -> &'static str {
+    match mime.trim().to_ascii_lowercase().as_str() {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/gif" => "gif",
+        "image/svg+xml" => "svg",
+        "image/webp" => "webp",
+        _ => "bin",
+    }
+}
+
+/// Validates image bytes and normalizes their MIME type to a canonical value matching the
+/// decoded payload (PNG, JPEG, GIF, WebP, or SVG).
+pub fn canonical_image_mime(mime_hint: &str, bytes: &[u8]) -> Result<&'static str, String> {
+    if bytes.is_empty() {
+        return Err("empty image file (0 bytes)".into());
+    }
+    if bytes.len() > MAX_IMAGE_ASSET_BYTES {
+        return Err(format!(
+            "image file exceeds maximum size of {MAX_IMAGE_ASSET_BYTES} bytes"
+        ));
+    }
+    let trimmed_hint = mime_hint.trim();
+    if trimmed_hint.eq_ignore_ascii_case("image/svg+xml") {
+        validate_image_bytes("image/svg+xml", bytes)?;
+        return Ok("image/svg+xml");
+    }
+    if let Ok(fmt) = image::guess_format(bytes) {
+        let canonical = match fmt {
+            ImageFormat::Png => "image/png",
+            ImageFormat::Jpeg => "image/jpeg",
+            ImageFormat::Gif => "image/gif",
+            ImageFormat::WebP => "image/webp",
+            other => {
+                return Err(format!(
+                    "unsupported raster image format {other:?}; use PNG, JPEG, WebP, GIF, or SVG"
+                ));
+            }
+        };
+        validate_image_bytes(canonical, bytes)?;
+        return Ok(canonical);
+    }
+    if (trimmed_hint.is_empty() || trimmed_hint.eq_ignore_ascii_case("application/octet-stream"))
+        && let Ok(txt) = std::str::from_utf8(bytes)
+        && txt.contains("<svg")
+    {
+        validate_image_bytes("image/svg+xml", bytes)?;
+        return Ok("image/svg+xml");
+    }
+    validate_image_bytes(trimmed_hint, bytes)?;
+    match trimmed_hint.to_ascii_lowercase().as_str() {
+        "image/png" => Ok("image/png"),
+        "image/jpeg" | "image/jpg" => Ok("image/jpeg"),
+        "image/gif" => Ok("image/gif"),
+        "image/webp" => Ok("image/webp"),
+        "image/svg+xml" => Ok("image/svg+xml"),
+        other => Err(format!(
+            "unsupported image MIME type '{other}'; use PNG, JPEG, WebP, GIF, or SVG"
+        )),
+    }
+}
+
 /// Verifies that raw image bytes can actually be decoded cleanly (catching truncated PNGs,
 /// garbage JPEGs, unsupported CMYK JPEGs, and malformed SVGs before Typst compile).
 /// Returns `Ok(Some((w, h)))` for valid raster images, `Ok(None)` for valid SVG, or `Err(reason)`.
@@ -204,6 +274,7 @@ pub fn inspect_image_with_caption(
     let base = ImageDiagnostic {
         role: ImageRole::Illustration,
         node_id: None,
+        used_in_node_ids: Vec::new(),
         asset_id: asset_id.clone(),
         mime: asset.mime.clone(),
         size_bytes: asset.bytes.len(),
@@ -411,6 +482,27 @@ pub fn prepare_image_for_print(asset: &Asset, spec: &ImageSpec) -> (String, Vec<
     }
 }
 
+/// Records `node_id` against every image `AssetId` referenced in `blocks` (including inside
+/// blockquotes), preserving reading order and deduplicating per asset.
+pub fn collect_image_usages(
+    node_id: NodeId,
+    blocks: &[Block],
+    out: &mut BTreeMap<AssetId, Vec<NodeId>>,
+) {
+    for block in blocks {
+        match block {
+            Block::Image { asset_id, .. } => {
+                let nodes = out.entry(asset_id.clone()).or_default();
+                if nodes.last() != Some(&node_id) && !nodes.contains(&node_id) {
+                    nodes.push(node_id);
+                }
+            }
+            Block::BlockQuote(inner) => collect_image_usages(node_id, inner, out),
+            _ => {}
+        }
+    }
+}
+
 /// Collects each referenced image's first non-empty source caption.
 pub fn collect_source_captions(blocks: &[Block], out: &mut BTreeMap<AssetId, Option<String>>) {
     for (idx, block) in blocks.iter().enumerate() {
@@ -600,6 +692,7 @@ fn inspect_artwork(
     let base = ImageDiagnostic {
         role,
         node_id,
+        used_in_node_ids: Vec::new(),
         asset_id: asset_id.clone(),
         mime: asset.mime.clone(),
         size_bytes: asset.bytes.len(),

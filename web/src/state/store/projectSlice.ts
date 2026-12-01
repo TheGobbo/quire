@@ -97,6 +97,7 @@ export function createProjectSlice(
 
     set((s) => ({
       projectGen: s.projectGen + 1,
+      assetVersion: s.assetVersion + 1,
       signaturesDialogOpen: false,
       pageDesignTarget: null,
       inspectorOpen: false,
@@ -190,8 +191,9 @@ export function createProjectSlice(
       ? null
       : (report.volumes[0]?.first_node ?? findFirstLeafNodeId(report.tree));
 
-    set({
+    set((s) => ({
       projectGen: nextGen,
+      assetVersion: s.assetVersion + 1,
       ...structureSlicePatch(report),
       activeVolumeId: volId,
       diagnostics: null,
@@ -238,7 +240,7 @@ export function createProjectSlice(
       images: [],
       ribbonTab: isPdf ? 'impose' : 'typeset',
       canvasView: isPdf ? 'imposed' : 'spread',
-    });
+    }));
 
     if (isPdf) {
       try {
@@ -911,7 +913,8 @@ export function createProjectSlice(
       await h.runAction(async (client) => {
         const bytes = new Uint8Array(await file.arrayBuffer());
         await client.registerCraftAsset(category, assetId, file.name, bytes, overwrite);
-        set({ localAssets: await client.listLocalAssets() });
+        const assets = await client.listLocalAssets();
+        set((s) => ({ localAssets: assets, assetVersion: s.assetVersion + 1 }));
         await refreshVolumeAfterAssetChange(client, gen);
         h.pushToast(
           'ok',
@@ -947,7 +950,11 @@ export function createProjectSlice(
             failed.push(item.file.name);
           }
         }
-        set({ localAssets: await client.listLocalAssets() });
+        const assets = await client.listLocalAssets();
+        set((s) => ({
+          localAssets: assets,
+          assetVersion: uploaded.length > 0 ? s.assetVersion + 1 : s.assetVersion,
+        }));
         if (uploaded.length > 0) {
           await refreshVolumeAfterAssetChange(client, gen);
           const summary = deps.i18n.t(
@@ -981,7 +988,11 @@ export function createProjectSlice(
       await h.runAction(async (client) => {
         if (!client.removeLocalAsset) return;
         await client.removeLocalAsset(category, assetId);
-        set({ localAssets: await client.listLocalAssets() });
+        const assets = await client.listLocalAssets();
+        set((s) => ({
+          localAssets: assets,
+          assetVersion: category === 'fonts' ? s.assetVersion : s.assetVersion + 1,
+        }));
         await refreshVolumeAfterAssetChange(client, gen);
         h.pushToast('neutral', deps.i18n.t('toast.assetRemoved', { id: assetId }));
       });

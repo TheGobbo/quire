@@ -215,9 +215,20 @@ export function createUiSlice(
       }));
       if (!open) {
         if (rt.pendingPreviewRefresh) {
-          rt.pendingPreviewRefresh = false;
-          const s = get();
-          void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
+          const closeGen = get().projectGen;
+          void Promise.resolve().then(() => {
+            if (
+              !rt.pendingPreviewRefresh ||
+              rt.disposed ||
+              get().imagesModalOpen ||
+              get().projectGen !== closeGen
+            ) {
+              return;
+            }
+            rt.pendingPreviewRefresh = false;
+            const s = get();
+            void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
+          });
         }
         return;
       }

@@ -112,6 +112,8 @@ export interface StudioState {
   showPrintGuides: boolean;
   /** Monotonic generation counter bumped on every project load, close, or worker reset. */
   projectGen: number;
+  /** Monotonic version counter bumped whenever book or craft asset bytes change (replace, undo, redo, load). */
+  assetVersion: number;
 
   structure: StructureReport | null;
   isPdfProject: boolean;
@@ -327,6 +329,14 @@ export interface StudioActions {
   updateNode: (nodeId: number, title?: string, kind?: NodeKind) => Promise<void>;
 
   configureImage: (assetId: string, patch: ImageSpecPatch) => Promise<void>;
+  replaceBookAsset: (assetId: string, file: File) => Promise<ImageDiagnostic | null>;
+  downloadBookAsset: (assetId: string) => Promise<void>;
+  downloadAllBookAssetsZip: () => Promise<void>;
+  showImageInView: (
+    assetId: string,
+    view: 'edit' | 'spread',
+    targetNodeId?: number | null,
+  ) => Promise<void>;
   nudgeTrailingPages: (opts: {
     maxLeadingDeltaPt: number;
     maxTrackingEm: number;

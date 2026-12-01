@@ -1,3 +1,5 @@
+import type { ImageDiagnostic } from '@/client/types';
+
 /** Readable name for an asset id such as `OEBPS/images/plate-03.png` ("plate 03"). */
 export function shortAssetName(assetId: string): string {
   const parts = assetId.split('/').filter(Boolean);
@@ -7,4 +9,52 @@ export function shortAssetName(assetId: string): string {
     return `${parts[parts.length - 2]} / ${stem}`;
   }
   return stem || base;
+}
+
+const MIME_TO_EXT: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/svg+xml': 'svg',
+};
+
+/**
+ * Clean, basename-safe filename for downloading a single book illustration, matching the asset's
+ * current MIME extension (for example, after replacing a `.jpg` asset with PNG bytes).
+ */
+export function bookAssetDownloadFilename(assetId: string, mime: string): string {
+  const normalizedPath = assetId.replace(/\\/g, '/');
+  const rawBase =
+    normalizedPath
+      .split('/')
+      .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..')
+      .pop() ?? 'illustration';
+  const dot = rawBase.lastIndexOf('.');
+  const rawStem = dot > 0 ? rawBase.slice(0, dot) : rawBase;
+  const rawExt = dot > 0 ? rawBase.slice(dot + 1).toLowerCase() : '';
+  const safeStem =
+    rawStem
+      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/^[.-]+|[.-]+$/g, '') || 'illustration';
+  const mimeExt = MIME_TO_EXT[mime.trim().toLowerCase()];
+  const safeFallbackExt = /^[a-z0-9]{1,8}$/.test(rawExt) ? rawExt : 'bin';
+  const ext = mimeExt ?? safeFallbackExt;
+  return `${safeStem}.${ext}`;
+}
+
+/**
+ * Picks the chapter node to navigate to for an illustration: prefers the first reference inside
+ * the active volume, falling back to the first reference in reading order or `node_id`.
+ */
+export function pickIllustrationTargetNodeId(
+  item: Pick<ImageDiagnostic, 'used_in_node_ids' | 'node_id'>,
+  activeVolumeNodeIds: ReadonlySet<number>,
+): number | null {
+  const refs = item.used_in_node_ids ?? [];
+  if (refs.length > 0) {
+    return refs.find((id) => activeVolumeNodeIds.has(id)) ?? refs[0];
+  }
+  return item.node_id ?? null;
 }

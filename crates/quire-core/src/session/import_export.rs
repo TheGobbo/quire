@@ -1,3 +1,4 @@
+use std::collections::{BTreeSet, HashSet};
 use std::io::{Cursor, Write};
 
 use zip::write::SimpleFileOptions;
@@ -5,13 +6,14 @@ use zip::{CompressionMethod, ZipWriter};
 
 use crate::archive::{ArchiveError, export_project_archive_with_stores, import_project_archive};
 use crate::error::SessionError;
+use crate::images::image_mime_to_ext;
 use crate::importer::{Importer, ImporterRegistry, SniffedSource};
 use crate::impose::{
     ImposedResult, extract_pdf_pages, generate_calibration_sheet_pdf,
     impose_loaded_pdf_with_options, impose_pdf_with_options, inspect_pdf, load_pdf_for_imposition,
     parse_page_range, plan_signatures_for_document, sheet_size_slug,
 };
-use crate::model::{AssetStore, NodeId, Project, ProjectSource};
+use crate::model::{AssetId, AssetStore, Block, NodeId, Project, ProjectSource};
 use crate::structure::estimate_volume_pagination;
 use crate::trace::Stopwatch;
 use crate::typeset::PreviewFormat;
@@ -190,6 +192,61 @@ impl QuireSession {
         self.record_result("export_project_archive", &sw, res, |b| {
             format!("exported {} bytes", b.len())
         })
+    }
+
+    /// Exports every book illustration in `work.assets` into a Stored (uncompressed) ZIP archive
+    /// with sanitized, basename-safe, collision-free filenames. Referenced illustrations appear
+    /// first in reading order, followed by any unreferenced book assets in deterministic key order.
+    pub fn export_book_assets_zip(&self) -> Result<Vec<u8>, SessionError> {
+        self.require_editable_work("export_book_assets_zip")?;
+        let work = self
+            .project()?
+            .work()
+            .ok_or(SessionError::UnsupportedForPdf("export_book_assets_zip"))?;
+        if work.assets.is_empty() {
+            return Err(SessionError::InvalidInput(
+                "book contains no illustrations to export".into(),
+            ));
+        }
+
+        let mut ordered_ids: Vec<&AssetId> = Vec::with_capacity(work.assets.len());
+        let mut seen: BTreeSet<&AssetId> = BTreeSet::new();
+        for node in work.reading_order_nodes() {
+            collect_referenced_book_asset_ids(
+                &node.blocks,
+                &work.assets,
+                &mut seen,
+                &mut ordered_ids,
+            );
+        }
+        for id in work.assets.items.keys() {
+            if seen.insert(id) {
+                ordered_ids.push(id);
+            }
+        }
+
+        let mut used_names_lower: HashSet<String> = HashSet::with_capacity(ordered_ids.len());
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            for id in ordered_ids {
+                let Some(asset) = work.assets.get(id) else {
+                    continue;
+                };
+                let fname = safe_zip_asset_filename(&id.0, &asset.mime, &mut used_names_lower);
+                writer
+                    .start_file(fname, opts)
+                    .map_err(|e| SessionError::InvalidInput(format!("zip write error: {e}")))?;
+                writer
+                    .write_all(&asset.bytes)
+                    .map_err(|e| SessionError::InvalidInput(format!("zip write error: {e}")))?;
+            }
+            writer
+                .finish()
+                .map_err(|e| SessionError::InvalidInput(format!("zip finalize error: {e}")))?;
+        }
+        Ok(cursor.into_inner())
     }
 
     pub fn compiled_pdf(&self, volume_id: u32) -> Option<&[u8]> {
@@ -544,5 +601,90 @@ impl QuireSession {
                 b.len()
             )
         })
+    }
+}
+
+fn collect_referenced_book_asset_ids<'a>(
+    blocks: &'a [Block],
+    assets: &'a AssetStore,
+    seen: &mut BTreeSet<&'a AssetId>,
+    out: &mut Vec<&'a AssetId>,
+) {
+    for block in blocks {
+        match block {
+            Block::Image { asset_id, .. } => {
+                if let Some((stored_id, _)) = assets.items.get_key_value(asset_id)
+                    && seen.insert(stored_id)
+                {
+                    out.push(stored_id);
+                }
+            }
+            Block::BlockQuote(inner) => collect_referenced_book_asset_ids(inner, assets, seen, out),
+            _ => {}
+        }
+    }
+}
+
+/// Produces a basename-safe, collision-free ZIP entry filename whose extension matches the
+/// asset's actual MIME type (falling back to the asset ID's extension when MIME is unrecognized).
+fn safe_zip_asset_filename(asset_id: &str, mime: &str, used_lower: &mut HashSet<String>) -> String {
+    let base = asset_id.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let (raw_stem, raw_ext) = match base.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && !e.is_empty() && e.len() <= 10 => (s, Some(e)),
+        _ => (base, None),
+    };
+    let mime_ext = image_mime_to_ext(mime);
+    let ext = if mime_ext != "bin" {
+        mime_ext.to_string()
+    } else {
+        raw_ext
+            .map(|e| {
+                e.chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect::<String>()
+            })
+            .filter(|e| !e.is_empty())
+            .unwrap_or_else(|| "bin".to_string())
+    };
+    let mut clean = String::with_capacity(raw_stem.len().min(64));
+    let mut prev_sep = false;
+    for ch in raw_stem.chars() {
+        let mapped = if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+            ch
+        } else {
+            '_'
+        };
+        if mapped == '_' {
+            if !prev_sep && !clean.is_empty() {
+                clean.push('_');
+                prev_sep = true;
+            }
+        } else {
+            clean.push(mapped);
+            prev_sep = false;
+        }
+        if clean.len() >= 64 {
+            break;
+        }
+    }
+    let stem = clean.trim_matches(|c| matches!(c, '_' | '-' | '.'));
+    let stem = if stem.is_empty() {
+        "illustration"
+    } else {
+        stem
+    };
+
+    let first = format!("{stem}.{ext}");
+    if used_lower.insert(first.to_ascii_lowercase()) {
+        return first;
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{stem}_{n}.{ext}");
+        if used_lower.insert(candidate.to_ascii_lowercase()) {
+            return candidate;
+        }
+        n += 1;
     }
 }

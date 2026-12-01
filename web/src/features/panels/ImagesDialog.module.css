@@ -9,13 +9,42 @@
   overflow: clip;
 }
 
+.imageRailColumn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  height: 100%;
+}
+
+.imageRailActions {
+  flex-shrink: 0;
+}
+
+.downloadAllBtn {
+  width: 100%;
+  justify-content: center;
+}
+
 @media (max-width: 820px) {
   .imagesStudio {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
   }
 
+  .imageRailColumn {
+    flex-direction: row;
+    align-items: center;
+    height: auto;
+  }
+
+  .downloadAllBtn {
+    width: auto;
+  }
+
   .imageRail {
+    flex: 1;
+    min-width: 0;
     flex-direction: row;
     overflow-x: auto;
     overflow-y: hidden;
@@ -34,6 +63,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  flex: 1;
   min-height: 0;
   max-height: 100%;
   overflow-y: auto;
@@ -311,6 +341,20 @@
 
 .captionReset {
   align-self: flex-start;
+}
+
+.imageActionsSection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--q-border-subtle);
+}
+
+.imageActionRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .inspectImgFit {

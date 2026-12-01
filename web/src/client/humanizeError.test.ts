@@ -316,6 +316,29 @@ describe('humanizeError', () => {
       expect(conn.localized).toBe(true);
       expect(conn.message).toBe(tr.t('errors.tooManyConnections'));
       expectCleanTranslated(code, conn.message);
+
+      const noImg = humanizeError('book contains no illustrations to export', tr.t);
+      expect(noImg.localized).toBe(true);
+      expect(noImg.message).toBe(tr.t('errors.noIllustrations'));
+      expectCleanTranslated(code, noImg.message);
+
+      const missingAsset = humanizeError("asset 'OEBPS/fig-1.png' not found", tr.t);
+      expect(missingAsset.localized).toBe(true);
+      expect(missingAsset.message).toBe(tr.t('errors.assetNotFound'));
+      expectCleanTranslated(code, missingAsset.message);
+
+      const badImg = humanizeError('failed to decode raster image: corrupt header', tr.t);
+      expect(badImg.localized).toBe(true);
+      expect(badImg.message).toBe(tr.t('errors.invalidImage'));
+      expectCleanTranslated(code, badImg.message);
+
+      const hugeImg = humanizeError(
+        'image file exceeds maximum size of 67108864 bytes',
+        tr.t,
+      );
+      expect(hugeImg.localized).toBe(true);
+      expect(hugeImg.message).toBe(tr.t('errors.imageTooLarge'));
+      expectCleanTranslated(code, hugeImg.message);
     }
   });
 

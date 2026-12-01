@@ -262,6 +262,14 @@ async function handleCall(
       s.configure_image(assetId, JSON.stringify(patch));
       return { value: undefined };
     }
+    case 'replaceBookAsset': {
+      const [assetId, mime, bytes] = args as [string, string, Uint8Array];
+      return { value: JSON.parse(s.replace_book_asset(assetId, mime, bytes)) };
+    }
+    case 'exportBookAssetsZip': {
+      const zipBytes = s.export_book_assets_zip();
+      return { value: zipBytes, transfer: [zipBytes.buffer] };
+    }
     case 'setMemoryProfile': {
       const [profile] = args as [string];
       s.set_memory_profile(profile);

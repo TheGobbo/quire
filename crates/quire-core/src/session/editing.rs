@@ -8,14 +8,15 @@ use crate::edit::{
 };
 use crate::error::SessionError;
 use crate::images::{
-    ImageDiagnostic, collect_source_captions, inspect_image_with_caption, inspect_layout_artwork,
+    ImageDiagnostic, canonical_image_mime, collect_image_usages, collect_source_captions,
+    inspect_image_with_caption, inspect_layout_artwork,
 };
 use crate::impose::{
     compute_imposition_summary, imposition_plan_warnings, plan_signatures_for_document,
 };
 use crate::model::{
-    AssetId, ImageSpec, ImageSpecPatch, NodeId, NodeKind, PageDirection, ProjectSource,
-    QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection,
+    Asset, AssetId, ImageSpec, ImageSpecPatch, LayoutSpec, NodeId, NodeKind, PageDirection,
+    ProjectSource, QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection,
     is_cjk_traditionally_vertical_language, is_rtl_language,
 };
 use crate::structure::{
@@ -408,6 +409,7 @@ impl QuireSession {
                     tree: super::TreeSnapshot::Unchanged,
                     volumes: before_vols,
                     image_overrides: before_images,
+                    replaced_book_asset: None,
                 });
                 self.compiled_cache.clear();
             }
@@ -596,6 +598,7 @@ impl QuireSession {
                     tree: super::TreeSnapshot::Unchanged,
                     volumes: before_vols,
                     image_overrides: before_images,
+                    replaced_book_asset: None,
                 });
                 self.compiled_cache.clear();
             }
@@ -880,20 +883,149 @@ impl QuireSession {
                 collect_source_captions(&node.blocks, &mut source_captions);
             }
         }
+        let mut image_usages = BTreeMap::new();
+        for node in work.reading_order_nodes() {
+            collect_image_usages(node.id, &node.blocks, &mut image_usages);
+        }
 
         let mut out = Vec::with_capacity(work.assets.len());
         for (id, asset) in &work.assets.items {
             let spec = project.image_overrides.get(id).cloned().unwrap_or_default();
             let source_caption = source_captions.get(id).cloned().flatten();
-            out.push(inspect_image_with_caption(
-                id,
-                asset,
-                &spec,
-                &vol.layout,
-                source_caption,
-            ));
+            let mut diag =
+                inspect_image_with_caption(id, asset, &spec, &vol.layout, source_caption);
+            if let Some(nodes) = image_usages.remove(id) {
+                diag.used_in_node_ids = nodes;
+            }
+            out.push(diag);
         }
         Ok(out)
+    }
+
+    fn inspect_single_book_asset(
+        &self,
+        asset_id: &AssetId,
+    ) -> Result<ImageDiagnostic, SessionError> {
+        let project = self.project()?;
+        let work = project
+            .work()
+            .ok_or(SessionError::UnsupportedForPdf("replace_book_asset"))?;
+        let asset = work
+            .assets
+            .get(asset_id)
+            .ok_or_else(|| SessionError::AssetNotFound(asset_id.0.clone()))?;
+        let mut image_usages = BTreeMap::new();
+        for node in work.reading_order_nodes() {
+            collect_image_usages(node.id, &node.blocks, &mut image_usages);
+        }
+        let used_in_node_ids = image_usages.remove(asset_id).unwrap_or_default();
+        let target_vol = project
+            .volumes
+            .iter()
+            .find(|v| {
+                let expanded = work
+                    .expand_node_ids(&v.node_ids)
+                    .unwrap_or_else(|_| v.node_ids.clone());
+                used_in_node_ids.iter().any(|nid| expanded.contains(nid))
+            })
+            .or_else(|| project.volumes.first());
+        let mut source_captions = BTreeMap::new();
+        if let Some(vol) = target_vol {
+            let expanded = work
+                .expand_node_ids(&vol.node_ids)
+                .unwrap_or_else(|_| vol.node_ids.clone());
+            for nid in expanded {
+                if let Some(node) = work.find_node(nid) {
+                    collect_source_captions(&node.blocks, &mut source_captions);
+                }
+            }
+        }
+        let default_layout = LayoutSpec::default();
+        let layout = target_vol.map_or(&default_layout, |v| &v.layout);
+        let spec = project
+            .image_overrides
+            .get(asset_id)
+            .cloned()
+            .unwrap_or_default();
+        let source_caption = source_captions.get(asset_id).cloned().flatten();
+        let mut diag = inspect_image_with_caption(asset_id, asset, &spec, layout, source_caption);
+        diag.used_in_node_ids = used_in_node_ids;
+        Ok(diag)
+    }
+
+    /// Replaces an existing book illustration's raw bytes and canonical MIME type in `work.assets`.
+    /// Records only the single swapped `(AssetId, Asset)` in the undo stack so Undo/Redo restores
+    /// exact bytes and recomputes print DPI without cloning unrelated assets.
+    pub fn replace_book_asset(
+        &mut self,
+        asset_id: &AssetId,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Result<ImageDiagnostic, SessionError> {
+        let sw = Stopwatch::start();
+        let byte_len = bytes.len();
+        let mut snap = None;
+        let mut changed = false;
+        let res = (|| {
+            self.require_editable_work("replace_book_asset")?;
+            {
+                let work = self
+                    .project()?
+                    .work()
+                    .ok_or(SessionError::UnsupportedForPdf("replace_book_asset"))?;
+                if work.assets.get(asset_id).is_none() {
+                    return Err(SessionError::AssetNotFound(asset_id.0.clone()));
+                }
+            }
+            let canonical_mime =
+                canonical_image_mime(mime, &bytes).map_err(SessionError::InvalidInput)?;
+            let project = self.project_mut()?;
+            let prev_asset = {
+                let work = project
+                    .work_mut()
+                    .ok_or(SessionError::UnsupportedForPdf("replace_book_asset"))?;
+                let slot = work
+                    .assets
+                    .items
+                    .get_mut(asset_id)
+                    .ok_or_else(|| SessionError::AssetNotFound(asset_id.0.clone()))?;
+                if slot.mime != canonical_mime || slot.bytes != bytes {
+                    Some(std::mem::replace(
+                        slot,
+                        Asset {
+                            mime: canonical_mime.to_string(),
+                            bytes,
+                        },
+                    ))
+                } else {
+                    None
+                }
+            };
+            if let Some(prev) = prev_asset {
+                snap = Some(super::ProjectSnapshot {
+                    action: "replace_book_asset".into(),
+                    tree: super::TreeSnapshot::Unchanged,
+                    volumes: project.volumes.clone(),
+                    image_overrides: project.image_overrides.clone(),
+                    replaced_book_asset: Some((asset_id.clone(), prev)),
+                });
+                self.compiled_cache.clear();
+                changed = true;
+            }
+            self.inspect_single_book_asset(asset_id)
+        })();
+        if res.is_ok()
+            && changed
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("replace_book_asset", &sw, res, |d| {
+            format!(
+                "replaced book asset ({byte_len} bytes, mime={}, dpi={:?})",
+                d.mime, d.effective_dpi
+            )
+        })
     }
 
     /// Merges a partial `ImageSpecPatch` into the asset's existing print configuration
@@ -930,6 +1062,7 @@ impl QuireSession {
                     tree: super::TreeSnapshot::Unchanged,
                     volumes: project.volumes.clone(),
                     image_overrides: project.image_overrides.clone(),
+                    replaced_book_asset: None,
                 });
                 project.image_overrides.insert(asset_id, merged.clone());
                 self.compiled_cache.clear();

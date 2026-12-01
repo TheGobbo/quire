@@ -449,7 +449,11 @@ export type ImageDiagnostic = { role: ImageRole,
 /**
  * The divider page's container, or the chapter whose override sets a drop-cap initial.
  */
-node_id?: NodeId | null, asset_id: AssetId, mime: string, size_bytes: number, width_px?: number | null, height_px?: number | null, placement: ImagePlacement, grayscale: boolean, contrast: number, brightness: number, width_percent: number, cap_to_natural_size: boolean, caption_override?: string | null, 
+node_id?: NodeId | null, 
+/**
+ * Reading-order literary node IDs where this book illustration is referenced.
+ */
+used_in_node_ids?: Array<NodeId>, asset_id: AssetId, mime: string, size_bytes: number, width_px?: number | null, height_px?: number | null, placement: ImagePlacement, grayscale: boolean, contrast: number, brightness: number, width_percent: number, cap_to_natural_size: boolean, caption_override?: string | null, 
 /**
  * The caption the image carries from its source: its own caption, else a paired
  * figure-caption paragraph. `caption_override` replaces or hides it in print.

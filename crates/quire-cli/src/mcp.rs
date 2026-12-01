@@ -14,13 +14,14 @@ use quire_core::command::{
     EmptyArgs, ExportTestPrintArgs, GenerateCalibrationSheetArgs, GetTracesArgs,
     GetVolumeSettingsArgs, ImposePdfArgs, InspectImagesArgs, InspectStructureArgs,
     NudgeTrailingPagesArgs, OrganizeLiteraryCommand, OrganizeLiteraryMcpArgs,
-    PhysicalSplitsCommand, PreviewChapterArgs, ReadChapterArgs, SetCompileLimitArgs,
-    SetImpositionArgs, SetMemoryProfileArgs, SetPhysicalSplitsMcpArgs, SetTypographyArgs,
-    ToggleNodeExcludedArgs, default_one_usize, default_preview_max_pages, default_volume_id,
+    PhysicalSplitsCommand, PreviewChapterArgs, ReadChapterArgs, ReplaceBookAssetCommand,
+    SetCompileLimitArgs, SetImpositionArgs, SetMemoryProfileArgs, SetPhysicalSplitsMcpArgs,
+    SetTypographyArgs, ToggleNodeExcludedArgs, default_one_usize, default_preview_max_pages,
+    default_volume_id,
 };
 use quire_core::error::{SessionError, StructuredError, format_error_chain};
 use quire_core::importer::ImporterRegistry;
-use quire_core::model::{NodeId, QUIRE_VERSION, format_f64_compact};
+use quire_core::model::{AssetId, NodeId, QUIRE_VERSION, format_f64_compact};
 use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch};
 use quire_core::typeset::PreviewFormat;
 use quire_import_epub::EpubImporter;
@@ -38,7 +39,7 @@ Recommended workflow:
 1. Import a book with `import_source` (.epub for full typesetting, or .pdf for direct signature imposition; stdio: local `path` or `base64_data`; HTTP: `upload_id` from `POST /api/upload` or `base64_data` + `filename`), or resume a saved book from the local `bookshelf` (`list`/`open`).
 2. Inspect structure & boilerplate with `inspect_structure` and `get_volume_settings`. Note: for imported PDFs (`source_kind: 'pdf'`), skip steps 3–6 and configure imposition directly with `set_imposition`, `compile_book`, and `impose_pdf`.
 3. Optionally group/ungroup chapters into literary containers (`organize_literary`: `group`, `ungroup`, `update`), exclude/restore individual leaf nodes (`toggle_node_excluded`), and split into bindable physical books (`set_physical_splits`: `explicit` expands container IDs and enforces reading order; `auto` uses layout-aware page estimates and supports `respect_containers: true`).
-4. Clean text (`edit_text`: `edit_block`, `delete_block`, `delete_blocks`, `replace` with `dry_run`/`include_titles`/`whole_word`, or `smart_typography` with `dry_run: true` and optional `rules`; page samples per chapter with `samples`) and check image print DPI (`inspect_images`, `configure_image` partial patches). Revert or reapply edits anytime with `undo` / `redo`.
+4. Clean text (`edit_text`: `edit_block`, `delete_block`, `delete_blocks`, `replace` with `dry_run`/`include_titles`/`whole_word`, or `smart_typography` with `dry_run: true` and optional `rules`; page samples per chapter with `samples`) and inspect, configure, export, or replace book illustrations (`inspect_images`, `configure_image`, `replace_book_asset`, `export_book_assets_zip`). Revert or reapply edits anytime with `undo` / `redo`.
 5. Customize craft typography (`set_typography`: `text_direction` = ltr|rtl, `page_direction` = ltr|rtl for left/right-bound books, `chapter_start` = recto|next_page|same_page, `toc`, `chapter_heading_style`, `page_number_position`, margins, fonts, `drop_cap`, `clear_chapter_overrides`) and imposition (`set_imposition`: `page_direction`, creep, flip_edge, marks, calibration offsets).
 6. For instant before/after typography checks, use `preview_chapter` (compiles only 1 chapter, 1..=20 pages as vector SVG or compact PDF) or `export_test_print` (1-page trim-size reading PDF or 1-sheet physical sample) before compiling the full volume.
 7. Compile & diagnose (`compile_book`) for exact pages, spine thickness, blank versos, short 1-4 line trailing pages, layout/glyph/gutter warnings, and signature fit. Tune memory/cache behavior with `set_memory_profile` (and host-only `set_compile_limit` if needed). Use `nudge_trailing_pages` (supports `dry_run: true`) to pull back short trailing pages cleanly.
@@ -130,6 +131,36 @@ struct ImportSourceMcpArgs {
     /// Filename hint (e.g. `'book.epub'` or `'book.pdf'`) when using `base64_data`.
     #[serde(default)]
     filename: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ReplaceBookAssetMcpArgs {
+    /// Book illustration asset_id from `inspect_images` to replace.
+    asset_id: AssetId,
+    /// Optional MIME type hint (e.g. `'image/png'`, `'image/jpeg'`, `'image/webp'`, `'image/svg+xml'`); inferred from bytes/filename when omitted.
+    #[serde(default)]
+    mime: Option<String>,
+    /// Local image file path (stdio mode only; disabled over HTTP).
+    #[serde(default)]
+    path: Option<String>,
+    /// Token returned by `POST /api/upload` (recommended over HTTP/LAN).
+    #[serde(default)]
+    upload_id: Option<String>,
+    /// Base64-encoded image bytes for remote replacement without HTTP upload.
+    #[serde(default)]
+    base64_data: Option<String>,
+    /// Optional filename hint (e.g. `'plate-01.png'`) when using `base64_data`.
+    #[serde(default)]
+    filename: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ExportBookAssetsZipMcpArgs {
+    /// Local output `.zip` path (required in stdio mode; disabled over HTTP).
+    #[serde(default)]
+    write_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -715,6 +746,84 @@ impl McpServer {
                     }
                     _ => unreachable!(),
                 }
+            }
+            "replace_book_asset" => {
+                let parsed: ReplaceBookAssetMcpArgs = parse_args(args)?;
+                if parsed.path.is_some() && http_ctx.is_some() {
+                    return Err(McpToolError::invalid_input(
+                        "server filesystem 'path' is disabled over HTTP for security. Upload your image via POST /api/upload and pass the returned 'upload_id', or pass 'base64_data'.",
+                    ));
+                }
+                let (filename_opt, bytes) = resolve_input_bytes_opt(
+                    parsed.path.as_deref(),
+                    parsed.upload_id.as_deref(),
+                    parsed.base64_data.as_deref(),
+                    parsed.filename.as_deref(),
+                    http_ctx,
+                    None,
+                )?;
+                let mime = parsed
+                    .mime
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .or_else(|| {
+                        filename_opt
+                            .as_deref()
+                            .and_then(guess_image_mime_from_filename)
+                            .map(ToString::to_string)
+                    })
+                    .unwrap_or_default();
+                match self.session.execute(CoreCommand::ReplaceBookAsset(
+                    ReplaceBookAssetCommand {
+                        asset_id: parsed.asset_id,
+                        mime,
+                        bytes,
+                    },
+                ))? {
+                    CoreOutput::BookAssetReplaced(diag) => to_json(diag),
+                    _ => unreachable!(),
+                }
+            }
+            "export_book_assets_zip" => {
+                let parsed: ExportBookAssetsZipMcpArgs = parse_args(args)?;
+                let write_path = parsed.write_path.as_deref();
+                if write_path.is_some() && http_ctx.is_some() {
+                    return Err(McpToolError::invalid_input(
+                        "server filesystem 'write_path' is disabled over HTTP; download via returned download_url",
+                    ));
+                }
+                if write_path.is_none() && http_ctx.is_none() {
+                    return Err(McpToolError::invalid_input(
+                        "write_path is required in stdio mode",
+                    ));
+                }
+                let (zip_bytes, asset_count) =
+                    match self.session.execute(CoreCommand::ExportBookAssetsZip)? {
+                        CoreOutput::BookAssetsZip {
+                            zip_bytes,
+                            asset_count,
+                        } => (zip_bytes, asset_count),
+                        _ => unreachable!(),
+                    };
+                if let Some(path) = write_path {
+                    ensure_parent_dir(path)?;
+                    fs::write(path, &zip_bytes).map_err(|e| format!("write '{path}': {e}"))?;
+                }
+                let download_url = if let Some(ctx) = http_ctx {
+                    let fname = self.project_download_slug("illustrations.zip");
+                    let (token, _) = ctx.files.put(&fname, "application/zip", &zip_bytes)?;
+                    Some(format!("{}/api/files/{token}", ctx.base_url))
+                } else {
+                    None
+                };
+                Ok(json!({
+                    "write_path": write_path,
+                    "download_url": download_url,
+                    "bytes": zip_bytes.len(),
+                    "asset_count": asset_count
+                }))
             }
             "set_typography" => {
                 let parsed: SetTypographyMcpArgs = parse_args(args)?;
@@ -2401,6 +2510,21 @@ fn resolve_input_bytes_opt(
     }
 }
 
+fn guess_image_mime_from_filename(filename: &str) -> Option<&'static str> {
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())?
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
 fn slug_download_name(title: &str, suffix: &str) -> String {
     let mut stem = String::new();
     let mut prev_dash = false;
@@ -2766,6 +2890,14 @@ fn tool_definitions() -> Value {
             "configure_image",
             "Partially update an image's print placement, B&W laser grayscale conversion, contrast/brightness levels, width_percent, natural-size DPI cap, or caption. Omitted fields keep their current values; unknown fields are rejected.",
         ),
+        tool_def::<ReplaceBookAssetMcpArgs>(
+            "replace_book_asset",
+            "Replace an existing book illustration asset in the active EPUB project with updated PNG, JPEG, WebP, GIF, or SVG bytes (full Undo/Redo and live DPI recomputation). Over stdio pass `path` or `base64_data`; over HTTP (`quire serve`) pass `upload_id` (from POST /api/upload) or `base64_data` (host `path` is disabled over HTTP).",
+        ),
+        tool_def::<ExportBookAssetsZipMcpArgs>(
+            "export_book_assets_zip",
+            "Export all book illustrations in the active EPUB project as a single uncompressed `.zip` archive with clean, collision-free filenames. Over HTTP (`quire serve`), omit `write_path` and use the returned `download_url`.",
+        ),
         tool_def::<SetTypographyMcpArgs>(
             "set_typography",
             "Update a physical volume's typography and craft layout settings. Returns the full updated VolumeSettingsView. Unknown fields are strictly rejected.",
@@ -2883,7 +3015,7 @@ mod tests {
             .handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, None)
             .expect("tools/list response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 26, "expected 26 unified MCP tools");
+        assert_eq!(tools.len(), 28, "expected 28 unified MCP tools");
 
         let files = Arc::new(FileStore::new().unwrap());
         let http_ctx = HttpContext {
@@ -2929,6 +3061,10 @@ mod tests {
                 "configure_image" => {
                     null_args.insert("asset_id".into(), json!("img-1"));
                     null_args.insert("spec".into(), json!({}));
+                }
+                "replace_book_asset" => {
+                    null_args.insert("asset_id".into(), json!("img-1"));
+                    null_args.insert("base64_data".into(), json!("QUFB"));
                 }
                 "set_memory_profile" => {
                     null_args.insert("profile".into(), json!("balanced"));
@@ -3052,6 +3188,34 @@ mod tests {
         assert_eq!(compile_path["result"]["isError"], true);
         assert!(
             compile_path["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("disabled over HTTP")
+        );
+
+        let replace_img_path = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":601,"method":"tools/call","params":{"name":"replace_book_asset","arguments":{"asset_id":"OEBPS/fig-1.png","path":"/etc/passwd"}}}"#,
+                Some(&http_ctx),
+            )
+            .unwrap();
+        assert_eq!(replace_img_path["result"]["isError"], true);
+        assert!(
+            replace_img_path["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("disabled over HTTP")
+        );
+
+        let export_zip_path = srv
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":602,"method":"tools/call","params":{"name":"export_book_assets_zip","arguments":{"write_path":"/tmp/out.zip"}}}"#,
+                Some(&http_ctx),
+            )
+            .unwrap();
+        assert_eq!(export_zip_path["result"]["isError"], true);
+        assert!(
+            export_zip_path["result"]["content"][0]["text"]
                 .as_str()
                 .unwrap()
                 .contains("disabled over HTTP")
@@ -4938,5 +5102,170 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn mcp_replace_book_asset_and_export_book_assets_zip_roundtrip() {
+        use quire_core::model::{AssetId, AssetStore, Block, LiteraryNode, NodeId, NodeKind, Work};
+
+        // Valid 1x1 red PNG.
+        const TINY_PNG: &[u8] = &[
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d,
+            0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        const SVG_BYTES: &[u8] =
+            b"<svg xmlns='http://www.w3.org/2000/svg' width='120' height='80'><rect width='120' height='80'/></svg>";
+
+        let (tmp, host) = temp_mcp_host("replace-export-images");
+        fs::create_dir_all(&tmp).unwrap();
+        let mut srv = McpServer::with_host(host, false);
+
+        let asset_id = AssetId("OEBPS/images/plate-01.png".into());
+        let mut assets = AssetStore::default();
+        assets.insert(asset_id.0.clone(), "image/png", TINY_PNG.to_vec());
+
+        let work = Work {
+            metadata: quire_core::model::WorkMetadata {
+                title: "Gallery Test".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(7),
+                kind: NodeKind::Chapter,
+                title: "Chapter Seven".into(),
+                blocks: vec![Block::Image {
+                    asset_id: asset_id.clone(),
+                    alt: "Plate 1".into(),
+                    caption: None,
+                }],
+                children: Vec::new(),
+            }],
+            assets,
+            ..Default::default()
+        };
+        let archive = quire_core::archive::export_project_archive(
+            &quire_core::model::Project::from_work(work),
+        )
+        .expect("export test archive");
+        srv.session
+            .load_project_archive(&archive)
+            .expect("load test archive");
+
+        // inspect_images reports used_in_node_ids accurately.
+        let inspected = srv
+            .dispatch_tool("inspect_images", &json!({ "volume_id": 1 }), None)
+            .expect("inspect_images");
+        assert_eq!(inspected[0]["used_in_node_ids"], json!([7]));
+        assert_eq!(inspected[0]["mime"], "image/png");
+
+        // Replace over HTTP via upload_id with SVG payload.
+        let files = Arc::new(FileStore::new().unwrap());
+        let http_ctx = HttpContext {
+            base_url: "http://127.0.0.1:7420".into(),
+            files: files.clone(),
+            can_override_compile_limit: true,
+        };
+        let (upload_id, _) = files
+            .put("plate-01.svg", "image/svg+xml", SVG_BYTES)
+            .expect("store upload");
+        let replaced = srv
+            .dispatch_tool(
+                "replace_book_asset",
+                &json!({
+                    "asset_id": asset_id.0,
+                    "upload_id": upload_id,
+                    "filename": "plate-01.svg"
+                }),
+                Some(&http_ctx),
+            )
+            .expect("replace_book_asset via HTTP upload_id");
+        assert_eq!(replaced["mime"], "image/svg+xml");
+        assert_eq!(replaced["severity"], "ok");
+        assert_eq!(replaced["used_in_node_ids"], json!([7]));
+
+        // Export ZIP over HTTP returns download_url with Stored ZIP containing plate-01.svg.
+        let zip_http = srv
+            .dispatch_tool("export_book_assets_zip", &json!({}), Some(&http_ctx))
+            .expect("export_book_assets_zip over HTTP");
+        let dl_url = zip_http["download_url"]
+            .as_str()
+            .expect("download_url over HTTP");
+        let dl_id = dl_url.rsplit('/').next().expect("download id");
+        let (_, zip_bytes) = files.read_bytes(dl_id).expect("stored zip download");
+        assert!(zip_bytes.starts_with(b"PK\x03\x04"), "valid ZIP header");
+        assert!(
+            zip_bytes
+                .windows(b"plate-01.svg".len())
+                .any(|w| w == b"plate-01.svg"),
+            "ZIP must match updated .svg extension"
+        );
+        assert!(
+            zip_bytes.windows(SVG_BYTES.len()).any(|w| w == SVG_BYTES),
+            "Stored ZIP must contain exact replaced SVG bytes"
+        );
+
+        // Export ZIP over stdio with write_path writes file to disk.
+        let disk_zip = tmp.join("all-illustrations.zip");
+        let zip_stdio = srv
+            .dispatch_tool(
+                "export_book_assets_zip",
+                &json!({ "write_path": disk_zip.to_string_lossy() }),
+                None,
+            )
+            .expect("export_book_assets_zip over stdio");
+        assert_eq!(zip_stdio["write_path"], disk_zip.to_string_lossy().as_ref());
+        assert_eq!(zip_stdio["asset_count"], 1);
+        assert_eq!(zip_stdio["bytes"], zip_bytes.len());
+        assert_eq!(fs::read(&disk_zip).unwrap(), zip_bytes);
+
+        // Replace over stdio via host path back to PNG, then verify undo/redo.
+        let png_path = tmp.join("replacement.png");
+        fs::write(&png_path, TINY_PNG).unwrap();
+        let replaced_png = srv
+            .dispatch_tool(
+                "replace_book_asset",
+                &json!({
+                    "asset_id": asset_id.0,
+                    "path": png_path.to_string_lossy()
+                }),
+                None,
+            )
+            .expect("replace_book_asset via stdio path");
+        assert_eq!(replaced_png["mime"], "image/png");
+        assert_eq!(replaced_png["width_px"], 1);
+
+        let undone = srv.dispatch_tool("undo", &json!({}), None).expect("undo");
+        assert_eq!(undone["reverted_action"], "replace_book_asset");
+        let after_undo = srv
+            .dispatch_tool("inspect_images", &json!({ "volume_id": 1 }), None)
+            .unwrap();
+        assert_eq!(after_undo[0]["mime"], "image/svg+xml");
+
+        let redone = srv.dispatch_tool("redo", &json!({}), None).expect("redo");
+        assert_eq!(redone["reapplied_action"], "replace_book_asset");
+        let after_redo = srv
+            .dispatch_tool("inspect_images", &json!({ "volume_id": 1 }), None)
+            .unwrap();
+        assert_eq!(after_redo[0]["mime"], "image/png");
+
+        // Unknown fields are strictly rejected on both tools.
+        assert!(
+            srv.dispatch_tool(
+                "replace_book_asset",
+                &json!({ "asset_id": asset_id.0, "base64_data": "QUFB", "bogus": true }),
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            srv.dispatch_tool("export_book_assets_zip", &json!({ "bogus": true }), None)
+                .is_err()
+        );
+
+        files.cleanup();
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -318,6 +318,7 @@ impl QuireSession {
                         tree: super::TreeSnapshot::Unchanged,
                         volumes: project.volumes.clone(),
                         image_overrides: project.image_overrides.clone(),
+                        replaced_book_asset: None,
                     });
                     let vol_mut = project
                         .volume_mut(volume_id)
@@ -520,6 +521,7 @@ impl QuireSession {
                         tree: super::TreeSnapshot::Unchanged,
                         volumes: project.volumes.clone(),
                         image_overrides: project.image_overrides.clone(),
+                        replaced_book_asset: None,
                     });
                     let vol_mut = project
                         .volume_mut(volume_id)

@@ -7,8 +7,8 @@ use typst::layout::{Frame, FrameItem, Transform};
 use typst_layout::PagedDocument;
 
 use crate::images::{
-    DpiSeverity, ImageDiagnostic, collect_source_captions, inspect_layout_artwork,
-    inspect_referenced_images,
+    DpiSeverity, ImageDiagnostic, collect_image_usages, collect_source_captions,
+    inspect_layout_artwork, inspect_referenced_images,
 };
 use crate::impose::{
     ImpositionSpec, SignaturePlan, imposition_plan_warnings, parse_page_range,
@@ -416,8 +416,10 @@ pub fn analyze_document(
         detect_widows_and_orphans(document, &book.layout, &chapter_start_pages, &heading_texts);
 
     let mut referenced_images = BTreeMap::new();
+    let mut image_usages = BTreeMap::new();
     for node in nodes {
         collect_source_captions(&node.blocks, &mut referenced_images);
+        collect_image_usages(node.id, &node.blocks, &mut image_usages);
     }
     let image_warnings = inspect_referenced_images(
         &referenced_images,
@@ -426,6 +428,12 @@ pub fn analyze_document(
         &book.layout,
     )
     .into_iter()
+    .map(|mut diag| {
+        if let Some(node_ids) = image_usages.remove(&diag.asset_id) {
+            diag.used_in_node_ids = node_ids;
+        }
+        diag
+    })
     .chain(inspect_layout_artwork(
         work,
         extra_assets,

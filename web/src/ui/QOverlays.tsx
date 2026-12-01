@@ -67,6 +67,11 @@ export interface QDialogDirtyGuard {
 export interface QDialogActions {
   /** Closes the dialog the same way as its header dismiss button, through the dirty guard. */
   requestClose: () => void;
+  /**
+   * Closes the dialog through the dirty guard and runs `afterClose` once closing proceeds
+   * (immediately when clean, or after the user confirms Discard).
+   */
+  requestCloseAnd: (afterClose: () => void) => void;
 }
 
 export interface QDialogProps {
@@ -80,7 +85,8 @@ export interface QDialogProps {
   /** A render function gets `requestClose` so footer Close/Cancel buttons share every exit's rules. */
   footer?: React.ReactNode | ((actions: QDialogActions) => React.ReactNode);
   dirtyGuard?: QDialogDirtyGuard;
-  children: React.ReactNode;
+  /** Accepts a render function to run body actions that close the dialog through `dirtyGuard`. */
+  children: React.ReactNode | ((actions: QDialogActions) => React.ReactNode);
 }
 
 export function QDialog({
@@ -100,6 +106,7 @@ export function QDialog({
   // The element focused when the guard opened, or null while the guard is hidden.
   const [confirmingDiscard, setConfirmingDiscard] = React.useState<{
     returnFocus: HTMLElement | null;
+    afterClose?: () => void;
   } | null>(null);
   const dirty = open && Boolean(dirtyGuard?.dirty);
   if (confirmingDiscard && !dirty) setConfirmingDiscard(null);
@@ -111,11 +118,17 @@ export function QDialog({
     }
   }, [showGuard, content]);
 
-  const askToDiscard = () => {
-    if (confirmingDiscard) return;
+  const askToDiscard = (afterClose?: () => void) => {
+    if (confirmingDiscard) {
+      if (afterClose !== confirmingDiscard.afterClose) {
+        setConfirmingDiscard({ ...confirmingDiscard, afterClose });
+      }
+      return;
+    }
     const active = document.activeElement;
     setConfirmingDiscard({
       returnFocus: active instanceof HTMLElement && content?.contains(active) ? active : null,
+      afterClose,
     });
   };
   const keepEditing = () => {
@@ -128,13 +141,23 @@ export function QDialog({
     onOpenChange(false);
   };
   const requestClose = () => {
-    if (dirty) askToDiscard();
+    if (dirty) askToDiscard(undefined);
     else closeClean();
   };
+  const requestCloseAnd = (afterClose: () => void) => {
+    if (dirty) {
+      askToDiscard(afterClose);
+    } else {
+      closeClean();
+      afterClose();
+    }
+  };
   const discard = () => {
+    const afterClose = confirmingDiscard?.afterClose;
     setConfirmingDiscard(null);
     dirtyGuard?.onDiscard?.();
     onOpenChange(false);
+    afterClose?.();
   };
 
   const resolvedSize: QDialogSize = size ?? (wide ? 'lg' : 'md');
@@ -146,7 +169,9 @@ export function QDialog({
         : resolvedSize === 'sm'
           ? styles.dialogSm
           : '';
-  const footerContent = typeof footer === 'function' ? footer({ requestClose }) : footer;
+  const dialogActions: QDialogActions = { requestClose, requestCloseAnd };
+  const footerContent = typeof footer === 'function' ? footer(dialogActions) : footer;
+  const bodyContent = typeof children === 'function' ? children(dialogActions) : children;
   return (
     <Dialog
       open={open}
@@ -156,8 +181,11 @@ export function QDialog({
         if (details.reason === 'outside-press' && isEventInPersistentOverlay(details.event)) {
           return;
         }
-        if (details.reason === 'escape-key' && confirmingDiscard) keepEditing();
-        else askToDiscard();
+        if (details.reason === 'escape-key' && confirmingDiscard) {
+          keepEditing();
+        } else {
+          askToDiscard(confirmingDiscard?.afterClose);
+        }
       }}
       onOpenChange={(next, details) => {
         if (next) {
@@ -170,7 +198,7 @@ export function QDialog({
         }
         if (dirty) {
           details.cancel();
-          askToDiscard();
+          askToDiscard(confirmingDiscard?.afterClose);
           return;
         }
         closeClean();
@@ -201,7 +229,7 @@ export function QDialog({
           </Button>
         </div>
         <div className={styles.dialogBody} data-q-dialog-body="">
-          {children}
+          {bodyContent}
         </div>
         {(footerContent || showGuard) && (
           <div className={styles.dialogFooter} data-q-dialog-footer="">

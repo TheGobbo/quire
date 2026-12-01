@@ -194,6 +194,10 @@ function createMockClient(overrides?: Partial<QuireClient>): QuireClient {
     setImposition: vi.fn(async () => currentSettings),
     inspectImages: vi.fn(async () => []),
     configureImage: vi.fn(async () => undefined),
+    replaceBookAsset: vi.fn(async (assetId: string) =>
+      makeTestImageDiagnostic({ asset_id: assetId }),
+    ),
+    exportBookAssetsZip: vi.fn(async () => new Uint8Array([0x50, 0x4b, 0x03, 0x04])),
     getAssetBytes: vi.fn(async () => ({ mime: 'image/png', bytes: new Uint8Array([1]) })),
     previewChapterSvg: vi.fn(async (_volId, nodeId) => makePreview(nodeId ?? 1)),
     compileBook: vi.fn(async () => ({
@@ -724,5 +728,224 @@ describe('createStudioStore (Zustand)', () => {
     direct.store.getState().setRoute('studio');
     expect(direct.store.getState().downloadOpenedFromStudio).toBe(false);
     direct.dispose();
+  });
+
+  it('replaceBookAsset updates images, bumps assetVersion across replace/undo/redo, and downloads single or ZIP', async () => {
+    const lowImg = makeTestImageDiagnostic({
+      asset_id: 'OEBPS/images/fig-1.jpeg',
+      mime: 'image/jpeg',
+      width_px: 80,
+      height_px: 60,
+      effective_dpi: 60,
+      severity: 'critical',
+      used_in_node_ids: [2],
+    });
+    const highImg = makeTestImageDiagnostic({
+      asset_id: 'OEBPS/images/fig-1.jpeg',
+      mime: 'image/png',
+      width_px: 1200,
+      height_px: 900,
+      effective_dpi: 300,
+      severity: 'ok',
+      used_in_node_ids: [2],
+    });
+    let currentImg = lowImg;
+    const triggerDownload = vi.fn();
+    const mockClient = createMockClient({
+      inspectImages: vi.fn(async () => [currentImg]),
+      replaceBookAsset: vi.fn(async () => {
+        currentImg = highImg;
+        return highImg;
+      }),
+      getAssetBytes: vi.fn(async () => ({
+        mime: currentImg.mime,
+        bytes: new Uint8Array([137, 80, 78, 71]),
+      })),
+      exportBookAssetsZip: vi.fn(async () => new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1])),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload,
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().compileActiveVolume();
+    expect(store.getState().compileState).toBe('ready');
+
+    store.getState().setImagesModalOpen(true, 'OEBPS/images/fig-1.jpeg');
+    const verBefore = store.getState().assetVersion;
+    const previewCallsBefore = vi.mocked(mockClient.previewChapterSvg).mock.calls.length;
+
+    const replacementFile = new File([new Uint8Array([137, 80, 78, 71])], 'upscaled.png', {
+      type: 'image/png',
+    });
+    await store.getState().replaceBookAsset('OEBPS/images/fig-1.jpeg', replacementFile);
+
+    expect(mockClient.replaceBookAsset).toHaveBeenCalledWith(
+      'OEBPS/images/fig-1.jpeg',
+      'upscaled.png',
+      new Uint8Array([137, 80, 78, 71]),
+      'image/png',
+    );
+    expect(store.getState().assetVersion).toBe(verBefore + 1);
+    expect(store.getState().images[0].severity).toBe('ok');
+    expect(store.getState().images[0].mime).toBe('image/png');
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+    expect(store.getState().compileState).toBe('idle');
+    // Preview refresh is deferred while the modal stays open.
+    expect(vi.mocked(mockClient.previewChapterSvg).mock.calls.length).toBe(previewCallsBefore);
+
+    // Download single illustration uses canonical MIME extension (.png after replacement).
+    await store.getState().downloadBookAsset('OEBPS/images/fig-1.jpeg');
+    expect(triggerDownload).toHaveBeenLastCalledWith(
+      new Uint8Array([137, 80, 78, 71]),
+      'fig-1.png',
+      'image/png',
+    );
+
+    // Download all illustrations bundles into <slug>-illustrations.zip.
+    await store.getState().downloadAllBookAssetsZip();
+    expect(triggerDownload).toHaveBeenLastCalledWith(
+      new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1]),
+      'bindery-test-book-illustrations.zip',
+      'application/zip',
+    );
+
+    // Closing the modal flushes the deferred quick preview on a microtask.
+    store.getState().setImagesModalOpen(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(vi.mocked(mockClient.previewChapterSvg).mock.calls.length).toBe(previewCallsBefore + 1);
+
+    // Undo and Redo each bump assetVersion so mounted blob URLs refresh immediately.
+    const verBeforeUndo = store.getState().assetVersion;
+    currentImg = lowImg;
+    await store.getState().undo();
+    expect(store.getState().assetVersion).toBe(verBeforeUndo + 1);
+    expect(store.getState().images[0].severity).toBe('critical');
+
+    currentImg = highImg;
+    await store.getState().redo();
+    expect(store.getState().assetVersion).toBe(verBeforeUndo + 2);
+    expect(store.getState().images[0].severity).toBe('ok');
+
+    handle.dispose();
+  });
+
+  it('showImageInView navigates to image blocks past offset 80 in Text view and switches volume in Spread view', async () => {
+    const multiVolReport = makeEpubReport({
+      volumes: [
+        {
+          volume_id: 1,
+          title: 'Book 1',
+          chapter_count: 1,
+          node_count: 1,
+          word_count: 1000,
+          estimated_pages: 4,
+          estimated_spine_mm: 0.6,
+          literary_containers: [],
+          estimated_signature_plan: BASE_SIGNATURE_PLAN,
+          first_node: 1,
+          last_node: 1,
+          node_ids: [1],
+        },
+        {
+          volume_id: 2,
+          title: 'Book 2',
+          chapter_count: 1,
+          node_count: 1,
+          word_count: 1000,
+          estimated_pages: 4,
+          estimated_spine_mm: 0.6,
+          literary_containers: [],
+          estimated_signature_plan: BASE_SIGNATURE_PLAN,
+          first_node: 2,
+          last_node: 2,
+          node_ids: [2],
+        },
+      ],
+    });
+    const imgInVol2 = makeTestImageDiagnostic({
+      asset_id: 'OEBPS/images/late-fig.png',
+      used_in_node_ids: [2],
+    });
+    const readChapter = vi.fn(async (nodeId: number, offset = 0, limit = 80): Promise<ChapterView> => {
+      if (nodeId === 2) {
+        const total = 95;
+        const end = Math.min(total, offset + limit);
+        const blocks = [];
+        for (let i = offset; i < end; i += 1) {
+          if (i === 85) {
+            blocks.push({
+              index: i,
+              kind: 'image',
+              text: '[image]',
+              asset_id: 'OEBPS/images/late-fig.png',
+            });
+          } else {
+            blocks.push({ index: i, kind: 'paragraph', text: `Paragraph ${i}` });
+          }
+        }
+        return {
+          node_id: 2,
+          kind: 'chapter',
+          title: 'Chapter 2',
+          word_count: 1000,
+          total_blocks: total,
+          blocks,
+        };
+      }
+      return {
+        node_id: nodeId,
+        kind: 'chapter',
+        title: `Chapter ${nodeId}`,
+        word_count: 500,
+        total_blocks: 1,
+        blocks: [{ index: 0, kind: 'paragraph', text: 'Opening.' }],
+      };
+    });
+
+    const mockClient = createMockClient({
+      importEpub: vi.fn(async () => multiVolReport),
+      inspectStructure: vi.fn(async () => multiVolReport),
+      inspectImages: vi.fn(async () => [imgInVol2]),
+      readChapter,
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // Show in Text scans past the first 80-block page and focuses block 85.
+    store.getState().setImagesModalOpen(true, 'OEBPS/images/late-fig.png');
+    await store.getState().showImageInView('OEBPS/images/late-fig.png', 'edit');
+    expect(store.getState().imagesModalOpen).toBe(false);
+    expect(store.getState().canvasView).toBe('edit');
+    expect(store.getState().selectedNodeId).toBe(2);
+    expect(store.getState().activeChapter?.blocks.length).toBe(95);
+    expect(store.getState().focusedBlock).toMatchObject({
+      nodeId: 2,
+      blockIndex: 85,
+      scrolled: false,
+    });
+
+    // Show in Spread switches from Volume 1 to Volume 2 where node 2 lives.
+    expect(store.getState().activeVolumeId).toBe(1);
+    store.getState().setImagesModalOpen(true, 'OEBPS/images/late-fig.png');
+    await store.getState().showImageInView('OEBPS/images/late-fig.png', 'spread');
+    expect(store.getState().imagesModalOpen).toBe(false);
+    expect(store.getState().activeVolumeId).toBe(2);
+    expect(store.getState().canvasView).toBe('spread');
+    expect(store.getState().selectedNodeId).toBe(2);
+
+    handle.dispose();
   });
 });

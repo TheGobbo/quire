@@ -358,6 +358,14 @@ fn pdf_import_guards_reject_all_epub_only_operations() {
         Err(SessionError::UnsupportedForPdf("configure_image"))
     ));
     assert!(matches!(
+        session.replace_book_asset(&AssetId("img".into()), "image/png", vec![1, 2, 3]),
+        Err(SessionError::UnsupportedForPdf("replace_book_asset"))
+    ));
+    assert!(matches!(
+        session.export_book_assets_zip(),
+        Err(SessionError::UnsupportedForPdf("export_book_assets_zip"))
+    ));
+    assert!(matches!(
         session.nudge_trailing_pages(1, 0.5, 0.01, true),
         Err(SessionError::UnsupportedForPdf("nudge_trailing_pages"))
     ));

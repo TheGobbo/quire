@@ -485,6 +485,24 @@ impl WasmQuireSession {
         serde_json::to_string(&updated).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    pub fn replace_book_asset(
+        &mut self,
+        asset_id: &str,
+        mime: &str,
+        bytes: &[u8],
+    ) -> Result<String, JsValue> {
+        self.last_imposed = None;
+        let diag = self
+            .inner
+            .replace_book_asset(&AssetId(asset_id.to_string()), mime, bytes.to_vec())
+            .map_err(session_err)?;
+        serde_json::to_string(&diag).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn export_book_assets_zip(&self) -> Result<Vec<u8>, JsValue> {
+        self.inner.export_book_assets_zip().map_err(session_err)
+    }
+
     pub fn set_typography(&mut self, volume_id: u32, patch_json: &str) -> Result<String, JsValue> {
         let patch: TypographyPatch =
             serde_json::from_str(patch_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
