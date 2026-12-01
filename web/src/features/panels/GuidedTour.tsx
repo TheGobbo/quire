@@ -21,6 +21,11 @@ import {
 import { dialogExitButton, QBadge, QButton, QDialog, useTopLayer } from '@/ui';
 import styles from './GuidedTour.module.css';
 import {
+  DEFAULT_CONFETTI_MAX_DURATION_MS,
+  prefersReducedMotion,
+  runConfettiCanvas,
+} from './confetti';
+import {
   type Box,
   computeLayout,
   type DialogBounds,
@@ -81,34 +86,32 @@ function openRibbonPanelBottom(): number | null {
   return null;
 }
 
-const FINISH_BURST_MS = 900;
-
 interface FinishBurst {
   x: number;
   y: number;
   id: number;
 }
 
-const FINISH_FLECKS = [
-  { dx: -72, dy: -58, rot: -155, delay: 0, w: 6, h: 10, color: 'var(--q-gilt)' },
-  { dx: -34, dy: -82, rot: 120, delay: 20, w: 5, h: 9, color: 'var(--q-accent-fill)' },
-  { dx: 14, dy: -86, rot: -95, delay: 10, w: 7, h: 6, color: 'var(--q-gilt)' },
-  { dx: 62, dy: -66, rot: 165, delay: 35, w: 5, h: 10, color: 'var(--q-ok)' },
-  { dx: 86, dy: -20, rot: -130, delay: 15, w: 6, h: 8, color: 'var(--q-accent-fill)' },
-  { dx: 74, dy: 30, rot: 105, delay: 45, w: 5, h: 9, color: 'var(--q-gilt)' },
-  { dx: 28, dy: 54, rot: -170, delay: 25, w: 6, h: 6, color: 'var(--q-page-edge)' },
-  { dx: -26, dy: 52, rot: 140, delay: 10, w: 5, h: 10, color: 'var(--q-ok)' },
-  { dx: -78, dy: 22, rot: -105, delay: 40, w: 7, h: 6, color: 'var(--q-accent-fill)' },
-  { dx: -86, dy: -18, rot: 150, delay: 30, w: 5, h: 9, color: 'var(--q-page-edge)' },
-  { dx: -12, dy: -54, rot: 80, delay: 55, w: 5, h: 8, color: 'var(--q-gilt)' },
-  { dx: 42, dy: -40, rot: -115, delay: 50, w: 6, h: 7, color: 'var(--q-accent-fill)' },
-  { dx: -52, dy: -22, rot: 95, delay: 40, w: 5, h: 7, color: 'var(--q-ok)' },
-  { dx: 50, dy: 6, rot: -85, delay: 20, w: 6, h: 8, color: 'var(--q-gilt)' },
-] as const;
-
-function TourFinishBurst({ burst }: { burst: FinishBurst }) {
+function TourFinishBurst({
+  burst,
+  onComplete,
+}: {
+  burst: FinishBurst;
+  onComplete: () => void;
+}) {
   const burstRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   useTopLayer(burstRef, true, 1);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    return runConfettiCanvas(canvas, {
+      originX: burst.x,
+      originY: burst.y,
+      onComplete,
+    });
+  }, [burst.id, burst.x, burst.y, onComplete]);
 
   if (typeof document === 'undefined') return null;
   return createPortal(
@@ -118,27 +121,11 @@ function TourFinishBurst({ burst }: { burst: FinishBurst }) {
       className={styles.tourLayer}
       aria-hidden="true"
     >
-      <div
-        className={styles.tourBurst}
-        style={{ top: burst.y, left: burst.x }}
+      <canvas
+        ref={canvasRef}
+        className={styles.tourBurstCanvas}
         data-testid="tour-finish-burst"
-      >
-        {FINISH_FLECKS.map((f, i) => (
-          <span
-            key={i}
-            className={styles.tourFleck}
-            style={{
-              width: f.w,
-              height: f.h,
-              background: f.color,
-              ['--dx' as string]: `${f.dx}px`,
-              ['--dy' as string]: `${f.dy}px`,
-              ['--rot' as string]: `${f.rot}deg`,
-              animationDelay: `${f.delay}ms`,
-            }}
-          />
-        ))}
-      </div>
+      />
     </div>,
     document.body,
   );
@@ -491,17 +478,22 @@ function useBannerDock(
 export function GuidedTour() {
   const tourActive = useStudioSelector((s) => s.tourStep !== null && s.structure !== null);
   const [finishBurst, setFinishBurst] = useState<FinishBurst | null>(null);
+  const clearFinishBurst = useCallback(() => setFinishBurst(null), []);
 
   useEffect(() => {
     if (!finishBurst) return;
-    const id = window.setTimeout(() => setFinishBurst(null), FINISH_BURST_MS);
+    // Safety ceiling in case a background tab throttles requestAnimationFrame.
+    const id = window.setTimeout(
+      () => setFinishBurst(null),
+      DEFAULT_CONFETTI_MAX_DURATION_MS + 300,
+    );
     return () => window.clearTimeout(id);
   }, [finishBurst]);
 
   return (
     <>
       {tourActive && <GuidedTourOverlay onFinishBurst={setFinishBurst} />}
-      {finishBurst && <TourFinishBurst burst={finishBurst} />}
+      {finishBurst && <TourFinishBurst burst={finishBurst} onComplete={clearFinishBurst} />}
     </>
   );
 }
@@ -841,18 +833,18 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burst: FinishBur
             testId="tour-next"
             onClick={() => {
               if (isLast) {
-                const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
                 const origin = (
                   cardRef.current?.querySelector('[data-testid="tour-next"]') ?? cardRef.current
                 )?.getBoundingClientRect();
-                if (!reduced && origin && origin.width > 0) {
-                  const pad = 96;
+                if (!prefersReducedMotion() && origin && origin.width > 0) {
+                  const padX = Math.min(24, window.innerWidth / 4);
+                  const padY = Math.min(24, window.innerHeight / 4);
                   onFinishBurst({
                     x: Math.round(
-                      Math.min(Math.max(pad, origin.left + origin.width / 2), window.innerWidth - pad),
+                      Math.min(Math.max(padX, origin.left + origin.width / 2), window.innerWidth - padX),
                     ),
                     y: Math.round(
-                      Math.min(Math.max(pad, origin.top + origin.height / 2), window.innerHeight - pad),
+                      Math.min(Math.max(padY, origin.top + origin.height / 2), window.innerHeight - padY),
                     ),
                     id: Date.now(),
                   });

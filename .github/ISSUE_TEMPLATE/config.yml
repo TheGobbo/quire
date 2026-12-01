@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Foundation & Project Scope
+    url: https://github.com/TheGobbo/quire/blob/main/FOUNDATION.md
+    about: Read Quire's architecture, engineering principles, and deliberate tradeoffs.
+  - name: Contributing Guide
+    url: https://github.com/TheGobbo/quire/blob/main/.github/CONTRIBUTING.md
+    about: Build setup, Make targets, and pull request guidelines.

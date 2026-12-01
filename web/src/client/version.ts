@@ -54,8 +54,106 @@ export const QUIRE_GITHUB_REPO_URL: string = __QUIRE_REPO_URL__;
 /** The public site's manifest, which the native Studio reads on an explicit update check. */
 export const DEFAULT_RELEASE_MANIFEST_URL = `${__QUIRE_SITE_URL__}/release.json`;
 
-export function githubIssuesUrl(repoUrl = QUIRE_GITHUB_REPO_URL): string {
-  return `${repoUrl}/issues/new/choose`;
+export type GithubIssueRuntime = 'Browser (WASM)' | 'Local Native' | 'CLI / MCP';
+
+export interface GithubIssuePrefill {
+  /** Issue form filename under `.github/ISSUE_TEMPLATE/` (defaults to `bug_report.yml`). */
+  template?: string;
+  version?: string;
+  runtime?: GithubIssueRuntime;
+  environment?: string;
+  diagnostics?: string;
+}
+
+/** Safe URL ceiling for GitHub issue links (GitHub edge rejects URLs near 8 KiB). */
+export const MAX_GITHUB_ISSUE_URL_LEN = 6_000;
+
+export const GITHUB_DIAGNOSTICS_TRUNCATED_NOTE =
+  '\n... (trimmed to fit URL limit; use Copy Report or Save Report in Studio Settings for the full log)';
+
+export interface BuiltGithubIssueUrl {
+  url: string;
+  truncated: boolean;
+}
+
+export function buildGithubIssueUrl(
+  repoUrl = QUIRE_GITHUB_REPO_URL,
+  prefill?: GithubIssuePrefill,
+  maxUrlLen = MAX_GITHUB_ISSUE_URL_LEN,
+): BuiltGithubIssueUrl {
+  const base = repoUrl.replace(/\/+$/, '');
+  if (!prefill) {
+    return { url: `${base}/issues/new/choose`, truncated: false };
+  }
+
+  const fixedParams = new URLSearchParams();
+  fixedParams.set('template', prefill.template ?? 'bug_report.yml');
+  if (prefill.version?.trim()) fixedParams.set('version', prefill.version.trim());
+  if (prefill.runtime) fixedParams.set('runtime', prefill.runtime);
+  if (prefill.environment?.trim()) {
+    fixedParams.set('environment', prefill.environment.trim().slice(0, 240));
+  }
+
+  const withDiagnostics = (diag?: string): string => {
+    const params = new URLSearchParams(fixedParams);
+    if (diag) params.set('diagnostics', diag);
+    return `${base}/issues/new?${params.toString()}`;
+  };
+
+  const rawDiag = prefill.diagnostics?.trim();
+  if (!rawDiag) {
+    return { url: withDiagnostics(), truncated: false };
+  }
+
+  const fullUrl = withDiagnostics(rawDiag);
+  if (fullUrl.length <= maxUrlLen) {
+    return { url: fullUrl, truncated: false };
+  }
+
+  const baseOnlyUrl = withDiagnostics();
+  if (baseOnlyUrl.length >= maxUrlLen) {
+    return { url: baseOnlyUrl, truncated: true };
+  }
+
+  const note = GITHUB_DIAGNOSTICS_TRUNCATED_NOTE;
+  if (withDiagnostics(note.trimStart()).length > maxUrlLen) {
+    return { url: baseOnlyUrl, truncated: true };
+  }
+
+  let lo = 0;
+  let hi = rawDiag.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (withDiagnostics(`${rawDiag.slice(0, mid)}${note}`).length <= maxUrlLen) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  let cut = lo;
+  // Never split a UTF-16 surrogate pair.
+  if (cut > 0 && cut < rawDiag.length) {
+    const code = rawDiag.charCodeAt(cut - 1);
+    if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
+  }
+  const lastNewline = rawDiag.lastIndexOf('\n', cut);
+  if (lastNewline > Math.floor(cut * 0.75)) {
+    cut = lastNewline;
+  }
+
+  const trimmed = rawDiag.slice(0, cut).trimEnd();
+  return {
+    url: withDiagnostics(trimmed ? `${trimmed}${note}` : note.trimStart()),
+    truncated: true,
+  };
+}
+
+export function githubIssuesUrl(
+  repoUrl = QUIRE_GITHUB_REPO_URL,
+  prefill?: GithubIssuePrefill,
+): string {
+  return buildGithubIssueUrl(repoUrl, prefill).url;
 }
 
 export async function fetchReleaseManifest(

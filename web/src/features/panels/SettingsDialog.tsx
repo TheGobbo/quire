@@ -1,13 +1,17 @@
 import { Check, Copy, Download, ExternalLink, Palette, RefreshCw, Trash2, Upload } from '@/ui/icons';
 import { useEffect, useRef, useState } from 'react';
-import { buildDiagnosticReport } from '@/client/diagnosticReport';
+import {
+  buildDiagnosticReport,
+  buildGithubIssueDiagnostics,
+  type DiagnosticReportInput,
+} from '@/client/diagnosticReport';
 import type { MemoryProfile } from '@/client/types';
 import {
   APP_VERSION,
+  buildGithubIssueUrl,
   compareCalVer,
   DEFAULT_RELEASE_MANIFEST_URL,
   fetchReleaseManifest,
-  githubIssuesUrl,
   type ReleaseManifest,
 } from '@/client/version';
 import studioStyles from '@/components/studio.module.css';
@@ -56,6 +60,7 @@ export function SettingsDialog() {
   const {
     runtime,
     structure,
+    compileState,
     settingsOpen,
     setSettingsOpen,
     setRoute,
@@ -75,6 +80,7 @@ export function SettingsDialog() {
   } = useStudioShallow((s) => ({
     runtime: s.runtime,
     structure: s.structure,
+    compileState: s.compileState,
     settingsOpen: s.settingsOpen,
     setSettingsOpen: s.setSettingsOpen,
     setRoute: s.setRoute,
@@ -93,8 +99,11 @@ export function SettingsDialog() {
     setLatestRelease: s.setLatestRelease,
   }));
 
-  const issuesUrl = githubIssuesUrl();
   const themeFileInputRef = useRef<HTMLInputElement | null>(null);
+  const cachedTracesRef = useRef<{ ready: boolean; value: unknown }>({
+    ready: false,
+    value: undefined,
+  });
   const [mcpProvider, setMcpProvider] = useState<McpProviderId>('codex');
   const [themeBusy, setThemeBusy] = useState(false);
 
@@ -196,18 +205,42 @@ export function SettingsDialog() {
     return () => window.cancelAnimationFrame(frame);
   }, [settingsOpen, settingsFocus, setSettingsFocus]);
 
+  // Pre-fetch privacy-safe engine traces while Settings is open so clicking "Report Issue on
+  // GitHub" can open the prefilled form synchronously within the user click gesture.
+  useEffect(() => {
+    if (!settingsOpen) {
+      cachedTracesRef.current = { ready: false, value: undefined };
+      return;
+    }
+    let cancelled = false;
+    cachedTracesRef.current = { ready: false, value: undefined };
+    void getTraces(false).then(
+      (value) => {
+        if (!cancelled) cachedTracesRef.current = { ready: true, value };
+      },
+      () => {
+        if (!cancelled) cachedTracesRef.current = { ready: true, value: null };
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsOpen, runtime, structure, problemLog, compileState, getTraces]);
+
   const importWarningCount =
     (structure?.import_warnings?.length ?? 0) + (structure?.warnings?.length ?? 0);
 
-  const makeReport = async () =>
-    buildDiagnosticReport({
-      runtime,
-      structure,
-      problems: problemLog,
-      traces: (await getTraces(false)) ?? '(engine traces unavailable: the engine did not answer)',
-      now: new Date(),
-      userAgent: navigator.userAgent,
-    });
+  const buildReportInput = (traces: unknown): DiagnosticReportInput => ({
+    runtime,
+    structure,
+    problems: problemLog,
+    traces: traces ?? '(engine traces unavailable: the engine did not answer)',
+    now: new Date(),
+    userAgent: navigator.userAgent,
+    locale,
+  });
+
+  const makeReport = async () => buildDiagnosticReport(buildReportInput(await getTraces(false)));
 
   const handleCopyReport = async () => {
     const report = await makeReport();
@@ -231,6 +264,30 @@ export function SettingsDialog() {
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+
+  const handleReportOnGithub = async () => {
+    const traces = cachedTracesRef.current.ready
+      ? cachedTracesRef.current.value
+      : await getTraces(false);
+    const diagnostics = buildGithubIssueDiagnostics(buildReportInput(traces));
+    const { url, truncated } = buildGithubIssueUrl(undefined, {
+      version: currentVersion,
+      runtime: isNative ? 'Local Native' : 'Browser (WASM)',
+      environment: navigator.userAgent,
+      diagnostics,
+    });
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    pushToast(
+      'ok',
+      t(truncated ? 'settings.githubIssueOpenedTruncated' : 'settings.githubIssueOpened'),
+    );
   };
 
   const handleCheckUpdates = async () => {
@@ -664,21 +721,16 @@ export function SettingsDialog() {
               >
                 {t('settings.saveReport')}
               </QButton>
-              <a
-                href={issuesUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={styles.linkPlain}
+              <QButton
+                variant="secondary"
+                size="xs"
+                testId="settings-github-issues"
+                title={t('settings.reportOnGithubTip')}
+                icon={<ExternalLink size={13} />}
+                onClick={() => void handleReportOnGithub()}
               >
-                <QButton
-                  variant="secondary"
-                  size="xs"
-                  testId="settings-github-issues"
-                  icon={<ExternalLink size={13} />}
-                >
-                  {t('settings.reportOnGithub')}
-                </QButton>
-              </a>
+                {t('settings.reportOnGithub')}
+              </QButton>
             </div>
           </div>
           <div className={styles.metaText}>{t('settings.diagnosticsHint')}</div>

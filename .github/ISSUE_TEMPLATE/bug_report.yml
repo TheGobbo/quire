@@ -1,0 +1,69 @@
+name: Bug report
+description: Report a crash, layout issue, imposition error, or unexpected behavior in Quire.
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug in Quire.
+        Please do not attach copyrighted EPUB or PDF files unless you have the right to share them publicly.
+        Links opened from Studio Settings prefill redacted environment and trace details without book titles or text.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe what went wrong and what you expected to see instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: How can we reproduce this from a fresh Studio tab or CLI/MCP session?
+      placeholder: |
+        1. Open Quire Studio
+        2. Import an EPUB or PDF (or open the Tutorial Book)
+        3. Click ...
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Quire version
+      description: Shown in Studio Settings -> Version, or from `quire --version`.
+      placeholder: "2026.12.01"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Runtime
+      description: Which build of Quire were you running?
+      options:
+        - Browser (WASM)
+        - Local Native
+        - CLI / MCP
+    validations:
+      required: false
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS and browser
+      description: Operating system and browser version (for example, Linux / Firefox 132 or macOS / Safari 18).
+    validations:
+      required: false
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic report
+      description: Prefilled automatically from Studio Settings (book titles and manuscript text omitted), or paste the output of Settings -> Diagnostics -> Copy Report.
+      render: text
+    validations:
+      required: false

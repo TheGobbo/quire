@@ -1,10 +1,17 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { calVerToSemVer, semVerToCalVer } from '../../scripts/workspace-meta.mjs';
 import {
   APP_VERSION,
+  buildGithubIssueUrl,
   compareCalVer,
   fetchReleaseManifest,
+  GITHUB_DIAGNOSTICS_TRUNCATED_NOTE,
+  type GithubIssueRuntime,
   githubIssuesUrl,
+  MAX_GITHUB_ISSUE_URL_LEN,
   parseCalVer,
 } from './version';
 
@@ -80,9 +87,62 @@ describe('compareCalVer', () => {
   });
 });
 
-describe('githubIssuesUrl', () => {
-  it('links the repository issue chooser', () => {
+describe('githubIssuesUrl / buildGithubIssueUrl', () => {
+  it('links the repository issue chooser when called without prefill', () => {
     expect(githubIssuesUrl('https://github.com/o/r')).toBe('https://github.com/o/r/issues/new/choose');
+    expect(githubIssuesUrl('https://github.com/o/r/')).toBe('https://github.com/o/r/issues/new/choose');
+  });
+
+  it('prefills the bug report form with field IDs and runtime options matching bug_report.yml', () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+    const bugTemplate = fs.readFileSync(
+      path.join(repoRoot, '.github/ISSUE_TEMPLATE/bug_report.yml'),
+      'utf8',
+    );
+    for (const id of ['version', 'runtime', 'environment', 'diagnostics']) {
+      expect(bugTemplate).toMatch(new RegExp(`^\\s*id:\\s*${id}\\s*$`, 'm'));
+    }
+    const runtimes: GithubIssueRuntime[] = ['Browser (WASM)', 'Local Native', 'CLI / MCP'];
+    for (const option of runtimes) {
+      expect(bugTemplate).toContain(`- ${option}`);
+    }
+
+    const built = buildGithubIssueUrl('https://github.com/o/r', {
+      version: '2026.12.01',
+      runtime: 'Browser (WASM)',
+      environment: 'Mozilla/5.0 Test',
+      diagnostics: 'Quire: 2026.12.01 · Browser (WASM)\nProblems this session: 0',
+    });
+    expect(built.truncated).toBe(false);
+    const parsed = new URL(built.url);
+    expect(parsed.origin + parsed.pathname).toBe('https://github.com/o/r/issues/new');
+    expect(parsed.searchParams.get('template')).toBe('bug_report.yml');
+    expect(parsed.searchParams.get('version')).toBe('2026.12.01');
+    expect(parsed.searchParams.get('runtime')).toBe('Browser (WASM)');
+    expect(parsed.searchParams.get('environment')).toBe('Mozilla/5.0 Test');
+    expect(parsed.searchParams.get('diagnostics')).toContain('Problems this session: 0');
+    expect(githubIssuesUrl('https://github.com/o/r', { version: '2026.12.01' })).toBe(
+      buildGithubIssueUrl('https://github.com/o/r', { version: '2026.12.01' }).url,
+    );
+  });
+
+  it('caps oversized diagnostics safely within the URL limit without splitting surrogate pairs', () => {
+    const hugeLines = Array.from({ length: 400 }, (_, i) => `line ${i}: éàü 📖 trace event`).join(
+      '\n',
+    );
+    const built = buildGithubIssueUrl('https://github.com/o/r', {
+      version: '2026.12.01',
+      runtime: 'Local Native',
+      environment: 'Linux',
+      diagnostics: hugeLines,
+    });
+    expect(built.truncated).toBe(true);
+    expect(built.url.length).toBeLessThanOrEqual(MAX_GITHUB_ISSUE_URL_LEN);
+
+    const diag = new URL(built.url).searchParams.get('diagnostics') ?? '';
+    expect(diag).toContain(GITHUB_DIAGNOSTICS_TRUNCATED_NOTE.trim());
+    // Ensure no unpaired UTF-16 surrogates remain after truncation (`encodeURIComponent` throws on lone surrogates).
+    expect(() => encodeURIComponent(diag)).not.toThrow();
   });
 });
 

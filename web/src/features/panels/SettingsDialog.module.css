@@ -36,10 +36,6 @@
   display: none;
 }
 
-.linkPlain {
-  text-decoration: none;
-}
-
 .bannerText {
   font-size: var(--q-text-xs);
 }

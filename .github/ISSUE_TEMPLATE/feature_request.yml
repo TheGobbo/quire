@@ -1,0 +1,47 @@
+name: Feature request
+description: Suggest an improvement to typesetting, imposition, Studio UI, or CLI/MCP.
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Quire aims to stay focused and minimal. Before opening a request, check `FOUNDATION.md`
+        for the project scope and deliberate tradeoffs.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the bookbinding, typesetting, or imposition workflow gap you ran into.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: How should this work in the Studio, CLI, or MCP? Keep the control or change as small and reversible as possible.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds
+      description: Anything you currently do outside Quire or considered instead.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: target
+    attributes:
+      label: Where does this apply?
+      options:
+        - Both Browser (WASM) and Local Native
+        - Browser (WASM) only
+        - Local Native / CLI / MCP only
+        - Imposition and PDF export
+        - Documentation
+    validations:
+      required: false

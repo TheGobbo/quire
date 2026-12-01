@@ -356,10 +356,50 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await expect(palette).toBeHidden();
     await expect(page.getByTestId('tour-done-badge')).toBeVisible();
     await finish.click();
-    await expect(page.getByTestId('tour-finish-burst')).toBeVisible();
+    const burst = page.getByTestId('tour-finish-burst');
+    await expect(burst).toBeVisible();
+    expect(await burst.evaluate((el) => el.tagName.toLowerCase())).toBe('canvas');
     await expect(page.getByTestId('tour-bar')).toBeHidden();
     await expect(studio).toHaveAttribute('data-quire-tour-step', '');
-    await expect(page.getByTestId('tour-finish-burst')).toBeHidden({ timeout: 3_000 });
+    // Canvas burst sits in the Top Layer with pointer-events: none and must add zero audit issues.
+    const burstAudit = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __quireAgent: {
+            auditLayout: () => {
+              overlayOverlaps: unknown[];
+              occludedControls: unknown[];
+              horizontalOverflows: unknown[];
+              runtimeErrors: unknown[];
+            };
+          };
+        }
+      ).__quireAgent.auditLayout(),
+    );
+    expect(burstAudit.overlayOverlaps).toEqual([]);
+    expect(burstAudit.occludedControls).toEqual([]);
+    expect(burstAudit.horizontalOverflows).toEqual([]);
+    expect(burstAudit.runtimeErrors).toEqual([]);
+    await expect(burst).toBeHidden({ timeout: 3_000 });
+  });
+
+  test('Guided Tour skips finish confetti when prefers-reduced-motion is enabled', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openTutorialBook(page, { width: 1366, height: 768 });
+    const tour = page.getByTestId('tour-bar');
+    for (let step = 2; step <= 10; step++) {
+      await page.getByTestId('tour-next').click();
+      await expect(tour).toHaveAttribute('data-quire-tour-step', String(step));
+    }
+    await page.getByTestId('tour-next').click();
+    await expect(tour).toBeHidden();
+    await expect(page.getByTestId('tour-finish-burst')).toHaveCount(0);
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute(
+      'data-quire-last-toast',
+      /Tutorial complete/i,
+    );
   });
 
   test('Spread zoom keeps a solo page 1 centred in Quick Preview and Compiled Spread, and a double spread reachable', async ({
@@ -673,6 +713,35 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     expect(report).toContain('Problems this session (1, newest first):');
     expect(report).toMatch(/engine: .+/);
 
+    // Report Issue on GitHub opens the structured bug form prefilled with redacted diagnostics.
+    const context = page.context();
+    await context.route('https://github.com/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'text/plain', body: 'ok' }),
+    );
+    const issuePagePromise = context.waitForEvent('page');
+    await page.getByTestId('settings-github-issues').click();
+    const issuePage = await issuePagePromise;
+    await issuePage.waitForURL(/^https:\/\/github\.com\//);
+    const issueUrl = issuePage.url();
+    await issuePage.close();
+    await context.unroute('https://github.com/**');
+
+    expect(issueUrl.length).toBeLessThanOrEqual(6_000);
+    const parsed = new URL(issueUrl);
+    expect(parsed.pathname).toMatch(/\/issues\/new$/);
+    expect(parsed.searchParams.get('template')).toBe('bug_report.yml');
+    expect(parsed.searchParams.get('version')).toMatch(/^\d{4}\.\d{2}\.\d{2}/);
+    expect(['Browser (WASM)', 'Local Native']).toContain(parsed.searchParams.get('runtime'));
+    expect(parsed.searchParams.get('environment')?.length).toBeGreaterThan(5);
+    const issueDiag = parsed.searchParams.get('diagnostics') ?? '';
+    expect(issueDiag).toContain('Problems this session: 1');
+    expect(issueDiag).toContain('Book: none loaded');
+    expect(issueUrl).not.toContain('broken-book.epub');
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute(
+      'data-quire-last-toast',
+      /Opened GitHub bug report/,
+    );
+
     await page.getByTestId('settings-clear-problems').click();
     await expect(page.getByTestId('settings-diagnostics')).toContainText(
       'No problems recorded in this session.',
@@ -709,6 +778,25 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await page.getByTestId('toast-action-warn').click();
     await expect(page.getByTestId('settings-diagnostics')).toBeVisible();
     await expect(page.getByTestId('settings-problem-log')).toContainText('set_physical_splits');
+
+    // Prefilling a GitHub issue with an open book must keep book counts and omit the book title.
+    const context = page.context();
+    await context.route('https://github.com/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'text/plain', body: 'ok' }),
+    );
+    const issuePagePromise = context.waitForEvent('page');
+    await page.getByTestId('settings-github-issues').click();
+    const issuePage = await issuePagePromise;
+    await issuePage.waitForURL(/^https:\/\/github\.com\//);
+    const openBookIssueUrl = issuePage.url();
+    await issuePage.close();
+    await context.unroute('https://github.com/**');
+    expect(openBookIssueUrl).not.toContain('Endless');
+    expect(openBookIssueUrl).not.toContain('Ledger');
+    expect(new URL(openBookIssueUrl).searchParams.get('diagnostics')).toContain(
+      'Book: EPUB · 48 chapters',
+    );
+
     await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
 
     // One click opens the split dialog with a suggested target, applying it clears the guidance.

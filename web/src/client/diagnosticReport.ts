@@ -13,27 +13,93 @@ export interface ProblemEntry {
   raw: string;
 }
 
-/**
- * Plain-text report a person can paste into an issue or email. It is built on demand from data
- * already in this browser tab and is never sent anywhere by Quire itself.
- */
-export function buildDiagnosticReport(input: {
+export interface DiagnosticReportInput {
   runtime: RuntimeInfo | null;
   structure: StructureReport | null;
   problems: ProblemEntry[];
   traces: unknown;
   now: Date;
   userAgent: string;
-}): string {
-  const { runtime, structure, problems, traces, now, userAgent } = input;
+  locale?: string;
+}
+
+interface TraceEventLike {
+  seq?: unknown;
+  op?: unknown;
+  level?: unknown;
+  duration_ms?: unknown;
+  summary?: unknown;
+  error?: unknown;
+}
+
+interface TraceBundleLike {
+  target?: unknown;
+  loaded_font_count?: unknown;
+  dropped_events?: unknown;
+  traces?: unknown;
+}
+
+function runtimeLabel(runtime: RuntimeInfo | null): string {
+  return runtime?.mode === 'local_native' ? 'Local Native' : 'Browser (WASM)';
+}
+
+function formatTraceLine(event: TraceEventLike): string {
+  const seq = typeof event.seq === 'number' ? `#${event.seq}` : '#?';
+  const level = typeof event.level === 'string' ? event.level : 'info';
+  const op = typeof event.op === 'string' ? event.op : 'op';
+  const dur = typeof event.duration_ms === 'number' ? ` (${event.duration_ms}ms)` : '';
+  const summary = typeof event.summary === 'string' && event.summary ? ` ${event.summary}` : '';
+  const err = typeof event.error === 'string' && event.error ? ` | ${event.error}` : '';
+  return `${seq} [${level}] ${op}${dur}${summary}${err}`;
+}
+
+function formatCompactTraces(traces: unknown): string[] {
+  if (typeof traces === 'string') return [traces];
+  if (!traces || typeof traces !== 'object') return [];
+
+  const bundle = traces as TraceBundleLike;
+  if (!Array.isArray(bundle.traces)) {
+    return [JSON.stringify(traces)];
+  }
+
+  const lines: string[] = [];
+  const meta: string[] = [];
+  if (typeof bundle.target === 'string') meta.push(`target=${bundle.target}`);
+  if (typeof bundle.loaded_font_count === 'number') meta.push(`fonts=${bundle.loaded_font_count}`);
+  if (typeof bundle.dropped_events === 'number' && bundle.dropped_events > 0) {
+    meta.push(`dropped=${bundle.dropped_events}`);
+  }
+  if (meta.length > 0) lines.push(`Engine bundle: ${meta.join(' · ')}`);
+
+  const events = bundle.traces.filter(
+    (e): e is TraceEventLike => Boolean(e) && typeof e === 'object',
+  );
+  // Keep every error/warn plus the most recent events so high-signal failures stay inside URL limits.
+  const recentStart = Math.max(0, events.length - 12);
+  const selected = events.filter(
+    (e, idx) => idx >= recentStart || e.level === 'error' || e.level === 'warn',
+  );
+  const capped = selected.slice(-20);
+  if (capped.length === 0) {
+    lines.push('Recent traces: none');
+  } else {
+    lines.push(`Recent traces (${capped.length} of ${events.length}):`);
+    for (const ev of capped) lines.push(formatTraceLine(ev));
+  }
+  return lines;
+}
+
+/**
+ * Plain-text report a person can copy or save locally. Built on demand from data already in
+ * this browser tab and never sent anywhere by Quire itself.
+ */
+export function buildDiagnosticReport(input: DiagnosticReportInput): string {
+  const { runtime, structure, problems, traces, now, userAgent, locale } = input;
   const lines: string[] = [];
   lines.push('Quire diagnostic report');
   lines.push(`Generated: ${now.toISOString()}`);
-  lines.push(
-    `Quire: ${runtime?.version ?? 'unknown'} · ${
-      runtime?.mode === 'local_native' ? 'Local Native' : 'Browser (WASM)'
-    }`,
-  );
+  lines.push(`Quire: ${runtime?.version ?? 'unknown'} · ${runtimeLabel(runtime)}`);
+  if (locale) lines.push(`Locale: ${locale}`);
   lines.push(`Browser: ${userAgent}`);
   lines.push('');
 
@@ -67,4 +133,43 @@ export function buildDiagnosticReport(input: {
   lines.push('Engine traces:');
   lines.push(JSON.stringify(traces ?? [], null, 2));
   return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Compact allowlist summary for prefilling a GitHub bug report URL. Omits book titles,
+ * filenames, raw warning prose, and session problem text by construction; relies on
+ * `quire-core`'s already privacy-safe trace bundle as the single source of truth.
+ */
+export function buildGithubIssueDiagnostics(input: DiagnosticReportInput): string {
+  const { runtime, structure, problems, traces, now, locale } = input;
+  const lines: string[] = [];
+  lines.push(`Generated: ${now.toISOString()}`);
+  lines.push(`Quire: ${runtime?.version ?? 'unknown'} · ${runtimeLabel(runtime)}`);
+  if (locale) lines.push(`Locale: ${locale}`);
+
+  if (structure) {
+    if (structure.source_kind === 'pdf' && structure.pdf_source) {
+      const info = structure.pdf_source;
+      lines.push(
+        `Book: PDF · ${info.page_count} pages · ${info.page_width_mm}×${info.page_height_mm} mm${info.mixed_page_sizes ? ' (mixed sizes)' : ''}`,
+      );
+    } else {
+      lines.push(
+        `Book: EPUB · ${structure.chapter_count} chapters · ${structure.total_words} words · ${structure.volumes.length} volume(s)`,
+      );
+    }
+    const warningCount =
+      (structure.import_warnings?.length ?? 0) + (structure.warnings?.length ?? 0);
+    lines.push(`Import and structure warnings: ${warningCount}`);
+  } else {
+    lines.push('Book: none loaded');
+  }
+
+  lines.push(`Problems this session: ${problems.length}`);
+  const traceLines = formatCompactTraces(traces);
+  if (traceLines.length > 0) {
+    lines.push('');
+    lines.push(...traceLines);
+  }
+  return lines.join('\n');
 }
