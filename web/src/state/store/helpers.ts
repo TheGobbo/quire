@@ -279,15 +279,15 @@ export function volumeSpec(
 }
 
 /**
- * Classifies a dropped file by extension first, then first-1KB magic bytes for extensionless
- * files, matching `ImporterRegistry::sniff` so mismatched `.epub`/`.pdf`/`.quire` files route
- * to their declared handler and fail consistently across WASM and Native.
+ * Classifies a dropped file by declared Quire extension (`.quire`, `.epub`, `.pdf`) first, then
+ * by first-1KB magic bytes for all other names (including dotted names like `Report v1.2` or
+ * `scan.bin`), matching `ImporterRegistry::sniff` across WASM and Native.
  */
 export function sniffDroppedFileKind(
   fileName: string,
   head: Uint8Array,
 ): 'archive' | 'pdf' | 'epub' {
-  const lower = fileName.toLowerCase();
+  const lower = fileName.trim().toLowerCase();
   if (lower.endsWith('.quire')) return 'archive';
   if (lower.endsWith('.epub')) return 'epub';
   if (lower.endsWith('.pdf')) return 'pdf';

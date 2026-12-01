@@ -138,13 +138,13 @@ async function handleCall(
     }
     case 'importEpub': {
       const [filename, bytes] = args as [string, Uint8Array];
-      const report = JSON.parse(s.import_epub_named(filename, bytes));
+      const report = JSON.parse(s.import_source_named(filename, bytes));
       replayCustomAssetsIntoProject(s);
       return { value: report };
     }
     case 'importPdf': {
       const [filename, bytes] = args as [string, Uint8Array];
-      const report = JSON.parse(s.import_pdf_named(filename, bytes));
+      const report = JSON.parse(s.import_source_named(filename, bytes));
       return { value: report };
     }
     case 'inspectStructure': {

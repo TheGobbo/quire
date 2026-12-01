@@ -3562,7 +3562,7 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
                         title: if rtl {
                             "الفصل الأول: البداية".into()
                         } else {
-                            "Chapter 1: A Long Opening Title That Wraps Cleanly Across Two Lines in Print".into()
+                            "Chapter 1: A Long Opening Title That Wraps Cleanly Across Two Full Lines Even in Compact Print".into()
                         },
                         blocks: vec![Block::Paragraph(vec![Inline::Text(body_text.clone())])],
                         children: Vec::new(),
@@ -3674,6 +3674,81 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
                 expects_dots,
                 "leader dot mismatch for rtl={rtl} style={style:?}: {frame_text:?}"
             );
+
+            // Verify actual TOC visual layout geometry: level-2 indentation, wrapped titles,
+            // and page numbers aligned to the end edge of the content area.
+            let page_w_pt = doc.pages()[0].frame.width().to_pt();
+            if !rtl {
+                let part_line = toc_lines
+                    .iter()
+                    .find(|l| l.text.contains("Part I: Prologue"))
+                    .expect("LTR TOC part line");
+                let ch1_start = toc_lines
+                    .iter()
+                    .find(|l| l.text.contains("Chapter 1:"))
+                    .expect("LTR TOC Chapter 1 first line");
+                let ch1_end = toc_lines
+                    .iter()
+                    .find(|l| l.text.contains("Print"))
+                    .unwrap_or_else(|| {
+                        panic!("LTR TOC Chapter 1 end line not found: {toc_lines:#?}")
+                    });
+                let ch2_line = toc_lines
+                    .iter()
+                    .find(|l| l.text.contains("Chapter 2: Epilogue"))
+                    .unwrap_or_else(|| panic!("LTR TOC Chapter 2 line not found: {toc_lines:#?}"));
+                assert!(
+                    ch1_end.y_pt > ch1_start.y_pt + 4.0,
+                    "expected Chapter 1 title to wrap across lines for style={style:?}: {toc_lines:#?}"
+                );
+                assert!(
+                    ch2_line.min_x_pt > part_line.min_x_pt + 6.0,
+                    "expected level-2 chapter ({:.1}pt) to indent past level-1 part ({:.1}pt) for style={style:?}",
+                    ch2_line.min_x_pt,
+                    part_line.min_x_pt
+                );
+                assert!(
+                    (ch1_start.min_x_pt - ch2_line.min_x_pt).abs() < 1.5
+                        && (ch1_end.min_x_pt - ch2_line.min_x_pt).abs() < 1.5,
+                    "expected wrapped Chapter 1 lines to share level-2 indent ({:.1}, {:.1}, {:.1}) for style={style:?}",
+                    ch1_start.min_x_pt,
+                    ch1_end.min_x_pt,
+                    ch2_line.min_x_pt
+                );
+                assert!(
+                    part_line.max_x_pt > page_w_pt * 0.7
+                        && (part_line.max_x_pt - ch1_end.max_x_pt).abs() < 2.0
+                        && (part_line.max_x_pt - ch2_line.max_x_pt).abs() < 2.0,
+                    "expected TOC page numbers aligned at right edge ({:.1}, {:.1}, {:.1} on {:.1}pt page) for style={style:?}",
+                    part_line.max_x_pt,
+                    ch1_end.max_x_pt,
+                    ch2_line.max_x_pt,
+                    page_w_pt
+                );
+            } else {
+                let part_line = toc_lines
+                    .iter()
+                    .find(|l| l.text.contains("الجزء"))
+                    .unwrap_or_else(|| panic!("RTL TOC part line not found: {toc_lines:#?}"));
+                let ch2_line = toc_lines
+                    .iter()
+                    .find(|l| l.text.contains("Chapter 2"))
+                    .unwrap_or_else(|| panic!("RTL TOC Chapter 2 line not found: {toc_lines:#?}"));
+                assert!(
+                    ch2_line.max_x_pt < part_line.max_x_pt - 6.0,
+                    "expected RTL level-2 chapter ({:.1}pt) to indent inward from level-1 part ({:.1}pt) for style={style:?}",
+                    ch2_line.max_x_pt,
+                    part_line.max_x_pt
+                );
+                assert!(
+                    part_line.min_x_pt < page_w_pt * 0.3
+                        && (part_line.min_x_pt - ch2_line.min_x_pt).abs() < 2.0,
+                    "expected RTL TOC page numbers aligned at left end edge ({:.1}, {:.1} on {:.1}pt page) for style={style:?}",
+                    part_line.min_x_pt,
+                    ch2_line.min_x_pt,
+                    page_w_pt
+                );
+            }
 
             // Compile full PDF bytes and inspect both extracted text and ToUnicode CMaps.
             let compiled = compile_book(

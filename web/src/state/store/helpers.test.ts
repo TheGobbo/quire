@@ -44,6 +44,10 @@ describe('studioStore helpers', () => {
     expect(sniffDroppedFileKind('fake.epub', enc('%PDF-1.7\n'))).toBe('epub');
     expect(sniffDroppedFileKind('book.pdf', enc('garbage'))).toBe('pdf');
     expect(sniffDroppedFileKind('fake.pdf', enc('PK\x03\x04'))).toBe('pdf');
+    for (const dotted of ['Report v1.2', 'Dr. Jekyll', 'scan.bin', 'archive.tar.gz']) {
+      expect(sniffDroppedFileKind(dotted, enc('%PDF-1.7\n')), dotted).toBe('pdf');
+      expect(sniffDroppedFileKind(dotted, enc('PK\x03\x04')), dotted).toBe('epub');
+    }
   });
 
   it('merges queued typography patches preserving clear-then-override and null-reset semantics', () => {

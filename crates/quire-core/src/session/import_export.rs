@@ -98,6 +98,15 @@ impl QuireSession {
                 vol.layout.drop_cap.normalize_keys();
             }
             if let ProjectSource::PreTypesetPdf(ref mut pdf) = project.source {
+                // Keep previously recorded damaged-source notices when the embedded PDF was
+                // already repaired before saving (pages whose content streams were missing still
+                // render blank even after cross-reference repair).
+                let prior_damage_warnings: Vec<String> = pdf
+                    .import_warnings
+                    .iter()
+                    .filter(|w| w.starts_with("source PDF appears damaged or truncated:"))
+                    .cloned()
+                    .collect();
                 let inspected = inspect_pdf(&pdf.bytes, Some(&pdf.title)).map_err(|e| {
                     SessionError::Archive(ArchiveError::InvalidProject(format!(
                         "invalid embedded PDF: {e}"
@@ -107,7 +116,14 @@ impl QuireSession {
                     pdf.bytes = repaired;
                 }
                 pdf.info = inspected.info;
-                pdf.import_warnings = inspected.warnings;
+                let mut merged_warnings = inspected.warnings;
+                if !merged_warnings
+                    .iter()
+                    .any(|w| w.starts_with("source PDF appears damaged or truncated:"))
+                {
+                    merged_warnings.extend(prior_damage_warnings);
+                }
+                pdf.import_warnings = merged_warnings;
                 if let Some(vol) = project.volumes.first()
                     && let Some(raw_range) = vol.imposition.page_range.as_deref()
                     && !raw_range.trim().is_empty()

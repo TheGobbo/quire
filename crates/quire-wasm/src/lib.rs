@@ -6,7 +6,7 @@ use quire_core::diagnostics::classify_warnings;
 use quire_core::edit::{ReplaceOptions, SampleWindow, SmartTypographyOptions};
 use quire_core::error::{SessionError, format_error_chain};
 use quire_core::images::validate_image_bytes;
-use quire_core::importer::ImporterRegistry;
+use quire_core::importer::{ImporterRegistry, SniffedSource};
 use quire_core::impose::{
     ImpositionPreviewQuery, ImpositionSpec, is_pdf_bytes, preview_imposition,
 };
@@ -185,8 +185,25 @@ impl WasmQuireSession {
         self.import_epub_named("book.epub", epub_bytes)
     }
 
-    /// Validates filename/magic header identically to the native MCP `import_source` path
-    /// and records privacy-safe (filename-free) pre-parse rejections into the engine trace buffer.
+    /// Sniffs `bytes` (and `filename`) identically to the native MCP `import_source` path,
+    /// dispatching to either pre-typeset PDF import or EPUB import and recording privacy-safe
+    /// (filename-free) pre-parse rejections into the engine trace buffer.
+    pub fn import_source_named(
+        &mut self,
+        filename: &str,
+        bytes: Vec<u8>,
+    ) -> Result<String, JsValue> {
+        self.last_imposed = None;
+        let registry = ImporterRegistry::new().with_importer(EpubImporter);
+        let report = self
+            .inner
+            .import_with_registry(&registry, Some(filename), bytes)
+            .map_err(session_err)?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Imports an EPUB source with filename/magic validation; refuses PDFs instead of silently
+    /// switching source modes.
     pub fn import_epub_named(
         &mut self,
         filename: &str,
@@ -194,10 +211,26 @@ impl WasmQuireSession {
     ) -> Result<String, JsValue> {
         self.last_imposed = None;
         let registry = ImporterRegistry::new().with_importer(EpubImporter);
-        let report = self
-            .inner
-            .import_with_registry(&registry, Some(filename), epub_bytes)
-            .map_err(session_err)?;
+        let report = match registry.sniff(Some(filename), &epub_bytes) {
+            Ok(SniffedSource::Literary(imp)) => self
+                .inner
+                .import_source(imp, &epub_bytes)
+                .map_err(session_err)?,
+            Ok(SniffedSource::Pdf) => {
+                let trace_err = SessionError::InvalidInput(
+                    "source file is not a valid ZIP/EPUB archive".into(),
+                );
+                self.inner.record_trace_error("import_source", &trace_err);
+                return Err(session_err(SessionError::InvalidInput(format!(
+                    "file '{filename}' is not a valid ZIP/EPUB archive"
+                ))));
+            }
+            Err(rej) => {
+                self.inner
+                    .record_trace_error(rej.op, &SessionError::InvalidInput(rej.trace_message));
+                return Err(session_err(SessionError::InvalidInput(rej.user_message)));
+            }
+        };
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
@@ -215,9 +248,8 @@ impl WasmQuireSession {
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    /// Imports a pre-typeset PDF directly for signature imposition, applying the same filename
-    /// and magic-byte sniffing rules as native MCP `import_source` and recording privacy-safe
-    /// pre-parse rejections into the engine trace buffer.
+    /// Imports a pre-typeset PDF with filename/magic validation; refuses EPUBs instead of silently
+    /// switching source modes.
     pub fn import_pdf_named(
         &mut self,
         filename: &str,
@@ -225,10 +257,25 @@ impl WasmQuireSession {
     ) -> Result<String, JsValue> {
         self.last_imposed = None;
         let registry = ImporterRegistry::new().with_importer(EpubImporter);
-        let report = self
-            .inner
-            .import_with_registry(&registry, Some(filename), pdf_bytes)
-            .map_err(session_err)?;
+        let report = match registry.sniff(Some(filename), &pdf_bytes) {
+            Ok(SniffedSource::Pdf) => self
+                .inner
+                .import_pdf(Some(filename), pdf_bytes)
+                .map_err(session_err)?,
+            Ok(SniffedSource::Literary(_)) => {
+                let trace_err =
+                    SessionError::InvalidInput("source file is not a valid PDF document".into());
+                self.inner.record_trace_error("import_pdf", &trace_err);
+                return Err(session_err(SessionError::InvalidInput(format!(
+                    "file '{filename}' is not a valid PDF document"
+                ))));
+            }
+            Err(rej) => {
+                self.inner
+                    .record_trace_error(rej.op, &SessionError::InvalidInput(rej.trace_message));
+                return Err(session_err(SessionError::InvalidInput(rej.user_message)));
+            }
+        };
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 

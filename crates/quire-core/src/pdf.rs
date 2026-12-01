@@ -172,22 +172,21 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
     let max_page_height_mm = round_tenth(max_h.max(page_height_mm));
 
     let mut warnings = Vec::new();
-    let tail = &bytes[bytes.len().saturating_sub(2048)..];
-    let missing_eof =
-        !tail.windows(5).any(|w| w == b"%%EOF") || !tail.windows(9).any(|w| w == b"startxref");
-    let is_damaged = missing_eof || pages_with_missing_contents > 0;
+    let tail_damage = check_pdf_tail_damage(bytes);
+    let is_damaged = tail_damage.any() || pages_with_missing_contents > 0;
     if is_damaged {
-        let detail = match (missing_eof, pages_with_missing_contents) {
+        let detail = match (tail_damage.any(), pages_with_missing_contents) {
             (true, n) if n > 0 => format!(
-                "missing %%EOF marker and {n} page(s) reference missing content objects (those pages will render blank)"
+                "{} and {n} page(s) reference missing content objects (those pages will render blank)",
+                tail_damage.label()
             ),
-            (true, _) => {
-                "missing %%EOF marker; cross-reference table was reconstructed and trailing pages may be incomplete"
-                    .to_string()
+            (true, _) => format!(
+                "{}; cross-reference table was reconstructed and trailing pages may be incomplete",
+                tail_damage.label()
+            ),
+            (false, n) => {
+                format!("{n} page(s) reference missing content objects and will render blank")
             }
-            (false, n) => format!(
-                "{n} page(s) reference missing content objects and will render blank"
-            ),
         };
         warnings.push(format!("source PDF appears damaged or truncated: {detail}"));
     }
@@ -204,8 +203,13 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
         .unwrap_or_else(|| "Untitled PDF".to_string());
     let authors = meta_author.into_iter().collect();
     let page_direction = read_pdf_viewer_direction(&doc);
+    // Repair is best-effort: if re-serialization fails or grows beyond `MAX_SOURCE_PDF_BYTES`,
+    // keep the original bytes so damaged PDFs remain importable with their warning.
     let repaired_bytes = if is_damaged {
-        Some(repair_damaged_pdf_doc(&mut doc, &page_ids)?)
+        match repair_damaged_pdf_doc(&mut doc, &page_ids) {
+            Ok(repaired) if repaired.len() <= MAX_SOURCE_PDF_BYTES => Some(repaired),
+            _ => None,
+        }
     } else {
         None
     };
@@ -349,8 +353,40 @@ fn repair_damaged_pdf_doc(
         doc.max_id = doc.objects.keys().map(|&(n, _)| n).max().unwrap_or(0);
     }
     let mut out = Vec::with_capacity(16_384);
-    doc.save_to(&mut out)?;
+    if doc.save_modern(&mut out).is_err() {
+        out.clear();
+        doc.save_to(&mut out)?;
+    }
     Ok(out)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PdfTailDamage {
+    pub(crate) missing_eof: bool,
+    pub(crate) missing_startxref: bool,
+}
+
+impl PdfTailDamage {
+    pub(crate) fn any(self) -> bool {
+        self.missing_eof || self.missing_startxref
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match (self.missing_eof, self.missing_startxref) {
+            (true, true) => "missing startxref and %%EOF markers",
+            (true, false) => "missing %%EOF marker",
+            (false, true) => "missing startxref marker",
+            (false, false) => "",
+        }
+    }
+}
+
+fn check_pdf_tail_damage(bytes: &[u8]) -> PdfTailDamage {
+    let tail = &bytes[bytes.len().saturating_sub(2048)..];
+    PdfTailDamage {
+        missing_eof: !tail.windows(5).any(|w| w == b"%%EOF"),
+        missing_startxref: !tail.windows(9).any(|w| w == b"startxref"),
+    }
 }
 
 fn page_has_dangling_contents(doc: &Document, page_id: ObjectId) -> bool {
@@ -587,7 +623,7 @@ pub struct LoadedPdf {
     pub(crate) dangling_content_pages: HashSet<usize>,
     pub(crate) sanitized_object_ids: HashSet<ObjectId>,
     pub(crate) raw_len: usize,
-    pub(crate) missing_eof: bool,
+    pub(crate) tail_damage: PdfTailDamage,
 }
 
 impl LoadedPdf {
@@ -630,8 +666,7 @@ pub fn load_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf, ImposeErr
             .iter()
             .filter_map(|&pid| effective_page_size_pt(&doc, pid).ok()),
     );
-    let tail = &source_pdf[source_pdf.len().saturating_sub(2048)..];
-    let missing_eof = !tail.windows(5).any(|w| w == b"%%EOF");
+    let tail_damage = check_pdf_tail_damage(source_pdf);
 
     Ok(LoadedPdf {
         doc,
@@ -640,7 +675,7 @@ pub fn load_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf, ImposeErr
         dangling_content_pages,
         sanitized_object_ids,
         raw_len: source_pdf.len(),
-        missing_eof,
+        tail_damage,
     })
 }
 

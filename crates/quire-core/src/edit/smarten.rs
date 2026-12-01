@@ -347,11 +347,13 @@ impl SmartPass {
 
             let outcome = match ch {
                 // Fix stray curly quote trapped inside an English contraction (e.g. `Person“s` ->
-                // `Person’s`), ONLY when the trailing word is a real contraction suffix (`s`, `t`,
-                // `d`, `m`, `re`, `ve`, `ll`), so malformed titles like `Mysterious”Philosopher”`
-                // stay idempotent instead of degrading.
+                // `Person’s`), ONLY when not closing an open double quote (so `"A"s` -> `“A”s`)
+                // and ONLY when the trailing word is a real contraction suffix (`s`, `t`, `d`, `m`,
+                // `re`, `ve`, `ll`), so malformed titles like `Mysterious”Philosopher”` stay
+                // idempotent instead of degrading.
                 '“' | '”'
                     if !prev_is_url
+                        && !st.double_open
                         && prev.is_some_and(|c| c.is_ascii_alphabetic())
                         && is_contraction_suffix(rest) =>
                 {
@@ -386,12 +388,13 @@ impl SmartPass {
                         // Hebrew acronym gershayim (e.g. צה"ל -> צה״ל).
                         Outcome::Sub(SmartRule::Hebrew, '\u{05F4}')
                     } else if !prev_is_url
+                        && !st.double_open
                         && matches!(close_dq, '“' | '”')
                         && prev.is_some_and(|c| c.is_ascii_alphabetic())
                         && is_contraction_suffix(rest)
                     {
                         // Matches the stray-curly-quote contraction rule above so `Person"s` is
-                        // idempotent and subset-commutative.
+                        // idempotent and subset-commutative while `"A"s` closes as `“A”s`.
                         st.single_open = false;
                         Outcome::Sub(SmartRule::SingleQuotes, '’')
                     } else if !prev_is_url

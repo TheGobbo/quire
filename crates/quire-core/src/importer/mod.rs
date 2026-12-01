@@ -73,18 +73,35 @@ impl ImporterRegistry {
         out
     }
 
+    /// Returns the lowercased extension only when it names a format known to Quire (`"pdf"`,
+    /// `"quire"`, or any registered literary importer's `format_id`). Dotted names without a
+    /// known extension (e.g. `"Report v1.2"`, `"Dr. Jekyll"`, `"scan.bin"`, `"archive.tar.gz"`)
+    /// return `None` so sniffing falls back to magic bytes.
+    fn declared_extension(&self, filename: &str) -> Option<String> {
+        let ext = file_extension_lower(filename)?;
+        let is_known = ext == "pdf"
+            || ext == "quire"
+            || self
+                .importers
+                .iter()
+                .any(|imp| imp.format_id().eq_ignore_ascii_case(&ext));
+        is_known.then_some(ext)
+    }
+
     /// Finds the first registered literary importer matching `filename` (or a default
-    /// `book.<format_id>` probe when `filename` is `None` or extensionless, e.g. anonymous
-    /// `base64_data`) and the leading magic bytes `head`.
+    /// `book.<format_id>` probe when `filename` is `None` or has no declared Quire format
+    /// extension, e.g. anonymous `base64_data` or `"Report v1.2"`) and the leading magic bytes
+    /// `head`.
     pub fn find_literary_importer(
         &self,
         filename: Option<&str>,
         head: &[u8],
     ) -> Option<&dyn Importer> {
+        let has_declared_ext = filename.and_then(|n| self.declared_extension(n)).is_some();
         self.importers
             .iter()
             .find(|imp| match filename {
-                Some(name) if file_extension_lower(name).is_some() => imp.can_import(name, head),
+                Some(name) if has_declared_ext => imp.can_import(name, head),
                 _ => {
                     let probe = format!("book.{}", imp.format_id());
                     imp.can_import(&probe, head)
@@ -100,7 +117,7 @@ impl ImporterRegistry {
         filename: Option<&str>,
         bytes: &[u8],
     ) -> Result<SniffedSource<'a>, SniffRejection> {
-        let ext = filename.and_then(file_extension_lower);
+        let ext = filename.and_then(|n| self.declared_extension(n));
         let filename_display = filename.unwrap_or("uploaded file");
 
         if ext.as_deref() == Some("quire") {
@@ -224,6 +241,27 @@ mod tests {
             Ok(SniffedSource::Literary(i)) if i.format_id() == "epub"
         ));
 
+        // Dotted names without a declared Quire extension (.pdf / .epub / .quire) sniff by magic bytes.
+        for dotted in ["Report v1.2", "Dr. Jekyll", "scan.bin", "archive.tar.gz"] {
+            assert!(
+                matches!(reg.sniff(Some(dotted), pdf), Ok(SniffedSource::Pdf)),
+                "dotted PDF name {dotted:?} must sniff as PDF"
+            );
+            assert!(
+                matches!(
+                    reg.sniff(Some(dotted), epub),
+                    Ok(SniffedSource::Literary(i)) if i.format_id() == "epub"
+                ),
+                "dotted EPUB name {dotted:?} must sniff as EPUB"
+            );
+            let bad = match reg.sniff(Some(dotted), b"plain text garbage") {
+                Err(rej) => rej,
+                Ok(_) => panic!("garbage bytes with dotted name {dotted:?} must be rejected"),
+            };
+            assert!(bad.user_message.contains("unsupported source format"));
+            assert!(!bad.trace_message.contains(dotted));
+        }
+
         // Mismatched extensions are rejected symmetrically in both directions.
         let pdf_as_epub = match reg.sniff(Some("fake.epub"), pdf) {
             Err(rej) => rej,
@@ -260,8 +298,21 @@ mod tests {
             assert!(!as_quire.trace_message.contains("fake"));
         }
 
-        // Unrecognized non-matching extensions (e.g. .txt) are also rejected for both PDF and EPUB.
-        assert!(reg.sniff(Some("notes.txt"), pdf).is_err());
-        assert!(reg.sniff(Some("notes.txt"), epub).is_err());
+        // Unrecognized extensions (e.g. .txt) sniff by magic bytes symmetrically and reject
+        // non-matching payloads with a privacy-safe trace message.
+        assert!(matches!(
+            reg.sniff(Some("notes.txt"), pdf),
+            Ok(SniffedSource::Pdf)
+        ));
+        assert!(matches!(
+            reg.sniff(Some("notes.txt"), epub),
+            Ok(SniffedSource::Literary(i)) if i.format_id() == "epub"
+        ));
+        let bad_txt = match reg.sniff(Some("notes.txt"), b"just plain text") {
+            Err(rej) => rej,
+            Ok(_) => panic!("plain text notes.txt must be rejected"),
+        };
+        assert!(bad_txt.user_message.contains("unsupported source format"));
+        assert!(!bad_txt.trace_message.contains("notes.txt"));
     }
 }

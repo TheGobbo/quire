@@ -806,6 +806,8 @@ mod tests {
         (None, "\"He is 5'11\"\" and 5''' and 12\"' and 5'\"hello\""),
         (None, "She said -- \"it's 'fine' ...\"  really,   truly."),
         (None, "See https://example.com/a--b/it's...ok -- \"nice\"."),
+        (None, "She got all \"A\"s and Person\"s book arrived."),
+        (Some("de"), "Sie bekam nur \"A\"s und Person\"s Buch."),
         (None, "\"'hello'\""),
         (None, "'\"hello\"'"),
         (None, "'''hello'''"),
@@ -901,6 +903,15 @@ mod tests {
         assert_eq!(
             smarten_text_for_lang("\"'bonjour'\" \"https://example.com\"", Some("fr")),
             "«‘bonjour’» «https://example.com»"
+        );
+        assert_eq!(smarten_text("She got all \"A\"s"), "She got all “A”s");
+        assert_eq!(
+            smarten_text("Person\"s hat and Person“s coat"),
+            "Person’s hat and Person’s coat"
+        );
+        assert_eq!(
+            smarten_text_for_lang("Sie bekam nur \"A\"s", Some("de")),
+            "Sie bekam nur „A“s"
         );
         assert_eq!(
             smarten_text_for_lang("\"'cześć'\"", Some("pl")),

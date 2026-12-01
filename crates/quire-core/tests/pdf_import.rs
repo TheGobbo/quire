@@ -1125,12 +1125,45 @@ fn damaged_or_truncated_pdf_repairs_reading_pdf_while_keeping_intact_pdfs_verbat
         .import_pdf(Some("truncated.pdf"), truncated.clone())
         .expect("truncated PDF imports with recovery");
     assert!(
-        report
+        report.import_warnings.iter().any(|w| w.contains(
+            "source PDF appears damaged or truncated: missing startxref and %%EOF markers"
+        )),
+        "expected damaged/truncated warning with startxref and %%EOF, got {:?}",
+        report.import_warnings
+    );
+
+    // 2b. Saving the already-repaired project to `.quire` and reopening preserves the
+    // damaged-source warning (for both structure inspection and imposition) while keeping
+    // the repaired Reading PDF bytes intact.
+    let saved_repaired_archive = session.export_project_archive().expect("export repaired");
+    let mut reopened_repaired = QuireSession::new();
+    let reopened_report = reopened_repaired
+        .load_project_archive(&saved_repaired_archive)
+        .expect("reopen repaired archive");
+    assert!(
+        reopened_report
             .import_warnings
             .iter()
             .any(|w| w.contains("source PDF appears damaged or truncated")),
-        "expected damaged/truncated warning, got {:?}",
-        report.import_warnings
+        "reopening a saved damaged-source .quire archive must preserve its warning, got {:?}",
+        reopened_report.import_warnings
+    );
+    let reopened_imposed = reopened_repaired
+        .impose_volume(1)
+        .expect("impose reopened repaired archive");
+    assert!(
+        reopened_imposed
+            .warnings
+            .iter()
+            .any(|w| w.contains("source PDF appears damaged or truncated")),
+        "imposition on reopened damaged-source .quire archive must forward its warning, got {:?}",
+        reopened_imposed.warnings
+    );
+    assert!(
+        inspect_pdf(reopened_repaired.compiled_pdf(1).unwrap(), None)
+            .unwrap()
+            .repaired_bytes
+            .is_none()
     );
 
     let diag = session
@@ -1218,6 +1251,40 @@ fn damaged_or_truncated_pdf_repairs_reading_pdf_while_keeping_intact_pdfs_verbat
         inspect_pdf(repaired_dangling, Some("repaired.pdf")).expect("reinspect repaired dangling");
     assert!(reinspected_d.warnings.is_empty());
     assert!(reinspected_d.repaired_bytes.is_none());
+
+    // Saving & reopening the dangling-content project keeps its blank-page warning.
+    let dangling_archive = dangling_session.export_project_archive().unwrap();
+    let mut dangling_reopened = QuireSession::new();
+    let d_reopened_report = dangling_reopened
+        .load_project_archive(&dangling_archive)
+        .expect("reopen dangling archive");
+    assert!(
+        d_reopened_report
+            .import_warnings
+            .iter()
+            .any(|w| w.contains("missing content objects") && w.contains("render blank")),
+        "blank-page damage warning must survive .quire Save & Reopen, got {:?}",
+        d_reopened_report.import_warnings
+    );
+
+    // 3b. Missing only `startxref` (while `%%EOF` is present) reports the exact missing marker.
+    let startxref_pos = intact
+        .windows(9)
+        .rposition(|w| w == b"startxref")
+        .expect("synthetic pdf has startxref");
+    let mut no_startxref = intact[..startxref_pos].to_vec();
+    no_startxref.extend_from_slice(b"\n%%EOF\n");
+    let inspected_no_sx =
+        inspect_pdf(&no_startxref, Some("no-startxref.pdf")).expect("inspect missing startxref");
+    assert!(
+        inspected_no_sx
+            .warnings
+            .iter()
+            .any(|w| w.contains("missing startxref marker")),
+        "expected specific missing startxref marker warning, got {:?}",
+        inspected_no_sx.warnings
+    );
+    assert!(inspected_no_sx.repaired_bytes.is_some());
 
     // 4. Reloading a `.quire` archive carrying damaged source.pdf repairs it on load.
     let valid_archive = intact_session.export_project_archive().unwrap();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseTypedNumber } from './QNumberInput';
+import { decimalsOfStep, displayMaxFractionDigits, parseTypedNumber } from './QNumberInput';
 
 describe('parseTypedNumber', () => {
   it('preserves exact in-range values without step snapping', () => {
@@ -26,6 +26,27 @@ describe('parseTypedNumber', () => {
     expect(parseTypedNumber('100.6', { min: 24, max: 1200, integer: true })).toBe(101);
     expect(parseTypedNumber('100.4', { min: 24, max: 1200, integer: false })).toBe(100.4);
     expect(parseTypedNumber('41.5', { min: 0, max: 80 })).toBe(41.5);
+  });
+
+  it('rounds typed decimals to display precision so stored values match shown text', () => {
+    expect(decimalsOfStep(1)).toBe(0);
+    expect(decimalsOfStep(0.5)).toBe(1);
+    expect(decimalsOfStep(0.005)).toBe(3);
+    expect(decimalsOfStep(0.0001)).toBe(4);
+    expect(displayMaxFractionDigits(1, false)).toBe(3);
+    expect(displayMaxFractionDigits(0.005, false)).toBe(3);
+    expect(displayMaxFractionDigits(0.0001, false)).toBe(4);
+    expect(displayMaxFractionDigits(0.5, true)).toBe(0);
+
+    // Extra precision past the displayed fraction digits rounds to match what is shown.
+    expect(parseTypedNumber('0.1074', { min: 0.04, max: 0.4, maxFractionDigits: 3 })).toBe(0.107);
+    expect(parseTypedNumber('0.1076', { min: 0.04, max: 0.4, maxFractionDigits: 3 })).toBe(0.108);
+    expect(parseTypedNumber('148.3456', { min: 50, max: 500, maxFractionDigits: 3 })).toBe(148.346);
+    // In-precision off-step values (such as US Letter 215.9 mm or caliper 0.107 mm) stay exact.
+    expect(parseTypedNumber('215.9', { min: 50, max: 500, maxFractionDigits: 3 })).toBe(215.9);
+    expect(parseTypedNumber('148.3', { min: 50, max: 500, maxFractionDigits: 3 })).toBe(148.3);
+    expect(parseTypedNumber('0.107', { min: 0.04, max: 0.4, maxFractionDigits: 3 })).toBe(0.107);
+    expect(Object.is(parseTypedNumber('-0.0001', { min: -5, max: 5, maxFractionDigits: 3 }), 0)).toBe(true);
   });
 
   it('handles signs, unicode minus, full-width digits, and normalizes -0', () => {
@@ -57,6 +78,12 @@ describe('parseTypedNumber', () => {
     expect(parseTypedNumber('1.250', { min: 0, max: 5, locale: 'pt-BR' })).toBe(1.25);
 
     expect(parseTypedNumber('1\u202F200,5', { locale: 'fr' })).toBe(1200.5);
+    expect(parseTypedNumber('1.200,5', { locale: 'es' })).toBe(1200.5);
+    expect(parseTypedNumber('0,108', { min: 0.04, max: 0.4, locale: 'es' })).toBe(0.108);
+    expect(parseTypedNumber('1.200', { min: 24, max: 1200, integer: true, locale: 'es' })).toBe(1200);
+    expect(parseTypedNumber('1.200,5', { locale: 'de' })).toBe(1200.5);
+    expect(parseTypedNumber('0,108', { min: 0.04, max: 0.4, locale: 'de' })).toBe(0.108);
+    expect(parseTypedNumber('1.200', { min: 24, max: 1200, integer: true, locale: 'de' })).toBe(1200);
     expect(parseTypedNumber("1'200.25", { locale: 'de-CH' })).toBe(1200.25);
   });
 

@@ -102,11 +102,11 @@ pub fn impose_loaded_pdf_with_options(
 
     let mut doc = loaded.doc.clone();
     let mut page_warnings: Vec<String> = Vec::new();
-    if loaded.missing_eof {
-        page_warnings.push(
-            "source PDF is missing its %%EOF marker; cross-reference table was reconstructed and trailing pages may be incomplete"
-                .into(),
-        );
+    if loaded.tail_damage.any() {
+        page_warnings.push(format!(
+            "source PDF appears damaged or truncated: {}; cross-reference table was reconstructed and trailing pages may be incomplete",
+            loaded.tail_damage.label()
+        ));
     }
 
     // 1. Convert each unique referenced source /Page into a Form XObject in-place (preserving shared font/image refs).

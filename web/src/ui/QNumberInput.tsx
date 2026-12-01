@@ -10,7 +10,29 @@ import { ChevronDown, ChevronUp } from './icons';
 import { useUiLabels } from './labels';
 import styles from './ui.module.css';
 
-const INTEGER_FORMAT = { maximumFractionDigits: 0 } as const;
+const formatCache = new Map<number, Intl.NumberFormatOptions>();
+
+function formatForFractionDigits(maxFractionDigits: number): Intl.NumberFormatOptions {
+  let cached = formatCache.get(maxFractionDigits);
+  if (!cached) {
+    cached = { maximumFractionDigits: maxFractionDigits };
+    formatCache.set(maxFractionDigits, cached);
+  }
+  return cached;
+}
+
+/** Counts decimal places needed to represent `step` (matches `@ui-sdk/core` `decimalsOf`). */
+export function decimalsOfStep(step: number): number {
+  if (!Number.isFinite(step) || Number.isInteger(step)) return 0;
+  const [mantissa, exponent] = String(step).toLowerCase().split('e');
+  const decimals = (mantissa.split('.')[1] ?? '').length;
+  return Math.max(0, decimals - Number(exponent ?? 0));
+}
+
+/** Display precision shared by `@ui-sdk/core` formatting and typed-number parsing. */
+export function displayMaxFractionDigits(step: number, integer: boolean): number {
+  return integer ? 0 : Math.max(3, decimalsOfStep(step));
+}
 
 const FORMAT_CHARS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
 const MINUS_SIGNS = /[\u2212\u2012\u2013\uFE63\uFF0D]/g;
@@ -46,12 +68,15 @@ export interface ParseTypedNumberOptions {
   min?: number;
   max?: number;
   integer?: boolean;
+  /** Maximum decimal places to keep (rounds typed precision to match the displayed value). */
+  maxFractionDigits?: number;
   locale?: string;
 }
 
 /**
  * Parses a user-typed numeric string without snapping to `step`.
- * Clamps to `[min, max]` and rounds via `Math.round` only when `integer` is true.
+ * Clamps to `[min, max]` and rounds to display precision (`0` when `integer` is true, or
+ * `maxFractionDigits` when provided) so stored values never carry hidden extra digits.
  */
 export function parseTypedNumber(
   raw: string,
@@ -123,7 +148,12 @@ export function parseTypedNumber(
   let num = sign * Number(normalized);
   if (!Number.isFinite(num)) return null;
 
-  if (opts.integer) num = Math.round(num);
+  if (opts.integer) {
+    num = Math.round(num);
+  } else if (opts.maxFractionDigits !== undefined && Number.isFinite(opts.maxFractionDigits)) {
+    const digits = Math.min(Math.max(0, Math.trunc(opts.maxFractionDigits)), 100);
+    num = Number(num.toFixed(digits));
+  }
   if (opts.min !== undefined && num < opts.min) num = opts.min;
   if (opts.max !== undefined && num > opts.max) num = opts.max;
   if (opts.integer) num = Math.round(num);
@@ -170,11 +200,16 @@ export function QNumberInput({
   const fieldName = ariaLabel ?? label ?? labels.fallbackValueLabel;
   const tipText = title ?? undefined;
 
-  // Track raw typed text so blur/Enter commits exact in-range values instead of `@ui-sdk/core`'s
-  // step-snapped value (stepper buttons and arrow keys still step by `step`).
+  // Track raw typed text so blur/Enter commits exact in-range values (rounded only to display
+  // precision, never snapped to `step`). `handledTypedCommitRef` prevents a paired `@ui-sdk`
+  // `input-commit` callback from overwriting a commit already handled by `onBlur`/`onKeyDown`,
+  // without dropping unfocused browser autofill / restored text (`takeTypedText`).
   const isTypingRef = useRef(false);
   const rawTextRef = useRef<string | null>(null);
+  const handledTypedCommitRef = useRef(false);
   const prevValueRef = useRef(value);
+  const maxFractionDigits = displayMaxFractionDigits(step, integer);
+  const numberFormat = formatForFractionDigits(maxFractionDigits);
 
   useEffect(() => {
     if (!Object.is(prevValueRef.current, value)) {
@@ -188,14 +223,26 @@ export function QNumberInput({
   const currentLocale = () =>
     typeof document !== 'undefined' ? document.documentElement.lang || undefined : undefined;
 
-  const commitTyped = (fallbackRaw?: string) => {
+  const commitTyped = (fallbackRaw?: string, fromValueCommit = false) => {
     if (!isTypingRef.current) return;
     const raw = rawTextRef.current ?? fallbackRaw ?? null;
     isTypingRef.current = false;
     rawTextRef.current = null;
+    if (!fromValueCommit) {
+      handledTypedCommitRef.current = true;
+      queueMicrotask(() => {
+        handledTypedCommitRef.current = false;
+      });
+    }
     onPendingChange?.(false);
     if (raw === null) return;
-    const parsed = parseTypedNumber(raw, { min, max, integer, locale: currentLocale() });
+    const parsed = parseTypedNumber(raw, {
+      min,
+      max,
+      integer,
+      maxFractionDigits,
+      locale: currentLocale(),
+    });
     if (parsed !== null && Number.isFinite(parsed) && parsed !== value) {
       onChange(parsed);
     }
@@ -207,16 +254,19 @@ export function QNumberInput({
       min={min}
       max={max}
       step={step}
-      format={integer ? INTEGER_FORMAT : undefined}
+      format={numberFormat}
       disabled={disabled}
       onValueCommit={(next, details) => {
         onPendingChange?.(false);
         if (isTypingRef.current && rawTextRef.current !== null) {
-          commitTyped();
+          commitTyped(undefined, true);
           return;
         }
-        // Typed commits already went through `commitTyped` without step-snapping.
-        if (details.reason === 'input-commit' || details.reason === 'input-change') {
+        if (
+          handledTypedCommitRef.current &&
+          (details.reason === 'input-commit' || details.reason === 'input-change')
+        ) {
+          handledTypedCommitRef.current = false;
           return;
         }
         if (next !== null && Number.isFinite(next) && next !== value) {
@@ -263,7 +313,14 @@ export function QNumberInput({
             const raw = e.currentTarget.value;
             isTypingRef.current = true;
             rawTextRef.current = raw;
-            const parsed = parseTypedNumber(raw, { min, max, integer, locale: currentLocale() });
+            handledTypedCommitRef.current = false;
+            const parsed = parseTypedNumber(raw, {
+              min,
+              max,
+              integer,
+              maxFractionDigits,
+              locale: currentLocale(),
+            });
             onPendingChange?.(parsed !== null && parsed !== value);
           }}
           onBlur={(e) => {
