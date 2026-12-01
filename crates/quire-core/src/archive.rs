@@ -143,15 +143,42 @@ pub(crate) fn export_project_archive_with_stores(
         image_overrides: &project.image_overrides,
     };
     let manifest = serde_json::to_vec_pretty(&manifest_view)?;
+    if manifest.len() > MAX_ARCHIVE_ENTRY_BYTES {
+        return Err(ArchiveError::SizeLimitExceeded(MAX_ARCHIVE_ENTRY_BYTES));
+    }
+    let mut total_uncompressed: usize = manifest.len();
+    let mut add_entry_bytes = |len: usize, entry_limit: usize| -> Result<(), ArchiveError> {
+        if len > entry_limit {
+            return Err(ArchiveError::SizeLimitExceeded(entry_limit));
+        }
+        total_uncompressed = total_uncompressed
+            .checked_add(len)
+            .ok_or(ArchiveError::SizeLimitExceeded(MAX_ARCHIVE_TOTAL_BYTES))?;
+        if total_uncompressed > MAX_ARCHIVE_TOTAL_BYTES {
+            return Err(ArchiveError::SizeLimitExceeded(MAX_ARCHIVE_TOTAL_BYTES));
+        }
+        Ok(())
+    };
+
+    if let Some(pdf_bytes) = source_pdf_bytes {
+        add_entry_bytes(pdf_bytes.len(), MAX_ARCHIVE_SOURCE_PDF_BYTES)?;
+    }
+    if let ProjectSource::Literary(work) = &project.source {
+        for asset in work.assets.items.values() {
+            add_entry_bytes(asset.bytes.len(), MAX_ARCHIVE_ENTRY_BYTES)?;
+        }
+    }
+    for asset in custom_assets.items.values() {
+        add_entry_bytes(asset.bytes.len(), MAX_ARCHIVE_ENTRY_BYTES)?;
+    }
+    for font in custom_fonts.items.values() {
+        add_entry_bytes(font.bytes.len(), MAX_ARCHIVE_ENTRY_BYTES)?;
+    }
+
     writer.start_file("project.json", json_opts)?;
     writer.write_all(&manifest)?;
 
     if let Some(pdf_bytes) = source_pdf_bytes {
-        if pdf_bytes.len() > MAX_ARCHIVE_SOURCE_PDF_BYTES {
-            return Err(ArchiveError::SizeLimitExceeded(
-                MAX_ARCHIVE_SOURCE_PDF_BYTES,
-            ));
-        }
         writer.start_file("source.pdf", bin_opts)?;
         writer.write_all(pdf_bytes)?;
     }

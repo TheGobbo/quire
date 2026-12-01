@@ -251,6 +251,7 @@ pub struct ReplaceBookAssetCommand {
     pub asset_id: AssetId,
     pub mime: String,
     pub bytes: Vec<u8>,
+    pub volume_id: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -986,7 +987,12 @@ impl QuireSession {
                 })
             }
             CoreCommand::ReplaceBookAsset(args) => Ok(CoreOutput::BookAssetReplaced(
-                self.replace_book_asset(&args.asset_id, &args.mime, args.bytes)?,
+                self.replace_book_asset_for_volume(
+                    &args.asset_id,
+                    &args.mime,
+                    args.bytes,
+                    args.volume_id,
+                )?,
             )),
             CoreCommand::ExportBookAssetsZip => {
                 let zip_bytes = self.export_book_assets_zip()?;

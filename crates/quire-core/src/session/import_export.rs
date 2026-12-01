@@ -670,9 +670,11 @@ fn safe_zip_asset_filename(asset_id: &str, mime: &str, used_lower: &mut HashSet<
     }
     let stem = clean.trim_matches(|c| matches!(c, '_' | '-' | '.'));
     let stem = if stem.is_empty() {
-        "illustration"
+        "illustration".to_string()
+    } else if is_windows_reserved_stem(stem) {
+        format!("{stem}_img")
     } else {
-        stem
+        stem.to_string()
     };
 
     let first = format!("{stem}.{ext}");
@@ -687,4 +689,33 @@ fn safe_zip_asset_filename(asset_id: &str, mime: &str, used_lower: &mut HashSet<
         }
         n += 1;
     }
+}
+
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    let low = stem.to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
 }

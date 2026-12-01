@@ -72,6 +72,11 @@ export interface QDialogActions {
    * (immediately when clean, or after the user confirms Discard).
    */
   requestCloseAnd: (afterClose: () => void) => void;
+  /**
+   * Guards an in-dialog action (such as switching the selected item) with the same unsaved-edits
+   * bar without closing the dialog when Discard is confirmed.
+   */
+  requestGuard: (action: () => void) => void;
 }
 
 export interface QDialogProps {
@@ -106,7 +111,8 @@ export function QDialog({
   // The element focused when the guard opened, or null while the guard is hidden.
   const [confirmingDiscard, setConfirmingDiscard] = React.useState<{
     returnFocus: HTMLElement | null;
-    afterClose?: () => void;
+    closeOnDiscard: boolean;
+    afterConfirm?: () => void;
   } | null>(null);
   const dirty = open && Boolean(dirtyGuard?.dirty);
   if (confirmingDiscard && !dirty) setConfirmingDiscard(null);
@@ -118,17 +124,21 @@ export function QDialog({
     }
   }, [showGuard, content]);
 
-  const askToDiscard = (afterClose?: () => void) => {
+  const askToDiscard = (closeOnDiscard: boolean, afterConfirm?: () => void) => {
     if (confirmingDiscard) {
-      if (afterClose !== confirmingDiscard.afterClose) {
-        setConfirmingDiscard({ ...confirmingDiscard, afterClose });
+      if (
+        closeOnDiscard !== confirmingDiscard.closeOnDiscard ||
+        afterConfirm !== confirmingDiscard.afterConfirm
+      ) {
+        setConfirmingDiscard({ ...confirmingDiscard, closeOnDiscard, afterConfirm });
       }
       return;
     }
     const active = document.activeElement;
     setConfirmingDiscard({
       returnFocus: active instanceof HTMLElement && content?.contains(active) ? active : null,
-      afterClose,
+      closeOnDiscard,
+      afterConfirm,
     });
   };
   const keepEditing = () => {
@@ -141,23 +151,30 @@ export function QDialog({
     onOpenChange(false);
   };
   const requestClose = () => {
-    if (dirty) askToDiscard(undefined);
+    if (dirty) askToDiscard(true, undefined);
     else closeClean();
   };
   const requestCloseAnd = (afterClose: () => void) => {
     if (dirty) {
-      askToDiscard(afterClose);
+      askToDiscard(true, afterClose);
     } else {
       closeClean();
       afterClose();
     }
   };
+  const requestGuard = (action: () => void) => {
+    if (dirty) {
+      askToDiscard(false, action);
+    } else {
+      action();
+    }
+  };
   const discard = () => {
-    const afterClose = confirmingDiscard?.afterClose;
+    const { closeOnDiscard = true, afterConfirm } = confirmingDiscard ?? {};
     setConfirmingDiscard(null);
     dirtyGuard?.onDiscard?.();
-    onOpenChange(false);
-    afterClose?.();
+    if (closeOnDiscard) onOpenChange(false);
+    afterConfirm?.();
   };
 
   const resolvedSize: QDialogSize = size ?? (wide ? 'lg' : 'md');
@@ -169,7 +186,7 @@ export function QDialog({
         : resolvedSize === 'sm'
           ? styles.dialogSm
           : '';
-  const dialogActions: QDialogActions = { requestClose, requestCloseAnd };
+  const dialogActions: QDialogActions = { requestClose, requestCloseAnd, requestGuard };
   const footerContent = typeof footer === 'function' ? footer(dialogActions) : footer;
   const bodyContent = typeof children === 'function' ? children(dialogActions) : children;
   return (
@@ -184,7 +201,7 @@ export function QDialog({
         if (details.reason === 'escape-key' && confirmingDiscard) {
           keepEditing();
         } else {
-          askToDiscard(confirmingDiscard?.afterClose);
+          askToDiscard(true, undefined);
         }
       }}
       onOpenChange={(next, details) => {
@@ -198,7 +215,7 @@ export function QDialog({
         }
         if (dirty) {
           details.cancel();
-          askToDiscard(confirmingDiscard?.afterClose);
+          askToDiscard(true, undefined);
           return;
         }
         closeClean();

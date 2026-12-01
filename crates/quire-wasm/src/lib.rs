@@ -406,12 +406,12 @@ impl WasmQuireSession {
         &mut self,
         asset_id: &str,
         mime: &str,
-        bytes: &[u8],
+        bytes: Vec<u8>,
     ) -> Result<String, JsValue> {
         self.last_imposed = None;
         let diag = self
             .inner
-            .replace_book_asset(&AssetId(asset_id.to_string()), mime, bytes.to_vec())
+            .replace_book_asset(&AssetId(asset_id.to_string()), mime, bytes)
             .map_err(session_err)?;
         serde_json::to_string(&diag).map_err(|e| JsValue::from_str(&e.to_string()))
     }

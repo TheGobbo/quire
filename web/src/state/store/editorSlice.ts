@@ -136,7 +136,9 @@ export function createEditorSlice(
           { fromHistory: true },
         );
         if (!refreshed || gen !== get().projectGen) return;
-        set((s) => ({ assetVersion: s.assetVersion + 1 }));
+        if (actionName === 'replace_book_asset') {
+          set((s) => ({ assetVersion: s.assetVersion + 1 }));
+        }
         const volId = refreshed.volumeId;
         const nodeId = refreshed.selectedNodeId;
         if (get().isPdfProject) {
@@ -698,11 +700,12 @@ export function createEditorSlice(
         (v.node_ids ?? []).includes(resolvedNodeId),
       );
 
+      if (targetVol && targetVol.volume_id !== get().activeVolumeId) {
+        await get().selectVolume(targetVol.volume_id);
+        if (get().projectGen !== gen) return;
+      }
+
       if (view === 'spread') {
-        if (targetVol && targetVol.volume_id !== get().activeVolumeId) {
-          await get().selectVolume(targetVol.volume_id);
-          if (get().projectGen !== gen) return;
-        }
         get().switchCanvasView('spread');
         await get().selectNode(resolvedNodeId, false);
         return;

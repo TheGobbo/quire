@@ -25,6 +25,9 @@ pub use patches::{
 
 pub const MAX_READ_CHAPTER_BLOCKS: usize = 200;
 const MAX_UNDO_DEPTH: usize = 30;
+/// Cap binary image bytes retained across undo + redo stacks (128 MiB) so repeated
+/// large illustration replacements cannot exhaust Browser WASM memory.
+const MAX_UNDO_ASSET_BYTES: usize = 128 * 1024 * 1024;
 
 /// Delta-compressed literary tree delta so non-text edits (typography, imposition, splits,
 /// image overrides, nudges) clone zero bytes of book text and single-chapter edits clone only
@@ -505,6 +508,48 @@ impl QuireSession {
         }
         self.undo_stack.push_back(snap);
         self.redo_stack.clear();
+        self.trim_asset_history();
+    }
+
+    fn trim_asset_history(&mut self) {
+        let snapshot_asset_bytes = |s: &ProjectSnapshot| -> usize {
+            s.replaced_book_asset
+                .as_ref()
+                .map_or(0, |(_, a)| a.bytes.len())
+        };
+        let mut total: usize = self
+            .undo_stack
+            .iter()
+            .chain(self.redo_stack.iter())
+            .map(snapshot_asset_bytes)
+            .sum();
+        // Drop the oldest binary-asset snapshots from undo_stack first while keeping at least the
+        // most recent undo entry so the latest replacement always remains undoable.
+        while total > MAX_UNDO_ASSET_BYTES {
+            if let Some(idx) = self
+                .undo_stack
+                .iter()
+                .enumerate()
+                .take(self.undo_stack.len().saturating_sub(1))
+                .find_map(|(i, s)| (snapshot_asset_bytes(s) > 0).then_some(i))
+                && let Some(removed) = self.undo_stack.remove(idx)
+            {
+                total = total.saturating_sub(snapshot_asset_bytes(&removed));
+                continue;
+            }
+            if let Some(idx) = self
+                .redo_stack
+                .iter()
+                .enumerate()
+                .take(self.redo_stack.len().saturating_sub(1))
+                .find_map(|(i, s)| (snapshot_asset_bytes(s) > 0).then_some(i))
+                && let Some(removed) = self.redo_stack.remove(idx)
+            {
+                total = total.saturating_sub(snapshot_asset_bytes(&removed));
+                continue;
+            }
+            break;
+        }
     }
 
     fn swap_snapshot(
@@ -576,6 +621,7 @@ impl QuireSession {
                 self.redo_stack.pop_front();
             }
             self.redo_stack.push_back(redo_snap);
+            self.trim_asset_history();
             Ok(UndoReport {
                 reverted_action: action,
                 remaining_undo_depth: self.undo_stack.len(),
@@ -606,6 +652,7 @@ impl QuireSession {
                 self.undo_stack.pop_front();
             }
             self.undo_stack.push_back(undo_snap);
+            self.trim_asset_history();
             Ok(RedoReport {
                 reapplied_action: action,
                 undo_depth: self.undo_stack.len(),

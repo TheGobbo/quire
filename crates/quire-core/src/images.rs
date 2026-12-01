@@ -185,11 +185,8 @@ pub fn canonical_image_mime(mime_hint: &str, bytes: &[u8]) -> Result<&'static st
             "image file exceeds maximum size of {MAX_IMAGE_ASSET_BYTES} bytes"
         ));
     }
-    let trimmed_hint = mime_hint.trim();
-    if trimmed_hint.eq_ignore_ascii_case("image/svg+xml") {
-        validate_image_bytes("image/svg+xml", bytes)?;
-        return Ok("image/svg+xml");
-    }
+    // Sniff raster magic bytes first so a valid PNG/JPEG/GIF/WebP misnamed `.svg` still
+    // decodes cleanly instead of failing UTF-8 SVG validation.
     if let Ok(fmt) = image::guess_format(bytes) {
         let canonical = match fmt {
             ImageFormat::Png => "image/png",
@@ -205,11 +202,14 @@ pub fn canonical_image_mime(mime_hint: &str, bytes: &[u8]) -> Result<&'static st
         validate_image_bytes(canonical, bytes)?;
         return Ok(canonical);
     }
-    if (trimmed_hint.is_empty() || trimmed_hint.eq_ignore_ascii_case("application/octet-stream"))
-        && let Ok(txt) = std::str::from_utf8(bytes)
-        && txt.contains("<svg")
-    {
+    let trimmed_hint = mime_hint.trim();
+    if trimmed_hint.eq_ignore_ascii_case("image/svg+xml") {
         validate_image_bytes("image/svg+xml", bytes)?;
+        return Ok("image/svg+xml");
+    }
+    if (trimmed_hint.is_empty() || trimmed_hint.eq_ignore_ascii_case("application/octet-stream"))
+        && validate_svg_text(bytes).is_ok()
+    {
         return Ok("image/svg+xml");
     }
     validate_image_bytes(trimmed_hint, bytes)?;
@@ -225,6 +225,30 @@ pub fn canonical_image_mime(mime_hint: &str, bytes: &[u8]) -> Result<&'static st
     }
 }
 
+fn validate_svg_text(bytes: &[u8]) -> Result<(), String> {
+    let txt =
+        std::str::from_utf8(bytes).map_err(|_| "SVG asset is not valid UTF-8 text".to_string())?;
+    let trimmed = txt.trim_start_matches('\u{feff}').trim();
+    if !trimmed.starts_with('<') {
+        return Err("SVG asset is not valid XML markup".into());
+    }
+    let Some(svg_start) = trimmed.find("<svg") else {
+        return Err("SVG asset is missing a root <svg> element".into());
+    };
+    let after_tag = &trimmed[svg_start + 4..];
+    if !after_tag.starts_with(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/') {
+        return Err("SVG asset is missing a root <svg> element".into());
+    }
+    let Some(open_end) = after_tag.find('>') else {
+        return Err("SVG asset has an unclosed <svg> start tag".into());
+    };
+    let self_closing = after_tag[..open_end].trim_end().ends_with('/');
+    if !self_closing && !after_tag[open_end + 1..].contains("</svg>") {
+        return Err("SVG asset is missing a closing </svg> tag".into());
+    }
+    Ok(())
+}
+
 /// Verifies that raw image bytes can actually be decoded cleanly (catching truncated PNGs,
 /// garbage JPEGs, unsupported CMYK JPEGs, and malformed SVGs before Typst compile).
 /// Returns `Ok(Some((w, h)))` for valid raster images, `Ok(None)` for valid SVG, or `Err(reason)`.
@@ -233,11 +257,7 @@ pub fn validate_image_bytes(mime: &str, bytes: &[u8]) -> Result<Option<(u32, u32
         return Err("empty image file (0 bytes)".into());
     }
     if mime.eq_ignore_ascii_case("image/svg+xml") {
-        let txt = std::str::from_utf8(bytes)
-            .map_err(|_| "SVG asset is not valid UTF-8 text".to_string())?;
-        if !txt.contains("<svg") {
-            return Err("SVG asset is missing a root <svg> element".into());
-        }
+        validate_svg_text(bytes)?;
         return Ok(None);
     }
     let decoded = image::load_from_memory(bytes)

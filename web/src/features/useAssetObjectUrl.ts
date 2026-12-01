@@ -136,9 +136,11 @@ export function useAssetObjectUrl(
   const controllerRef = useRef<AssetObjectUrlController | null>(null);
 
   useEffect(() => {
+    void rev;
+    void assetVersion;
     const controller = controllerRef.current ?? createAssetObjectUrlController(setEntry);
     controllerRef.current = controller;
-    controller.sync(client, assetId, category, rev + assetVersion);
+    controller.sync(client, assetId, category, rev);
   }, [client, assetId, category, rev, assetVersion]);
 
   useEffect(() => {

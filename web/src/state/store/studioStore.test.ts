@@ -761,6 +761,16 @@ describe('createStudioStore (Zustand)', () => {
         bytes: new Uint8Array([137, 80, 78, 71]),
       })),
       exportBookAssetsZip: vi.fn(async () => new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1])),
+      undo: vi.fn(async () => ({
+        reverted_action: 'replace_book_asset',
+        remaining_undo_depth: 0,
+        redo_depth: 1,
+      })),
+      redo: vi.fn(async () => ({
+        reapplied_action: 'replace_book_asset',
+        undo_depth: 1,
+        remaining_redo_depth: 0,
+      })),
     });
     const handle = createStudioStore({
       createClient: async () => mockClient,
@@ -830,6 +840,16 @@ describe('createStudioStore (Zustand)', () => {
     await store.getState().redo();
     expect(store.getState().assetVersion).toBe(verBeforeUndo + 2);
     expect(store.getState().images[0].severity).toBe('ok');
+
+    // Non-image undo does not unnecessarily bump assetVersion and refetch every thumbnail.
+    vi.mocked(mockClient.undo).mockResolvedValueOnce({
+      reverted_action: 'edit_block',
+      remaining_undo_depth: 0,
+      redo_depth: 1,
+    });
+    const verBeforeTextUndo = store.getState().assetVersion;
+    await store.getState().undo();
+    expect(store.getState().assetVersion).toBe(verBeforeTextUndo);
 
     handle.dispose();
   });
@@ -923,10 +943,11 @@ describe('createStudioStore (Zustand)', () => {
     await store.getState().connectClient();
     await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
 
-    // Show in Text scans past the first 80-block page and focuses block 85.
+    // Show in Text switches to Volume 2, scans past the first 80-block page, and focuses block 85.
     store.getState().setImagesModalOpen(true, 'OEBPS/images/late-fig.png');
     await store.getState().showImageInView('OEBPS/images/late-fig.png', 'edit');
     expect(store.getState().imagesModalOpen).toBe(false);
+    expect(store.getState().activeVolumeId).toBe(2);
     expect(store.getState().canvasView).toBe('edit');
     expect(store.getState().selectedNodeId).toBe(2);
     expect(store.getState().activeChapter?.blocks.length).toBe(95);
@@ -936,7 +957,8 @@ describe('createStudioStore (Zustand)', () => {
       scrolled: false,
     });
 
-    // Show in Spread switches from Volume 1 to Volume 2 where node 2 lives.
+    // Show in Spread also switches back from Volume 1 to Volume 2 where node 2 lives.
+    await store.getState().selectVolume(1);
     expect(store.getState().activeVolumeId).toBe(1);
     store.getState().setImagesModalOpen(true, 'OEBPS/images/late-fig.png');
     await store.getState().showImageInView('OEBPS/images/late-fig.png', 'spread');

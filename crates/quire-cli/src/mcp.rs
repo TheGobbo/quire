@@ -153,6 +153,10 @@ struct ReplaceBookAssetMcpArgs {
     /// Optional filename hint (e.g. `'plate-01.png'`) when using `base64_data`.
     #[serde(default)]
     filename: Option<String>,
+    /// Optional 1-based physical volume ID whose trim/margins are used to compute the returned print DPI (defaults to the first volume referencing this image).
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    volume_id: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -780,6 +784,7 @@ impl McpServer {
                         asset_id: parsed.asset_id,
                         mime,
                         bytes,
+                        volume_id: parsed.volume_id,
                     },
                 ))? {
                     CoreOutput::BookAssetReplaced(diag) => to_json(diag),

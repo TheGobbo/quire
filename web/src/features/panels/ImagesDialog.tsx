@@ -537,6 +537,7 @@ function ImageInspectorPane({
                   variant="secondary"
                   size="xs"
                   icon={<Download size={12} />}
+                  disabled={structuralBusy}
                   testId="image-download-btn"
                   title={t('images.downloadTip')}
                   onClick={() => void downloadBookAsset(item.asset_id)}
@@ -557,7 +558,7 @@ function ImageInspectorPane({
                 <input
                   ref={replaceInputRef}
                   type="file"
-                  accept="image/png,image/jpeg,image/webp,image/svg+xml,.png,.jpg,.jpeg,.webp,.svg"
+                  accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.png,.jpg,.jpeg,.webp,.gif,.svg"
                   aria-label={t('images.replaceFileAria', { name: shortAssetName(item.asset_id) })}
                   data-testid="image-replace-input"
                   style={{ display: 'none' }}
@@ -678,7 +679,7 @@ export function ImagesDialog() {
         </QButton>
       )}
     >
-      {({ requestCloseAnd }) =>
+      {({ requestCloseAnd, requestGuard }) =>
         images.length === 0 ? (
           <div style={{ color: 'var(--q-ink-muted)', fontSize: 'var(--q-text-sm)' }}>
             {t('images.empty')}
@@ -708,7 +709,10 @@ export function ImagesDialog() {
                     key={item.asset_id}
                     item={item}
                     selected={activeItem?.asset_id === item.asset_id}
-                    onSelect={() => setSelectedImageAssetId(item.asset_id)}
+                    onSelect={() => {
+                      if (activeItem?.asset_id === item.asset_id) return;
+                      requestGuard(() => setSelectedImageAssetId(item.asset_id));
+                    }}
                   />
                 ))}
               </div>

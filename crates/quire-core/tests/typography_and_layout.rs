@@ -4057,6 +4057,7 @@ fn replace_book_asset_updates_dpi_invalidates_cache_and_roundtrips_undo_redo() {
             asset_id: fig1.clone(),
             mime: String::new(),
             bytes: high_res_png.clone(),
+            volume_id: None,
         }))
         .unwrap()
     {
@@ -4117,7 +4118,21 @@ fn replace_book_asset_updates_dpi_invalidates_cache_and_roundtrips_undo_redo() {
     assert_eq!(svg_diag.severity, DpiSeverity::Ok);
     assert_eq!(svg_diag.effective_dpi, None);
 
-    // Validation and missing-asset errors.
+    // Validation, sniffing, and missing-asset errors.
+    // A valid PNG with a misleading `image/svg+xml` hint still sniffs cleanly as PNG.
+    let misnamed_png = session
+        .replace_book_asset(&fig1, "image/svg+xml", high_res_png.clone())
+        .unwrap();
+    assert_eq!(misnamed_png.mime, "image/png");
+    // Truncated SVG without closing tag is rejected before compile.
+    assert!(matches!(
+        session.replace_book_asset(
+            &fig1,
+            "image/svg+xml",
+            b"<svg xmlns='http://www.w3.org/2000/svg'><rect".to_vec(),
+        ),
+        Err(SessionError::InvalidInput(_))
+    ));
     assert!(matches!(
         session.replace_book_asset(&AssetId("missing.png".into()), "image/png", high_res_png),
         Err(SessionError::AssetNotFound(_))
@@ -4149,6 +4164,7 @@ fn export_book_assets_zip_sanitizes_resolves_collisions_and_rejects_empty_books(
     let id_collide_1 = AssetId("OEBPS/ch2/fig-1.png".into());
     let id_collide_case = AssetId("OEBPS/ch3/FIG-1.PNG".into());
     let id_unreferenced = AssetId("extras/ornament.svg".into());
+    let id_win_reserved = AssetId("OEBPS/con.png".into());
 
     let mut assets = AssetStore::default();
     assets.insert(id_traversal.0.clone(), "image/png", png_a.clone());
@@ -4159,6 +4175,7 @@ fn export_book_assets_zip_sanitizes_resolves_collisions_and_rejects_empty_books(
         "image/svg+xml",
         svg_extra.clone(),
     );
+    assets.insert(id_win_reserved.0.clone(), "image/png", png_a.clone());
 
     let work = Work {
         metadata: WorkMetadata {
@@ -4203,10 +4220,10 @@ fn export_book_assets_zip_sanitizes_resolves_collisions_and_rejects_empty_books(
         } => (zip_bytes, asset_count),
         _ => panic!("expected CoreOutput::BookAssetsZip"),
     };
-    assert_eq!(asset_count, 4);
+    assert_eq!(asset_count, 5);
 
     let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).expect("valid zip");
-    assert_eq!(archive.len(), 4);
+    assert_eq!(archive.len(), 5);
     let mut lower_names = BTreeSet::new();
     let mut payloads = Vec::new();
     for i in 0..archive.len() {
@@ -4246,6 +4263,11 @@ fn export_book_assets_zip_sanitizes_resolves_collisions_and_rejects_empty_books(
         payloads
             .iter()
             .any(|(n, b)| n == "ornament.svg" && *b == svg_extra)
+    );
+    assert!(
+        payloads
+            .iter()
+            .any(|(n, b)| n == "con_img.png" && *b == png_a)
     );
 
     // Book with zero illustrations rejects export cleanly.

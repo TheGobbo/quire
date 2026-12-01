@@ -905,6 +905,7 @@ impl QuireSession {
     fn inspect_single_book_asset(
         &self,
         asset_id: &AssetId,
+        volume_id: Option<u32>,
     ) -> Result<ImageDiagnostic, SessionError> {
         let project = self.project()?;
         let work = project
@@ -919,16 +920,24 @@ impl QuireSession {
             collect_image_usages(node.id, &node.blocks, &mut image_usages);
         }
         let used_in_node_ids = image_usages.remove(asset_id).unwrap_or_default();
-        let target_vol = project
-            .volumes
-            .iter()
-            .find(|v| {
-                let expanded = work
-                    .expand_node_ids(&v.node_ids)
-                    .unwrap_or_else(|_| v.node_ids.clone());
-                used_in_node_ids.iter().any(|nid| expanded.contains(nid))
-            })
-            .or_else(|| project.volumes.first());
+        let target_vol = if let Some(vid) = volume_id {
+            Some(
+                project
+                    .volume(vid)
+                    .ok_or(SessionError::VolumeNotFound(vid))?,
+            )
+        } else {
+            project
+                .volumes
+                .iter()
+                .find(|v| {
+                    let expanded = work
+                        .expand_node_ids(&v.node_ids)
+                        .unwrap_or_else(|_| v.node_ids.clone());
+                    used_in_node_ids.iter().any(|nid| expanded.contains(nid))
+                })
+                .or_else(|| project.volumes.first())
+        };
         let mut source_captions = BTreeMap::new();
         if let Some(vol) = target_vol {
             let expanded = work
@@ -954,13 +963,26 @@ impl QuireSession {
     }
 
     /// Replaces an existing book illustration's raw bytes and canonical MIME type in `work.assets`.
-    /// Records only the single swapped `(AssetId, Asset)` in the undo stack so Undo/Redo restores
-    /// exact bytes and recomputes print DPI without cloning unrelated assets.
+    /// Enforces the `.quire` archive total byte cap (`MAX_ARCHIVE_TOTAL_BYTES`) so replacing images
+    /// can never create a project that fails to reopen, and records only the single swapped
+    /// `(AssetId, Asset)` in the undo stack.
     pub fn replace_book_asset(
         &mut self,
         asset_id: &AssetId,
         mime: &str,
         bytes: Vec<u8>,
+    ) -> Result<ImageDiagnostic, SessionError> {
+        self.replace_book_asset_for_volume(asset_id, mime, bytes, None)
+    }
+
+    /// Volume-scoped variant of [`Self::replace_book_asset`] returning print DPI computed against
+    /// `volume_id`'s layout (matching `inspect_images(volume_id)`).
+    pub fn replace_book_asset_for_volume(
+        &mut self,
+        asset_id: &AssetId,
+        mime: &str,
+        bytes: Vec<u8>,
+        volume_id: Option<u32>,
     ) -> Result<ImageDiagnostic, SessionError> {
         let sw = Stopwatch::start();
         let byte_len = bytes.len();
@@ -969,12 +991,52 @@ impl QuireSession {
         let res = (|| {
             self.require_editable_work("replace_book_asset")?;
             {
-                let work = self
-                    .project()?
+                let project = self.project()?;
+                if let Some(vid) = volume_id
+                    && project.volume(vid).is_none()
+                {
+                    return Err(SessionError::VolumeNotFound(vid));
+                }
+                let work = project
                     .work()
                     .ok_or(SessionError::UnsupportedForPdf("replace_book_asset"))?;
-                if work.assets.get(asset_id).is_none() {
-                    return Err(SessionError::AssetNotFound(asset_id.0.clone()));
+                let existing = work
+                    .assets
+                    .get(asset_id)
+                    .ok_or_else(|| SessionError::AssetNotFound(asset_id.0.clone()))?;
+                // Reserve headroom for project.json + referenced custom assets & fonts so a
+                // replaced image can never push `.quire` export past `MAX_ARCHIVE_TOTAL_BYTES`.
+                let ref_custom = project.referenced_custom_asset_ids();
+                let custom_bytes: usize = project
+                    .custom_assets
+                    .items
+                    .iter()
+                    .filter(|(id, _)| ref_custom.contains(*id))
+                    .map(|(_, a)| a.bytes.len())
+                    .sum();
+                let ref_families = project.referenced_font_families();
+                let font_bytes: usize = self
+                    .user_fonts
+                    .values()
+                    .chain(self.archive_fonts.values())
+                    .filter(|e| e.families_lower.iter().any(|f| ref_families.contains(f)))
+                    .map(|e| e.bytes.len())
+                    .sum();
+                let projected_assets = work
+                    .assets
+                    .total_bytes()
+                    .saturating_sub(existing.bytes.len())
+                    .saturating_add(bytes.len())
+                    .saturating_add(custom_bytes)
+                    .saturating_add(font_bytes);
+                let manifest_headroom = 4 * 1024 * 1024;
+                if projected_assets.saturating_add(manifest_headroom)
+                    > crate::archive::MAX_ARCHIVE_TOTAL_BYTES
+                {
+                    return Err(SessionError::InvalidInput(format!(
+                        "replacing this image would exceed the {} MiB maximum project size; resize or compress the image first",
+                        crate::archive::MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024)
+                    )));
                 }
             }
             let canonical_mime =
@@ -1012,7 +1074,7 @@ impl QuireSession {
                 self.compiled_cache.clear();
                 changed = true;
             }
-            self.inspect_single_book_asset(asset_id)
+            self.inspect_single_book_asset(asset_id, volume_id)
         })();
         if res.is_ok()
             && changed
