@@ -9,8 +9,10 @@
  *
  * Local Native users can override any `--q-*` custom property in `theme.css`
  * (appended to `<head>` after this sheet) using `:root { ... }` for light and
- * `:root[data-theme='dark'] { ... }` for dark, winning over both defaults and
- * active accent presets without breaking dark mode when dark is omitted.
+ * `:root[data-theme='dark'] { ... }` for dark, winning over defaults and active
+ * accent presets without breaking dark mode when dark is omitted. In dark mode,
+ * set both `--q-accent` and `--q-accent-fill` when overriding a non-default preset
+ * because dark fills and subtle tints derive from `--q-accent-fill`.
  */
 
 :root {
@@ -144,12 +146,12 @@
 
 /* Custom Accent (Light: clamped in OKLCH so even extreme picks remain AA-legible) */
 :root:where([data-accent='custom']) {
-  --q-accent: color-mix(in oklch, var(--q-accent-custom, #83291d) 55%, #1e1915);
+  --q-accent: color-mix(in oklch, var(--q-accent-custom, #83291d) 8%, #45372d);
 }
 
-@supports (color: oklch(from red l c h)) {
+@supports (color: oklch(from red clamp(0.31, l, 0.39) min(c, 0.13) h)) {
   :root:where([data-accent='custom']) {
-    --q-accent: oklch(from var(--q-accent-custom, #83291d) clamp(0.26, l, 0.39) min(c, 0.13) h);
+    --q-accent: oklch(from var(--q-accent-custom, #83291d) clamp(0.31, l, 0.39) min(c, 0.13) h);
   }
 }
 
@@ -245,11 +247,11 @@
 
 /* Custom Accent (Dark: clamped in OKLCH for both ink and filled-control contrast) */
 :root[data-theme='dark']:where([data-accent='custom']) {
-  --q-accent: color-mix(in oklch, var(--q-accent-custom, #f6a27e) 45%, #fffaf3);
-  --q-accent-fill: color-mix(in oklch, var(--q-accent-custom, #ad4129) 55%, #1e1915);
+  --q-accent: color-mix(in oklch, var(--q-accent-custom, #f6a27e) 26%, #fffaf3);
+  --q-accent-fill: color-mix(in oklch, var(--q-accent-custom, #ad4129) 30%, #1e1915);
 }
 
-@supports (color: oklch(from red l c h)) {
+@supports (color: oklch(from red clamp(0.79, l, 0.86) min(c, 0.13) h)) {
   :root[data-theme='dark']:where([data-accent='custom']) {
     --q-accent: oklch(from var(--q-accent-custom, #f6a27e) clamp(0.79, l, 0.86) min(c, 0.13) h);
     --q-accent-fill: oklch(from var(--q-accent-custom, #ad4129) clamp(0.36, l, 0.46) min(c, 0.14) h);

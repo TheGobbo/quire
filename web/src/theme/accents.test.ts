@@ -285,34 +285,75 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
       '#f5a623',
     ];
     for (const pick of extremes) {
-      // Light: oklch(from pick clamp(0.26, l, 0.39) min(c, 0.13) h)
-      const lAccent = clampOklch(pick, 0.26, 0.39, 0.13);
-      const lHover = mixOklch(lAccent, 0.86, [0, 0, 0, 1]);
-      const lSubtle: Rgba = [lAccent[0], lAccent[1], lAccent[2], 0.1];
-      const lStrongSubtle: Rgba = [lAccent[0], lAccent[1], lAccent[2], 0.17];
+      // Relative-color OKLCH branch (Light + Dark) AND older-browser color-mix fallback branch.
+      const lightVariants: Array<[string, Rgba]> = [
+        ['oklch', clampOklch(pick, 0.31, 0.39, 0.13)],
+        ['fallback', mixOklch(hexToRgba(pick), 0.08, hexToRgba('#45372d'))],
+      ];
+      for (const [mode, lAccent] of lightVariants) {
+        const lHover = mixOklch(lAccent, 0.86, [0, 0, 0, 1]);
+        const lSubtle: Rgba = [lAccent[0], lAccent[1], lAccent[2], 0.1];
+        const lStrongSubtle: Rgba = [lAccent[0], lAccent[1], lAccent[2], 0.17];
 
-      expect(contrastRatio(lightOnAccent, lAccent), `custom ${pick} light fill`).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(lightOnAccent, lHover), `custom ${pick} light fill-hover`).toBeGreaterThanOrEqual(4.5);
-      for (const [name, base] of lightTintBases) {
-        expect(contrastRatio(lAccent, base), `custom ${pick} light on ${name}`).toBeGreaterThanOrEqual(4.5);
-        expect(contrastRatio(lAccent, composite(lSubtle, base)), `custom ${pick} light subtle@${name}`).toBeGreaterThanOrEqual(4.5);
-        expect(contrastRatio(lAccent, composite(lStrongSubtle, base)), `custom ${pick} light strong-subtle@${name}`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(lightOnAccent, lAccent), `custom ${pick} (${mode}) light fill`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(lightOnAccent, lHover), `custom ${pick} (${mode}) light fill-hover`).toBeGreaterThanOrEqual(4.5);
+        for (const [name, bg] of lightSurfaces) {
+          expect(contrastRatio(lAccent, bg), `custom ${pick} (${mode}) light on ${name}`).toBeGreaterThanOrEqual(4.5);
+        }
+        for (const [name, base] of lightTintBases) {
+          const subBg = composite(lSubtle, base);
+          const strongBg = composite(lStrongSubtle, base);
+          expect(contrastRatio(lAccent, subBg), `custom ${pick} (${mode}) light subtle@${name}`).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(lAccent, strongBg), `custom ${pick} (${mode}) light strong-subtle@${name}`).toBeGreaterThanOrEqual(4.5);
+          for (const [inkName, ink] of lightInks) {
+            if (name === '--q-bg-active' || name === '--q-bg-hover') continue;
+            expect(contrastRatio(ink, subBg), `custom ${pick} (${mode}) light ${inkName} on subtle@${name}`).toBeGreaterThanOrEqual(4.5);
+          }
+        }
       }
 
-      // Dark: ink clamp(0.79, l, 0.86) min(c, 0.13); fill clamp(0.36, l, 0.46) min(c, 0.14)
-      const dAccent = clampOklch(pick, 0.79, 0.86, 0.13);
-      const dFill = clampOklch(pick, 0.36, 0.46, 0.14);
-      const dFillHover = mixOklch(dFill, 0.93, [255, 255, 255, 1]);
-      const dSubtle: Rgba = [dFill[0], dFill[1], dFill[2], 0.22];
-      const dStrongSubtle: Rgba = [dFill[0], dFill[1], dFill[2], 0.3];
+      const darkVariants: Array<[string, Rgba, Rgba]> = [
+        ['oklch', clampOklch(pick, 0.79, 0.86, 0.13), clampOklch(pick, 0.36, 0.46, 0.14)],
+        [
+          'fallback',
+          mixOklch(hexToRgba(pick), 0.26, hexToRgba('#fffaf3')),
+          mixOklch(hexToRgba(pick), 0.3, hexToRgba('#1e1915')),
+        ],
+      ];
+      for (const [mode, dAccent, dFill] of darkVariants) {
+        const dFillHover = mixOklch(dFill, 0.93, [255, 255, 255, 1]);
+        const dSubtle: Rgba = [dFill[0], dFill[1], dFill[2], 0.22];
+        const dStrongSubtle: Rgba = [dFill[0], dFill[1], dFill[2], 0.3];
 
-      expect(contrastRatio(darkOnAccent, dFill), `custom ${pick} dark fill`).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(darkOnAccent, dFillHover), `custom ${pick} dark fill-hover`).toBeGreaterThanOrEqual(4.5);
-      for (const [name, base] of darkTintBases) {
-        expect(contrastRatio(dAccent, base), `custom ${pick} dark on ${name}`).toBeGreaterThanOrEqual(4.5);
-        expect(contrastRatio(dAccent, composite(dSubtle, base)), `custom ${pick} dark subtle@${name}`).toBeGreaterThanOrEqual(4.5);
-        expect(contrastRatio(dAccent, composite(dStrongSubtle, base)), `custom ${pick} dark strong-subtle@${name}`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(darkOnAccent, dFill), `custom ${pick} (${mode}) dark fill`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(darkOnAccent, dFillHover), `custom ${pick} (${mode}) dark fill-hover`).toBeGreaterThanOrEqual(4.5);
+        for (const [name, bg] of darkSurfaces) {
+          expect(contrastRatio(dAccent, bg), `custom ${pick} (${mode}) dark on ${name}`).toBeGreaterThanOrEqual(4.5);
+        }
+        for (const [name, base] of darkTintBases) {
+          const subBg = composite(dSubtle, base);
+          const strongBg = composite(dStrongSubtle, base);
+          expect(contrastRatio(dAccent, subBg), `custom ${pick} (${mode}) dark subtle@${name}`).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(dAccent, strongBg), `custom ${pick} (${mode}) dark strong-subtle@${name}`).toBeGreaterThanOrEqual(4.5);
+          for (const [inkName, ink] of darkInks) {
+            if (name === '--q-bg-active' || name === '--q-bg-hover') continue;
+            expect(contrastRatio(ink, subBg), `custom ${pick} (${mode}) dark ${inkName} on subtle@${name}`).toBeGreaterThanOrEqual(4.5);
+          }
+        }
       }
+    }
+  });
+
+  it('keeps public/theme-init.js preset list in sync with ACCENT_PRESETS', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const initJs = fs.readFileSync(
+      path.resolve(process.cwd(), 'public/theme-init.js'),
+      'utf8',
+    );
+    const nonDefaultIds = ACCENT_PRESETS.filter((p) => p.id !== DEFAULT_ACCENT).map((p) => p.id);
+    for (const id of nonDefaultIds) {
+      expect(initJs, `theme-init.js missing preset ${id}`).toContain(`'${id}'`);
     }
   });
 });

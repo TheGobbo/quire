@@ -147,9 +147,14 @@ export function BookshelfDialog() {
                   data-testid={`bookshelf-entry-${entry.project_id}`}
                 >
                   <div className={styles.blockCardHeader}>
-                    <div className={styles.ribbonRow}>
+                    <div className={styles.ribbonRow} style={{ flexWrap: 'wrap', minWidth: 0 }}>
                       <BookMarked size={15} />
-                      <h3 className={styles.optSectionTitle}>{entry.title}</h3>
+                      <h3
+                        className={styles.optSectionTitle}
+                        style={{ fontSize: 'var(--q-text-md)', overflowWrap: 'anywhere' }}
+                      >
+                        {entry.title}
+                      </h3>
                       {entry.source_kind === 'pdf' && <QBadge tone="accent">PDF</QBadge>}
                       <QBadge tone="neutral">{entry.project_id}</QBadge>
                     </div>

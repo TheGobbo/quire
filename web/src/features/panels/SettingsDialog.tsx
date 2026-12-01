@@ -115,7 +115,6 @@ export function SettingsDialog() {
   const effectiveCompileLimit = compileLimitLocked ? null : maxCompilePagesOverride;
   const currentVersion = runtime?.version ?? APP_VERSION;
   const customHex = customAccentHex(accent);
-  const swatchCheckColor = resolved === 'dark' ? 'var(--q-bg-workbench)' : 'var(--q-ink-on-accent)';
   const mcpUrl = runtime?.localMcpUrl ?? 'http://127.0.0.1:7420/mcp';
   const codexCmd = `codex mcp add quire --url ${mcpUrl}`;
   const codexToml = `[mcp_servers.quire]\nurl = "${mcpUrl}"`;
@@ -323,7 +322,7 @@ export function SettingsDialog() {
               <span className={studioStyles.optLabel}>{t('settings.accent')}</span>
               <div
                 className={styles.swatchGroup}
-                role="radiogroup"
+                role="group"
                 aria-label={t('settings.accent')}
                 data-testid="settings-accent-group"
               >
@@ -334,8 +333,7 @@ export function SettingsDialog() {
                     <button
                       key={preset.id}
                       type="button"
-                      role="radio"
-                      aria-checked={selected}
+                      aria-pressed={selected}
                       aria-label={label}
                       data-q-tip={label}
                       data-testid={`settings-accent-${preset.id}`}
@@ -343,7 +341,7 @@ export function SettingsDialog() {
                       style={{ background: resolved === 'dark' ? preset.darkFill : preset.light }}
                       onClick={() => setAccent(preset.id)}
                     >
-                      {selected && <Check size={12} color={swatchCheckColor} aria-hidden="true" />}
+                      {selected && <Check size={12} color="var(--q-ink-on-accent)" aria-hidden="true" />}
                     </button>
                   );
                 })}
@@ -358,12 +356,11 @@ export function SettingsDialog() {
                     aria-label={t('settings.accentCustom')}
                     data-testid="settings-accent-custom"
                     onChange={(e) => {
-                      const next = makeCustomAccent(e.target.value);
-                      if (next) setAccent(next);
+                      setAccent(makeCustomAccent(e.target.value));
                     }}
                   />
                   {customHex ? (
-                    <Check size={12} color={swatchCheckColor} aria-hidden="true" />
+                    <Check size={12} color="var(--q-ink-on-accent)" aria-hidden="true" />
                   ) : (
                     <Palette size={12} aria-hidden="true" />
                   )}

@@ -28,7 +28,7 @@ export const ACCENT_PRESETS: readonly AccentPreset[] = [
   { id: 'mulberry', labelKey: 'settings.accentMulberry', light: '#742d5a', dark: '#e799cc', darkFill: '#843667' },
   { id: 'ochre', labelKey: 'settings.accentOchre', light: '#74420d', dark: '#eab36a', darkFill: '#844c11' },
   { id: 'slate', labelKey: 'settings.accentSlate', light: '#354f62', dark: '#96bcd4', darkFill: '#406075' },
-] as const;
+];
 
 const PRESET_IDS = new Set<string>(ACCENT_PRESETS.map((p) => p.id));
 const HEX6_RE = /^#[0-9a-f]{6}$/i;

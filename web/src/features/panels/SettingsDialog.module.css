@@ -159,7 +159,7 @@
 .customWellActive {
   border-style: solid;
   border-color: color-mix(in oklch, var(--q-ink-primary) 20%, transparent);
-  background: var(--q-accent);
+  background: var(--q-accent-fill);
 }
 
 .customWell:has(:focus-visible) {
