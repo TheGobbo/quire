@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  computeBurstAim,
+  computeSideCannons,
   createConfettiParticles,
   resolveConfettiColors,
   runConfettiCanvas,
@@ -15,48 +15,41 @@ function makeRng(seed = 42): () => number {
   };
 }
 
-describe('computeBurstAim', () => {
-  it('aims straight up from center and tilts inward from horizontal edges', () => {
-    const center = computeBurstAim(683, 600, 1366, 768);
-    expect(center.angle).toBeCloseTo(90, 5);
-    expect(center.velocityScale).toBe(1);
+describe('computeSideCannons', () => {
+  it('places symmetric lower-left and lower-right inward cannons that scale with viewport size', () => {
+    const [left, right] = computeSideCannons(1366, 768);
+    expect(left.originX).toBeLessThan(60);
+    expect(right.originX).toBeGreaterThan(1306);
+    expect(left.originX + right.originX).toBe(1366);
+    expect(left.originY).toBe(right.originY);
+    expect(left.originY).toBeGreaterThan(550);
+    expect(left.angle).toBeLessThan(75);
+    expect(right.angle).toBe(180 - left.angle);
+    expect(left.velocityScale).toBeCloseTo(1, 2);
 
-    const right = computeBurstAim(1300, 600, 1366, 768);
-    expect(right.angle).toBeGreaterThan(100);
-    expect(right.angle).toBeLessThan(125);
-
-    const left = computeBurstAim(66, 600, 1366, 768);
-    expect(left.angle).toBeLessThan(80);
-    expect(left.angle).toBeGreaterThan(55);
-
-    const upperRight = computeBurstAim(1260, 220, 1366, 768);
-    expect(upperRight.angle).toBeGreaterThan(115);
-    expect(upperRight.velocityScale).toBeLessThan(1);
-  });
-
-  it('cascades downward into the viewport when launched near the top edge', () => {
-    const topBanner = computeBurstAim(900, 32, 1024, 768);
-    expect(topBanner.angle).toBeGreaterThan(235);
-    expect(topBanner.angle).toBeLessThan(305);
-    expect(topBanner.velocityScale).toBeLessThan(1);
-    expect(topBanner.spreadScale).toBeGreaterThan(1);
+    const [smallLeft] = computeSideCannons(800, 600);
+    const [largeLeft] = computeSideCannons(1920, 1080);
+    expect(smallLeft.velocityScale).toBeLessThan(left.velocityScale);
+    expect(largeLeft.velocityScale).toBeGreaterThan(left.velocityScale);
   });
 });
 
 describe('confetti physics invariants', () => {
-  it('creates ribbon and circle particles from the supplied palette without NaNs', () => {
+  it('creates balanced left and right ribbon/circle particles from the supplied palette without NaNs', () => {
     const palette = ['#b5832a', '#83291d', '#1e593e'];
     const particles = createConfettiParticles(
       {
-        originX: 800,
-        originY: 600,
         viewportWidth: 1366,
         viewportHeight: 768,
         colors: palette,
       },
       makeRng(7),
     );
-    expect(particles.length).toBeGreaterThan(50);
+    expect(particles.length).toBeGreaterThanOrEqual(96);
+    expect(particles.length).toBeLessThanOrEqual(130);
+    const leftSide = particles.filter((p) => p.x < 683).length;
+    const rightSide = particles.filter((p) => p.x > 683).length;
+    expect(leftSide).toBe(rightSide);
     expect(particles.some((p) => p.shape === 'ribbon')).toBe(true);
     expect(particles.some((p) => p.shape === 'circle')).toBe(true);
     expect(particles.every((p) => palette.includes(p.color))).toBe(true);
@@ -72,12 +65,10 @@ describe('confetti physics invariants', () => {
   });
 
   it.each([1000 / 120, 1000 / 60, 1000 / 30])(
-    'finishes every particle cleanly within 2.1s at %.2fms per frame',
+    'finishes every particle cleanly between 1.9s and 2.7s at %.2fms per frame',
     (dtMs) => {
       const particles = createConfettiParticles(
         {
-          originX: 600,
-          originY: 500,
           viewportWidth: 1200,
           viewportHeight: 800,
           colors: ['#b5832a', '#83291d'],
@@ -86,21 +77,20 @@ describe('confetti physics invariants', () => {
       );
       let elapsed = 0;
       let alive = true;
-      while (alive && elapsed < 2_500) {
+      while (alive && elapsed < 3_000) {
         alive = stepConfettiParticles(particles, dtMs, 800);
         elapsed += dtMs;
       }
       expect(alive).toBe(false);
       expect(particles).toHaveLength(0);
-      expect(elapsed).toBeLessThan(2_100);
+      expect(elapsed).toBeGreaterThan(1_900);
+      expect(elapsed).toBeLessThan(2_700);
     },
   );
 
   it('prunes particles that fall below the viewport immediately', () => {
     const particles = createConfettiParticles(
       {
-        originX: 400,
-        originY: 790,
         viewportWidth: 800,
         viewportHeight: 800,
         colors: ['#b5832a'],
@@ -203,7 +193,7 @@ describe('runConfettiCanvas', () => {
     });
     const { canvas } = makeFakeCanvas(true);
     const onComplete = vi.fn();
-    const cancel = runConfettiCanvas(canvas, { originX: 400, originY: 400, onComplete });
+    const cancel = runConfettiCanvas(canvas, { onComplete });
     expect(raf).not.toHaveBeenCalled();
     expect(onComplete).toHaveBeenCalledTimes(1);
     cancel();
@@ -240,8 +230,6 @@ describe('runConfettiCanvas', () => {
     const { canvas, ctx } = makeFakeCanvas(true);
     const onComplete = vi.fn();
     const cancel = runConfettiCanvas(canvas, {
-      originX: 500,
-      originY: 500,
       colors: ['#b5832a', '#83291d'],
       onComplete,
     });
@@ -284,14 +272,12 @@ describe('runConfettiCanvas', () => {
 
     const noCtx = makeFakeCanvas(false);
     const onNoCtxDone = vi.fn();
-    runConfettiCanvas(noCtx.canvas, { originX: 100, originY: 100, onComplete: onNoCtxDone });
+    runConfettiCanvas(noCtx.canvas, { onComplete: onNoCtxDone });
     expect(onNoCtxDone).toHaveBeenCalledTimes(1);
 
     const { canvas } = makeFakeCanvas(true);
     const onComplete = vi.fn();
     runConfettiCanvas(canvas, {
-      originX: 500,
-      originY: 500,
       colors: ['#b5832a'],
       maxDurationMs: 500,
       onComplete,

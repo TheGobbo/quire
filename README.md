@@ -48,6 +48,7 @@ make front       # Rebuild Studio Web UI only (web/dist)
 make wasm        # Rebuild quire-wasm (web/src/wasm-pkg)
 make back        # Rebuild native executable only (add DEV=1 for fast debug build)
 make native      # Rebuild Studio UI + native executable (skips WASM)
+make dev         # Fast debug native build + serve on loopback (or make dev-lan for --lan)
 make serve       # Run ./target/release/quire serve (or make serve-lan for --lan)
 make check       # Run all Rust + Web CI checks
 make e2e         # Run dual-runtime Playwright E2E suite (or make e2e-record for videos)

@@ -69,12 +69,6 @@ textarea {
   background: var(--q-ink-muted);
 }
 
-@keyframes q-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

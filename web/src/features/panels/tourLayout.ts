@@ -39,6 +39,8 @@ export interface DialogBounds {
 export const TOUR_GAP = 14;
 export const TOUR_MARGIN = 14;
 export const TOUR_RING_PAD = 4;
+/** Floating card width; matches `.tourCard` in `GuidedTour.module.css`. */
+export const TOUR_CARD_WIDTH = 344;
 /** Card width while docked to a dialog; matches `.tourCard[data-docked='true']`. */
 export const TOUR_DOCKED_WIDTH = 312;
 /** Viewport limits at or below which large dialogs become full-screen sheets (`ui.module.css`). */
@@ -46,6 +48,54 @@ export const TOUR_SHEET_MAX_WIDTH = 1120;
 export const TOUR_SHEET_MAX_HEIGHT = 700;
 /** Width dialogs give up on their right (`--q-tour-dock-right`) so the docked card fits beside. */
 export const TOUR_RIGHT_LANE = TOUR_DOCKED_WIDTH + TOUR_GAP;
+
+/** Target pixel width of the tour card for floating or docked mode, matching CSS rules. */
+export function tourCardWidth(docked: boolean, viewport: ViewportSize): number {
+  return Math.min(docked ? TOUR_DOCKED_WIDTH : TOUR_CARD_WIDTH, Math.max(1, viewport.width - 24));
+}
+
+/** Clamps a card's top-left corner so its full box stays inside the viewport with margin. */
+export function clampCardBox(
+  card: { top: number; left: number },
+  cardW: number,
+  cardH: number,
+  viewport: ViewportSize,
+): { top: number; left: number } {
+  const marginX = Math.min(TOUR_MARGIN, Math.max(0, Math.floor((viewport.width - cardW) / 2)));
+  const marginY = Math.min(TOUR_MARGIN, Math.max(0, Math.floor((viewport.height - cardH) / 2)));
+  const maxLeft = Math.max(marginX, viewport.width - cardW - marginX);
+  const maxTop = Math.max(marginY, viewport.height - cardH - marginY);
+  return {
+    top: Math.round(Math.min(Math.max(marginY, card.top), maxTop)),
+    left: Math.round(Math.min(Math.max(marginX, card.left), maxLeft)),
+  };
+}
+
+/**
+ * Re-clamps an existing non-banner layout inside `viewport` (for example, when card content grows
+ * during a celebration pause or the viewport shrinks), adjusting the pointer arrow to follow.
+ */
+export function clampLayout(
+  layout: TourLayout,
+  cardW: number,
+  cardH: number,
+  viewport: ViewportSize,
+): TourLayout {
+  if (layout.placement === 'banner') return layout;
+  const clamped = clampCardBox(layout.card, cardW, cardH, viewport);
+  if (clamped.top === layout.card.top && clamped.left === layout.card.left) return layout;
+  let arrow = layout.arrow;
+  if (layout.placement === 'below' || layout.placement === 'above') {
+    arrow = Math.round(
+      Math.min(Math.max(20, layout.arrow - (clamped.left - layout.card.left)), Math.max(20, cardW - 20)),
+    );
+  } else if (layout.placement === 'left' || layout.placement === 'right') {
+    arrow = Math.round(
+      Math.min(Math.max(20, layout.arrow - (clamped.top - layout.card.top)), Math.max(20, cardH - 20)),
+    );
+  }
+  return { ...layout, card: clamped, arrow };
+}
 
 /**
  * Whether a centered dialog on a desktop viewport is too wide for the docked card beside it, so
@@ -107,19 +157,23 @@ export function dockToDialog(
   // Without an anchor to point at, aim at the dialog's bottom-right corner.
   const cx = anchor ? anchor.left + anchor.width / 2 : rect.right - 16 - cardW / 2;
   const cy = anchor ? anchor.top + anchor.height / 2 : rect.bottom - cardH / 2;
-  const clampX = (x: number) =>
-    Math.round(Math.min(Math.max(TOUR_MARGIN, x), vw - cardW - TOUR_MARGIN));
-  const clampY = (y: number) =>
-    Math.round(Math.min(Math.max(TOUR_MARGIN, y), vh - cardH - TOUR_MARGIN));
-  const arrowX = (left: number) => Math.round(Math.min(Math.max(20, cx - left), cardW - 20));
-  const arrowY = (top: number) => Math.round(Math.min(Math.max(20, cy - top), cardH - 20));
-  const docked = (top: number, left: number, placement: Placement, arrow: number): TourLayout => ({
-    ring,
-    card: { top: Math.round(top), left: Math.round(left) },
-    placement: ring || placement === 'banner' ? placement : 'corner',
-    arrow: ring ? arrow : 0,
-    docked: true,
-  });
+  const clampX = (x: number) => clampCardBox({ top: 0, left: x }, cardW, cardH, viewport).left;
+  const clampY = (y: number) => clampCardBox({ top: y, left: 0 }, cardW, cardH, viewport).top;
+  const arrowX = (left: number) => Math.round(Math.min(Math.max(20, cx - left), Math.max(20, cardW - 20)));
+  const arrowY = (top: number) => Math.round(Math.min(Math.max(20, cy - top), Math.max(20, cardH - 20)));
+  const docked = (top: number, left: number, placement: Placement, arrow: number): TourLayout => {
+    const card =
+      placement === 'banner'
+        ? { top: 0, left: 0 }
+        : clampCardBox({ top, left }, cardW, cardH, viewport);
+    return {
+      ring,
+      card,
+      placement: ring || placement === 'banner' ? placement : 'corner',
+      arrow: ring ? arrow : 0,
+      docked: true,
+    };
+  };
 
   const sideTop = clampY(cy - cardH / 2);
   if (vw - rect.right >= cardW + TOUR_GAP + TOUR_MARGIN) {
@@ -132,7 +186,7 @@ export function dockToDialog(
   // down, and judging by its current bottom edge would flip between banner and below.
   if (Math.floor((vh - rect.height) / 2) >= cardH + TOUR_GAP + TOUR_MARGIN) {
     const left = clampX(cx - cardW / 2);
-    return docked(rect.bottom + TOUR_GAP, left, 'below', arrowX(left));
+    return docked(clampY(rect.bottom + TOUR_GAP), left, 'below', arrowX(left));
   }
   return docked(0, 0, 'banner', 0);
 }
@@ -153,13 +207,13 @@ export function computeLayout(
   if (dialog) return dockToDialog(dialog, cardW, cardH, viewport);
 
   const { width: vw, height: vh } = viewport;
+  const marginX = Math.min(TOUR_MARGIN, Math.max(0, Math.floor((vw - cardW) / 2)));
   const maxRight = rightPanelRect
-    ? Math.max(cardW + TOUR_MARGIN * 2, rightPanelRect.left - TOUR_GAP)
-    : vw - TOUR_MARGIN;
+    ? Math.min(vw - marginX, Math.max(cardW + marginX * 2, rightPanelRect.left - TOUR_GAP))
+    : vw - marginX;
   const clampX = (x: number) =>
-    Math.round(Math.min(Math.max(TOUR_MARGIN, x), Math.max(TOUR_MARGIN, maxRight - cardW)));
-  const clampY = (y: number) =>
-    Math.round(Math.min(Math.max(TOUR_MARGIN, y), vh - cardH - TOUR_MARGIN));
+    Math.round(Math.min(Math.max(marginX, x), Math.max(marginX, maxRight - cardW)));
+  const clampY = (y: number) => clampCardBox({ top: y, left: 0 }, cardW, cardH, viewport).top;
 
   if (!target) {
     return {
@@ -180,15 +234,15 @@ export function computeLayout(
       const top = clampY(target.top);
       return {
         ring,
-        card: { top, left: Math.round(target.left - TOUR_GAP - cardW) },
+        card: { top, left: clampX(target.left - TOUR_GAP - cardW) },
         placement: 'left',
-        arrow: Math.round(Math.min(Math.max(20, target.top + 28 - top), cardH - 20)),
+        arrow: Math.round(Math.min(Math.max(20, target.top + 28 - top), Math.max(20, cardH - 20))),
         docked: false,
       };
     }
     return {
       ring,
-      card: { top: clampY(vh - cardH - 42), left: TOUR_MARGIN },
+      card: { top: clampY(vh - cardH - 42), left: clampX(TOUR_MARGIN) },
       placement: 'corner',
       arrow: 0,
       docked: false,
@@ -197,26 +251,28 @@ export function computeLayout(
 
   // Target inside a right-side tool panel: sit to its left so the diff cards stay clickable.
   if (rightPanelRect && target.left >= rightPanelRect.left - 12) {
-    const left = Math.round(Math.max(TOUR_MARGIN, rightPanelRect.left - TOUR_GAP - cardW));
+    const left = clampX(rightPanelRect.left - TOUR_GAP - cardW);
     const top = clampY(target.top + target.height / 2 - cardH / 2);
     return {
       ring,
       card: { top, left },
       placement: 'left',
-      arrow: Math.round(Math.min(Math.max(20, target.top + target.height / 2 - top), cardH - 20)),
+      arrow: Math.round(
+        Math.min(Math.max(20, target.top + target.height / 2 - top), Math.max(20, cardH - 20)),
+      ),
       docked: false,
     };
   }
 
   const cx = target.left + target.width / 2;
   const cy = target.top + target.height / 2;
-  const arrowX = (left: number) => Math.round(Math.min(Math.max(20, cx - left), cardW - 20));
-  const arrowY = (top: number) => Math.round(Math.min(Math.max(20, cy - top), cardH - 20));
+  const arrowX = (left: number) => Math.round(Math.min(Math.max(20, cx - left), Math.max(20, cardW - 20)));
+  const arrowY = (top: number) => Math.round(Math.min(Math.max(20, cy - top), Math.max(20, cardH - 20)));
   const above = (): TourLayout => {
     const left = clampX(cx - cardW / 2);
     return {
       ring,
-      card: { top: Math.round(target.top - TOUR_GAP - cardH), left },
+      card: { top: clampY(target.top - TOUR_GAP - cardH), left },
       placement: 'above',
       arrow: arrowX(left),
       docked: false,
@@ -236,7 +292,7 @@ export function computeLayout(
     const left = clampX(cx - cardW / 2);
     return {
       ring,
-      card: { top: Math.round(belowAnchor + TOUR_GAP), left },
+      card: { top: clampY(belowAnchor + TOUR_GAP), left },
       placement: 'below',
       arrow: arrowX(left),
       docked: false,
@@ -247,7 +303,7 @@ export function computeLayout(
     const top = clampY(cy - cardH / 2);
     return {
       ring,
-      card: { top, left: Math.round(target.right + TOUR_GAP) },
+      card: { top, left: clampX(target.right + TOUR_GAP) },
       placement: 'right',
       arrow: arrowY(top),
       docked: false,
@@ -257,7 +313,7 @@ export function computeLayout(
     const top = clampY(cy - cardH / 2);
     return {
       ring,
-      card: { top, left: Math.round(target.left - TOUR_GAP - cardW) },
+      card: { top, left: clampX(target.left - TOUR_GAP - cardW) },
       placement: 'left',
       arrow: arrowY(top),
       docked: false,
@@ -265,7 +321,7 @@ export function computeLayout(
   }
   return {
     ring,
-    card: { top: clampY(vh - cardH - 38), left: TOUR_MARGIN },
+    card: { top: clampY(vh - cardH - 38), left: clampX(TOUR_MARGIN) },
     placement: 'corner',
     arrow: 0,
     docked: false,

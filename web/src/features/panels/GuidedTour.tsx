@@ -27,14 +27,17 @@ import {
 } from './confetti';
 import {
   type Box,
+  clampLayout,
   computeLayout,
   type DialogBounds,
   needsDialogRightLane,
+  type Placement,
   ringAround,
   sameLayout,
-  TOUR_DOCKED_WIDTH,
   TOUR_RIGHT_LANE,
+  tourCardWidth,
   type TourLayout,
+  type ViewportSize,
 } from './tourLayout';
 import {
   CELEBRATE_MS,
@@ -86,17 +89,31 @@ function openRibbonPanelBottom(): number | null {
   return null;
 }
 
-interface FinishBurst {
-  x: number;
-  y: number;
-  id: number;
+function findVisibleTarget(selectors: readonly string[]): { el: Element; rect: DOMRect } | null {
+  for (const sel of selectors) {
+    if (sel === '__corner__') continue;
+    const el = document.querySelector(sel);
+    const rect = el?.getBoundingClientRect();
+    if (el && rect && rect.width > 0 && rect.height > 0) {
+      return { el, rect };
+    }
+  }
+  return null;
+}
+
+function openRightPanelRect(): DOMRect | null {
+  const rect =
+    document
+      .querySelector('[data-testid="smart-typography-dialog"], [data-testid="find-replace-dialog"]')
+      ?.getBoundingClientRect() ?? null;
+  return rect && rect.width > 0 ? rect : null;
 }
 
 function TourFinishBurst({
-  burst,
+  burstId,
   onComplete,
 }: {
-  burst: FinishBurst;
+  burstId: number;
   onComplete: () => void;
 }) {
   const burstRef = useRef<HTMLDivElement | null>(null);
@@ -106,18 +123,14 @@ function TourFinishBurst({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    return runConfettiCanvas(canvas, {
-      originX: burst.x,
-      originY: burst.y,
-      onComplete,
-    });
-  }, [burst.id, burst.x, burst.y, onComplete]);
+    return runConfettiCanvas(canvas, { onComplete });
+  }, [burstId, onComplete]);
 
   if (typeof document === 'undefined') return null;
   return createPortal(
     <div
       ref={burstRef}
-      key={burst.id}
+      key={burstId}
       className={styles.tourLayer}
       aria-hidden="true"
     >
@@ -157,6 +170,7 @@ function publishRightLane(on: boolean): boolean {
  * a modal dialog opens or resizes, in which case it immediately docks clear of the dialog.
  */
 function useTourLayout(
+  stepIndex: number,
   selectorsKey: string,
   infoSelector: string | null,
   layerRef: RefObject<HTMLElement | null>,
@@ -168,6 +182,11 @@ function useTourLayout(
   const [infoRing, setInfoRing] = useState<Box | null>(null);
   const scheduleRef = useRef<(() => void) | null>(null);
   const lastLayoutRef = useRef<TourLayout | null>(null);
+  const preDialogLayoutRef = useRef<{
+    stepIndex: number;
+    layout: TourLayout;
+    viewport: ViewportSize;
+  } | null>(null);
   // The banner is short and full-width, so placement is judged on the floating card's height.
   const floatingHeight = useRef(160);
   const remeasure = useCallback(() => scheduleRef.current?.(), []);
@@ -182,6 +201,7 @@ function useTourLayout(
   useEffect(() => {
     if (!selectorsKey) {
       lastLayoutRef.current = null;
+      preDialogLayoutRef.current = null;
       publishRightLane(false);
     }
   }, [selectorsKey]);
@@ -195,26 +215,32 @@ function useTourLayout(
   useEffect(() => {
     if (!selectorsKey) return;
 
+    const selectors = selectorsKey.split('\n').filter(Boolean);
+
     if (frozen) {
       let frame = 0;
       let last: TourLayout | null = lastLayoutRef.current;
       let lastFlags: DomFlags | null = null;
-      let preDialogLayout: TourLayout | null = last?.docked ? null : last;
-      let preDialogViewport = { width: window.innerWidth, height: window.innerHeight };
       let observedDialog: HTMLElement | null = null;
 
-      const dialogResizeObserver = new ResizeObserver(() => schedule());
+      const resizeObserver = new ResizeObserver(() => schedule());
+      if (cardRef.current) resizeObserver.observe(cardRef.current);
 
       const measureDialog = () => {
         frame = 0;
         const dialogEl = topOpenDialog();
         if (dialogEl !== observedDialog) {
-          if (observedDialog) dialogResizeObserver.unobserve(observedDialog);
-          if (dialogEl) dialogResizeObserver.observe(dialogEl);
+          if (observedDialog) resizeObserver.unobserve(observedDialog);
+          if (dialogEl) resizeObserver.observe(dialogEl);
           observedDialog = dialogEl;
         }
 
         const viewport = { width: window.innerWidth, height: window.innerHeight };
+        const card = cardRef.current;
+        if (card && card.dataset.placement !== 'banner' && card.offsetHeight > 0) {
+          floatingHeight.current = card.offsetHeight;
+        }
+
         let dialog = openDialogBounds(null);
         const flags: DomFlags = {
           dialogOpen: dialog !== null,
@@ -226,46 +252,53 @@ function useTourLayout(
         }
 
         if (!dialog) {
-          if (!last?.docked) return;
-          publishRightLane(false);
-          const sameViewport =
-            viewport.width === preDialogViewport.width &&
-            viewport.height === preDialogViewport.height;
-          const restored =
-            preDialogLayout && sameViewport
-              ? preDialogLayout
+          const cardW = tourCardWidth(false, viewport);
+          if (last?.docked) {
+            publishRightLane(false);
+            const saved = preDialogLayoutRef.current;
+            const sameSaved =
+              saved !== null &&
+              saved.stepIndex === stepIndex &&
+              saved.viewport.width === viewport.width &&
+              saved.viewport.height === viewport.height;
+            const restored = sameSaved
+              ? clampLayout(saved.layout, cardW, floatingHeight.current, viewport)
               : computeLayout(
-                  null,
-                  cardRef.current?.offsetWidth ?? 344,
+                  findVisibleTarget(selectors)?.rect ?? null,
+                  cardW,
                   floatingHeight.current,
                   null,
-                  null,
+                  openRightPanelRect(),
                   viewport,
                   openRibbonPanelBottom(),
                 );
-          if (!sameLayout(last, restored)) {
-            last = restored;
-            commitLayout(restored);
+            if (!sameLayout(last, restored)) {
+              last = restored;
+              commitLayout(restored);
+            }
+            return;
+          }
+          if (last && last.placement !== 'banner') {
+            const clamped = clampLayout(last, cardW, floatingHeight.current, viewport);
+            if (!sameLayout(last, clamped)) {
+              last = clamped;
+              commitLayout(clamped);
+            }
           }
           return;
         }
 
         if (!last?.docked && last) {
-          preDialogLayout = last;
-          preDialogViewport = viewport;
+          preDialogLayoutRef.current = { stepIndex, layout: last, viewport };
         }
         if (publishRightLane(needsDialogRightLane(dialog, viewport))) {
           dialog = openDialogBounds(null);
         }
         if (!dialog) return;
 
-        const card = cardRef.current;
-        if (card && card.dataset.placement !== 'banner') {
-          floatingHeight.current = card.offsetHeight;
-        }
         const next = computeLayout(
           null,
-          Math.min(TOUR_DOCKED_WIDTH, viewport.width - 24),
+          tourCardWidth(true, viewport),
           floatingHeight.current,
           dialog,
           null,
@@ -305,13 +338,12 @@ function useTourLayout(
       return () => {
         scheduleRef.current = null;
         if (frame !== 0) window.cancelAnimationFrame(frame);
-        dialogResizeObserver.disconnect();
+        resizeObserver.disconnect();
         mutationObserver.disconnect();
         window.removeEventListener('resize', schedule);
       };
     }
 
-    const selectors = selectorsKey.split('\n').filter(Boolean);
     let frame = 0;
     let last: TourLayout | null = lastLayoutRef.current;
     let lastInfo: Box | null = null;
@@ -322,17 +354,9 @@ function useTourLayout(
 
     const measure = () => {
       frame = 0;
-      let targetEl: Element | null = null;
-      let rect: DOMRect | null = null;
-      for (const sel of selectors) {
-        const el = document.querySelector(sel);
-        const r = el?.getBoundingClientRect();
-        if (el && r && r.width > 0 && r.height > 0) {
-          targetEl = el;
-          rect = r;
-          break;
-        }
-      }
+      const found = findVisibleTarget(selectors);
+      const targetEl = found?.el ?? null;
+      const rect = found?.rect ?? null;
       if (targetEl !== observedTarget) {
         if (observedTarget) targetResizeObserver.unobserve(observedTarget);
         if (targetEl) targetResizeObserver.observe(targetEl);
@@ -346,10 +370,7 @@ function useTourLayout(
       if (publishRightLane(Boolean(dialog && needsDialogRightLane(dialog, viewport)))) {
         dialog = openDialogBounds(targetEl);
       }
-      const rightPanelRect =
-        document
-          .querySelector('[data-testid="smart-typography-dialog"], [data-testid="find-replace-dialog"]')
-          ?.getBoundingClientRect() ?? null;
+      const rightPanelRect = openRightPanelRect();
       const flags: DomFlags = {
         dialogOpen: dialog !== null,
         renameDialogOpen: Boolean(document.querySelector('[data-testid="rename-node-dialog"]')),
@@ -358,16 +379,21 @@ function useTourLayout(
         lastFlags = flags;
         setFlags((prev) => (sameFlags(prev, flags) ? prev : flags));
       }
-      if (card && card.dataset.placement !== 'banner') floatingHeight.current = card.offsetHeight;
+      if (card && card.dataset.placement !== 'banner' && card.offsetHeight > 0) {
+        floatingHeight.current = card.offsetHeight;
+      }
       const next = computeLayout(
         rect,
-        dialog ? Math.min(TOUR_DOCKED_WIDTH, viewport.width - 24) : (card?.offsetWidth ?? 344),
+        tourCardWidth(Boolean(dialog), viewport),
         floatingHeight.current,
         dialog,
-        rightPanelRect && rightPanelRect.width > 0 ? rightPanelRect : null,
+        rightPanelRect,
         viewport,
         openRibbonPanelBottom(),
       );
+      if (!next.docked) {
+        preDialogLayoutRef.current = { stepIndex, layout: next, viewport };
+      }
       if (!sameLayout(last, next)) {
         last = next;
         commitLayout(next);
@@ -441,7 +467,7 @@ function useTourLayout(
       document.removeEventListener('transitioncancel', schedule, true);
       document.removeEventListener('animationend', schedule, true);
     };
-  }, [selectorsKey, infoSelector, layerRef, cardRef, frozen, setFlags, commitLayout]);
+  }, [stepIndex, selectorsKey, infoSelector, layerRef, cardRef, frozen, setFlags, commitLayout]);
   return { layout, infoRing, remeasure };
 }
 
@@ -477,28 +503,30 @@ function useBannerDock(
 /** Top-layer guided tour overlay; keeps finish burst alive after the tour closes. */
 export function GuidedTour() {
   const tourActive = useStudioSelector((s) => s.tourStep !== null && s.structure !== null);
-  const [finishBurst, setFinishBurst] = useState<FinishBurst | null>(null);
-  const clearFinishBurst = useCallback(() => setFinishBurst(null), []);
+  const [finishBurstId, setFinishBurstId] = useState<number | null>(null);
+  const clearFinishBurst = useCallback(() => setFinishBurstId(null), []);
 
   useEffect(() => {
-    if (!finishBurst) return;
+    if (finishBurstId === null) return;
     // Safety ceiling in case a background tab throttles requestAnimationFrame.
     const id = window.setTimeout(
-      () => setFinishBurst(null),
+      () => setFinishBurstId(null),
       DEFAULT_CONFETTI_MAX_DURATION_MS + 300,
     );
     return () => window.clearTimeout(id);
-  }, [finishBurst]);
+  }, [finishBurstId]);
 
   return (
     <>
-      {tourActive && <GuidedTourOverlay onFinishBurst={setFinishBurst} />}
-      {finishBurst && <TourFinishBurst burst={finishBurst} onComplete={clearFinishBurst} />}
+      {tourActive && <GuidedTourOverlay onFinishBurst={setFinishBurstId} />}
+      {finishBurstId !== null && (
+        <TourFinishBurst burstId={finishBurstId} onComplete={clearFinishBurst} />
+      )}
     </>
   );
 }
 
-function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burst: FinishBurst) => void }) {
+function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number) => void }) {
   const { t } = useI18n();
   const studio = useStudioShallow((s) => ({
     tourStep: s.tourStep,
@@ -664,6 +692,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burst: FinishBur
     infoRing: rawInfoRing,
     remeasure,
   } = useTourLayout(
+    stepIndex,
     selectorsKey,
     infoSelector,
     layerRef,
@@ -683,9 +712,17 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burst: FinishBur
     return () => window.clearTimeout(id);
   }, [celebrating, stepIndex, setTourStep]);
 
-  // The first placement appears in place; only later moves glide.
+  // The first placement and transitions to or from the full-width top banner appear in place;
+  // only moves between floating/docked positions glide.
   const [settled, setSettled] = useState(false);
-  if (!layout && settled) setSettled(false);
+  const [prevPlacement, setPrevPlacement] = useState<Placement | null>(null);
+  const currentPlacement = layout?.placement ?? null;
+  if (currentPlacement !== prevPlacement) {
+    setPrevPlacement(currentPlacement);
+    if ((!currentPlacement || prevPlacement === 'banner' || currentPlacement === 'banner') && settled) {
+      setSettled(false);
+    }
+  }
   useEffect(() => {
     if (!layout || settled) return;
     const id = window.requestAnimationFrame(() => setSettled(true));
@@ -833,21 +870,8 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burst: FinishBur
             testId="tour-next"
             onClick={() => {
               if (isLast) {
-                const origin = (
-                  cardRef.current?.querySelector('[data-testid="tour-next"]') ?? cardRef.current
-                )?.getBoundingClientRect();
-                if (!prefersReducedMotion() && origin && origin.width > 0) {
-                  const padX = Math.min(24, window.innerWidth / 4);
-                  const padY = Math.min(24, window.innerHeight / 4);
-                  onFinishBurst({
-                    x: Math.round(
-                      Math.min(Math.max(padX, origin.left + origin.width / 2), window.innerWidth - padX),
-                    ),
-                    y: Math.round(
-                      Math.min(Math.max(padY, origin.top + origin.height / 2), window.innerHeight - padY),
-                    ),
-                    id: Date.now(),
-                  });
+                if (!prefersReducedMotion()) {
+                  onFinishBurst(Date.now());
                 }
                 setTourStep(null);
                 pushToast('ok', t('tour.done'));

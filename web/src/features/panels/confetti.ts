@@ -1,7 +1,7 @@
 /**
  * Zero-dependency Canvas 2D confetti burst inspired by `canvas-confetti` physics.
  * Uses frame-rate-independent paper-ribbon wobble and tilt math so the burst feels crisp
- * across 60/120 Hz displays and finishes reliably within ~2 seconds.
+ * across 60/120 Hz displays and finishes reliably within ~2.5 seconds.
  */
 
 export type ConfettiShape = 'ribbon' | 'circle';
@@ -32,16 +32,15 @@ export interface ConfettiParticle {
   alpha: number;
 }
 
-export interface BurstAim {
-  /** Launch center angle in degrees (90 = straight up, 0 = right, 180 = left, 270 = down). */
+export interface CannonOrigin {
+  originX: number;
+  originY: number;
+  /** Launch center angle in degrees (90 = straight up, 0 = right, 180 = left). */
   angle: number;
-  spreadScale: number;
   velocityScale: number;
 }
 
 export interface ConfettiBurstOptions {
-  originX: number;
-  originY: number;
   viewportWidth: number;
   viewportHeight: number;
   colors: readonly string[];
@@ -52,7 +51,7 @@ export interface ConfettiBurstOptions {
 
 const FRAME_MS = 1000 / 60;
 const MAX_STEP_MS = 100;
-export const DEFAULT_CONFETTI_MAX_DURATION_MS = 2_200;
+export const DEFAULT_CONFETTI_MAX_DURATION_MS = 2_850;
 
 const LIGHT_TOKENS = [
   '--q-gilt',
@@ -102,11 +101,11 @@ interface WaveSpec {
   circleRatio: number;
 }
 
-/** Layered fan waves from one origin, inspired by canvas-confetti's realistic multi-wave burst. */
-const BURST_WAVES: readonly WaveSpec[] = [
-  { count: 26, spread: 40, startVelocity: 36, decay: 0.91, gravity: 0.95, scalar: 0.95, ticks: 112, circleRatio: 0.15 },
-  { count: 28, spread: 74, startVelocity: 28, decay: 0.92, gravity: 0.9, scalar: 1.05, ticks: 108, circleRatio: 0.25 },
-  { count: 18, spread: 110, startVelocity: 20, decay: 0.93, gravity: 0.85, scalar: 0.85, ticks: 100, circleRatio: 0.4 },
+/** Layered fan waves per lower-side cannon (54 particles per side, 108 total). */
+const CANNON_WAVES: readonly WaveSpec[] = [
+  { count: 20, spread: 34, startVelocity: 46, decay: 0.916, gravity: 0.86, scalar: 0.98, ticks: 150, circleRatio: 0.15 },
+  { count: 20, spread: 56, startVelocity: 35, decay: 0.922, gravity: 0.82, scalar: 1.06, ticks: 144, circleRatio: 0.25 },
+  { count: 14, spread: 80, startVelocity: 25, decay: 0.93, gravity: 0.78, scalar: 0.88, ticks: 136, circleRatio: 0.36 },
 ];
 
 export function prefersReducedMotion(): boolean {
@@ -118,39 +117,25 @@ export function prefersReducedMotion(): boolean {
 }
 
 /**
- * Computes a launch aim that steers the fountain back into the viewport when the origin sits
- * near a side edge or near the top (such as a docked tour banner).
+ * Computes symmetric lower-left and lower-right inward cannon origins so the celebration burst
+ * always frames the workspace cleanly regardless of where the tour card sat on Finish.
  */
-export function computeBurstAim(
-  originX: number,
-  originY: number,
+export function computeSideCannons(
   viewportWidth: number,
   viewportHeight: number,
-): BurstAim {
+): readonly [CannonOrigin, CannonOrigin] {
   const safeW = Math.max(1, viewportWidth);
   const safeH = Math.max(1, viewportHeight);
-  const nx = Math.min(1, Math.max(0, originX / safeW));
-  const ny = Math.min(1, Math.max(0, originY / safeH));
-
-  if (ny < 0.2) {
-    const edgeTilt = (nx - 0.5) * 60;
-    return {
-      angle: 270 - edgeTilt,
-      spreadScale: 1.2,
-      velocityScale: 0.76,
-    };
-  }
-
-  // Tilt harder inward when launching from the upper half so fast particles stay on screen
-  // instead of escaping past the top corner.
-  const upperFactor = ny < 0.45 ? 1 : 0;
-  const edgeTilt = (nx - 0.5) * (upperFactor ? 84 : 56);
-  const headroomScale = Math.min(1, Math.max(0.62, originY / 320));
-  return {
-    angle: 90 + edgeTilt,
-    spreadScale: upperFactor ? 1.15 : 1,
-    velocityScale: headroomScale,
-  };
+  const insetX = Math.round(safeW * 0.02);
+  const originY = Math.round(safeH * 0.82);
+  const velocityScale = Math.min(
+    1.22,
+    Math.max(0.76, Math.hypot(safeW, safeH) / Math.hypot(1366, 768)),
+  );
+  return [
+    { originX: insetX, originY, angle: 58, velocityScale },
+    { originX: safeW - insetX, originY, angle: 122, velocityScale },
+  ];
 }
 
 /**
@@ -199,58 +184,55 @@ export function resolveConfettiColors(
 }
 
 export function createConfettiParticles(
-  options: Pick<ConfettiBurstOptions, 'originX' | 'originY' | 'viewportWidth' | 'viewportHeight' | 'colors'>,
+  options: Pick<ConfettiBurstOptions, 'viewportWidth' | 'viewportHeight' | 'colors'>,
   rng: () => number = Math.random,
 ): ConfettiParticle[] {
   const palette = options.colors.length > 0 ? options.colors : FALLBACK_LIGHT_COLORS;
-  const aim = computeBurstAim(
-    options.originX,
-    options.originY,
-    options.viewportWidth,
-    options.viewportHeight,
-  );
+  const cannons = computeSideCannons(options.viewportWidth, options.viewportHeight);
   const particles: ConfettiParticle[] = [];
 
   let colorIdx = 0;
-  for (const wave of BURST_WAVES) {
-    const radAngle = aim.angle * (Math.PI / 180);
-    const radSpread = wave.spread * aim.spreadScale * (Math.PI / 180);
-    const startVelocity = wave.startVelocity * aim.velocityScale;
+  for (const cannon of cannons) {
+    const radAngle = cannon.angle * (Math.PI / 180);
+    for (const wave of CANNON_WAVES) {
+      const radSpread = wave.spread * (Math.PI / 180);
+      const startVelocity = wave.startVelocity * cannon.velocityScale;
 
-    for (let i = 0; i < wave.count; i += 1) {
-      const wobble = rng() * 10;
-      const tiltAngle = rng() * Math.PI * 2;
-      const scalar = wave.scalar * (0.85 + rng() * 0.3);
-      const angle2D = -radAngle + (0.5 * radSpread - rng() * radSpread);
-      const velocity = startVelocity * 0.5 + rng() * startVelocity;
-      const color = palette[colorIdx % palette.length];
-      colorIdx += 1;
+      for (let i = 0; i < wave.count; i += 1) {
+        const wobble = rng() * 10;
+        const tiltAngle = rng() * Math.PI * 2;
+        const scalar = wave.scalar * (0.85 + rng() * 0.3);
+        const angle2D = -radAngle + (0.5 * radSpread - rng() * radSpread);
+        const velocity = startVelocity * (0.62 + rng() * 0.68);
+        const color = palette[colorIdx % palette.length];
+        colorIdx += 1;
 
-      particles.push({
-        x: options.originX,
-        y: options.originY,
-        velocity,
-        angle2D,
-        decay: wave.decay,
-        gravity: wave.gravity * (0.85 + rng() * 0.3),
-        drift: (rng() - 0.5) * 0.35,
-        wobble,
-        wobbleSpeed: Math.min(0.11, rng() * 0.08 + 0.05),
-        wobbleX: options.originX + 10 * scalar * Math.cos(wobble),
-        wobbleY: options.originY + 10 * scalar * Math.sin(wobble),
-        tiltAngle,
-        tiltSpeed: 0.08 + rng() * 0.06,
-        tiltSin: Math.sin(tiltAngle),
-        tiltCos: Math.cos(tiltAngle),
-        size: 2.2 + rng() * 1.4,
-        scalar,
-        ovalScalar: 0.58,
-        shape: rng() < wave.circleRatio ? 'circle' : 'ribbon',
-        color,
-        tick: 0,
-        totalTicks: wave.ticks * (0.85 + rng() * 0.15),
-        alpha: 1,
-      });
+        particles.push({
+          x: cannon.originX,
+          y: cannon.originY,
+          velocity,
+          angle2D,
+          decay: wave.decay,
+          gravity: wave.gravity * (0.85 + rng() * 0.3),
+          drift: (rng() - 0.5) * 0.35,
+          wobble,
+          wobbleSpeed: Math.min(0.11, rng() * 0.08 + 0.05),
+          wobbleX: cannon.originX + 10 * scalar * Math.cos(wobble),
+          wobbleY: cannon.originY + 10 * scalar * Math.sin(wobble),
+          tiltAngle,
+          tiltSpeed: 0.08 + rng() * 0.06,
+          tiltSin: Math.sin(tiltAngle),
+          tiltCos: Math.cos(tiltAngle),
+          size: 2.2 + rng() * 1.4,
+          scalar,
+          ovalScalar: 0.58,
+          shape: rng() < wave.circleRatio ? 'circle' : 'ribbon',
+          color,
+          tick: 0,
+          totalTicks: wave.ticks * (0.85 + rng() * 0.15),
+          alpha: 1,
+        });
+      }
     }
   }
 
@@ -286,7 +268,7 @@ export function stepConfettiParticles(
     p.tiltCos = Math.cos(p.tiltAngle);
 
     const progress = p.tick / p.totalTicks;
-    p.alpha = progress <= 0.35 ? 1 : Math.max(0, 1 - (progress - 0.35) / 0.65);
+    p.alpha = progress <= 0.42 ? 1 : Math.max(0, 1 - (progress - 0.42) / 0.58);
 
     if (p.tick < p.totalTicks && p.alpha > 0.004 && p.y <= cullBottom) {
       particles[write] = p;
@@ -330,7 +312,7 @@ export function runConfettiCanvas(
   canvas: HTMLCanvasElement,
   options: Omit<ConfettiBurstOptions, 'viewportWidth' | 'viewportHeight' | 'colors'> & {
     colors?: readonly string[];
-  },
+  } = {},
 ): () => void {
   const maxDurationMs = options.maxDurationMs ?? DEFAULT_CONFETTI_MAX_DURATION_MS;
   const finishNow = () => {
@@ -363,8 +345,6 @@ export function runConfettiCanvas(
 
   const colors = options.colors ?? resolveConfettiColors(canvas);
   const particles = createConfettiParticles({
-    originX: options.originX,
-    originY: options.originY,
     viewportWidth,
     viewportHeight,
     colors,

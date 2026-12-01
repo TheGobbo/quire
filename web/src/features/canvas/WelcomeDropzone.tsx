@@ -17,6 +17,7 @@ export function WelcomeDropzone() {
     restoreDraft,
     discardDraft,
     openFromBookshelf,
+    setBookshelfOpen,
     requestTutorial,
     busyLabel,
   } = useStudio();
@@ -199,9 +200,26 @@ export function WelcomeDropzone() {
 
       {runtime?.capabilities.bookshelf && bookshelf.length > 0 && (
         <div className={styles.banner} style={{ flexDirection: 'column', alignItems: 'stretch' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
-            <BookMarked size={15} aria-hidden="true" />
-            <span>{t('bookshelf.title')}</span>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+              <BookMarked size={15} aria-hidden="true" />
+              <span>{t('bookshelf.title')}</span>
+            </div>
+            <QButton
+              variant="ghost"
+              size="xs"
+              testId="welcome-shelf-manage"
+              onClick={() => setBookshelfOpen(true)}
+            >
+              {t('bookshelf.manage')}
+            </QButton>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {bookshelf.slice(0, 5).map((entry) => (

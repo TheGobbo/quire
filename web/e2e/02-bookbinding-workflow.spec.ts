@@ -190,6 +190,12 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
       await expect(firstEntry).toContainText('e2e-checkpoint');
       await page.reload();
       await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+      // Manage button on the welcome Bookshelf card opens the full Bookshelf dialog (delete & checkpoints).
+      await page.getByTestId('welcome-shelf-manage').click();
+      await expect(page.getByTestId('bookshelf-dialog')).toBeVisible();
+      await expect(page.locator('[data-testid^="bookshelf-delete-"]').first()).toBeVisible();
+      await page.getByTestId('bookshelf-dialog').getByRole('button', { name: 'Close' }).click();
+      await expect(page.getByTestId('bookshelf-dialog')).toBeHidden();
       await page.locator('[data-testid^="welcome-shelf-open-"]').first().click();
       await expect(page.getByTestId('project-title')).toHaveText('The Bindery Chronicles');
     } else {

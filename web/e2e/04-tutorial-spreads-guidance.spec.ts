@@ -14,6 +14,29 @@ async function expectInside(inner: Locator, outer: Locator) {
   expect(a!.y + a!.height).toBeLessThanOrEqual(b!.y + b!.height + 1);
 }
 
+/** Verifies the Guided Tour card sits completely inside the viewport with zero edge cropping. */
+async function expectTourInViewport(page: Page, context: string) {
+  const bounds = await page.evaluate(() => {
+    const card = document.querySelector<HTMLElement>('[data-testid="tour-bar"]');
+    if (!card) return null;
+    const r = card.getBoundingClientRect();
+    return {
+      left: r.left,
+      top: r.top,
+      right: r.right,
+      bottom: r.bottom,
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      placement: card.dataset.placement ?? null,
+    };
+  });
+  expect(bounds, `${context}: tour card visible`).not.toBeNull();
+  expect(bounds!.left, `${context}: left edge inside viewport`).toBeGreaterThanOrEqual(-0.5);
+  expect(bounds!.top, `${context}: top edge inside viewport`).toBeGreaterThanOrEqual(-0.5);
+  expect(bounds!.right, `${context}: right edge inside viewport`).toBeLessThanOrEqual(bounds!.vw + 0.5);
+  expect(bounds!.bottom, `${context}: bottom edge inside viewport`).toBeLessThanOrEqual(bounds!.vh + 0.5);
+}
+
 async function bootStudio(page: Page) {
   await page.goto('/studio');
   await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
@@ -194,6 +217,9 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     const renameTitle = page.getByTestId('rename-node-title');
     await renameTitle.fill((await renameTitle.inputValue()).replace(/\s*\(draft\)/i, ''));
     await page.getByTestId('confirm-rename-node').click();
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-celebrating', 'true');
+    await page.waitForTimeout(450);
+    await expectTourInViewport(page, 'step 3 celebration after rename dialog');
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '4', {
       timeout: 5_000,
     });
@@ -208,6 +234,7 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await expect(page.getByTestId('book-options-preview')).toContainText(/Chapter I/i);
     await page.getByTestId('switch-toc-enabled').click();
     await page.getByTestId('typeset-craft-dialog').getByRole('button', { name: 'Close' }).click();
+    await expectTourInViewport(page, 'step 4 immediately after closing Book Options');
     await page.getByTestId('ribbon-compile-book').click();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 40_000 });
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '5', {
@@ -225,9 +252,13 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
       'full_page_plate',
     );
     await page.getByTestId('images-dialog').getByRole('button', { name: 'Close' }).click();
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-celebrating', 'true');
+    await page.waitForTimeout(450);
+    await expectTourInViewport(page, 'step 5 celebration after Images dialog');
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '6', {
       timeout: 5_000,
     });
+    await expectTourInViewport(page, 'step 6 arrival after Images celebration');
 
     // Step 6: Impose Sheets -> Impose Options -> Signatures Map (Text / Blank / Flyleaf), blank placement & flyleaves work live!
     await page.getByTestId('ribbon-tab-impose').click();
@@ -273,10 +304,14 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await expect(legend).toContainText(/Flyleaf \(2\)/i, { timeout: 20_000 });
     await sigMap.getByRole('button', { name: 'Close' }).last().click();
     await expect(sigMap).toBeHidden();
+    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-celebrating', 'true');
+    await page.waitForTimeout(450);
+    await expectTourInViewport(page, 'step 6 celebration after Signatures Map');
     // Closing the map completes the step and the tour moves on by itself to the views (Step 7).
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '7', {
       timeout: 5_000,
     });
+    await expectTourInViewport(page, 'step 7 arrival after Signatures Map');
 
     // Non-printing fold guides show while Guides is on, and the pill toggle hides them.
     const foldGuides = page.getByTestId('sheet-fold-guides');
@@ -380,7 +415,7 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     expect(burstAudit.occludedControls).toEqual([]);
     expect(burstAudit.horizontalOverflows).toEqual([]);
     expect(burstAudit.runtimeErrors).toEqual([]);
-    await expect(burst).toBeHidden({ timeout: 3_000 });
+    await expect(burst).toBeHidden({ timeout: 4_500 });
   });
 
   test('Guided Tour skips finish confetti when prefers-reduced-motion is enabled', async ({
@@ -592,7 +627,6 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
 
       // Complete Step 1 to enter the 1.1 s celebration pause, then immediately open Illustrations.
       await page.getByTestId('btn-next-spread').click();
-      await expect(tour).toHaveAttribute('data-celebrating', 'true');
       await page.getByTestId('ribbon-tab-edit').click();
       await page.getByTestId('ribbon-open-images').click();
       const dialog = page.getByTestId('images-dialog');

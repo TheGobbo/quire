@@ -1,4 +1,4 @@
-import { RotateCcw } from '@/ui/icons';
+import { RotateCcw, Ruler } from '@/ui/icons';
 import { useState } from 'react';
 import { humanizeWarningText } from '@/client/humanizeError';
 import type {
@@ -22,6 +22,13 @@ import { useDirtyGuard, useReportDirty } from '@/features/useDirtyGuard';
 import { QButton, QDialog, QInput, QNumberInput, QSelect, QSwitch, useRevealScroll } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './OptionsDialog.module.css';
+import {
+  CALIPER_MAX_MM,
+  CALIPER_MIN_MM,
+  caliperFromStack,
+  DEFAULT_STACK_SHEETS,
+  stackHeightForCaliper,
+} from './caliperStack';
 import {
   ImposePreview,
   type ImposePreviewSheet,
@@ -295,6 +302,18 @@ function ImposeOptionsBody({
   const { t, formatNumber } = useI18n();
   const { showPrintGuides, setShowPrintGuides } = useStudio();
   const [customResetNonce, setCustomResetNonce] = useState(0);
+  const [stackOpen, setStackOpen] = useState(false);
+  const [stackSheets, setStackSheets] = useState(DEFAULT_STACK_SHEETS);
+  const [stackMm, setStackMm] = useState(() =>
+    stackHeightForCaliper(caliperMm, DEFAULT_STACK_SHEETS),
+  );
+  const [lastResetNonce, setLastResetNonce] = useState(resetNonce);
+  if (resetNonce !== lastResetNonce) {
+    setLastResetNonce(resetNonce);
+    if (stackOpen) setStackOpen(false);
+  }
+  const stackPanelRef = useRevealScroll<HTMLDivElement>(stackOpen);
+  const stackCalc = caliperFromStack(stackMm, stackSheets);
   // Front / Back shows most settings at once, so the dialog opens on it.
   const [tab, setTab] = useState<ImposePreviewTab>('sheet');
   const [side, setSide] = useState<ImposePreviewSide>('front');
@@ -660,8 +679,8 @@ function ImposeOptionsBody({
               ariaLabel={t('impose.caliper')}
               title={t('tip.caliper')}
               value={caliperMm}
-              min={0.04}
-              max={0.4}
+              min={CALIPER_MIN_MM}
+              max={CALIPER_MAX_MM}
               step={0.005}
               unit="mm"
               testId="input-caliper"
@@ -671,6 +690,92 @@ function ImposeOptionsBody({
               }}
             />
           </div>
+          <div className={styles.caliperStackRow}>
+            <QButton
+              variant="ghost"
+              size="xs"
+              icon={<Ruler size={13} />}
+              title={t('impose.caliperFromStackHint')}
+              active={stackOpen}
+              pressed={stackOpen}
+              testId="btn-caliper-stack-toggle"
+              onClick={() => {
+                if (!stackOpen) {
+                  setStackMm(stackHeightForCaliper(caliperMm, stackSheets));
+                }
+                setStackOpen((prev) => !prev);
+              }}
+            >
+              {t('impose.caliperFromStack')}
+            </QButton>
+          </div>
+          {stackOpen && (
+            <div
+              ref={stackPanelRef}
+              className={styles.caliperStackPanel}
+              data-testid="caliper-stack-panel"
+            >
+              <div className={studioStyles.formGrid}>
+                <QNumberInput
+                  label={t('impose.caliperStackSheets')}
+                  ariaLabel={t('impose.caliperStackSheets')}
+                  value={stackSheets}
+                  min={10}
+                  max={5000}
+                  step={10}
+                  testId="input-caliper-stack-sheets"
+                  onChange={(nextSheets) => setStackSheets(Math.max(1, Math.round(nextSheets)))}
+                />
+                <QNumberInput
+                  label={t('impose.caliperStackHeight')}
+                  ariaLabel={t('impose.caliperStackHeight')}
+                  value={stackMm}
+                  min={0.5}
+                  max={2000}
+                  step={0.5}
+                  unit="mm"
+                  testId="input-caliper-stack-mm"
+                  onChange={setStackMm}
+                />
+              </div>
+              {stackCalc && (
+                <div className={styles.bookOptSuggest}>
+                  <span
+                    className={
+                      stackCalc.inRange
+                        ? studioStyles.optHint
+                        : `${studioStyles.optHint} ${studioStyles.optHintError}`
+                    }
+                    role={stackCalc.inRange ? undefined : 'alert'}
+                    data-testid={stackCalc.inRange ? 'caliper-stack-result' : 'caliper-stack-error'}
+                  >
+                    {stackCalc.inRange
+                      ? t('impose.caliperStackResult', {
+                          mm: formatNumber(stackCalc.caliperMm, 3, 3),
+                        })
+                      : t('impose.caliperStackRange', {
+                          mm: formatNumber(stackCalc.caliperMm, 3, 3),
+                          min: formatNumber(CALIPER_MIN_MM, 2, 2),
+                          max: formatNumber(CALIPER_MAX_MM, 2, 2),
+                        })}
+                  </span>
+                  <QButton
+                    variant="secondary"
+                    size="xs"
+                    disabled={!stackCalc.inRange}
+                    testId="btn-apply-caliper-stack"
+                    onClick={() => {
+                      focus('duplex');
+                      onPatch({ paper_caliper_mm: stackCalc.caliperMm });
+                      setStackOpen(false);
+                    }}
+                  >
+                    {t('common.apply')}
+                  </QButton>
+                </div>
+              )}
+            </div>
+          )}
           {showCreepHint && (
             <div className={styles.bookOptSuggest} data-testid="creep-suggestion">
               <span className={studioStyles.optHint}>

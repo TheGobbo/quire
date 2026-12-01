@@ -129,3 +129,9 @@
   animation: q-spin 0.8s linear infinite;
   flex-shrink: 0;
 }
+
+@keyframes q-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

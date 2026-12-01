@@ -41,7 +41,7 @@ import {
   QUiLabelsProvider,
   type QUiLabels,
 } from '@/ui';
-import { X } from '@/ui/icons';
+import { BookOpen, X } from '@/ui/icons';
 
 function MissingGlyphBanner() {
   const { t } = useI18n();
@@ -515,9 +515,24 @@ function StudioShell() {
       ) : !ready ? (
         <>
           <BareTopBar />
-          <div className={styles.canvasStage}>
-            <div className={styles.welcomeWrap} style={{ textAlign: 'center' }}>
-              <p className={styles.welcomeBody}>{t('common.loading')}</p>
+          <div className={styles.bootLoadingStage} data-testid="studio-loading">
+            <div
+              className={styles.busyCard}
+              role="status"
+              aria-live="polite"
+              aria-label={t('common.loading')}
+            >
+              <span className={styles.busyMark} aria-hidden="true">
+                <BookOpen />
+              </span>
+              <p className={styles.busyTitle}>
+                <span>{t('common.loading').replace(/(?:\u2026|\.{3})$/, '')}</span>
+                <span className={styles.loadingDots} aria-hidden="true">
+                  <span className={styles.loadingDot}>.</span>
+                  <span className={styles.loadingDot}>.</span>
+                  <span className={styles.loadingDot}>.</span>
+                </span>
+              </p>
             </div>
           </div>
         </>

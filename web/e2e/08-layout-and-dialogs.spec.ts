@@ -435,6 +435,26 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(impose).toBeVisible();
     await expect(caliper).toHaveValue('0.107');
 
+    // Measure from a stack computes single-sheet caliper, guards out-of-range values, and applies cleanly.
+    await page.getByTestId('btn-caliper-stack-toggle').click();
+    await expect(page.getByTestId('caliper-stack-panel')).toBeVisible();
+    const stackSheets = page.getByTestId('input-caliper-stack-sheets');
+    const stackMm = page.getByTestId('input-caliper-stack-mm');
+    await stackSheets.fill('100');
+    await stackSheets.blur();
+    await stackMm.fill('60');
+    await stackMm.blur();
+    await expect(page.getByTestId('caliper-stack-error')).toBeVisible();
+    await expect(page.getByTestId('btn-apply-caliper-stack')).toBeDisabled();
+    await stackSheets.fill('500');
+    await stackSheets.blur();
+    await stackMm.fill('51.5');
+    await stackMm.blur();
+    await expect(page.getByTestId('caliper-stack-result')).toContainText('0.103');
+    await page.getByTestId('btn-apply-caliper-stack').click();
+    await expect(page.getByTestId('caliper-stack-panel')).toBeHidden();
+    await expect(caliper).toHaveValue('0.103');
+
     // Duplex preview SVG panels expose pointer-events hit areas and show hover tips reliably.
     await page.getByTestId('impose-preview-duplex').click();
     const flipPanel = page.getByTestId('impose-preview-flip');

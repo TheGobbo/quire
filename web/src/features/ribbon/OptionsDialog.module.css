@@ -173,6 +173,22 @@
   gap: 8px;
 }
 
+.caliperStackRow {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.caliperStackPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--q-radius-sm);
+  background: var(--q-bg-surface-subtle);
+  border: 1px solid var(--q-border-subtle);
+}
+
 .bookOptWarnings {
   flex-direction: column;
   align-items: flex-start;

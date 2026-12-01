@@ -86,21 +86,25 @@ async function handleCall(
   args: unknown[],
 ): Promise<{ value: unknown; transfer?: Transferable[] }> {
   if (method === 'init') {
+    const origin = typeof self.location?.origin === 'string' ? self.location.origin : '';
+    // Fetch default fonts in parallel with WASM streaming/compilation to cut mobile boot latency.
+    const fontsPromise = Promise.all(
+      DEFAULT_BROWSER_FONTS.map(async (fontPath) => {
+        try {
+          const resp = await fetch(`${origin}${fontPath}`);
+          return resp.ok ? new Uint8Array(await resp.arrayBuffer()) : null;
+        } catch {
+          return null;
+        }
+      }),
+    );
     await initWasm();
     session = new WasmQuireSession();
     cachedDefaultFonts = [];
-    const origin = typeof self.location?.origin === 'string' ? self.location.origin : '';
-    for (const fontPath of DEFAULT_BROWSER_FONTS) {
-      try {
-        const resp = await fetch(`${origin}${fontPath}`);
-        if (resp.ok) {
-          const buf = new Uint8Array(await resp.arrayBuffer());
-          cachedDefaultFonts.push(buf);
-          session.add_font_bytes(buf);
-        }
-      } catch {
-        // Continue loading remaining faces if one fails.
-      }
+    for (const buf of await fontsPromise) {
+      if (!buf) continue;
+      cachedDefaultFonts.push(buf);
+      session.add_font_bytes(buf);
     }
     return { value: { version: quire_version() } };
   }

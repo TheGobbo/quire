@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  clampLayout,
   computeLayout,
   dockToDialog,
   needsDialogRightLane,
+  TOUR_CARD_WIDTH,
   TOUR_DOCKED_WIDTH,
   TOUR_GAP,
   TOUR_MARGIN,
   TOUR_RIGHT_LANE,
   TOUR_SHEET_MAX_HEIGHT,
   TOUR_SHEET_MAX_WIDTH,
+  tourCardWidth,
   type RectLike,
   type ViewportSize,
 } from './tourLayout';
@@ -176,6 +179,60 @@ describe('tourLayout', () => {
       const layout = dockToDialog({ rect: dialogRect, anchor: save }, TOUR_DOCKED_WIDTH, CARD_H, vp);
       expect(layout.placement).toBe('below');
       expect(layout.card.top).toBe(dialogRect.bottom + TOUR_GAP);
+    });
+  });
+
+  describe('viewport bounds and re-clamping invariants', () => {
+    it('returns deterministic floating and docked card widths matching CSS bounds', () => {
+      expect(tourCardWidth(false, { width: 1366, height: 768 })).toBe(TOUR_CARD_WIDTH);
+      expect(tourCardWidth(true, { width: 1366, height: 768 })).toBe(TOUR_DOCKED_WIDTH);
+      expect(tourCardWidth(false, { width: 320, height: 600 })).toBe(296);
+      expect(tourCardWidth(true, { width: 320, height: 600 })).toBe(296);
+    });
+
+    it('re-clamps a layout when card width or height grows near viewport edges', () => {
+      const vp = { width: 1366, height: 768 };
+      // Simulates undocking from 312px to 344px at the right edge or growing taller near the bottom.
+      const dockedRight = {
+        ring: null,
+        card: { top: 585, left: 1040 },
+        placement: 'above' as const,
+        arrow: 200,
+        docked: false,
+      };
+      const clamped = clampLayout(dockedRight, TOUR_CARD_WIDTH, 220, vp);
+      expect(clamped.card.left + TOUR_CARD_WIDTH).toBeLessThanOrEqual(vp.width - TOUR_MARGIN);
+      expect(clamped.card.top + 220).toBeLessThanOrEqual(vp.height - TOUR_MARGIN);
+      // Arrow tracks the horizontal shift so it still aims at the same anchor x.
+      expect(clamped.card.left + clamped.arrow).toBe(dockedRight.card.left + dockedRight.arrow);
+
+      const banner = {
+        ring: null,
+        card: { top: 0, left: 0 },
+        placement: 'banner' as const,
+        arrow: 0,
+        docked: true,
+      };
+      expect(clampLayout(banner, TOUR_CARD_WIDTH, 220, vp)).toBe(banner);
+    });
+
+    it('keeps every computed non-banner card box strictly inside the viewport', () => {
+      const cases: Array<{ target: RectLike | null; vp: ViewportSize; cardH: number }> = [
+        { target: null, vp: { width: 1366, height: 768 }, cardH: 220 },
+        { target: null, vp: { width: 360, height: 500 }, cardH: 240 },
+        { target: rect(1280, 740, 80, 24), vp: { width: 1366, height: 768 }, cardH: 235 },
+        { target: rect(1280, 920, 80, 24), vp: { width: 1366, height: 768 }, cardH: 235 },
+        { target: rect(20, 10, 60, 28), vp: { width: 1024, height: 600 }, cardH: 220 },
+      ];
+      for (const { target, vp, cardH } of cases) {
+        const cardW = tourCardWidth(false, vp);
+        const layout = computeLayout(target, cardW, cardH, null, null, vp, 128);
+        if (layout.placement === 'banner') continue;
+        expect(layout.card.left).toBeGreaterThanOrEqual(0);
+        expect(layout.card.top).toBeGreaterThanOrEqual(0);
+        expect(layout.card.left + cardW).toBeLessThanOrEqual(vp.width);
+        expect(layout.card.top + cardH).toBeLessThanOrEqual(vp.height);
+      }
     });
   });
 });
