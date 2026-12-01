@@ -166,7 +166,12 @@
 }
 
 .imageTitle {
-  font-size: var(--q-text-md);
+  margin: 0;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-lg);
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--q-ink-primary);
   text-transform: capitalize;
 }
 
@@ -228,7 +233,7 @@
   display: block;
   height: 4px;
   border-radius: 2px;
-  background: rgba(60, 48, 36, 0.16);
+  background: color-mix(in oklch, var(--q-paper-ink) 16%, transparent);
 }
 
 .mockFigure {
@@ -277,7 +282,7 @@
   max-width: 100%;
   font-family: var(--q-font-serif);
   font-style: italic;
-  color: #3b332b;
+  color: var(--q-paper-ink-secondary);
   text-align: center;
   line-height: 1.3;
   overflow-wrap: anywhere;
@@ -323,8 +328,10 @@
 }
 
 .controlLabel {
-  font-size: var(--q-text-xs);
-  font-weight: 600;
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-sm);
+  font-weight: 500;
+  line-height: 1.3;
   color: var(--q-ink-secondary);
 }
 

@@ -13,24 +13,25 @@ import type {
 } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { QSegmentedControl, QSwitch } from '@/ui';
-import styles from '@/components/studio.module.css';
+import studioStyles from '@/components/studio.module.css';
+import styles from './OptionsDialog.module.css';
 import { SignatureDiagram3D } from './SignatureDiagram3D';
 
 export type ImposePreviewTab = 'signatures' | 'sheet' | 'duplex';
 export type ImposePreviewSide = 'front' | 'back';
 export type ImposePreviewSheet = 'outer' | 'inner';
 
-/* Paper stays cream in both themes, so anything drawn ON paper uses fixed inks that read on cream. */
-const PAPER = 'var(--q-bg-paper, #fffdf8)';
-const PAPER_RULE = '#b9ae9c';
-const PAGE_FILL = '#f2ece0';
-const PAGE_RULE = '#d6cab8';
-const PAGE_INK = '#2a241d';
-const PAGE_INK_2 = '#9c8f7d';
-const BENCH_INK = 'var(--q-ink-primary, #221d18)';
-const BENCH_INK_2 = 'var(--q-ink-secondary, #4a4239)';
-const BENCH_INK_3 = 'var(--q-ink-muted, #61584d)';
-const BENCH_ACCENT = 'var(--q-accent, #83291d)';
+/* Paper stays cream in both themes, so anything drawn ON paper uses the shared --q-paper-* tokens. */
+const PAPER = 'var(--q-bg-paper)';
+const PAPER_RULE = 'var(--q-paper-border)';
+const PAGE_FILL = 'var(--q-paper-tint)';
+const PAGE_RULE = 'var(--q-paper-rule)';
+const PAGE_INK = 'var(--q-paper-ink)';
+const PAGE_INK_2 = 'var(--q-paper-ink-muted)';
+const BENCH_INK = 'var(--q-ink-primary)';
+const BENCH_INK_2 = 'var(--q-ink-secondary)';
+const BENCH_INK_3 = 'var(--q-ink-muted)';
+const BENCH_ACCENT = 'var(--q-accent)';
 
 function markInk(tone: MarkTone): string {
   const gray = tone === 'light_gray' ? 0.62 : tone === 'dark_gray' ? 0.35 : 0;
@@ -151,7 +152,11 @@ export function ImposePreview(props: ImposePreviewProps) {
         style={tab !== 'signatures' && props.previewFresh === false ? { opacity: 0.65 } : undefined}
       >
         {props.previewError && !model && tab !== 'signatures' ? (
-          <div className={`${styles.optHint} ${styles.optHintError}`} role="alert" data-testid="impose-preview-error">
+          <div
+            className={`${studioStyles.optHint} ${studioStyles.optHintError}`}
+            role="alert"
+            data-testid="impose-preview-error"
+          >
             {props.previewError}
           </div>
         ) : (
@@ -221,7 +226,7 @@ export function ImposePreview(props: ImposePreviewProps) {
         </div>
       )}
 
-      <div className={styles.bookOptChips}>
+      <div className={studioStyles.bookOptChips}>
         <span className={styles.bookOptChip}>{formatLabel}</span>
         <span className={styles.bookOptChip}>
           {imp.page_direction === 'rtl' ? t('impose.preview.rtl') : t('impose.preview.ltr')}
@@ -414,7 +419,7 @@ function SheetFace({
         <g data-testid="schematic-guides" aria-hidden="true">
           {model.margin > 0 && (
             <rect
-              className={styles.npGuide}
+              className={studioStyles.npGuide}
               x={px(model.margin)}
               y={py(H - model.margin)}
               width={(W - 2 * model.margin) * s}
@@ -422,10 +427,10 @@ function SheetFace({
             />
           )}
           {model.vertical_folds.map((fx) => (
-            <line key={fx} className={styles.npGuide} x1={px(fx)} y1={py(H) - 6} x2={px(fx)} y2={py(0) + 6} />
+            <line key={fx} className={studioStyles.npGuide} x1={px(fx)} y1={py(H) - 6} x2={px(fx)} y2={py(0) + 6} />
           ))}
           {horizontalFolds.map((fy) => (
-            <line key={fy} className={styles.npGuide} x1={px(0) - 6} y1={py(fy)} x2={px(W) + 6} y2={py(fy)} />
+            <line key={fy} className={studioStyles.npGuide} x1={px(0) - 6} y1={py(fy)} x2={px(W) + 6} y2={py(fy)} />
           ))}
         </g>
       )}
@@ -851,7 +856,7 @@ function CreepPanel({
           />
           {showGuides && (
             <line
-              className={`${styles.npGuide} ${styles.npGuideBench}`}
+              className={`${studioStyles.npGuide} ${studioStyles.npGuideBench}`}
               x1={outer.end}
               y1={cy - outer.r - 8}
               x2={outer.end}

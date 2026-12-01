@@ -149,7 +149,7 @@ export function BookshelfDialog() {
                   <div className={styles.blockCardHeader}>
                     <div className={styles.ribbonRow}>
                       <BookMarked size={15} />
-                      <strong>{entry.title}</strong>
+                      <h3 className={styles.optSectionTitle}>{entry.title}</h3>
                       {entry.source_kind === 'pdf' && <QBadge tone="accent">PDF</QBadge>}
                       <QBadge tone="neutral">{entry.project_id}</QBadge>
                     </div>

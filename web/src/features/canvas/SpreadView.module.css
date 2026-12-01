@@ -1,0 +1,223 @@
+/* Physical Book Spreads (explicit physical left/right geometry, independent of UI locale dir!) */
+.spreadContainer {
+  direction: ltr;
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  margin: auto;
+  flex-shrink: 0;
+}
+
+.paperSlot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--q-bg-paper);
+  overflow: hidden;
+  user-select: none;
+  transition: opacity 160ms ease;
+}
+
+.paperSlot svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.paperSlot canvas {
+  display: block;
+}
+
+/* Rendered pages (PDF canvas / Typst SVG): dimmed slightly in dark mode so paper does not glare. */
+.paperSlot > * {
+  filter: var(--q-paper-filter);
+}
+
+/* Left page: stacked fore-edge on the outside, shaded gutter toward the spine. */
+.paperSlotLeft {
+  border-radius: 3px 0 0 3px;
+  box-shadow:
+    -1px 0 0 var(--q-page-edge-line),
+    -3px 1px 0 -1px var(--q-page-edge),
+    -4px 1px 0 -1px var(--q-page-edge-line),
+    -6px 2px 0 -2px var(--q-page-edge),
+    var(--q-shadow-paper);
+}
+
+.paperSlotRight {
+  border-radius: 0 3px 3px 0;
+  box-shadow:
+    1px 0 0 var(--q-page-edge-line),
+    3px 1px 0 -1px var(--q-page-edge),
+    4px 1px 0 -1px var(--q-page-edge-line),
+    6px 2px 0 -2px var(--q-page-edge),
+    var(--q-shadow-paper);
+}
+
+.paperSlotSolo {
+  border-radius: 3px;
+}
+
+.paperSlotLeft::after,
+.paperSlotRight::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  width: 9%;
+  pointer-events: none;
+}
+
+.paperSlotLeft::after {
+  right: 0;
+  background: linear-gradient(
+    to left,
+    var(--q-gutter-shade),
+    color-mix(in oklch, var(--q-gutter-shade) 30%, transparent) 35%,
+    transparent
+  );
+}
+
+.paperSlotRight::after {
+  left: 0;
+  background: linear-gradient(
+    to right,
+    var(--q-gutter-shade),
+    color-mix(in oklch, var(--q-gutter-shade) 30%, transparent) 35%,
+    transparent
+  );
+}
+
+/* Spine crease drawn between facing pages. */
+.spine {
+  position: absolute;
+  inset-block: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-1px);
+  background: linear-gradient(
+    to bottom,
+    color-mix(in oklch, var(--q-paper-ink) 8%, transparent),
+    color-mix(in oklch, var(--q-paper-ink) 28%, transparent) 50%,
+    color-mix(in oklch, var(--q-paper-ink) 8%, transparent)
+  );
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* The empty side opposite page 1. */
+.pageSpacer {
+  flex-shrink: 0;
+}
+
+/* Quiet on-screen note centred on a page that prints empty, e.g. an intentional blank verso.
+   Same italic "blank verso" mark as the Book Options preview; never part of the printed page. */
+.pageCaption {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--q-font-serif);
+  font-style: italic;
+  font-size: var(--q-text-sm);
+  color: var(--q-ink-muted);
+  pointer-events: none;
+}
+
+/* Padding matches STAGE_PAD in canvasHooks.ts: the bottom keeps the canvas pill clear. */
+.spreadBook {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+  margin: auto;
+  padding-block: 16px 52px;
+  padding-inline: 24px;
+}
+
+.svgPage {
+  width: 100%;
+  height: 100%;
+}
+
+.emptyNote {
+  margin: auto;
+  max-width: 42ch;
+  text-align: center;
+  font-size: var(--q-text-md);
+  color: var(--q-ink-muted);
+}
+
+/* End-of-Quick-Preview facing sheet card (sits right in the vacant spread slot). */
+.previewEndCard {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(14px, 3%, 28px);
+  border-radius: 3px;
+  border: 1.5px dashed var(--q-border-strong);
+  background: color-mix(in oklch, var(--q-bg-surface) 82%, var(--q-bg-workbench) 18%);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--q-border-subtle) 50%, transparent);
+  overflow: auto;
+}
+
+.previewEndInner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  max-width: 280px;
+}
+
+.previewEndTitle {
+  margin: 0;
+  font-family: var(--q-font-serif);
+  font-size: clamp(1rem, 2.2vw, 1.25rem);
+  font-weight: 700;
+  color: var(--q-ink-primary);
+  line-height: 1.25;
+}
+
+.previewEndBody {
+  margin: 0;
+  font-size: var(--q-text-sm);
+  font-weight: 600;
+  color: var(--q-ink-primary);
+  line-height: 1.4;
+}
+
+.previewEndHint {
+  margin: 0;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  line-height: 1.45;
+}
+
+.previewEndActions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+  margin-block-start: 4px;
+}
+
+.testPrintChoices {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.testPrintPickerRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.testPrintCardHint {
+  margin: 0;
+}

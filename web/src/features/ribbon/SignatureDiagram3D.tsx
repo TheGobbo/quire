@@ -46,18 +46,18 @@ const CD = Math.sin(ELEVATION);
 
 /*
  * Paper stays cream in both themes (as `--q-bg-paper` does), so anything drawn ON paper uses
- * fixed inks that read on cream. Only what sits on the workbench follows the `--q-ink-*` tokens.
+ * the shared `--q-paper-*` tokens. Only what sits on the workbench follows the `--q-ink-*` tokens.
  */
-const PAPER = 'var(--q-bg-paper, #fffdf8)';
-const PAPER_EDGE = 'var(--q-page-edge, #ece5d6)';
-const PAPER_DEEP = '#d0c1a8';
-const PAPER_SHADE = '#a08c70';
-const PAPER_INK = '#2a221a';
-const THREAD = 'var(--q-accent-fill, #83291d)';
-const BENCH_INK = 'var(--q-ink-primary, #221d18)';
-const BENCH_INK_2 = 'var(--q-ink-secondary, #4a4239)';
-const BENCH_INK_3 = 'var(--q-ink-muted, #61584d)';
-const BENCH_ACCENT = 'var(--q-accent, #83291d)';
+const PAPER = 'var(--q-bg-paper)';
+const PAPER_EDGE = 'var(--q-page-edge)';
+const PAPER_DEEP = 'var(--q-paper-shade)';
+const PAPER_SHADE = 'var(--q-paper-shade-deep)';
+const PAPER_INK = 'var(--q-paper-ink)';
+const THREAD = 'var(--q-accent-fill)';
+const BENCH_INK = 'var(--q-ink-primary)';
+const BENCH_INK_2 = 'var(--q-ink-secondary)';
+const BENCH_INK_3 = 'var(--q-ink-muted)';
+const BENCH_ACCENT = 'var(--q-accent)';
 
 /** Head-edge nesting lines drawn per bookblock rib. */
 const MAX_NESTED = 6;
@@ -527,7 +527,7 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
             width={38}
             height={12}
             rx={6}
-            fill="var(--q-accent-subtle, rgba(143, 47, 34, 0.1))"
+            fill="var(--q-accent-subtle)"
             stroke={BENCH_ACCENT}
             strokeWidth={0.7}
           />

@@ -286,7 +286,7 @@ export function SignaturesMapDialog() {
         {imp && (
           <div className={styles.sigDialogToolbar}>
             <div className={styles.sigDialogGroup} role="group" aria-label={t('sig.groupGatherings')}>
-              <span className={styles.sigDialogGroupTitle}>{t('sig.groupGatherings')}</span>
+              <h3 className={styles.sigDialogGroupTitle}>{t('sig.groupGatherings')}</h3>
               <div className={styles.sigDialogGroupRow}>
                 <QSwitch
                   label={t('sig.uniform')}
@@ -314,7 +314,7 @@ export function SignaturesMapDialog() {
             </div>
 
             <div className={styles.sigDialogGroup} role="group" aria-label={t('impose.group.blanks')}>
-              <span className={styles.sigDialogGroupTitle}>{t('impose.group.blanks')}</span>
+              <h3 className={styles.sigDialogGroupTitle}>{t('impose.group.blanks')}</h3>
               <div className={styles.sigDialogGroupRow}>
                 <QSelect<BlankPlacement>
                   compact

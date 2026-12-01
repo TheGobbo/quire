@@ -538,4 +538,74 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.keyboard.press('Escape');
     await expect(preflight).toBeHidden();
   });
+
+  test('Local Native custom theme.css overrides active accent preset in both Light and Dark modes', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'local-native', 'Custom theme.css is a Local Native feature');
+
+    const readResolvedAccent = () =>
+      page.evaluate(() => {
+        const probe = document.createElement('div');
+        probe.style.color = 'var(--q-accent)';
+        probe.style.backgroundColor = 'var(--q-accent-fill)';
+        document.body.appendChild(probe);
+        const cs = getComputedStyle(probe);
+        const out = { color: cs.color, fill: cs.backgroundColor };
+        probe.remove();
+        return out;
+      });
+
+    await openStudio(page, { width: 1280, height: 800 });
+    await page.getByTestId('btn-settings').click();
+    const settingsDialog = page.getByTestId('settings-dialog');
+    await expect(settingsDialog).toBeVisible();
+
+    // Activate a non-default bookcloth preset first so cascade specificity is truly tested.
+    await page.getByTestId('settings-theme-control').getByRole('radio', { name: 'Light' }).click();
+    await page.getByTestId('settings-accent-forest').click();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.accent ?? null))
+      .toBe('forest');
+
+    const customCss = [
+      ':root {',
+      '  --q-accent: #1d4e89;',
+      '}',
+      ":root[data-theme='dark'] {",
+      '  --q-accent: #90caf9;',
+      '  --q-accent-fill: #1565c0;',
+      '}',
+      '',
+    ].join('\n');
+
+    try {
+      await page.getByTestId('settings-theme-file-input').setInputFiles({
+        name: 'theme.css',
+        mimeType: 'text/css',
+        buffer: Buffer.from(customCss, 'utf8'),
+      });
+      await expect(page.getByTestId('settings-accent-theme-override-hint')).toBeVisible({
+        timeout: 10_000,
+      });
+
+      // Light mode: theme.css :root (0,1,0) must beat active :root:where([data-accent='forest']) (0,1,0).
+      await expect.poll(async () => (await readResolvedAccent()).color).toBe('rgb(29, 78, 137)');
+
+      // Dark mode: theme.css :root[data-theme='dark'] (0,2,0) must beat dark preset (0,2,0).
+      await page.getByTestId('settings-theme-control').getByRole('radio', { name: 'Dark' }).click();
+      await expect
+        .poll(async () => readResolvedAccent())
+        .toEqual({ color: 'rgb(144, 202, 249)', fill: 'rgb(21, 101, 192)' });
+    } finally {
+      const resetBtn = page.getByTestId('settings-reset-theme-css');
+      if (await resetBtn.isVisible().catch(() => false)) {
+        await resetBtn.click();
+        await expect(page.getByTestId('settings-accent-theme-override-hint')).toHaveCount(0, {
+          timeout: 10_000,
+        });
+      }
+      await page.getByTestId('settings-accent-oxblood').click().catch(() => {});
+    }
+  });
 });

@@ -1,0 +1,195 @@
+/* Spacious 2-column Studio Options (Book Options & Imposition Options), ~55% preview canvas */
+.bookOptLayout {
+  display: grid;
+  grid-template-columns: minmax(340px, 0.88fr) minmax(0, 1.12fr);
+  gap: 20px;
+  align-items: stretch;
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  overflow: clip;
+}
+
+.bookOptControls {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-inline-end: 6px;
+  padding-block-end: 56px;
+}
+
+.bookOptSection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.optField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.bookOptPreviewPane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--q-radius-md);
+  background: var(--q-bg-workbench);
+  border: 1px solid var(--q-border-subtle);
+  min-height: 0;
+  height: 100%;
+}
+
+/* Narrow window: one column that scrolls as a whole, so the preview keeps a readable size.
+   After the base rules so these overrides win the cascade. */
+@media (max-width: 900px) {
+  .bookOptLayout {
+    grid-template-columns: 1fr;
+    grid-auto-rows: max-content;
+    overflow-y: auto;
+    padding-block-end: 56px;
+  }
+
+  .bookOptControls {
+    overflow: visible;
+    padding-block-end: 0;
+  }
+
+  .bookOptPreviewPane {
+    height: auto;
+    min-height: 420px;
+  }
+}
+
+.bookOptPreviewStage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bookOptPreviewHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.bookOptPreviewTitle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bookOptPreviewLabel {
+  font-size: var(--q-text-xs);
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--q-ink-muted);
+}
+
+.bookOptSvgLarge {
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  max-width: 100%;
+  object-fit: contain;
+  display: block;
+  border-radius: var(--q-radius-sm);
+  filter: var(--q-shadow-paper-drop);
+}
+
+/* Impose & Sewing Options: preview figures draw their own paper, so no drop-shadow filter. */
+.bookOptSvgPlain {
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  max-width: 100%;
+  display: block;
+}
+
+.bookOptPreviewSubbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.bookOptChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--q-radius-xs);
+  border: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface);
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  white-space: nowrap;
+}
+
+.bookOptCaption {
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  line-height: 1.4;
+}
+
+/* A setting the engine will not honour as asked (e.g. trim marks with no room to print). A short
+   state label; the reason is its hover tip. */
+.bookOptNote {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-inline-start: 2px solid var(--q-warn);
+  border-radius: var(--q-radius-xs);
+  background: var(--q-warn-subtle);
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-xs);
+  line-height: 1.4;
+  color: var(--q-ink-primary);
+  flex-shrink: 0;
+}
+
+.bookOptSwitchGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+
+.bookOptSuggest {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bookOptWarnings {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  font-size: var(--q-text-xs);
+}
+
+.bookOptAssetsBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: var(--q-radius-sm);
+  background: var(--q-bg-surface-subtle);
+  border: 1px dashed var(--q-border-strong);
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+}

@@ -1,4 +1,4 @@
-import { Check, Copy, Download, ExternalLink, RefreshCw, Trash2, Upload } from '@/ui/icons';
+import { Check, Copy, Download, ExternalLink, Palette, RefreshCw, Trash2, Upload } from '@/ui/icons';
 import { useEffect, useRef, useState } from 'react';
 import { buildDiagnosticReport } from '@/client/diagnosticReport';
 import type { MemoryProfile } from '@/client/types';
@@ -10,41 +10,49 @@ import {
   githubIssuesUrl,
   type ReleaseManifest,
 } from '@/client/version';
-import styles from '@/components/studio.module.css';
+import studioStyles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
+import { ACCENT_PRESETS, customAccentHex, makeCustomAccent } from '@/theme/accents';
 import { type ThemePreference, useTheme } from '@/theme/ThemeProvider';
 import { QBadge, QButton, QDialog, QSegmentedControl, QSelect, QSeparator, scrollElementIntoContainer } from '@/ui';
+import styles from './SettingsDialog.module.css';
 
 type McpProviderId = 'codex' | 'antigravity' | 'claude' | 'json';
 
-const STARTER_THEME_CSS = `/* Quire Custom Theme Starter
- * Override any Studio design token below for light (:root) or dark ([data-theme="dark"]).
+export const STARTER_THEME_CSS = `/* Quire Custom Theme Starter
+ * Override Studio design tokens for light (:root) or dark (:root[data-theme='dark']).
+ * Hover, subtle tint, and focus tokens derive automatically in OKLCH from --q-accent
+ * (and --q-accent-fill in dark mode).
  */
 :root {
-  /* Accent & interactive ink */
+  /* Accent & interactive ink (Oxblood default) */
   --q-accent: #83291d;
-  --q-accent-fill: #83291d;
-  --q-accent-fill-hover: #6d2016;
-  /* --q-danger-fill: #9b1c13; */
+  /* --q-danger: #9b1c13; */
 
   /* Surfaces */
-  /* --q-bg-canvas: #f3efe7; */
-  /* --q-bg-workbench: #eae4d9; */
-  /* --q-bg-surface: #fbf9f4; */
+  /* --q-bg-chrome: #f3eee5; */
+  /* --q-bg-workbench: #e8e1d3; */
+  /* --q-bg-surface: #fffefb; */
 }
 
-[data-theme="dark"] {
+:root[data-theme='dark'] {
+  /* Dark mode uses a lighter ink accent and a deeper filled-control accent. */
   --q-accent: #f6a27e;
   --q-accent-fill: #ad4129;
-  --q-accent-fill-hover: #bc4b32;
+  /* --q-danger: #ff968c; */
   /* --q-danger-fill: #b42b22; */
+
+  /* Surfaces */
+  /* --q-bg-chrome: #1e1915; */
+  /* --q-bg-workbench: #15110e; */
+  /* --q-bg-surface: #2c251f; */
 }
 `;
 
 export function SettingsDialog() {
   const { t, tp, formatDate, locale, locales, setLocale } = useI18n();
-  const { preference, setPreference } = useTheme();
+  const { preference, resolved, setPreference, accent, setAccent } = useTheme();
   const {
     runtime,
     structure,
@@ -106,6 +114,8 @@ export function SettingsDialog() {
   const compileLimitLocked = isNative && !runtime?.capabilities.canOverrideCompileLimit;
   const effectiveCompileLimit = compileLimitLocked ? null : maxCompilePagesOverride;
   const currentVersion = runtime?.version ?? APP_VERSION;
+  const customHex = customAccentHex(accent);
+  const swatchCheckColor = resolved === 'dark' ? 'var(--q-bg-workbench)' : 'var(--q-ink-on-accent)';
   const mcpUrl = runtime?.localMcpUrl ?? 'http://127.0.0.1:7420/mcp';
   const codexCmd = `codex mcp add quire --url ${mcpUrl}`;
   const codexToml = `[mcp_servers.quire]\nurl = "${mcpUrl}"`;
@@ -262,18 +272,18 @@ export function SettingsDialog() {
         </QButton>
       }
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div className={styles.stack}>
         {/* Runtime Mode */}
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div className={styles.blockCardHeader}>
-            <strong>{t('settings.runtime')}</strong>
+        <section className={styles.section}>
+          <div className={studioStyles.blockCardHeader}>
+            <h3 className={studioStyles.optSectionTitle}>{t('settings.runtime')}</h3>
             <QBadge tone={isNative ? 'ok' : 'accent'}>
               {isNative ? t('settings.runtimeNative') : t('settings.runtimeBrowser')}
             </QBadge>
           </div>
           {!isNative && (
-            <div className={`${styles.banner} ${styles.bannerWarn}`}>
-              <span style={{ fontSize: 'var(--q-text-xs)' }}>{t('settings.browserDisclaimer')}</span>
+            <div className={`${studioStyles.banner} ${studioStyles.bannerWarn}`}>
+              <span className={styles.bannerText}>{t('settings.browserDisclaimer')}</span>
               <QButton
                 variant="primary"
                 size="xs"
@@ -292,9 +302,9 @@ export function SettingsDialog() {
         <QSeparator />
 
         {/* Appearance & Language */}
-        <section className={styles.formGrid}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.appearance')}</strong>
+        <section className={studioStyles.formGrid}>
+          <div className={styles.sectionTight}>
+            <h3 className={studioStyles.optSectionTitle}>{t('settings.appearance')}</h3>
             <div>
               <QSegmentedControl<ThemePreference>
                 value={preference}
@@ -308,10 +318,70 @@ export function SettingsDialog() {
                 onChange={setPreference}
               />
             </div>
+
+            <div className={styles.accentRow}>
+              <span className={studioStyles.optLabel}>{t('settings.accent')}</span>
+              <div
+                className={styles.swatchGroup}
+                role="radiogroup"
+                aria-label={t('settings.accent')}
+                data-testid="settings-accent-group"
+              >
+                {ACCENT_PRESETS.map((preset) => {
+                  const selected = accent === preset.id;
+                  const label = t(preset.labelKey);
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      aria-label={label}
+                      data-q-tip={label}
+                      data-testid={`settings-accent-${preset.id}`}
+                      className={`${styles.swatch} ${selected ? styles.swatchActive : ''}`}
+                      style={{ background: resolved === 'dark' ? preset.darkFill : preset.light }}
+                      onClick={() => setAccent(preset.id)}
+                    >
+                      {selected && <Check size={12} color={swatchCheckColor} aria-hidden="true" />}
+                    </button>
+                  );
+                })}
+                <label
+                  className={`${styles.customWell} ${customHex ? `${styles.customWellActive} ${styles.swatchActive}` : ''}`}
+                  data-q-tip={t('settings.accentCustomTip')}
+                >
+                  <input
+                    type="color"
+                    className={styles.customInput}
+                    value={customHex ?? (resolved === 'dark' ? ACCENT_PRESETS[0].darkFill : ACCENT_PRESETS[0].light)}
+                    aria-label={t('settings.accentCustom')}
+                    data-testid="settings-accent-custom"
+                    onChange={(e) => {
+                      const next = makeCustomAccent(e.target.value);
+                      if (next) setAccent(next);
+                    }}
+                  />
+                  {customHex ? (
+                    <Check size={12} color={swatchCheckColor} aria-hidden="true" />
+                  ) : (
+                    <Palette size={12} aria-hidden="true" />
+                  )}
+                </label>
+              </div>
+              {runtime?.customThemeCssPresent && (
+                <span
+                  className={studioStyles.optHint}
+                  data-testid="settings-accent-theme-override-hint"
+                >
+                  {t('settings.accentThemeOverrideHint')}
+                </span>
+              )}
+            </div>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.language')}</strong>
+          <div className={styles.sectionTight}>
+            <h3 className={studioStyles.optSectionTitle}>{t('settings.language')}</h3>
             <QSelect
               value={locale}
               ariaLabel={t('settings.language')}
@@ -325,8 +395,8 @@ export function SettingsDialog() {
         <QSeparator />
 
         {/* Memory & Performance tradeoff */}
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.memoryTitle')}</strong>
+        <section className={styles.section}>
+          <h3 className={studioStyles.optSectionTitle}>{t('settings.memoryTitle')}</h3>
           <div>
             <QSegmentedControl<MemoryProfile>
               value={memoryProfile}
@@ -356,7 +426,7 @@ export function SettingsDialog() {
             />
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBlockStart: 8 }}>
+          <div className={styles.fieldBlock}>
             <QSelect<string>
               label={t('settings.compileLimitTitle')}
               ariaLabel={t('settings.compileLimitTitle')}
@@ -383,10 +453,10 @@ export function SettingsDialog() {
             />
             {effectiveCompileLimit !== null && (
               <div
-                className={`${styles.banner} ${styles.bannerWarn}`}
+                className={`${studioStyles.banner} ${studioStyles.bannerWarn}`}
                 data-testid="settings-compile-limit-warning"
               >
-                <span style={{ fontSize: 'var(--q-text-xs)' }}>
+                <span className={styles.bannerText}>
                   {isNative
                     ? t('settings.compileLimitWarnNative')
                     : t('settings.compileLimitWarnWasm')}
@@ -400,24 +470,21 @@ export function SettingsDialog() {
         {isNative && (
           <>
             <QSeparator />
-            <section
-              style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
-              data-testid="settings-custom-theme"
-            >
-              <div className={styles.blockCardHeader}>
-                <div className={styles.ribbonRow}>
-                  <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.customTheme')}</strong>
+            <section className={styles.section} data-testid="settings-custom-theme">
+              <div className={studioStyles.blockCardHeader}>
+                <div className={studioStyles.ribbonRow}>
+                  <h3 className={studioStyles.optSectionTitle}>{t('settings.customTheme')}</h3>
                   <QBadge tone={runtime.customThemeCssPresent ? 'ok' : 'neutral'}>
                     {runtime.customThemeCssPresent ? t('settings.themeActive') : t('settings.themeDefault')}
                   </QBadge>
                 </div>
                 {canEditThemeCss && (
-                  <div className={styles.ribbonRow}>
+                  <div className={studioStyles.ribbonRow}>
                     <input
                       ref={themeFileInputRef}
                       type="file"
                       accept=".css,text/css"
-                      style={{ display: 'none' }}
+                      className={styles.hiddenInput}
                       data-testid="settings-theme-file-input"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
@@ -462,7 +529,7 @@ export function SettingsDialog() {
                   </div>
                 )}
               </div>
-              <span className={styles.optHint}>
+              <span className={studioStyles.optHint}>
                 {canEditThemeCss
                   ? runtime.customThemeCssPresent
                     ? t('settings.customThemePresent', {
@@ -481,13 +548,10 @@ export function SettingsDialog() {
         {isNative && (
           <>
             <QSeparator />
-            <section
-              style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
-              data-testid="settings-mcp-section"
-            >
-              <div className={styles.blockCardHeader}>
-                <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.mcpTitle')}</strong>
-                <div className={styles.ribbonRow}>
+            <section className={styles.section} data-testid="settings-mcp-section">
+              <div className={studioStyles.blockCardHeader}>
+                <h3 className={studioStyles.optSectionTitle}>{t('settings.mcpTitle')}</h3>
+                <div className={studioStyles.ribbonRow}>
                   <QButton
                     variant="ghost"
                     size="xs"
@@ -547,14 +611,14 @@ export function SettingsDialog() {
                   <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
                     {codexCmd}
                   </pre>
-                  <span className={styles.optHint}>{t('settings.mcpCodexTomlHint')}</span>
+                  <span className={studioStyles.optHint}>{t('settings.mcpCodexTomlHint')}</span>
                   <pre className={styles.codeBlock}>{codexToml}</pre>
                 </>
               )}
 
               {mcpProvider === 'antigravity' && (
                 <>
-                  <span className={styles.optHint}>
+                  <span className={studioStyles.optHint}>
                     {t('settings.mcpAntigravityHint')}
                   </span>
                   <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
@@ -581,13 +645,10 @@ export function SettingsDialog() {
         <QSeparator />
 
         {/* Diagnostics: copyable report for failed imports / compiles */}
-        <section
-          style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
-          data-testid="settings-diagnostics"
-        >
-          <div className={styles.blockCardHeader}>
-            <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.diagnostics')}</strong>
-            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+        <section className={styles.sectionTight} data-testid="settings-diagnostics">
+          <div className={studioStyles.blockCardHeader}>
+            <h3 className={studioStyles.optSectionTitle}>{t('settings.diagnostics')}</h3>
+            <div className={styles.actionsRow}>
               <QButton
                 variant="primary"
                 size="xs"
@@ -610,7 +671,7 @@ export function SettingsDialog() {
                 href={issuesUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                style={{ textDecoration: 'none' }}
+                className={styles.linkPlain}
               >
                 <QButton
                   variant="secondary"
@@ -623,11 +684,9 @@ export function SettingsDialog() {
               </a>
             </div>
           </div>
-          <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>
-            {t('settings.diagnosticsHint')}
-          </div>
+          <div className={styles.metaText}>{t('settings.diagnosticsHint')}</div>
 
-          <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>
+          <div className={styles.metaText}>
             {problemLog.length > 0
               ? tp('settings.diagnosticsCount', problemLog.length)
               : t('settings.diagnosticsEmpty')}
@@ -645,9 +704,7 @@ export function SettingsDialog() {
                   <strong>{p.message}</strong>
                   <details>
                     <summary>{t('settings.diagnosticsEngineText')}</summary>
-                    <pre className={styles.codeBlock} style={{ whiteSpace: 'pre-wrap' }}>
-                      {p.raw}
-                    </pre>
+                    <pre className={`${styles.codeBlock} ${styles.codeBlockWrap}`}>{p.raw}</pre>
                   </details>
                 </div>
               ))}
@@ -669,11 +726,11 @@ export function SettingsDialog() {
         <QSeparator />
 
         {/* Version & Explicit Check for Updates */}
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div className={styles.blockCardHeader}>
+        <section className={styles.section}>
+          <div className={studioStyles.blockCardHeader}>
             <div>
-              <strong style={{ fontSize: 'var(--q-text-sm)' }}>{t('settings.versionTitle')}</strong>
-              <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>
+              <h3 className={studioStyles.optSectionTitle}>{t('settings.versionTitle')}</h3>
+              <div className={styles.metaText}>
                 {t('settings.currentVersion', { version: currentVersion })} · {t('settings.noPhoneHome')}
               </div>
             </div>
@@ -690,14 +747,17 @@ export function SettingsDialog() {
           </div>
 
           {updateState.kind === 'up_to_date' && (
-            <div className={styles.diagRow} data-testid="settings-update-result">
+            <div className={studioStyles.diagRow} data-testid="settings-update-result">
               <span>{t('settings.upToDateShort')}</span>
               <QBadge tone="ok">{updateState.latest}</QBadge>
             </div>
           )}
 
           {updateState.kind === 'available' && (
-            <div className={`${styles.banner} ${styles.bannerWarn}`} data-testid="settings-update-result">
+            <div
+              className={`${studioStyles.banner} ${studioStyles.bannerWarn}`}
+              data-testid="settings-update-result"
+            >
               <span>
                 {isNative
                   ? t('settings.updateAvailable', {
@@ -722,8 +782,8 @@ export function SettingsDialog() {
           )}
 
           {updateState.kind === 'error' && (
-            <div className={styles.diagRow} data-testid="settings-update-result">
-              <span style={{ color: 'var(--q-danger)' }}>
+            <div className={studioStyles.diagRow} data-testid="settings-update-result">
+              <span className={styles.errorText}>
                 {t('settings.updateError', { error: updateState.message })}
               </span>
             </div>

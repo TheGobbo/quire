@@ -6,8 +6,91 @@ const tokensCss = readFileSync(new URL('../styles/tokens.css', import.meta.url),
 
 type Rgba = [number, number, number, number];
 
-function parseTokenColor(value: string): Rgba {
+function srgbByteToLin(c: number): number {
+  const s = c / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+function linToSrgbByte(c: number): number {
+  const clamped = Math.max(0, Math.min(1, c));
+  return (clamped <= 0.0031308 ? clamped * 12.92 : 1.055 * clamped ** (1 / 2.4) - 0.055) * 255;
+}
+
+function rgbaToOklch([r, g, b, a]: Rgba): [number, number, number, number] {
+  const lr = srgbByteToLin(r);
+  const lg = srgbByteToLin(g);
+  const lb = srgbByteToLin(b);
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+  const A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  const B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  const C = Math.hypot(A, B);
+  const H = C < 1e-6 ? Number.NaN : ((Math.atan2(B, A) * 180) / Math.PI + 360) % 360;
+  return [L, C, H, a];
+}
+
+function oklchToRgba(L: number, C: number, Hdeg: number, a: number): Rgba {
+  const h = Number.isNaN(Hdeg) ? 0 : (Hdeg * Math.PI) / 180;
+  const A = C * Math.cos(h);
+  const B = C * Math.sin(h);
+  const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3;
+  const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
+  const s = (L - 0.0894841775 * A - 1.291485548 * B) ** 3;
+  const lr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+  const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+  const lb = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
+  return [linToSrgbByte(lr), linToSrgbByte(lg), linToSrgbByte(lb), Math.max(0, Math.min(1, a))];
+}
+
+function mixOklch(c1: Rgba, p1: number, c2: Rgba): Rgba {
+  const p2 = 1 - p1;
+  if (c2[3] === 0) return [c1[0], c1[1], c1[2], c1[3] * p1];
+  if (c1[3] === 0) return [c2[0], c2[1], c2[2], c2[3] * p2];
+  const [L1, C1, H1, a1] = rgbaToOklch(c1);
+  const [L2, C2, H2, a2] = rgbaToOklch(c2);
+  const alpha = a1 * p1 + a2 * p2;
+  const L = L1 * p1 + L2 * p2;
+  const C = C1 * p1 + C2 * p2;
+  let H: number;
+  if (Number.isNaN(H1) && Number.isNaN(H2)) {
+    H = 0;
+  } else if (Number.isNaN(H1)) {
+    H = H2;
+  } else if (Number.isNaN(H2)) {
+    H = H1;
+  } else {
+    let diff = H2 - H1;
+    if (diff > 180) diff -= 360;
+    if (diff < -180) diff += 360;
+    H = (H1 + diff * p2 + 360) % 360;
+  }
+  return oklchToRgba(L, C, H, alpha);
+}
+
+function resolveTokenColor(value: string, tokens: Record<string, string>, depth = 0): Rgba {
+  if (depth > 10) throw new Error(`Cyclic token reference: ${value}`);
   const trimmed = value.trim();
+  if (trimmed === 'transparent') return [0, 0, 0, 0];
+  if (trimmed === 'black') return [0, 0, 0, 1];
+  if (trimmed === 'white') return [255, 255, 255, 1];
+
+  const varMatch = /^var\(\s*(--q-[a-z0-9-]+)(?:\s*,\s*([^)]+))?\s*\)$/.exec(trimmed);
+  if (varMatch) {
+    const target = tokens[varMatch[1]] ?? varMatch[2];
+    if (!target) throw new Error(`Missing token ${varMatch[1]}`);
+    return resolveTokenColor(target, tokens, depth + 1);
+  }
+
+  const mixMatch = /^color-mix\(\s*in\s+oklch\s*,\s*(.+)\s+([0-9.]+)%\s*,\s*([^,]+)\s*\)$/.exec(trimmed);
+  if (mixMatch) {
+    const c1 = resolveTokenColor(mixMatch[1], tokens, depth + 1);
+    const p1 = Number(mixMatch[2]) / 100;
+    const c2 = resolveTokenColor(mixMatch[3], tokens, depth + 1);
+    return mixOklch(c1, p1, c2);
+  }
+
   const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(trimmed);
   if (hex) {
     const digits = hex[1];
@@ -80,11 +163,21 @@ describe('contrast math', () => {
     expect(contrastRatio([0x77, 0x77, 0x77, 1], [255, 255, 255, 1])).toBeLessThan(4.5);
   });
 
-  it('reads both computed-style color syntaxes and rejects other color spaces', () => {
+  it('reads sRGB, oklch, oklab, and color(srgb) syntaxes and rejects unsupported color spaces', () => {
     expect(parseCssColor('rgb(34, 29, 24)')).toEqual([34, 29, 24, 1]);
     expect(parseCssColor('rgba(24, 21, 18, 0.45)')).toEqual([24, 21, 18, 0.45]);
     expect(parseCssColor('rgb(34 29 24 / 0.5)')).toEqual([34, 29, 24, 0.5]);
-    expect(parseCssColor('oklch(0.5 0.1 30)')).toBeNull();
+    const oklch = parseCssColor('oklch(0.5 0.1 30 / 0.25)');
+    expect(oklch).not.toBeNull();
+    expect(oklch![3]).toBeCloseTo(0.25, 4);
+    const oklab = parseCssColor('oklab(0.5 0.08 0.04 / 0.5)');
+    expect(oklab).not.toBeNull();
+    expect(oklab![3]).toBeCloseTo(0.5, 4);
+    const srgb = parseCssColor('color(srgb 0.5 0.2 0.1 / 0.4)');
+    expect(srgb).not.toBeNull();
+    expect(srgb![0]).toBeCloseTo(127.5, 2);
+    expect(srgb![3]).toBeCloseTo(0.4, 4);
+    expect(parseCssColor('lab(50 20 -10)')).toBeNull();
   });
 
   it('composites a translucent layer onto an opaque one', () => {
@@ -118,16 +211,21 @@ describe('finding helpers', () => {
 });
 
 describe('semantic token contrast invariants (WCAG AA >= 4.5:1)', () => {
+  const lightTokens = parseThemeTokens(tokensCss, /^:root\s*\{([\s\S]*?)\n\}/m);
+  const darkTokens = {
+    ...lightTokens,
+    ...parseThemeTokens(tokensCss, /^:root\[data-theme='dark'\]\s*\{([\s\S]*?)\n\}/m),
+  };
   const themes = [
-    ['light', parseThemeTokens(tokensCss, /:root,\s*:root\[data-theme='light'\]\s*\{([\s\S]*?)\n\}/)],
-    ['dark', parseThemeTokens(tokensCss, /:root\[data-theme='dark'\]\s*\{([\s\S]*?)\n\}/)],
+    ['light', lightTokens],
+    ['dark', darkTokens],
   ] as const;
 
   for (const [themeName, tokens] of themes) {
     const color = (name: string): Rgba => {
       const raw = tokens[name];
       expect(raw, `${themeName}: missing token ${name}`).toBeDefined();
-      return parseTokenColor(raw);
+      return resolveTokenColor(raw, tokens);
     };
 
     it(`${themeName} ink tokens clear 4.5:1 on every opaque surface and selected accent-tinted row`, () => {

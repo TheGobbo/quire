@@ -15,7 +15,8 @@ import { useI18n } from '@/i18n';
 import { collectLeafIds, findNodeSummary } from '@/state/structureTree';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QSegmentedControl } from '@/ui';
-import styles from '@/components/studio.module.css';
+import studioStyles from '@/components/studio.module.css';
+import styles from './SpreadView.module.css';
 import {
   type FitZoomState,
   STAGE_PAD,
@@ -195,7 +196,7 @@ function SpreadBook({
   };
 
   return (
-    <div className={styles.spreadStage} data-testid={testId} ref={setStageEl} onScroll={onStageScroll}>
+    <div className={studioStyles.spreadStage} data-testid={testId} ref={setStageEl} onScroll={onStageScroll}>
       {spread && scale > 0 && (
         <div className={styles.spreadBook}>
           <div
@@ -234,7 +235,7 @@ function SpreadIndicator({
   const { t } = useI18n();
   const spread = spreadFor(page, numPages, dir);
   if (!spread) {
-    return <span className={styles.pageIndicator}>—</span>;
+    return <span className={studioStyles.pageIndicator}>—</span>;
   }
   const start = visibleMin !== undefined ? Math.max(spread.start, visibleMin) : spread.start;
   const end = visibleMax !== undefined ? Math.min(spread.end, visibleMax) : spread.end;
@@ -243,7 +244,7 @@ function SpreadIndicator({
   const total = estimated ? t('canvas.totalEst', { total: numPages }) : numPages;
   return (
     <span
-      className={styles.pageIndicator}
+      className={studioStyles.pageIndicator}
       data-testid="spread-indicator"
       data-q-tip={t('canvas.spreadOf', {
         index: spreadIndex(page, numPages),
@@ -355,15 +356,8 @@ function TestPrintDialog({
     >
       <div className={styles.testPrintChoices}>
         {choices.length > 1 && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
-            }}
-          >
-            <span className={styles.optLabel}>{t('canvas.testPrintPickPage')}</span>
+          <div className={styles.testPrintPickerRow}>
+            <span className={studioStyles.optLabel}>{t('canvas.testPrintPickPage')}</span>
             <QSegmentedControl<string>
               value={String(activePage)}
               ariaLabel={t('canvas.testPrintPickPage')}
@@ -378,9 +372,9 @@ function TestPrintDialog({
           </div>
         )}
 
-        <div className={styles.blockCard}>
-          <strong>{t('canvas.testPrintSingleTitle')}</strong>
-          <p className={styles.optHint} style={{ margin: '4px 0 10px' }}>
+        <div className={studioStyles.blockCard}>
+          <h3 className={studioStyles.optSectionTitle}>{t('canvas.testPrintSingleTitle')}</h3>
+          <p className={`${studioStyles.optHint} ${styles.testPrintCardHint}`}>
             {t('canvas.testPrintSingleHint')}
           </p>
           <QButton
@@ -397,9 +391,11 @@ function TestPrintDialog({
           </QButton>
         </div>
 
-        <div className={styles.blockCard}>
-          <strong>{t('canvas.testPrintSheetTitle', { sheet: sheetDesc })}</strong>
-          <p className={styles.optHint} style={{ margin: '4px 0 10px' }}>
+        <div className={studioStyles.blockCard}>
+          <h3 className={studioStyles.optSectionTitle}>
+            {t('canvas.testPrintSheetTitle', { sheet: sheetDesc })}
+          </h3>
+          <p className={`${studioStyles.optHint} ${styles.testPrintCardHint}`}>
             {t('canvas.testPrintSheetHint')}
           </p>
           <QButton
@@ -453,10 +449,10 @@ export function SpreadView() {
 
   if (error) {
     return (
-      <div className={styles.canvasStage} data-testid="spread-pdf-error">
-        <div className={styles.emptyCard}>
-          <h2 className={styles.emptyCardTitle}>{t('canvas.pdfViewerFailed')}</h2>
-          <p className={styles.emptyCardBody}>{error}</p>
+      <div className={studioStyles.canvasStage} data-testid="spread-pdf-error">
+        <div className={studioStyles.emptyCard}>
+          <h2 className={studioStyles.emptyCardTitle}>{t('canvas.pdfViewerFailed')}</h2>
+          <p className={studioStyles.emptyCardBody}>{error}</p>
         </div>
       </div>
     );
@@ -510,7 +506,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
   usePageTurnKeys(true, dir, goPrev, goNext);
 
   return (
-    <div className={styles.stageMeasure}>
+    <div className={studioStyles.stageMeasure}>
       <SpreadBook
         testId="spread-stage"
         measureRef={measureRef}
@@ -749,14 +745,14 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     dismissedExcludedNodeId !== chapterPreview.node_id;
 
   return (
-    <div className={styles.stageMeasure}>
+    <div className={studioStyles.stageMeasure}>
       {showExcludedBanner && chapterPreview && (
         <div
-          className={`${styles.banner} ${styles.bannerWarn} ${styles.inlineBanner}`}
+          className={`${studioStyles.banner} ${studioStyles.bannerWarn} ${studioStyles.inlineBanner}`}
           data-testid="excluded-chapter-banner"
         >
           <span>{t('canvas.excludedBanner', { title: chapterPreview.title })}</span>
-          <div className={styles.ribbonRow}>
+          <div className={studioStyles.ribbonRow}>
             <QButton
               variant="secondary"
               size="xs"
@@ -778,13 +774,13 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
       )}
       {isContainerDividerPreview && selectedSummary && (
         <div
-          className={`${styles.banner} ${styles.inlineBanner}`}
+          className={`${studioStyles.banner} ${studioStyles.inlineBanner}`}
           data-testid="divider-preview-banner"
         >
           <span>
             <strong>{selectedSummary.title}</strong> · {t('canvas.dividerPreview')}
           </span>
-          <div className={styles.ribbonRow}>
+          <div className={studioStyles.ribbonRow}>
             <QButton
               variant="secondary"
               size="xs"
@@ -909,7 +905,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           )}
         />
       ) : (
-        <div className={styles.canvasStage} data-testid="svg-preview-stage">
+        <div className={studioStyles.canvasStage} data-testid="svg-preview-stage">
           <p className={styles.emptyNote}>{t('canvas.previewEmpty')}</p>
         </div>
       )}

@@ -25,7 +25,7 @@
     <meta name="twitter:description" data-i18n-attr="content:meta.twitterDescription" />
     <meta name="twitter:image" content="https://quire.magician.party/og-image.png" />
     <meta name="theme-color" content="#f3eee5" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#1a1613" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#1e1915" media="(prefers-color-scheme: dark)" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
@@ -144,17 +144,20 @@
          resolves by color-scheme. */
       :root {
         color-scheme: light dark;
-        --ground: light-dark(#f3eee5, #1a1613);
-        --bench: light-dark(#e8e1d3, #100d0b);
-        --paper: light-dark(#fffdf8, #ebe4d5);
+        --ground: light-dark(#f3eee5, #1e1915);
+        --bench: light-dark(#e8e1d3, #15110e);
+        --paper: light-dark(#fffdf8, #fbf8f1);
         --ink: light-dark(#221d18, #f1ebe1);
         --ink-2: light-dark(#4a4239, #d4cabd);
         --ink-3: light-dark(#61584d, #b7ab9b);
-        --rule: light-dark(#d8cfbf, #362e27);
-        --rule-strong: light-dark(#b9ad99, #55493d);
+        --rule: light-dark(#ddd4c4, #3a3129);
+        --rule-strong: light-dark(#c2b6a3, #55493d);
         --accent: light-dark(#83291d, #f6a27e);
         --accent-fill: light-dark(#83291d, #ad4129);
-        --accent-fill-hover: light-dark(#6d2016, #bc4b32);
+        --accent-fill-hover: light-dark(
+          color-mix(in oklch, #83291d 86%, black),
+          color-mix(in oklch, #ad4129 93%, white)
+        );
         --on-accent: light-dark(#fffdf8, #fffaf3);
         --shot-shadow:
           0 1px 2px light-dark(rgba(40, 30, 18, 0.1), rgba(0, 0, 0, 0.45)),
@@ -800,7 +803,7 @@
         inset: 0;
         display: grid;
         place-items: center;
-        border: 1px solid var(--fold-rule, #cfc5b3);
+        border: 1px solid var(--fold-rule, #c9bfb0);
         background: var(--fold-paper, #fffdf8);
         color: var(--fold-ink, #221d18);
         font: 400 calc(var(--pw) * 0.36) / 1 var(--serif, 'Liberation Serif', serif);
@@ -826,7 +829,7 @@
         transform: rotateY(180deg);
       }
       .fold b.first {
-        color: var(--fold-accent, #8f2f22);
+        color: var(--fold-accent, #83291d);
       }
       .fold-thread {
         position: absolute;
@@ -836,7 +839,7 @@
         height: 22%;
         background: repeating-linear-gradient(
           to bottom,
-          var(--fold-accent, #8f2f22) 0 16%,
+          var(--fold-accent, #83291d) 0 16%,
           transparent 16% 42%
         );
         opacity: 0;

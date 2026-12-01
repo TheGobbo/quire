@@ -65,7 +65,7 @@ function PageArtworkPreview({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          boxShadow: '0 6px 16px rgba(0, 0, 0, 0.22)',
+          boxShadow: 'var(--q-shadow-paper)',
         }}
       >
         {url ? (
@@ -193,7 +193,7 @@ function PageDesignTextForm({
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div className={styles.blockCardHeader}>
-          <span className={styles.optSectionTitle}>{t('pageDesign.titleHeading')}</span>
+          <h3 className={styles.optSectionTitle}>{t('pageDesign.titleHeading')}</h3>
           <QSwitch
             label={t('pageDesign.includeTitle')}
             title={t('pageDesign.includeTitleTip')}
@@ -249,7 +249,7 @@ function PageDesignTextForm({
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div className={styles.blockCardHeader}>
-          <span className={styles.optSectionTitle}>{t('pageDesign.dividerHeading')}</span>
+          <h3 className={styles.optSectionTitle}>{t('pageDesign.dividerHeading')}</h3>
           <QBadge tone="neutral">
             <BookOpen size={11} aria-hidden="true" /> {t('pageDesign.dividerRecto')}
           </QBadge>
@@ -280,7 +280,7 @@ function PageDesignTextForm({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div className={styles.blockCardHeader}>
-        <span className={styles.optSectionTitle}>{t('pageDesign.endHeading')}</span>
+        <h3 className={styles.optSectionTitle}>{t('pageDesign.endHeading')}</h3>
         <QSwitch
           label={t('pageDesign.includeEnd')}
           title={t('pageDesign.includeEndTip')}
@@ -574,10 +574,10 @@ export function PageDesignDialog() {
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div className={styles.blockCardHeader}>
-            <span className={styles.optSectionTitle}>
-              <ImageIcon size={13} aria-hidden="true" />
+            <h3 className={styles.optSectionTitle}>
+              <ImageIcon size={14} aria-hidden="true" />
               {t('pageDesign.artworkHeading')}
-            </span>
+            </h3>
             <input
               ref={fileInputRef}
               type="file"

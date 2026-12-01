@@ -1,0 +1,301 @@
+/* Left Navigation Pane: chapter tree, physical book folders, and volume cards */
+.leftPane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--q-bg-chrome);
+  min-width: 0;
+  container: left-pane / inline-size;
+}
+
+.leftPaneHeader {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding-block: 8px;
+  padding-inline: 10px;
+  border-block-end: 1px solid var(--q-border-subtle);
+}
+
+.leftPaneHeader [data-q-slot='segmented-control'],
+.leftPaneHeader > div {
+  width: 100%;
+}
+
+.leftPaneHeader [role='radio'] {
+  flex: 1;
+  justify-content: center;
+}
+
+.leftPaneScroll {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.nodeMeta {
+  font-size: var(--q-text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--q-ink-muted);
+  flex-shrink: 0;
+}
+
+.volumeList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+}
+
+.volumeCard {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--q-radius-md);
+  border: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface);
+  cursor: pointer;
+  text-align: start;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.volumeCard:hover {
+  border-color: var(--q-border-strong);
+}
+
+.volumeCardActive {
+  border-color: var(--q-accent);
+  background: var(--q-accent-subtle);
+}
+
+.volumeCardTitle {
+  font-size: var(--q-text-md);
+  font-weight: 600;
+  color: var(--q-ink-primary);
+}
+
+.volumeCardSub {
+  font-size: var(--q-text-sm);
+  color: var(--q-ink-secondary);
+}
+
+.volumeCardMetrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-block-start: 2px;
+  font-family: var(--q-font-mono);
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+}
+
+/* Physical Book folders (a view over volumes; never printed) & print exclusion toggle. */
+.bookFolders {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 0;
+}
+
+.bookFolder {
+  display: flex;
+  flex-direction: column;
+}
+
+.bookFolderHead {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline: 6px;
+  min-height: var(--q-tree-row-h);
+  border-radius: var(--q-radius-sm);
+  color: var(--q-ink-secondary);
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.bookFolderHead:hover {
+  background: var(--q-bg-hover);
+  color: var(--q-ink-primary);
+}
+
+.bookFolderHeadActive {
+  background: var(--q-accent-subtle);
+  color: var(--q-accent);
+  box-shadow: inset 3px 0 0 var(--q-accent);
+}
+
+.bookFolderChevron,
+.bookFolderSelect {
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.bookFolderChevron {
+  justify-content: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  margin-inline-start: 4px;
+  padding: 0;
+  border-radius: var(--q-radius-xs);
+  color: var(--q-ink-muted);
+}
+
+.bookFolderChevron:hover {
+  color: var(--q-ink-primary);
+}
+
+.bookFolderChevron svg,
+.bookFolderChevronIcon svg {
+  transition: transform 120ms ease;
+}
+
+.bookFolderChevron[aria-expanded='true'] svg,
+.bookFolderSelect[aria-expanded='true'] .bookFolderChevronIcon svg {
+  transform: rotate(90deg);
+}
+
+.bookFolderChevronIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  color: var(--q-ink-muted);
+}
+
+.bookFolderSelect {
+  flex: 1;
+  min-width: 0;
+  gap: 7px;
+  min-height: var(--q-tree-row-h);
+  padding-block: 3px;
+  padding-inline: 4px 10px;
+  border-radius: var(--q-radius-sm);
+  font-size: var(--q-text-sm);
+  font-weight: 650;
+  text-align: start;
+}
+
+.bookFolderChevron:focus-visible,
+.bookFolderSelect:focus-visible {
+  outline: 2px solid var(--q-accent);
+  outline-offset: -2px;
+}
+
+.bookFolderTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bookFolderSub {
+  font-weight: 450;
+  color: var(--q-ink-secondary);
+}
+
+.bookFolderHeadActive .bookFolderSub {
+  color: inherit;
+}
+
+.bookFolderBody > [data-q-slot='tree'] {
+  padding-block: 2px 6px;
+  padding-inline: 18px 8px;
+}
+
+.bookFolderNote {
+  padding: 4px 8px 8px 44px;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
+}
+
+.treeLeafIcon {
+  display: inline-flex;
+}
+
+/* Use muted ink rather than opacity fade so excluded icons keep WCAG contrast. */
+.treeLeafIconExcluded {
+  color: var(--q-ink-muted);
+}
+
+/* Strike rather than fading so excluded word counts keep WCAG AA contrast. */
+.nodeMetaExcluded {
+  text-decoration: line-through;
+}
+
+.treeTrailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.treeExcludedTag {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* A narrow pane keeps chapter titles readable: the word count goes first, then the
+   "Excluded" badge, whose state the eye-off toggle still shows (the badge stays for screen readers). */
+@container left-pane (max-width: 230px) {
+  .treeWords {
+    display: none;
+  }
+}
+
+@container left-pane (max-width: 200px) {
+  .treeExcludedTag {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+.treeContTag {
+  font-size: var(--q-text-xs);
+  font-weight: 450;
+  color: var(--q-ink-muted);
+  white-space: nowrap;
+}
+
+.treeLoadMore {
+  padding: 8px;
+}
+
+.treeExcludeBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--q-radius-xs);
+  background: transparent;
+  color: var(--q-ink-muted);
+  cursor: pointer;
+  opacity: 0.45;
+  transition: opacity 110ms ease, background-color 110ms ease, color 110ms ease;
+}
+
+.treeExcludeBtn:hover,
+.treeExcludeBtn:focus-visible {
+  opacity: 1;
+  background: var(--q-bg-hover);
+  color: var(--q-ink-primary);
+}
+
+.treeExcludeBtnActive {
+  opacity: 0.95;
+  color: var(--q-warn);
+}

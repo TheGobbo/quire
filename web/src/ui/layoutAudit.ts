@@ -87,13 +87,101 @@ const BAR_AREAS = [
 const FOLD_CONTROL_QUERY =
   'button, input, select, textarea, [role="button"], [role="switch"], [role="checkbox"], [role="tab"]';
 
-/** Parses the `rgb()`/`rgba()` form `getComputedStyle` returns for sRGB colors; other spaces give `null`. */
+function linToSrgbByte(c: number): number {
+  const clamped = Math.max(0, Math.min(1, c));
+  return (clamped <= 0.0031308 ? clamped * 12.92 : 1.055 * clamped ** (1 / 2.4) - 0.055) * 255;
+}
+
+function parseCssNumber(raw: string, pctScale = 1): number | null {
+  const s = raw.trim();
+  if (s === 'none') return 0;
+  if (s.endsWith('%')) {
+    const n = Number(s.slice(0, -1));
+    return Number.isFinite(n) ? (n / 100) * pctScale : null;
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+function oklabToRgba(L: number, A: number, B: number, a: number): Rgba {
+  const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3;
+  const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
+  const s = (L - 0.0894841775 * A - 1.291485548 * B) ** 3;
+  const lr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+  const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+  const lb = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
+  return [linToSrgbByte(lr), linToSrgbByte(lg), linToSrgbByte(lb), Math.max(0, Math.min(1, a))];
+}
+
+function oklchToRgba(L: number, C: number, Hdeg: number, a: number): Rgba {
+  const rad = (Hdeg * Math.PI) / 180;
+  return oklabToRgba(L, C * Math.cos(rad), C * Math.sin(rad), a);
+}
+
+/**
+ * Parses `rgb()`/`rgba()`, `oklch()`, `oklab()`, and `color(srgb ...)` strings that
+ * `getComputedStyle` returns for sRGB and OKLCH-derived tokens; other spaces give `null`.
+ */
 export function parseCssColor(value: string): Rgba | null {
-  const m = /^rgba?\(([^)]+)\)$/.exec(value.trim());
-  if (!m) return null;
-  const parts = m[1].split(/[\s,/]+/).filter(Boolean).map(Number);
-  if (parts.length < 3 || parts.some((n) => !Number.isFinite(n))) return null;
-  return [parts[0], parts[1], parts[2], parts[3] ?? 1];
+  const trimmed = value.trim();
+  const rgbMatch = /^rgba?\(([^)]+)\)$/.exec(trimmed);
+  if (rgbMatch) {
+    const parts = rgbMatch[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+    if (parts.length < 3 || parts.some((n) => !Number.isFinite(n))) return null;
+    return [parts[0], parts[1], parts[2], parts[3] ?? 1];
+  }
+  const oklchMatch = /^oklch\(([^)]+)\)$/.exec(trimmed);
+  if (oklchMatch) {
+    const [coordsRaw, alphaRaw] = oklchMatch[1].split('/');
+    const coords = coordsRaw.trim().split(/\s+/).filter(Boolean);
+    if (coords.length !== 3) return null;
+    const L = parseCssNumber(coords[0], 1);
+    const C = parseCssNumber(coords[1], 0.4);
+    const hRaw = coords[2].trim();
+    const H =
+      hRaw === 'none'
+        ? 0
+        : hRaw.endsWith('deg')
+          ? Number(hRaw.slice(0, -3))
+          : hRaw.endsWith('rad')
+            ? (Number(hRaw.slice(0, -3)) * 180) / Math.PI
+            : hRaw.endsWith('turn')
+              ? Number(hRaw.slice(0, -4)) * 360
+              : Number(hRaw);
+    const a = alphaRaw !== undefined ? parseCssNumber(alphaRaw, 1) : 1;
+    if (L === null || C === null || !Number.isFinite(H) || a === null) return null;
+    return oklchToRgba(L, C, H, a);
+  }
+  const oklabMatch = /^oklab\(([^)]+)\)$/.exec(trimmed);
+  if (oklabMatch) {
+    const [coordsRaw, alphaRaw] = oklabMatch[1].split('/');
+    const coords = coordsRaw.trim().split(/\s+/).filter(Boolean);
+    if (coords.length !== 3) return null;
+    const L = parseCssNumber(coords[0], 1);
+    const A = parseCssNumber(coords[1], 0.4);
+    const B = parseCssNumber(coords[2], 0.4);
+    const a = alphaRaw !== undefined ? parseCssNumber(alphaRaw, 1) : 1;
+    if (L === null || A === null || B === null || a === null) return null;
+    return oklabToRgba(L, A, B, a);
+  }
+  const srgbMatch = /^color\(srgb\s+([^)]+)\)$/.exec(trimmed);
+  if (srgbMatch) {
+    const [coordsRaw, alphaRaw] = srgbMatch[1].split('/');
+    const coords = coordsRaw.trim().split(/\s+/).filter(Boolean);
+    if (coords.length !== 3) return null;
+    const r = parseCssNumber(coords[0], 1);
+    const g = parseCssNumber(coords[1], 1);
+    const b = parseCssNumber(coords[2], 1);
+    const a = alphaRaw !== undefined ? parseCssNumber(alphaRaw, 1) : 1;
+    if (r === null || g === null || b === null || a === null) return null;
+    return [
+      Math.max(0, Math.min(1, r)) * 255,
+      Math.max(0, Math.min(1, g)) * 255,
+      Math.max(0, Math.min(1, b)) * 255,
+      Math.max(0, Math.min(1, a)),
+    ];
+  }
+  return null;
 }
 
 /** Paints `top` over an opaque `bottom`. */

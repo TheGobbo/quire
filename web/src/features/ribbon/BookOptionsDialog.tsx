@@ -9,7 +9,8 @@ import type {
   TocConfig,
   TocStyle,
 } from '@/client/types';
-import styles from '@/components/studio.module.css';
+import studioStyles from '@/components/studio.module.css';
+import styles from './OptionsDialog.module.css';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QDialog, QInput, QNumberInput, QSelect, QSwitch, useRevealScroll } from '@/ui';
@@ -63,7 +64,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
       size="xl"
       testId="typeset-craft-dialog"
       footer={({ requestClose }) => (
-        <div className={styles.dialogFooterSpread}>
+        <div className={studioStyles.dialogFooterSpread}>
           <QButton
             variant="ghost"
             size="sm"
@@ -111,8 +112,10 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
         <div className={styles.bookOptLayout}>
           <div className={styles.bookOptControls}>
             <div className={styles.bookOptSection}>
-              <div className={styles.optSectionTitle}>{t('bookOpt.sectionLayout')}</div>
-              <div className={styles.formGrid}>
+              <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
+                {t('bookOpt.sectionLayout')}
+              </h3>
+              <div className={studioStyles.formGrid}>
                 <QSelect<ChapterStart>
                   label={t('typeset.chapterStart')}
                   title={t('bookOpt.chapterStartHint')}
@@ -224,8 +227,10 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
             </div>
 
             <div className={styles.bookOptSection}>
-              <div className={styles.optSectionTitle}>{t('bookOpt.sectionDropCaps')}</div>
-              <div className={styles.formGrid} style={{ alignItems: 'flex-start' }}>
+              <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
+                {t('bookOpt.sectionDropCaps')}
+              </h3>
+              <div className={studioStyles.formGrid} style={{ alignItems: 'flex-start' }}>
                 <QSelect<'none' | 'typographic' | 'woodcut'>
                   label={t('typeset.dropCap')}
                   title={t('bookOpt.dropCapHint')}
@@ -272,7 +277,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                 />
 
                 {layout.drop_cap.mode !== 'none' && (
-                  <div className={styles.formRow} style={{ alignItems: 'flex-start' }}>
+                  <div className={studioStyles.formRow} style={{ alignItems: 'flex-start' }}>
                     <QNumberInput
                       label={t('bookOpt.dropCapLines')}
                       title={t('bookOpt.dropCapLinesHint')}
@@ -334,7 +339,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                 />
               )}
 
-              <div className={styles.formGrid} style={{ alignItems: 'flex-start' }}>
+              <div className={studioStyles.formGrid} style={{ alignItems: 'flex-start' }}>
                 {localAssets && localAssets.ornaments.length > 0 && (
                   <QSelect
                     label={t('bookOpt.sceneBreakOrnament')}
@@ -400,8 +405,10 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
             </div>
 
             <div className={styles.bookOptSection}>
-              <div className={styles.optSectionTitle}>{t('bookOpt.sectionChrome')}</div>
-              <div className={styles.formRow}>
+              <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
+                {t('bookOpt.sectionChrome')}
+              </h3>
+              <div className={studioStyles.formRow}>
                 <QSwitch
                   label={t('typeset.runningHeaders')}
                   title={t('bookOpt.headersHint')}
@@ -448,7 +455,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
               </div>
 
               {toc.enabled && (
-                <div ref={tocFieldsRef} className={styles.formGrid}>
+                <div ref={tocFieldsRef} className={studioStyles.formGrid}>
                   <QInput
                     label={t('typeset.tocTitle')}
                     title={t('bookOpt.tocTitleHint')}

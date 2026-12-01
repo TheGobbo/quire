@@ -141,4 +141,96 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     await page.getByTestId('download-back-studio').click();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
   });
+
+  test('switches bookcloth accent presets and custom color, derives tokens in Light and Dark, and persists across reload', async ({
+    page,
+  }) => {
+    const readAccentColors = () =>
+      page.evaluate(() => {
+        const probe = document.createElement('div');
+        probe.style.color = 'var(--q-accent)';
+        probe.style.backgroundColor = 'var(--q-accent-subtle)';
+        probe.style.borderColor = 'var(--q-accent-fill)';
+        document.body.appendChild(probe);
+        const cs = getComputedStyle(probe);
+        const out = {
+          theme: document.documentElement.dataset.theme ?? null,
+          accentAttr: document.documentElement.dataset.accent ?? null,
+          customVar: document.documentElement.style.getPropertyValue('--q-accent-custom').trim(),
+          stored: window.localStorage.getItem('quire.accent'),
+          accent: cs.color,
+          subtle: cs.backgroundColor,
+          fill: cs.borderColor,
+        };
+        probe.remove();
+        return out;
+      });
+
+    await page.goto('/studio');
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+
+    // Start in explicit Light mode with default Oxblood accent.
+    await page.getByTestId('btn-settings').click();
+    const settingsDialog = page.getByTestId('settings-dialog');
+    await expect(settingsDialog).toBeVisible();
+    await page.getByTestId('settings-theme-control').getByRole('radio', { name: 'Light' }).click();
+
+    const oxbloodLight = await readAccentColors();
+    expect(oxbloodLight.accentAttr).toBeNull();
+
+    // Switch to Forest preset and verify computed --q-accent and --q-accent-subtle update.
+    await page.getByTestId('settings-accent-forest').click();
+    const forestLight = await readAccentColors();
+    expect(forestLight.accentAttr).toBe('forest');
+    expect(forestLight.stored).toBe('forest');
+    expect(forestLight.accent).not.toBe(oxbloodLight.accent);
+    expect(forestLight.subtle).not.toBe(oxbloodLight.subtle);
+
+    // Switch to Dark mode and confirm Forest adapts both ink and fill tokens while staying AA-clean.
+    await page.getByTestId('settings-theme-control').getByRole('radio', { name: 'Dark' }).click();
+    const forestDark = await readAccentColors();
+    expect(forestDark.theme).toBe('dark');
+    expect(forestDark.accent).not.toBe(forestLight.accent);
+    expect(forestDark.fill).not.toBe(forestDark.accent);
+    await expect
+      .poll(() => page.evaluate(() => window.__quireAgent.auditLayout().contrastIssues))
+      .toEqual([]);
+
+    // Pick an extreme neon cyan custom accent: OKLCH clamping must keep AA contrast in Dark and Light.
+    const customInput = page.getByTestId('settings-accent-custom');
+    await customInput.fill('#00ffff');
+    const customDark = await readAccentColors();
+    expect(customDark.accentAttr).toBe('custom');
+    expect(customDark.customVar).toBe('#00ffff');
+    expect(customDark.stored).toBe('custom:#00ffff');
+    await expect
+      .poll(() => page.evaluate(() => window.__quireAgent.auditLayout().contrastIssues))
+      .toEqual([]);
+
+    await page.getByTestId('settings-theme-control').getByRole('radio', { name: 'Light' }).click();
+    const customLight = await readAccentColors();
+    expect(customLight.theme).toBe('light');
+    expect(customLight.accent).not.toBe(customDark.accent);
+    await expect
+      .poll(() => page.evaluate(() => window.__quireAgent.auditLayout().contrastIssues))
+      .toEqual([]);
+
+    // Persists across full reload via theme-init.js + ThemeProvider.
+    await page.reload();
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    const afterReload = await readAccentColors();
+    expect(afterReload.accentAttr).toBe('custom');
+    expect(afterReload.customVar).toBe('#00ffff');
+    expect(afterReload.stored).toBe('custom:#00ffff');
+
+    // Resetting back to Oxblood clears data-accent and --q-accent-custom.
+    await page.getByTestId('btn-settings').click();
+    await expect(settingsDialog).toBeVisible();
+    await page.getByTestId('settings-accent-oxblood').click();
+    const restored = await readAccentColors();
+    expect(restored.accentAttr).toBeNull();
+    expect(restored.customVar).toBe('');
+    expect(restored.accent).toBe(oxbloodLight.accent);
+    await settingsDialog.getByRole('button', { name: 'Close' }).click();
+  });
 });

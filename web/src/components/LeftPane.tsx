@@ -10,7 +10,7 @@ import { useI18n } from '@/i18n';
 import { collectLeafIds, findAncestorIds, isBareBookNumber } from '@/state/structureTree';
 import { type LeftPaneTab, useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QSegmentedControl, QTree, QTreeItem } from '@/ui';
-import styles from './studio.module.css';
+import styles from './LeftPane.module.css';
 
 /** All Book folders start open up to this many books; beyond it only the active book does. */
 const BOOK_FOLDERS_OPEN_LIMIT = 6;

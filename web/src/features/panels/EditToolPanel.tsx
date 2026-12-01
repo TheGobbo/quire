@@ -105,7 +105,7 @@ function PanelHeader({ icon, title, closeLabel }: { icon: ReactNode; title: stri
     <div className={styles.rightPanelHeader}>
       <div className={studioStyles.ribbonRow}>
         {icon}
-        <strong>{title}</strong>
+        <h2 className={styles.rightPanelTitle}>{title}</h2>
       </div>
       <QButton
         variant="ghost"

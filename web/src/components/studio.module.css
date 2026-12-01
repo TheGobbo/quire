@@ -121,7 +121,7 @@
   align-items: stretch;
   background: var(--q-bg-ribbon);
   border-block-end: 1px solid var(--q-border-subtle);
-  box-shadow: 0 1px 0 rgba(40, 30, 18, 0.03);
+  box-shadow: 0 1px 0 color-mix(in oklch, var(--q-ink-primary) 4%, transparent);
 }
 
 .ribbonPanels[hidden] {
@@ -198,99 +198,6 @@
 .mainSplit {
   flex: 1;
   min-height: 0;
-}
-
-/* Left Navigation Pane */
-.leftPane {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  background: var(--q-bg-chrome);
-  min-width: 0;
-  container: left-pane / inline-size;
-}
-
-.leftPaneHeader {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-  padding-block: 8px;
-  padding-inline: 10px;
-  border-block-end: 1px solid var(--q-border-subtle);
-}
-
-.leftPaneHeader [data-q-slot='segmented-control'],
-.leftPaneHeader > div {
-  width: 100%;
-}
-
-.leftPaneHeader [role='radio'] {
-  flex: 1;
-  justify-content: center;
-}
-
-.leftPaneScroll {
-  flex: 1;
-  overflow-y: auto;
-  min-height: 0;
-}
-
-.nodeMeta {
-  font-size: var(--q-text-xs);
-  font-variant-numeric: tabular-nums;
-  color: var(--q-ink-muted);
-  flex-shrink: 0;
-}
-
-.volumeList {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-}
-
-.volumeCard {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px;
-  border-radius: var(--q-radius-md);
-  border: 1px solid var(--q-border-subtle);
-  background: var(--q-bg-surface);
-  cursor: pointer;
-  text-align: start;
-  transition: border-color 120ms ease, background-color 120ms ease;
-}
-
-.volumeCard:hover {
-  border-color: var(--q-border-strong);
-}
-
-.volumeCardActive {
-  border-color: var(--q-accent);
-  background: var(--q-accent-subtle);
-}
-
-.volumeCardTitle {
-  font-size: var(--q-text-md);
-  font-weight: 600;
-  color: var(--q-ink-primary);
-}
-
-.volumeCardSub {
-  font-size: var(--q-text-sm);
-  color: var(--q-ink-secondary);
-}
-
-.volumeCardMetrics {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-  margin-block-start: 2px;
-  font-family: var(--q-font-mono);
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-secondary);
 }
 
 /* Center Canvas */
@@ -497,9 +404,9 @@
   flex-shrink: 0;
   border-radius: 3px 7px 7px 3px;
   box-shadow:
-    inset 6px 0 10px rgba(0, 0, 0, 0.28),
-    3px 3px 0 -1px #efe6d3,
-    4px 4px 0 -1px rgba(60, 40, 20, 0.22),
+    inset 6px 0 10px color-mix(in oklch, var(--q-paper-ink) 28%, transparent),
+    3px 3px 0 -1px var(--q-page-edge),
+    4px 4px 0 -1px var(--q-page-edge-line),
     var(--q-shadow-md);
   transform: rotate(-2.5deg);
 }
@@ -581,7 +488,7 @@
   background: var(--q-warn-subtle);
 }
 
-/* Physical Book Spreads (explicit physical left/right geometry, independent of UI locale dir!) */
+/* Shared Stage Chrome (Spread & Imposed Sheet views) */
 .spreadStage {
   position: relative;
   flex: 1;
@@ -596,113 +503,6 @@
     var(--q-bg-workbench);
 }
 
-.spreadContainer {
-  direction: ltr;
-  position: relative;
-  display: flex;
-  align-items: stretch;
-  justify-content: center;
-  margin: auto;
-  flex-shrink: 0;
-}
-
-.paperSlot {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--q-bg-paper);
-  overflow: hidden;
-  user-select: none;
-  transition: opacity 160ms ease;
-}
-
-.paperSlot svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
-.paperSlot canvas {
-  display: block;
-}
-
-/* Left page: stacked fore-edge on the outside, shaded gutter toward the spine. */
-.paperSlotLeft {
-  border-radius: 3px 0 0 3px;
-  box-shadow:
-    -1px 0 0 var(--q-page-edge-line),
-    -3px 1px 0 -1px var(--q-page-edge),
-    -4px 1px 0 -1px var(--q-page-edge-line),
-    -6px 2px 0 -2px var(--q-page-edge),
-    var(--q-shadow-paper);
-}
-
-.paperSlotRight {
-  border-radius: 0 3px 3px 0;
-  box-shadow:
-    1px 0 0 var(--q-page-edge-line),
-    3px 1px 0 -1px var(--q-page-edge),
-    4px 1px 0 -1px var(--q-page-edge-line),
-    6px 2px 0 -2px var(--q-page-edge),
-    var(--q-shadow-paper);
-}
-
-.paperSlotSolo {
-  border-radius: 3px;
-}
-
-.paperSlotLeft::after,
-.paperSlotRight::after {
-  content: '';
-  position: absolute;
-  inset-block: 0;
-  width: 9%;
-  pointer-events: none;
-}
-
-.paperSlotLeft::after {
-  right: 0;
-  background: linear-gradient(to left, var(--q-gutter-shade), rgba(54, 40, 24, 0.06) 35%, transparent);
-}
-
-.paperSlotRight::after {
-  left: 0;
-  background: linear-gradient(to right, var(--q-gutter-shade), rgba(54, 40, 24, 0.06) 35%, transparent);
-}
-
-/* Spine crease drawn between facing pages. */
-.spine {
-  position: absolute;
-  inset-block: 0;
-  left: 50%;
-  width: 2px;
-  transform: translateX(-1px);
-  background: linear-gradient(to bottom, rgba(54, 40, 24, 0.08), rgba(54, 40, 24, 0.28) 50%, rgba(54, 40, 24, 0.08));
-  pointer-events: none;
-  z-index: 2;
-}
-
-/* The empty side opposite page 1. */
-.pageSpacer {
-  flex-shrink: 0;
-}
-
-/* Quiet on-screen note centred on a page that prints empty, e.g. an intentional blank verso.
-   Same italic "blank verso" mark as the Book Options preview; never part of the printed page. */
-.pageCaption {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-family: var(--q-font-serif);
-  font-style: italic;
-  font-size: var(--q-text-sm);
-  color: var(--q-ink-muted);
-  pointer-events: none;
-}
-
 .stageMeasure {
   position: relative;
   flex: 1;
@@ -712,7 +512,6 @@
 }
 
 /* Padding matches STAGE_PAD in canvasHooks.ts: the bottom keeps the canvas pill clear. */
-.spreadBook,
 .sheetBook {
   display: flex;
   flex-direction: column;
@@ -721,19 +520,6 @@
   margin: auto;
   padding-block: 16px 52px;
   padding-inline: 24px;
-}
-
-.svgPage {
-  width: 100%;
-  height: 100%;
-}
-
-.emptyNote {
-  margin: auto;
-  max-width: 42ch;
-  text-align: center;
-  font-size: var(--q-text-md);
-  color: var(--q-ink-muted);
 }
 
 /* Imposed A4 Sheet */
@@ -802,120 +588,7 @@
   gap: 4px;
 }
 
-/* Bottom Status Bar & Inspector Drawer */
-.statusBar {
-  container-type: inline-size;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  height: var(--q-statusbar-h);
-  padding-inline: 12px 6px;
-  background: var(--q-bg-chrome);
-  border-block-start: 1px solid var(--q-border-subtle);
-  font-size: var(--q-text-sm);
-  color: var(--q-ink-secondary);
-  flex-shrink: 0;
-}
-
-.statusMetrics {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
-}
-
-/* One readout segment; the dot separator travels with it so hidden segments leave no stray dots. */
-.statusSeg {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.statusSeg::before {
-  content: '·';
-  color: var(--q-border-strong);
-}
-
-/* Lowest-priority figures give way first on narrow windows; the Signatures Map has them all. */
-@container (max-width: 1080px) {
-  .statusSegLow {
-    display: none;
-  }
-}
-
-@container (max-width: 760px) {
-  .statusSegMid {
-    display: none;
-  }
-}
-
-.statusLinkWarn {
-  color: var(--q-warn);
-}
-
-/* A readout figure that opens its detail (N sigs -> Signatures Map) keeps a faint dotted rule. */
-.statusLinkOpen {
-  text-decoration-color: var(--q-border-strong);
-}
-
-.statusLinkOpen:hover {
-  color: var(--q-ink-primary);
-}
-
-.statusSep {
-  color: var(--q-border-strong);
-}
-
-.statusLink {
-  background: none;
-  border: none;
-  padding: 0;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-  text-decoration: underline dotted transparent;
-  text-underline-offset: 3px;
-}
-
-.statusLink:hover {
-  text-decoration-color: currentColor;
-}
-
-.statusWarnings {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 20px;
-  padding-inline: 8px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: var(--q-warn-subtle);
-  color: var(--q-warn);
-  font: inherit;
-  font-size: var(--q-text-xs);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.statusWarnings:hover {
-  border-color: var(--q-warn);
-}
-
-.statusBusy {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--q-accent);
-  font-weight: 600;
-}
-
+/* Inspector Drawer */
 .inspectorDrawer {
   height: 260px;
   background: var(--q-bg-surface);
@@ -960,59 +633,18 @@
   flex-wrap: wrap;
 }
 
-.codeBlock {
-  margin: 0;
-  padding: 10px 12px;
-  border-radius: var(--q-radius-sm);
-  background: var(--q-bg-input);
-  border: 1px solid var(--q-border-subtle);
-  font-family: var(--q-font-mono);
-  font-size: var(--q-text-xs);
-  overflow-x: auto;
-  white-space: pre;
-}
-
-/* Book Options live schematic + option hints */
-.bookOptPreview {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 12px 14px;
-  border-radius: var(--q-radius-md);
-  background: var(--q-bg-workbench);
-  border: 1px solid var(--q-border-subtle);
-}
-
-.bookOptSvg {
-  width: 212px;
-  height: 140px;
-  flex-shrink: 0;
-  display: block;
-}
-
+/* Shared badge row & dialog typography hierarchy (Section -> Field Label -> Helper Hint) */
 .bookOptChips {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-.bookOptCaption {
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-secondary);
-  line-height: 1.4;
-}
-
-.optField {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
 .optLabel {
+  font-family: var(--q-font-ui);
   font-size: var(--q-text-sm);
-  font-weight: 550;
-  color: var(--q-ink-primary);
+  font-weight: 500;
+  color: var(--q-ink-secondary);
   line-height: 1.3;
   overflow-wrap: break-word;
 }
@@ -1022,17 +654,32 @@
   align-items: center;
   gap: 8px;
   font-family: var(--q-font-serif);
-  font-size: var(--q-text-md);
-  font-weight: 600;
+  font-size: var(--q-text-lg);
+  font-weight: 700;
   line-height: 1.25;
   color: var(--q-ink-primary);
   margin: 0;
 }
 
+.optSectionTitleRule {
+  display: flex;
+  width: 100%;
+  gap: 10px;
+}
+
+.optSectionTitleRule::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--q-border-subtle);
+}
+
 .optHint {
+  font-family: var(--q-font-ui);
   font-size: var(--q-text-xs);
-  color: var(--q-ink-secondary);
-  line-height: 1.35;
+  font-weight: 400;
+  color: var(--q-ink-muted);
+  line-height: 1.4;
 }
 
 .optHintError {
@@ -1092,37 +739,6 @@
   .topGroupEnd {
     margin-inline-start: auto;
   }
-}
-
-.diffList {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 220px;
-  overflow-y: auto;
-}
-
-.diffItem {
-  padding: 6px 8px;
-  border-radius: var(--q-radius-xs);
-  background: var(--q-bg-surface-subtle);
-  border: 1px solid var(--q-border-subtle);
-  font-size: var(--q-text-xs);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-/* Spinner used by busy states (inherits currentColor). */
-.spinner {
-  display: inline-block;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  border: 2px solid currentColor;
-  border-inline-end-color: transparent;
-  animation: q-spin 0.8s linear infinite;
-  flex-shrink: 0;
 }
 
 /* Calm busy card floating over the canvas while slow work runs. */
@@ -1419,8 +1035,7 @@
   color: var(--q-ink-secondary);
 }
 
-/* Rendered pages (PDF canvas / Typst SVG): dimmed slightly in dark mode so paper does not glare. */
-.paperSlot > *,
+/* Rendered imposed sheets: dimmed slightly in dark mode so paper does not glare. */
 .sheetFrame canvas {
   filter: var(--q-paper-filter);
 }
@@ -1459,7 +1074,7 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  background: #fbf8f1;
+  background: var(--q-bg-paper);
   border: 1px solid var(--q-border-subtle);
   border-radius: var(--q-radius-xs);
   overflow: hidden;
@@ -1481,198 +1096,6 @@
   max-height: 100%;
   object-fit: contain;
   display: block;
-}
-
-/* Spacious 2-column Studio Options (Book Options & Imposition Options), ~55% preview canvas */
-.bookOptLayout {
-  display: grid;
-  grid-template-columns: minmax(340px, 0.88fr) minmax(0, 1.12fr);
-  gap: 20px;
-  align-items: stretch;
-  flex: 1;
-  height: 100%;
-  min-height: 0;
-  overflow: clip;
-}
-
-.bookOptControls {
-  display: flex;
-  flex-direction: column;
-  gap: 22px;
-  min-height: 0;
-  overflow-y: auto;
-  padding-inline-end: 6px;
-  padding-block-end: 56px;
-}
-
-.bookOptSection {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.bookOptSection > .optSectionTitle {
-  display: flex;
-  gap: 10px;
-}
-
-.bookOptSection > .optSectionTitle::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: var(--q-border-subtle);
-}
-
-.bookOptPreviewPane {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  border-radius: var(--q-radius-md);
-  background: var(--q-bg-workbench);
-  border: 1px solid var(--q-border-subtle);
-  min-height: 0;
-  height: 100%;
-}
-
-/* Narrow window: one column that scrolls as a whole, so the preview keeps a readable size.
-   After the base rules so these overrides win the cascade. */
-@media (max-width: 900px) {
-  .bookOptLayout {
-    grid-template-columns: 1fr;
-    grid-auto-rows: max-content;
-    overflow-y: auto;
-    padding-block-end: 56px;
-  }
-
-  .bookOptControls {
-    overflow: visible;
-    padding-block-end: 0;
-  }
-
-  .bookOptPreviewPane {
-    height: auto;
-    min-height: 420px;
-  }
-}
-
-.bookOptPreviewStage {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.bookOptPreviewHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.bookOptPreviewTitle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.bookOptPreviewLabel {
-  font-size: var(--q-text-xs);
-  font-weight: 650;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--q-ink-muted);
-}
-
-.bookOptSvgLarge {
-  width: 100%;
-  height: 100%;
-  max-height: 100%;
-  max-width: 100%;
-  object-fit: contain;
-  display: block;
-  border-radius: var(--q-radius-sm);
-  filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.25));
-}
-
-/* Impose & Sewing Options: preview figures draw their own paper, so no drop-shadow filter. */
-.bookOptSvgPlain {
-  width: 100%;
-  height: 100%;
-  max-height: 100%;
-  max-width: 100%;
-  display: block;
-}
-
-.bookOptPreviewSubbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.bookOptChip {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: var(--q-radius-xs);
-  border: 1px solid var(--q-border-subtle);
-  background: var(--q-bg-surface);
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-secondary);
-  white-space: nowrap;
-}
-
-/* A setting the engine will not honour as asked (e.g. trim marks with no room to print). A short
-   state label; the reason is its hover tip. */
-.bookOptNote {
-  display: block;
-  width: fit-content;
-  max-width: 100%;
-  padding: 6px 10px;
-  border-inline-start: 2px solid var(--q-warn);
-  border-radius: var(--q-radius-xs);
-  background: var(--q-warn-subtle);
-  color: var(--q-ink-primary);
-  flex-shrink: 0;
-}
-
-.bookOptSwitchGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 10px;
-}
-
-.bookOptSuggest {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.bookOptWarnings {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  font-size: var(--q-text-xs);
-}
-
-.bookOptAssetsBanner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 9px 12px;
-  border-radius: var(--q-radius-sm);
-  background: var(--q-bg-surface-subtle);
-  border: 1px dashed var(--q-border-strong);
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-secondary);
 }
 
 .dialogFooterSpread {
@@ -1808,6 +1231,9 @@
 
 .splitCardToggle > strong {
   flex-shrink: 0;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-md);
+  font-weight: 700;
 }
 
 .splitCardSummary {
@@ -1887,274 +1313,4 @@
   align-items: flex-end;
   gap: 10px;
   flex-wrap: wrap;
-}
-
-/* End-of-Quick-Preview facing sheet card (sits right in the vacant spread slot). */
-.previewEndCard {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: clamp(14px, 3%, 28px);
-  border-radius: 3px;
-  border: 1.5px dashed var(--q-border-strong);
-  background: color-mix(in srgb, var(--q-bg-surface) 82%, var(--q-bg-workbench) 18%);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--q-border-subtle) 50%, transparent);
-  overflow: auto;
-}
-
-.previewEndInner {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 10px;
-  max-width: 280px;
-}
-
-.previewEndTitle {
-  margin: 0;
-  font-family: var(--q-font-serif);
-  font-size: clamp(1rem, 2.2vw, 1.25rem);
-  font-weight: 700;
-  color: var(--q-ink-primary);
-  line-height: 1.25;
-}
-
-.previewEndBody {
-  margin: 0;
-  font-size: var(--q-text-sm);
-  font-weight: 600;
-  color: var(--q-ink-primary);
-  line-height: 1.4;
-}
-
-.previewEndHint {
-  margin: 0;
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-secondary);
-  line-height: 1.45;
-}
-
-.previewEndActions {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-  width: 100%;
-  margin-block-start: 4px;
-}
-
-.testPrintChoices {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-/* LeftPane: Physical Book folders (a view over volumes; never printed) & print exclusion toggle. */
-.bookFolders {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 0;
-}
-
-.bookFolder {
-  display: flex;
-  flex-direction: column;
-}
-
-.bookFolderHead {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  margin-inline: 6px;
-  min-height: var(--q-tree-row-h);
-  border-radius: var(--q-radius-sm);
-  color: var(--q-ink-secondary);
-  transition: background-color 110ms ease, color 110ms ease;
-}
-
-.bookFolderHead:hover {
-  background: var(--q-bg-hover);
-  color: var(--q-ink-primary);
-}
-
-.bookFolderHeadActive {
-  background: var(--q-accent-subtle);
-  color: var(--q-accent);
-  box-shadow: inset 3px 0 0 var(--q-accent);
-}
-
-.bookFolderChevron,
-.bookFolderSelect {
-  display: inline-flex;
-  align-items: center;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
-.bookFolderChevron {
-  justify-content: center;
-  flex-shrink: 0;
-  width: 22px;
-  height: 22px;
-  margin-inline-start: 4px;
-  padding: 0;
-  border-radius: var(--q-radius-xs);
-  color: var(--q-ink-muted);
-}
-
-.bookFolderChevron:hover {
-  color: var(--q-ink-primary);
-}
-
-.bookFolderChevron svg,
-.bookFolderChevronIcon svg {
-  transition: transform 120ms ease;
-}
-
-.bookFolderChevron[aria-expanded='true'] svg,
-.bookFolderSelect[aria-expanded='true'] .bookFolderChevronIcon svg {
-  transform: rotate(90deg);
-}
-
-.bookFolderChevronIcon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  color: var(--q-ink-muted);
-}
-
-.bookFolderSelect {
-  flex: 1;
-  min-width: 0;
-  gap: 7px;
-  min-height: var(--q-tree-row-h);
-  padding-block: 3px;
-  padding-inline: 4px 10px;
-  border-radius: var(--q-radius-sm);
-  font-size: var(--q-text-sm);
-  font-weight: 650;
-  text-align: start;
-}
-
-.bookFolderChevron:focus-visible,
-.bookFolderSelect:focus-visible {
-  outline: 2px solid var(--q-accent);
-  outline-offset: -2px;
-}
-
-.bookFolderTitle {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.bookFolderSub {
-  font-weight: 450;
-  color: var(--q-ink-secondary);
-}
-
-.bookFolderHeadActive .bookFolderSub {
-  color: inherit;
-}
-
-.bookFolderBody > [data-q-slot='tree'] {
-  padding-block: 2px 6px;
-  padding-inline: 18px 8px;
-}
-
-.bookFolderNote {
-  padding: 4px 8px 8px 44px;
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-muted);
-}
-
-.treeLeafIcon {
-  display: inline-flex;
-}
-
-/* Use muted ink rather than opacity fade so excluded icons keep WCAG contrast. */
-.treeLeafIconExcluded {
-  color: var(--q-ink-muted);
-}
-
-/* Strike rather than fading so excluded word counts keep WCAG AA contrast. */
-.nodeMetaExcluded {
-  text-decoration: line-through;
-}
-
-.treeTrailing {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.treeExcludedTag {
-  display: inline-flex;
-  align-items: center;
-}
-
-/* A narrow pane keeps chapter titles readable: the word count goes first, then the
-   "Excluded" badge, whose state the eye-off toggle still shows (the badge stays for screen readers). */
-@container left-pane (max-width: 230px) {
-  .treeWords {
-    display: none;
-  }
-}
-
-@container left-pane (max-width: 200px) {
-  .treeExcludedTag {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-}
-
-.treeContTag {
-  font-size: var(--q-text-xs);
-  font-weight: 450;
-  color: var(--q-ink-muted);
-  white-space: nowrap;
-}
-
-.treeLoadMore {
-  padding: 8px;
-}
-
-.treeExcludeBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--q-radius-xs);
-  background: transparent;
-  color: var(--q-ink-muted);
-  cursor: pointer;
-  opacity: 0.45;
-  transition: opacity 110ms ease, background-color 110ms ease, color 110ms ease;
-}
-
-.treeExcludeBtn:hover,
-.treeExcludeBtn:focus-visible {
-  opacity: 1;
-  background: var(--q-bg-hover);
-  color: var(--q-ink-primary);
-}
-
-.treeExcludeBtnActive {
-  opacity: 0.95;
-  color: var(--q-warn);
 }

@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, TriangleAlert } from '@/ui/icons';
-import styles from '@/components/studio.module.css';
+import styles from './StatusBar.module.css';
 import { useI18n } from '@/i18n';
 import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
 import { useStudioShallow } from '@/state/studioStore';
@@ -243,7 +243,7 @@ export function StatusBar() {
         )}
       </div>
 
-      <div className={styles.ribbonRow}>
+      <div className={styles.statusActions}>
         {oversize && dismissedOversize === oversize.key && (
           <button
             type="button"

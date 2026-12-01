@@ -90,20 +90,20 @@ interface FinishBurst {
 }
 
 const FINISH_FLECKS = [
-  { dx: -72, dy: -58, rot: -155, delay: 0, w: 6, h: 10, color: '#dfb046' },
-  { dx: -34, dy: -82, rot: 120, delay: 20, w: 5, h: 9, color: '#cf4e3c' },
-  { dx: 14, dy: -86, rot: -95, delay: 10, w: 7, h: 6, color: '#dfb046' },
-  { dx: 62, dy: -66, rot: 165, delay: 35, w: 5, h: 10, color: '#3b966b' },
-  { dx: 86, dy: -20, rot: -130, delay: 15, w: 6, h: 8, color: '#cf4e3c' },
-  { dx: 74, dy: 30, rot: 105, delay: 45, w: 5, h: 9, color: '#dfb046' },
-  { dx: 28, dy: 54, rot: -170, delay: 25, w: 6, h: 6, color: '#f3dfb0' },
-  { dx: -26, dy: 52, rot: 140, delay: 10, w: 5, h: 10, color: '#3b966b' },
-  { dx: -78, dy: 22, rot: -105, delay: 40, w: 7, h: 6, color: '#cf4e3c' },
-  { dx: -86, dy: -18, rot: 150, delay: 30, w: 5, h: 9, color: '#f3dfb0' },
-  { dx: -12, dy: -54, rot: 80, delay: 55, w: 5, h: 8, color: '#dfb046' },
-  { dx: 42, dy: -40, rot: -115, delay: 50, w: 6, h: 7, color: '#cf4e3c' },
-  { dx: -52, dy: -22, rot: 95, delay: 40, w: 5, h: 7, color: '#3b966b' },
-  { dx: 50, dy: 6, rot: -85, delay: 20, w: 6, h: 8, color: '#dfb046' },
+  { dx: -72, dy: -58, rot: -155, delay: 0, w: 6, h: 10, color: 'var(--q-gilt)' },
+  { dx: -34, dy: -82, rot: 120, delay: 20, w: 5, h: 9, color: 'var(--q-accent-fill)' },
+  { dx: 14, dy: -86, rot: -95, delay: 10, w: 7, h: 6, color: 'var(--q-gilt)' },
+  { dx: 62, dy: -66, rot: 165, delay: 35, w: 5, h: 10, color: 'var(--q-ok)' },
+  { dx: 86, dy: -20, rot: -130, delay: 15, w: 6, h: 8, color: 'var(--q-accent-fill)' },
+  { dx: 74, dy: 30, rot: 105, delay: 45, w: 5, h: 9, color: 'var(--q-gilt)' },
+  { dx: 28, dy: 54, rot: -170, delay: 25, w: 6, h: 6, color: 'var(--q-page-edge)' },
+  { dx: -26, dy: 52, rot: 140, delay: 10, w: 5, h: 10, color: 'var(--q-ok)' },
+  { dx: -78, dy: 22, rot: -105, delay: 40, w: 7, h: 6, color: 'var(--q-accent-fill)' },
+  { dx: -86, dy: -18, rot: 150, delay: 30, w: 5, h: 9, color: 'var(--q-page-edge)' },
+  { dx: -12, dy: -54, rot: 80, delay: 55, w: 5, h: 8, color: 'var(--q-gilt)' },
+  { dx: 42, dy: -40, rot: -115, delay: 50, w: 6, h: 7, color: 'var(--q-accent-fill)' },
+  { dx: -52, dy: -22, rot: 95, delay: 40, w: 5, h: 7, color: 'var(--q-ok)' },
+  { dx: 50, dy: 6, rot: -85, delay: 20, w: 6, h: 8, color: 'var(--q-gilt)' },
 ] as const;
 
 function TourFinishBurst({ burst }: { burst: FinishBurst }) {

@@ -20,7 +20,8 @@ import { type I18nContextValue, useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { useDirtyGuard, useReportDirty } from '@/features/useDirtyGuard';
 import { QButton, QDialog, QInput, QNumberInput, QSelect, QSwitch, useRevealScroll } from '@/ui';
-import styles from '@/components/studio.module.css';
+import studioStyles from '@/components/studio.module.css';
+import styles from './OptionsDialog.module.css';
 import {
   ImposePreview,
   type ImposePreviewSheet,
@@ -139,8 +140,8 @@ function CustomSigsField({
 
   return (
     <div className={styles.optField}>
-      <label className={styles.optLabel}>{t('impose.customSigs')}</label>
-      <div className={styles.ribbonRow}>
+      <label className={studioStyles.optLabel}>{t('impose.customSigs')}</label>
+      <div className={studioStyles.ribbonRow}>
         <QInput
           value={draft}
           placeholder={t('impose.customSigsPlaceholder')}
@@ -173,7 +174,11 @@ function CustomSigsField({
         )}
       </div>
       {parsed.error && (
-        <span className={`${styles.optHint} ${styles.optHintError}`} role="alert" data-testid="custom-sigs-error">
+        <span
+          className={`${studioStyles.optHint} ${studioStyles.optHintError}`}
+          role="alert"
+          data-testid="custom-sigs-error"
+        >
           {parsed.error}
         </span>
       )}
@@ -199,8 +204,8 @@ function PageRangeField({
 
   return (
     <div className={styles.optField}>
-      <label className={styles.optLabel}>{t('impose.pageRange')}</label>
-      <div className={styles.ribbonRow}>
+      <label className={studioStyles.optLabel}>{t('impose.pageRange')}</label>
+      <div className={studioStyles.ribbonRow}>
         <QInput
           value={draft}
           placeholder={t('impose.pageRangePlaceholder')}
@@ -233,7 +238,11 @@ function PageRangeField({
         )}
       </div>
       {parsed.error && (
-        <span className={`${styles.optHint} ${styles.optHintError}`} role="alert" data-testid="page-range-error">
+        <span
+          className={`${studioStyles.optHint} ${studioStyles.optHintError}`}
+          role="alert"
+          data-testid="page-range-error"
+        >
           {parsed.error}
         </span>
       )}
@@ -387,7 +396,7 @@ function ImposeOptionsBody({
       <div className={styles.bookOptControls}>
         {planWarnings.length > 0 && (
           <div
-            className={`${styles.banner} ${styles.bannerWarn} ${styles.bookOptWarnings}`}
+            className={`${studioStyles.banner} ${studioStyles.bannerWarn} ${styles.bookOptWarnings}`}
             data-testid="impose-options-warnings"
           >
             {planWarnings.map((w, idx) => (
@@ -397,8 +406,10 @@ function ImposeOptionsBody({
         )}
 
         <div className={styles.bookOptSection}>
-          <div className={styles.optSectionTitle}>{t('impose.section.signatures')}</div>
-          <div className={styles.formGrid}>
+          <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
+            {t('impose.section.signatures')}
+          </h3>
+          <div className={studioStyles.formGrid}>
             <QSelect<SigPresetId>
               label={t('impose.sigPresets')}
               ariaLabel={t('impose.sigPresets')}
@@ -461,8 +472,10 @@ function ImposeOptionsBody({
 
         {/* Sheet layout → Front / Back preview */}
         <div className={styles.bookOptSection}>
-          <div className={styles.optSectionTitle}>{t('impose.section.layout')}</div>
-          <div className={styles.formGrid}>
+          <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
+            {t('impose.section.layout')}
+          </h3>
+          <div className={studioStyles.formGrid}>
             <QSelect<PageDirection>
               label={t('impose.bindingDirection')}
               ariaLabel={t('impose.bindingDirection')}
@@ -547,8 +560,10 @@ function ImposeOptionsBody({
 
         {/* Duplex & creep → Duplex & Creep preview */}
         <div className={styles.bookOptSection}>
-          <div className={styles.optSectionTitle}>{t('impose.section.duplex')}</div>
-          <div className={styles.formGrid}>
+          <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
+            {t('impose.section.duplex')}
+          </h3>
+          <div className={studioStyles.formGrid}>
             <QSelect<DuplexMode>
               label={t('impose.duplexMode')}
               ariaLabel={t('impose.duplexMode')}
@@ -594,7 +609,7 @@ function ImposeOptionsBody({
               }}
             />
           )}
-          <div className={styles.formGrid}>
+          <div className={studioStyles.formGrid}>
             <QNumberInput
               label={t('impose.offsetX')}
               ariaLabel={t('impose.offsetX')}
@@ -658,7 +673,7 @@ function ImposeOptionsBody({
           </div>
           {showCreepHint && (
             <div className={styles.bookOptSuggest} data-testid="creep-suggestion">
-              <span className={styles.optHint}>
+              <span className={studioStyles.optHint}>
                 {t('impose.creepSuggested', { mm: suggestedCreep.toFixed(2) })}
               </span>
               <QButton
@@ -678,7 +693,9 @@ function ImposeOptionsBody({
 
         {/* Printed marks → Front / Back preview */}
         <div className={styles.bookOptSection}>
-          <div className={styles.optSectionTitle}>{t('impose.section.marks')}</div>
+          <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
+            {t('impose.section.marks')}
+          </h3>
           <div className={styles.bookOptSwitchGrid}>
             <QSwitch
               label={t('impose.spineBoundsLabel')}
@@ -693,7 +710,7 @@ function ImposeOptionsBody({
           </div>
           {imp.trim_marks && trimWouldBeSkipped && (
             <span
-              className={`${styles.optHint} ${styles.bookOptNote}`}
+              className={styles.bookOptNote}
               role="note"
               data-testid="trim-marks-suppressed-note"
               data-q-tip={t('impose.trimSuppressed', {
@@ -704,7 +721,7 @@ function ImposeOptionsBody({
               {t('impose.trimSuppressedShort')}
             </span>
           )}
-          <div className={styles.formGrid}>
+          <div className={studioStyles.formGrid}>
             <QSelect<MarkTone>
               label={t('impose.markTone')}
               ariaLabel={t('impose.markTone')}
@@ -738,7 +755,7 @@ function ImposeOptionsBody({
               }}
             />
           </div>
-          <div className={styles.formGrid}>
+          <div className={studioStyles.formGrid}>
             <QSelect<SewingMarksMode>
               label={t('impose.sewingMarks')}
               ariaLabel={t('impose.sewingMarks')}
@@ -776,7 +793,7 @@ function ImposeOptionsBody({
             )}
           </div>
           {sewing.mode !== 'none' && (
-            <div ref={sewingFieldsRef} className={styles.formGrid3}>
+            <div ref={sewingFieldsRef} className={studioStyles.formGrid3}>
               <QNumberInput
                 label={t('impose.sewingStations')}
                 ariaLabel={t('impose.sewingStations')}
@@ -929,7 +946,7 @@ export function ImposeOptionsDialog() {
       testId="impose-options-dialog"
       dirtyGuard={dirtyGuard}
       footer={({ requestClose }) => (
-        <div className={styles.dialogFooterSpread}>
+        <div className={studioStyles.dialogFooterSpread}>
           <QButton
             variant="ghost"
             size="sm"

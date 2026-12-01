@@ -3,6 +3,8 @@
 (() => {
   'use strict';
   const STORAGE_KEY = 'quire.theme';
+  const ACCENT_KEY = 'quire.accent';
+  const ACCENT_PRESETS = new Set(['forest', 'indigo', 'mulberry', 'ochre', 'slate']);
   const media = window.matchMedia('(prefers-color-scheme: dark)');
 
   const systemTheme = () => (media.matches ? 'dark' : 'light');
@@ -16,9 +18,37 @@
     }
   }
 
+  function readSavedAccent() {
+    try {
+      return localStorage.getItem(ACCENT_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  function applyAccent() {
+    const root = document.documentElement;
+    const raw = readSavedAccent();
+    const trimmed = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    if (ACCENT_PRESETS.has(trimmed)) {
+      root.dataset.accent = trimmed;
+      root.style.removeProperty('--q-accent-custom');
+      return;
+    }
+    const custom = /^custom:(#[0-9a-f]{6})$/.exec(trimmed);
+    if (custom) {
+      root.dataset.accent = 'custom';
+      root.style.setProperty('--q-accent-custom', custom[1]);
+      return;
+    }
+    delete root.dataset.accent;
+    root.style.removeProperty('--q-accent-custom');
+  }
+
   function apply() {
     const theme = readSaved() ?? systemTheme();
     document.documentElement.dataset.theme = theme;
+    applyAccent();
     const checkbox = document.getElementById('theme');
     if (checkbox) checkbox.checked = theme !== systemTheme();
   }

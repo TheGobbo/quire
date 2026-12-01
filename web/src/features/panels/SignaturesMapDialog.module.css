@@ -30,10 +30,12 @@
 }
 
 .sigDialogGroupTitle {
-  font-size: var(--q-text-xs);
-  font-weight: 650;
-  letter-spacing: 0.02em;
-  color: var(--q-ink-muted);
+  margin: 0;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-md);
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--q-ink-primary);
 }
 
 .sigDialogGroupRow {
@@ -170,9 +172,9 @@
 }
 
 .sigSqText {
-  background: color-mix(in srgb, var(--q-ink-primary) 16%, var(--q-bg-surface));
+  background: color-mix(in oklch, var(--q-ink-primary) 16%, var(--q-bg-surface));
   border: 1px solid var(--q-border-strong);
-  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--q-ink-muted) 28%, transparent);
+  box-shadow: inset 2px 0 0 color-mix(in oklch, var(--q-ink-muted) 28%, transparent);
 }
 
 .sigSqBlank {
@@ -180,13 +182,13 @@
     -45deg,
     transparent,
     transparent 2.5px,
-    color-mix(in srgb, var(--q-ink-muted) 42%, transparent) 2.5px,
-    color-mix(in srgb, var(--q-ink-muted) 42%, transparent) 4px
+    color-mix(in oklch, var(--q-ink-muted) 42%, transparent) 2.5px,
+    color-mix(in oklch, var(--q-ink-muted) 42%, transparent) 4px
   );
   border: 1px solid var(--q-border-strong);
 }
 
 .sigSqFlyleaf {
-  background: color-mix(in srgb, #5b8def 28%, var(--q-bg-surface));
-  border: 1.25px solid #6b9eff;
+  background: color-mix(in oklch, var(--q-gilt) 26%, var(--q-bg-surface));
+  border: 1.25px solid var(--q-gilt);
 }

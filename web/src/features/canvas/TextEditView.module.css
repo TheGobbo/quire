@@ -97,11 +97,11 @@
 }
 
 .msBlockDirty {
-  background: color-mix(in srgb, var(--q-bg-surface) 90%, var(--q-gilt) 10%);
+  background: color-mix(in oklch, var(--q-bg-surface) 90%, var(--q-gilt) 10%);
 }
 
 .msBlockKeepWithNext::before {
-  background: color-mix(in srgb, var(--q-accent-fill) 65%, transparent);
+  background: color-mix(in oklch, var(--q-accent-fill) 65%, transparent);
 }
 
 .msBlockKeepWithNext .msTools {
@@ -111,7 +111,7 @@
 
 .msBlockMarker {
   box-shadow: inset 0 0 0 1px var(--q-warn-border);
-  background: color-mix(in srgb, var(--q-bg-surface) 92%, var(--q-warn) 8%);
+  background: color-mix(in oklch, var(--q-bg-surface) 92%, var(--q-warn) 8%);
 }
 
 .msMarkerTag {

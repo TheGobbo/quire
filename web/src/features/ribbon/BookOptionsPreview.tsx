@@ -5,7 +5,8 @@ import type {
   TocConfig,
   TocPreviewEntry,
 } from '@/client/types';
-import styles from '@/components/studio.module.css';
+import studioStyles from '@/components/studio.module.css';
+import styles from './OptionsDialog.module.css';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { type MessageKey, useI18n } from '@/i18n';
 import { QBadge, QSegmentedControl } from '@/ui';
@@ -104,13 +105,15 @@ export function BookOptionsPreview({
   const topOffset = Math.round(Math.max(0, Math.min(44, layout.chapter_top_space_mm * 0.9)));
   const breakOffset = Math.round(Math.max(4, Math.min(26, layout.chapter_break_space_mm * 0.9)));
 
-  const PAPER = '#fbf8f1';
-  const PAPER_STROKE = '#c9bfb0';
-  const INK = '#1d1a16';
-  const INK_SUB = '#5b5349';
-  const INK_FAINT = '#9e9589';
-  const ACCENT = '#9c3626';
-  const RULE = '#d8cfc2';
+  const PAPER = 'var(--q-bg-paper)';
+  const PAPER_TINT = 'var(--q-paper-tint)';
+  const PAPER_STROKE = 'var(--q-paper-border)';
+  const INK = 'var(--q-paper-ink)';
+  const INK_SUB = 'var(--q-paper-ink-secondary)';
+  const INK_FAINT = 'var(--q-paper-ink-muted)';
+  const ACCENT = 'var(--q-accent-fill)';
+  const RULE = 'var(--q-paper-rule)';
+  const SPINE = 'var(--q-paper-spine)';
 
   const authorHeader = truncateEllipsis(
     structure?.authors?.[0] || structure?.title || t('bookOpt.previewAuthor'),
@@ -303,7 +306,7 @@ export function BookOptionsPreview({
                           width={dcLines * 10}
                           height={dcLines * 10}
                           rx={2}
-                          fill="#f0e5d4"
+                          fill={PAPER_TINT}
                           stroke={ACCENT}
                           strokeWidth={1.4}
                         />
@@ -629,7 +632,7 @@ export function BookOptionsPreview({
             );
           })
         )}
-        <line x1={189} y1={10} x2={189} y2={254} stroke="#8f8578" strokeWidth={1.4} />
+        <line x1={189} y1={10} x2={189} y2={254} stroke={SPINE} strokeWidth={1.4} />
       </g>
     );
   };
@@ -705,39 +708,41 @@ export function BookOptionsPreview({
           role="img"
           aria-label={t('bookOpt.previewLabel')}
         >
-          {mode === 'toc' ? (
-            renderTocPreview()
-          ) : mode === 'body' ? (
-            <>
-              {renderSpreadPage('left', bodyLeftNum, false, false, false)}
-              {renderSpreadPage('right', bodyRightNum, false, false, true)}
-              <line x1={189} y1={10} x2={189} y2={254} stroke="#8f8578" strokeWidth={1.4} />
-            </>
-          ) : (
-            <>
-              {renderSpreadPage(
-                'left',
-                leftPage.num,
-                leftPage.chapter,
-                leftPage.blank,
-                false,
-                leftPage.folio,
-              )}
-              {renderSpreadPage(
-                'right',
-                rightPage.num,
-                rightPage.chapter,
-                rightPage.blank,
-                false,
-                rightPage.folio,
-              )}
-              <line x1={189} y1={10} x2={189} y2={254} stroke="#8f8578" strokeWidth={1.4} />
-            </>
-          )}
+          <g style={{ filter: 'var(--q-paper-filter)' }}>
+            {mode === 'toc' ? (
+              renderTocPreview()
+            ) : mode === 'body' ? (
+              <>
+                {renderSpreadPage('left', bodyLeftNum, false, false, false)}
+                {renderSpreadPage('right', bodyRightNum, false, false, true)}
+                <line x1={189} y1={10} x2={189} y2={254} stroke={SPINE} strokeWidth={1.4} />
+              </>
+            ) : (
+              <>
+                {renderSpreadPage(
+                  'left',
+                  leftPage.num,
+                  leftPage.chapter,
+                  leftPage.blank,
+                  false,
+                  leftPage.folio,
+                )}
+                {renderSpreadPage(
+                  'right',
+                  rightPage.num,
+                  rightPage.chapter,
+                  rightPage.blank,
+                  false,
+                  rightPage.folio,
+                )}
+                <line x1={189} y1={10} x2={189} y2={254} stroke={SPINE} strokeWidth={1.4} />
+              </>
+            )}
+          </g>
         </svg>
       </div>
 
-      <div className={styles.bookOptChips}>
+      <div className={studioStyles.bookOptChips}>
         <QBadge tone="neutral">
           {isPageRtl ? t('bookOpt.chipBindingRtl') : t('bookOpt.chipBindingLtr')}
           {layout.text_direction !== layout.page_direction

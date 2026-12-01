@@ -396,10 +396,10 @@ export function AssetsDialog() {
           <section className={styles.assetSection}>
             <div className={styles.blockCardHeader}>
               <div>
-                <strong className={styles.ribbonRow}>
-                  <Type size={15} /> {t('assets.fontsSection')}
-                </strong>
-                <span className={styles.optHint}>{t('assets.fontsHint')}</span>
+                <h3 className={styles.optSectionTitle}>
+                  <Type size={15} aria-hidden="true" /> {t('assets.fontsSection')}
+                </h3>
+                <div className={styles.optHint}>{t('assets.fontsHint')}</div>
               </div>
               <div>
                 <input
@@ -460,10 +460,10 @@ export function AssetsDialog() {
           <section className={styles.assetSection}>
             <div className={styles.blockCardHeader}>
               <div>
-                <strong className={styles.ribbonRow}>
-                  <Sparkles size={15} /> {t('assets.ornamentsSection')}
-                </strong>
-                <span className={styles.optHint}>{t('assets.ornamentsHint')}</span>
+                <h3 className={styles.optSectionTitle}>
+                  <Sparkles size={15} aria-hidden="true" /> {t('assets.ornamentsSection')}
+                </h3>
+                <div className={styles.optHint}>{t('assets.ornamentsHint')}</div>
               </div>
             </div>
 
@@ -566,10 +566,10 @@ export function AssetsDialog() {
           <section className={styles.assetSection}>
             <div className={styles.blockCardHeader}>
               <div>
-                <strong className={styles.ribbonRow}>
-                  <Sparkles size={15} /> {t('assets.initialsSection')}
-                </strong>
-                <span className={styles.optHint}>{t('assets.initialsHint')}</span>
+                <h3 className={styles.optSectionTitle}>
+                  <Sparkles size={15} aria-hidden="true" /> {t('assets.initialsSection')}
+                </h3>
+                <div className={styles.optHint}>{t('assets.initialsHint')}</div>
               </div>
               {structure && initials.length > 0 && (
                 <QButton

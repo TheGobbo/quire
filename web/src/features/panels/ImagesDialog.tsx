@@ -264,9 +264,9 @@ function ImageInspectorPane({
       <div className={styles.imageStagePane}>
         <div className={styles.imageStageTop}>
           <div className={studioStyles.ribbonRow}>
-            <strong className={styles.imageTitle} title={item.asset_id}>
+            <h3 className={styles.imageTitle} title={item.asset_id}>
               {shortAssetName(item.asset_id)}
-            </strong>
+            </h3>
             <QBadge tone={severityTone}>
               {item.effective_dpi != null
                 ? t('images.dpiValue', { dpi: Math.floor(item.effective_dpi) })
@@ -530,7 +530,7 @@ function ImageInspectorPane({
 
         {(item.role === 'illustration' || targetNodeId !== null) && (
           <div className={styles.imageActionsSection}>
-            <span className={styles.controlLabel}>{t('images.actions')}</span>
+            <h3 className={studioStyles.optSectionTitle}>{t('images.actions')}</h3>
             {item.role === 'illustration' && (
               <div className={styles.imageActionRow}>
                 <QButton

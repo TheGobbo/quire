@@ -1,4 +1,20 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from 'react';
+import {
+  ACCENT_STORAGE_KEY,
+  type AccentPreference,
+  customAccentHex,
+  DEFAULT_ACCENT,
+  parseAccentPreference,
+  serializeAccentPreference,
+} from './accents';
 
 export type ThemePreference = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
@@ -8,6 +24,8 @@ interface ThemeContextValue {
   resolved: ResolvedTheme;
   setPreference: (pref: ThemePreference) => void;
   toggle: () => void;
+  accent: AccentPreference;
+  setAccent: (accent: AccentPreference) => void;
   attachNativeThemeCss: (enabled: boolean, authToken?: string) => void;
   reloadNativeThemeCss: () => void;
 }
@@ -29,6 +47,14 @@ function readInitialPreference(): ThemePreference {
   return 'system';
 }
 
+function readInitialAccent(): AccentPreference {
+  try {
+    return parseAccentPreference(window.localStorage.getItem(ACCENT_STORAGE_KEY));
+  } catch {
+    return DEFAULT_ACCENT;
+  }
+}
+
 function getSystemTheme(): ResolvedTheme {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
     return 'light';
@@ -39,6 +65,7 @@ function getSystemTheme(): ResolvedTheme {
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [preference, setPreferenceState] = useState<ThemePreference>(readInitialPreference);
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(getSystemTheme);
+  const [accent, setAccentState] = useState<AccentPreference>(readInitialAccent);
   const [nativeCssConfig, setNativeCssConfig] = useState<{
     enabled: boolean;
     authToken?: string;
@@ -55,9 +82,28 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   const resolved: ResolvedTheme = preference === 'system' ? systemTheme : preference;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = resolved;
   }, [resolved]);
+
+  // Apply accent via `data-accent` and `--q-accent-custom` only; never set `--q-accent` inline so
+  // Local Native `theme.css` appended to `<head>` always wins over defaults and presets.
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    if (accent === DEFAULT_ACCENT) {
+      delete root.dataset.accent;
+      root.style.removeProperty('--q-accent-custom');
+      return;
+    }
+    const hex = customAccentHex(accent);
+    if (hex) {
+      root.dataset.accent = 'custom';
+      root.style.setProperty('--q-accent-custom', hex);
+    } else {
+      root.dataset.accent = accent;
+      root.style.removeProperty('--q-accent-custom');
+    }
+  }, [accent]);
 
   useEffect(() => {
     const existing = document.getElementById(NATIVE_THEME_LINK_ID);
@@ -110,6 +156,16 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     setPreference(resolved === 'dark' ? 'light' : 'dark');
   }, [resolved, setPreference]);
 
+  const setAccent = useCallback((next: AccentPreference) => {
+    const normalized = parseAccentPreference(next);
+    setAccentState(normalized);
+    try {
+      window.localStorage.setItem(ACCENT_STORAGE_KEY, serializeAccentPreference(normalized));
+    } catch {
+      // Ignore storage errors.
+    }
+  }, []);
+
   const attachNativeThemeCss = useCallback((enabled: boolean, authToken?: string) => {
     setNativeCssConfig((prev) => ({ enabled, authToken, rev: prev.rev + 1 }));
   }, []);
@@ -119,8 +175,17 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const value = useMemo<ThemeContextValue>(
-    () => ({ preference, resolved, setPreference, toggle, attachNativeThemeCss, reloadNativeThemeCss }),
-    [preference, resolved, setPreference, toggle, attachNativeThemeCss, reloadNativeThemeCss],
+    () => ({
+      preference,
+      resolved,
+      setPreference,
+      toggle,
+      accent,
+      setAccent,
+      attachNativeThemeCss,
+      reloadNativeThemeCss,
+    }),
+    [preference, resolved, setPreference, toggle, accent, setAccent, attachNativeThemeCss, reloadNativeThemeCss],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

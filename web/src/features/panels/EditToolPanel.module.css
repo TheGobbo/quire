@@ -17,7 +17,15 @@
   gap: 8px;
   padding: 10px 12px;
   border-block-end: 1px solid var(--q-border-subtle);
-  font-size: var(--q-text-md);
+}
+
+.rightPanelTitle {
+  margin: 0;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-lg);
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--q-ink-primary);
 }
 
 .rightPanelControls {
