@@ -164,6 +164,16 @@
   padding: 6px 4px 0;
   font-size: var(--q-text-xs);
   color: var(--q-ink-muted);
+  min-width: 0;
+}
+
+.msFigureLabel > svg {
+  flex-shrink: 0;
+}
+
+.msFigureLabel > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .msBlock textarea {
@@ -210,9 +220,15 @@
 
 .msImageCardHead {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px 10px;
+}
+
+.msImageCardHead .msFigureLabel {
+  flex: 1 1 120px;
+  padding: 0;
 }
 
 .msImageCaption {

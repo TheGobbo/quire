@@ -162,20 +162,22 @@ function CanvasArea() {
     canEditText: s.capabilities.can_edit_text,
   }));
   return (
-    <div className={styles.canvasRow}>
-      <div className={styles.canvasColumn} data-testid="canvas-area">
-        {canvasView !== 'edit' && <OversizeGuidance />}
-        {canvasView !== 'edit' && <MissingGlyphBanner />}
-        {canvasView === 'edit' && canEditText ? (
-          <TextEditView />
-        ) : canvasView === 'imposed' ? (
-          <ImposedSheetView />
-        ) : (
-          <SpreadView />
-        )}
-        <BusyOverlay />
+    <div className={styles.canvasHost}>
+      <div className={styles.canvasRow}>
+        <div className={styles.canvasColumn} data-testid="canvas-area">
+          {canvasView !== 'edit' && <OversizeGuidance />}
+          {canvasView !== 'edit' && <MissingGlyphBanner />}
+          {canvasView === 'edit' && canEditText ? (
+            <TextEditView />
+          ) : canvasView === 'imposed' ? (
+            <ImposedSheetView />
+          ) : (
+            <SpreadView />
+          )}
+          <BusyOverlay />
+        </div>
+        {canEditText && <EditToolPanel />}
       </div>
-      {canEditText && <EditToolPanel />}
     </div>
   );
 }

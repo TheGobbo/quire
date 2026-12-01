@@ -201,12 +201,25 @@
 }
 
 /* Center Canvas */
+.canvasHost {
+  container: canvas-area / inline-size;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
 .canvasRow {
   display: flex;
   flex-direction: row;
   height: 100%;
   min-width: 0;
   min-height: 0;
+}
+
+@container canvas-area (max-width: 640px) {
+  .canvasRow {
+    flex-direction: column;
+  }
 }
 
 .canvasColumn {

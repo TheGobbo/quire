@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { foldSearch } from '@/features/panels/CommandPalette';
+import { formatHistoryAction, HISTORY_ACTION_KEYS } from '@/state/store/editorSlice';
 import {
   createTranslator,
   dateFormat,
@@ -409,5 +410,22 @@ describe('plurals', () => {
     expect(tr.t('common.cancel')).toBe('Cancel');
     expect(tr.tp('status.widows', 2)).toBe('2 widows/orphans');
     expect(tr.t('pageDesign.slotDivider', { title: 'Parte I' })).toBe('Divider · Parte I');
+  });
+
+  it('localizes every undo/redo history action in all 5 locales without leaking raw engine names', () => {
+    const actions = Object.keys(HISTORY_ACTION_KEYS);
+    expect(actions.length).toBeGreaterThanOrEqual(16);
+    for (const [code, raw] of studio.entries()) {
+      const tr = createTranslator(code, code === 'en' ? null : (raw as LocaleMessages));
+      for (const action of actions) {
+        const label = formatHistoryAction(action, tr.t);
+        expect(label, `${code}: ${action}`).not.toBe('');
+        expect(label, `${code}: ${action} must not leak underscores`).not.toContain('_');
+        expect(label, `${code}: ${action} must not leak raw engine string`).not.toBe(
+          action.replace(/_/g, ' '),
+        );
+      }
+      expect(formatHistoryAction('future_unknown_action', tr.t)).toBe('future unknown action');
+    }
   });
 });

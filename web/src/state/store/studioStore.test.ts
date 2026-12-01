@@ -835,11 +835,13 @@ describe('createStudioStore (Zustand)', () => {
     await store.getState().undo();
     expect(store.getState().assetVersion).toBe(verBeforeUndo + 1);
     expect(store.getState().images[0].severity).toBe('critical');
+    expect(store.getState().lastToast).toBe('Undid illustration replacement');
 
     currentImg = highImg;
     await store.getState().redo();
     expect(store.getState().assetVersion).toBe(verBeforeUndo + 2);
     expect(store.getState().images[0].severity).toBe('ok');
+    expect(store.getState().lastToast).toBe('Redid illustration replacement');
 
     // Non-image undo does not unnecessarily bump assetVersion and refetch every thumbnail.
     vi.mocked(mockClient.undo).mockResolvedValueOnce({
@@ -850,6 +852,7 @@ describe('createStudioStore (Zustand)', () => {
     const verBeforeTextUndo = store.getState().assetVersion;
     await store.getState().undo();
     expect(store.getState().assetVersion).toBe(verBeforeTextUndo);
+    expect(store.getState().lastToast).toBe('Undid text edit');
 
     handle.dispose();
   });

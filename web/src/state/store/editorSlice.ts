@@ -15,6 +15,7 @@ import {
   pickIllustrationTargetNodeId,
   shortAssetName,
 } from '@/features/panels/assetNames';
+import type { MessageKey, Translate } from '@/i18n';
 import { collectLeafIds, findNodeSummary, firstLeafIdOf } from '@/state/structureTree';
 import { readChapterBlocks, slugFile, structureSlicePatch } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
@@ -27,6 +28,30 @@ import type {
   StudioDeps,
   StudioRuntime,
 } from './types';
+
+export const HISTORY_ACTION_KEYS: Readonly<Record<string, MessageKey>> = {
+  set_typography: 'toast.action.set_typography',
+  set_imposition: 'toast.action.set_imposition',
+  nudge_trailing_pages: 'toast.action.nudge_trailing_pages',
+  group_literary: 'toast.action.group_literary',
+  ungroup_literary: 'toast.action.ungroup_literary',
+  update_node: 'toast.action.update_node',
+  set_physical_splits: 'toast.action.set_physical_splits',
+  toggle_node_excluded: 'toast.action.toggle_node_excluded',
+  auto_split_volumes: 'toast.action.auto_split_volumes',
+  edit_block: 'toast.action.edit_block',
+  delete_block: 'toast.action.delete_block',
+  delete_blocks: 'toast.action.delete_blocks',
+  replace_text: 'toast.action.replace_text',
+  apply_smart_typography: 'toast.action.apply_smart_typography',
+  replace_book_asset: 'toast.action.replace_book_asset',
+  configure_image: 'toast.action.configure_image',
+};
+
+export function formatHistoryAction(actionName: string, t: Translate): string {
+  const key = HISTORY_ACTION_KEYS[actionName];
+  return key ? t(key) : actionName.replace(/_/g, ' ');
+}
 
 export type EditorSliceActions = Pick<
   StudioActions,
@@ -190,7 +215,7 @@ export function createEditorSlice(
           if (gen !== get().projectGen) return;
           await internals.invalidateCompiled(true, volId, nodeId);
         }
-        const label = actionName.replace(/_/g, ' ');
+        const label = formatHistoryAction(actionName, deps.i18n.t);
         h.pushToast(
           'neutral',
           deps.i18n.t(direction === 'undo' ? 'toast.undid' : 'toast.redid', { action: label }),

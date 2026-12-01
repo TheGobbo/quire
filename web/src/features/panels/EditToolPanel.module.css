@@ -1,7 +1,7 @@
 /* Side-by-side right tool panel (Smart Typography, Find & Replace) */
 .rightToolPanel {
   width: 348px;
-  max-width: 42%;
+  max-width: 46%;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -11,6 +11,7 @@
 }
 
 .rightPanelHeader {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -29,11 +30,18 @@
 }
 
 .rightPanelControls {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
   border-block-end: 1px solid var(--q-border-subtle);
+}
+
+.findInputsRow {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .rightPanelSummary {
@@ -55,7 +63,9 @@
 }
 
 .rightPanelFooter {
+  flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   padding: 10px 12px;
@@ -68,21 +78,57 @@
 .editRuleList {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px 12px;
+  gap: 6px 16px;
 }
 
 .editRuleRow {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 6px;
   min-width: 0;
 }
 
+.editRuleRow label {
+  min-width: 0;
+  align-items: flex-start;
+}
+
+.editRuleRow label span {
+  min-width: 0;
+  overflow-wrap: break-word;
+  hyphens: auto;
+}
+
 .editRuleCount {
+  flex-shrink: 0;
+  padding-top: 2px;
   font-size: var(--q-text-xs);
   font-variant-numeric: tabular-nums;
   color: var(--q-ink-muted);
+}
+
+/* Stack below the editor on narrow canvas panes so both the text column and the panel keep readable widths. */
+@container canvas-area (max-width: 640px) {
+  .rightToolPanel {
+    width: 100%;
+    max-width: none;
+    height: min(58%, 350px);
+    min-height: 220px;
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--q-border-strong);
+  }
+
+  .rightPanelControls {
+    padding: 8px 12px;
+    gap: 6px;
+  }
+
+  .findInputsRow {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
 }
 
 /* Results grouped by chapter: a header row, then the chapter's cards when open */
@@ -148,7 +194,7 @@
   padding: 0 8px 8px;
 }
 
-.editGroupBody[aria-busy='true'] {
+.editGroupBody[aria-busy='true'] .diffCardBtn {
   opacity: 0.6;
 }
 

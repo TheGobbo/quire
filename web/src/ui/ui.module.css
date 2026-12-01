@@ -577,6 +577,7 @@
   justify-content: center;
   width: 18px;
   height: 18px;
+  flex-shrink: 0;
   border-radius: var(--q-radius-xs);
   border: 1px solid var(--q-border-strong);
   background: var(--q-bg-input);

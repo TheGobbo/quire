@@ -426,13 +426,15 @@ function FindReplacePanel() {
       />
 
       <div className={styles.rightPanelControls}>
-        <QInput label={t('edit.findLabel')} value={findStr} testId="input-find-text" onChange={setFindStr} />
-        <QInput
-          label={t('edit.replaceLabel')}
-          value={replaceStr}
-          testId="input-replace-text"
-          onChange={setReplaceStr}
-        />
+        <div className={styles.findInputsRow}>
+          <QInput label={t('edit.findLabel')} value={findStr} testId="input-find-text" onChange={setFindStr} />
+          <QInput
+            label={t('edit.replaceLabel')}
+            value={replaceStr}
+            testId="input-replace-text"
+            onChange={setReplaceStr}
+          />
+        </div>
         <div className={studioStyles.formRow}>
           <QCheckbox label={t('edit.caseSensitive')} checked={caseSensitive} onChange={setCaseSensitive} />
           <QCheckbox
