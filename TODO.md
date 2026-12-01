@@ -8,9 +8,7 @@ Priority fixes and verified defects, ordered by severity.
 
 ### Low
 
-- **Typed numeric values silently snap to step.** Typing `41` in Book Options `input-chapter-top-space` (`step={2}`) stores `42` with no feedback.
-- **Hover tips on SVG marks are checked in Chromium only.** The Signatures diagram and sheet preview tips use invisible hit rectangles. Check them in Firefox and Safari.
-- **Guided Tour floating card briefly covers a dialog opened during the 1.1 s step-celebration pause.** While `celebrating` freezes tour layout between steps (for example, opening Illustrations right after Compile finishes step 4), the floating card waits until the next step starts before switching to its top banner.
+- **Hover tips on SVG marks are checked in Chromium only.** The sheet preview hit rectangles now carry `pointerEvents="all"` and `HoverTipLayer` handles `SVGElement`/`Text` targets, but runtime verification in Firefox and Safari still needs to be run on those browsers.
 
 ## Ideas & Enhancements
 

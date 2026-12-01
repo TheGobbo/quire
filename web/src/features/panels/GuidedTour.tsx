@@ -46,22 +46,29 @@ import {
 
 export { TOUR_STEP_TITLES };
 
-/** Topmost visible modal dialog and its anchor control (step target inside it, else exit button). */
-function openDialogBounds(target: Element | null): DialogBounds | null {
+/** Topmost visible modal dialog element, or null when none is open. */
+function topOpenDialog(): HTMLElement | null {
   const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]');
   for (let i = dialogs.length - 1; i >= 0; i -= 1) {
     const el = dialogs[i];
     const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) continue;
-    const anchor = (
-      target && el.contains(target) ? target : dialogExitButton(el)
-    )?.getBoundingClientRect();
-    return {
-      rect,
-      anchor: anchor && anchor.width > 0 && anchor.height > 0 ? anchor : null,
-    };
+    if (rect.width > 0 && rect.height > 0) return el;
   }
   return null;
+}
+
+/** Topmost visible modal dialog and its anchor control (step target inside it, else exit button). */
+function openDialogBounds(target: Element | null): DialogBounds | null {
+  const el = topOpenDialog();
+  if (!el) return null;
+  const rect = el.getBoundingClientRect();
+  const anchor = (
+    target && el.contains(target) ? target : dialogExitButton(el)
+  )?.getBoundingClientRect();
+  return {
+    rect,
+    anchor: anchor && anchor.width > 0 && anchor.height > 0 ? anchor : null,
+  };
 }
 
 /** Bottom edge of the visible ribbon toolbar panel, or null when the ribbon is collapsed. */
@@ -159,7 +166,8 @@ function publishRightLane(on: boolean): boolean {
 /**
  * Event-driven layout tracker for the Guided Tour: re-measures only on DOM mutations,
  * target/card/viewport resizes, scrolls, or transitions (coalesced into one animation frame),
- * keeping idle CPU at zero. While `frozen` (a step just completed) the card and ring hold still.
+ * keeping idle CPU at zero. While `frozen` (a step just completed) the card holds still unless
+ * a modal dialog opens or resizes, in which case it immediately docks clear of the dialog.
  */
 function useTourLayout(
   selectorsKey: string,
@@ -172,15 +180,23 @@ function useTourLayout(
   const [layout, setLayout] = useState<TourLayout | null>(null);
   const [infoRing, setInfoRing] = useState<Box | null>(null);
   const scheduleRef = useRef<(() => void) | null>(null);
+  const lastLayoutRef = useRef<TourLayout | null>(null);
   // The banner is short and full-width, so placement is judged on the floating card's height.
   const floatingHeight = useRef(160);
   const remeasure = useCallback(() => scheduleRef.current?.(), []);
+  const commitLayout = useCallback((next: TourLayout) => {
+    lastLayoutRef.current = next;
+    setLayout((prev) => (sameLayout(prev, next) ? prev : next));
+  }, []);
   if (!selectorsKey && layout !== null) setLayout(null);
   if ((!selectorsKey || !infoSelector) && infoRing !== null) setInfoRing(null);
 
   // The lane outlives a frozen step so the dialog holds still; it ends with the tour.
   useEffect(() => {
-    if (!selectorsKey) publishRightLane(false);
+    if (!selectorsKey) {
+      lastLayoutRef.current = null;
+      publishRightLane(false);
+    }
   }, [selectorsKey]);
   useEffect(
     () => () => {
@@ -190,10 +206,127 @@ function useTourLayout(
   );
 
   useEffect(() => {
-    if (!selectorsKey || frozen) return;
+    if (!selectorsKey) return;
+
+    if (frozen) {
+      let frame = 0;
+      let last: TourLayout | null = lastLayoutRef.current;
+      let lastFlags: DomFlags | null = null;
+      let preDialogLayout: TourLayout | null = last?.docked ? null : last;
+      let preDialogViewport = { width: window.innerWidth, height: window.innerHeight };
+      let observedDialog: HTMLElement | null = null;
+
+      const dialogResizeObserver = new ResizeObserver(() => schedule());
+
+      const measureDialog = () => {
+        frame = 0;
+        const dialogEl = topOpenDialog();
+        if (dialogEl !== observedDialog) {
+          if (observedDialog) dialogResizeObserver.unobserve(observedDialog);
+          if (dialogEl) dialogResizeObserver.observe(dialogEl);
+          observedDialog = dialogEl;
+        }
+
+        const viewport = { width: window.innerWidth, height: window.innerHeight };
+        let dialog = openDialogBounds(null);
+        const flags: DomFlags = {
+          dialogOpen: dialog !== null,
+          renameDialogOpen: Boolean(document.querySelector('[data-testid="rename-node-dialog"]')),
+        };
+        if (!lastFlags || !sameFlags(lastFlags, flags)) {
+          lastFlags = flags;
+          setFlags((prev) => (sameFlags(prev, flags) ? prev : flags));
+        }
+
+        if (!dialog) {
+          if (!last?.docked) return;
+          publishRightLane(false);
+          const sameViewport =
+            viewport.width === preDialogViewport.width &&
+            viewport.height === preDialogViewport.height;
+          const restored =
+            preDialogLayout && sameViewport
+              ? preDialogLayout
+              : computeLayout(
+                  null,
+                  cardRef.current?.offsetWidth ?? 344,
+                  floatingHeight.current,
+                  null,
+                  null,
+                  viewport,
+                  openRibbonPanelBottom(),
+                );
+          if (!sameLayout(last, restored)) {
+            last = restored;
+            commitLayout(restored);
+          }
+          return;
+        }
+
+        if (!last?.docked && last) {
+          preDialogLayout = last;
+          preDialogViewport = viewport;
+        }
+        if (publishRightLane(needsDialogRightLane(dialog, viewport))) {
+          dialog = openDialogBounds(null);
+        }
+        if (!dialog) return;
+
+        const card = cardRef.current;
+        if (card && card.dataset.placement !== 'banner') {
+          floatingHeight.current = card.offsetHeight;
+        }
+        const next = computeLayout(
+          null,
+          Math.min(TOUR_DOCKED_WIDTH, viewport.width - 24),
+          floatingHeight.current,
+          dialog,
+          null,
+          viewport,
+          openRibbonPanelBottom(),
+        );
+        if (!sameLayout(last, next)) {
+          last = next;
+          commitLayout(next);
+        }
+        setInfoRing(null);
+      };
+
+      const schedule = () => {
+        if (frame !== 0) return;
+        frame = window.requestAnimationFrame(measureDialog);
+      };
+
+      scheduleRef.current = schedule;
+      const mutationObserver = new MutationObserver((records) => {
+        const layer = layerRef.current;
+        for (const rec of records) {
+          if (layer && (rec.target === layer || layer.contains(rec.target))) continue;
+          schedule();
+          return;
+        }
+      });
+      mutationObserver.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['open', 'hidden', 'data-state', 'data-open'],
+      });
+      window.addEventListener('resize', schedule);
+      schedule();
+
+      return () => {
+        scheduleRef.current = null;
+        if (frame !== 0) window.cancelAnimationFrame(frame);
+        dialogResizeObserver.disconnect();
+        mutationObserver.disconnect();
+        window.removeEventListener('resize', schedule);
+      };
+    }
+
     const selectors = selectorsKey.split('\n').filter(Boolean);
     let frame = 0;
-    let last: TourLayout | null = null;
+    let last: TourLayout | null = lastLayoutRef.current;
     let lastInfo: Box | null = null;
     let lastFlags: DomFlags | null = null;
     let observedTarget: Element | null = null;
@@ -250,7 +383,7 @@ function useTourLayout(
       );
       if (!sameLayout(last, next)) {
         last = next;
-        setLayout(next);
+        commitLayout(next);
       }
 
       let nextInfo: Box | null = null;
@@ -295,6 +428,7 @@ function useTourLayout(
         'style',
         'class',
         'data-state',
+        'data-open',
         'aria-selected',
         'aria-expanded',
         'data-ribbon-collapsed',
@@ -320,7 +454,7 @@ function useTourLayout(
       document.removeEventListener('transitioncancel', schedule, true);
       document.removeEventListener('animationend', schedule, true);
     };
-  }, [selectorsKey, infoSelector, layerRef, cardRef, frozen, setFlags]);
+  }, [selectorsKey, infoSelector, layerRef, cardRef, frozen, setFlags, commitLayout]);
   return { layout, infoRing, remeasure };
 }
 

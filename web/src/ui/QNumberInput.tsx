@@ -5,10 +5,130 @@ import {
   NumberInputGroup,
   NumberInputIncrement,
 } from '@ui-sdk/react/number-input';
-import { useId } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { ChevronDown, ChevronUp } from './icons';
 import { useUiLabels } from './labels';
 import styles from './ui.module.css';
+
+const INTEGER_FORMAT = { maximumFractionDigits: 0 } as const;
+
+const FORMAT_CHARS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+const MINUS_SIGNS = /[\u2212\u2012\u2013\uFE63\uFF0D]/g;
+const PLUS_SIGNS = /[\uFE62\uFF0B]/g;
+const FULLWIDTH_NUM = /[\uFF10-\uFF19\uFF0C\uFF0E]/g;
+const SPACE_CHARS = /[\s\u00A0\u202F]/g;
+const APOSTROPHE_CHARS = /['\u2019]/g;
+const COMMA_GROUPED = /^\d{1,3}(,\d{3})+$/;
+const DOT_GROUPED = /^\d{1,3}(\.\d{3})+$/;
+const SINGLE_COMMA_THOUSANDS = /^[1-9]\d{0,2},\d{3}$/;
+const SINGLE_DOT_THOUSANDS = /^[1-9]\d{0,2}\.\d{3}$/;
+
+const commaDecimalCache = new Map<string, boolean>();
+
+function usesCommaDecimal(locale?: string): boolean {
+  if (!locale) return false;
+  let cached = commaDecimalCache.get(locale);
+  if (cached === undefined) {
+    try {
+      const decimal = new Intl.NumberFormat(locale)
+        .formatToParts(1.5)
+        .find((part) => part.type === 'decimal')?.value;
+      cached = decimal === ',';
+    } catch {
+      cached = false;
+    }
+    commaDecimalCache.set(locale, cached);
+  }
+  return cached;
+}
+
+export interface ParseTypedNumberOptions {
+  min?: number;
+  max?: number;
+  integer?: boolean;
+  locale?: string;
+}
+
+/**
+ * Parses a user-typed numeric string without snapping to `step`.
+ * Clamps to `[min, max]` and rounds via `Math.round` only when `integer` is true.
+ */
+export function parseTypedNumber(
+  raw: string,
+  opts: ParseTypedNumberOptions = {},
+): number | null {
+  let text = raw
+    .replace(FORMAT_CHARS, '')
+    .replace(MINUS_SIGNS, '-')
+    .replace(PLUS_SIGNS, '+')
+    .replace(FULLWIDTH_NUM, (ch) => String.fromCharCode(ch.charCodeAt(0) - 65248))
+    .trim();
+  if (!text) return null;
+
+  let sign = 1;
+  if (text.startsWith('-')) {
+    sign = -1;
+    text = text.slice(1).trimStart();
+  } else if (text.startsWith('+')) {
+    text = text.slice(1).trimStart();
+  }
+  if (!text) return null;
+
+  const body = text.replace(SPACE_CHARS, '').replace(APOSTROPHE_CHARS, '');
+  if (!body || !/^[\d.,]+$/.test(body)) return null;
+
+  const commaDecimal = usesCommaDecimal(opts.locale);
+  const dotCount = (body.match(/\./g) ?? []).length;
+  const commaCount = (body.match(/,/g) ?? []).length;
+  const allowThousands = opts.integer === true || opts.max === undefined || opts.max >= 1000;
+
+  let normalized: string;
+  if (dotCount === 0 && commaCount === 0) {
+    normalized = body;
+  } else if (dotCount > 0 && commaCount > 0) {
+    const lastDot = body.lastIndexOf('.');
+    const lastComma = body.lastIndexOf(',');
+    if (lastDot > lastComma) {
+      if (dotCount > 1) return null;
+      const intPart = body.slice(0, lastDot);
+      const fracPart = body.slice(lastDot + 1);
+      if (!COMMA_GROUPED.test(intPart) || !/^\d*$/.test(fracPart)) return null;
+      normalized = `${intPart.replace(/,/g, '')}.${fracPart}`;
+    } else {
+      if (commaCount > 1) return null;
+      const intPart = body.slice(0, lastComma);
+      const fracPart = body.slice(lastComma + 1);
+      if (!DOT_GROUPED.test(intPart) || !/^\d*$/.test(fracPart)) return null;
+      normalized = `${intPart.replace(/\./g, '')}.${fracPart}`;
+    }
+  } else if (commaCount > 0) {
+    if (commaCount > 1) {
+      if (!COMMA_GROUPED.test(body)) return null;
+      normalized = body.replace(/,/g, '');
+    } else if (!commaDecimal && allowThousands && SINGLE_COMMA_THOUSANDS.test(body)) {
+      normalized = body.replace(',', '');
+    } else {
+      normalized = body.replace(',', '.');
+    }
+  } else if (dotCount > 1) {
+    if (!DOT_GROUPED.test(body)) return null;
+    normalized = body.replace(/\./g, '');
+  } else if (commaDecimal && allowThousands && SINGLE_DOT_THOUSANDS.test(body)) {
+    normalized = body.replace('.', '');
+  } else {
+    normalized = body;
+  }
+
+  if (!/^(\d+\.?\d*|\.\d+)$/.test(normalized)) return null;
+  let num = sign * Number(normalized);
+  if (!Number.isFinite(num)) return null;
+
+  if (opts.integer) num = Math.round(num);
+  if (opts.min !== undefined && num < opts.min) num = opts.min;
+  if (opts.max !== undefined && num > opts.max) num = opts.max;
+  if (opts.integer) num = Math.round(num);
+  return num === 0 ? 0 : num;
+}
 
 export interface QNumberInputProps {
   label?: string;
@@ -17,6 +137,8 @@ export interface QNumberInputProps {
   min?: number;
   max?: number;
   step?: number;
+  /** Restricts the field to whole numbers (rounds typed decimals and formats with 0 fraction digits). */
+  integer?: boolean;
   unit?: string;
   disabled?: boolean;
   ariaLabel?: string;
@@ -34,6 +156,7 @@ export function QNumberInput({
   min,
   max,
   step = 1,
+  integer = false,
   unit,
   disabled = false,
   ariaLabel,
@@ -46,21 +169,67 @@ export function QNumberInput({
   const labels = useUiLabels();
   const fieldName = ariaLabel ?? label ?? labels.fallbackValueLabel;
   const tipText = title ?? undefined;
+
+  // Track raw typed text so blur/Enter commits exact in-range values instead of `@ui-sdk/core`'s
+  // step-snapped value (stepper buttons and arrow keys still step by `step`).
+  const isTypingRef = useRef(false);
+  const rawTextRef = useRef<string | null>(null);
+  const prevValueRef = useRef(value);
+
+  useEffect(() => {
+    if (!Object.is(prevValueRef.current, value)) {
+      prevValueRef.current = value;
+      isTypingRef.current = false;
+      rawTextRef.current = null;
+      onPendingChange?.(false);
+    }
+  }, [value, onPendingChange]);
+
+  const currentLocale = () =>
+    typeof document !== 'undefined' ? document.documentElement.lang || undefined : undefined;
+
+  const commitTyped = (fallbackRaw?: string) => {
+    if (!isTypingRef.current) return;
+    const raw = rawTextRef.current ?? fallbackRaw ?? null;
+    isTypingRef.current = false;
+    rawTextRef.current = null;
+    onPendingChange?.(false);
+    if (raw === null) return;
+    const parsed = parseTypedNumber(raw, { min, max, integer, locale: currentLocale() });
+    if (parsed !== null && Number.isFinite(parsed) && parsed !== value) {
+      onChange(parsed);
+    }
+  };
+
   return (
     <NumberInput
       value={value}
       min={min}
       max={max}
       step={step}
+      format={integer ? INTEGER_FORMAT : undefined}
       disabled={disabled}
-      onValueCommit={(next) => {
+      onValueCommit={(next, details) => {
         onPendingChange?.(false);
+        if (isTypingRef.current && rawTextRef.current !== null) {
+          commitTyped();
+          return;
+        }
+        // Typed commits already went through `commitTyped` without step-snapping.
+        if (details.reason === 'input-commit' || details.reason === 'input-change') {
+          return;
+        }
         if (next !== null && Number.isFinite(next) && next !== value) {
           onChange(next);
         }
       }}
       onValueChange={(next, details) => {
-        if (details.reason === 'input-change') onPendingChange?.(next !== value);
+        if (details.reason === 'input-change' || details.reason === 'input-commit') {
+          return;
+        }
+        isTypingRef.current = false;
+        rawTextRef.current = null;
+        onPendingChange?.(false);
         if (
           next !== null &&
           Number.isFinite(next) &&
@@ -68,6 +237,7 @@ export function QNumberInput({
           (details.source === 'agent' ||
             details.reason === 'increment-press' ||
             details.reason === 'decrement-press' ||
+            details.reason === 'step-key' ||
             details.reason === 'imperative')
         ) {
           onChange(next);
@@ -89,6 +259,21 @@ export function QNumberInput({
           data-testid={testId}
           className={styles.numControl}
           style={width ? { width } : undefined}
+          onInput={(e) => {
+            const raw = e.currentTarget.value;
+            isTypingRef.current = true;
+            rawTextRef.current = raw;
+            const parsed = parseTypedNumber(raw, { min, max, integer, locale: currentLocale() });
+            onPendingChange?.(parsed !== null && parsed !== value);
+          }}
+          onBlur={(e) => {
+            commitTyped(e.currentTarget.value);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              commitTyped(e.currentTarget.value);
+            }
+          }}
         />
         {unit && <span className={styles.numUnit}>{unit}</span>}
         <span className={styles.numSteppers}>

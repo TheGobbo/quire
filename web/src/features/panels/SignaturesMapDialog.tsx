@@ -333,6 +333,7 @@ export function SignaturesMapDialog() {
                   min={0}
                   max={8}
                   step={1}
+                  integer
                   unit={t('sig.flyleafFront')}
                   width={36}
                   testId="sig-dialog-front-flyleaves"
@@ -345,6 +346,7 @@ export function SignaturesMapDialog() {
                   min={0}
                   max={8}
                   step={1}
+                  integer
                   unit={t('sig.flyleafBack')}
                   width={36}
                   testId="sig-dialog-back-flyleaves"

@@ -429,6 +429,7 @@ function ImposeOptionsBody({
               min={1}
               max={64}
               step={1}
+              integer
               disabled={hasCustom}
               testId="input-sheets-per-sig"
               onChange={(sheets_per_signature) => {
@@ -784,6 +785,7 @@ function ImposeOptionsBody({
                 min={2}
                 max={maxSewingStations}
                 step={1}
+                integer
                 testId="input-sewing-stations"
                 onChange={(stations) => {
                   focusSewing(sewing.mode);

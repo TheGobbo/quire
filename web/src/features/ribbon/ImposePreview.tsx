@@ -484,7 +484,7 @@ function DuplexCreepFigure({
 
 /** Transparent hit area so a panel's hover tip answers anywhere over it, not only on its strokes. */
 function TipArea({ x, y, w, h }: { x: number; y: number; w: number; h: number }) {
-  return <rect x={x} y={y} width={w} height={h} fill="transparent" />;
+  return <rect x={x} y={y} width={w} height={h} fill="transparent" pointerEvents="all" />;
 }
 
 function PanelTitle({ x, y, children }: { x: number; y: number; children: string }) {

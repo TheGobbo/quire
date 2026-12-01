@@ -507,6 +507,72 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     });
   }
 
+  for (const { viewport, placement } of [
+    { viewport: { width: 1366, height: 800 }, placement: 'right' as const },
+    { viewport: { width: 1000, height: 680 }, placement: 'banner' as const },
+  ]) {
+    test(`Guided Tour immediately re-docks (${placement}) when a dialog opens during the celebration pause at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      await openTutorialBook(page, viewport);
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      const tour = page.getByTestId('tour-bar');
+      await expect(tour).toHaveAttribute('data-quire-tour-step', '1');
+
+      // Complete Step 1 to enter the 1.1 s celebration pause, then immediately open Illustrations.
+      await page.getByTestId('btn-next-spread').click();
+      await expect(tour).toHaveAttribute('data-celebrating', 'true');
+      await page.getByTestId('ribbon-tab-edit').click();
+      await page.getByTestId('ribbon-open-images').click();
+      const dialog = page.getByTestId('images-dialog');
+      await expect(dialog).toBeVisible();
+
+      // Verify docking and zero overlap atomically WHILE `data-celebrating="true"` is still active.
+      await expect
+        .poll(
+          () =>
+            page.evaluate((expectedPlacement) => {
+              const cardEl = document.querySelector<HTMLElement>('[data-testid="tour-bar"]');
+              const dialogEl = document.querySelector<HTMLElement>('[data-testid="images-dialog"]');
+              if (!cardEl || !dialogEl) return null;
+              const card = cardEl.getBoundingClientRect();
+              const box = dialogEl.getBoundingClientRect();
+              const overlapX = Math.min(card.right, box.right) - Math.max(card.left, box.left);
+              const overlapY = Math.min(card.bottom, box.bottom) - Math.max(card.top, box.top);
+              const overlaps = overlapX > 1 && overlapY > 1;
+              const clearPlacement =
+                expectedPlacement === 'banner'
+                  ? box.top >= card.bottom - 1
+                  : card.left >= box.right - 1 && card.right <= window.innerWidth + 1;
+              return {
+                celebrating: cardEl.dataset.celebrating === 'true',
+                docked: cardEl.dataset.docked === 'true',
+                placement: cardEl.dataset.placement,
+                overlaps,
+                clearPlacement,
+              };
+            }, placement),
+          `tour card docks (${placement}) during celebration pause`,
+        )
+        .toEqual({
+          celebrating: true,
+          docked: true,
+          placement,
+          overlaps: false,
+          clearPlacement: true,
+        });
+
+      // After the pause advances to Step 2, the card stays docked clear of the open dialog.
+      await expect(tour).toHaveAttribute('data-quire-tour-step', '2', { timeout: 5_000 });
+      await expect(tour).toHaveAttribute('data-docked', 'true');
+      await expect(tour).toHaveAttribute('data-placement', placement);
+
+      await dialog.getByRole('button', { name: 'Close' }).last().click();
+      await expect(dialog).toBeHidden();
+      await expect(tour).not.toHaveAttribute('data-docked', 'true');
+    });
+  }
+
   test('arrow keys turn pages after ribbon clicks, sidebar chapters navigate on every view, Ctrl+K finds RTL, and edge tooltips stay onscreen', async ({
     page,
   }) => {

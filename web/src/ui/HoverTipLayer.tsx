@@ -47,11 +47,22 @@ function hasActiveFloatingControl(): boolean {
   return false;
 }
 
-function shouldPreferAbove(el: HTMLElement): boolean {
+function shouldPreferAbove(el: Element): boolean {
   return (
     el.matches(PREFER_ABOVE_SLOT_SELECTORS) ||
     el.querySelector(PREFER_ABOVE_CHILD_SELECTORS) !== null
   );
+}
+
+/** Resolves the nearest `[data-q-tip]` ancestor across HTML, SVG, and text-node targets. */
+function findTipTarget(target: EventTarget | null): Element | null {
+  const el =
+    target instanceof Element
+      ? target
+      : target instanceof Node
+        ? target.parentElement
+        : null;
+  return el?.closest('[data-q-tip]') ?? null;
 }
 
 /**
@@ -67,8 +78,8 @@ export function HoverTipLayer() {
 
   useEffect(() => {
     let timer: number | null = null;
-    let activeTarget: HTMLElement | null = null;
-    let suppressedTarget: HTMLElement | null = null;
+    let activeTarget: Element | null = null;
+    let suppressedTarget: Element | null = null;
 
     const clear = () => {
       if (timer !== null) {
@@ -79,13 +90,13 @@ export function HoverTipLayer() {
       setAnchor(null);
     };
 
-    const showFor = (el: HTMLElement) => {
+    const showFor = (el: Element) => {
       timer = null;
       if (!el.isConnected || el === suppressedTarget || hasActiveFloatingControl()) {
         clear();
         return;
       }
-      const text = el.dataset.qTip?.trim();
+      const text = el.getAttribute('data-q-tip')?.trim();
       if (!text) return;
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) return;
@@ -101,19 +112,19 @@ export function HoverTipLayer() {
         clear();
         return;
       }
-      const el = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-q-tip]') ?? null;
+      const el = findTipTarget(e.target);
       if (el && el === suppressedTarget) return;
       if (el === activeTarget) return;
       clear();
-      if (!el || !el.dataset.qTip) return;
+      if (!el || !el.getAttribute('data-q-tip')) return;
       activeTarget = el;
       timer = window.setTimeout(() => showFor(el), SHOW_DELAY_MS);
     };
 
     const onOut = (e: PointerEvent) => {
-      const related = e.relatedTarget as Node | null;
+      const related = e.relatedTarget instanceof Node ? e.relatedTarget : null;
       if (suppressedTarget && (!related || !suppressedTarget.contains(related))) {
-        const leftTarget = e.target as Node | null;
+        const leftTarget = e.target instanceof Node ? e.target : null;
         if (!leftTarget || suppressedTarget.contains(leftTarget)) {
           suppressedTarget = null;
         }
@@ -130,13 +141,12 @@ export function HoverTipLayer() {
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      const el = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-q-tip]') ?? null;
-      suppressedTarget = el;
+      suppressedTarget = findTipTarget(e.target);
       clear();
     };
 
     const onFocusIn = (e: FocusEvent) => {
-      const target = e.target as HTMLElement | null;
+      const target = e.target instanceof Element ? e.target : null;
       if (hasActiveFloatingControl() || target?.closest(FLOATING_MENU_ANCESTOR_SELECTORS)) {
         clear();
       }

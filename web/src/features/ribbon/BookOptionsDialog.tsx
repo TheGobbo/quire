@@ -280,6 +280,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                       min={2}
                       max={5}
                       step={1}
+                      integer
                       width={46}
                       testId="input-drop-cap-lines"
                       onChange={(lines) => {

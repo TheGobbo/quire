@@ -112,6 +112,7 @@ function AutoSplitDialog({
           min={24}
           max={1200}
           step={16}
+          integer
           unit={t('unit.pages')}
           testId="auto-split-target-pages"
           onChange={(next) => {

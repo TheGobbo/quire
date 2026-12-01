@@ -349,6 +349,104 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     }
   });
 
+  test('typed numeric values never silently snap to step across dialogs, while steppers still step', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 860 });
+    await importEpubFromWelcome(page, 'numeric-snap.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
+
+    // 1. Book Options: chapter top space (step={2}) preserves off-step value 41 across blur, Enter, Escape, and reopen.
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('btn-more-typeset-options').click();
+    const bookOptions = page.getByTestId('typeset-craft-dialog');
+    await expect(bookOptions).toBeVisible();
+    const topSpace = page.getByTestId('input-chapter-top-space');
+    await topSpace.fill('41');
+    await topSpace.blur();
+    await expect(topSpace).toHaveValue('41');
+    await topSpace.focus();
+    await page.keyboard.press('Enter');
+    await expect(topSpace).toHaveValue('41');
+    await page.keyboard.press('Escape');
+    await expect(bookOptions).toBeHidden();
+
+    await page.getByTestId('btn-more-typeset-options').click();
+    await expect(bookOptions).toBeVisible();
+    await expect(topSpace).toHaveValue('41');
+
+    // Editing away and back to an off-step value still keeps 41 on blur.
+    await topSpace.fill('42');
+    await topSpace.fill('41');
+    await topSpace.blur();
+    await expect(topSpace).toHaveValue('41');
+
+    // Clicking increment steps up cleanly onto the step grid, then advances by step (2); ArrowUp also steps.
+    const topSpaceInc = page
+      .locator('[data-q-slot="number-input"]', { has: topSpace })
+      .getByRole('button', { name: /^Increase / });
+    await topSpaceInc.click();
+    await expect(topSpace).toHaveValue('42');
+    await topSpaceInc.click();
+    await expect(topSpace).toHaveValue('44');
+    await topSpace.focus();
+    await page.keyboard.press('ArrowUp');
+    await expect(topSpace).toHaveValue('46');
+    await bookOptions.getByRole('button', { name: 'Close' }).last().click();
+    await expect(bookOptions).toBeHidden();
+
+    // 2. Auto Split: target pages (step={16}, integer) keeps 100 (not 104), rounds typed decimals,
+    //    and flags out-of-range typed text (clamped to max != initial) as dirty before blur.
+    await page.getByTestId('ribbon-tab-structure').click();
+    await page.getByTestId('ribbon-auto-split').click();
+    const autoSplit = page.getByTestId('auto-split-dialog');
+    await expect(autoSplit).toBeVisible();
+    const targetPages = page.getByTestId('auto-split-target-pages');
+    await targetPages.fill('9999');
+    await expect(targetPages).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(autoSplit.getByTestId('dialog-dirty-guard')).toBeVisible();
+    await autoSplit.getByTestId('dialog-dirty-keep').click();
+    await expect(targetPages).toHaveValue('1,200');
+    await targetPages.fill('100');
+    await targetPages.blur();
+    await expect(targetPages).toHaveValue('100');
+    await targetPages.fill('100.6');
+    await targetPages.blur();
+    await expect(targetPages).toHaveValue('101');
+    await autoSplit.getByRole('button', { name: 'Cancel' }).click();
+    await discardFromGuard(autoSplit);
+
+    // 3. Impose Options: caliper (step={0.005}) keeps 0.108 and 0.107 (never snaps to 0.11 or 0.105).
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('ribbon-impose-options').click();
+    const impose = page.getByTestId('impose-options-dialog');
+    await expect(impose).toBeVisible();
+    const caliper = page.getByTestId('input-caliper');
+    await caliper.fill('0.108');
+    await caliper.blur();
+    await expect(caliper).toHaveValue('0.108');
+    await caliper.fill('0.107');
+    await caliper.blur();
+    await expect(caliper).toHaveValue('0.107');
+    await page.keyboard.press('Escape');
+    await expect(impose).toBeHidden();
+
+    await page.getByTestId('ribbon-impose-options').click();
+    await expect(impose).toBeVisible();
+    await expect(caliper).toHaveValue('0.107');
+
+    // Duplex preview SVG panels expose pointer-events hit areas and show hover tips reliably.
+    await page.getByTestId('impose-preview-duplex').click();
+    const flipPanel = page.getByTestId('impose-preview-flip');
+    await expect(flipPanel).toBeVisible();
+    await expect(flipPanel.locator('rect[pointer-events="all"]')).toHaveCount(1);
+    await flipPanel.hover();
+    await expect(page.getByTestId('hover-tooltip')).toBeVisible({ timeout: 2_000 });
+
+    await impose.getByRole('button', { name: 'Close' }).last().click();
+    await expect(impose).toBeHidden();
+  });
+
   test('Apply/Save dialogs ask before discarding unsaved edits on every exit, and close at once when clean', async ({
     page,
   }) => {
