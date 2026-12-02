@@ -261,6 +261,8 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       lastGroupedNode: null,
       hasUnsavedChanges: false,
       textDrafts: {},
+      textEditFormat: 'plain',
+      textBlockErrors: {},
     };
 
     return {

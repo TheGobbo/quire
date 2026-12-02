@@ -22,8 +22,8 @@ pub use layout::{
 };
 pub(crate) use work::is_cover_title;
 pub use work::{
-    Asset, AssetId, AssetStore, Block, Caption, Inline, LiteraryNode, NodeId, NodeKind, Work,
-    WorkMetadata, count_script_words, image_source_caption, is_auto_excluded_boilerplate,
+    Asset, AssetId, AssetStore, Block, Caption, Inline, LiteraryNode, NodeId, NodeKind, TextAlign,
+    Work, WorkMetadata, count_script_words, image_source_caption, is_auto_excluded_boilerplate,
     is_cjk_traditionally_vertical_language, is_rtl_language, is_short_figure_caption,
     primary_lang_subtag,
 };

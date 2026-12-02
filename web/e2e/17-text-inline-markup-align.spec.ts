@@ -1,0 +1,245 @@
+import { readFile } from 'node:fs/promises';
+import type { Page } from '@playwright/test';
+import { expect, test } from './test';
+import { buildFormattedInlineEpub } from './fixtures';
+import { importEpubFromWelcome, openStudio } from './helpers';
+
+const FORMATTED_EPUB = buildFormattedInlineEpub();
+
+interface LayoutAudit {
+  clippedControls: unknown[];
+  occludedControls: unknown[];
+  contrastIssues: unknown[];
+  horizontalOverflows: unknown[];
+  runtimeErrors: string[];
+}
+
+async function auditLayout(page: Page): Promise<LayoutAudit> {
+  return page.evaluate(() =>
+    (window as unknown as { __quireAgent: { auditLayout: () => LayoutAudit } }).__quireAgent.auditLayout(),
+  );
+}
+
+test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment', () => {
+  test('renders inline runs, suppresses dominant body left-class, preserves spans on plain edit, validates canonical markup, and round-trips alignment via Typst and .quire', async ({
+    page,
+    runtimeErrors,
+  }) => {
+    // Expected 422 response when deliberately submitting invalid markup to verify inline error recovery.
+    runtimeErrors.allow(/422|canonical markup|non-canonical/i);
+
+    await openStudio(page, { width: 1366, height: 860 });
+    await importEpubFromWelcome(page, 'typesetter-proof.epub', FORMATTED_EPUB, 'Typesetter Proof');
+
+    await page.getByTestId('view-mode-edit').click();
+    await expect(page.getByTestId('text-edit-view')).toBeVisible();
+
+    // 1. Resting proof prose renders all inline semantics and suppresses dominant `.calibre1` left class.
+    const firstProse = page.locator('[data-testid^="block-prose-"]').first();
+    await expect(firstProse).toBeVisible();
+    await expect(firstProse).toHaveAttribute('data-align', 'inherit');
+    await expect(firstProse.locator('em')).toHaveText('linen thread');
+    await expect(firstProse.locator('strong')).toHaveText('every folio');
+    await expect(firstProse.locator('sup')).toHaveText('st');
+    await expect(firstProse.locator('sub')).toHaveText('2');
+    await expect(firstProse.locator('[data-testid="inline-footnote"]')).toContainText(
+      'Sized with wheat paste.',
+    );
+
+    const rubyProse = page
+      .locator('[data-testid^="block-prose-"]')
+      .filter({ hasText: 'Line two with' })
+      .first();
+    await expect(rubyProse).toHaveAttribute('data-align', 'inherit');
+    await expect(rubyProse.locator('br')).toHaveCount(1);
+    await expect(rubyProse.locator('ruby rt')).toHaveText('かんじ');
+
+    const centeredProse = page
+      .locator('[data-testid^="block-prose-"]')
+      .filter({ hasText: 'Dedicated to the Bindery' })
+      .first();
+    await expect(centeredProse).toHaveAttribute('data-align', 'center');
+
+    const signedProse = page
+      .locator('[data-testid^="block-prose-"]')
+      .filter({ hasText: 'Signed, Master Binder' })
+      .first();
+    await expect(signedProse).toHaveAttribute('data-align', 'right');
+
+    // Semantic read-only blocks: blockquote with nested emphasis + right-aligned attribution, centered heading, list.
+    const quote = page.locator('blockquote').first();
+    await expect(quote).toBeVisible();
+    await expect(quote.locator('em')).toHaveText('good paper');
+    await expect(quote.locator('[data-align="right"]')).toContainText('The Guild');
+
+    const centeredHeading = page
+      .locator('[data-testid^="block-prose-"]')
+      .filter({ hasText: 'Part II: Notes' })
+      .first();
+    await expect(centeredHeading).toHaveAttribute('data-align', 'center');
+
+    const listBlock = page.getByTestId('text-edit-view').locator('ul').first();
+    await expect(listBlock.locator('strong')).toHaveText('checked');
+    await expect(listBlock.locator('em')).toHaveText('folded');
+
+    // 2. Multi-point plain-text edit preserves untouched inline spans in the middle.
+    await firstProse.click();
+    const firstEditor = page.locator('[data-testid^="block-editor-"]').first();
+    await expect(firstEditor).toBeVisible();
+    const plainValue = await firstEditor.inputValue();
+    expect(plainValue).not.toContain('<i>');
+    const multiEditedPlain = plainValue
+      .replace(/^The /, 'A ')
+      .replace(/sizing\.$/, 'paste.');
+    await firstEditor.fill(multiEditedPlain);
+    await page.locator('[data-testid^="save-block-"]').first().click();
+
+    await expect(firstProse).toBeVisible();
+    await expect(firstProse).toContainText(/^A linen thread/);
+    await expect(firstProse).toContainText(/paste\./);
+    await expect(firstProse.locator('em')).toHaveText('linen thread');
+    await expect(firstProse.locator('strong')).toHaveText('every folio');
+    await expect(firstProse.locator('[data-testid="inline-footnote"]')).toContainText(
+      'Sized with wheat paste.',
+    );
+
+    // 3. Opt-in Markup mode: canonical syntax, inline error keeps draft, valid save + Undo/Redo.
+    await page.getByTestId('btn-toggle-markup-mode').click();
+    await firstProse.click();
+    await expect(firstEditor).toBeVisible();
+    const markupValue = await firstEditor.inputValue();
+    expect(markupValue).toContain('<i>linen thread</i>');
+    expect(markupValue).toContain('<b>every folio</b>');
+    expect(markupValue).toContain('<fn>Sized with wheat paste.</fn>');
+
+    // Invalid non-canonical tag shows actionable inline alert and preserves draft without closing editor.
+    const invalidDraft = 'A <strong>non-canonical</strong> draft.';
+    await firstEditor.fill(invalidDraft);
+    const saveBtn = page.locator('[data-testid^="save-block-"]').first();
+    const [taBox, saveBox] = await Promise.all([firstEditor.boundingBox(), saveBtn.boundingBox()]);
+    expect(taBox && saveBox).toBeTruthy();
+    // Save button sits in the edit bar below the textarea and must never overlap the text area.
+    expect(saveBox!.y).toBeGreaterThanOrEqual(taBox!.y + taBox!.height - 1);
+    await saveBtn.click();
+    const blockError = page.locator('[data-testid^="block-error-"]').first();
+    await expect(blockError).toBeVisible();
+    await expect(blockError).toContainText('<b>');
+    await expect(firstEditor).toHaveValue(invalidDraft);
+
+    // Invalid tag matching transport keywords (e.g. <WASM>) stays an inline error, never sets lastError.
+    await firstEditor.fill('<WASM>tag</WASM>');
+    await saveBtn.click();
+    await expect(blockError).toContainText('<WASM>');
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-last-error', '');
+
+    // Valid canonical markup with nested bold+italic and ruby saves and updates resting proof prose.
+    const updatedMarkup =
+      'A <b><i>nested linen</i></b> proof with <ruby>紙<rt>かみ</rt></ruby> and <fn>Fresh note.</fn>';
+    await firstEditor.fill(updatedMarkup);
+    await saveBtn.click();
+    await expect(blockError).toHaveCount(0);
+    await expect(firstProse.locator('strong em')).toHaveText('nested linen');
+    await expect(firstProse.locator('ruby rt')).toHaveText('かみ');
+    await expect(firstProse.locator('[data-testid="inline-footnote"]')).toContainText('Fresh note.');
+
+    // Undo and Redo restore exact inline structure.
+    await page.getByTestId('btn-undo').click();
+    await expect(firstProse.locator('em')).toHaveText('linen thread');
+    await page.getByTestId('btn-redo').click();
+    await expect(firstProse.locator('strong em')).toHaveText('nested linen');
+
+    // 4. Alignment controls (Center -> Right -> Auto -> Undo -> Right) and layout audit in Light & Dark.
+    await page.getByTestId('btn-toggle-markup-mode').click();
+    await centeredProse.click();
+    const activeEditBar = page.locator('[data-testid^="block-edit-bar-"]').first();
+    await expect(activeEditBar).toBeVisible();
+    // Plain-mode centered textarea must span full prose column width (never shrink-wrap left).
+    const centeredEditor = page.locator('[data-testid^="block-editor-"]').first();
+    const [centeredTaBox, centeredBarBox] = await Promise.all([
+      centeredEditor.boundingBox(),
+      activeEditBar.boundingBox(),
+    ]);
+    expect(centeredTaBox && centeredBarBox).toBeTruthy();
+    expect(centeredTaBox!.width).toBeGreaterThanOrEqual(centeredBarBox!.width - 12);
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    for (const theme of ['light', 'dark'] as const) {
+      await page.evaluate((t) => {
+        document.documentElement.dataset.theme = t;
+      }, theme);
+      await page.evaluate(
+        () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+      );
+      const audit = await auditLayout(page);
+      expect(audit.clippedControls, `clipped controls in ${theme}`).toEqual([]);
+      expect(audit.occludedControls, `occluded controls in ${theme}`).toEqual([]);
+      expect(audit.contrastIssues, `contrast issues in ${theme}`).toEqual([]);
+      expect(audit.horizontalOverflows, `horizontal overflows in ${theme}`).toEqual([]);
+      expect(audit.runtimeErrors, `runtime errors in ${theme}`).toEqual([]);
+    }
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'light';
+    });
+
+    await activeEditBar.locator('[data-testid^="block-align-right-"]').click();
+    await activeEditBar.locator('[data-testid^="cancel-block-"]').click();
+    await expect(centeredProse).toHaveAttribute('data-align', 'right');
+
+    await centeredProse.click();
+    await page.locator('[data-testid^="block-align-inherit-"]').first().click();
+    await page.locator('[data-testid^="cancel-block-"]').first().click();
+    await expect(centeredProse).toHaveAttribute('data-align', 'inherit');
+
+    await page.getByTestId('btn-undo').click();
+    await expect(centeredProse).toHaveAttribute('data-align', 'right');
+
+    // 5. Compile to Typst PDF and round-trip through .quire archive.
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('ribbon-compile-book').click();
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute(
+      'data-quire-compile-state',
+      'ready',
+      { timeout: 40_000 },
+    );
+
+    await page.getByTestId('ribbon-tab-file').click();
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('ribbon-export-archive').click(),
+    ]);
+    const archivePath = await download.path();
+    expect(archivePath).toBeTruthy();
+    const archiveBytes = await readFile(archivePath!);
+
+    // Close and reload the saved .quire archive to verify markup + alignment persistence.
+    await page.getByTestId('ribbon-close-book').click();
+    const confirmClose = page.getByTestId('replace-book-confirm');
+    if (await confirmClose.isVisible().catch(() => false)) {
+      await page.getByTestId('confirm-close-book').click();
+    }
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+
+    await page.getByTestId('input-open-archive').setInputFiles({
+      name: 'typesetter-proof.quire',
+      mimeType: 'application/octet-stream',
+      buffer: archiveBytes,
+    });
+    await expect(page.getByTestId('project-title')).toHaveText('Typesetter Proof', {
+      timeout: 20_000,
+    });
+
+    await page.getByTestId('view-mode-edit').click();
+    await expect(page.getByTestId('text-edit-view')).toBeVisible();
+    const reloadedFirst = page.locator('[data-testid^="block-prose-"]').first();
+    await expect(reloadedFirst.locator('strong em')).toHaveText('nested linen');
+    await expect(reloadedFirst.locator('ruby rt')).toHaveText('かみ');
+    await expect(reloadedFirst.locator('[data-testid="inline-footnote"]')).toContainText(
+      'Fresh note.',
+    );
+    const reloadedDedication = page
+      .locator('[data-testid^="block-prose-"]')
+      .filter({ hasText: 'Dedicated to the Bindery' })
+      .first();
+    await expect(reloadedDedication).toHaveAttribute('data-align', 'right');
+  });
+});

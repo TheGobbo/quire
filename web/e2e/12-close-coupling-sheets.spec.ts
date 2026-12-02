@@ -45,6 +45,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     // Unsaved changes: the Quire home button asks first; Cancel keeps the book.
     await importEpubFromWelcome(page, 'close.epub', SAMPLE_EPUB, 'The Close Book Test');
     await page.getByTestId('view-mode-edit').click();
+    await page.locator('[data-testid^="block-prose-"]').first().click();
     const firstBlock = page.locator('[data-testid^="block-editor-"]').first();
     await firstBlock.fill((await firstBlock.inputValue()).replace('teh', 'the'));
     await page.locator('[data-testid^="save-block-"]').first().click();

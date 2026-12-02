@@ -1,9 +1,11 @@
-import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
+import { MEMORY_PROFILE_LIMITS, humanizeWarningText } from '@/client/humanizeError';
 import type {
+  EditBlockOptions,
   ImageSpecPatch,
   QuireClient,
   ReplaceTextOptions,
   SmartTypographyOptions,
+  TextFormat,
 } from '@/client/types';
 import {
   blockIndexToSpreadPage,
@@ -24,7 +26,12 @@ import {
 } from '@/features/panels/assetNames';
 import type { MessageKey, Translate } from '@/i18n';
 import { collectLeafIds, findNodeSummary, firstLeafIdOf } from '@/state/structureTree';
-import { readChapterBlocks, slugFile, structureSlicePatch } from './helpers';
+import {
+  STUDIO_READ_CHAPTER_OPTS,
+  readChapterBlocks,
+  slugFile,
+  structureSlicePatch,
+} from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
   CanvasViewMode,
@@ -34,6 +41,7 @@ import type {
   StudioActions,
   StudioDeps,
   StudioRuntime,
+  TextDraft,
 } from './types';
 
 export const HISTORY_ACTION_KEYS: Readonly<Record<string, MessageKey>> = {
@@ -63,6 +71,8 @@ export function formatHistoryAction(actionName: string, t: Translate): string {
 export type EditorSliceActions = Pick<
   StudioActions,
   | 'setTextDraft'
+  | 'setTextEditFormat'
+  | 'clearTextBlockError'
   | 'setTextScrollTop'
   | 'setTextReadingBlock'
   | 'clearPendingTextScroll'
@@ -130,7 +140,7 @@ export function createEditorSlice(
       const ch = await readChapterBlocks(client, loaded.node_id, Math.max(80, loaded.blocks.length));
       if (get().projectGen === gen) set({ activeChapter: ch });
     } else if (nodeId !== null) {
-      const ch = await client.readChapter(nodeId, 0, 80);
+      const ch = await client.readChapter(nodeId, 0, 80, STUDIO_READ_CHAPTER_OPTS);
       if (get().projectGen === gen) set({ activeChapter: ch });
     }
   };
@@ -216,7 +226,12 @@ export function createEditorSlice(
             nodeId === null ? null : (firstLeafIdOf(refreshed.report.tree, nodeId) ?? nodeId);
           if (leafId !== null) {
             try {
-              const ch = await client.readChapter(leafId, 0, 80);
+              const prevLoaded = get().activeChapter;
+              const needed =
+                prevLoaded && prevLoaded.node_id === leafId
+                  ? Math.max(80, prevLoaded.blocks.length)
+                  : 80;
+              const ch = await readChapterBlocks(client, leafId, needed);
               if (gen === get().projectGen) set({ activeChapter: ch });
             } catch {
               if (gen === get().projectGen) set({ activeChapter: null });
@@ -287,7 +302,7 @@ export function createEditorSlice(
           let ch =
             existing && existing.node_id === nodeId
               ? existing
-              : await client.readChapter(nodeId, 0, 80);
+              : await client.readChapter(nodeId, 0, 80, STUDIO_READ_CHAPTER_OPTS);
           if (nodeSeq !== rt.selectNodeSeq || gen !== get().projectGen) return;
           const targetBlock = spreadPageToBlockIndex(page, startPage, endPage, ch.total_blocks);
           if (targetBlock >= ch.blocks.length && ch.blocks.length < ch.total_blocks) {
@@ -468,8 +483,14 @@ export function createEditorSlice(
   };
 
   const actions: EditorSliceActions = {
-    setTextDraft: (key: string, value: string | null) => {
-      if (value !== null) {
+    setTextDraft: (key: string, draft: TextDraft | string | null) => {
+      const normalized: TextDraft | null =
+        draft === null
+          ? null
+          : typeof draft === 'string'
+            ? { value: draft, format: get().textEditFormat }
+            : draft;
+      if (normalized !== null) {
         const parsed = parseDraftKey(key);
         if (parsed) {
           rt.textReadingBlockByNode.set(parsed.nodeId, parsed.blockIndex);
@@ -479,13 +500,34 @@ export function createEditorSlice(
       }
       set((s) => {
         const next = { ...s.textDrafts };
-        if (value === null) {
+        if (normalized === null) {
           delete next[key];
         } else {
-          next[key] = value;
+          next[key] = normalized;
         }
+        const nextErrors =
+          key in s.textBlockErrors
+            ? (() => {
+                const copy = { ...s.textBlockErrors };
+                delete copy[key];
+                return copy;
+              })()
+            : s.textBlockErrors;
         const dirty = rt.editRevision !== rt.savedRevision || Object.keys(next).length > 0;
-        return { textDrafts: next, hasUnsavedChanges: dirty };
+        return { textDrafts: next, textBlockErrors: nextErrors, hasUnsavedChanges: dirty };
+      });
+    },
+
+    setTextEditFormat: (format: TextFormat) => {
+      set({ textEditFormat: format });
+    },
+
+    clearTextBlockError: (key: string) => {
+      set((s) => {
+        if (!(key in s.textBlockErrors)) return s;
+        const copy = { ...s.textBlockErrors };
+        delete copy[key];
+        return { textBlockErrors: copy };
       });
     },
 
@@ -667,7 +709,7 @@ export function createEditorSlice(
         previewIt ? deps.i18n.t('busy.preview') : deps.i18n.t('busy.openChapter'),
         async () => {
           await h.runAction(async (client) => {
-            const ch = await client.readChapter(leafId, 0, 80);
+            const ch = await client.readChapter(leafId, 0, 80, STUDIO_READ_CHAPTER_OPTS);
             if (nodeSeq === rt.selectNodeSeq && gen === get().projectGen) {
               set({ activeChapter: ch });
             }
@@ -725,7 +767,12 @@ export function createEditorSlice(
       if (!ch) return;
       const gen = get().projectGen;
       await h.runAction(async (client) => {
-        const next = await client.readChapter(ch.node_id, ch.blocks.length, 80);
+        const next = await client.readChapter(
+          ch.node_id,
+          ch.blocks.length,
+          80,
+          STUDIO_READ_CHAPTER_OPTS,
+        );
         if (get().projectGen !== gen) return;
         set((s) => ({
           activeChapter:
@@ -736,11 +783,41 @@ export function createEditorSlice(
       });
     },
 
-    editBlock: async (nodeId: number, blockIndex: number, text: string) => {
+    editBlock: async (
+      nodeId: number,
+      blockIndex: number,
+      patch: string | EditBlockOptions,
+    ) => {
+      const opts: EditBlockOptions = typeof patch === 'string' ? { newText: patch } : patch;
+      const draftKey = `${nodeId}:${blockIndex}`;
       return h.runAction(async (client) => {
         const gen = get().projectGen;
-        const res = await client.editBlock(nodeId, blockIndex, text);
+        let res;
+        try {
+          res = await client.editBlock(nodeId, blockIndex, opts);
+        } catch (err) {
+          const raw = err instanceof Error ? err.message : String(err);
+          const isTransportErr =
+            /^Failed to fetch\b|^NetworkError\b|Failed to reach Local Native server|WASM worker|WASM panic:|WASM out of memory|session expired|unknown or expired Mcp-Session-Id|^HTTP 5\d\d\b/i.test(
+              raw,
+            );
+          if (opts.format === 'markup' && !isTransportErr) {
+            if (gen === get().projectGen) {
+              set((s) => ({ textBlockErrors: { ...s.textBlockErrors, [draftKey]: raw } }));
+            }
+            return null;
+          }
+          throw err;
+        }
         if (gen !== get().projectGen) return res;
+        if (opts.newText !== undefined && draftKey in get().textBlockErrors) {
+          set((s) => {
+            const copy = { ...s.textBlockErrors };
+            delete copy[draftKey];
+            return { textBlockErrors: copy };
+          });
+        }
+        if (!res.changed) return res;
         const ch = await readChapterBlocks(
           client,
           nodeId,
@@ -752,7 +829,7 @@ export function createEditorSlice(
         if (gen !== get().projectGen) return res;
         await internals.invalidateCompiled(true, get().activeVolumeId, nodeId);
         if (res.warnings && res.warnings.length > 0) {
-          h.pushToast('warn', res.warnings[0]);
+          h.pushToast('warn', humanizeWarningText(res.warnings[0], deps.i18n.t));
         }
         return res;
       });
@@ -763,7 +840,7 @@ export function createEditorSlice(
         const gen = get().projectGen;
         await client.deleteBlock(nodeId, blockIndex);
         if (gen !== get().projectGen) return;
-        h.clearTextDrafts();
+        h.clearChapterTextDrafts(nodeId);
         const ch = await readChapterBlocks(
           client,
           nodeId,
@@ -782,7 +859,7 @@ export function createEditorSlice(
         const gen = get().projectGen;
         const n = await client.deleteBlocks(nodeId, indices);
         if (gen !== get().projectGen) return;
-        h.clearTextDrafts();
+        h.clearChapterTextDrafts(nodeId);
         const ch = await readChapterBlocks(
           client,
           nodeId,
@@ -1033,7 +1110,12 @@ export function createEditorSlice(
           await h.runAction(async (client) => {
             const pageSize = 80;
             const maxBlocksToScan = 2000;
-            let loaded = await client.readChapter(resolvedNodeId, 0, pageSize);
+            let loaded = await client.readChapter(
+              resolvedNodeId,
+              0,
+              pageSize,
+              STUDIO_READ_CHAPTER_OPTS,
+            );
             if (nodeSeq !== rt.selectNodeSeq || gen !== get().projectGen) return;
             let match = loaded.blocks.find(
               (b) => b.kind === 'image' && b.asset_id?.trim() === assetId,
@@ -1047,6 +1129,7 @@ export function createEditorSlice(
                 resolvedNodeId,
                 loaded.blocks.length,
                 pageSize,
+                STUDIO_READ_CHAPTER_OPTS,
               );
               if (nodeSeq !== rt.selectNodeSeq || gen !== get().projectGen) return;
               if (next.blocks.length === 0) break;

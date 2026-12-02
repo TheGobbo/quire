@@ -1,4 +1,5 @@
 import type {
+  BlockAlignPatch,
   BookDiagnostics as CoreBookDiagnostics,
   ChapterPreview as CoreChapterPreview,
   ImpositionPreviewQuery,
@@ -19,6 +20,7 @@ import type {
   SourceKind,
   StructureReport,
   StructuredWarning,
+  TextFormat,
   TypographyCleanReport,
   TypographyPatch,
   UndoReport,
@@ -31,6 +33,7 @@ import type {
 export type {
   AssetId,
   BlankPlacement,
+  BlockAlignPatch,
   BoilerplateCandidate,
   BreakIssueKind,
   ChapterHeadingStyle,
@@ -65,6 +68,7 @@ export type {
   ImpositionPreviewResult,
   ImpositionSpec,
   ImpositionSummary,
+  Inline,
   LayoutSpec,
   MarkBox,
   MarkLine,
@@ -108,7 +112,9 @@ export type {
   StructureReport,
   StructuredError,
   StructuredWarning,
+  TextAlign,
   TextDirection,
+  TextFormat,
   TocConfig,
   TocPatch,
   TocPreviewEntry,
@@ -132,6 +138,17 @@ export type BookDiagnostics = CoreBookDiagnostics & {
 export type ChapterPreview = CoreChapterPreview & {
   page_download_urls?: string[];
 };
+
+export interface ReadChapterOptions {
+  format?: TextFormat;
+  includeInlines?: boolean;
+}
+
+export interface EditBlockOptions {
+  newText?: string;
+  format?: TextFormat;
+  align?: BlockAlignPatch;
+}
 
 export interface ReplaceTextOptions {
   scopeNodeIds?: number[];
@@ -250,8 +267,17 @@ export interface QuireClient {
     respectContainers: boolean;
   }): Promise<VolumeEstimate[]>;
 
-  readChapter(nodeId: number, offset?: number, limit?: number): Promise<ChapterView>;
-  editBlock(nodeId: number, blockIndex: number, newText: string): Promise<EditBlockResult>;
+  readChapter(
+    nodeId: number,
+    offset?: number,
+    limit?: number,
+    options?: ReadChapterOptions,
+  ): Promise<ChapterView>;
+  editBlock(
+    nodeId: number,
+    blockIndex: number,
+    patch: string | EditBlockOptions,
+  ): Promise<EditBlockResult>;
   deleteBlock(nodeId: number, blockIndex: number): Promise<void>;
   deleteBlocks(nodeId: number, blockIndices: number[]): Promise<number>;
   replaceText(opts: ReplaceTextOptions): Promise<ReplaceReport>;

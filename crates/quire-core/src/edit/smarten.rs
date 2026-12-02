@@ -270,8 +270,18 @@ impl SmartPass {
 
     /// Smartens one text leaf in place (when writing) and returns its substitution count.
     pub(super) fn leaf(&mut self, s: &mut String) -> usize {
+        let mut st = LeafState::default();
+        self.leaf_with_context(s, &mut st, None)
+    }
+
+    fn leaf_with_context(
+        &mut self,
+        s: &mut String,
+        st: &mut LeafState,
+        next_after: Option<char>,
+    ) -> usize {
         let mut out = String::with_capacity(s.len() + 8);
-        let n = self.smarten(s, &mut out);
+        let n = self.smarten_with_context(s, &mut out, st, next_after);
         if n > 0 && self.write {
             *s = out;
         }
@@ -298,6 +308,16 @@ impl SmartPass {
     /// running subsets one after another lands on the full pass's result.
     pub(super) fn smarten(&mut self, input: &str, out: &mut String) -> usize {
         let mut st = LeafState::default();
+        self.smarten_with_context(input, out, &mut st, None)
+    }
+
+    fn smarten_with_context(
+        &mut self,
+        input: &str,
+        out: &mut String,
+        st: &mut LeafState,
+        trailing_next: Option<char>,
+    ) -> usize {
         let mut subs = 0usize;
         let mut pos = 0usize;
         while pos < input.len() {
@@ -308,8 +328,10 @@ impl SmartPass {
                 None => (input.len(), None),
             };
             if prose_end > pos {
-                let next_after = url.and_then(|(start, _)| input[start..].chars().next());
-                subs += self.prose(&input[pos..prose_end], next_after, out, &mut st);
+                let next_after = url
+                    .and_then(|(start, _)| input[start..].chars().next())
+                    .or(trailing_next);
+                subs += self.prose(&input[pos..prose_end], next_after, out, st);
             }
             match url {
                 Some((start, end)) => {
@@ -404,7 +426,13 @@ impl SmartPass {
                     {
                         Outcome::Sub(SmartRule::Primes, '″')
                     } else {
-                        let after_next = rest.get(1).copied().or(next_after);
+                        let after_next = if rest.len() > 1 {
+                            Some(rest[1])
+                        } else if rest.len() == 1 {
+                            next_after
+                        } else {
+                            None
+                        };
                         let next_closes = is_quote_close_boundary(next)
                             || (st.double_open
                                 && next.is_some_and(|n| matches!(n, '\'' | '‘' | '’'))
@@ -610,7 +638,9 @@ fn push_same(trace: &mut Vec<DiffSegment>, text: &str) {
 /// sample reads like the Text view. Returns the substitution count.
 fn smarten_block(block: &mut Block, pass: &mut SmartPass) -> usize {
     match block {
-        Block::Paragraph(inlines)
+        Block::Paragraph {
+            content: inlines, ..
+        }
         | Block::Heading {
             content: inlines, ..
         } => smarten_inlines(inlines, pass),
@@ -685,29 +715,76 @@ fn smarten_block(block: &mut Block, pass: &mut SmartPass) -> usize {
     }
 }
 
-fn smarten_inlines(inlines: &mut [Inline], pass: &mut SmartPass) -> usize {
-    inlines.iter_mut().map(|i| smarten_inline(i, pass)).sum()
-}
-
-fn smarten_inline(inline: &mut Inline, pass: &mut SmartPass) -> usize {
-    match inline {
-        Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => pass.leaf(s),
-        Inline::Emphasis(children) | Inline::Strong(children) => smarten_inlines(children, pass),
-        Inline::Footnote(children) => {
-            pass.literal(" [");
-            let n = smarten_inlines(children, pass);
-            pass.literal("]");
-            n
-        }
-        Inline::Ruby { base, .. } => {
-            pass.literal(base);
-            0
-        }
-        Inline::LineBreak => {
-            pass.literal(" ");
-            0
+fn first_visible_inline_char(inlines: &[Inline]) -> Option<char> {
+    for inline in inlines {
+        match inline {
+            Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
+                if let Some(ch) = s.chars().next() {
+                    return Some(ch);
+                }
+            }
+            Inline::Emphasis(children) | Inline::Strong(children) => {
+                if let Some(ch) = first_visible_inline_char(children) {
+                    return Some(ch);
+                }
+            }
+            Inline::Ruby { base, .. } => {
+                if let Some(ch) = base.chars().next() {
+                    return Some(ch);
+                }
+            }
+            // Footnotes and line breaks act as closing/whitespace boundaries for preceding quotes.
+            Inline::Footnote(_) | Inline::LineBreak => return Some(' '),
         }
     }
+    None
+}
+
+fn smarten_inlines(inlines: &mut [Inline], pass: &mut SmartPass) -> usize {
+    let mut st = LeafState::default();
+    smarten_inlines_with_context(inlines, pass, &mut st, None)
+}
+
+fn smarten_inlines_with_context(
+    inlines: &mut [Inline],
+    pass: &mut SmartPass,
+    st: &mut LeafState,
+    trailing_next: Option<char>,
+) -> usize {
+    let mut total = 0usize;
+    for i in 0..inlines.len() {
+        let next_after = first_visible_inline_char(&inlines[i + 1..]).or(trailing_next);
+        total += match &mut inlines[i] {
+            Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
+                pass.leaf_with_context(s, st, next_after)
+            }
+            Inline::Emphasis(children) | Inline::Strong(children) => {
+                smarten_inlines_with_context(children, pass, st, next_after)
+            }
+            Inline::Footnote(children) => {
+                pass.literal(" [");
+                let mut fn_st = LeafState::default();
+                let n = smarten_inlines_with_context(children, pass, &mut fn_st, None);
+                pass.literal("]");
+                n
+            }
+            Inline::Ruby { base, .. } => {
+                pass.literal(base);
+                if let Some(ch) = base.chars().next_back() {
+                    st.last = Some(ch);
+                    st.last_was_url = false;
+                }
+                0
+            }
+            Inline::LineBreak => {
+                pass.literal(" ");
+                st.last = Some(' ');
+                st.last_was_url = false;
+                0
+            }
+        };
+    }
+    total
 }
 
 fn quote_pair_for_lang(lang: Option<&str>) -> (char, char) {

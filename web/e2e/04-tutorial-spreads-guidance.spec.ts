@@ -146,7 +146,9 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     const original = await firstBlock.inputValue();
     await firstBlock.fill(original.replace('REMOVE ME ', ''));
     await page.locator('[data-testid^="save-block-"]').first().click();
-    await expect(firstBlock).not.toHaveValue(/REMOVE ME/);
+    await expect(page.locator('[data-testid^="block-prose-"]').first()).not.toContainText(
+      /REMOVE ME/,
+    );
 
     await page.getByTestId('ribbon-smart-typography').click();
     const smartPanel = page.getByTestId('smart-typography-dialog');

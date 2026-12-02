@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::{BookDiagnostics, StructuredWarning, classify_warnings};
 use crate::edit::{
-    ChapterView, EditBlockResult, ReplaceOptions, ReplaceReport, SampleWindow, SmartRule,
-    SmartTypographyOptions, TypographyCleanReport,
+    BlockAlignPatch, ChapterView, EditBlockResult, ReadChapterOptions, ReplaceOptions,
+    ReplaceReport, SampleWindow, SmartRule, SmartTypographyOptions, TextFormat,
+    TypographyCleanReport,
 };
 use crate::error::SessionError;
 use crate::images::ImageDiagnostic;
@@ -181,6 +182,12 @@ pub struct ReadChapterArgs {
     #[serde(default = "default_read_limit")]
     #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 200)))]
     pub limit: usize,
+    /// Block text format: `plain` (default) or `markup` (populates lossless canonical `markup` alongside plain `text`).
+    #[serde(default)]
+    pub format: TextFormat,
+    /// Include structured `inlines` (and nested blockquote/list/table inline data) for visual rendering (default: `false`).
+    #[serde(default)]
+    pub include_inlines: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,7 +206,9 @@ pub enum EditTextCommand {
     EditBlock {
         node_id: NodeId,
         block_index: usize,
-        new_text: String,
+        new_text: Option<String>,
+        format: TextFormat,
+        align: Option<BlockAlignPatch>,
     },
     DeleteBlock {
         node_id: NodeId,
@@ -566,6 +575,12 @@ pub struct EditTextMcpArgs {
     pub block_indices: Option<Vec<usize>>,
     #[serde(default)]
     pub new_text: Option<String>,
+    /// Input text format for `edit_block`: `plain` (default) or `markup` (`<b>`, `<i>`, `<sup>`, `<sub>`, `<br/>`, `<fn>`, `<ruby>BASE<rt>RT</rt></ruby>`).
+    #[serde(default)]
+    pub format: Option<TextFormat>,
+    /// Semantic block alignment update for `edit_block` on paragraphs/headings (`inherit` clears override, or `left`, `center`, `right`).
+    #[serde(default)]
+    pub align: Option<BlockAlignPatch>,
     /// Optional node or container IDs to scope `replace` / `smart_typography`.
     #[serde(default)]
     pub scope_node_ids: Option<Vec<NodeId>>,
@@ -622,13 +637,22 @@ impl TryFrom<EditTextMcpArgs> for EditTextCommand {
                         "missing required integer field 'block_index'".into(),
                     )
                 })?;
-                let new_text = args.new_text.ok_or_else(|| {
-                    SessionError::InvalidInput("missing required string field 'new_text'".into())
-                })?;
+                if args.format.is_some() && args.new_text.is_none() {
+                    return Err(SessionError::InvalidInput(
+                        "field 'format' requires 'new_text'".into(),
+                    ));
+                }
+                if args.new_text.is_none() && args.align.is_none() {
+                    return Err(SessionError::InvalidInput(
+                        "missing required string field 'new_text' (or 'align')".into(),
+                    ));
+                }
                 Ok(Self::EditBlock {
                     node_id,
                     block_index,
-                    new_text,
+                    new_text: args.new_text,
+                    format: args.format.unwrap_or_default(),
+                    align: args.align,
                 })
             }
             EditTextAction::DeleteBlock => {
@@ -637,6 +661,8 @@ impl TryFrom<EditTextMcpArgs> for EditTextCommand {
                     &[
                         ("block_indices", args.block_indices.is_some()),
                         ("new_text", args.new_text.is_some()),
+                        ("format", args.format.is_some()),
+                        ("align", args.align.is_some()),
                         ("scope_node_ids", args.scope_node_ids.is_some()),
                         ("find", args.find.is_some()),
                         ("replace", args.replace.is_some()),
@@ -667,6 +693,8 @@ impl TryFrom<EditTextMcpArgs> for EditTextCommand {
                     &[
                         ("block_index", args.block_index.is_some()),
                         ("new_text", args.new_text.is_some()),
+                        ("format", args.format.is_some()),
+                        ("align", args.align.is_some()),
                         ("scope_node_ids", args.scope_node_ids.is_some()),
                         ("find", args.find.is_some()),
                         ("replace", args.replace.is_some()),
@@ -697,6 +725,8 @@ impl TryFrom<EditTextMcpArgs> for EditTextCommand {
                         ("block_index", args.block_index.is_some()),
                         ("block_indices", args.block_indices.is_some()),
                         ("new_text", args.new_text.is_some()),
+                        ("format", args.format.is_some()),
+                        ("align", args.align.is_some()),
                         ("rules", args.rules.is_some()),
                     ],
                 )?;
@@ -727,6 +757,8 @@ impl TryFrom<EditTextMcpArgs> for EditTextCommand {
                         ("block_index", args.block_index.is_some()),
                         ("block_indices", args.block_indices.is_some()),
                         ("new_text", args.new_text.is_some()),
+                        ("format", args.format.is_some()),
+                        ("align", args.align.is_some()),
                         ("find", args.find.is_some()),
                         ("replace", args.replace.is_some()),
                         ("case_sensitive", args.case_sensitive.is_some()),
@@ -923,20 +955,28 @@ impl QuireSession {
                     excluded,
                 }))
             }
-            CoreCommand::ReadChapter(args) => Ok(CoreOutput::Chapter(self.read_chapter(
+            CoreCommand::ReadChapter(args) => Ok(CoreOutput::Chapter(self.read_chapter_with(
                 args.node_id,
                 args.offset,
                 args.limit,
+                ReadChapterOptions {
+                    format: args.format,
+                    include_inlines: args.include_inlines,
+                },
             )?)),
             CoreCommand::EditText(sub) => match sub {
                 EditTextCommand::EditBlock {
                     node_id,
                     block_index,
                     new_text,
-                } => Ok(CoreOutput::BlockEdited(self.edit_block(
+                    format,
+                    align,
+                } => Ok(CoreOutput::BlockEdited(self.edit_block_with(
                     node_id,
                     block_index,
                     new_text,
+                    format,
+                    align,
                 )?)),
                 EditTextCommand::DeleteBlock {
                     node_id,

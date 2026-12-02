@@ -11,14 +11,23 @@
   inset-block-start: -16px;
   z-index: 3;
   display: flex;
-  align-items: baseline;
-  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   min-height: 44px;
-  padding: 10px 16px;
+  padding: 8px 16px;
   border-radius: var(--q-radius-md);
   background: var(--q-bg-surface);
   border: 1px solid var(--q-border-subtle);
   box-shadow: var(--q-shadow-sm);
+}
+
+.editorHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-inline-start: auto;
 }
 
 .editorTitle {
@@ -71,9 +80,9 @@
 .msBlock {
   position: relative;
   padding-block: 3px;
-  padding-inline: 44px 128px;
+  padding-inline: 44px 104px;
   border-radius: var(--q-radius-sm);
-  scroll-margin-top: 64px;
+  scroll-margin-top: 72px;
   transition: background-color 120ms ease;
 }
 
@@ -92,8 +101,13 @@
   background: transparent;
 }
 
-.msBlock:focus-within::before {
+.msBlock:focus-within::before,
+.msBlockEditing::before {
   background: var(--q-accent-fill);
+}
+
+.msBlockEditing {
+  background: var(--q-bg-surface-subtle);
 }
 
 .msBlockSelected {
@@ -157,34 +171,57 @@
 
 .msBlock:hover .msGutter,
 .msBlock:focus-within .msGutter,
+.msBlockEditing .msGutter,
 .msBlockSelected .msGutter,
 .msBlock:hover .msTools,
 .msBlock:focus-within .msTools,
+.msBlockEditing .msTools,
 .msBlockDirty .msTools {
   opacity: 1;
   pointer-events: auto;
 }
 
-/* Declared after base rules so narrow phone widths reclaim the 128px desktop tools gutter. */
-@container manuscript (max-width: 560px) {
+/* Declared after base rules so mid-narrow desktop panes keep icon tools in the right gutter while
+   unpinning wrapped headers so stacked panels never occlude active block controls. */
+@container manuscript (max-width: 600px) {
+  .editorHeader {
+    position: static;
+  }
+
+  .manuscriptSheet {
+    padding: 16px 8px 22px 8px;
+  }
+
+  .msBlock {
+    padding-inline: 36px 96px;
+  }
+
+  .msBlock::before {
+    inset-inline-start: 26px;
+  }
+
+  .msGutter {
+    inset-inline-start: 4px;
+  }
+
+  .msTools {
+    inset-inline-end: 6px;
+  }
+}
+
+/* Narrow phone widths reclaim the right tools gutter so the textarea keeps >= 280px usable width. */
+@container manuscript (max-width: 400px) {
   .manuscriptSheet {
     padding: 14px 6px 20px 6px;
   }
 
   .msBlock {
-    padding-inline: 32px 10px;
+    padding-inline: 36px 10px;
   }
 
-  .msBlock:is(:focus-within, .msBlockDirty, .msBlockKeepWithNext) {
+  .msBlock:is(:focus-within, .msBlockEditing, .msBlockDirty, .msBlockKeepWithNext),
+  .msBlock:has(.msImageCard):hover {
     padding-block-start: 34px;
-  }
-
-  .msBlock::before {
-    inset-inline-start: 22px;
-  }
-
-  .msGutter {
-    inset-inline-start: 4px;
   }
 
   .msTools {
@@ -216,7 +253,22 @@
   overflow-wrap: anywhere;
 }
 
+.msEditWrap {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.msEditWrap [data-q-slot='textarea-field'] {
+  display: flex;
+  width: 100%;
+}
+
 .msBlock textarea {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   font-family: var(--q-font-serif);
   font-size: 1.05rem;
   line-height: 1.65;
@@ -226,6 +278,26 @@
   border-color: transparent;
   background: transparent;
   padding-inline: 4px;
+  scroll-margin-top: 108px;
+}
+
+.msEditWrap[data-align='left'] textarea {
+  text-align: left;
+}
+
+.msEditWrap[data-align='center'] textarea {
+  text-align: center;
+}
+
+.msEditWrap[data-align='right'] textarea {
+  text-align: right;
+}
+
+.msEditWrapMarkup textarea {
+  font-family: var(--q-font-mono);
+  font-size: 0.92rem;
+  line-height: 1.6;
+  text-align: start;
 }
 
 .msBlock textarea:focus {
@@ -234,10 +306,215 @@
   background: transparent;
 }
 
+.msBlock textarea:focus-visible {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: 2px;
+  border-radius: var(--q-radius-xs);
+}
+
+/* Resting proof-sheet prose for formatted paragraphs & headings */
+.msProse {
+  font-family: var(--q-font-serif);
+  font-size: 1.05rem;
+  line-height: 1.65;
+  color: var(--q-ink-primary);
+  min-height: 2.2em;
+  padding: 5px 4px;
+  cursor: text;
+  overflow-wrap: break-word;
+}
+
+.msProse[data-align='left'],
+.msQuoteItem[data-align='left'] {
+  text-align: left;
+}
+
+.msProse[data-align='center'],
+.msQuoteItem[data-align='center'] {
+  text-align: center;
+}
+
+.msProse[data-align='right'],
+.msQuoteItem[data-align='right'] {
+  text-align: right;
+}
+
+.msHeadingMajor {
+  font-size: 1.28rem;
+  font-weight: 700;
+  line-height: 1.35;
+  padding-block: 8px 4px;
+}
+
+.msHeadingSub {
+  font-size: 1.14rem;
+  font-weight: 700;
+  line-height: 1.4;
+  padding-block: 6px 4px;
+}
+
+.msHeadingMinor {
+  font-size: 1.04rem;
+  font-weight: 600;
+  line-height: 1.45;
+  padding-block: 5px 3px;
+}
+
+/* Inline semantic spans */
+.inlineRuby rt {
+  font-size: 0.62em;
+  color: var(--q-ink-secondary);
+}
+
+.inlineFootnote {
+  display: inline;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  margin-inline: 3px;
+  padding: 1px 6px;
+  border-radius: var(--q-radius-xs);
+  background: var(--q-bg-surface-subtle);
+  border: 1px solid var(--q-border-strong);
+  font-family: var(--q-font-ui);
+  font-size: 0.8em;
+  line-height: 1.4;
+  color: var(--q-ink-secondary);
+  vertical-align: baseline;
+}
+
+.inlineFootnoteBadge {
+  font-weight: 600;
+  color: var(--q-ink-muted);
+  margin-inline-end: 4px;
+  text-transform: uppercase;
+  font-size: 0.88em;
+  letter-spacing: 0.02em;
+}
+
+.inlineFootnoteText {
+  color: var(--q-ink-secondary);
+}
+
+/* Inline edit bar beneath active block editor */
+.msEditBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 6px;
+  padding: 6px 4px 2px;
+  border-top: 1px solid var(--q-border-subtle);
+}
+
+.msEditBarGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.msEditBarGroup + .msEditBarGroup {
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--q-border-subtle);
+}
+
+.msEditBarActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+
+.msMarkupHint {
+  padding: 3px 4px 2px;
+  font-family: var(--q-font-mono);
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  line-height: 1.45;
+}
+
+.msBlockError {
+  margin: 4px 4px 0;
+  padding: 6px 10px;
+  border-radius: var(--q-radius-xs);
+  background: var(--q-danger-subtle);
+  border: 1px solid var(--q-danger);
+  color: var(--q-danger);
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-xs);
+  line-height: 1.45;
+}
+
+/* Semantic read-only block types */
+.msSceneBreak {
+  font-family: var(--q-font-serif);
+  font-size: 1.05rem;
+  line-height: 1.6;
+  min-height: 2.2em;
+  padding: 6px 4px;
+  text-align: center;
+  letter-spacing: 0.16em;
+  color: var(--q-ink-secondary);
+}
+
+.msBlockQuote {
+  margin: 4px 0;
+  padding-inline-start: 14px;
+  border-inline-start: 2px solid var(--q-border-strong);
+  font-family: var(--q-font-serif);
+  font-size: 1rem;
+  line-height: 1.6;
+  color: var(--q-ink-secondary);
+}
+
+.msQuoteItem {
+  padding-block: 2px;
+}
+
+.msList {
+  margin: 4px 0;
+  padding-inline-start: 22px;
+  font-family: var(--q-font-serif);
+  font-size: 1rem;
+  line-height: 1.6;
+  color: var(--q-ink-primary);
+}
+
+.msList li + li {
+  margin-top: 3px;
+}
+
+.msTableWrap {
+  overflow-x: auto;
+  padding: 4px 0;
+}
+
+.msTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--q-font-serif);
+  font-size: 0.94rem;
+  line-height: 1.45;
+  color: var(--q-ink-primary);
+}
+
+.msTable th,
+.msTable td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--q-border-subtle);
+  text-align: start;
+}
+
+.msTable th {
+  font-weight: 700;
+  border-bottom-color: var(--q-border-strong);
+}
+
 .blockTextReadonly {
   font-family: var(--q-font-serif);
   font-size: 0.95rem;
   line-height: 1.55;
+  min-height: 2.2em;
+  padding: 5px 4px;
   color: var(--q-ink-primary);
   white-space: pre-wrap;
 }
@@ -280,8 +557,9 @@
     gap: 8px;
   }
 
-  @container manuscript (max-width: 560px) {
-    .msBlock:is(:focus-within, .msBlockDirty, .msBlockKeepWithNext) {
+  @container manuscript (max-width: 400px) {
+    .msBlock:is(:focus-within, .msBlockEditing, .msBlockDirty, .msBlockKeepWithNext),
+    .msBlock:has(.msImageCard):hover {
       padding-block-start: 46px;
     }
   }

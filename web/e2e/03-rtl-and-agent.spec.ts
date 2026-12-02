@@ -452,6 +452,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     expect(scrolled).toBeGreaterThan(0);
     expect((await telemetry()).textScrollTop).toBe(scrolled);
 
+    await page.locator('[data-testid^="block-prose-"]').first().click();
     await page.locator('[data-testid^="block-editor-"]').first().fill('A drafted paragraph.');
     await expect.poll(async () => (await telemetry()).textDraftCount).toBe(1);
     expect((await telemetry()).hasUnsavedChanges).toBe(true);

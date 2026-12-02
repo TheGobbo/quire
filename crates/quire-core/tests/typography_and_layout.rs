@@ -11,7 +11,7 @@ use quire_core::model::{
     Asset, AssetId, AssetStore, Block, ChapterHeadingStyle, ChapterStart, DEFAULT_PAPER_CALIPER_MM,
     DropCapStyle, ImagePlacement, ImageSpec, ImageSpecPatch, Inline, LayoutSpec, LiteraryNode,
     MM_TO_PT, NodeId, NodeKind, PageDirection, PageNumberPosition, PhysicalBook, Project,
-    SourceWritingMode, TextDirection, TocConfig, TocStyle, Work, WorkMetadata,
+    SourceWritingMode, TextAlign, TextDirection, TocConfig, TocStyle, Work, WorkMetadata,
 };
 use quire_core::session::{ImpositionPatch, TocPatch, TypographyPatch};
 use quire_core::typeset::{
@@ -25,7 +25,7 @@ fn exact_baseline_leading_and_chapter_top_space_measured_on_frames() {
     };
     let library = new_library();
 
-    let para = Block::Paragraph(vec![Inline::Text(
+    let para = Block::paragraph(vec![Inline::Text(
         "The bookbinder folded linen sheets into crisp signatures and measured every baseline with a typometer gauge. "
             .repeat(8),
     )]);
@@ -148,7 +148,7 @@ fn literary_dividers_multilevel_toc_blank_versos_and_rich_blocks() {
                         kind: NodeKind::Chapter,
                         title: "Chapter 1: First Watch".into(),
                         blocks: vec![
-                            Block::Paragraph(vec![
+                            Block::paragraph(vec![
                                 Inline::Text("1984. The city clock struck thirteen with H".into()),
                                 Inline::Subscript("2".into()),
                                 Inline::Text("O mist".into()),
@@ -182,7 +182,7 @@ fn literary_dividers_multilevel_toc_blank_versos_and_rich_blocks() {
                     id: NodeId(2),
                     kind: NodeKind::Chapter,
                     title: "Chapter 2: Direct Under Volume".into(),
-                    blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    blocks: vec![Block::paragraph(vec![Inline::Text(
                         "The waxed linen thread pulled tight along the kettle stitch. ".repeat(10),
                     )])],
                     children: Vec::new(),
@@ -317,14 +317,14 @@ fn drop_cap_preserves_inlines_and_next_paragraph_indent_plus_woodcut_mode() {
             kind: NodeKind::Chapter,
             title: "Chapter 1: Initials".into(),
             blocks: vec![
-                Block::Paragraph(vec![
+                Block::paragraph(vec![
                     Inline::Emphasis(vec![Inline::Text("In the quiet bindery".into())]),
                     Inline::Text(
                         ", folded signatures rested beneath the brass press while the glue set slowly through the evening chill. "
                             .repeat(3),
                     ),
                 ]),
-                Block::Paragraph(vec![Inline::Text(
+                Block::paragraph(vec![Inline::Text(
                     "Second paragraph must keep its proper first-line indentation after a drop-cap paragraph. "
                         .repeat(2),
                 )]),
@@ -580,7 +580,7 @@ fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
                     alt: "SVG Diagram".into(),
                     caption: None,
                 },
-                Block::Paragraph(vec![Inline::Text("Introductory note.".into())]),
+                Block::paragraph(vec![Inline::Text("Introductory note.".into())]),
                 Block::Image {
                     asset_id: AssetId("plate".into()),
                     alt: "Full Plate".into(),
@@ -665,7 +665,7 @@ fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
 
 #[test]
 fn chapter_start_modes_preview_chapter_nudge_and_layout_warnings() {
-    let para = Block::Paragraph(vec![Inline::Text(
+    let para = Block::paragraph(vec![Inline::Text(
         "The bookbinder folded crisp cotton sheets into four-leaf signatures, checking each folio edge with a bone folder. "
             .repeat(6),
     )]);
@@ -784,7 +784,7 @@ fn chapter_start_modes_preview_chapter_nudge_and_layout_warnings() {
             kind: NodeKind::Chapter,
             title: "1. Numbered Heading".into(),
             blocks: vec![
-                Block::Paragraph(
+                Block::paragraph(
                     [
                         "Greetings,",
                         "Zorian",
@@ -869,7 +869,7 @@ fn chapter_start_modes_preview_chapter_nudge_and_layout_warnings() {
                     id: NodeId(1),
                     kind: NodeKind::Chapter,
                     title: "Chapter 1: Missing Glyphs".into(),
-                    blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    blocks: vec![Block::paragraph(vec![Inline::Text(
                         "Body text with untranslatable CJK 漢字 and fleuron ❦.".into(),
                     )])],
                     children: Vec::new(),
@@ -967,7 +967,7 @@ fn rtl_arabic_mirrored_folios_sync_warnings_and_japanese_ruby_layout() {
 
     // 1. Arabic RTL work auto-initializes both layout & imposition to right-bound RTL,
     //    mirrors spine/outer margins and TopOuter folios, and keeps page_direction synced.
-    let ar_para = Block::Paragraph(vec![Inline::Text(
+    let ar_para = Block::paragraph(vec![Inline::Text(
         "كان يا ما كان في قديم الزمان حكاية طويلة عن الكتب والمكتبات (ISBN 978-1-2345) وتجليد الملازم الورقية بدقة وعناية فائقة. "
             .repeat(6),
     )]);
@@ -1128,7 +1128,7 @@ fn rtl_arabic_mirrored_folios_sync_warnings_and_japanese_ruby_layout() {
             id: NodeId(1),
             kind: NodeKind::Chapter,
             title: "一".into(),
-            blocks: vec![Block::Paragraph(vec![
+            blocks: vec![Block::paragraph(vec![
                 ruby_inline,
                 Inline::Text("は猫である。名前はまだ無い。".into()),
             ])],
@@ -1195,7 +1195,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
                 id: NodeId(1),
                 kind: NodeKind::Chapter,
                 title: "Chapter 1".into(),
-                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                blocks: vec![Block::paragraph(vec![Inline::Text(
                     "Opening chapter prose on page 3.".into(),
                 )])],
                 children: Vec::new(),
@@ -1210,7 +1210,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
                         alt: "Tall figure".into(),
                         caption: None,
                     },
-                    Block::Paragraph(vec![Inline::Text(
+                    Block::paragraph(vec![Inline::Text(
                         "Body prose following the tall opening illustration.".into(),
                     )]),
                 ],
@@ -1272,7 +1272,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
             kind: NodeKind::Chapter,
             title: "Chapter 1".into(),
             blocks: vec![
-                Block::Paragraph(vec![Inline::Text("Plain ASCII body text.".into())]),
+                Block::paragraph(vec![Inline::Text("Plain ASCII body text.".into())]),
                 Block::Image {
                     asset_id: AssetId("OEBPS/pic.png".into()),
                     alt: "Pic".into(),
@@ -1326,7 +1326,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
             id: NodeId(1),
             kind: NodeKind::Chapter,
             title: "Ch 1".into(),
-            blocks: vec![Block::Paragraph(vec![Inline::Text(
+            blocks: vec![Block::paragraph(vec![Inline::Text(
                 "Plain text only.".into(),
             )])],
             children: Vec::new(),
@@ -1365,7 +1365,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
             id: NodeId(1),
             kind: NodeKind::Chapter,
             title: "الأول".into(),
-            blocks: vec![Block::Paragraph(vec![Inline::Text(
+            blocks: vec![Block::paragraph(vec![Inline::Text(
                 "كان يا ما كان في قديم الزمان حكاية طويلة جدا عن الكتب.".into(),
             )])],
             children: Vec::new(),
@@ -1409,7 +1409,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
             id: NodeId(1),
             kind: NodeKind::Chapter,
             title: "Chapter 1".into(),
-            blocks: vec![Block::Paragraph(vec![Inline::Text(
+            blocks: vec![Block::paragraph(vec![Inline::Text(
                 "This is an English paragraph with well over fifty Latin letters to test script mismatch detection."
                     .into(),
             )])],
@@ -1450,7 +1450,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
             id: NodeId(1),
             kind: NodeKind::Chapter,
             title: "פרק".into(),
-            blocks: vec![Block::Paragraph(vec![Inline::Text(
+            blocks: vec![Block::paragraph(vec![Inline::Text(
                 "צה\"ל ור' יוסף".into(),
             )])],
             children: Vec::new(),
@@ -1493,7 +1493,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
                 id: NodeId(1),
                 kind: NodeKind::FrontMatter,
                 title: "序".into(),
-                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                blocks: vec![Block::paragraph(vec![Inline::Text(
                     "滿紙荒唐言一把辛酸淚都云作者痴誰解其中味此開卷第一回也作者自云因曾歷過一番夢幻之後故將真事隱去".into(),
                 )])],
                 children: Vec::new(),
@@ -1502,7 +1502,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
                 id: NodeId(2),
                 kind: NodeKind::Chapter,
                 title: "第一回".into(),
-                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                blocks: vec![Block::paragraph(vec![Inline::Text(
                     "甄士隱夢幻識通靈賈雨村風塵懷閨秀".into(),
                 )])],
                 children: Vec::new(),
@@ -1580,7 +1580,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
     // 6. F2a-01 / F2c-01 (indent_em = 0.0 -> 0 false widows), F3b-JA2-02 (same_page shared page
     //    not flagged in short_trailing_pages), F1b-ILL-01/03 (paired caption + height-budget clamping),
     //    and B3b-01 (legacy LTR archive of RTL book warns in inspect_structure).
-    let long_para = Block::Paragraph(vec![Inline::Text(
+    let long_para = Block::paragraph(vec![Inline::Text(
         "The bookbinder folded crisp rag paper carefully along the grain, pressing each signature flat with a bone folder before sewing on linen tapes. "
             .repeat(6),
     )]);
@@ -1664,7 +1664,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
                     alt: "Tall figure".into(),
                     caption: None,
                 },
-                Block::Paragraph(vec![Inline::Text("Fig. 1. Tall portrait diagram.".into())]),
+                Block::paragraph(vec![Inline::Text("Fig. 1. Tall portrait diagram.".into())]),
             ],
             children: Vec::new(),
         }],
@@ -1721,7 +1721,7 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
     use quire_core::typeset::PreviewFormat;
 
     // Long chapter spanning 8+ pages + a second excluded boilerplate chapter.
-    let long_para = Block::Paragraph(vec![Inline::Text(
+    let long_para = Block::paragraph(vec![Inline::Text(
         "Craft bookbinding combines careful typographic rhythm with durable sewn signatures that open flat on the reading table. "
             .repeat(6),
     )]);
@@ -1744,7 +1744,7 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
                 id: NodeId(2),
                 kind: NodeKind::BackMatter,
                 title: "About the Publisher".into(),
-                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                blocks: vec![Block::paragraph(vec![Inline::Text(
                     "Published by the Press.".into(),
                 )])],
                 children: Vec::new(),
@@ -1983,7 +1983,7 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
     // 9. H2: Giant chapter (> 500 blocks) slides smoothly past the opening block cap.
     let giant_blocks: Vec<Block> = (0..620)
         .map(|i| {
-            Block::Paragraph(vec![Inline::Text(format!(
+            Block::paragraph(vec![Inline::Text(format!(
                 "Giant chapter paragraph {i}: folding rag paper signatures with linen thread across the sewing frame."
             ))])
         })
@@ -2041,15 +2041,16 @@ fn custom_pages_ornament_height_toc_bold_and_scene_break_sticky() {
                     kind: NodeKind::Chapter,
                     title: "Good Morning Brother".into(),
                     blocks: vec![
-                        Block::Paragraph(vec![Inline::Text(
+                        Block::paragraph(vec![Inline::Text(
                             "Zorian woke up early to the sound of shouting down the hall.".into(),
                         )]),
                         Block::SceneBreak,
                         Block::Heading {
                             level: 2,
                             content: vec![Inline::Text("Afternoon".into())],
+                            align: None,
                         },
-                        Block::Paragraph(vec![Inline::Text(
+                        Block::paragraph(vec![Inline::Text(
                             "The academy train departed promptly at noon.".into(),
                         )]),
                     ],
@@ -2059,7 +2060,7 @@ fn custom_pages_ornament_height_toc_bold_and_scene_break_sticky() {
                     id: NodeId(2),
                     kind: NodeKind::Chapter,
                     title: "Cyoria".into(),
-                    blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    blocks: vec![Block::paragraph(vec![Inline::Text(
                         "The grand city stretched across the river valley.".into(),
                     )])],
                     children: Vec::new(),
@@ -2281,7 +2282,7 @@ fn image_keep_with_next_is_sticky_and_moves_with_following_paragraph() {
         let mut assets = AssetStore::default();
         assets.insert("fig", "image/png", common::make_png(1200, 900));
         let mut blocks: Vec<Block> = (0..filler)
-            .map(|i| Block::Paragraph(vec![Inline::Text(format!("Filler line {i}."))]))
+            .map(|i| Block::paragraph(vec![Inline::Text(format!("Filler line {i}."))]))
             .collect();
         if caption_as_paragraph {
             blocks.push(Block::Image {
@@ -2289,7 +2290,7 @@ fn image_keep_with_next_is_sticky_and_moves_with_following_paragraph() {
                 alt: "Figure".into(),
                 caption: None,
             });
-            blocks.push(Block::Paragraph(vec![Inline::Text(
+            blocks.push(Block::paragraph(vec![Inline::Text(
                 "Fig. 7. The sewing frame.".into(),
             )]));
         } else {
@@ -2299,7 +2300,7 @@ fn image_keep_with_next_is_sticky_and_moves_with_following_paragraph() {
                 caption: Some("Fig. 7. The sewing frame.".into()),
             });
         }
-        blocks.push(Block::Paragraph(vec![Inline::Text("Aftermark.".into())]));
+        blocks.push(Block::paragraph(vec![Inline::Text("Aftermark.".into())]));
         Work {
             metadata: WorkMetadata {
                 title: "Sticky Figures".into(),
@@ -2454,7 +2455,7 @@ fn continuation_physical_book_does_not_repeat_divider_of_volume_opened_earlier()
         id: NodeId(id),
         kind: NodeKind::Chapter,
         title: format!("Chapter {id}"),
-        blocks: vec![Block::Paragraph(vec![Inline::Text(
+        blocks: vec![Block::paragraph(vec![Inline::Text(
             "The clown smiled beneath the crimson moon. ".repeat(12),
         )])],
         children: Vec::new(),
@@ -2573,8 +2574,8 @@ fn caption_override_replaces_or_hides_the_paired_source_caption() {
                     alt: "Plough".into(),
                     caption: None,
                 },
-                Block::Paragraph(vec![Inline::Text("Fig. 2. The plough.".into())]),
-                Block::Paragraph(vec![Inline::Text("Body text.".into())]),
+                Block::paragraph(vec![Inline::Text("Fig. 2. The plough.".into())]),
+                Block::paragraph(vec![Inline::Text("Body text.".into())]),
             ],
             children: Vec::new(),
         }],
@@ -2744,10 +2745,10 @@ fn typst_prints_quotes_and_dot_runs_exactly_as_the_text_model_holds_them() {
             kind: NodeKind::Chapter,
             title: "\"quoted\" wait...".into(),
             blocks: vec![
-                Block::Paragraph(vec![Inline::Text(
+                Block::paragraph(vec![Inline::Text(
                     "The '90s were rock 'n' roll, wait...".into(),
                 )]),
-                Block::Paragraph(vec![Inline::Text("צה\"ל ור' יוסף".into())]),
+                Block::paragraph(vec![Inline::Text("צה\"ל ור' יוסף".into())]),
                 Block::Image {
                     asset_id: AssetId("fig".into()),
                     alt: String::new(),
@@ -2840,7 +2841,7 @@ fn typst_prints_quotes_and_dot_runs_exactly_as_the_text_model_holds_them() {
 /// chapter test print always counts from that chapter's page 1.
 #[test]
 fn test_print_page_does_not_depend_on_compile_cache_state() {
-    let para = |text: &str| Block::Paragraph(vec![Inline::Text(text.repeat(20))]);
+    let para = |text: &str| Block::paragraph(vec![Inline::Text(text.repeat(20))]);
     let work = Work {
         metadata: WorkMetadata {
             title: "Cache Parity".into(),
@@ -3035,11 +3036,11 @@ fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
         kind: NodeKind::Chapter,
         title: title.into(),
         blocks: vec![
-            Block::Paragraph(vec![Inline::Text(
+            Block::paragraph(vec![Inline::Text(
                 "The binder trimmed the folded sheets and sewed each signature by hand. ".repeat(6),
             )]),
             Block::SceneBreak,
-            Block::Paragraph(vec![Inline::Text(
+            Block::paragraph(vec![Inline::Text(
                 "Afterwards the boards were glued and pressed overnight. ".repeat(4),
             )]),
         ],
@@ -3246,7 +3247,7 @@ fn volume_pagination_estimate_matches_compiled_breaks_dividers_and_toc() {
         id: NodeId(id),
         kind: NodeKind::Chapter,
         title: format!("Chapter {id}"),
-        blocks: vec![Block::Paragraph(vec![Inline::Text(
+        blocks: vec![Block::paragraph(vec![Inline::Text(
             "The clown smiled beneath the crimson moon. ".repeat(6),
         )])],
         children: Vec::new(),
@@ -3417,7 +3418,7 @@ fn volume_pagination_adds_no_blank_after_last_chapter_or_end_page() {
         id: NodeId(id),
         kind: NodeKind::Chapter,
         title: format!("Chapter {id}"),
-        blocks: vec![Block::Paragraph(vec![Inline::Text("Short. ".repeat(20))])],
+        blocks: vec![Block::paragraph(vec![Inline::Text("Short. ".repeat(20))])],
         children: Vec::new(),
     };
     let work = Work {
@@ -3480,7 +3481,7 @@ fn truncated_chapter_preview_total_uses_raw_page_estimate() {
         kind: NodeKind::Chapter,
         title: "Giant".into(),
         blocks: (0..blocks)
-            .map(|i| Block::Paragraph(vec![Inline::Text(format!("Line {i} of the giant."))]))
+            .map(|i| Block::paragraph(vec![Inline::Text(format!("Line {i} of the giant."))]))
             .collect(),
         children: Vec::new(),
     };
@@ -3565,7 +3566,7 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
                         } else {
                             "Chapter 1: A Long Opening Title That Wraps Cleanly Across Two Full Lines Even in Compact Print".into()
                         },
-                        blocks: vec![Block::Paragraph(vec![Inline::Text(body_text.clone())])],
+                        blocks: vec![Block::paragraph(vec![Inline::Text(body_text.clone())])],
                         children: Vec::new(),
                     },
                     LiteraryNode {
@@ -3577,7 +3578,7 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
                             "Chapter 2: Epilogue"
                         }
                         .into(),
-                        blocks: vec![Block::Paragraph(vec![Inline::Text(body_text)])],
+                        blocks: vec![Block::paragraph(vec![Inline::Text(body_text)])],
                         children: Vec::new(),
                     },
                 ],
@@ -3988,7 +3989,7 @@ fn replace_book_asset_updates_dpi_invalidates_cache_and_roundtrips_undo_redo() {
                 kind: NodeKind::Chapter,
                 title: "Chapter 1".into(),
                 blocks: vec![
-                    Block::Paragraph(vec![Inline::Text("Opening paragraph.".into())]),
+                    Block::paragraph(vec![Inline::Text("Opening paragraph.".into())]),
                     Block::Image {
                         asset_id: fig1.clone(),
                         alt: "Figure 1".into(),
@@ -4325,7 +4326,7 @@ fn export_book_assets_zip_sanitizes_resolves_collisions_and_rejects_empty_books(
             id: NodeId(1),
             kind: NodeKind::Chapter,
             title: "Chapter 1".into(),
-            blocks: vec![Block::Paragraph(vec![Inline::Text("No pictures.".into())])],
+            blocks: vec![Block::paragraph(vec![Inline::Text("No pictures.".into())])],
             children: Vec::new(),
         }],
         assets: AssetStore::default(),
@@ -4430,7 +4431,7 @@ fn illustration_rotation_alignment_plate_fit_and_zoom_compile_and_update_dpi() {
             kind: NodeKind::Chapter,
             title: "Chapter 1".into(),
             blocks: vec![
-                Block::Paragraph(vec![Inline::Text("Opening text.".into())]),
+                Block::paragraph(vec![Inline::Text("Opening text.".into())]),
                 Block::Image {
                     asset_id: AssetId("wide".into()),
                     alt: "Wide map".into(),
@@ -4597,7 +4598,7 @@ fn page_artwork_framing_compiles_updates_dpi_roundtrips_archive_and_cleans_on_cl
                 id: NodeId(11),
                 kind: NodeKind::Chapter,
                 title: "Chapter 1".into(),
-                blocks: vec![Block::Paragraph(vec![Inline::Text("Body copy.".into())])],
+                blocks: vec![Block::paragraph(vec![Inline::Text("Body copy.".into())])],
                 children: Vec::new(),
             }],
         }],
@@ -4839,7 +4840,7 @@ fn rotated_overflowing_artwork_covers_full_page_in_pdf_across_all_quarter_turns(
             id: NodeId(1),
             kind: NodeKind::Chapter,
             title: "Chapter 1".into(),
-            blocks: vec![Block::Paragraph(vec![Inline::Text("Body text.".into())])],
+            blocks: vec![Block::paragraph(vec![Inline::Text("Body text.".into())])],
             children: Vec::new(),
         }],
         assets: AssetStore::default(),
@@ -4992,7 +4993,7 @@ fn long_plate_caption_expands_band_on_small_trim_and_warns_past_cap() {
             kind: NodeKind::Chapter,
             title: "Chapter 1".into(),
             blocks: vec![
-                Block::Paragraph(vec![Inline::Text("Opening text.".into())]),
+                Block::paragraph(vec![Inline::Text("Opening text.".into())]),
                 Block::Image {
                     asset_id: AssetId("plate.png".into()),
                     alt: "Plate".into(),
@@ -5126,14 +5127,14 @@ fn build_short_trailing_work() -> Option<(Work, quire_core::session::QuireSessio
         "The binder folded linen sheets into signatures and pressed every spine under oak boards. ";
     let mut blocks: Vec<Block> = (0..18)
         .map(|i| {
-            Block::Paragraph(vec![Inline::Text(format!(
+            Block::paragraph(vec![Inline::Text(format!(
                 "Paragraph {i}: {}",
                 sentence.repeat(3)
             ))])
         })
         .collect();
     for extra in 0..25 {
-        blocks.push(Block::Paragraph(vec![Inline::Text(format!(
+        blocks.push(Block::paragraph(vec![Inline::Text(format!(
             "Tail {extra}: {sentence}"
         ))]));
         let work = Work {
@@ -5382,5 +5383,317 @@ fn nudge_trailing_pages_dry_run_cache_reuses_compile_supports_undo_and_invalidat
             .layout
             .chapter_overrides
             .is_empty()
+    );
+}
+
+#[test]
+fn block_alignment_typst_rendering_drop_cap_skip_and_archive_roundtrip() {
+    use quire_core::edit::{ReadChapterOptions, TextFormat};
+
+    let Some(_fonts) = common::load_test_font() else {
+        return;
+    };
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Aligned Proof".into(),
+            authors: vec!["Quire".into()],
+            language: Some("en".into()),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter One".into(),
+            blocks: vec![
+                Block::aligned_paragraph(
+                    vec![Inline::Emphasis(vec![Inline::Text(
+                        "For every careful reader".into(),
+                    )])],
+                    Some(TextAlign::Center),
+                ),
+                Block::paragraph(vec![
+                    Inline::Text("Long opening body paragraph that should receive the classic drop cap without crashing or losing ".into()),
+                    Inline::Strong(vec![Inline::Text("bold emphasis".into())]),
+                    Inline::Text(" across wrapped lines on the print page. ".repeat(4)),
+                ]),
+                Block::Heading {
+                    level: 2,
+                    content: vec![Inline::Text("Section Right".into())],
+                    align: Some(TextAlign::Right),
+                },
+                Block::aligned_paragraph(
+                    vec![Inline::Text("Left aligned verse line".into())],
+                    Some(TextAlign::Left),
+                ),
+                Block::aligned_paragraph(
+                    vec![Inline::Text("Center aligned line".into())],
+                    Some(TextAlign::Center),
+                ),
+                Block::aligned_paragraph(
+                    vec![Inline::Text("Right aligned dateline".into())],
+                    Some(TextAlign::Right),
+                ),
+                Block::BlockQuote(vec![
+                    Block::paragraph(vec![Inline::Emphasis(vec![Inline::Text(
+                        "A quoted epigraph line.".into(),
+                    )])]),
+                    Block::aligned_paragraph(
+                        vec![Inline::Text("-- Author Name".into())],
+                        Some(TextAlign::Right),
+                    ),
+                ]),
+            ],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+
+    let mut session = common::make_session(work, true).unwrap();
+    let mut kwn = BTreeMap::new();
+    kwn.insert(NodeId(1), Some(vec![3usize]));
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                drop_cap: Some(DropCapStyle::Typographic {
+                    font_family: None,
+                    lines: 3,
+                    gap_mm: 2.0,
+                }),
+                keep_with_next_blocks: kwn,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // 1. Typst compiles cleanly with aligned paragraphs, aligned heading, aligned blockquote
+    //    child, keep_with_next on aligned paragraph, and drop cap falling through to block 1.
+    let diag = session.compile_and_inspect(1).unwrap();
+    assert!(diag.total_pages >= 1);
+    assert!(session.compiled_pdf(1).is_some_and(|b| !b.is_empty()));
+
+    let preview = session
+        .preview_chapter(1, Some(NodeId(1)), 4, PreviewFormat::Svg)
+        .unwrap();
+    assert!(
+        !preview.svgs.is_empty(),
+        "expected SVG preview for aligned chapter"
+    );
+
+    // Inspect compiled Typst frames directly to assert geometric ordering: left_x < center_x < right_x
+    // and that the drop cap sits on block 1 ("Long opening...") rather than block 0 ("For every...").
+    let project = session.project().unwrap();
+    let book = &project.volumes[0];
+    let fonts = common::load_test_font().unwrap();
+    let lib = new_library();
+    let (doc, _, _) = compile_document_with_library(
+        project.work().unwrap(),
+        book,
+        &fonts,
+        &lib,
+        &project.custom_assets,
+        &project.image_overrides,
+        &book.imposition,
+    )
+    .expect("direct Typst compile");
+
+    let mut lines: Vec<(f64, String)> = Vec::new();
+    fn collect_lines(frame: &typst::layout::Frame, ox: f64, out: &mut Vec<(f64, String)>) {
+        use typst::layout::FrameItem;
+        for (pos, item) in frame.items() {
+            let x = ox + pos.x.to_pt();
+            match item {
+                FrameItem::Group(g) => collect_lines(&g.frame, x, out),
+                FrameItem::Text(t) => {
+                    let s: String = t.text.to_string();
+                    if !s.trim().is_empty() {
+                        out.push((x, s));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for page in doc.pages() {
+        collect_lines(&page.frame, 0.0, &mut lines);
+    }
+
+    assert!(
+        !lines.iter().any(|(_, t)| t.trim() == ";"),
+        "aligned Typst blocks must never emit stray semicolons: {lines:?}"
+    );
+    let find_x = |needle: &str| -> f64 {
+        lines
+            .iter()
+            .find(|(_, t)| t.contains(needle))
+            .map(|(x, _)| *x)
+            .unwrap_or_else(|| panic!("expected line containing {needle:?} in {lines:?}"))
+    };
+    let left_x = find_x("Left aligned verse");
+    let center_x = find_x("Center aligned line");
+    let right_x = find_x("Right aligned dateline");
+    assert!(
+        left_x + 5.0 < center_x && center_x + 5.0 < right_x,
+        "expected left_x ({left_x}) < center_x ({center_x}) < right_x ({right_x})"
+    );
+    // Drop cap skipped the centered dedication and split 'L' from "Long opening...".
+    assert!(
+        lines
+            .iter()
+            .any(|(_, t)| t.contains("For every careful reader")),
+        "centered dedication must stay intact without drop-cap split"
+    );
+
+    // 2. .quire archive save/load round-trips every block alignment and inline span losslessly.
+    let archive_bytes = session.export_project_archive().unwrap();
+    let mut restored = quire_core::session::QuireSession::new();
+    restored.load_project_archive(&archive_bytes).unwrap();
+    let ch = restored
+        .read_chapter_with(
+            NodeId(1),
+            0,
+            20,
+            ReadChapterOptions {
+                format: TextFormat::Markup,
+                include_inlines: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(ch.blocks[0].align, Some(TextAlign::Center));
+    assert_eq!(
+        ch.blocks[0].markup.as_deref(),
+        Some("<i>For every careful reader</i>")
+    );
+    assert_eq!(ch.blocks[1].align, None);
+    assert_eq!(ch.blocks[2].align, Some(TextAlign::Right));
+    assert_eq!(ch.blocks[2].heading_level, Some(2));
+    assert_eq!(ch.blocks[3].align, Some(TextAlign::Left));
+    assert_eq!(ch.blocks[4].align, Some(TextAlign::Center));
+    assert_eq!(ch.blocks[5].align, Some(TextAlign::Right));
+    let quote_children = ch.blocks[6].children.as_ref().expect("blockquote children");
+    assert_eq!(quote_children.len(), 2);
+    assert_eq!(quote_children[0].align, None);
+    assert_eq!(quote_children[1].align, Some(TextAlign::Right));
+}
+
+#[test]
+fn typst_preserves_numbered_line_after_br_dropcap_trailing_footnote_and_double_newlines() {
+    use quire_core::edit::parse_inlines_markup;
+    use quire_core::model::{DropCapStyle, TextAlign};
+    use typst::layout::{Frame, FrameItem};
+
+    fn collect_text(frame: &Frame, out: &mut String) {
+        for (_, item) in frame.items() {
+            match item {
+                FrameItem::Group(g) => collect_text(&g.frame, out),
+                FrameItem::Text(t) => {
+                    out.push_str(&t.text);
+                    out.push(' ');
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Print Fidelity Proof".into(),
+            authors: vec!["Quire".into()],
+            ..WorkMetadata::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![
+                // Drop-cap opening paragraph with a trailing footnote preceded by whitespace.
+                Block::paragraph(
+                    parse_inlines_markup(
+                        "Once upon a quiet evening the binder sewed linen cords carefully <fn>DROPCAP_FN_KEEP</fn>",
+                    )
+                    .unwrap(),
+                ),
+                // Centered paragraph with <br/> followed by a numbered line (must NEVER be dropped as #enum).
+                Block::aligned_paragraph(
+                    parse_inlines_markup("First<br/>1984. KEPT_AFTER_BR").unwrap(),
+                    Some(TextAlign::Center),
+                ),
+                // Bold span containing <br/> followed by a numbered line.
+                Block::paragraph(
+                    parse_inlines_markup("<b>Bold1<br/>2. KEPT_IN_BOLD</b>").unwrap(),
+                ),
+                // Raw double newline in text leaf (must stay spaced, never glue WORD_AWORD_B or warn).
+                Block::aligned_paragraph(
+                    vec![Inline::Text("WORD_A\n\nWORD_B\n5. KEPT_NL".into())],
+                    Some(TextAlign::Center),
+                ),
+            ],
+            children: vec![],
+        }],
+        ..Work::default()
+    };
+
+    let mut session = common::make_session(work, true).unwrap();
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                drop_cap: Some(DropCapStyle::Typographic {
+                    font_family: None,
+                    lines: 3,
+                    gap_mm: 2.0,
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let diag = session.compile_and_inspect(1).unwrap();
+    let unexpected_warnings: Vec<&String> = diag
+        .warnings
+        .iter()
+        .filter(|w| !w.contains("no bold face loaded"))
+        .collect();
+    assert!(
+        unexpected_warnings.is_empty(),
+        "expected zero Typst layout warnings, got: {unexpected_warnings:?}"
+    );
+
+    let project = session.project().unwrap();
+    let book = &project.volumes[0];
+    let fonts = common::load_test_font().unwrap();
+    let lib = new_library();
+    let (doc, _, _) = compile_document_with_library(
+        project.work().unwrap(),
+        book,
+        &fonts,
+        &lib,
+        &project.custom_assets,
+        &project.image_overrides,
+        &book.imposition,
+    )
+    .expect("direct Typst compile");
+
+    let mut all_text = String::new();
+    for page in doc.pages() {
+        collect_text(&page.frame, &mut all_text);
+    }
+
+    assert!(
+        all_text.contains("DROPCAP_FN_KEEP"),
+        "drop-cap trailing footnote must print: {all_text}"
+    );
+    assert!(
+        all_text.contains("1984.") && all_text.contains("KEPT_AFTER_BR"),
+        "numbered line after <br/> must print: {all_text}"
+    );
+    assert!(
+        all_text.contains("2.") && all_text.contains("KEPT_IN_BOLD"),
+        "numbered line after <br/> inside <b> must print: {all_text}"
+    );
+    assert!(
+        all_text.contains("WORD_A WORD_B") && all_text.contains("KEPT_NL"),
+        "raw double newline must stay spaced without gluing words: {all_text}"
     );
 }

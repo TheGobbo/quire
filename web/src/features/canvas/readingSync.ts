@@ -95,7 +95,7 @@ export function parseDraftKey(key: string): TextDraftTarget | null {
  * in literary order and its lowest block index.
  */
 export function pickFirstDraftTarget(
-  textDrafts: Readonly<Record<string, string>>,
+  textDrafts: Readonly<Record<string, unknown>>,
   orderedLeafIds: readonly number[],
   opts?: { preferredNodeId?: number | null; excludeNodeId?: number | null },
 ): TextDraftTarget | null {

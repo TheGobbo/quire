@@ -196,6 +196,7 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     // Make an uncommitted text draft -> persists across view switches & arms beforeunload!
     await page.getByTestId('view-mode-edit').click();
     await expect(page.getByTestId('text-edit-view')).toBeVisible();
+    await page.locator('[data-testid^="block-prose-"]').first().click();
     const firstEditor = page.locator('[data-testid^="block-editor-"]').first();
     const origDraftVal = await firstEditor.inputValue();
     await firstEditor.fill(`${origDraftVal} [unsaved draft note]`);

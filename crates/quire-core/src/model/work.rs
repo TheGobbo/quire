@@ -132,7 +132,18 @@ pub fn primary_lang_subtag(lang: &str) -> String {
         .to_ascii_lowercase()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Inline {
     Text(String),
@@ -170,10 +181,16 @@ impl Inline {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Block {
-    Paragraph(Vec<Inline>),
+    Paragraph {
+        content: Vec<Inline>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        align: Option<TextAlign>,
+    },
     Heading {
         level: u8,
         content: Vec<Inline>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        align: Option<TextAlign>,
     },
     SceneBreak,
     BlockQuote(Vec<Block>),
@@ -232,10 +249,38 @@ pub fn count_script_words(text: &str) -> usize {
 }
 
 impl Block {
+    pub fn paragraph(content: Vec<Inline>) -> Self {
+        Self::Paragraph {
+            content,
+            align: None,
+        }
+    }
+
+    pub fn aligned_paragraph(content: Vec<Inline>, align: Option<TextAlign>) -> Self {
+        Self::Paragraph { content, align }
+    }
+
+    pub fn heading(level: u8, content: Vec<Inline>) -> Self {
+        Self::Heading {
+            level,
+            content,
+            align: None,
+        }
+    }
+
+    pub fn align(&self) -> Option<TextAlign> {
+        match self {
+            Block::Paragraph { align, .. } | Block::Heading { align, .. } => *align,
+            _ => None,
+        }
+    }
+
     pub fn plain_text(&self) -> String {
         let mut buf = String::new();
         match self {
-            Block::Paragraph(inlines)
+            Block::Paragraph {
+                content: inlines, ..
+            }
             | Block::Heading {
                 content: inlines, ..
             } => {
@@ -312,7 +357,9 @@ impl Block {
 
     pub fn word_count(&self) -> usize {
         match self {
-            Block::Paragraph(inlines)
+            Block::Paragraph {
+                content: inlines, ..
+            }
             | Block::Heading {
                 content: inlines, ..
             } => {
@@ -643,9 +690,11 @@ pub fn image_source_caption(blocks: &[Block], idx: usize) -> Option<Caption<'_>>
         return Some(Caption::Text(c));
     }
     match blocks.get(idx + 1) {
-        Some(next @ Block::Paragraph(inlines)) if is_short_figure_caption(&next.plain_text()) => {
-            Some(Caption::Paired(inlines))
-        }
+        Some(
+            next @ Block::Paragraph {
+                content: inlines, ..
+            },
+        ) if is_short_figure_caption(&next.plain_text()) => Some(Caption::Paired(inlines)),
         _ => None,
     }
 }

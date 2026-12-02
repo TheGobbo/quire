@@ -25,6 +25,8 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     // 2. Edit a chapter block, verify Undo/Redo
     await page.getByTestId('view-mode-edit').click();
     await expect(page.getByTestId('text-edit-view')).toBeVisible();
+    const firstProse = page.locator('[data-testid^="block-prose-"]').first();
+    await firstProse.click();
     const firstTextarea = page.locator('[data-testid^="block-editor-"]').first();
     const originalText = await firstTextarea.inputValue();
     expect(originalText).toContain('teh');
@@ -32,12 +34,12 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await firstTextarea.fill(fixedText);
     await page.locator('[data-testid^="save-block-"]').first().click();
     await expect(page.getByTestId('btn-undo')).toBeEnabled();
-    await expect(firstTextarea).toHaveValue(fixedText);
+    await expect(firstProse).toHaveText(fixedText);
 
     await page.getByTestId('btn-undo').click();
-    await expect(firstTextarea).toHaveValue(originalText);
+    await expect(firstProse).toHaveText(originalText);
     await page.getByTestId('btn-redo').click();
-    await expect(firstTextarea).toHaveValue(fixedText);
+    await expect(firstProse).toHaveText(fixedText);
 
     // 3. Smart Typography dry-run exposes telemetry summary, then applies cleanly
     await page.getByTestId('ribbon-smart-typography').click();

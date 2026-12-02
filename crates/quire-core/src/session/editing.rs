@@ -2,9 +2,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::diagnostics::{analyze_pdf_document, classify_warnings};
 use crate::edit::{
-    ChapterView, EditBlockResult, ReplaceOptions, ReplaceReport, SampleWindow,
-    SmartTypographyOptions, TypographyCleanReport, apply_smart_typography, delete_block,
-    delete_blocks, detect_boilerplate, edit_block_text, read_chapter, replace_text,
+    BlockAlignPatch, ChapterView, EditBlockResult, ReadChapterOptions, ReplaceOptions,
+    ReplaceReport, SampleWindow, SmartTypographyOptions, TextFormat, TypographyCleanReport,
+    apply_smart_typography, delete_block, delete_blocks, detect_boilerplate, edit_block_text_with,
+    read_chapter_with, replace_text,
 };
 use crate::error::SessionError;
 use crate::images::{
@@ -625,6 +626,16 @@ impl QuireSession {
         offset: usize,
         limit: usize,
     ) -> Result<ChapterView, SessionError> {
+        self.read_chapter_with(node_id, offset, limit, ReadChapterOptions::default())
+    }
+
+    pub fn read_chapter_with(
+        &self,
+        node_id: NodeId,
+        offset: usize,
+        limit: usize,
+        options: ReadChapterOptions,
+    ) -> Result<ChapterView, SessionError> {
         self.require_editable_work("read_chapter")?;
         if limit > MAX_READ_CHAPTER_BLOCKS {
             return Err(SessionError::InvalidInput(format!(
@@ -635,8 +646,15 @@ impl QuireSession {
         let work = project
             .work()
             .ok_or(SessionError::UnsupportedForPdf("read_chapter"))?;
-        read_chapter(work, &project.image_overrides, node_id, offset, limit)
-            .ok_or(SessionError::NodeNotFound(node_id.0))
+        read_chapter_with(
+            work,
+            &project.image_overrides,
+            node_id,
+            offset,
+            limit,
+            options,
+        )
+        .ok_or(SessionError::NodeNotFound(node_id.0))
     }
 
     pub fn edit_block(
@@ -644,6 +662,23 @@ impl QuireSession {
         node_id: NodeId,
         block_index: usize,
         new_text: String,
+    ) -> Result<EditBlockResult, SessionError> {
+        self.edit_block_with(
+            node_id,
+            block_index,
+            Some(new_text),
+            TextFormat::Plain,
+            None,
+        )
+    }
+
+    pub fn edit_block_with(
+        &mut self,
+        node_id: NodeId,
+        block_index: usize,
+        new_text: Option<String>,
+        format: TextFormat,
+        align: Option<BlockAlignPatch>,
     ) -> Result<EditBlockResult, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
@@ -654,8 +689,9 @@ impl QuireSession {
             let work = project
                 .work_mut()
                 .ok_or(SessionError::UnsupportedForPdf("edit_block"))?;
-            let edit_res = edit_block_text(work, node_id, block_index, new_text)
-                .map_err(SessionError::InvalidInput)?;
+            let edit_res =
+                edit_block_text_with(work, node_id, block_index, new_text, format, align)
+                    .map_err(SessionError::InvalidInput)?;
             if edit_res.changed {
                 self.invalidate_compiled_all();
             }

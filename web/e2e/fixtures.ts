@@ -541,3 +541,103 @@ export function buildSampleFontZip(prefix = 'BundleSerif'): Buffer {
     { name: `static/${prefix}-Italic.ttf`, data: italic },
   ]);
 }
+
+/**
+ * Builds an EPUB exercising inline formatting (bold, italic, sup, sub, br, footnote, ruby),
+ * CSS + inline block alignments (center, right, blockquote attribution, aligned subheading),
+ * lists, and Calibre-style dominant `.calibre1 { text-align: left }` body boilerplate.
+ */
+export function buildFormattedInlineEpub(): Buffer {
+  const entries: ZipEntry[] = [
+    { name: 'mimetype', data: Buffer.from('application/epub+zip', 'ascii') },
+    {
+      name: 'META-INF/container.xml',
+      data: Buffer.from(
+        `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`,
+        'utf8',
+      ),
+    },
+    {
+      name: 'OEBPS/styles.css',
+      data: Buffer.from(
+        `.calibre1 { text-align: left; }
+.centered { text-align: center; }
+.sig { text-align: right; }
+`,
+        'utf8',
+      ),
+    },
+    {
+      name: 'OEBPS/ch1.xhtml',
+      data: Buffer.from(
+        `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="en">
+  <head>
+    <title>Chapter 1: Typesetter Proof</title>
+    <link rel="stylesheet" type="text/css" href="styles.css"/>
+  </head>
+  <body>
+    <h1>Chapter 1: Typesetter Proof</h1>
+    <p class="calibre1">The <em>linen thread</em> binds <strong>every folio</strong> cleanly, even on the 1<sup>st</sup> pass with H<sub>2</sub>O sizing.<a href="#fn1" epub:type="noteref">1</a></p>
+    <p class="calibre1">Line one.<br/>Line two with <ruby>漢字<rt>かんじ</rt></ruby> gloss.</p>
+    <p class="centered">Dedicated to the Bindery</p>
+    <p class="sig">Signed, Master Binder</p>
+    <blockquote>
+      <p>Truth endures in <em>good paper</em>.</p>
+      <p style="text-align: right">The Guild</p>
+    </blockquote>
+    <h2 style="text-align: center">Part II: Notes</h2>
+    <ul>
+      <li>First <strong>checked</strong> leaf</li>
+      <li>Second <em>folded</em> sheet</li>
+    </ul>
+    <p class="calibre1">Third body paragraph kept on the default book alignment.</p>
+    <p class="calibre1">Fourth body paragraph confirming dominant left-class suppression.</p>
+    <p class="calibre1">Fifth body paragraph for realistic chapter rhythm.</p>
+    <p class="calibre1">Sixth body paragraph closing the proof chapter.</p>
+    <aside id="fn1" epub:type="footnote"><p>Sized with wheat paste.</p></aside>
+  </body>
+</html>`,
+        'utf8',
+      ),
+    },
+    {
+      name: 'OEBPS/nav.xhtml',
+      data: Buffer.from(
+        `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+  <head><title>Contents</title></head>
+  <body><nav epub:type="toc"><ol><li><a href="ch1.xhtml">Chapter 1: Typesetter Proof</a></li></ol></nav></body>
+</html>`,
+        'utf8',
+      ),
+    },
+    {
+      name: 'OEBPS/content.opf',
+      data: Buffer.from(
+        `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:formatted-inline-proof</dc:identifier>
+    <dc:title>Typesetter Proof</dc:title>
+    <dc:creator>Quire Press</dc:creator>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="css" href="styles.css" media-type="text/css"/>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="ch1"/></spine>
+</package>`,
+        'utf8',
+      ),
+    },
+  ];
+  return buildZip(entries);
+}

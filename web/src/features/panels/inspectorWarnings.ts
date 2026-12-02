@@ -230,7 +230,12 @@ export function inferInitialLetter(id: string): string | null {
 export function extractOpeningLetter(ch: ChapterView | null): string | null {
   if (!ch) return null;
   for (const blk of ch.blocks) {
-    if (blk.kind === 'heading' || blk.kind === 'image' || blk.kind === 'scene_break') {
+    if (
+      blk.kind === 'heading' ||
+      blk.kind === 'image' ||
+      blk.kind === 'scene_break' ||
+      blk.align != null
+    ) {
       continue;
     }
     const m = /\p{L}/u.exec(blk.text);

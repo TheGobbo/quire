@@ -356,7 +356,7 @@ impl QuireSession {
                                 };
                                 if !matches!(
                                     blk,
-                                    Block::Paragraph(_)
+                                    Block::Paragraph { .. }
                                         | Block::Heading { .. }
                                         | Block::SceneBreak
                                         | Block::Image { .. }

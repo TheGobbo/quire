@@ -14,16 +14,15 @@ use quire_core::importer::postprocess::{
 };
 use quire_core::importer::{ImportError, Importer};
 use quire_core::model::{
-    AssetId, Block, LiteraryNode, NodeId, NodeKind, PageDirection, SourceWritingMode,
+    AssetId, Block, LiteraryNode, NodeId, NodeKind, PageDirection, SourceWritingMode, TextAlign,
     TextDirection, Work, is_rtl_language, primary_lang_subtag,
 };
 
 use budget::ImportContentBudget;
 use opf::{
-    TocEntry, check_drm_encryption, load_toc, parse_container_opf_path, parse_opf,
-    scan_css_vertical_writing_mode,
+    TocEntry, check_drm_encryption, load_toc, parse_container_opf_path, parse_opf, scan_css_styles,
 };
-use xhtml::{parse_xhtml_sections, upgrade_lightbox_thumbnails};
+use xhtml::{BlockAlignOrigin, parse_xhtml_sections, upgrade_lightbox_thumbnails};
 use zip_io::{
     ZipBudget, ZipIndex, decode_xml_bytes, file_stem, is_xhtml_media_type, parent_dir,
     read_zip_into, read_zip_string,
@@ -107,18 +106,34 @@ impl Importer for EpubImporter {
             import_warnings: Vec::new(),
         };
 
+        let css_styles = scan_css_styles(
+            &mut archive,
+            &zip_index,
+            &opf.manifest,
+            &mut budget,
+            &mut import_warnings,
+        );
         let mut any_vertical_css = opf.primary_writing_mode == Some(SourceWritingMode::VerticalRl)
-            || scan_css_vertical_writing_mode(
-                &mut archive,
-                &zip_index,
-                &opf.manifest,
-                &mut budget,
-                &mut import_warnings,
-            );
+            || css_styles.has_vertical_rl;
+        let opf_is_rtl = opf.primary_writing_mode == Some(SourceWritingMode::HorizontalRtl)
+            || work
+                .metadata
+                .language
+                .as_deref()
+                .is_some_and(is_rtl_language);
         let mut rtl_files = 0usize;
         let mut ltr_files = 0usize;
+        let mut untagged_prose_files = 0usize;
         let mut xhtml_lang_counts: HashMap<String, (String, usize)> = HashMap::new();
         let mut total_lang_files = 0usize;
+
+        struct PendingNode {
+            kind: NodeKind,
+            title: String,
+            blocks: Vec<Block>,
+            align_origins: Vec<BlockAlignOrigin>,
+        }
+        let mut pending_nodes: Vec<PendingNode> = Vec::new();
 
         let mut next_node_id = 1u32;
         let mut seen_assets: HashMap<String, AssetId> = HashMap::new();
@@ -208,8 +223,7 @@ impl Importer for EpubImporter {
                 !frag_splits.is_empty() && !(has_unfragmented_toc && xhtml_spine_count > 1);
             let allow_leading_continuation = use_fragment_splits
                 && !has_unfragmented_toc
-                && work
-                    .tree
+                && pending_nodes
                     .last()
                     .is_some_and(|n| n.kind == NodeKind::Chapter);
             let default_title = file_toc
@@ -228,6 +242,8 @@ impl Importer for EpubImporter {
                     None
                 },
                 allow_leading_continuation,
+                &css_styles.align_rules,
+                opf_is_rtl,
                 &mut archive,
                 &zip_index,
                 &mut budget,
@@ -252,9 +268,15 @@ impl Importer for EpubImporter {
             if doc_meta.has_vertical_style {
                 any_vertical_css = true;
             }
+            let has_prose_blocks = sections.iter().any(|s| {
+                s.blocks
+                    .iter()
+                    .any(|b| matches!(b, Block::Paragraph { .. } | Block::BlockQuote(_)))
+            });
             match doc_meta.dir {
                 Some(TextDirection::Rtl) => rtl_files += 1,
                 Some(TextDirection::Ltr) => ltr_files += 1,
+                None if has_prose_blocks => untagged_prose_files += 1,
                 None => {}
             }
             if let Some(ref lang_raw) = doc_meta.lang {
@@ -280,21 +302,23 @@ impl Importer for EpubImporter {
                 }
                 if sec.is_continuation
                     && sec_idx == 0
-                    && let Some(prev) = work.tree.last_mut()
+                    && let Some(prev) = pending_nodes.last_mut()
                     && prev.kind == NodeKind::Chapter
                 {
                     prev.blocks.extend(sec.blocks);
+                    prev.align_origins.extend(sec.align_origins);
                     continue;
                 }
                 // Merge a heading-less table-only TOC continuation whose `<title>` duplicates an
                 // earlier chapter onto the immediately preceding empty TOC node (e.g. Gutenberg PT "INDICE").
                 if sec.used_html_title_fallback
                     && seen_titles.contains(&sec.title)
-                    && let Some(prev) = work.tree.last_mut()
+                    && let Some(prev) = pending_nodes.last_mut()
                     && prev.blocks.is_empty()
                     && is_toc_title(&prev.title)
                 {
                     prev.blocks.extend(sec.blocks);
+                    prev.align_origins.extend(sec.align_origins);
                     continue;
                 }
                 let title = if !sec.title.is_empty() {
@@ -305,21 +329,160 @@ impl Importer for EpubImporter {
                 let kind = if sec.is_lightbox_wrapper {
                     NodeKind::BackMatter
                 } else {
-                    classify_node(&item.path, &title, sec_idx == 0 && work.tree.is_empty())
+                    classify_node(&item.path, &title, sec_idx == 0 && pending_nodes.is_empty())
                 };
-                let blocks = strip_duplicate_leading_heading(sec.blocks, &title);
                 seen_titles.insert(title.clone());
 
                 content_budget.add_nodes(1)?;
-                work.tree.push(LiteraryNode {
-                    id: NodeId(next_node_id),
+                pending_nodes.push(PendingNode {
                     kind,
                     title,
-                    blocks,
-                    children: Vec::new(),
+                    blocks: sec.blocks,
+                    align_origins: sec.align_origins,
                 });
-                next_node_id += 1;
             }
+        }
+
+        // Reconcile OPF `dc:language` against chapter XHTML `xml:lang`/`lang` and `dir` BEFORE
+        // dominant start-edge class suppression so books declaring RTL only via `<html lang="ar">`
+        // resolve their start edge accurately. Never let boilerplate XHTML `en` override a specific
+        // non-English OPF language (e.g. `el`/`pl`), but DO override missing or generic `en` OPF
+        // metadata when chapters declare a real script language (e.g. `he` + `dir="rtl"`).
+        let opf_primary = work
+            .metadata
+            .language
+            .as_deref()
+            .map(primary_lang_subtag)
+            .unwrap_or_default();
+        let total_prose_files = rtl_files + ltr_files + untagged_prose_files;
+        let lang_denominator = if opf_primary.is_empty() {
+            total_lang_files
+        } else {
+            total_lang_files.max(total_prose_files)
+        };
+        if let Some((top_primary, (top_raw, top_count))) = xhtml_lang_counts
+            .iter()
+            .max_by_key(|(k, (_, count))| (*count, k.as_str()))
+            && (opf_primary.is_empty() || opf_primary == "en")
+            && top_primary != "en"
+            && *top_count * 2 >= lang_denominator
+        {
+            work.detected_language = Some(top_raw.clone());
+            if !opf_primary.is_empty() && opf_primary != *top_primary {
+                let rtl_note = if rtl_files > 0 { " (dir=\"rtl\")" } else { "" };
+                import_warnings.push(format!(
+                    "OPF metadata declares language '{}', but chapter XHTML declares '{top_raw}'{rtl_note}; using '{top_raw}' for typesetting",
+                    work.metadata.language.as_deref().unwrap_or("")
+                ));
+            }
+        }
+
+        // Strip duplicate leading title blocks before counting surviving body paragraphs so
+        // stripped title paragraphs never inflate dominant-class suppression thresholds.
+        for pn in &mut pending_nodes {
+            let before_len = pn.blocks.len();
+            let blocks = strip_duplicate_leading_heading(std::mem::take(&mut pn.blocks), &pn.title);
+            let removed = before_len.saturating_sub(blocks.len());
+            if removed > 0 {
+                let drain_n = removed.min(pn.align_origins.len());
+                pn.align_origins.drain(..drain_n);
+            }
+            pn.blocks = blocks;
+        }
+
+        // Majority-RTL spine signal: untagged prose chapters in a standard LTR EPUB count against
+        // minority `dir="rtl"` appendices so one RTL chapter never flips an LTR book to RTL.
+        let rtl_majority = rtl_files > 0 && rtl_files >= (ltr_files + untagged_prose_files);
+        let eff_lang = work.effective_language().unwrap_or("").to_string();
+
+        // Suppress start-edge CSS-class alignment that covers the dominant body paragraphs
+        // (e.g. Calibre `.calibre1 { text-align: left }` on >50% of paragraphs) so Quire's
+        // LayoutSpec.justify stays authoritative while preserving Center, opposite-edge,
+        // minority semantic classes (verse/colophon), and explicit inline overrides.
+        let book_is_rtl = rtl_majority
+            || opf.primary_writing_mode == Some(SourceWritingMode::HorizontalRtl)
+            || opf_is_rtl
+            || is_rtl_language(&eff_lang);
+        let start_edge = if book_is_rtl {
+            TextAlign::Right
+        } else {
+            TextAlign::Left
+        };
+        let mut total_paragraphs = 0usize;
+        let mut start_edge_class_counts: HashMap<String, usize> = HashMap::new();
+        for pn in &pending_nodes {
+            for (blk, origin) in pn.blocks.iter().zip(pn.align_origins.iter()) {
+                match (blk, origin) {
+                    (Block::Paragraph { align, .. }, BlockAlignOrigin::CssClass(cls)) => {
+                        total_paragraphs += 1;
+                        if *align == Some(start_edge) {
+                            *start_edge_class_counts.entry(cls.clone()).or_insert(0) += 1;
+                        }
+                    }
+                    (Block::Paragraph { .. }, _) => {
+                        total_paragraphs += 1;
+                    }
+                    (Block::BlockQuote(children), BlockAlignOrigin::Quote(child_origins)) => {
+                        for (cb, co) in children.iter().zip(child_origins.iter()) {
+                            if let Block::Paragraph { align, .. } = cb {
+                                total_paragraphs += 1;
+                                if *align == Some(start_edge)
+                                    && let Some(cls) = co
+                                {
+                                    *start_edge_class_counts.entry(cls.clone()).or_insert(0) += 1;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let suppressed_classes: HashSet<String> = if total_paragraphs >= 4 {
+            start_edge_class_counts
+                .into_iter()
+                .filter(|(_, count)| count * 2 > total_paragraphs)
+                .map(|(cls, _)| cls)
+                .collect()
+        } else {
+            HashSet::new()
+        };
+
+        for mut pn in pending_nodes {
+            if !suppressed_classes.is_empty() {
+                for (blk, origin) in pn.blocks.iter_mut().zip(pn.align_origins.iter()) {
+                    match (blk, origin) {
+                        (
+                            Block::Paragraph { align, .. } | Block::Heading { align, .. },
+                            BlockAlignOrigin::CssClass(cls),
+                        ) if *align == Some(start_edge) && suppressed_classes.contains(cls) => {
+                            *align = None;
+                        }
+                        (Block::BlockQuote(children), BlockAlignOrigin::Quote(child_origins)) => {
+                            for (cb, co) in children.iter_mut().zip(child_origins.iter()) {
+                                if let (
+                                    Block::Paragraph { align, .. } | Block::Heading { align, .. },
+                                    Some(cls),
+                                ) = (cb, co)
+                                    && *align == Some(start_edge)
+                                    && suppressed_classes.contains(cls)
+                                {
+                                    *align = None;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            work.tree.push(LiteraryNode {
+                id: NodeId(next_node_id),
+                kind: pn.kind,
+                title: pn.title,
+                blocks: pn.blocks,
+                children: Vec::new(),
+            });
+            next_node_id += 1;
         }
 
         // Single-file EPUB fallback: when the entire book landed inside a single Chapter node
@@ -332,33 +495,6 @@ impl Importer for EpubImporter {
         // to their higher-resolution counterpart inside the lightbox wrapper page.
         upgrade_lightbox_thumbnails(&mut work, &linked_image_targets, &lightbox_full_images);
 
-        // Reconcile OPF `dc:language` against chapter XHTML `xml:lang`/`lang` and `dir`.
-        // Never let boilerplate XHTML `en` override a specific non-English OPF language (e.g. `el`/`pl`),
-        // but DO override missing or generic `en` OPF metadata when chapters declare a real script language (e.g. `he` + `dir="rtl"`).
-        let opf_primary = work
-            .metadata
-            .language
-            .as_deref()
-            .map(primary_lang_subtag)
-            .unwrap_or_default();
-        if let Some((top_primary, (top_raw, top_count))) = xhtml_lang_counts
-            .iter()
-            .max_by_key(|(k, (_, count))| (*count, k.as_str()))
-            && (opf_primary.is_empty() || opf_primary == "en")
-            && top_primary != "en"
-            && *top_count * 2 >= total_lang_files
-        {
-            work.detected_language = Some(top_raw.clone());
-            if !opf_primary.is_empty() && opf_primary != *top_primary {
-                let rtl_note = if rtl_files > 0 { " (dir=\"rtl\")" } else { "" };
-                import_warnings.push(format!(
-                    "OPF metadata declares language '{}', but chapter XHTML declares '{top_raw}'{rtl_note}; using '{top_raw}' for typesetting",
-                    work.metadata.language.as_deref().unwrap_or("")
-                ));
-            }
-        }
-
-        let eff_lang = work.effective_language().unwrap_or("").to_string();
         if any_vertical_css {
             work.source_writing_mode = Some(SourceWritingMode::VerticalRl);
             if opf.page_progression_direction == Some(PageDirection::Rtl) {
@@ -372,7 +508,7 @@ impl Importer for EpubImporter {
                         .into(),
                 );
             }
-        } else if (rtl_files > 0 && rtl_files >= ltr_files)
+        } else if rtl_majority
             || opf.primary_writing_mode == Some(SourceWritingMode::HorizontalRtl)
             || is_rtl_language(&eff_lang)
         {
@@ -464,8 +600,8 @@ mod tests {
         assert!(!is_text_scene_break("Hello * world"));
 
         let blocks = vec![
-            Block::Paragraph(vec![Inline::Text("Chapter 224: Title".into())]),
-            Block::Paragraph(vec![Inline::Text("Story begins.".into())]),
+            Block::paragraph(vec![Inline::Text("Chapter 224: Title".into())]),
+            Block::paragraph(vec![Inline::Text("Story begins.".into())]),
         ];
         let deduped = strip_duplicate_leading_heading(blocks, "Chapter 224: Title");
         assert_eq!(deduped.len(), 1);
@@ -583,7 +719,9 @@ mod tests {
         // Verify bold-italic, subscript, EPUB3 inline footnote, ordered/unordered lists,
         // asterism scene break, table, unreferenced footnote fallback, AND appended continuation paragraph!
         let first_para = match &ch1.blocks[0] {
-            Block::Paragraph(inlines) => inlines,
+            Block::Paragraph {
+                content: inlines, ..
+            } => inlines,
             other => panic!("expected first block to be Paragraph, got {other:?}"),
         };
         assert!(
@@ -943,7 +1081,11 @@ mod tests {
             PageDirection::Rtl
         );
 
-        let Block::Paragraph(ref inlines) = ja_work.tree[0].blocks[0] else {
+        let Block::Paragraph {
+            content: ref inlines,
+            ..
+        } = ja_work.tree[0].blocks[0]
+        else {
             panic!("expected paragraph block");
         };
         assert!(
@@ -1054,15 +1196,9 @@ mod tests {
 
         // 1. Punctuation-normalized and 2-part split leading headings are cleanly deduplicated.
         let blocks_punct = vec![
-            Block::Heading {
-                level: 1,
-                content: vec![Inline::Text("CHAPTER 1. THE BEGINNING".into())],
-            },
-            Block::Heading {
-                level: 2,
-                content: vec![Inline::Text("Chapter 1 — The Beginning".into())],
-            },
-            Block::Paragraph(vec![Inline::Text("Actual opening paragraph.".into())]),
+            Block::heading(1, vec![Inline::Text("CHAPTER 1. THE BEGINNING".into())]),
+            Block::heading(2, vec![Inline::Text("Chapter 1 — The Beginning".into())]),
+            Block::paragraph(vec![Inline::Text("Actual opening paragraph.".into())]),
         ];
         let deduped_punct =
             strip_duplicate_leading_heading(blocks_punct, "Chapter 1: The Beginning");
@@ -1070,15 +1206,9 @@ mod tests {
         assert_eq!(deduped_punct[0].plain_text(), "Actual opening paragraph.");
 
         let blocks_two_part = vec![
-            Block::Heading {
-                level: 1,
-                content: vec![Inline::Text("Chapter I.".into())],
-            },
-            Block::Heading {
-                level: 2,
-                content: vec![Inline::Text("Down the Rabbit-Hole".into())],
-            },
-            Block::Paragraph(vec![Inline::Text(
+            Block::heading(1, vec![Inline::Text("Chapter I.".into())]),
+            Block::heading(2, vec![Inline::Text("Down the Rabbit-Hole".into())]),
+            Block::paragraph(vec![Inline::Text(
                 "Alice was beginning to get tired.".into(),
             )]),
         ];
@@ -1448,6 +1578,307 @@ mod tests {
         assert!(
             matches!(split_err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("20000")),
             "expected InvalidStructure node limit error for heading split, got: {split_err}"
+        );
+    }
+
+    #[test]
+    fn epub_importer_preserves_semantic_alignment_and_suppresses_dominant_body_boilerplate() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default();
+
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+
+            zw.start_file("OEBPS/content.opf", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Aligned Book</dc:title><dc:language>en</dc:language></metadata><manifest><item id="css" href="styles.css" media-type="text/css"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+            )
+            .unwrap();
+
+            zw.start_file("OEBPS/styles.css", opts).unwrap();
+            zw.write_all(
+                br#"
+                body { text-align: left; }
+                p { text-align: left; }
+                .calibre1 { text-align: left; }
+                .centered { text-align: center; }
+                p.attr { text-align: right; }
+                .just { text-align: justify; }
+                .verse { text-align: left; }
+                @media print { .centered { text-align: right; } }
+                "#,
+            )
+            .unwrap();
+
+            zw.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+            zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter One</title><style>.head-end { text-align: end; }</style></head><body>
+                <h2 class="centered">Part One</h2>
+                <center>To my dear reader</center>
+                <blockquote>
+                  <p><i>All happy families are alike.</i></p>
+                  <p class="attr">-- Tolstoy</p>
+                </blockquote>
+                <p class="calibre1">Body paragraph one.</p>
+                <p class="calibre1">Body paragraph two.</p>
+                <p class="calibre1">Body paragraph three.</p>
+                <p class="calibre1">Body paragraph four.</p>
+                <p class="calibre1">Body paragraph five.</p>
+                <p class="calibre1">Body paragraph six.</p>
+                <p class="calibre1">Body paragraph seven.</p>
+                <p class="calibre1">Body paragraph eight.</p>
+                <p class="calibre1">Body paragraph nine.</p>
+                <p class="calibre1">Body paragraph ten.</p>
+                <p class="verse">Flush left verse line.</p>
+                <p style="text-align: left">Explicit flush left.</p>
+                <p class="just">Justified maps to inherit.</p>
+                <p class="head-end">Dateline at end edge.</p>
+                </body></html>"#,
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+
+        let work = EpubImporter.import(&buf.into_inner()).expect("import ok");
+        let ch = &work.tree[0];
+        let by_text = |needle: &str| {
+            ch.blocks
+                .iter()
+                .find(|b| b.plain_text().contains(needle))
+                .unwrap_or_else(|| panic!("missing block containing {needle:?}"))
+        };
+
+        assert_eq!(by_text("Part One").align(), Some(TextAlign::Center));
+        assert_eq!(
+            by_text("To my dear reader").align(),
+            Some(TextAlign::Center)
+        );
+
+        // Blockquote preserves nested right-aligned attribution while leaving epigraph inherit.
+        let Block::BlockQuote(qblocks) = by_text("All happy families") else {
+            panic!("expected blockquote");
+        };
+        assert_eq!(qblocks.len(), 2);
+        assert_eq!(qblocks[0].align(), None);
+        assert_eq!(qblocks[1].align(), Some(TextAlign::Right));
+
+        // Dominant .calibre1 (>50% of paragraphs, start-edge Left) is suppressed to None.
+        assert_eq!(by_text("Body paragraph one.").align(), None);
+        assert_eq!(by_text("Body paragraph ten.").align(), None);
+
+        // Minority .verse class, explicit inline style, and CSS end/justify behave accurately.
+        assert_eq!(
+            by_text("Flush left verse line.").align(),
+            Some(TextAlign::Left)
+        );
+        assert_eq!(
+            by_text("Explicit flush left.").align(),
+            Some(TextAlign::Left)
+        );
+        assert_eq!(by_text("Justified maps to inherit.").align(), None);
+        assert_eq!(
+            by_text("Dateline at end edge.").align(),
+            Some(TextAlign::Right)
+        );
+    }
+
+    #[test]
+    fn epub_importer_resolves_rtl_end_alignment_and_suppresses_rtl_body_boilerplate() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default();
+
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+
+            zw.start_file("OEBPS/content.opf", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>RTL Aligned</dc:title><dc:language>ar</dc:language></metadata><manifest><item id="css" href="styles.css" media-type="text/css"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine page-progression-direction="rtl"><itemref idref="c1"/></spine></package>"#,
+            )
+            .unwrap();
+
+            zw.start_file("OEBPS/styles.css", opts).unwrap();
+            zw.write_all(
+                br#"
+                .rtlbody { text-align: right; }
+                .sig { text-align: end; }
+                "#,
+            )
+            .unwrap();
+
+            zw.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+            zw.write_all(
+                r#"<html xmlns="http://www.w3.org/1999/xhtml" dir="rtl" xml:lang="ar"><head><title>الفصل</title></head><body>
+                <p class="rtlbody">فقرة أولى.</p>
+                <p class="rtlbody">فقرة ثانية.</p>
+                <p class="rtlbody">فقرة ثالثة.</p>
+                <p class="rtlbody">فقرة رابعة.</p>
+                <p class="sig">التوقيع</p>
+                </body></html>"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+
+        let work = EpubImporter.import(&buf.into_inner()).expect("import ok");
+        let ch = &work.tree[0];
+        assert_eq!(ch.blocks[0].align(), None);
+        assert_eq!(ch.blocks[3].align(), None);
+        // In RTL, text-align: end resolves to Left (opposite edge).
+        assert_eq!(ch.blocks[4].align(), Some(TextAlign::Left));
+    }
+
+    #[test]
+    fn epub_importer_handles_css_quoted_braces_inherit_important_unclosed_p_entities_and_rtl_edges()
+    {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let build_zip = |files: &[(&str, &str)]| -> Vec<u8> {
+            let mut buf = Cursor::new(Vec::new());
+            {
+                let mut zw = zip::ZipWriter::new(&mut buf);
+                let opts = SimpleFileOptions::default();
+                zw.start_file("META-INF/container.xml", opts).unwrap();
+                zw.write_all(
+                    br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+                )
+                .unwrap();
+                for &(name, content) in files {
+                    zw.start_file(name, opts).unwrap();
+                    zw.write_all(content.as_bytes()).unwrap();
+                }
+                zw.finish().unwrap();
+            }
+            buf.into_inner()
+        };
+
+        // Case 1: CSS quoted "{", uppercase !IMPORTANT, text-align: inherit, unclosed <p>, bare <center>&ldquo;...
+        let bytes1 = build_zip(&[
+            (
+                "OEBPS/content.opf",
+                r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>CSS Edge</dc:title><dc:language>en</dc:language></metadata><manifest><item id="css" href="s.css" media-type="text/css"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+            ),
+            (
+                "OEBPS/s.css",
+                r#".q::before { content: "{"; }
+.after-brace { text-align: center; }
+.imp { text-align: right!IMPORTANT; }"#,
+            ),
+            (
+                "OEBPS/c1.xhtml",
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body>
+                <p class="after-brace">After brace</p>
+                <p class="imp">Important right</p>
+                <div style="text-align: center"><p style="text-align: inherit">Inherited center</p></div>
+                <p style="text-align: right">Unclosed aligned
+                <p>Next closed para</p>
+                <h2>Next heading</h2>
+                <center>&ldquo;Quoted center&rdquo;</center>
+                </body></html>"#,
+            ),
+        ]);
+        let w1 = EpubImporter.import(&bytes1).expect("import 1 ok");
+        let b1 = &w1.tree[0].blocks;
+        assert_eq!(b1[0].align(), Some(TextAlign::Center));
+        assert_eq!(b1[1].align(), Some(TextAlign::Right));
+        assert_eq!(b1[2].align(), Some(TextAlign::Center));
+        assert_eq!(b1[3].align(), Some(TextAlign::Right));
+        assert_eq!(b1[4].align(), None, "unclosed <p> must not leak alignment");
+        assert_eq!(
+            b1[5].align(),
+            None,
+            "unclosed <p> must not leak into heading"
+        );
+        assert_eq!(b1[6].align(), Some(TextAlign::Center));
+        assert_eq!(b1[6].plain_text(), "“Quoted center”");
+
+        // Case 2: Minority dir="rtl" appendix inside a 4-chapter English EPUB keeps book LTR.
+        let bytes2 = build_zip(&[
+            (
+                "OEBPS/content.opf",
+                r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Mixed</dc:title><dc:language>en</dc:language></metadata><manifest><item id="css" href="s.css" media-type="text/css"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/><item id="c3" href="c3.xhtml" media-type="application/xhtml+xml"/><item id="c4" href="c4.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/><itemref idref="c3"/><itemref idref="c4"/></spine></package>"#,
+            ),
+            ("OEBPS/s.css", ".body { text-align: left; }"),
+            (
+                "OEBPS/c1.xhtml",
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body><p class="body">One.</p><p class="body">Two.</p></body></html>"#,
+            ),
+            (
+                "OEBPS/c2.xhtml",
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 2</title></head><body><p class="body">Three.</p><p class="body">Four.</p></body></html>"#,
+            ),
+            (
+                "OEBPS/c3.xhtml",
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 3</title></head><body><p class="body">Five.</p></body></html>"#,
+            ),
+            (
+                "OEBPS/c4.xhtml",
+                r#"<html xmlns="http://www.w3.org/1999/xhtml" dir="rtl" lang="ar"><head><title>Appendix</title></head><body><p>ملحق.</p></body></html>"#,
+            ),
+        ]);
+        let w2 = EpubImporter.import(&bytes2).expect("import 2 ok");
+        assert_ne!(
+            w2.source_writing_mode,
+            Some(SourceWritingMode::HorizontalRtl)
+        );
+        assert_eq!(
+            w2.tree[0].blocks[0].align(),
+            None,
+            "dominant left class suppressed in LTR book"
+        );
+
+        // Case 3: RTL declared ONLY via <html lang="ar"> (no OPF language, no dir="rtl").
+        let bytes3 = build_zip(&[
+            (
+                "OEBPS/content.opf",
+                r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Arabic HTML Lang Only</dc:title></metadata><manifest><item id="css" href="s.css" media-type="text/css"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+            ),
+            (
+                "OEBPS/s.css",
+                ".rtlbody { text-align: right; } .rtlend { text-align: end; }",
+            ),
+            (
+                "OEBPS/c1.xhtml",
+                r#"<html xmlns="http://www.w3.org/1999/xhtml" lang="ar"><head><title>الفصل</title></head><body>
+                <p class="rtlbody">أولى.</p>
+                <p class="rtlbody">ثانية.</p>
+                <p class="rtlbody">ثالثة.</p>
+                <p class="rtlbody">رابعة.</p>
+                <p class="rtlend">النهاية.</p>
+                </body></html>"#,
+            ),
+        ]);
+        let w3 = EpubImporter.import(&bytes3).expect("import 3 ok");
+        assert_eq!(
+            w3.source_writing_mode,
+            Some(SourceWritingMode::HorizontalRtl)
+        );
+        assert_eq!(
+            w3.tree[0].blocks[0].align(),
+            None,
+            "dominant right class suppressed in lang=ar book"
+        );
+        assert_eq!(
+            w3.tree[0].blocks[4].align(),
+            Some(TextAlign::Left),
+            "end resolves to Left in lang=ar book"
         );
     }
 }

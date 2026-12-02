@@ -324,10 +324,29 @@ impl WasmQuireSession {
         node_id: u32,
         offset: usize,
         limit: usize,
+        format: Option<String>,
+        include_inlines: Option<bool>,
     ) -> Result<String, JsValue> {
+        let fmt = match format.as_deref() {
+            None | Some("plain") => quire_core::edit::TextFormat::Plain,
+            Some("markup") => quire_core::edit::TextFormat::Markup,
+            Some(other) => {
+                return Err(session_err(SessionError::InvalidInput(format!(
+                    "invalid format '{other}': expected 'plain' or 'markup'"
+                ))));
+            }
+        };
         let view = self
             .inner
-            .read_chapter(NodeId(node_id), offset, limit)
+            .read_chapter_with(
+                NodeId(node_id),
+                offset,
+                limit,
+                quire_core::edit::ReadChapterOptions {
+                    format: fmt,
+                    include_inlines: include_inlines.unwrap_or(false),
+                },
+            )
             .map_err(session_err)?;
         serde_json::to_string(&view).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -336,11 +355,34 @@ impl WasmQuireSession {
         &mut self,
         node_id: u32,
         block_index: usize,
-        new_text: &str,
+        new_text: Option<String>,
+        format: Option<String>,
+        align: Option<String>,
     ) -> Result<String, JsValue> {
+        let fmt = match format.as_deref() {
+            None | Some("plain") => quire_core::edit::TextFormat::Plain,
+            Some("markup") => quire_core::edit::TextFormat::Markup,
+            Some(other) => {
+                return Err(session_err(SessionError::InvalidInput(format!(
+                    "invalid format '{other}': expected 'plain' or 'markup'"
+                ))));
+            }
+        };
+        let align_patch = match align.as_deref() {
+            None => None,
+            Some("inherit") => Some(quire_core::edit::BlockAlignPatch::Inherit),
+            Some("left") => Some(quire_core::edit::BlockAlignPatch::Left),
+            Some("center") => Some(quire_core::edit::BlockAlignPatch::Center),
+            Some("right") => Some(quire_core::edit::BlockAlignPatch::Right),
+            Some(other) => {
+                return Err(session_err(SessionError::InvalidInput(format!(
+                    "invalid align '{other}': expected 'inherit', 'left', 'center', or 'right'"
+                ))));
+            }
+        };
         let res = self
             .inner
-            .edit_block(NodeId(node_id), block_index, new_text.to_string())
+            .edit_block_with(NodeId(node_id), block_index, new_text, fmt, align_patch)
             .map_err(session_err)?;
         serde_json::to_string(&res).map_err(|e| JsValue::from_str(&e.to_string()))
     }

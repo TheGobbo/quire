@@ -342,6 +342,21 @@ export function humanizeWarningText(raw: string, t: Translate = defaultTranslato
   if (/trim_marks is enabled/i.test(raw)) {
     return t('warn.trimMarksOmitted');
   }
+  const fmtLoss = /edited span crossed (\d+) inline formatting span/i.exec(raw);
+  if (fmtLoss) {
+    return t('warn.editLostFormatting', { count: fmtLoss[1] });
+  }
+  const rubyLoss = /edited span overlapped (\d+) ruby\/furigana annotation/i.exec(raw);
+  if (rubyLoss) {
+    return t('warn.editLostRuby', { count: rubyLoss[1] });
+  }
+  const fnLoss = /edited span overlapped (\d+) inline footnote/i.exec(raw);
+  if (fnLoss) {
+    return t('warn.editLostFootnotes', { count: fnLoss[1] });
+  }
+  if (/block structure could not be partially spliced/i.test(raw)) {
+    return t('warn.editFallbackPlain');
+  }
   const scaleMatch =
     /(?:source pages|trim size|PDF page size) \(([^)]+mm)\)\s+exceeds?\s+(.+?)\s*\(([^)]+mm)\)(?:.*?scaled down to ([\d.]+%))?/i.exec(
       raw,
@@ -361,4 +376,82 @@ export function humanizeWarningText(raw: string, t: Translate = defaultTranslato
     .replace(/\bcollation_marks\b/g, t('impose.collationMarks'))
     .trim();
   return sentence(cleaned);
+}
+
+/**
+ * Localizes canonical inline markup validation errors returned by `quire-core` so inline
+ * block alerts follow the active UI language across all shipped locales.
+ */
+export function humanizeMarkupError(raw: string, t: Translate = defaultTranslator.t): string {
+  let m = /unsupported tag '([^']+)' at byte \d+; use canonical '([^']+)'/i.exec(raw);
+  if (m) return t('errors.markupUnsupportedAlias', { tag: m[1], canonical: m[2] });
+
+  m = /unsupported tag '([^']+)' at byte \d+/i.exec(raw);
+  if (m) return t('errors.markupUnsupportedTag', { tag: m[1] });
+
+  m = /(?:malformed or attributed tag|tag) '([^']+)' at byte \d+.*no attributes/i.exec(raw);
+  if (m) return t('errors.markupTagAttributes', { tag: m[1] });
+
+  m = /mismatched closing tag '([^']+)' inside <ruby> at byte \d+; expected/i.exec(raw);
+  if (m) return t('errors.markupRubyFormat');
+
+  m = /mismatched closing tag '([^']+)' at byte \d+; expected '([^']+)'/i.exec(raw);
+  if (m) return t('errors.markupMismatchedClose', { found: m[1], expected: m[2] });
+
+  if (/'<\/br>' at byte \d+ is invalid/i.test(raw)) {
+    return t('errors.markupBrClose');
+  }
+
+  m = /unexpected closing tag '([^']+)' at byte \d+/i.exec(raw);
+  if (m) return t('errors.markupUnexpectedClose', { tag: m[1] });
+
+  m = /tag '([^']+)' at byte \d+ cannot be self-closing/i.exec(raw);
+  if (m) return t('errors.markupSelfClosing', { tag: m[1] });
+
+  m = /unclosed '([^']+)' tag(?: starting at byte \d+)?; expected '([^']+)'/i.exec(raw);
+  if (m) return t('errors.markupUnclosed', { tag: m[1], expected: m[2] });
+
+  if (/nested <fn> tag at byte \d+ is not allowed/i.test(raw)) {
+    return t('errors.markupNestedFootnote');
+  }
+
+  if (/<fn> footnote at byte \d+ must not be empty/i.test(raw)) {
+    return t('errors.markupEmptyTag', { tag: '<fn>' });
+  }
+
+  m = /(<[a-z]+>) at byte \d+ must not be empty/i.exec(raw);
+  if (m) return t('errors.markupEmptyTag', { tag: m[1] });
+
+  m = /(<[a-z]+>) cannot contain nested tags/i.exec(raw);
+  if (m) return t('errors.markupNoNestedInTag', { tag: m[1] });
+
+  if (/<rt> at byte \d+ is only allowed inside <ruby>/i.test(raw)) {
+    return t('errors.markupRtOutsideRuby');
+  }
+
+  if (/<ruby>.*(?:<rt>|inside <ruby>)/i.test(raw)) {
+    return t('errors.markupRubyFormat');
+  }
+
+  if (/unescaped '<'|empty tag '<>'/i.test(raw)) {
+    return t('errors.markupUnescapedLt');
+  }
+
+  m = /malformed closing tag '([^']+)' at byte \d+/i.exec(raw);
+  if (m) return t('errors.markupMalformedClose', { tag: m[1] });
+
+  m =
+    /(?:unsupported entity|invalid numeric character reference|invalid Unicode scalar value in character reference|empty numeric character reference) '([^']+)'/i.exec(
+      raw,
+    );
+  if (m) return t('errors.markupInvalidEntity', { entity: m[1] });
+
+  m = /markup nesting exceeds maximum depth of (\d+)/i.exec(raw);
+  if (m) return t('errors.markupTooDeep', { max: m[1] });
+
+  if (/markup exceeds maximum size|must not contain NUL bytes/i.test(raw)) {
+    return t('errors.markupTooLarge');
+  }
+
+  return t('errors.markupInvalid');
 }

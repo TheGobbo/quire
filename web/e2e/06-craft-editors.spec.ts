@@ -276,10 +276,10 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(loadMore).toBeVisible();
     await loadMore.click();
 
-    const lateBlock = page.getByTestId('block-editor-1-85');
+    const lateBlock = page.getByTestId('block-prose-1-85');
     await expect(lateBlock).toBeVisible({ timeout: 15_000 });
-    await expect(lateBlock).toHaveValue(/"Precision," she noted --/);
-    await expect(lateBlock).toHaveValue(/craftsperson/);
+    await expect(lateBlock).toContainText(/"Precision," she noted --/);
+    await expect(lateBlock).toContainText(/craftsperson/);
 
     // Apply Smart Typography -> block 85 refreshes live via refreshLoadedChapter.
     await page.getByTestId('ribbon-tab-edit').click();
@@ -290,7 +290,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await smart.getByTestId('btn-smart-apply').click();
     await expect(smart).toBeHidden({ timeout: 20_000 });
 
-    await expect(lateBlock).toHaveValue(/“Precision,” she noted —/, { timeout: 15_000 });
+    await expect(lateBlock).toContainText(/“Precision,” she noted —/, { timeout: 15_000 });
 
     // Apply Find & Replace -> block 85 refreshes live again without losing loaded blocks.
     await page.getByTestId('ribbon-find-replace').click();
@@ -302,8 +302,8 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await find.getByTestId('btn-replace-apply').click();
     await expect(find).toBeHidden({ timeout: 20_000 });
 
-    await expect(lateBlock).toHaveValue(/bookbinder/, { timeout: 15_000 });
-    await expect(lateBlock).not.toHaveValue(/craftsperson/);
+    await expect(lateBlock).toContainText(/bookbinder/, { timeout: 15_000 });
+    await expect(lateBlock).not.toContainText(/craftsperson/);
   });
 
   test('Google Fonts link, font .zip archive upload with conflict prompt, and vertically resizable Craft Inspector', async ({

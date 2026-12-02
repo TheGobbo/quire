@@ -76,11 +76,12 @@ describe('inspectorWarnings', () => {
       title: 'Chapter 1',
       kind: 'chapter',
       word_count: 10,
-      total_blocks: 3,
+      total_blocks: 4,
       blocks: [
         { index: 0, kind: 'heading', text: 'Title' },
         { index: 1, kind: 'image', text: '' },
-        { index: 2, kind: 'paragraph', text: '“Once upon a time…”' },
+        { index: 2, kind: 'paragraph', text: 'For every careful reader', align: 'center' },
+        { index: 3, kind: 'paragraph', text: '“Once upon a time…”' },
       ],
     };
     expect(extractOpeningLetter(ch)).toBe('O');

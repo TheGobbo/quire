@@ -450,7 +450,15 @@ export type NodeSummary = { id: NodeId, kind: NodeKind, title: string, word_coun
 
 export type StructureReport = { quire_version: string, source_kind: SourceKind, capabilities: ProjectCapabilities, pdf_source?: PdfSourceInfo | null, title: string, authors: Array<string>, language?: string | null, detected_language?: string | null, source_page_direction?: PageDirection | null, source_writing_mode?: SourceWritingMode | null, total_nodes: number, chapter_count: number, total_words: number, asset_count: number, asset_bytes: number, loaded_font_families: Array<string>, undo_depth: number, redo_depth: number, volumes: Array<VolumeEstimate>, boilerplate_candidates: Array<BoilerplateCandidate>, import_warnings?: Array<string>, warnings?: Array<string>, tree_truncated: boolean, tree: Array<NodeSummary>, };
 
-export type ReadableBlock = { index: number, kind: string, text: string, asset_id?: AssetId | null, caption?: string | null, alt?: string | null, };
+export type TextAlign = "left" | "center" | "right";
+
+export type TextFormat = "plain" | "markup";
+
+export type BlockAlignPatch = "inherit" | "left" | "center" | "right";
+
+export type Inline = { "type": "text", "data": string } | { "type": "emphasis", "data": Array<Inline> } | { "type": "strong", "data": Array<Inline> } | { "type": "superscript", "data": string } | { "type": "subscript", "data": string } | { "type": "ruby", "data": { base: string, annotation: string, } } | { "type": "footnote", "data": Array<Inline> } | { "type": "line_break" };
+
+export type ReadableBlock = { index: number, kind: string, text: string, markup?: string | null, align?: TextAlign | null, heading_level?: number | null, inlines?: Array<Inline> | null, children?: Array<ReadableBlock> | null, list_items?: Array<Array<Inline>> | null, table_headers?: Array<Array<Inline>> | null, table_rows?: Array<Array<Array<Inline>>> | null, asset_id?: AssetId | null, caption?: string | null, alt?: string | null, };
 
 export type ChapterView = { node_id: NodeId, kind: NodeKind, title: string, word_count: number, total_blocks: number, blocks: Array<ReadableBlock>, };
 

@@ -414,7 +414,7 @@ mod tests {
                 id: NodeId(1),
                 kind: NodeKind::Chapter,
                 title: "Chapter 1".into(),
-                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                blocks: vec![Block::paragraph(vec![Inline::Text(
                     "Original text before edit.".into(),
                 )])],
                 children: Vec::new(),

@@ -206,18 +206,25 @@ export function sheetSizeSlug(imp?: { sheet_width_mm: number; sheet_height_mm: n
   return `${Math.round(w)}x${Math.round(h)}mm`;
 }
 
+/** Shared read_chapter options for Studio Text view: always fetch canonical markup + inline AST. */
+export const STUDIO_READ_CHAPTER_OPTS = {
+  format: 'markup' as const,
+  includeInlines: true,
+};
+
 /** Reads a chapter's first `count` blocks in reads of at most 200, the engine's cap per read. */
 export async function readChapterBlocks(
   client: QuireClient,
   nodeId: number,
   count: number,
 ): Promise<ChapterView> {
-  let merged = await client.readChapter(nodeId, 0, Math.min(200, count));
+  let merged = await client.readChapter(nodeId, 0, Math.min(200, count), STUDIO_READ_CHAPTER_OPTS);
   while (merged.blocks.length < count && merged.blocks.length < merged.total_blocks) {
     const chunk = await client.readChapter(
       nodeId,
       merged.blocks.length,
       Math.min(200, count - merged.blocks.length),
+      STUDIO_READ_CHAPTER_OPTS,
     );
     if (chunk.blocks.length === 0) break;
     merged = { ...chunk, blocks: [...merged.blocks, ...chunk.blocks] };

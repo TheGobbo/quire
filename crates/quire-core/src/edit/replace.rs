@@ -412,7 +412,9 @@ pub(super) fn replace_in_block(
     opts: &ReplaceOptions,
 ) -> usize {
     match block {
-        Block::Paragraph(inlines)
+        Block::Paragraph {
+            content: inlines, ..
+        }
         | Block::Heading {
             content: inlines, ..
         } => replace_in_inlines(inlines, find, replace, opts),
@@ -530,13 +532,28 @@ fn replace_in_inlines(
                         is_linebreak: true,
                     });
                 }
-                Inline::Footnote(_) => {}
+                Inline::Footnote(_) => {
+                    // Sentinel prevents a match from bridging prose across an embedded footnote.
+                    flat.push('\u{FFFC}');
+                    owners.push(CharOwner {
+                        leaf_id: usize::MAX,
+                        byte_start: 0,
+                        byte_end: 0,
+                        is_linebreak: false,
+                    });
+                }
             }
         }
     }
 
     collect_leaves(inlines, &mut flat, &mut owners, &mut leaf_count);
-    let ranges = find_match_char_ranges(&flat, find, opts.case_sensitive, opts.whole_word);
+    let ranges: Vec<(usize, usize)> =
+        find_match_char_ranges(&flat, find, opts.case_sensitive, opts.whole_word)
+            .into_iter()
+            .filter(|&(s, e)| {
+                s < e && e <= owners.len() && owners[s..e].iter().all(|o| o.leaf_id != usize::MAX)
+            })
+            .collect();
     if ranges.is_empty() {
         return footnote_hits;
     }

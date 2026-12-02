@@ -1,3 +1,4 @@
+pub mod markup;
 pub mod replace;
 pub mod smarten;
 
@@ -7,10 +8,14 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::model::is_auto_excluded_boilerplate;
 use crate::model::{
-    AssetId, Block, Caption, ImageSpec, Inline, NodeId, NodeKind, Work, image_source_caption,
-    is_cover_title,
+    AssetId, Block, Caption, ImageSpec, Inline, NodeId, NodeKind, TextAlign, Work,
+    image_source_caption, is_cover_title,
 };
 
+pub use markup::{
+    MAX_MARKUP_BYTES, MAX_MARKUP_DEPTH, format_inlines_markup, normalize_inlines,
+    parse_inlines_markup,
+};
 pub use replace::{
     DiffSegment, MAX_SAMPLE_LIMIT, NodeMatchCount, ReplaceOptions, ReplaceReport, SampleWindow,
     TypographyDiffSample, replace_text,
@@ -19,6 +24,47 @@ pub use smarten::{
     NodeTypographyCount, SmartRule, SmartTypographyOptions, TypographyCleanReport,
     apply_smart_typography, smarten_text, smarten_text_for_lang,
 };
+
+/// Representation format for reading or editing block text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum TextFormat {
+    #[default]
+    Plain,
+    Markup,
+}
+
+/// Alignment update for a single paragraph or heading block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BlockAlignPatch {
+    Inherit,
+    Left,
+    Center,
+    Right,
+}
+
+impl BlockAlignPatch {
+    pub fn into_option(self) -> Option<TextAlign> {
+        match self {
+            Self::Inherit => None,
+            Self::Left => Some(TextAlign::Left),
+            Self::Center => Some(TextAlign::Center),
+            Self::Right => Some(TextAlign::Right),
+        }
+    }
+}
+
+/// Options controlling how `read_chapter_with` formats returned blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReadChapterOptions {
+    pub format: TextFormat,
+    pub include_inlines: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -34,6 +80,30 @@ pub struct ReadableBlock {
     pub index: usize,
     pub kind: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub markup: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub align: Option<TextAlign>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub heading_level: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub inlines: Option<Vec<Inline>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub children: Option<Vec<ReadableBlock>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub list_items: Option<Vec<Vec<Inline>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub table_headers: Option<Vec<Vec<Inline>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub table_rows: Option<Vec<Vec<Vec<Inline>>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub asset_id: Option<AssetId>,
@@ -74,6 +144,25 @@ pub fn read_chapter(
     offset: usize,
     limit: usize,
 ) -> Option<ChapterView> {
+    read_chapter_with(
+        work,
+        image_overrides,
+        node_id,
+        offset,
+        limit,
+        ReadChapterOptions::default(),
+    )
+}
+
+/// Returns a numbered slice of blocks in a node with optional canonical markup and inline AST data.
+pub fn read_chapter_with(
+    work: &Work,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    node_id: NodeId,
+    offset: usize,
+    limit: usize,
+    options: ReadChapterOptions,
+) -> Option<ChapterView> {
     let node = work.find_node(node_id)?;
     let end = offset.saturating_add(limit).min(node.blocks.len());
     let slice = if offset >= node.blocks.len() {
@@ -87,41 +176,7 @@ pub fn read_chapter(
         .enumerate()
         .map(|(i, b)| {
             let index = offset + i;
-            let (asset_id, caption, alt) = match b {
-                Block::Image { asset_id, alt, .. } => {
-                    let spec = image_overrides.get(asset_id).cloned().unwrap_or_default();
-                    let caption = spec
-                        .resolve_caption(image_source_caption(&node.blocks, index))
-                        .and_then(|c| match c {
-                            Caption::Text(text) => Some(text.trim().to_string()),
-                            Caption::Paired(_) => None,
-                        });
-                    (
-                        Some(asset_id.clone()),
-                        caption,
-                        (!alt.is_empty()).then(|| alt.clone()),
-                    )
-                }
-                _ => (None, None, None),
-            };
-            ReadableBlock {
-                index,
-                kind: match b {
-                    Block::Paragraph(_) => "paragraph",
-                    Block::Heading { .. } => "heading",
-                    Block::SceneBreak => "scene_break",
-                    Block::BlockQuote(_) => "blockquote",
-                    Block::List { ordered: true, .. } => "ordered_list",
-                    Block::List { ordered: false, .. } => "unordered_list",
-                    Block::Table { .. } => "table",
-                    Block::Image { .. } => "image",
-                }
-                .to_string(),
-                text: b.plain_text(),
-                asset_id,
-                caption,
-                alt,
-            }
+            build_readable_block(b, index, &node.blocks, image_overrides, options)
         })
         .collect();
 
@@ -135,16 +190,167 @@ pub fn read_chapter(
     })
 }
 
-/// Updates the text of a single block (paragraph, heading, or image caption) cleanly.
-/// Returns `changed: false` on a no-op edit without destroying inline ruby/styling, and
-/// splices only the changed character span so untouched `Inline::Ruby`, `Emphasis`, `Strong`,
-/// `Superscript`, `Subscript`, and `Footnote` nodes survive targeted typo fixes.
+fn build_readable_block(
+    b: &Block,
+    index: usize,
+    siblings: &[Block],
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    options: ReadChapterOptions,
+) -> ReadableBlock {
+    let kind = match b {
+        Block::Paragraph { .. } => "paragraph",
+        Block::Heading { .. } => "heading",
+        Block::SceneBreak => "scene_break",
+        Block::BlockQuote(_) => "blockquote",
+        Block::List { ordered: true, .. } => "ordered_list",
+        Block::List { ordered: false, .. } => "unordered_list",
+        Block::Table { .. } => "table",
+        Block::Image { .. } => "image",
+    }
+    .to_string();
+
+    let (markup, align, heading_level, inlines, children, list_items, table_headers, table_rows) =
+        match b {
+            Block::Paragraph { content, align } => (
+                (options.format == TextFormat::Markup).then(|| format_inlines_markup(content)),
+                *align,
+                None,
+                options.include_inlines.then(|| content.clone()),
+                None,
+                None,
+                None,
+                None,
+            ),
+            Block::Heading {
+                level,
+                content,
+                align,
+            } => (
+                (options.format == TextFormat::Markup).then(|| format_inlines_markup(content)),
+                *align,
+                Some(*level),
+                options.include_inlines.then(|| content.clone()),
+                None,
+                None,
+                None,
+                None,
+            ),
+            Block::BlockQuote(inner) => (
+                None,
+                None,
+                None,
+                None,
+                options.include_inlines.then(|| {
+                    inner
+                        .iter()
+                        .enumerate()
+                        .map(|(ci, child)| {
+                            build_readable_block(child, ci, inner, image_overrides, options)
+                        })
+                        .collect()
+                }),
+                None,
+                None,
+                None,
+            ),
+            Block::List { items, .. } => (
+                None,
+                None,
+                None,
+                None,
+                None,
+                options.include_inlines.then(|| items.clone()),
+                None,
+                None,
+            ),
+            Block::Table { headers, rows } => (
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                options.include_inlines.then(|| headers.clone()),
+                options.include_inlines.then(|| rows.clone()),
+            ),
+            Block::SceneBreak | Block::Image { .. } => {
+                (None, None, None, None, None, None, None, None)
+            }
+        };
+
+    let (asset_id, caption, alt) = match b {
+        Block::Image { asset_id, alt, .. } => {
+            let spec = image_overrides.get(asset_id).cloned().unwrap_or_default();
+            let caption = spec
+                .resolve_caption(image_source_caption(siblings, index))
+                .and_then(|c| match c {
+                    Caption::Text(text) => Some(text.trim().to_string()),
+                    Caption::Paired(_) => None,
+                });
+            (
+                Some(asset_id.clone()),
+                caption,
+                (!alt.is_empty()).then(|| alt.clone()),
+            )
+        }
+        _ => (None, None, None),
+    };
+
+    ReadableBlock {
+        index,
+        kind,
+        text: b.plain_text(),
+        markup,
+        align,
+        heading_level,
+        inlines,
+        children,
+        list_items,
+        table_headers,
+        table_rows,
+        asset_id,
+        caption,
+        alt,
+    }
+}
+
+/// Updates the plain text of a single block cleanly.
 pub fn edit_block_text(
     work: &mut Work,
     node_id: NodeId,
     block_index: usize,
     new_text: String,
 ) -> Result<EditBlockResult, String> {
+    edit_block_text_with(
+        work,
+        node_id,
+        block_index,
+        Some(new_text),
+        TextFormat::Plain,
+        None,
+    )
+}
+
+/// Updates the text (plain or canonical inline markup) and/or semantic alignment of a single block.
+///
+/// - In `TextFormat::Plain`, computes a bounded multi-hunk diff so targeted edits on opposite
+///   sides of untouched `Emphasis`/`Strong`/`Ruby`/`Footnote` spans keep them intact, and warns
+///   explicitly if an edit overlaps and flattens formatting, ruby, or footnote nodes.
+/// - In `TextFormat::Markup`, parses canonical inline markup strictly (`<b>`, `<i>`, `<sup>`,
+///   `<sub>`, `<br/>`, `<fn>`, `<ruby>BASE<rt>RT</rt></ruby>`) with zero silent loss and rejects
+///   invalid markup without mutating the document.
+/// - Returns `changed: false` on a no-op edit so callers avoid pushing spurious undo snapshots.
+pub fn edit_block_text_with(
+    work: &mut Work,
+    node_id: NodeId,
+    block_index: usize,
+    new_text: Option<String>,
+    format: TextFormat,
+    align_patch: Option<BlockAlignPatch>,
+) -> Result<EditBlockResult, String> {
+    if new_text.is_none() && align_patch.is_none() {
+        return Err("edit_block requires at least one of 'new_text' or 'align'".into());
+    }
     let node = work
         .find_node_mut(node_id)
         .ok_or_else(|| format!("node {} not found", node_id.0))?;
@@ -160,28 +366,68 @@ pub fn edit_block_text(
         .ok_or_else(|| format!("block index {block_index} out of bounds"))?;
 
     match block {
-        Block::Paragraph(inlines)
+        Block::Paragraph {
+            content: inlines,
+            align,
+        }
         | Block::Heading {
-            content: inlines, ..
+            content: inlines,
+            align,
+            ..
         } => {
-            let old_plain = plain_text_of_inlines(inlines);
-            if new_text == old_plain {
-                return Ok(EditBlockResult {
-                    changed: false,
-                    warnings: Vec::new(),
-                });
+            let mut changed = false;
+            let mut warnings = Vec::new();
+
+            if let Some(next_text) = new_text {
+                match format {
+                    TextFormat::Markup => {
+                        let parsed = parse_inlines_markup(&next_text)?;
+                        let current_norm = normalize_inlines(inlines.clone());
+                        if parsed != current_norm {
+                            *inlines = parsed;
+                            changed = true;
+                        }
+                    }
+                    TextFormat::Plain => {
+                        let old_plain = plain_text_of_inlines(inlines);
+                        if next_text != old_plain {
+                            warnings =
+                                splice_inlines_preserving_structure(inlines, &old_plain, &next_text);
+                            changed = true;
+                        }
+                    }
+                }
             }
-            let warnings = splice_inlines_preserving_structure(inlines, &old_plain, &new_text);
-            Ok(EditBlockResult {
-                changed: true,
-                warnings,
-            })
+
+            if let Some(patch) = align_patch {
+                let next_align = patch.into_option();
+                if *align != next_align {
+                    *align = next_align;
+                    changed = true;
+                }
+            }
+
+            Ok(EditBlockResult { changed, warnings })
         }
         Block::Image { caption, .. } => {
-            let next = if new_text.trim().is_empty() {
+            if align_patch.is_some() {
+                return Err(
+                    "cannot set text alignment on an image block; use configure_image alignment instead"
+                        .into(),
+                );
+            }
+            if format == TextFormat::Markup {
+                return Err(
+                    "image captions are plain text and do not accept format 'markup'".into(),
+                );
+            }
+            let next_text = new_text.ok_or_else(|| {
+                "missing required string field 'new_text' for image caption edit".to_string()
+            })?;
+            let next = if next_text.trim().is_empty() {
                 None
             } else {
-                Some(new_text)
+                Some(next_text)
             };
             if *caption == next {
                 return Ok(EditBlockResult {
@@ -196,7 +442,7 @@ pub fn edit_block_text(
             })
         }
         _ => Err(
-            "cannot set plain text on a scene_break, list, table, or nested blockquote directly"
+            "cannot edit text or alignment on a scene_break, list, table, or nested blockquote directly"
                 .into(),
         ),
     }
@@ -216,17 +462,70 @@ fn inline_plain_char_len(inline: &Inline) -> usize {
     s.chars().count()
 }
 
-/// Applies the minimal single-span character diff between `old_plain` and `new_text` directly
-/// inside `inlines`, keeping every untouched `Inline::Ruby`, `Emphasis`, `Strong`, `Footnote`,
-/// `Superscript`, `Subscript`, and `LineBreak` node completely intact.
-fn splice_inlines_preserving_structure(
-    inlines: &mut Vec<Inline>,
-    old_plain: &str,
-    new_text: &str,
-) -> Vec<String> {
-    let old_chars: Vec<char> = old_plain.chars().collect();
-    let new_chars: Vec<char> = new_text.chars().collect();
+struct TextHunk {
+    old_start: usize,
+    old_end: usize,
+    replacement: String,
+}
 
+#[derive(Default)]
+struct SpliceLoss {
+    lost_ruby: usize,
+    lost_footnotes: usize,
+    lost_formatting: usize,
+}
+
+/// Tokenizes `chars` into contiguous word/whitespace/punctuation/CJK spans (as char index ranges)
+/// so multi-point edits produce tight, independent hunks around untouched formatting runs.
+fn tokenize_chars(chars: &[char]) -> Vec<(usize, usize)> {
+    let mut tokens = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        let start = i;
+        if ch.is_whitespace() {
+            while i < chars.len() && chars[i].is_whitespace() {
+                i += 1;
+            }
+        } else if is_word_token_char(ch) {
+            while i < chars.len() && is_word_token_char(chars[i]) {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+        tokens.push((start, i));
+    }
+    tokens
+}
+
+fn is_word_token_char(ch: char) -> bool {
+    if !ch.is_alphanumeric() {
+        return false;
+    }
+    let cp = ch as u32;
+    // Split CJK ideographs/kana individually so Japanese/Chinese edits split cleanly around ruby.
+    !matches!(
+        cp,
+        0x3040..=0x30FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x2FA1F
+    )
+}
+
+#[derive(Clone, Copy)]
+enum DiffOp {
+    Equal(usize, usize),
+    Delete(usize),
+    Insert(usize),
+}
+
+/// Computes non-overlapping, strictly ordered character-level replacement hunks between
+/// `old_chars` and `new_chars` using outer prefix/suffix trimming + bounded Myers token diff
+/// (`D <= 128`) + inner per-hunk char prefix/suffix trimming.
+fn compute_diff_hunks(old_chars: &[char], new_chars: &[char]) -> Vec<TextHunk> {
     let mut prefix = 0usize;
     while prefix < old_chars.len()
         && prefix < new_chars.len()
@@ -243,17 +542,244 @@ fn splice_inlines_preserving_structure(
         suffix += 1;
     }
 
-    let old_start = prefix;
-    let old_end = old_chars.len() - suffix;
-    let replacement: String = new_chars[prefix..new_chars.len() - suffix].iter().collect();
+    let old_mid = &old_chars[prefix..old_chars.len() - suffix];
+    let new_mid = &new_chars[prefix..new_chars.len() - suffix];
+    if old_mid.is_empty() && new_mid.is_empty() {
+        return Vec::new();
+    }
+
+    let fallback = || {
+        vec![TextHunk {
+            old_start: prefix,
+            old_end: old_chars.len() - suffix,
+            replacement: new_mid.iter().collect(),
+        }]
+    };
+
+    if old_mid.is_empty() || new_mid.is_empty() {
+        return fallback();
+    }
+
+    let a_toks = tokenize_chars(old_mid);
+    let b_toks = tokenize_chars(new_mid);
+    let n = a_toks.len();
+    let m = b_toks.len();
+    if n <= 1 || m <= 1 {
+        return fallback();
+    }
+
+    let max_d = 128usize.min(n + m);
+    let offset = max_d as isize;
+    let mut v = vec![0isize; 2 * max_d + 1];
+    let mut trace: Vec<Vec<isize>> = Vec::new();
+    let mut found_d: Option<usize> = None;
+
+    let tok_eq = |ai: usize, bi: usize| -> bool {
+        let (as0, ae0) = a_toks[ai];
+        let (bs0, be0) = b_toks[bi];
+        old_mid[as0..ae0] == new_mid[bs0..be0]
+    };
+
+    for d in 0..=max_d {
+        let d_i = d as isize;
+        let mut k = -d_i;
+        while k <= d_i {
+            let idx = (k + offset) as usize;
+            let mut x = if d == 0 {
+                0
+            } else if k == -d_i || (k != d_i && v[idx - 1] < v[idx + 1]) {
+                v[idx + 1]
+            } else {
+                v[idx - 1] + 1
+            };
+            let mut y = x - k;
+            while x >= 0
+                && y >= 0
+                && (x as usize) < n
+                && (y as usize) < m
+                && tok_eq(x as usize, y as usize)
+            {
+                x += 1;
+                y += 1;
+            }
+            v[idx] = x;
+            if x == n as isize && y == m as isize {
+                trace.push(v[max_d - d..=max_d + d].to_vec());
+                found_d = Some(d);
+                break;
+            }
+            k += 2;
+        }
+        if found_d.is_some() {
+            break;
+        }
+        trace.push(v[max_d - d..=max_d + d].to_vec());
+    }
+
+    let Some(final_d) = found_d else {
+        return fallback();
+    };
+
+    let mut x = n as isize;
+    let mut y = m as isize;
+    let mut ops = Vec::with_capacity(n + m);
+    for d in (1..=final_d).rev() {
+        let prev_v = &trace[d - 1];
+        let prev_off = (d - 1) as isize;
+        let d_i = d as isize;
+        let k = x - y;
+        let prev_k = if k == -d_i
+            || (k != d_i
+                && prev_v[(k - 1 + prev_off) as usize] < prev_v[(k + 1 + prev_off) as usize])
+        {
+            k + 1
+        } else {
+            k - 1
+        };
+        let prev_x = prev_v[(prev_k + prev_off) as usize];
+        let prev_y = prev_x - prev_k;
+        while x > prev_x && y > prev_y {
+            ops.push(DiffOp::Equal((x - 1) as usize, (y - 1) as usize));
+            x -= 1;
+            y -= 1;
+        }
+        if x == prev_x {
+            ops.push(DiffOp::Insert(prev_y as usize));
+        } else {
+            ops.push(DiffOp::Delete(prev_x as usize));
+        }
+        x = prev_x;
+        y = prev_y;
+    }
+    while x > 0 && y > 0 {
+        ops.push(DiffOp::Equal((x - 1) as usize, (y - 1) as usize));
+        x -= 1;
+        y -= 1;
+    }
+    ops.reverse();
+
+    // Group Delete/Insert runs into character hunks, never splitting two edits that are only
+    // separated by whitespace tokens (which would falsely anchor unrelated rewritten words).
+    let is_ws_token = |oa: usize| -> bool {
+        let (s, e) = a_toks[oa];
+        old_mid[s..e].iter().all(|c| c.is_whitespace())
+    };
+    let mut hunks = Vec::new();
+    let mut ai = 0usize;
+    let mut bi = 0usize;
+    let mut idx = 0usize;
+    while idx < ops.len() {
+        match ops[idx] {
+            DiffOp::Equal(oa, ob) => {
+                ai = oa + 1;
+                bi = ob + 1;
+                idx += 1;
+            }
+            DiffOp::Delete(_) | DiffOp::Insert(_) => {
+                let old_tok_start = ai;
+                let new_tok_start = bi;
+                while idx < ops.len() {
+                    match ops[idx] {
+                        DiffOp::Delete(oa) => {
+                            ai = oa + 1;
+                            idx += 1;
+                        }
+                        DiffOp::Insert(ob) => {
+                            bi = ob + 1;
+                            idx += 1;
+                        }
+                        DiffOp::Equal(oa, ob) if is_ws_token(oa) => {
+                            // Bridge across whitespace-only equal tokens only if another edit
+                            // immediately follows (not if the whitespace leads into a real word anchor).
+                            let mut look = idx + 1;
+                            while look < ops.len()
+                                && matches!(ops[look], DiffOp::Equal(la, _) if is_ws_token(la))
+                            {
+                                look += 1;
+                            }
+                            if look < ops.len()
+                                && matches!(ops[look], DiffOp::Delete(_) | DiffOp::Insert(_))
+                            {
+                                ai = oa + 1;
+                                bi = ob + 1;
+                                idx += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        DiffOp::Equal(_, _) => break,
+                    }
+                }
+                let old_c_start = if old_tok_start < n {
+                    a_toks[old_tok_start].0
+                } else {
+                    old_mid.len()
+                };
+                let old_c_end = if ai > old_tok_start {
+                    a_toks[ai - 1].1
+                } else {
+                    old_c_start
+                };
+                let new_c_start = if new_tok_start < m {
+                    b_toks[new_tok_start].0
+                } else {
+                    new_mid.len()
+                };
+                let new_c_end = if bi > new_tok_start {
+                    b_toks[bi - 1].1
+                } else {
+                    new_c_start
+                };
+
+                // Refine hunk boundaries to character precision inside changed words.
+                let os = &old_mid[old_c_start..old_c_end];
+                let ns = &new_mid[new_c_start..new_c_end];
+                let mut lp = 0usize;
+                while lp < os.len() && lp < ns.len() && os[lp] == ns[lp] {
+                    lp += 1;
+                }
+                let mut ls = 0usize;
+                while ls + lp < os.len()
+                    && ls + lp < ns.len()
+                    && os[os.len() - 1 - ls] == ns[ns.len() - 1 - ls]
+                {
+                    ls += 1;
+                }
+                let h_old_start = prefix + old_c_start + lp;
+                let h_old_end = prefix + old_c_end - ls;
+                let replacement: String = ns[lp..ns.len() - ls].iter().collect();
+                if h_old_start != h_old_end || !replacement.is_empty() {
+                    hunks.push(TextHunk {
+                        old_start: h_old_start,
+                        old_end: h_old_end,
+                        replacement,
+                    });
+                }
+            }
+        }
+    }
+
+    if hunks.is_empty() { fallback() } else { hunks }
+}
+
+/// Applies non-overlapping character diff hunks right-to-left directly inside `inlines`, keeping
+/// untouched `Inline::Ruby`, `Emphasis`, `Strong`, `Footnote`, `Superscript`, `Subscript`, and
+/// `LineBreak` nodes intact, and warning explicitly when an edit overlaps and flattens any of them.
+fn splice_inlines_preserving_structure(
+    inlines: &mut Vec<Inline>,
+    old_plain: &str,
+    new_text: &str,
+) -> Vec<String> {
+    let old_chars: Vec<char> = old_plain.chars().collect();
+    let new_chars: Vec<char> = new_text.chars().collect();
+    let hunks = compute_diff_hunks(&old_chars, &new_chars);
 
     struct SpliceCtx<'a> {
         old_start: usize,
         old_end: usize,
         replacement: &'a str,
         inserted: bool,
-        lost_ruby: usize,
-        lost_footnotes: usize,
+        loss: &'a mut SpliceLoss,
     }
 
     fn splice_str(s: &str, node_start: usize, ctx: &mut SpliceCtx<'_>) -> String {
@@ -315,6 +841,8 @@ fn splice_inlines_preserving_structure(
                 continue;
             }
 
+            let straddles_boundary = ctx.old_start < node_start || ctx.old_end > node_end;
+
             match node {
                 Inline::Text(s) => {
                     let next = splice_str(&s, node_start, ctx);
@@ -324,6 +852,9 @@ fn splice_inlines_preserving_structure(
                     *pos = node_end;
                 }
                 Inline::Superscript(s) => {
+                    if straddles_boundary {
+                        ctx.loss.lost_formatting += 1;
+                    }
                     let next = splice_str(&s, node_start, ctx);
                     if !next.is_empty() {
                         out.push(Inline::Superscript(next));
@@ -331,6 +862,9 @@ fn splice_inlines_preserving_structure(
                     *pos = node_end;
                 }
                 Inline::Subscript(s) => {
+                    if straddles_boundary {
+                        ctx.loss.lost_formatting += 1;
+                    }
                     let next = splice_str(&s, node_start, ctx);
                     if !next.is_empty() {
                         out.push(Inline::Subscript(next));
@@ -338,19 +872,25 @@ fn splice_inlines_preserving_structure(
                     *pos = node_end;
                 }
                 Inline::Emphasis(children) => {
+                    if straddles_boundary {
+                        ctx.loss.lost_formatting += 1;
+                    }
                     let next = walk(children, pos, ctx);
                     if !next.is_empty() {
                         out.push(Inline::Emphasis(next));
                     }
                 }
                 Inline::Strong(children) => {
+                    if straddles_boundary {
+                        ctx.loss.lost_formatting += 1;
+                    }
                     let next = walk(children, pos, ctx);
                     if !next.is_empty() {
                         out.push(Inline::Strong(next));
                     }
                 }
                 Inline::Ruby { base, .. } => {
-                    ctx.lost_ruby += 1;
+                    ctx.loss.lost_ruby += 1;
                     let next = splice_str(&base, node_start, ctx);
                     if !next.is_empty() {
                         out.push(Inline::Text(next));
@@ -358,7 +898,7 @@ fn splice_inlines_preserving_structure(
                     *pos = node_end;
                 }
                 Inline::Footnote(children) => {
-                    ctx.lost_footnotes += 1;
+                    ctx.loss.lost_footnotes += 1;
                     let mut fn_plain = String::new();
                     Inline::Footnote(children).plain_text(&mut fn_plain);
                     let next = splice_str(&fn_plain, node_start, ctx);
@@ -368,6 +908,7 @@ fn splice_inlines_preserving_structure(
                     *pos = node_end;
                 }
                 Inline::LineBreak => {
+                    ctx.loss.lost_formatting += 1;
                     if !ctx.inserted {
                         if !ctx.replacement.is_empty() {
                             out.push(Inline::Text(ctx.replacement.to_string()));
@@ -381,40 +922,50 @@ fn splice_inlines_preserving_structure(
         out
     }
 
-    let mut ctx = SpliceCtx {
-        old_start,
-        old_end,
-        replacement: &replacement,
-        inserted: false,
-        lost_ruby: 0,
-        lost_footnotes: 0,
-    };
-    let mut pos = 0usize;
-    let orig = std::mem::take(inlines);
-    let mut next = walk(orig, &mut pos, &mut ctx);
-    let (inserted, lost_ruby, lost_footnotes) = (ctx.inserted, ctx.lost_ruby, ctx.lost_footnotes);
-    if !inserted && !replacement.is_empty() {
-        next.push(Inline::Text(replacement));
+    let mut loss = SpliceLoss::default();
+    let mut current = std::mem::take(inlines);
+    // Apply strictly separated hunks right-to-left so earlier offsets stay invariant.
+    for hunk in hunks.iter().rev() {
+        let mut ctx = SpliceCtx {
+            old_start: hunk.old_start,
+            old_end: hunk.old_end,
+            replacement: &hunk.replacement,
+            inserted: false,
+            loss: &mut loss,
+        };
+        let mut pos = 0usize;
+        let mut next = walk(current, &mut pos, &mut ctx);
+        if !ctx.inserted && !hunk.replacement.is_empty() {
+            next.push(Inline::Text(hunk.replacement.clone()));
+        }
+        current = normalize_inlines(next);
     }
 
     let mut warnings = Vec::new();
-    if plain_text_of_inlines(&next) != new_text {
+    if plain_text_of_inlines(&current) != new_text {
         *inlines = vec![Inline::Text(new_text.to_string())];
         warnings.push(
-            "block structure could not be partially spliced; replaced block with plain text".into(),
+            "block structure could not be partially spliced; replaced block with plain text (use format='markup' for lossless inline edits)"
+                .into(),
         );
     } else {
-        *inlines = next;
-        if lost_ruby > 0 {
+        *inlines = current;
+        if loss.lost_ruby > 0 {
             warnings.push(format!(
                 "edited span overlapped {} ruby/furigana annotation(s) which were replaced by plain text; untouched ruby annotations in this block were preserved",
-                lost_ruby
+                loss.lost_ruby
             ));
         }
-        if lost_footnotes > 0 {
+        if loss.lost_footnotes > 0 {
             warnings.push(format!(
                 "edited span overlapped {} inline footnote(s) which were flattened to plain text",
-                lost_footnotes
+                loss.lost_footnotes
+            ));
+        }
+        if loss.lost_formatting > 0 {
+            warnings.push(format!(
+                "edited span crossed {} inline formatting span(s) (emphasis, strong, super/subscript, or line break); use format='markup' for lossless inline edits",
+                loss.lost_formatting
             ));
         }
     }
@@ -616,7 +1167,7 @@ mod tests {
 
     #[test]
     fn replace_matches_across_emphasis_and_linebreak_boundaries() {
-        let mut blk = Block::Paragraph(vec![
+        let mut blk = Block::paragraph(vec![
             Inline::Text("White Pigskin.—".into()),
             Inline::Emphasis(vec![Inline::Text("Basle".into())]),
             Inline::Text(", 1512.".into()),
@@ -627,7 +1178,7 @@ mod tests {
         assert_eq!(blk.plain_text(), "White Pigskin.—BASLE, 1512.");
 
         // Double-space spanning Text(" ") + LineBreak must match just like read_chapter shows.
-        let mut lb_blk = Block::Paragraph(vec![
+        let mut lb_blk = Block::paragraph(vec![
             Inline::Text("SERIES ".into()),
             Inline::LineBreak,
             Inline::Text("OF BOOKS".into()),
@@ -653,7 +1204,7 @@ mod tests {
                 id: NodeId(1),
                 kind: NodeKind::Chapter,
                 title: "一".into(),
-                blocks: vec![Block::Paragraph(vec![
+                blocks: vec![Block::paragraph(vec![
                     Inline::Ruby {
                         base: "吾輩".into(),
                         annotation: "わがはい".into(),
@@ -675,7 +1226,11 @@ mod tests {
             edit_block_text(&mut work, NodeId(1), 0, "吾輩は猫である。誤字あり。".into()).unwrap();
         assert!(!noop.changed);
         assert!(noop.warnings.is_empty());
-        let Block::Paragraph(ref inlines) = work.tree[0].blocks[0] else {
+        let Block::Paragraph {
+            content: ref inlines,
+            ..
+        } = work.tree[0].blocks[0]
+        else {
             panic!("expected paragraph");
         };
         assert_eq!(
@@ -695,7 +1250,11 @@ mod tests {
             work.tree[0].blocks[0].plain_text(),
             "吾輩は猫である。修正済み。"
         );
-        let Block::Paragraph(ref inlines) = work.tree[0].blocks[0] else {
+        let Block::Paragraph {
+            content: ref inlines,
+            ..
+        } = work.tree[0].blocks[0]
+        else {
             panic!("expected paragraph");
         };
         assert_eq!(
@@ -717,13 +1276,296 @@ mod tests {
             work.tree[0].blocks[0].plain_text(),
             "吾輩は犬である。修正済み。"
         );
-        let Block::Paragraph(ref inlines) = work.tree[0].blocks[0] else {
+        let Block::Paragraph {
+            content: ref inlines,
+            ..
+        } = work.tree[0].blocks[0]
+        else {
             panic!("expected paragraph");
         };
         assert!(inlines.iter().any(|i| matches!(
             i,
             Inline::Ruby { base, annotation } if base == "吾輩" && annotation == "わがはい"
         )));
+    }
+
+    #[test]
+    fn canonical_markup_round_trips_all_inline_variants_and_entities() {
+        let rich = vec![
+            Inline::Text("A & B < C > D ".into()),
+            Inline::Strong(vec![
+                Inline::Text("bold ".into()),
+                Inline::Emphasis(vec![Inline::Text("and italic".into())]),
+            ]),
+            Inline::Text(" H".into()),
+            Inline::Subscript("2".into()),
+            Inline::Text("O".into()),
+            Inline::Superscript("1".into()),
+            Inline::LineBreak,
+            Inline::Ruby {
+                base: "漢字".into(),
+                annotation: "かんじ".into(),
+            },
+            Inline::Footnote(vec![
+                Inline::Text("See ".into()),
+                Inline::Emphasis(vec![Inline::Text("note".into())]),
+                Inline::Text(" <3 & more".into()),
+            ]),
+        ];
+
+        let serialized = format_inlines_markup(&rich);
+        assert_eq!(
+            serialized,
+            "A &amp; B &lt; C > D <b>bold <i>and italic</i></b> H<sub>2</sub>O<sup>1</sup><br/><ruby>漢字<rt>かんじ</rt></ruby><fn>See <i>note</i> &lt;3 &amp; more</fn>"
+        );
+        let reparsed = parse_inlines_markup(&serialized).expect("round-trip parse");
+        assert_eq!(reparsed, rich);
+        assert_eq!(format_inlines_markup(&reparsed), serialized);
+
+        // Input ergonomics: <br>, <br />, bare &, numeric/hex entities, multi-pair <ruby>.
+        let ergonomic = parse_inlines_markup(
+            "R&D &#65; &#x42; &quot;hi&apos;<br>line2<br /><ruby>漢<rt>かん</rt>字<rt>じ</rt></ruby>",
+        )
+        .expect("ergonomic parse");
+        assert_eq!(
+            ergonomic,
+            vec![
+                Inline::Text("R&D A B \"hi'".into()),
+                Inline::LineBreak,
+                Inline::Text("line2".into()),
+                Inline::LineBreak,
+                Inline::Ruby {
+                    base: "漢".into(),
+                    annotation: "かん".into(),
+                },
+                Inline::Ruby {
+                    base: "字".into(),
+                    annotation: "じ".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn canonical_markup_rejects_malformed_and_non_canonical_inputs() {
+        let cases = [
+            ("<strong>hi</strong>", "use canonical '<b>...</b>'"),
+            ("<em>hi</em>", "use canonical '<i>...</i>'"),
+            ("<b class=\"x\">hi</b>", "no attributes"),
+            ("<b>unclosed", "unclosed '<b>'"),
+            ("<b><i>bad</b></i>", "mismatched closing tag"),
+            ("text</b>", "unexpected closing tag"),
+            ("a</br>b", "self-closing"),
+            ("<b/>", "only <br/>"),
+            ("<fn>outer <fn>inner</fn></fn>", "nested <fn>"),
+            ("<fn>   </fn>", "must not be empty"),
+            ("<sup><i>nested</i></sup>", "cannot contain nested tags"),
+            ("<sup></sup>", "must not be empty"),
+            ("<sub><b>nested</b></sub>", "cannot contain nested tags"),
+            ("<ruby></ruby>", "must contain base text"),
+            ("<ruby>base</ruby>", "must be followed by <rt>"),
+            ("<ruby><rt>rt</rt></ruby>", "must not be empty"),
+            ("<ruby>base<rt></rt></ruby>", "must not be empty"),
+            (
+                "<ruby>base<rt><i>x</i></rt></ruby>",
+                "cannot contain nested tags",
+            ),
+            ("<rt>orphan</rt>", "only allowed inside <ruby>"),
+            ("a < b", "unescaped '<'"),
+            ("a &nbsp; b", "unsupported entity"),
+            ("a &#0; b", "invalid Unicode scalar value"),
+            ("a &#xD800; b", "invalid Unicode scalar value"),
+            ("a\0b", "NUL"),
+        ];
+        for (input, needle) in cases {
+            let err = parse_inlines_markup(input)
+                .expect_err(&format!("expected error for input: {input:?}"));
+            assert!(
+                err.contains(needle),
+                "for {input:?}, expected error containing {needle:?}, got: {err}"
+            );
+        }
+
+        // Excessive nesting depth (> 16).
+        let deep = format!("{}x{}", "<b>".repeat(17), "</b>".repeat(17));
+        assert!(parse_inlines_markup(&deep).unwrap_err().contains("depth"));
+    }
+
+    #[test]
+    fn plain_edit_multi_hunk_preserves_intermediate_formatting_and_warns_on_straddle() {
+        let mut work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "One".into(),
+                blocks: vec![Block::paragraph(vec![
+                    Inline::Text("Start typo ".into()),
+                    Inline::Emphasis(vec![Inline::Text("preserved italic".into())]),
+                    Inline::Text(" and ".into()),
+                    Inline::Strong(vec![Inline::Text("preserved bold".into())]),
+                    Inline::Text(" end typo.".into()),
+                ])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+
+        // Two-point typo fix on opposite sides of Emphasis and Strong must preserve BOTH spans.
+        let res = edit_block_text(
+            &mut work,
+            NodeId(1),
+            0,
+            "Start fixed preserved italic and preserved bold end fixed.".into(),
+        )
+        .unwrap();
+        assert!(res.changed);
+        assert!(
+            res.warnings.is_empty(),
+            "multi-hunk edit around untouched spans must not warn: {:?}",
+            res.warnings
+        );
+        let Block::Paragraph {
+            content: ref inlines,
+            ..
+        } = work.tree[0].blocks[0]
+        else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(
+            format_inlines_markup(inlines),
+            "Start fixed <i>preserved italic</i> and <b>preserved bold</b> end fixed."
+        );
+
+        // Editing across an Emphasis boundary warns explicitly instead of silently flattening.
+        let straddle = edit_block_text(
+            &mut work,
+            NodeId(1),
+            0,
+            "Completely rewritten text and preserved bold end fixed.".into(),
+        )
+        .unwrap();
+        assert!(straddle.changed);
+        assert!(
+            straddle
+                .warnings
+                .iter()
+                .any(|w| w.contains("inline formatting span") && w.contains("format='markup'")),
+            "expected explicit formatting loss warning, got: {:?}",
+            straddle.warnings
+        );
+        // Meanwhile the untouched Strong span further right still survived!
+        let Block::Paragraph {
+            content: ref inlines,
+            ..
+        } = work.tree[0].blocks[0]
+        else {
+            panic!("expected paragraph");
+        };
+        assert!(
+            inlines.iter().any(
+                |i| matches!(i, Inline::Strong(c) if plain_text_of_inlines(c) == "preserved bold")
+            ),
+            "untouched bold span should still survive: {inlines:?}"
+        );
+    }
+
+    #[test]
+    fn edit_block_text_with_markup_and_alignment_handles_noops_and_errors() {
+        let mut work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "One".into(),
+                blocks: vec![
+                    Block::paragraph(vec![
+                        Inline::Text("Hello ".into()),
+                        Inline::Emphasis(vec![Inline::Text("world".into())]),
+                    ]),
+                    Block::Image {
+                        asset_id: AssetId("img1".into()),
+                        alt: "alt".into(),
+                        caption: Some("Fig. 1".into()),
+                    },
+                ],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+
+        // Markup no-op returns changed = false.
+        let noop = edit_block_text_with(
+            &mut work,
+            NodeId(1),
+            0,
+            Some("Hello <i>world</i>".into()),
+            TextFormat::Markup,
+            None,
+        )
+        .unwrap();
+        assert!(!noop.changed);
+
+        // Invalid markup fails without mutating existing content or alignment.
+        let bad = edit_block_text_with(
+            &mut work,
+            NodeId(1),
+            0,
+            Some("Hello <b>unclosed".into()),
+            TextFormat::Markup,
+            Some(BlockAlignPatch::Center),
+        );
+        assert!(bad.is_err());
+        assert_eq!(work.tree[0].blocks[0].align(), None);
+
+        // Atomic markup + alignment update succeeds.
+        let ok = edit_block_text_with(
+            &mut work,
+            NodeId(1),
+            0,
+            Some("Hello <b>brave</b> <i>world</i>".into()),
+            TextFormat::Markup,
+            Some(BlockAlignPatch::Center),
+        )
+        .unwrap();
+        assert!(ok.changed);
+        assert_eq!(work.tree[0].blocks[0].align(), Some(TextAlign::Center));
+
+        // Alignment-only reset to Inherit works without touching text.
+        let reset = edit_block_text_with(
+            &mut work,
+            NodeId(1),
+            0,
+            None,
+            TextFormat::Plain,
+            Some(BlockAlignPatch::Inherit),
+        )
+        .unwrap();
+        assert!(reset.changed);
+        assert_eq!(work.tree[0].blocks[0].align(), None);
+        assert_eq!(work.tree[0].blocks[0].plain_text(), "Hello brave world");
+
+        // Image block rejects align and markup format.
+        assert!(
+            edit_block_text_with(
+                &mut work,
+                NodeId(1),
+                1,
+                None,
+                TextFormat::Plain,
+                Some(BlockAlignPatch::Center),
+            )
+            .is_err()
+        );
+        assert!(
+            edit_block_text_with(
+                &mut work,
+                NodeId(1),
+                1,
+                Some("<b>Fig. 1</b>".into()),
+                TextFormat::Markup,
+                None,
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1153,5 +1995,62 @@ mod tests {
             3
         );
         assert!(sample.before.chars().count() < text.chars().count() / 2);
+    }
+
+    #[test]
+    fn smart_typography_curls_quotes_across_inline_span_boundaries() {
+        let mut work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch 1".into(),
+                blocks: vec![Block::paragraph(
+                    parse_inlines_markup(
+                        r#"He said "<i>hello</i>" and '<i>bye</i>'. "<b>Bold</b> world""#,
+                    )
+                    .unwrap(),
+                )],
+                children: vec![],
+            }],
+            ..Work::default()
+        };
+        let res =
+            apply_smart_typography(&mut work, None, false, &SmartTypographyOptions::default())
+                .unwrap();
+        assert_eq!(res.substitutions, 6);
+        let Block::Paragraph { ref content, .. } = work.tree[0].blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(
+            format_inlines_markup(content),
+            "He said “<i>hello</i>” and ‘<i>bye</i>’. “<b>Bold</b> world”"
+        );
+    }
+
+    #[test]
+    fn find_and_replace_does_not_bridge_embedded_footnotes_and_markup_entities_scale() {
+        // 1. Find & Replace must never match prose bridged across an embedded footnote.
+        let mut work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch 1".into(),
+                blocks: vec![Block::paragraph(
+                    parse_inlines_markup("Alpha<fn>note</fn> beta.").unwrap(),
+                )],
+                children: vec![],
+            }],
+            ..Work::default()
+        };
+        let res = replace_text(&mut work, None, "Alpha beta", "REPL", &exact(), false).unwrap();
+        assert_eq!(res.replacements, 0);
+
+        // 2. Entity parser handles >16-byte entity candidates consistently.
+        assert!(parse_inlines_markup("&#9999999999999999;").is_err());
+        assert!(parse_inlines_markup("&verylongunsupportedentityname;").is_err());
+        let decoded = parse_inlines_markup("&#x00000000000000041;").unwrap();
+        assert_eq!(format_inlines_markup(&decoded), "A");
+        let bare = parse_inlines_markup("A & B; stays literal").unwrap();
+        assert_eq!(format_inlines_markup(&bare), "A &amp; B; stays literal");
     }
 }

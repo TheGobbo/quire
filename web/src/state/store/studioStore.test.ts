@@ -1402,7 +1402,10 @@ describe('createStudioStore (Zustand)', () => {
     store.getState().setTextDraft('1:10', 'Uncommitted draft in chapter 1');
     store.getState().switchCanvasView('spread');
     expect(store.getState().activeSpreadPage).toBe(5);
-    expect(store.getState().textDrafts['1:10']).toBe('Uncommitted draft in chapter 1');
+    expect(store.getState().textDrafts['1:10']).toEqual({
+      value: 'Uncommitted draft in chapter 1',
+      format: 'plain',
+    });
 
     // Turn Spread to Chapter 2 page 9, switch to Text -> opens Chapter 2 at block 10 without dropping draft.
     store.getState().setActiveSpreadPage(9);
@@ -1412,7 +1415,10 @@ describe('createStudioStore (Zustand)', () => {
       expect(store.getState().pendingTextScrollBlock?.nodeId).toBe(2);
       expect(store.getState().pendingTextScrollBlock?.blockIndex).toBe(10);
     });
-    expect(store.getState().textDrafts['1:10']).toBe('Uncommitted draft in chapter 1');
+    expect(store.getState().textDrafts['1:10']).toEqual({
+      value: 'Uncommitted draft in chapter 1',
+      format: 'plain',
+    });
 
     // Inspector-style explicit page jump followed by switchCanvasView('spread') is never overwritten by Text.
     store.getState().setActiveSpreadPage(4);
@@ -1424,7 +1430,10 @@ describe('createStudioStore (Zustand)', () => {
     expect(store.getState().canvasView).toBe('edit');
     expect(store.getState().activeChapter?.node_id).toBe(1);
     expect(store.getState().focusedBlock).toMatchObject({ nodeId: 1, blockIndex: 10 });
-    expect(store.getState().textDrafts['1:10']).toBe('Uncommitted draft in chapter 1');
+    expect(store.getState().textDrafts['1:10']).toEqual({
+      value: 'Uncommitted draft in chapter 1',
+      format: 'plain',
+    });
 
     // In Quick Preview mode, switching to Text before a newly selected chapter's preview finishes
     // must never revert selectedNodeId/activeChapter back to the stale chapterPreview.node_id.
@@ -1457,6 +1466,143 @@ describe('createStudioStore (Zustand)', () => {
     store.getState().switchCanvasView('edit');
     expect(store.getState().selectedNodeId).toBe(2);
     expect(store.getState().activeChapter?.node_id).toBe(2);
+
+    handle.dispose();
+  });
+
+  it('isolates draft formats, captures inline markup parse errors, and supports alignment patches', async () => {
+    const editBlock = vi.fn(async (_nodeId: number, _blockIndex: number, patch: unknown) => {
+      if (
+        typeof patch === 'object' &&
+        patch !== null &&
+        'format' in patch &&
+        (patch as { format?: string; newText?: string }).format === 'markup' &&
+        (patch as { newText?: string }).newText?.includes('unclosed')
+      ) {
+        throw new Error("unclosed '<b>' tag; expected '</b>'");
+      }
+      return {
+        changed: true,
+        warnings: [
+          "edited span crossed 1 inline formatting span(s) (emphasis, strong, super/subscript, or line break); use format='markup' for lossless inline edits",
+        ],
+      };
+    });
+
+    const mockClient = createMockClient({ editBlock });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('markup.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // 1. Toggling chapter-wide Markup mode preserves an existing plain draft's format.
+    store.getState().setTextDraft('1:0', { value: 'Plain edit', format: 'plain' });
+    store.getState().setTextEditFormat('markup');
+    expect(store.getState().textEditFormat).toBe('markup');
+    expect(store.getState().textDrafts['1:0']).toEqual({ value: 'Plain edit', format: 'plain' });
+
+    // 2. Invalid markup populates textBlockErrors without clearing the user's draft or raising lastError.
+    store.getState().setTextDraft('1:0', { value: '<b>unclosed', format: 'markup' });
+    const badRes = await store
+      .getState()
+      .editBlock(1, 0, { newText: '<b>unclosed', format: 'markup' });
+    expect(badRes).toBeNull();
+    expect(store.getState().textBlockErrors['1:0']).toContain("unclosed '<b>'");
+    expect(store.getState().textDrafts['1:0']).toEqual({ value: '<b>unclosed', format: 'markup' });
+    expect(store.getState().lastError).toBeNull();
+
+    // Editing the draft clears the stale inline error.
+    store.getState().setTextDraft('1:0', { value: '<b>closed</b>', format: 'markup' });
+    expect(store.getState().textBlockErrors['1:0']).toBeUndefined();
+
+    // 3. Valid alignment-only patch succeeds and localizes formatting-loss warnings via humanizeWarningText.
+    const alignRes = await store.getState().editBlock(1, 0, { align: 'center' });
+    expect(alignRes?.changed).toBe(true);
+    expect(editBlock).toHaveBeenLastCalledWith(1, 0, { align: 'center' });
+    expect(store.getState().toasts.some((t) => t.tone === 'warn' && t.message.includes('Markup'))).toBe(
+      true,
+    );
+
+    // 4. Invalid markup tag containing "WASM" stays an inline error (never misclassified as transport failure),
+    //    and an align-only edit does not wipe that inline markup error.
+    editBlock.mockRejectedValueOnce(
+      new Error(
+        "unsupported tag '<WASM>' at byte 0; allowed tags are <b>, <i>, <sup>, <sub>, <br/>, <fn>, and <ruby>BASE<rt>RT</rt></ruby>",
+      ),
+    );
+    store.getState().setTextDraft('1:0', { value: '<WASM>x</WASM>', format: 'markup' });
+    const wasmTagRes = await store
+      .getState()
+      .editBlock(1, 0, { newText: '<WASM>x</WASM>', format: 'markup' });
+    expect(wasmTagRes).toBeNull();
+    expect(store.getState().lastError).toBeNull();
+    expect(store.getState().textBlockErrors['1:0']).toContain('<WASM>');
+
+    await store.getState().editBlock(1, 0, { align: 'right' });
+    expect(store.getState().textBlockErrors['1:0']).toContain('<WASM>');
+
+    // 5. Deleting a block in chapter 2 preserves uncommitted drafts in chapter 1.
+    store.getState().setTextDraft('2:0', { value: 'Ch2 draft', format: 'plain' });
+    await store.getState().deleteBlock(2, 0);
+    expect(store.getState().textDrafts['2:0']).toBeUndefined();
+    expect(store.getState().textDrafts['1:0']).toEqual({ value: '<WASM>x</WASM>', format: 'markup' });
+
+    handle.dispose();
+  });
+
+  it('preserves paginated block window (>80 blocks) across Undo and Rename Chapter', async () => {
+    const makeBigChapter = (nodeId: number, offset: number, limit: number, title = 'Long') => {
+      const total = 95;
+      const end = Math.min(total, offset + limit);
+      return {
+        node_id: nodeId,
+        title,
+        kind: 'chapter' as const,
+        word_count: total * 5,
+        total_blocks: total,
+        blocks: Array.from({ length: Math.max(0, end - offset) }, (_, i) => ({
+          index: offset + i,
+          kind: 'paragraph',
+          text: `Block ${offset + i}`,
+        })),
+      };
+    };
+    const readChapter = vi.fn(async (nodeId: number, offset = 0, limit = 80) =>
+      makeBigChapter(nodeId, offset, limit),
+    );
+    const client = createMockClient({
+      readChapter,
+      undo: vi.fn(async () => ({
+        reverted_action: 'edit_block',
+        remaining_undo_depth: 0,
+        redo_depth: 1,
+      })),
+      updateNode: vi.fn(async () => undefined),
+    });
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('long.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    expect(store.getState().activeChapter?.blocks.length).toBe(80);
+    await store.getState().loadMoreBlocks();
+    expect(store.getState().activeChapter?.blocks.length).toBe(95);
+
+    await store.getState().undo();
+    expect(store.getState().activeChapter?.blocks.length).toBe(95);
+
+    await store.getState().updateNode(1, 'Renamed Long');
+    expect(store.getState().activeChapter?.blocks.length).toBe(95);
 
     handle.dispose();
   });

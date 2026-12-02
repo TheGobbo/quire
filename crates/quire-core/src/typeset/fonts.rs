@@ -210,7 +210,9 @@ fn collect_cjk_ext_b_from_blocks(blocks: &[Block], out: &mut Vec<char>) {
             return;
         }
         match block {
-            Block::Paragraph(inlines)
+            Block::Paragraph {
+                content: inlines, ..
+            }
             | Block::Heading {
                 content: inlines, ..
             } => {
@@ -545,7 +547,9 @@ pub(super) fn collect_content_warnings(
         fn scan_blocks(&mut self, node_title: &str, blocks: &[Block]) {
             for (idx, block) in blocks.iter().enumerate() {
                 match block {
-                    Block::Paragraph(inlines)
+                    Block::Paragraph {
+                        content: inlines, ..
+                    }
                     | Block::Heading {
                         content: inlines, ..
                     } => self.scan_inlines(inlines),
@@ -699,10 +703,12 @@ pub(super) fn collect_content_warnings(
                 .is_some();
         if has_dc
             && !skipped_cursive_drop_cap
-            && let Some(Block::Paragraph(inlines)) = node
+            && let Some(Block::Paragraph {
+                content: inlines, ..
+            }) = node
                 .blocks
                 .iter()
-                .find(|b| matches!(b, Block::Paragraph(_)))
+                .find(|b| matches!(b, Block::Paragraph { align: None, .. }))
             && first_alphabetic_char(inlines).is_some_and(is_cursive_joining_char)
         {
             skipped_cursive_drop_cap = true;

@@ -30,6 +30,7 @@ export interface RuntimeHelpers {
   markSaved: (revAtSave: number, undoDepthAtSave: number) => void;
   syncHistoryDirty: (currentUndoDepth: number) => void;
   clearTextDrafts: () => void;
+  clearChapterTextDrafts: (nodeId: number) => void;
   scheduleDraftSnapshot: (title: string, assetBytes?: number) => void;
   waitForPendingPatches: () => Promise<void>;
   withQueuedOptimistic: (volId: number, base: VolumeSettingsView) => VolumeSettingsView;
@@ -198,10 +199,34 @@ export function createRuntimeHelpers(
     }
   };
 
-  // Drop drafts and selection whenever block indices can shift.
+  // Drop drafts and selection whenever block indices can shift globally (e.g. undo/redo/close).
   const clearTextDrafts = () => {
     const dirty = rt.editRevision !== rt.savedRevision;
-    set({ textDrafts: {}, textSelection: null, hasUnsavedChanges: dirty });
+    set({ textDrafts: {}, textBlockErrors: {}, textSelection: null, hasUnsavedChanges: dirty });
+  };
+
+  // Drop drafts and errors only for one chapter whose block indices shifted (block delete),
+  // preserving uncommitted drafts in other chapters.
+  const clearChapterTextDrafts = (nodeId: number) => {
+    const prefix = `${nodeId}:`;
+    set((s) => {
+      const nextDrafts: typeof s.textDrafts = {};
+      for (const [k, v] of Object.entries(s.textDrafts)) {
+        if (!k.startsWith(prefix)) nextDrafts[k] = v;
+      }
+      const nextErrors: typeof s.textBlockErrors = {};
+      for (const [k, v] of Object.entries(s.textBlockErrors)) {
+        if (!k.startsWith(prefix)) nextErrors[k] = v;
+      }
+      const nextSel = s.textSelection?.nodeId === nodeId ? null : s.textSelection;
+      const dirty = rt.editRevision !== rt.savedRevision || Object.keys(nextDrafts).length > 0;
+      return {
+        textDrafts: nextDrafts,
+        textBlockErrors: nextErrors,
+        textSelection: nextSel,
+        hasUnsavedChanges: dirty,
+      };
+    });
   };
 
   const scheduleDraftSnapshot = (title: string, assetBytes?: number) => {
@@ -298,6 +323,7 @@ export function createRuntimeHelpers(
     markSaved,
     syncHistoryDirty,
     clearTextDrafts,
+    clearChapterTextDrafts,
     scheduleDraftSnapshot,
     waitForPendingPatches,
     withQueuedOptimistic,

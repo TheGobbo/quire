@@ -2905,11 +2905,11 @@ fn tool_definitions() -> Value {
         ),
         tool_def::<ReadChapterArgs>(
             "read_chapter",
-            "Read numbered blocks (paragraphs, headings, tables, images, scene breaks) of a literary node for inspection and targeted editing.",
+            "Read numbered blocks (paragraphs, headings, tables, images, scene breaks) of a literary node for inspection and targeted editing. Pass `format: \"markup\"` to include lossless canonical inline markup (`<b>`, `<i>`, `<sup>`, `<sub>`, `<br/>`, `<fn>`, `<ruby>BASE<rt>RT</rt></ruby>`) alongside plain `text`, and `include_inlines: true` for structured inline AST runs.",
         ),
         tool_def::<EditTextMcpArgs>(
             "edit_text",
-            "Edit a block, delete one or multiple boilerplate blocks (`delete_block`/`delete_blocks`), run find/replace (`dry_run`, `include_titles`, `whole_word`), or run craft smart-typography cleanup (`dry_run: true` previews; `rules` limits the pass to some rules). Reports carry true totals (`replacements`, or `substitutions` plus `by_rule`), `by_node` counts in reading order, and `samples`: changed blocks with every change in context (`segments`, `count`, `rules`). Page samples per chapter with `samples: { node_id, offset, limit }`; `samples_total` is how many the window selects from.",
+            "Edit a block (`edit_block`: plain text or lossless canonical `format: \"markup\"` with `<b>`, `<i>`, `<sup>`, `<sub>`, `<br/>`, `<fn>`, `<ruby>BASE<rt>RT</rt></ruby>`, plus optional semantic `align`: `inherit`|`left`|`center`|`right`), delete one or multiple boilerplate blocks (`delete_block`/`delete_blocks`), run find/replace (`dry_run`, `include_titles`, `whole_word`), or run craft smart-typography cleanup (`dry_run: true` previews; `rules` limits the pass to some rules). Reports carry true totals (`replacements`, or `substitutions` plus `by_rule`), `by_node` counts in reading order, and `samples`: changed blocks with every change in context (`segments`, `count`, `rules`). Page samples per chapter with `samples: { node_id, offset, limit }`; `samples_total` is how many the window selects from.",
         ),
         tool_def::<EmptyArgs>(
             "undo",
@@ -3457,7 +3457,7 @@ mod tests {
                     id: NodeId(1),
                     kind: NodeKind::Chapter,
                     title: "Chapter 1".into(),
-                    blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    blocks: vec![Block::paragraph(vec![Inline::Text(
                         "Opening paragraph for test print.".into(),
                     )])],
                     children: Vec::new(),
@@ -3466,7 +3466,7 @@ mod tests {
                     id: NodeId(2),
                     kind: NodeKind::Chapter,
                     title: "Chapter 2".into(),
-                    blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    blocks: vec![Block::paragraph(vec![Inline::Text(
                         "Second chapter body.".into(),
                     )])],
                     children: Vec::new(),
@@ -3546,7 +3546,7 @@ mod tests {
             id: NodeId(id),
             kind: NodeKind::Chapter,
             title: format!("Chapter {id}"),
-            blocks: vec![Block::Paragraph(vec![Inline::Text(text.repeat(20))])],
+            blocks: vec![Block::paragraph(vec![Inline::Text(text.repeat(20))])],
             children: Vec::new(),
         };
         let work = Work {
@@ -3615,7 +3615,7 @@ mod tests {
                 id: NodeId(1),
                 kind: NodeKind::Chapter,
                 title: "Chapter 1".into(),
-                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                blocks: vec![Block::paragraph(vec![Inline::Text(
                     "Alpha paragraph text.".into(),
                 )])],
                 children: Vec::new(),
@@ -3950,7 +3950,7 @@ mod tests {
                 id: NodeId(1),
                 kind: NodeKind::Chapter,
                 title: "Chapter 1".into(),
-                blocks: vec![Block::Paragraph(vec![Inline::Text("Body text.".into())])],
+                blocks: vec![Block::paragraph(vec![Inline::Text("Body text.".into())])],
                 children: Vec::new(),
             }],
             assets: AssetStore::default(),
@@ -4149,7 +4149,7 @@ mod tests {
                 id: NodeId(1),
                 kind: NodeKind::Chapter,
                 title: "Chapter 1".into(),
-                blocks: vec![Block::Paragraph(vec![Inline::Text("Body.".into())])],
+                blocks: vec![Block::paragraph(vec![Inline::Text("Body.".into())])],
                 children: Vec::new(),
             }],
             assets: AssetStore::default(),
@@ -5508,6 +5508,206 @@ mod tests {
         assert_eq!(b64_res["skipped_variable_count"], 0);
 
         files.cleanup();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_read_chapter_markup_edit_block_alignment_and_undo_redo_roundtrip() {
+        let (tmp, host) = temp_mcp_host("markup-align");
+        let mut srv = McpServer::with_host(host, false);
+        let work = quire_core::model::Work {
+            metadata: quire_core::model::WorkMetadata {
+                title: "Markup MCP Test".into(),
+                ..Default::default()
+            },
+            tree: vec![quire_core::model::LiteraryNode {
+                id: NodeId(1),
+                kind: quire_core::model::NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![quire_core::model::Block::paragraph(vec![
+                    quire_core::model::Inline::Text("Start typo ".into()),
+                    quire_core::model::Inline::Emphasis(vec![quire_core::model::Inline::Text(
+                        "italic".into(),
+                    )]),
+                    quire_core::model::Inline::Text(" end typo.".into()),
+                ])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let archive = quire_core::archive::export_project_archive(
+            &quire_core::model::Project::from_work(work),
+        )
+        .unwrap();
+        srv.session.load_project_archive(&archive).unwrap();
+
+        // 1. Default read_chapter omits markup and inlines for token economy.
+        let plain_ch = srv
+            .dispatch_tool("read_chapter", &json!({ "node_id": 1 }), None)
+            .expect("plain read_chapter");
+        assert_eq!(plain_ch["blocks"][0]["text"], "Start typo italic end typo.");
+        assert!(plain_ch["blocks"][0].get("markup").is_none());
+        assert!(plain_ch["blocks"][0].get("inlines").is_none());
+
+        // 2. Opt-in format='markup' + include_inlines=true returns canonical markup and AST alongside plain text.
+        let rich_ch = srv
+            .dispatch_tool(
+                "read_chapter",
+                &json!({ "node_id": 1, "format": "markup", "include_inlines": true }),
+                None,
+            )
+            .expect("rich read_chapter");
+        assert_eq!(rich_ch["blocks"][0]["text"], "Start typo italic end typo.");
+        assert_eq!(
+            rich_ch["blocks"][0]["markup"],
+            "Start typo <i>italic</i> end typo."
+        );
+        assert_eq!(rich_ch["blocks"][0]["inlines"].as_array().unwrap().len(), 3);
+
+        // 3. Multi-point plain edit around untouched <i> preserves italics with zero warnings.
+        let multi = srv
+            .dispatch_tool(
+                "edit_text",
+                &json!({
+                    "action": "edit_block",
+                    "node_id": 1,
+                    "block_index": 0,
+                    "new_text": "Start fixed italic end fixed."
+                }),
+                None,
+            )
+            .expect("multi-point plain edit");
+        assert_eq!(multi["changed"], true);
+        assert!(multi.get("warnings").is_none());
+        let after_multi = srv
+            .dispatch_tool(
+                "read_chapter",
+                &json!({ "node_id": 1, "format": "markup" }),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            after_multi["blocks"][0]["markup"],
+            "Start fixed <i>italic</i> end fixed."
+        );
+
+        // 4. Atomic markup + alignment edit.
+        let markup_edit = srv
+            .dispatch_tool(
+                "edit_text",
+                &json!({
+                    "action": "edit_block",
+                    "node_id": 1,
+                    "block_index": 0,
+                    "format": "markup",
+                    "new_text": "Hello <b>bold</b> and <i>italic</i><fn>note</fn>",
+                    "align": "center"
+                }),
+                None,
+            )
+            .expect("markup + align edit");
+        assert_eq!(markup_edit["changed"], true);
+        let after_markup = srv
+            .dispatch_tool(
+                "read_chapter",
+                &json!({ "node_id": 1, "format": "markup" }),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            after_markup["blocks"][0]["markup"],
+            "Hello <b>bold</b> and <i>italic</i><fn>note</fn>"
+        );
+        assert_eq!(after_markup["blocks"][0]["align"], "center");
+
+        // 5. Invalid markup fails cleanly without mutating text, align, or undo depth.
+        let bad = srv
+            .dispatch_tool(
+                "edit_text",
+                &json!({
+                    "action": "edit_block",
+                    "node_id": 1,
+                    "block_index": 0,
+                    "format": "markup",
+                    "new_text": "Hello <strong>alias</strong>",
+                    "align": "right"
+                }),
+                None,
+            )
+            .expect_err("non-canonical strong tag must be rejected");
+        assert!(bad.message.contains("<b>"));
+        let unchanged = srv
+            .dispatch_tool(
+                "read_chapter",
+                &json!({ "node_id": 1, "format": "markup" }),
+                None,
+            )
+            .unwrap();
+        assert_eq!(unchanged["blocks"][0]["align"], "center");
+
+        // 6. Alignment-only reset to inherit + undo/redo round-trip.
+        let reset = srv
+            .dispatch_tool(
+                "edit_text",
+                &json!({
+                    "action": "edit_block",
+                    "node_id": 1,
+                    "block_index": 0,
+                    "align": "inherit"
+                }),
+                None,
+            )
+            .expect("align-only reset");
+        assert_eq!(reset["changed"], true);
+        let after_reset = srv
+            .dispatch_tool(
+                "read_chapter",
+                &json!({ "node_id": 1, "format": "markup" }),
+                None,
+            )
+            .unwrap();
+        assert!(after_reset["blocks"][0].get("align").is_none());
+
+        // Undo reset -> back to center; undo markup edit -> back to multi-point edit; redo both.
+        srv.dispatch_tool("undo", &json!({}), None).unwrap();
+        let after_undo1 = srv
+            .dispatch_tool(
+                "read_chapter",
+                &json!({ "node_id": 1, "format": "markup" }),
+                None,
+            )
+            .unwrap();
+        assert_eq!(after_undo1["blocks"][0]["align"], "center");
+
+        srv.dispatch_tool("undo", &json!({}), None).unwrap();
+        let after_undo2 = srv
+            .dispatch_tool(
+                "read_chapter",
+                &json!({ "node_id": 1, "format": "markup" }),
+                None,
+            )
+            .unwrap();
+        assert!(after_undo2["blocks"][0].get("align").is_none());
+        assert_eq!(
+            after_undo2["blocks"][0]["markup"],
+            "Start fixed <i>italic</i> end fixed."
+        );
+
+        srv.dispatch_tool("redo", &json!({}), None).unwrap();
+        srv.dispatch_tool("redo", &json!({}), None).unwrap();
+        let after_redos = srv
+            .dispatch_tool(
+                "read_chapter",
+                &json!({ "node_id": 1, "format": "markup" }),
+                None,
+            )
+            .unwrap();
+        assert!(after_redos["blocks"][0].get("align").is_none());
+        assert_eq!(
+            after_redos["blocks"][0]["markup"],
+            "Hello <b>bold</b> and <i>italic</i><fn>note</fn>"
+        );
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

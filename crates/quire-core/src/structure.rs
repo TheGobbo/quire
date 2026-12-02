@@ -553,7 +553,9 @@ impl BodyMetrics {
 
     fn block_lines(&self, block: &Block) -> f64 {
         match block {
-            Block::Paragraph(inlines) => {
+            Block::Paragraph {
+                content: inlines, ..
+            } => {
                 let mut text = String::new();
                 for i in inlines {
                     i.plain_text(&mut text);

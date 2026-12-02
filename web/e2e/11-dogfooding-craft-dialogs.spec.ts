@@ -627,6 +627,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     // Edit an uncommitted paragraph draft in Text view -> switch to Spread -> Status Bar surfaces clickable draft pill.
     await page.getByTestId('view-mode-edit').click();
     await expect(page.getByTestId('text-edit-view')).toBeVisible();
+    await page.locator('[data-testid^="block-prose-"]').first().click();
     const firstBlock = page.locator('[data-testid^="block-editor-"]').first();
     const firstBlockTestId = (await firstBlock.getAttribute('data-testid'))!;
     const origText = await firstBlock.inputValue();

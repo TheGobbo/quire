@@ -5,7 +5,7 @@ import esMessages from '@/i18n/locales/es.json';
 import frMessages from '@/i18n/locales/fr.json';
 import ptBrMessages from '@/i18n/locales/pt-BR.json';
 import { formatSmartTypographyToast } from '@/state/store/editorSlice';
-import { humanizeError, humanizeWarningText } from './humanizeError';
+import { humanizeError, humanizeMarkupError, humanizeWarningText } from './humanizeError';
 
 const en = createTranslator('en', null);
 const pt = createTranslator('pt-BR', ptBrMessages);
@@ -396,5 +396,28 @@ describe('formatSmartTypographyToast', () => {
     expect(formatSmartTypographyToast(3, 1, de)).toBe(
       'Feintypografie aktualisierte 3 Absätze und 1 Überschrift',
     );
+  });
+
+  it('localizes canonical inline markup validation errors across all 5 locales', () => {
+    const samples = [
+      "unsupported tag '<strong>' at byte 4; use canonical '<b>...</b>'",
+      "unsupported tag '<WASM>' at byte 0; allowed tags are <b>, <i>, <sup>, <sub>, <br/>, <fn>, and <ruby>BASE<rt>RT</rt></ruby>",
+      "unclosed '<b>' tag; expected '</b>'",
+      "nested <fn> tag at byte 9 is not allowed",
+      "mismatched closing tag '</i>' at byte 12; expected '</b>'",
+      "tag '<b class=\"x\">' at byte 0 contains attributes or invalid characters; canonical markup tags take no attributes",
+      "unescaped '<' at byte 3; escape literal '<' as '&lt;'",
+      "unsupported entity '&bogus;' at byte 2; use literal UTF-8 characters or &amp;, &lt;, &gt;, &quot;, &apos;, or numeric references",
+      '<ruby> base text before <rt> at byte 6 must not be empty',
+    ];
+    for (const raw of samples) {
+      const enText = humanizeMarkupError(raw, en.t);
+      expect(enText).not.toContain('at byte');
+      for (const { code, tr } of NON_ENGLISH) {
+        const localized = humanizeMarkupError(raw, tr.t);
+        expect(localized, `${code} must translate "${raw}"`).not.toBe(enText);
+        expect(localized, `${code} must not leak raw byte offset`).not.toContain('at byte');
+      }
+    }
   });
 });

@@ -16,7 +16,7 @@ fn make_flat_work(chapter_count: u32, words_per_chapter: usize) -> Work {
             id: NodeId(i),
             kind: NodeKind::Chapter,
             title: format!("Chapter {i}"),
-            blocks: vec![Block::Paragraph(vec![Inline::Text(body.clone())])],
+            blocks: vec![Block::paragraph(vec![Inline::Text(body.clone())])],
             children: Vec::new(),
         })
         .collect();
@@ -487,7 +487,7 @@ fn oom_compile_guard_rejects_oversized_extreme_layouts_and_bounds_giant_preview(
             kind: NodeKind::Chapter,
             title: "Omnibus".into(),
             blocks: (0..250)
-                .map(|_| Block::Paragraph(vec![Inline::Text("word ".repeat(1_850))]))
+                .map(|_| Block::paragraph(vec![Inline::Text("word ".repeat(1_850))]))
                 .collect(),
             children: Vec::new(),
         }],
@@ -562,7 +562,7 @@ fn oom_compile_guard_rejects_oversized_extreme_layouts_and_bounds_giant_preview(
             id: NodeId(1),
             kind: NodeKind::Chapter,
             title: "Chapter 1".into(),
-            blocks: vec![Block::Paragraph(vec![Inline::Text(para.to_string())])],
+            blocks: vec![Block::paragraph(vec![Inline::Text(para.to_string())])],
             children: Vec::new(),
         }],
         assets: AssetStore::default(),

@@ -4,6 +4,7 @@ import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
 import type { FontRegisterResult, QuireClient, StructureReport } from '@/client/types';
 import { findNodeSummary } from '@/state/structureTree';
 import {
+  STUDIO_READ_CHAPTER_OPTS,
   cacheCompiledVolume,
   findFirstLeafNodeId,
   slugFile,
@@ -182,6 +183,7 @@ export function createProjectSlice(
       previewSpreadPage: 1,
       activeSheetIndex: 0,
       textDrafts: {},
+      textBlockErrors: {},
       hasUnsavedChanges: false,
       ribbonTab: 'file',
       canvasView: 'spread',
@@ -271,6 +273,7 @@ export function createProjectSlice(
       textScrollTops: {},
       textSelection: null,
       textDrafts: {},
+      textBlockErrors: {},
       hasUnsavedChanges: false,
       autoSplitRequest: null,
       explicitSplitsOpen: false,
@@ -335,7 +338,7 @@ export function createProjectSlice(
         localAssets: assets,
       });
       if (firstNode !== null) {
-        const ch = await client.readChapter(firstNode, 0, 80);
+        const ch = await client.readChapter(firstNode, 0, 80, STUDIO_READ_CHAPTER_OPTS);
         if (get().projectGen !== nextGen) return false;
         set({ activeChapter: ch });
       } else {
@@ -812,7 +815,7 @@ export function createProjectSlice(
         });
         if (firstNode !== null) {
           await h.runAction(async (client) => {
-            const ch = await client.readChapter(firstNode, 0, 80);
+            const ch = await client.readChapter(firstNode, 0, 80, STUDIO_READ_CHAPTER_OPTS);
             if (volSeq === rt.selectVolumeSeq && gen === get().projectGen) {
               set({ activeChapter: ch });
             }
@@ -894,7 +897,7 @@ export function createProjectSlice(
           }
           if (firstNode !== null) {
             try {
-              const ch = await client.readChapter(firstNode, 0, 80);
+              const ch = await client.readChapter(firstNode, 0, 80, STUDIO_READ_CHAPTER_OPTS);
               if (volSeq !== rt.selectVolumeSeq || gen !== get().projectGen) return;
               set({ activeChapter: ch });
             } catch {

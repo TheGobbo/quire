@@ -10,9 +10,9 @@ use quire_core::diagnostics::{
     SpecialPageMarker, StructuredWarning, WarningCode, WidowOrphanIssue,
 };
 use quire_core::edit::{
-    BoilerplateCandidate, ChapterView, DiffSegment, EditBlockResult, NodeMatchCount,
-    NodeTypographyCount, ReadableBlock, ReplaceReport, SampleWindow, SmartRule,
-    TypographyCleanReport, TypographyDiffSample,
+    BlockAlignPatch, BoilerplateCandidate, ChapterView, DiffSegment, EditBlockResult,
+    NodeMatchCount, NodeTypographyCount, ReadableBlock, ReplaceReport, SampleWindow, SmartRule,
+    TextFormat, TypographyCleanReport, TypographyDiffSample,
 };
 use quire_core::error::{ErrorCode, StructuredError};
 use quire_core::images::{DpiSeverity, ImageDiagnostic, ImageRole};
@@ -25,10 +25,10 @@ use quire_core::impose::{
 };
 use quire_core::model::{
     AssetId, ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, ImageAlignment,
-    ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, LayoutSpec, NodeId, NodeKind,
+    ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, Inline, LayoutSpec, NodeId, NodeKind,
     PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch, PageDirection, PageNumberPosition,
-    PdfSourceInfo, ProjectCapabilities, SourceKind, SourceWritingMode, TextDirection, TocConfig,
-    TocStyle,
+    PdfSourceInfo, ProjectCapabilities, SourceKind, SourceWritingMode, TextAlign, TextDirection,
+    TocConfig, TocStyle,
 };
 use quire_core::session::{
     ChapterOverridePatch, ImpositionPatch, NodeSummary, NudgeAction, NudgeReport, RedoReport,
@@ -117,6 +117,10 @@ fn render_core_ts() -> String {
     export_decl::<BoilerplateCandidate>(&cfg, &mut out);
     export_decl::<NodeSummary>(&cfg, &mut out);
     export_decl::<StructureReport>(&cfg, &mut out);
+    export_decl::<TextAlign>(&cfg, &mut out);
+    export_decl::<TextFormat>(&cfg, &mut out);
+    export_decl::<BlockAlignPatch>(&cfg, &mut out);
+    export_decl::<Inline>(&cfg, &mut out);
     export_decl::<ReadableBlock>(&cfg, &mut out);
     export_decl::<ChapterView>(&cfg, &mut out);
     export_decl::<EditBlockResult>(&cfg, &mut out);

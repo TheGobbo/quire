@@ -5,7 +5,7 @@ import {
   firstLeafIdOf,
   isBareBookNumber,
 } from '@/state/structureTree';
-import { volumeSpec } from './helpers';
+import { readChapterBlocks, volumeSpec } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
   StoreGet,
@@ -266,7 +266,12 @@ export function createStructureSlice(
           const node = findNodeSummary(refreshed.report.tree, nodeId);
           const isLeaf = Boolean(node && (node.block_count > 0 || node.children.length === 0));
           if (isLeaf && get().selectedNodeId === nodeId) {
-            const ch = await client.readChapter(nodeId, 0, 80);
+            const prevLoaded = get().activeChapter;
+            const needed =
+              prevLoaded && prevLoaded.node_id === nodeId
+                ? Math.max(80, prevLoaded.blocks.length)
+                : 80;
+            const ch = await readChapterBlocks(client, nodeId, needed);
             if (get().selectedNodeId === nodeId) set({ activeChapter: ch });
           }
           await internals.invalidateCompiled(true, refreshed.volumeId, nodeId);

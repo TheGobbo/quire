@@ -10,7 +10,7 @@ use crate::model::{
     AssetId, AssetStore, Block, Caption, ChapterHeadingStyle, ChapterStart, DropCapStyle,
     ImageAlignment, ImagePlacement, ImageRotation, ImageSpec, Inline, LayoutSpec, LiteraryNode,
     NodeId, PageArtworkFit, PageArtworkFraming, PageDirection, PageNumberPosition, PhysicalBook,
-    TextDirection, TocStyle, Work, image_source_caption, primary_lang_subtag,
+    TextAlign, TextDirection, TocStyle, Work, image_source_caption, primary_lang_subtag,
 };
 
 use super::fonts::{
@@ -1093,7 +1093,12 @@ pub(super) fn emit_chapter(
     while bi < node.blocks.len() {
         let block = &node.blocks[bi];
         let keep_with_next = kwn_set.is_some_and(|s| s.contains(&bi));
-        if !drop_cap_applied && let Block::Paragraph(inlines) = block {
+        if !drop_cap_applied
+            && let Block::Paragraph {
+                content: inlines,
+                align: None,
+            } = block
+        {
             let mut drop_buf = String::new();
             if try_emit_drop_cap_paragraph(
                 &mut drop_buf,
@@ -1147,30 +1152,29 @@ pub(super) fn emit_chapter(
         }
 
         match block {
-            Block::Paragraph(inlines) => {
+            Block::Paragraph {
+                content: inlines,
+                align,
+            } => {
                 if keep_with_next {
                     let breakable = block.word_count() > 40;
                     let _ = writeln!(
                         out,
                         "#block(sticky: true, breakable: {breakable}, width: 100%, above: {eff_par_gap:.3}pt, below: {eff_par_gap:.3}pt)["
                     );
-                    emit_paragraph(out, inlines, suppress_next_indent);
+                    emit_paragraph(out, inlines, *align, suppress_next_indent);
                     out.push_str("]\n\n");
                 } else {
-                    emit_paragraph(out, inlines, suppress_next_indent);
+                    emit_paragraph(out, inlines, *align, suppress_next_indent);
                 }
                 suppress_next_indent = false;
             }
-            Block::Heading { level, content } => {
-                let sub_lvl =
-                    (chapter_level + usize::from((*level).saturating_sub(1).max(1))).min(5);
-                let mut h_rendered = String::new();
-                emit_inlines(&mut h_rendered, content);
-                let safe_h = escape_leading_numbered_list(&h_rendered);
-                let _ = writeln!(
-                    out,
-                    "#heading(level: {sub_lvl}, outlined: false)[{safe_h}]\n"
-                );
+            Block::Heading {
+                level,
+                content,
+                align,
+            } => {
+                emit_heading(out, *level, content, *align, chapter_level);
                 suppress_next_indent = true;
             }
             Block::SceneBreak => {
@@ -1314,7 +1318,7 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<(String, Str
     let mut cur_markup = String::new();
 
     fn flush(cur_plain: &mut String, cur_markup: &mut String, tokens: &mut Vec<(String, String)>) {
-        if !cur_plain.is_empty() {
+        if !cur_plain.is_empty() || !cur_markup.is_empty() {
             tokens.push((std::mem::take(cur_plain), std::mem::take(cur_markup)));
         }
     }
@@ -1410,7 +1414,7 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<(String, Str
                     let mut fn_buf = String::new();
                     emit_inlines(&mut fn_buf, children);
                     cur_markup.push_str("#footnote[");
-                    cur_markup.push_str(&fn_buf);
+                    cur_markup.push_str(&escape_leading_numbered_list(&fn_buf));
                     cur_markup.push(']');
                 }
                 Inline::Emphasis(children) => {
@@ -1441,11 +1445,55 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<(String, Str
     initial.map(|ch| (ch, tokens))
 }
 
-fn emit_paragraph(out: &mut String, inlines: &[Inline], suppress_indent: bool) {
+fn typst_align_keyword(align: TextAlign) -> &'static str {
+    match align {
+        TextAlign::Left => "left",
+        TextAlign::Center => "center",
+        TextAlign::Right => "right",
+    }
+}
+
+fn emit_heading(
+    out: &mut String,
+    level: u8,
+    content: &[Inline],
+    align: Option<TextAlign>,
+    chapter_level: usize,
+) {
+    let sub_lvl = (chapter_level + usize::from(level.saturating_sub(1).max(1))).min(5);
+    let mut h_rendered = String::new();
+    emit_inlines(&mut h_rendered, content);
+    let safe_h = escape_leading_numbered_list(&h_rendered);
+    if let Some(a) = align {
+        let kw = typst_align_keyword(a);
+        let _ = writeln!(
+            out,
+            "#[#set align({kw})\n#heading(level: {sub_lvl}, outlined: false)[{safe_h}]]\n"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "#heading(level: {sub_lvl}, outlined: false)[{safe_h}]\n"
+        );
+    }
+}
+
+fn emit_paragraph(
+    out: &mut String,
+    inlines: &[Inline],
+    align: Option<TextAlign>,
+    suppress_indent: bool,
+) {
     let mut rendered = String::new();
     emit_inlines(&mut rendered, inlines);
     let safe = escape_leading_numbered_list(&rendered);
-    if suppress_indent {
+    if let Some(a) = align {
+        let kw = typst_align_keyword(a);
+        let _ = writeln!(
+            out,
+            "#[#set align({kw})\n#par(justify: false, first-line-indent: 0pt)[{safe}]]\n"
+        );
+    } else if suppress_indent {
         let _ = writeln!(out, "#par(first-line-indent: 0pt)[{safe}]\n");
     } else {
         out.push_str(&safe);
@@ -1678,18 +1726,18 @@ fn emit_block(
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
 ) {
     match block {
-        Block::Paragraph(inlines) => {
-            emit_paragraph(out, inlines, false);
+        Block::Paragraph {
+            content: inlines,
+            align,
+        } => {
+            emit_paragraph(out, inlines, *align, false);
         }
-        Block::Heading { level, content } => {
-            let sub_lvl = (chapter_level + usize::from((*level).saturating_sub(1).max(1))).min(5);
-            let mut h_rendered = String::new();
-            emit_inlines(&mut h_rendered, content);
-            let safe_h = escape_leading_numbered_list(&h_rendered);
-            let _ = writeln!(
-                out,
-                "#heading(level: {sub_lvl}, outlined: false)[{safe_h}]\n"
-            );
+        Block::Heading {
+            level,
+            content,
+            align,
+        } => {
+            emit_heading(out, *level, content, *align, chapter_level);
         }
         Block::SceneBreak => {
             emit_scene_break(out, layout, prepared_assets, false);
@@ -1864,12 +1912,14 @@ fn emit_inlines_with_wrap(out: &mut String, inlines: &[Inline], run_len: &mut us
             }
             Inline::Footnote(children) => {
                 out.push_str("#footnote[");
+                let mut fn_buf = String::new();
                 let mut fn_run = 0usize;
-                emit_inlines_with_wrap(out, children, &mut fn_run);
+                emit_inlines_with_wrap(&mut fn_buf, children, &mut fn_run);
+                out.push_str(&escape_leading_numbered_list(&fn_buf));
                 out.push(']');
             }
             Inline::LineBreak => {
-                out.push_str("\\\n");
+                out.push_str("#linebreak()");
                 *run_len = 0;
             }
         }
@@ -1899,6 +1949,13 @@ fn escape_typst_markup_no_wrap(s: &str) -> String {
     let mut chars = s.chars().peekable();
     let mut prev: Option<char> = None;
     while let Some(ch) = chars.next() {
+        if matches!(ch, '\r' | '\n') {
+            if !matches!(prev, Some('\r' | '\n')) {
+                out.push(' ');
+            }
+            prev = Some(ch);
+            continue;
+        }
         push_escaped_typst_char(&mut out, ch, prev, chars.peek().copied());
         prev = Some(ch);
     }
@@ -1926,6 +1983,16 @@ fn escape_typst_markup_wrapping(out: &mut String, s: &str, run_len: &mut usize) 
     let mut prev: Option<char> = None;
     while let Some(ch) = chars.next() {
         let next = chars.peek().copied();
+        if matches!(ch, '\r' | '\n') {
+            *run_len = 0;
+            // Raw newlines in text leaves collapse to a single space so Typst never sees
+            // accidental `parbreak` or line-start list syntax; explicit breaks use `Inline::LineBreak`.
+            if !matches!(prev, Some('\r' | '\n')) {
+                out.push(' ');
+            }
+            prev = Some(ch);
+            continue;
+        }
         if ch.is_whitespace() {
             *run_len = 0;
             out.push(ch);

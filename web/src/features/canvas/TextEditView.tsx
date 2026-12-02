@@ -1,10 +1,25 @@
-import { Check, Image as ImageIcon, Link2, PageFrame, Trash2 } from '@/ui/icons';
+import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  Check,
+  Code2,
+  Image as ImageIcon,
+  Link2,
+  PageFrame,
+  Pencil,
+  Trash2,
+  X,
+} from '@/ui/icons';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { humanizeMarkupError } from '@/client/humanizeError';
+import type { BlockAlignPatch, ReadableBlock, TextAlign, TextFormat } from '@/client/types';
 import { type MessageKey, useI18n } from '@/i18n';
 import { findNodeSummary } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QButton, QCheckbox, QTextarea, scrollElementIntoContainer } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
+import { InlineRuns } from './InlineRuns';
 import styles from './TextEditView.module.css';
 
 const EDITABLE_KINDS = new Set(['paragraph', 'heading']);
@@ -47,6 +62,136 @@ function withStrong(template: string, slot: string, strong: string) {
   );
 }
 
+function alignAttr(align?: TextAlign | null): 'left' | 'center' | 'right' | 'inherit' {
+  return align ?? 'inherit';
+}
+
+function headingClass(level?: number | null): string {
+  const clamped = Math.min(6, Math.max(1, level ?? 2));
+  if (clamped <= 2) return styles.msHeadingMajor;
+  if (clamped === 3) return styles.msHeadingSub;
+  return styles.msHeadingMinor;
+}
+
+function ReadOnlyBlockContent({
+  block,
+  bookDir,
+  sceneBreakGlyph,
+  footnoteLabel,
+}: {
+  block: ReadableBlock;
+  bookDir: 'ltr' | 'rtl';
+  sceneBreakGlyph: string;
+  footnoteLabel: string;
+}) {
+  if (block.kind === 'scene_break') {
+    return (
+      <div className={styles.msSceneBreak} aria-label={block.text}>
+        {sceneBreakGlyph || block.text}
+      </div>
+    );
+  }
+  if (block.kind === 'blockquote') {
+    if (block.children && block.children.length > 0) {
+      return (
+        <blockquote className={styles.msBlockQuote} dir={bookDir}>
+          {block.children.map((child) => (
+            <div
+              key={child.index}
+              className={
+                child.kind === 'heading'
+                  ? `${styles.msQuoteItem} ${headingClass(child.heading_level)}`
+                  : styles.msQuoteItem
+              }
+              data-align={alignAttr(child.align)}
+            >
+              {child.kind === 'paragraph' || child.kind === 'heading' ? (
+                <InlineRuns
+                  inlines={child.inlines}
+                  fallbackText={child.text}
+                  footnoteLabel={footnoteLabel}
+                />
+              ) : (
+                <ReadOnlyBlockContent
+                  block={child}
+                  bookDir={bookDir}
+                  sceneBreakGlyph={sceneBreakGlyph}
+                  footnoteLabel={footnoteLabel}
+                />
+              )}
+            </div>
+          ))}
+        </blockquote>
+      );
+    }
+    return (
+      <blockquote className={styles.msBlockQuote} dir={bookDir}>
+        <div className={styles.blockTextReadonly}>{block.text}</div>
+      </blockquote>
+    );
+  }
+  if (block.kind === 'ordered_list' || block.kind === 'unordered_list') {
+    if (block.list_items && block.list_items.length > 0) {
+      const ListTag = block.kind === 'ordered_list' ? 'ol' : 'ul';
+      return (
+        <ListTag className={styles.msList} dir={bookDir}>
+          {block.list_items.map((item, idx) => (
+            <li key={idx}>
+              <InlineRuns inlines={item} fallbackText="" footnoteLabel={footnoteLabel} />
+            </li>
+          ))}
+        </ListTag>
+      );
+    }
+    return (
+      <div className={styles.blockTextReadonly} dir={bookDir}>
+        {block.text}
+      </div>
+    );
+  }
+  if (block.kind === 'table') {
+    const hasHeaders = Boolean(block.table_headers && block.table_headers.length > 0);
+    const hasRows = Boolean(block.table_rows && block.table_rows.length > 0);
+    if (hasHeaders || hasRows) {
+      return (
+        <div className={styles.msTableWrap} dir={bookDir}>
+          <table className={styles.msTable}>
+            {hasHeaders && (
+              <thead>
+                <tr>
+                  {block.table_headers!.map((cell, ci) => (
+                    <th key={ci}>
+                      <InlineRuns inlines={cell} fallbackText="" footnoteLabel={footnoteLabel} />
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+            )}
+            {hasRows && (
+              <tbody>
+                {block.table_rows!.map((row, ri) => (
+                  <tr key={ri}>
+                    {row.map((cell, ci) => (
+                      <td key={ci}>
+                        <InlineRuns inlines={cell} fallbackText="" footnoteLabel={footnoteLabel} />
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            )}
+          </table>
+        </div>
+      );
+    }
+  }
+  return (
+    <div className={styles.blockTextReadonly} dir={bookDir}>
+      {block.text}
+    </div>
+  );
+}
+
 export function TextEditView() {
   const { t, formatNumber } = useI18n();
   const storeApi = useStudioStoreApi();
@@ -60,8 +205,12 @@ export function TextEditView() {
     projectGen,
     textSelection,
     textDrafts,
+    textEditFormat,
+    textBlockErrors,
     tourStep,
     setTextDraft,
+    setTextEditFormat,
+    clearTextBlockError,
     setTextScrollTop,
     setTextReadingBlock,
     clearPendingTextScroll,
@@ -85,8 +234,12 @@ export function TextEditView() {
     projectGen: s.projectGen,
     textSelection: s.textSelection,
     textDrafts: s.textDrafts,
+    textEditFormat: s.textEditFormat,
+    textBlockErrors: s.textBlockErrors,
     tourStep: s.tourStep,
     setTextDraft: s.setTextDraft,
+    setTextEditFormat: s.setTextEditFormat,
+    clearTextBlockError: s.clearTextBlockError,
     setTextScrollTop: s.setTextScrollTop,
     setTextReadingBlock: s.setTextReadingBlock,
     clearPendingTextScroll: s.clearPendingTextScroll,
@@ -116,6 +269,9 @@ export function TextEditView() {
       new Set(textSelection && textSelection.nodeId === chapterNodeId ? textSelection.indices : []),
     [textSelection, chapterNodeId],
   );
+  const [activeBlockKey, setActiveBlockKey] = useState<string | null>(null);
+  const [blockFormatOverrides, setBlockFormatOverrides] = useState<Record<string, TextFormat>>({});
+
   // One delete at a time: block indices shift after a delete, so a second click that lands before
   // the re-render would remove the paragraph that moved into place. The ref closes that window;
   // the state disables the buttons.
@@ -125,8 +281,25 @@ export function TextEditView() {
     if (deletingRef.current) return;
     deletingRef.current = true;
     setDeleting(true);
+    const deletedNodeId = activeChapter?.node_id ?? null;
     try {
       await remove();
+      setActiveBlockKey(null);
+      if (deletedNodeId !== null) {
+        const prefix = `${deletedNodeId}:`;
+        setBlockFormatOverrides((prev) => {
+          const next: Record<string, TextFormat> = {};
+          let changed = false;
+          for (const [k, v] of Object.entries(prev)) {
+            if (k.startsWith(prefix)) {
+              changed = true;
+            } else {
+              next[k] = v;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
     } finally {
       deletingRef.current = false;
       setDeleting(false);
@@ -137,6 +310,17 @@ export function TextEditView() {
   useEffect(() => {
     textDraftsRef.current = textDrafts;
   }, [textDrafts]);
+
+  const openBlockEditor = useCallback((nodeId: number, blockIndex: number) => {
+    const key = `${nodeId}:${blockIndex}`;
+    setActiveBlockKey(key);
+    window.requestAnimationFrame(() => {
+      const ta = stageRef.current?.querySelector<HTMLTextAreaElement>(
+        `[data-testid="block-editor-${nodeId}-${blockIndex}"]`,
+      );
+      ta?.focus();
+    });
+  }, []);
 
   // Tracked on scroll because stageRef is detached by the time cleanup runs.
   // Read the latest saved offset imperatively so unmounting/remounting TextEditView in one commit
@@ -254,6 +438,8 @@ export function TextEditView() {
   }
 
   const bookDir = volumeSettings?.layout.text_direction ?? 'ltr';
+  const sceneBreakGlyph = volumeSettings?.layout.scene_break_glyph ?? '* * *';
+  const footnoteLabel = t('edit.footnoteBadge');
   const imageByAsset = new Map(images.map((img) => [img.asset_id, img]));
   const keepWithNextSet = new Set(
     volumeSettings?.layout.keep_with_next_blocks?.[String(activeChapter.node_id)] ?? [],
@@ -264,6 +450,12 @@ export function TextEditView() {
     if (checked) next.add(idx);
     else next.delete(idx);
     setTextSelection({ nodeId, indices: [...next].sort((a, b) => a - b) });
+  };
+
+  const toggleHeaderMarkupMode = () => {
+    const next: TextFormat = textEditFormat === 'markup' ? 'plain' : 'markup';
+    setTextEditFormat(next);
+    setBlockFormatOverrides({});
   };
 
   return (
@@ -322,29 +514,51 @@ export function TextEditView() {
             })}
           </span>
 
-          {selectedIndices.size > 0 && (
+          <div className={styles.editorHeaderActions}>
             <QButton
-              variant="danger"
+              variant={textEditFormat === 'markup' ? 'secondary' : 'ghost'}
               size="xs"
-              icon={<Trash2 size={13} />}
-              disabled={deleting}
-              testId="btn-delete-selected-blocks"
-              onClick={() =>
-                void runDelete(() => deleteBlocks(activeChapter.node_id, Array.from(selectedIndices)))
-              }
+              icon={<Code2 size={13} />}
+              title={t('edit.markupModeTip')}
+              testId="btn-toggle-markup-mode"
+              onClick={toggleHeaderMarkupMode}
             >
-              {t('edit.deleteSelectedBlocks')} ({selectedIndices.size})
+              {t('edit.markupMode')}
             </QButton>
-          )}
+
+            {selectedIndices.size > 0 && (
+              <QButton
+                variant="danger"
+                size="xs"
+                icon={<Trash2 size={13} />}
+                disabled={deleting}
+                testId="btn-delete-selected-blocks"
+                onClick={() =>
+                  void runDelete(() => deleteBlocks(activeChapter.node_id, Array.from(selectedIndices)))
+                }
+              >
+                {t('edit.deleteSelectedBlocks')} ({selectedIndices.size})
+              </QButton>
+            )}
+          </div>
         </div>
 
         <div className={styles.manuscriptSheet}>
           {activeChapter.blocks.map((block) => {
             const draftKey = `${activeChapter.node_id}:${block.index}`;
             const isEditable = EDITABLE_KINDS.has(block.kind);
-            const draftValue = textDrafts[draftKey] ?? block.text;
-            const isDirty = draftValue !== block.text;
+            const draft = textDrafts[draftKey];
+            const blockError = textBlockErrors[draftKey] ?? null;
+            const effectiveFormat: TextFormat =
+              draft?.format ?? blockFormatOverrides[draftKey] ?? textEditFormat;
+            const baseline =
+              effectiveFormat === 'markup' ? (block.markup ?? block.text) : block.text;
+            const draftValue = draft ? draft.value : baseline;
+            const isDirty = draft !== undefined && draft.value !== baseline;
             const hasRemoveMe = tourStep !== null && draftValue.includes('REMOVE ME');
+            const isActive =
+              isEditable && (activeBlockKey === draftKey || isDirty || blockError !== null || hasRemoveMe);
+
             const assetId = block.kind === 'image' ? block.asset_id?.trim() || null : null;
             const imageItem = assetId ? imageByAsset.get(assetId) : undefined;
             // Don't fall back to alt when a caption override explicitly hid the caption.
@@ -372,31 +586,145 @@ export function TextEditView() {
               focusedBlock.nodeId === activeChapter.node_id &&
               focusedBlock.blockIndex === block.index;
 
-            const commitDraft = async () => {
-              if (!isDirty) return;
-              const submitted = draftValue;
-              const res = await editBlock(activeChapter.node_id, block.index, submitted);
-              if (res !== null && textDraftsRef.current[draftKey] === submitted) {
+            const closeEditor = (discardDraft: boolean) => {
+              if (discardDraft) {
                 setTextDraft(draftKey, null);
               }
+              clearTextBlockError(draftKey);
+              setBlockFormatOverrides((prev) => {
+                if (!(draftKey in prev)) return prev;
+                const copy = { ...prev };
+                delete copy[draftKey];
+                return copy;
+              });
+              setActiveBlockKey((cur) => (cur === draftKey ? null : cur));
             };
+
+            const commitDraft = async () => {
+              if (!isDirty) return;
+              const submittedValue = draftValue;
+              const submittedFormat = effectiveFormat;
+              const res = await editBlock(activeChapter.node_id, block.index, {
+                newText: submittedValue,
+                format: submittedFormat,
+              });
+              if (
+                res !== null &&
+                textDraftsRef.current[draftKey]?.value === submittedValue &&
+                textDraftsRef.current[draftKey]?.format === submittedFormat
+              ) {
+                setTextDraft(draftKey, null);
+                setBlockFormatOverrides((prev) => {
+                  if (!(draftKey in prev)) return prev;
+                  const copy = { ...prev };
+                  delete copy[draftKey];
+                  return copy;
+                });
+                setActiveBlockKey((cur) => (cur === draftKey ? null : cur));
+              }
+            };
+
+            const applyAlign = (nextAlign: BlockAlignPatch) => {
+              const currentAlign: BlockAlignPatch = block.align ?? 'inherit';
+              if (currentAlign === nextAlign) return;
+              void editBlock(activeChapter.node_id, block.index, { align: nextAlign });
+            };
+
+            const switchBlockFormat = (nextFormat: TextFormat) => {
+              if (isDirty || effectiveFormat === nextFormat) return;
+              clearTextBlockError(draftKey);
+              setBlockFormatOverrides((prev) => ({ ...prev, [draftKey]: nextFormat }));
+            };
+
+            const wrapSelectionTag = (el: HTMLTextAreaElement, tag: 'b' | 'i') => {
+              const start = el.selectionStart ?? 0;
+              const end = el.selectionEnd ?? start;
+              const before = el.value.slice(0, start);
+              const selected = el.value.slice(start, end);
+              const after = el.value.slice(end);
+              const next = `${before}<${tag}>${selected}</${tag}>${after}`;
+              setTextDraft(
+                draftKey,
+                next === baseline ? null : { value: next, format: 'markup' },
+              );
+              const offset = tag.length + 2;
+              window.requestAnimationFrame(() => {
+                el.focus();
+                el.setSelectionRange(start + offset, end + offset);
+              });
+            };
+
+            const alignOptions: Array<{
+              patch: BlockAlignPatch;
+              active: boolean;
+              label: string;
+              icon?: React.ReactNode;
+            }> = [
+              {
+                patch: 'inherit',
+                active: block.align == null,
+                label: t('edit.alignAuto'),
+              },
+              {
+                patch: 'left',
+                active: block.align === 'left',
+                label: t('edit.alignLeft'),
+                icon: <AlignLeft size={13} />,
+              },
+              {
+                patch: 'center',
+                active: block.align === 'center',
+                label: t('edit.alignCenter'),
+                icon: <AlignCenter size={13} />,
+              },
+              {
+                patch: 'right',
+                active: block.align === 'right',
+                label: t('edit.alignRight'),
+                icon: <AlignRight size={13} />,
+              },
+            ];
 
             return (
               <div
                 key={block.index}
-                className={`${styles.msBlock} ${isDirty ? styles.msBlockDirty : ''} ${
-                  hasRemoveMe ? styles.msBlockMarker : ''
-                } ${isFocused ? styles.msBlockFocused : ''} ${
-                  keptWithNext ? styles.msBlockKeepWithNext : ''
-                } ${
+                className={`${styles.msBlock} ${isActive ? styles.msBlockEditing : ''} ${
+                  isDirty ? styles.msBlockDirty : ''
+                } ${hasRemoveMe ? styles.msBlockMarker : ''} ${
+                  isFocused ? styles.msBlockFocused : ''
+                } ${keptWithNext ? styles.msBlockKeepWithNext : ''} ${
                   selectedIndices.has(block.index) ? styles.msBlockSelected : ''
                 }`}
                 data-block-index={block.index}
+                data-block-align={alignAttr(block.align)}
                 data-testid={`block-card-${activeChapter.node_id}-${block.index}`}
                 onKeyDown={(e) => {
-                  if (isDirty && (e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'Enter')) {
+                  if (isActive && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                    e.preventDefault();
+                    if (isDirty) void commitDraft();
+                    return;
+                  }
+                  if (isDirty && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                     e.preventDefault();
                     void commitDraft();
+                    return;
+                  }
+                  if (
+                    isActive &&
+                    effectiveFormat === 'markup' &&
+                    (e.ctrlKey || e.metaKey) &&
+                    !e.altKey &&
+                    !e.shiftKey &&
+                    (e.key.toLowerCase() === 'b' || e.key.toLowerCase() === 'i') &&
+                    e.target instanceof HTMLTextAreaElement
+                  ) {
+                    e.preventDefault();
+                    wrapSelectionTag(e.target, e.key.toLowerCase() as 'b' | 'i');
+                    return;
+                  }
+                  if (e.key === 'Escape' && isActive && !isDirty && !blockError && !hasRemoveMe) {
+                    e.preventDefault();
+                    closeEditor(false);
                   }
                 }}
               >
@@ -409,18 +737,16 @@ export function TextEditView() {
                   />
                 </div>
                 <div className={styles.msTools}>
-                  {isEditable && isDirty && (
+                  {isEditable && !isActive && (
                     <QButton
-                      variant="primary"
+                      variant="ghost"
                       size="xs"
-                      icon={<Check size={13} />}
-                      ariaLabel={t('edit.saveBlockAria', { index: block.index })}
-                      title={`${t('edit.saveBlock')} (Ctrl+S)`}
-                      testId={`save-block-${activeChapter.node_id}-${block.index}`}
-                      onClick={commitDraft}
-                    >
-                      {t('common.save')}
-                    </QButton>
+                      icon={<Pencil size={13} />}
+                      ariaLabel={t('edit.editBlockAria', { index: block.index })}
+                      title={t('edit.editBlockTip')}
+                      testId={`edit-block-${activeChapter.node_id}-${block.index}`}
+                      onClick={() => openBlockEditor(activeChapter.node_id, block.index)}
+                    />
                   )}
                   {KEEP_WITH_NEXT_KINDS.has(block.kind) && (
                     <QButton
@@ -481,21 +807,148 @@ export function TextEditView() {
                     )}
                   </div>
                 ) : isEditable ? (
-                  <QTextarea
-                    value={draftValue}
-                    rows={Math.min(7, Math.max(2, Math.ceil(draftValue.length / 95)))}
-                    dir={bookDir}
-                    ariaLabel={t('edit.blockEditorAria', {
-                      index: block.index,
-                      kind: BLOCK_KIND_KEYS[block.kind] ? t(BLOCK_KIND_KEYS[block.kind]) : block.kind,
-                    })}
-                    testId={`block-editor-${activeChapter.node_id}-${block.index}`}
-                    onChange={(next) => setTextDraft(draftKey, next === block.text ? null : next)}
-                  />
+                  isActive ? (
+                    <div
+                      className={`${styles.msEditWrap} ${
+                        effectiveFormat === 'markup' ? styles.msEditWrapMarkup : ''
+                      }`}
+                      data-align={effectiveFormat === 'plain' ? alignAttr(block.align) : 'inherit'}
+                    >
+                      <QTextarea
+                        value={draftValue}
+                        rows={Math.min(8, Math.max(2, Math.ceil(draftValue.length / 88)))}
+                        dir={bookDir}
+                        ariaLabel={t('edit.blockEditorAria', {
+                          index: block.index,
+                          kind: BLOCK_KIND_KEYS[block.kind] ? t(BLOCK_KIND_KEYS[block.kind]) : block.kind,
+                        })}
+                        testId={`block-editor-${activeChapter.node_id}-${block.index}`}
+                        onChange={(next) =>
+                          setTextDraft(
+                            draftKey,
+                            next === baseline ? null : { value: next, format: effectiveFormat },
+                          )
+                        }
+                      />
+                      {blockError && (
+                        <div
+                          className={styles.msBlockError}
+                          role="alert"
+                          data-testid={`block-error-${activeChapter.node_id}-${block.index}`}
+                        >
+                          {humanizeMarkupError(blockError, t)}
+                        </div>
+                      )}
+                      <div
+                        className={styles.msEditBar}
+                        data-testid={`block-edit-bar-${activeChapter.node_id}-${block.index}`}
+                      >
+                        <div
+                          className={styles.msEditBarGroup}
+                          role="group"
+                          aria-label={t('edit.formatGroupAria')}
+                        >
+                          <QButton
+                            variant={effectiveFormat === 'plain' ? 'secondary' : 'ghost'}
+                            size="xs"
+                            disabled={isDirty && effectiveFormat !== 'plain'}
+                            title={isDirty && effectiveFormat !== 'plain' ? t('edit.formatSwitchDirtyTip') : t('edit.formatPlainTip')}
+                            testId={`block-format-plain-${activeChapter.node_id}-${block.index}`}
+                            onClick={() => switchBlockFormat('plain')}
+                          >
+                            {t('edit.formatPlain')}
+                          </QButton>
+                          <QButton
+                            variant={effectiveFormat === 'markup' ? 'secondary' : 'ghost'}
+                            size="xs"
+                            disabled={isDirty && effectiveFormat !== 'markup'}
+                            title={isDirty && effectiveFormat !== 'markup' ? t('edit.formatSwitchDirtyTip') : t('edit.formatMarkupTip')}
+                            testId={`block-format-markup-${activeChapter.node_id}-${block.index}`}
+                            onClick={() => switchBlockFormat('markup')}
+                          >
+                            {t('edit.formatMarkup')}
+                          </QButton>
+                        </div>
+
+                        <div
+                          className={styles.msEditBarGroup}
+                          role="group"
+                          aria-label={t('edit.alignGroupAria')}
+                        >
+                          {alignOptions.map((opt) => (
+                            <QButton
+                              key={opt.patch}
+                              variant={opt.active ? 'secondary' : 'ghost'}
+                              size="xs"
+                              icon={opt.icon}
+                              ariaLabel={opt.icon ? opt.label : undefined}
+                              title={opt.label}
+                              testId={`block-align-${opt.patch}-${activeChapter.node_id}-${block.index}`}
+                              onClick={() => applyAlign(opt.patch)}
+                            >
+                              {opt.icon ? undefined : opt.label}
+                            </QButton>
+                          ))}
+                        </div>
+
+                        <div className={styles.msEditBarActions}>
+                          {isDirty && (
+                            <QButton
+                              variant="primary"
+                              size="xs"
+                              icon={<Check size={13} />}
+                              ariaLabel={t('edit.saveBlockAria', { index: block.index })}
+                              title={`${t('edit.saveBlock')} (Ctrl+S)`}
+                              testId={`save-block-${activeChapter.node_id}-${block.index}`}
+                              onClick={commitDraft}
+                            >
+                              {t('common.save')}
+                            </QButton>
+                          )}
+                          <QButton
+                            variant="ghost"
+                            size="xs"
+                            icon={<X size={13} />}
+                            title={isDirty ? t('edit.discardBlockTip') : t('edit.closeBlockTip')}
+                            testId={`cancel-block-${activeChapter.node_id}-${block.index}`}
+                            onClick={() => closeEditor(true)}
+                          >
+                            {isDirty ? t('edit.discardBlock') : t('common.close')}
+                          </QButton>
+                        </div>
+                      </div>
+                      {effectiveFormat === 'markup' && (
+                        <div className={styles.msMarkupHint}>{t('edit.markupHint')}</div>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      className={`${styles.msProse} ${
+                        block.kind === 'heading' ? headingClass(block.heading_level) : ''
+                      }`}
+                      dir={bookDir}
+                      data-align={alignAttr(block.align)}
+                      data-testid={`block-prose-${activeChapter.node_id}-${block.index}`}
+                      onClick={() => {
+                        const sel = window.getSelection();
+                        if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+                        openBlockEditor(activeChapter.node_id, block.index);
+                      }}
+                    >
+                      <InlineRuns
+                        inlines={block.inlines}
+                        fallbackText={block.text}
+                        footnoteLabel={footnoteLabel}
+                      />
+                    </div>
+                  )
                 ) : (
-                  <div className={styles.blockTextReadonly} dir={bookDir}>
-                    {block.text}
-                  </div>
+                  <ReadOnlyBlockContent
+                    block={block}
+                    bookDir={bookDir}
+                    sceneBreakGlyph={sceneBreakGlyph}
+                    footnoteLabel={footnoteLabel}
+                  />
                 )}
               </div>
             );

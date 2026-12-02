@@ -480,13 +480,51 @@ fn push_toc_href(entries: &mut Vec<TocEntry>, base_dir: &str, raw_label: &str, r
     }
 }
 
-pub(crate) fn scan_css_vertical_writing_mode<R: Read + std::io::Seek>(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CssAlignValue {
+    Left,
+    Center,
+    Right,
+    End,
+    Justify,
+    Inherit,
+}
+
+#[derive(Debug, Default, Clone)]
+pub(crate) struct CssAlignRules {
+    next_order: u32,
+    /// `.class` -> `(cascade_order, CssAlignValue)` (lowercased class name).
+    pub(crate) classes: HashMap<String, (u32, CssAlignValue)>,
+    /// `(tag, class)` -> `(cascade_order, CssAlignValue)` (both lowercased).
+    pub(crate) tag_classes: HashMap<(String, String), (u32, CssAlignValue)>,
+}
+
+impl CssAlignRules {
+    pub(crate) fn insert_class(&mut self, cls: String, val: CssAlignValue) {
+        self.next_order = self.next_order.saturating_add(1);
+        self.classes.insert(cls, (self.next_order, val));
+    }
+
+    pub(crate) fn insert_tag_class(&mut self, tag: String, cls: String, val: CssAlignValue) {
+        self.next_order = self.next_order.saturating_add(1);
+        self.tag_classes.insert((tag, cls), (self.next_order, val));
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct CssStyleSummary {
+    pub(crate) has_vertical_rl: bool,
+    pub(crate) align_rules: CssAlignRules,
+}
+
+pub(crate) fn scan_css_styles<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     zip_index: &ZipIndex,
     manifest: &HashMap<String, ManifestItem>,
     budget: &mut ZipBudget,
     warnings: &mut Vec<String>,
-) -> bool {
+) -> CssStyleSummary {
+    let mut summary = CssStyleSummary::default();
     let mut css_paths: Vec<&str> = manifest
         .values()
         .filter(|m| {
@@ -498,13 +536,159 @@ pub(crate) fn scan_css_vertical_writing_mode<R: Read + std::io::Seek>(
     css_paths.sort_unstable();
     css_paths.dedup();
     for path in css_paths {
-        if let Ok(css) = read_zip_string(archive, zip_index, path, budget, warnings)
-            && css_declares_vertical_rl(&css)
-        {
-            return true;
+        if let Ok(css) = read_zip_string(archive, zip_index, path, budget, warnings) {
+            if !summary.has_vertical_rl && css_declares_vertical_rl(&css) {
+                summary.has_vertical_rl = true;
+            }
+            parse_css_align_rules(&css, &mut summary.align_rules);
         }
     }
-    false
+    summary
+}
+
+pub(crate) fn parse_css_align_value(raw: &str) -> Option<CssAlignValue> {
+    let lowered = raw
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let first_tok = lowered.trim_end_matches("!important");
+    match first_tok {
+        "left" | "-webkit-left" | "-moz-left" => Some(CssAlignValue::Left),
+        "center" | "-webkit-center" | "-moz-center" => Some(CssAlignValue::Center),
+        "right" | "-webkit-right" | "-moz-right" => Some(CssAlignValue::Right),
+        "end" => Some(CssAlignValue::End),
+        "justify" | "justify-all" | "start" | "initial" | "unset" => Some(CssAlignValue::Justify),
+        "inherit" => Some(CssAlignValue::Inherit),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_inline_style_text_align(style: &str) -> Option<CssAlignValue> {
+    let stripped = strip_css_comments(style);
+    let mut found = None;
+    for decl in stripped.split(';') {
+        if let Some((prop, val)) = decl.split_once(':')
+            && prop.trim().eq_ignore_ascii_case("text-align")
+            && let Some(parsed) = parse_css_align_value(val)
+        {
+            found = Some(parsed);
+        }
+    }
+    found
+}
+
+/// Extracts simple `.class` and `tag.class` `text-align` rules from top-level CSS rules.
+/// Skips `@`-rules (`@media`, `@page`, `@font-face`), descendant/pseudo selectors, and global
+/// tag-only selectors (`body`, `p`) so book-wide boilerplate never overrides Quire's layout.
+pub(crate) fn parse_css_align_rules(css: &str, out: &mut CssAlignRules) {
+    let stripped = strip_css_comments(css);
+    let bytes = stripped.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let sel_start = i;
+        let mut quote: Option<u8> = None;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if b == q {
+                    quote = None;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'"' || b == b'\'' {
+                quote = Some(b);
+                i += 1;
+                continue;
+            }
+            if b == b'{' || b == b';' {
+                break;
+            }
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b';' {
+            // Top-level @import / @charset / @namespace statement.
+            i += 1;
+            continue;
+        }
+        let selector_list = stripped[sel_start..i].trim();
+        // Advance through the matching `{ ... }` block tracking nested braces and quoted strings.
+        i += 1;
+        let body_start = i;
+        let mut depth = 1usize;
+        let mut body_quote: Option<u8> = None;
+        while i < bytes.len() && depth > 0 {
+            let b = bytes[i];
+            if let Some(q) = body_quote {
+                if b == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if b == q {
+                    body_quote = None;
+                }
+                i += 1;
+                continue;
+            }
+            match b {
+                b'"' | b'\'' => body_quote = Some(b),
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                _ => {}
+            }
+            i += 1;
+        }
+        if depth != 0 || selector_list.starts_with('@') {
+            continue;
+        }
+        let body_end = i - 1;
+        let body = &stripped[body_start..body_end];
+        let Some(align_val) = parse_inline_style_text_align(body) else {
+            continue;
+        };
+
+        for raw_sel in selector_list.split(',') {
+            let sel = raw_sel.trim();
+            if sel.is_empty()
+                || sel.bytes().any(|b| {
+                    b.is_ascii_whitespace()
+                        || matches!(b, b'>' | b'+' | b'~' | b':' | b'[' | b'#' | b'*')
+                })
+            {
+                continue;
+            }
+            if let Some(cls) = sel.strip_prefix('.') {
+                if !cls.is_empty() && !cls.contains('.') {
+                    out.insert_class(cls.to_ascii_lowercase(), align_val);
+                }
+            } else if let Some((tag, cls)) = sel.split_once('.')
+                && !tag.is_empty()
+                && !cls.is_empty()
+                && !cls.contains('.')
+                && tag.bytes().all(|b| b.is_ascii_alphanumeric())
+            {
+                out.insert_tag_class(
+                    tag.to_ascii_lowercase(),
+                    cls.to_ascii_lowercase(),
+                    align_val,
+                );
+            }
+        }
+    }
 }
 
 pub(crate) fn css_declares_vertical_rl(css: &str) -> bool {

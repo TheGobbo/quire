@@ -6,6 +6,7 @@ import type {
   BootProgress,
   ChapterPreview,
   ChapterView,
+  EditBlockOptions,
   EditBlockResult,
   FontRegisterResult,
   ImageDiagnostic,
@@ -24,6 +25,7 @@ import type {
   RuntimeInfo,
   SmartTypographyOptions,
   StructureReport,
+  TextFormat,
   TypographyCleanReport,
   TypographyPatch,
   VolumeSettingsView,
@@ -74,6 +76,11 @@ export interface PendingTypography {
 export interface PendingImposition {
   patch: ImpositionPatch;
   snapshot: VolumeSettingsView | null;
+}
+
+export interface TextDraft {
+  value: string;
+  format: TextFormat;
 }
 
 export interface StudioState {
@@ -200,14 +207,20 @@ export interface StudioState {
   /** True when the open project has uncommitted text drafts or edits since load or last save. */
   hasUnsavedChanges: boolean;
   /** Uncommitted block-editor drafts keyed by `${nodeId}:${blockIndex}` so view switches never lose work. */
-  textDrafts: Record<string, string>;
+  textDrafts: Record<string, TextDraft>;
+  /** Chapter-wide default editing format for newly opened blocks in Text view (`plain` or `markup`). */
+  textEditFormat: TextFormat;
+  /** Inline validation errors keyed by `${nodeId}:${blockIndex}` (e.g. invalid canonical markup). */
+  textBlockErrors: Record<string, string>;
 }
 
 export interface StudioActions {
   setMemoryProfile: (profile: MemoryProfile) => void;
   setMaxCompilePagesOverride: (maxPages: number | null) => Promise<void>;
   setShowPrintGuides: (show: boolean) => void;
-  setTextDraft: (key: string, value: string | null) => void;
+  setTextDraft: (key: string, draft: TextDraft | string | null) => void;
+  setTextEditFormat: (format: TextFormat) => void;
+  clearTextBlockError: (key: string) => void;
   setTextScrollTop: (projectGen: number, nodeId: number, scrollTop: number) => void;
   setTextReadingBlock: (
     projectGen: number,
@@ -325,7 +338,11 @@ export interface StudioActions {
   downloadReadingPdf: () => Promise<void>;
   downloadCalibrationSheet: () => Promise<void>;
 
-  editBlock: (nodeId: number, blockIndex: number, text: string) => Promise<EditBlockResult | null>;
+  editBlock: (
+    nodeId: number,
+    blockIndex: number,
+    patch: string | EditBlockOptions,
+  ) => Promise<EditBlockResult | null>;
   deleteBlock: (nodeId: number, blockIndex: number) => Promise<void>;
   deleteBlocks: (nodeId: number, indices: number[]) => Promise<void>;
   replaceText: (opts: ReplaceTextOptions) => Promise<ReplaceReport | null>;

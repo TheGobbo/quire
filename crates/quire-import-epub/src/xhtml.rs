@@ -12,10 +12,15 @@ use quire_core::importer::postprocess::{
     collapse_inline_ws, collapse_ws, is_text_scene_break, looks_like_section_heading,
     normalize_inlines, strip_leading_list_bullet,
 };
-use quire_core::model::{AssetId, Block, Inline, SourceWritingMode, TextDirection, Work};
+use quire_core::model::{
+    AssetId, Block, Inline, SourceWritingMode, TextAlign, TextDirection, Work,
+};
 
 use crate::budget::{ImportContentBudget, count_inline_nodes, count_inline_words};
-use crate::opf::{attr_value, css_declares_vertical_rl, inspect_writing_mode_meta, local_name};
+use crate::opf::{
+    CssAlignRules, CssAlignValue, attr_value, css_declares_vertical_rl, inspect_writing_mode_meta,
+    local_name, parse_css_align_rules, parse_css_align_value, parse_inline_style_text_align,
+};
 use crate::zip_io::{
     MAX_EPUB_ENTRY_BYTES, ZipBudget, ZipIndex, file_stem, guess_mime, percent_decode,
     read_zip_into, resolve_path,
@@ -28,12 +33,147 @@ pub(crate) struct XhtmlDocMeta {
     pub(crate) has_vertical_style: bool,
 }
 
+/// Tracks whether an emitted block's alignment came from a CSS class rule (so dominant body-class
+/// boilerplate can be suppressed book-wide without discarding explicit inline/HTML overrides).
+#[derive(Debug, Clone)]
+pub(crate) enum BlockAlignOrigin {
+    None,
+    CssClass(String),
+    Quote(Vec<Option<String>>),
+}
+
 pub(crate) struct ParsedSection {
     pub(crate) title: String,
     pub(crate) blocks: Vec<Block>,
+    pub(crate) align_origins: Vec<BlockAlignOrigin>,
     pub(crate) is_continuation: bool,
     pub(crate) is_lightbox_wrapper: bool,
     pub(crate) used_html_title_fallback: bool,
+}
+
+#[derive(Debug, Clone)]
+struct AlignSource {
+    align: TextAlign,
+    css_class: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+enum AlignEntry {
+    Inherit,
+    Clear,
+    Set(AlignSource),
+}
+
+fn css_align_to_entry(
+    val: CssAlignValue,
+    is_rtl: bool,
+    is_doc_root: bool,
+    start_edge: TextAlign,
+    css_class: Option<String>,
+) -> AlignEntry {
+    match val {
+        CssAlignValue::Inherit => AlignEntry::Inherit,
+        CssAlignValue::Justify => AlignEntry::Clear,
+        CssAlignValue::Left | CssAlignValue::Center | CssAlignValue::Right | CssAlignValue::End => {
+            let align = match val {
+                CssAlignValue::Left => TextAlign::Left,
+                CssAlignValue::Center => TextAlign::Center,
+                CssAlignValue::Right => TextAlign::Right,
+                CssAlignValue::End => {
+                    if is_rtl {
+                        TextAlign::Left
+                    } else {
+                        TextAlign::Right
+                    }
+                }
+                CssAlignValue::Justify | CssAlignValue::Inherit => unreachable!(),
+            };
+            if is_doc_root && align == start_edge {
+                AlignEntry::Inherit
+            } else {
+                AlignEntry::Set(AlignSource { align, css_class })
+            }
+        }
+    }
+}
+
+fn resolve_element_align(
+    tag: &str,
+    e: &BytesStart<'_>,
+    css_rules: &CssAlignRules,
+    is_rtl: bool,
+) -> AlignEntry {
+    let is_doc_root = matches!(tag, "html" | "body");
+    let start_edge = if is_rtl {
+        TextAlign::Right
+    } else {
+        TextAlign::Left
+    };
+
+    // 1. Explicit inline style="text-align: ..."
+    if let Some(style) = attr_value(e, "style")
+        && let Some(val) = parse_inline_style_text_align(&style)
+    {
+        return css_align_to_entry(val, is_rtl, is_doc_root, start_edge, None);
+    }
+
+    // 2. Legacy HTML align="..." attribute
+    if let Some(raw_align) = attr_value(e, "align")
+        && let Some(val) = parse_css_align_value(&raw_align)
+    {
+        return css_align_to_entry(val, is_rtl, is_doc_root, start_edge, None);
+    }
+
+    // 3. Legacy <center> element
+    if tag == "center" {
+        return AlignEntry::Set(AlignSource {
+            align: TextAlign::Center,
+            css_class: None,
+        });
+    }
+
+    // 4. CSS class rules (`tag.class` outranks `.class`; stylesheet cascade order breaks ties).
+    if let Some(class_attr) = attr_value(e, "class") {
+        let mut best_tag_cls: Option<(u32, CssAlignValue, String)> = None;
+        let mut best_cls: Option<(u32, CssAlignValue, String)> = None;
+        for raw_cls in class_attr.split_whitespace() {
+            let cls = raw_cls.to_ascii_lowercase();
+            if let Some(&(order, val)) = css_rules.tag_classes.get(&(tag.to_string(), cls.clone()))
+                && best_tag_cls.as_ref().is_none_or(|(o, _, _)| order >= *o)
+            {
+                best_tag_cls = Some((order, val, format!("{tag}.{cls}")));
+            }
+            if let Some(&(order, val)) = css_rules.classes.get(&cls)
+                && best_cls.as_ref().is_none_or(|(o, _, _)| order >= *o)
+            {
+                best_cls = Some((order, val, format!(".{cls}")));
+            }
+        }
+        if let Some((_, val, key)) = best_tag_cls.or(best_cls) {
+            return css_align_to_entry(val, is_rtl, is_doc_root, start_edge, Some(key));
+        }
+    }
+
+    AlignEntry::Inherit
+}
+
+fn current_align(stack: &[(String, AlignEntry)]) -> Option<AlignSource> {
+    for (_, entry) in stack.iter().rev() {
+        match entry {
+            AlignEntry::Inherit => continue,
+            AlignEntry::Clear => return None,
+            AlignEntry::Set(src) => return Some(src.clone()),
+        }
+    }
+    None
+}
+
+fn sync_origins(blocks: &[Block], origins: &mut Vec<BlockAlignOrigin>) {
+    if origins.len() < blocks.len() {
+        origins.resize(blocks.len(), BlockAlignOrigin::None);
+    } else if origins.len() > blocks.len() {
+        origins.truncate(blocks.len());
+    }
 }
 
 pub(crate) fn upgrade_lightbox_thumbnails(
@@ -375,7 +515,11 @@ struct FigureCaption {
 }
 
 /// Moves a closed figure's caption paragraphs into its single uncaptioned image.
-fn attach_figure_caption(blocks: &mut Vec<Block>, figure: &FigureState) {
+fn attach_figure_caption(
+    blocks: &mut Vec<Block>,
+    origins: &mut Vec<BlockAlignOrigin>,
+    figure: &FigureState,
+) {
     let Some(FigureCaption {
         first_block: cap_start,
         end_block: Some(cap_end),
@@ -390,7 +534,7 @@ fn attach_figure_caption(blocks: &mut Vec<Block>, figure: &FigureState) {
     let caption_blocks = &blocks[cap_start..cap_end];
     if !caption_blocks
         .iter()
-        .all(|b| matches!(b, Block::Paragraph(_)))
+        .all(|b| matches!(b, Block::Paragraph { .. }))
     {
         return;
     }
@@ -419,7 +563,9 @@ fn attach_figure_caption(blocks: &mut Vec<Block>, figure: &FigureState) {
         && caption.is_none()
     {
         *caption = Some(text);
+        sync_origins(blocks, origins);
         blocks.drain(cap_start..cap_end);
+        origins.drain(cap_start..cap_end);
     }
 }
 
@@ -476,6 +622,29 @@ fn is_hidden_element(e: &BytesStart<'_>) -> bool {
     false
 }
 
+fn is_align_container_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "body"
+            | "div"
+            | "section"
+            | "article"
+            | "aside"
+            | "header"
+            | "footer"
+            | "main"
+            | "blockquote"
+            | "center"
+            | "p"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     xhtml: &str,
@@ -484,6 +653,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     default_title: &str,
     fragment_splits: Option<&HashMap<&str, &str>>,
     allow_leading_continuation: bool,
+    manifest_css_rules: &CssAlignRules,
+    book_is_rtl: bool,
     archive: &mut ZipArchive<R>,
     zip_index: &ZipIndex,
     budget: &mut ZipBudget,
@@ -498,6 +669,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     let footnote_defs = collect_footnote_defs(xhtml, content_budget)?;
     let mut referenced_footnotes: HashSet<String> = HashSet::new();
     let mut doc_meta = XhtmlDocMeta::default();
+    let mut local_css_rules: Option<CssAlignRules> = None;
 
     let mut reader = Reader::from_str(xhtml);
     reader.config_mut().check_end_names = false;
@@ -514,12 +686,15 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     let mut cur_is_continuation = allow_leading_continuation;
     let mut matched_any_fragment = false;
     let mut cur_blocks: Vec<Block> = Vec::new();
+    let mut cur_origins: Vec<BlockAlignOrigin> = Vec::new();
     let mut html_title = String::new();
     let mut is_cover_page = source_path.to_ascii_lowercase().contains("cover");
     let mut is_lightbox_wrapper = source_path.to_ascii_lowercase().contains(".wrap-");
 
     let mut in_head = false;
     let mut in_title = false;
+    let mut in_head_style = false;
+    let mut head_style_buf = String::new();
     let mut skip_depth: usize = 0;
     let mut footnote_aside_depth: usize = 0;
     let mut noteref_depth: usize = 0;
@@ -531,7 +706,9 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     let mut link_depth: usize = 0;
     let mut in_blockquote = false;
     let mut quote_blocks: Vec<Block> = Vec::new();
+    let mut quote_origins: Vec<Option<String>> = Vec::new();
     let mut figure: Option<FigureState> = None;
+    let mut align_stack: Vec<(String, AlignEntry)> = Vec::new();
 
     let mut in_list: Option<bool> = None;
     let mut list_items: Vec<Vec<Inline>> = Vec::new();
@@ -548,6 +725,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
 
     let mut active_heading: Option<u8> = None;
     let mut active_para = false;
+    let mut explicit_para = false;
+    let mut active_block_align: Option<AlignSource> = None;
     let mut inlines: Vec<Inline> = Vec::new();
     let mut em_depth: usize = 0;
     let mut strong_depth: usize = 0;
@@ -570,28 +749,42 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
 
     let flush_text_block = |active_heading: &mut Option<u8>,
                             active_para: &mut bool,
+                            explicit_para: &mut bool,
+                            active_block_align: &mut Option<AlignSource>,
                             inlines: &mut Vec<Inline>,
                             in_blockquote: bool,
                             quote_blocks: &mut Vec<Block>,
+                            quote_origins: &mut Vec<Option<String>>,
                             cur_blocks: &mut Vec<Block>,
+                            cur_origins: &mut Vec<BlockAlignOrigin>,
                             content_budget: &mut ImportContentBudget|
      -> Result<(), ImportError> {
-        let target = if in_blockquote {
-            quote_blocks
-        } else {
-            cur_blocks
-        };
+        let align_src = active_block_align.take();
+        let align = align_src.as_ref().map(|s| s.align);
+        let css_cls = align_src.and_then(|s| s.css_class);
         if let Some(level) = active_heading.take() {
+            *explicit_para = false;
             let cleaned = normalize_inlines(std::mem::take(inlines));
             if !cleaned.is_empty() {
                 content_budget.add_blocks(1)?;
-                target.push(Block::Heading {
+                let blk = Block::Heading {
                     level,
                     content: cleaned,
-                });
+                    align,
+                };
+                if in_blockquote {
+                    quote_blocks.push(blk);
+                    quote_origins.push(css_cls);
+                } else {
+                    sync_origins(cur_blocks, cur_origins);
+                    cur_blocks.push(blk);
+                    cur_origins
+                        .push(css_cls.map_or(BlockAlignOrigin::None, BlockAlignOrigin::CssClass));
+                }
             }
         } else if *active_para {
             *active_para = false;
+            *explicit_para = false;
             let cleaned = normalize_inlines(std::mem::take(inlines));
             if !cleaned.is_empty() {
                 content_budget.add_blocks(1)?;
@@ -599,13 +792,24 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                 for i in &cleaned {
                     i.plain_text(&mut plain);
                 }
-                if is_text_scene_break(&plain) {
-                    target.push(Block::SceneBreak);
+                let (blk, origin_cls) = if is_text_scene_break(&plain) {
+                    (Block::SceneBreak, None)
                 } else {
-                    target.push(Block::Paragraph(cleaned));
+                    (Block::aligned_paragraph(cleaned, align), css_cls)
+                };
+                if in_blockquote {
+                    quote_blocks.push(blk);
+                    quote_origins.push(origin_cls);
+                } else {
+                    sync_origins(cur_blocks, cur_origins);
+                    cur_blocks.push(blk);
+                    cur_origins.push(
+                        origin_cls.map_or(BlockAlignOrigin::None, BlockAlignOrigin::CssClass),
+                    );
                 }
             }
         } else {
+            *explicit_para = false;
             inlines.clear();
         }
         Ok(())
@@ -617,7 +821,9 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                       list_items: &mut Vec<Vec<Inline>>,
                       in_blockquote: bool,
                       quote_blocks: &mut Vec<Block>,
+                      quote_origins: &mut Vec<Option<String>>,
                       cur_blocks: &mut Vec<Block>,
+                      cur_origins: &mut Vec<BlockAlignOrigin>,
                       content_budget: &mut ImportContentBudget|
      -> Result<(), ImportError> {
         if *in_list_item {
@@ -632,12 +838,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
             let items = std::mem::take(list_items);
             if !items.is_empty() {
                 content_budget.add_blocks(1)?;
-                let target = if in_blockquote {
-                    quote_blocks
+                if in_blockquote {
+                    quote_blocks.push(Block::List { ordered, items });
+                    quote_origins.push(None);
                 } else {
-                    cur_blocks
-                };
-                target.push(Block::List { ordered, items });
+                    sync_origins(cur_blocks, cur_origins);
+                    cur_blocks.push(Block::List { ordered, items });
+                    cur_origins.push(BlockAlignOrigin::None);
+                }
             }
         }
         Ok(())
@@ -657,6 +865,11 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                 }
                 if tag == "title" && in_head {
                     in_title = true;
+                    continue;
+                }
+                if tag == "style" && in_head {
+                    in_head_style = true;
+                    head_style_buf.clear();
                     continue;
                 }
                 if in_head {
@@ -727,10 +940,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     flush_text_block(
                         &mut active_heading,
                         &mut active_para,
+                        &mut explicit_para,
+                        &mut active_block_align,
                         &mut inlines,
                         in_blockquote,
                         &mut quote_blocks,
+                        &mut quote_origins,
                         &mut cur_blocks,
+                        &mut cur_origins,
                         content_budget,
                     )?;
                     flush_list(
@@ -740,10 +957,13 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         &mut list_items,
                         in_blockquote,
                         &mut quote_blocks,
+                        &mut quote_origins,
                         &mut cur_blocks,
+                        &mut cur_origins,
                         content_budget,
                     )?;
                     if !cur_blocks.is_empty() {
+                        sync_origins(&cur_blocks, &mut cur_origins);
                         let flushed_title = if cur_title.is_empty() && !cur_is_continuation {
                             collapse_ws(&html_title)
                         } else {
@@ -756,6 +976,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             ParsedSection {
                                 title: flushed_title,
                                 blocks: std::mem::take(&mut cur_blocks),
+                                align_origins: std::mem::take(&mut cur_origins),
                                 is_continuation: cur_is_continuation,
                                 is_lightbox_wrapper: false,
                                 used_html_title_fallback: false,
@@ -778,10 +999,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     flush_text_block(
                         &mut active_heading,
                         &mut active_para,
+                        &mut explicit_para,
+                        &mut active_block_align,
                         &mut inlines,
                         in_blockquote,
                         &mut quote_blocks,
+                        &mut quote_origins,
                         &mut cur_blocks,
+                        &mut cur_origins,
                         content_budget,
                     )?;
                     flush_list(
@@ -791,7 +1016,9 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         &mut list_items,
                         in_blockquote,
                         &mut quote_blocks,
+                        &mut quote_origins,
                         &mut cur_blocks,
+                        &mut cur_origins,
                         content_budget,
                     )?;
                     if !cur_blocks.is_empty() {
@@ -807,6 +1034,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                     )
                                 }));
                         if !is_leading_opener {
+                            sync_origins(&cur_blocks, &mut cur_origins);
                             push_section(
                                 &mut sections,
                                 &mut pending_nodes,
@@ -814,6 +1042,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                 ParsedSection {
                                     title: std::mem::take(&mut cur_title),
                                     blocks: std::mem::take(&mut cur_blocks),
+                                    align_origins: std::mem::take(&mut cur_origins),
                                     is_continuation: cur_is_continuation,
                                     is_lightbox_wrapper: false,
                                     used_html_title_fallback: false,
@@ -837,10 +1066,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             flush_text_block(
                                 &mut active_heading,
                                 &mut active_para,
+                                &mut explicit_para,
+                                &mut active_block_align,
                                 &mut inlines,
                                 in_blockquote,
                                 &mut quote_blocks,
+                                &mut quote_origins,
                                 &mut cur_blocks,
+                                &mut cur_origins,
                                 content_budget,
                             )?;
                             fig.caption = Some(FigureCaption {
@@ -859,10 +1092,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     flush_text_block(
                         &mut active_heading,
                         &mut active_para,
+                        &mut explicit_para,
+                        &mut active_block_align,
                         &mut inlines,
                         in_blockquote,
                         &mut quote_blocks,
+                        &mut quote_origins,
                         &mut cur_blocks,
+                        &mut cur_origins,
                         content_budget,
                     )?;
                     figure = Some(FigureState {
@@ -871,6 +1108,94 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         first_block: cur_blocks.len(),
                         caption: None,
                     });
+                }
+
+                let eff_is_rtl = doc_meta.dir == Some(TextDirection::Rtl)
+                    || (doc_meta.dir.is_none()
+                        && (doc_meta
+                            .lang
+                            .as_deref()
+                            .is_some_and(quire_core::model::is_rtl_language)
+                            || book_is_rtl));
+                let active_css = local_css_rules.as_ref().unwrap_or(manifest_css_rules);
+                let align_entry = if is_align_container_tag(&tag) && !is_void {
+                    Some(resolve_element_align(&tag, &e, active_css, eff_is_rtl))
+                } else {
+                    None
+                };
+
+                // Pop dangling alignment entries when lenient HTML implicitly closes an open `<p>`
+                // or `<h1..h6>` upon entering another block element (`active_block_align` already
+                // captured the flushing block's alignment).
+                if table_depth == 0
+                    && !in_list_item
+                    && matches!(
+                        tag.as_str(),
+                        "p" | "h1"
+                            | "h2"
+                            | "h3"
+                            | "h4"
+                            | "h5"
+                            | "h6"
+                            | "div"
+                            | "section"
+                            | "article"
+                            | "aside"
+                            | "header"
+                            | "footer"
+                            | "main"
+                            | "center"
+                            | "blockquote"
+                            | "table"
+                            | "ol"
+                            | "ul"
+                            | "hr"
+                    )
+                {
+                    if explicit_para
+                        && let Some(pos) = align_stack.iter().rposition(|(t, _)| t == "p")
+                    {
+                        align_stack.remove(pos);
+                    }
+                    if let Some(lvl) = active_heading {
+                        let htag = format!("h{lvl}");
+                        if let Some(pos) = align_stack.iter().rposition(|(t, _)| t == &htag) {
+                            align_stack.remove(pos);
+                        }
+                    }
+                }
+
+                // Flush implicit bare text before entering a new alignment container (e.g. <div> or <center>).
+                if align_entry.is_some()
+                    && table_depth == 0
+                    && !in_list_item
+                    && active_para
+                    && !explicit_para
+                    && matches!(
+                        tag.as_str(),
+                        "div"
+                            | "section"
+                            | "article"
+                            | "aside"
+                            | "header"
+                            | "footer"
+                            | "main"
+                            | "center"
+                    )
+                {
+                    flush_text_block(
+                        &mut active_heading,
+                        &mut active_para,
+                        &mut explicit_para,
+                        &mut active_block_align,
+                        &mut inlines,
+                        in_blockquote,
+                        &mut quote_blocks,
+                        &mut quote_origins,
+                        &mut cur_blocks,
+                        &mut cur_origins,
+                        content_budget,
+                    )?;
                 }
 
                 match tag.as_str() {
@@ -895,6 +1220,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                 } else {
                                     if !active_para && active_heading.is_none() {
                                         active_para = true;
+                                        explicit_para = false;
+                                        active_block_align = current_align(&align_stack);
                                     }
                                     &mut inlines
                                 };
@@ -918,10 +1245,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             flush_text_block(
                                 &mut active_heading,
                                 &mut active_para,
+                                &mut explicit_para,
+                                &mut active_block_align,
                                 &mut inlines,
                                 in_blockquote,
                                 &mut quote_blocks,
+                                &mut quote_origins,
                                 &mut cur_blocks,
+                                &mut cur_origins,
                                 content_budget,
                             )?;
                             flush_list(
@@ -931,7 +1262,9 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                 &mut list_items,
                                 in_blockquote,
                                 &mut quote_blocks,
+                                &mut quote_origins,
                                 &mut cur_blocks,
+                                &mut cur_origins,
                                 content_budget,
                             )?;
                             table_headers.clear();
@@ -960,10 +1293,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
+                            &mut explicit_para,
+                            &mut active_block_align,
                             &mut inlines,
                             in_blockquote,
                             &mut quote_blocks,
+                            &mut quote_origins,
                             &mut cur_blocks,
+                            &mut cur_origins,
                             content_budget,
                         )?;
                         flush_list(
@@ -973,7 +1310,9 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             &mut list_items,
                             in_blockquote,
                             &mut quote_blocks,
+                            &mut quote_origins,
                             &mut cur_blocks,
+                            &mut cur_origins,
                             content_budget,
                         )?;
                         in_list = Some(tag == "ol");
@@ -994,13 +1333,19 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             flush_text_block(
                                 &mut active_heading,
                                 &mut active_para,
+                                &mut explicit_para,
+                                &mut active_block_align,
                                 &mut inlines,
                                 in_blockquote,
                                 &mut quote_blocks,
+                                &mut quote_origins,
                                 &mut cur_blocks,
+                                &mut cur_origins,
                                 content_budget,
                             )?;
                             active_para = true;
+                            explicit_para = true;
+                            active_block_align = current_align(&align_stack);
                         }
                     }
                     "p" if table_depth == 0 => {
@@ -1008,23 +1353,37 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             flush_text_block(
                                 &mut active_heading,
                                 &mut active_para,
+                                &mut explicit_para,
+                                &mut active_block_align,
                                 &mut inlines,
                                 in_blockquote,
                                 &mut quote_blocks,
+                                &mut quote_origins,
                                 &mut cur_blocks,
+                                &mut cur_origins,
                                 content_budget,
                             )?;
+                            if let Some(entry) = align_entry.clone() {
+                                align_stack.push((tag.clone(), entry));
+                            }
                             active_para = true;
+                            explicit_para = true;
+                            active_block_align = current_align(&align_stack);
+                            continue;
                         }
                     }
                     "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if table_depth == 0 => {
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
+                            &mut explicit_para,
+                            &mut active_block_align,
                             &mut inlines,
                             in_blockquote,
                             &mut quote_blocks,
+                            &mut quote_origins,
                             &mut cur_blocks,
+                            &mut cur_origins,
                             content_budget,
                         )?;
                         flush_list(
@@ -1034,20 +1393,31 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             &mut list_items,
                             in_blockquote,
                             &mut quote_blocks,
+                            &mut quote_origins,
                             &mut cur_blocks,
+                            &mut cur_origins,
                             content_budget,
                         )?;
+                        if let Some(entry) = align_entry.clone() {
+                            align_stack.push((tag.clone(), entry));
+                        }
                         let lvl = tag.as_bytes()[1].saturating_sub(b'0').clamp(1, 6);
                         active_heading = Some(lvl);
+                        active_block_align = current_align(&align_stack);
+                        continue;
                     }
                     "blockquote" if table_depth == 0 => {
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
+                            &mut explicit_para,
+                            &mut active_block_align,
                             &mut inlines,
                             in_blockquote,
                             &mut quote_blocks,
+                            &mut quote_origins,
                             &mut cur_blocks,
+                            &mut cur_origins,
                             content_budget,
                         )?;
                         flush_list(
@@ -1057,7 +1427,9 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             &mut list_items,
                             in_blockquote,
                             &mut quote_blocks,
+                            &mut quote_origins,
                             &mut cur_blocks,
+                            &mut cur_origins,
                             content_budget,
                         )?;
                         in_blockquote = true;
@@ -1074,6 +1446,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             && active_heading.is_none()
                         {
                             active_para = true;
+                            explicit_para = false;
+                            active_block_align = current_align(&align_stack);
                         }
                         ruby.start();
                     }
@@ -1090,6 +1464,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                     && active_heading.is_none()
                                 {
                                     active_para = true;
+                                    explicit_para = false;
+                                    active_block_align = current_align(&align_stack);
                                 }
                                 ruby.start_span();
                             }
@@ -1102,10 +1478,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
+                            &mut explicit_para,
+                            &mut active_block_align,
                             &mut inlines,
                             in_blockquote,
                             &mut quote_blocks,
+                            &mut quote_origins,
                             &mut cur_blocks,
+                            &mut cur_origins,
                             content_budget,
                         )?;
                         flush_list(
@@ -1115,11 +1495,15 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             &mut list_items,
                             in_blockquote,
                             &mut quote_blocks,
+                            &mut quote_origins,
                             &mut cur_blocks,
+                            &mut cur_origins,
                             content_budget,
                         )?;
                         content_budget.add_blocks(1)?;
+                        sync_origins(&cur_blocks, &mut cur_origins);
                         cur_blocks.push(Block::SceneBreak);
+                        cur_origins.push(BlockAlignOrigin::None);
                     }
                     "br" => {
                         if in_cell {
@@ -1157,8 +1541,13 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             import_warnings,
                             &mut cur_blocks,
                         )?;
+                        sync_origins(&cur_blocks, &mut cur_origins);
                     }
                     _ => {}
+                }
+
+                if let Some(entry) = align_entry {
+                    align_stack.push((tag, entry));
                 }
             }
             Ok(Event::Empty(e)) => {
@@ -1187,10 +1576,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     flush_text_block(
                         &mut active_heading,
                         &mut active_para,
+                        &mut explicit_para,
+                        &mut active_block_align,
                         &mut inlines,
                         in_blockquote,
                         &mut quote_blocks,
+                        &mut quote_origins,
                         &mut cur_blocks,
+                        &mut cur_origins,
                         content_budget,
                     )?;
                     flush_list(
@@ -1200,7 +1593,9 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         &mut list_items,
                         in_blockquote,
                         &mut quote_blocks,
+                        &mut quote_origins,
                         &mut cur_blocks,
+                        &mut cur_origins,
                         content_budget,
                     )?;
                     if !cur_blocks.is_empty() {
@@ -1216,6 +1611,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                     )
                                 }));
                         if !is_leading_opener {
+                            sync_origins(&cur_blocks, &mut cur_origins);
                             push_section(
                                 &mut sections,
                                 &mut pending_nodes,
@@ -1223,6 +1619,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                 ParsedSection {
                                     title: std::mem::take(&mut cur_title),
                                     blocks: std::mem::take(&mut cur_blocks),
+                                    align_origins: std::mem::take(&mut cur_origins),
                                     is_continuation: cur_is_continuation,
                                     is_lightbox_wrapper: false,
                                     used_html_title_fallback: false,
@@ -1252,10 +1649,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
+                            &mut explicit_para,
+                            &mut active_block_align,
                             &mut inlines,
                             in_blockquote,
                             &mut quote_blocks,
+                            &mut quote_origins,
                             &mut cur_blocks,
+                            &mut cur_origins,
                             content_budget,
                         )?;
                         flush_list(
@@ -1265,11 +1666,15 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             &mut list_items,
                             in_blockquote,
                             &mut quote_blocks,
+                            &mut quote_origins,
                             &mut cur_blocks,
+                            &mut cur_origins,
                             content_budget,
                         )?;
                         content_budget.add_blocks(1)?;
+                        sync_origins(&cur_blocks, &mut cur_origins);
                         cur_blocks.push(Block::SceneBreak);
+                        cur_origins.push(BlockAlignOrigin::None);
                     }
                     "img" | "image" => {
                         if attr_value(&e, "class")
@@ -1295,13 +1700,23 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             import_warnings,
                             &mut cur_blocks,
                         )?;
+                        sync_origins(&cur_blocks, &mut cur_origins);
                     }
                     _ => {}
                 }
             }
+            Ok(Event::CData(e)) if in_head_style => {
+                if head_style_buf.len() < 256 * 1024 {
+                    head_style_buf.push_str(e.as_ref());
+                }
+            }
             Ok(Event::Text(e)) => {
                 let txt = e.as_ref();
-                if in_title {
+                if in_head_style {
+                    if head_style_buf.len() < 256 * 1024 {
+                        head_style_buf.push_str(txt);
+                    }
+                } else if in_title {
                     html_title.push_str(txt);
                 } else if !in_head
                     && skip_depth == 0
@@ -1333,6 +1748,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     } else if table_depth == 0 {
                         if !active_para && active_heading.is_none() && !txt.trim().is_empty() {
                             active_para = true;
+                            explicit_para = false;
+                            active_block_align = current_align(&align_stack);
                         }
                         if active_para || active_heading.is_some() {
                             push_styled_text(
@@ -1351,7 +1768,11 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
             Ok(Event::GeneralRef(e)) => {
                 let mut decoded = String::new();
                 push_entity_ref(e.as_ref(), &mut decoded);
-                if in_title {
+                if in_head_style {
+                    if head_style_buf.len() < 256 * 1024 {
+                        head_style_buf.push_str(&decoded);
+                    }
+                } else if in_title {
                     html_title.push_str(&decoded);
                 } else if !in_head
                     && skip_depth == 0
@@ -1380,16 +1801,23 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             sub_depth,
                             content_budget,
                         )?;
-                    } else if table_depth == 0 && (active_para || active_heading.is_some()) {
-                        push_styled_text(
-                            &mut inlines,
-                            &decoded,
-                            em_depth,
-                            strong_depth,
-                            sup_depth,
-                            sub_depth,
-                            content_budget,
-                        )?;
+                    } else if table_depth == 0 {
+                        if !active_para && active_heading.is_none() && !decoded.trim().is_empty() {
+                            active_para = true;
+                            explicit_para = false;
+                            active_block_align = current_align(&align_stack);
+                        }
+                        if active_para || active_heading.is_some() {
+                            push_styled_text(
+                                &mut inlines,
+                                &decoded,
+                                em_depth,
+                                strong_depth,
+                                sup_depth,
+                                sub_depth,
+                                content_budget,
+                            )?;
+                        }
                     }
                 }
             }
@@ -1400,10 +1828,24 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                 }
                 if tag == "head" {
                     in_head = false;
+                    in_head_style = false;
                     continue;
                 }
                 if tag == "title" {
                     in_title = false;
+                    continue;
+                }
+                if tag == "style" && in_head_style {
+                    in_head_style = false;
+                    if !head_style_buf.trim().is_empty() {
+                        if css_declares_vertical_rl(&head_style_buf) {
+                            doc_meta.has_vertical_style = true;
+                        }
+                        let rules =
+                            local_css_rules.get_or_insert_with(|| manifest_css_rules.clone());
+                        parse_css_align_rules(&head_style_buf, rules);
+                    }
+                    head_style_buf.clear();
                     continue;
                 }
                 if skip_depth > 0 {
@@ -1458,15 +1900,18 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         if table_depth == 1 && (!table_headers.is_empty() || !table_rows.is_empty())
                         {
                             content_budget.add_blocks(1)?;
-                            let target = if in_blockquote {
-                                &mut quote_blocks
-                            } else {
-                                &mut cur_blocks
-                            };
-                            target.push(Block::Table {
+                            let tbl = Block::Table {
                                 headers: std::mem::take(&mut table_headers),
                                 rows: std::mem::take(&mut table_rows),
-                            });
+                            };
+                            if in_blockquote {
+                                quote_blocks.push(tbl);
+                                quote_origins.push(None);
+                            } else {
+                                sync_origins(&cur_blocks, &mut cur_origins);
+                                cur_blocks.push(tbl);
+                                cur_origins.push(BlockAlignOrigin::None);
+                            }
                         }
                         table_depth = table_depth.saturating_sub(1);
                     }
@@ -1484,10 +1929,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             flush_text_block(
                                 &mut active_heading,
                                 &mut active_para,
+                                &mut explicit_para,
+                                &mut active_block_align,
                                 &mut inlines,
                                 in_blockquote,
                                 &mut quote_blocks,
+                                &mut quote_origins,
                                 &mut cur_blocks,
+                                &mut cur_origins,
                                 content_budget,
                             )?;
                         }
@@ -1500,7 +1949,9 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             &mut list_items,
                             in_blockquote,
                             &mut quote_blocks,
+                            &mut quote_origins,
                             &mut cur_blocks,
+                            &mut cur_origins,
                             content_budget,
                         )?;
                     }
@@ -1509,10 +1960,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             flush_text_block(
                                 &mut active_heading,
                                 &mut active_para,
+                                &mut explicit_para,
+                                &mut active_block_align,
                                 &mut inlines,
                                 in_blockquote,
                                 &mut quote_blocks,
+                                &mut quote_origins,
                                 &mut cur_blocks,
+                                &mut cur_origins,
                                 content_budget,
                             )?;
                         }
@@ -1521,10 +1976,32 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
+                            &mut explicit_para,
+                            &mut active_block_align,
                             &mut inlines,
                             in_blockquote,
                             &mut quote_blocks,
+                            &mut quote_origins,
                             &mut cur_blocks,
+                            &mut cur_origins,
+                            content_budget,
+                        )?;
+                    }
+                    "div" | "section" | "article" | "aside" | "header" | "footer" | "main"
+                    | "center"
+                        if table_depth == 0 && !in_list_item && active_para && !explicit_para =>
+                    {
+                        flush_text_block(
+                            &mut active_heading,
+                            &mut active_para,
+                            &mut explicit_para,
+                            &mut active_block_align,
+                            &mut inlines,
+                            in_blockquote,
+                            &mut quote_blocks,
+                            &mut quote_origins,
+                            &mut cur_blocks,
+                            &mut cur_origins,
                             content_budget,
                         )?;
                     }
@@ -1532,10 +2009,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
+                            &mut explicit_para,
+                            &mut active_block_align,
                             &mut inlines,
                             in_blockquote,
                             &mut quote_blocks,
+                            &mut quote_origins,
                             &mut cur_blocks,
+                            &mut cur_origins,
                             content_budget,
                         )?;
                         flush_list(
@@ -1545,13 +2026,20 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             &mut list_items,
                             in_blockquote,
                             &mut quote_blocks,
+                            &mut quote_origins,
                             &mut cur_blocks,
+                            &mut cur_origins,
                             content_budget,
                         )?;
                         in_blockquote = false;
                         if !quote_blocks.is_empty() {
                             content_budget.add_blocks(1)?;
+                            sync_origins(&cur_blocks, &mut cur_origins);
                             cur_blocks.push(Block::BlockQuote(std::mem::take(&mut quote_blocks)));
+                            cur_origins
+                                .push(BlockAlignOrigin::Quote(std::mem::take(&mut quote_origins)));
+                        } else {
+                            quote_origins.clear();
                         }
                     }
                     "rp" if ruby.active => ruby.in_rp = false,
@@ -1597,6 +2085,12 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     _ => {}
                 }
 
+                if is_align_container_tag(&tag)
+                    && let Some(pos) = align_stack.iter().rposition(|(t, _)| t == &tag)
+                {
+                    align_stack.truncate(pos);
+                }
+
                 if let Some(fig) = figure.as_mut() {
                     let closes_caption = fig
                         .caption
@@ -1606,10 +2100,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
+                            &mut explicit_para,
+                            &mut active_block_align,
                             &mut inlines,
                             in_blockquote,
                             &mut quote_blocks,
+                            &mut quote_origins,
                             &mut cur_blocks,
+                            &mut cur_origins,
                             content_budget,
                         )?;
                     }
@@ -1619,7 +2117,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     fig.depth -= 1;
                     if fig.depth == 0 {
                         if fig.section_count == sections.len() {
-                            attach_figure_caption(&mut cur_blocks, fig);
+                            attach_figure_caption(&mut cur_blocks, &mut cur_origins, fig);
                         }
                         figure = None;
                     }
@@ -1631,10 +2129,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         flush_text_block(
                             &mut active_heading,
                             &mut active_para,
+                            &mut explicit_para,
+                            &mut active_block_align,
                             &mut inlines,
                             in_blockquote,
                             &mut quote_blocks,
+                            &mut quote_origins,
                             &mut cur_blocks,
+                            &mut cur_origins,
                             content_budget,
                         )?;
                         flush_list(
@@ -1644,10 +2146,13 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             &mut list_items,
                             in_blockquote,
                             &mut quote_blocks,
+                            &mut quote_origins,
                             &mut cur_blocks,
+                            &mut cur_origins,
                             content_budget,
                         )?;
                         if !cur_blocks.is_empty() {
+                            sync_origins(&cur_blocks, &mut cur_origins);
                             push_section(
                                 &mut sections,
                                 &mut pending_nodes,
@@ -1655,6 +2160,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                                 ParsedSection {
                                     title: std::mem::take(&mut cur_title),
                                     blocks: std::mem::take(&mut cur_blocks),
+                                    align_origins: std::mem::take(&mut cur_origins),
                                     is_continuation: false,
                                     is_lightbox_wrapper: false,
                                     used_html_title_fallback: false,
@@ -1680,10 +2186,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     flush_text_block(
         &mut active_heading,
         &mut active_para,
+        &mut explicit_para,
+        &mut active_block_align,
         &mut inlines,
         in_blockquote,
         &mut quote_blocks,
+        &mut quote_origins,
         &mut cur_blocks,
+        &mut cur_origins,
         content_budget,
     )?;
     flush_list(
@@ -1693,7 +2203,9 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
         &mut list_items,
         in_blockquote,
         &mut quote_blocks,
+        &mut quote_origins,
         &mut cur_blocks,
+        &mut cur_origins,
         content_budget,
     )?;
 
@@ -1707,7 +2219,9 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
         unref.sort_by(|(a, _), (b, _)| a.cmp(b));
         for (_, note_inlines) in unref {
             content_budget.add_blocks(1)?;
-            cur_blocks.push(Block::Paragraph(note_inlines));
+            sync_origins(&cur_blocks, &mut cur_origins);
+            cur_blocks.push(Block::paragraph(note_inlines));
+            cur_origins.push(BlockAlignOrigin::None);
         }
     }
 
@@ -1723,6 +2237,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     if is_image_plus_back {
         is_lightbox_wrapper = true;
         cur_blocks.retain(|b| !b.plain_text().trim().eq_ignore_ascii_case("back"));
+        cur_origins.clear();
+        sync_origins(&cur_blocks, &mut cur_origins);
     }
 
     let cleaned_html_title = collapse_ws(&html_title);
@@ -1806,6 +2322,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     }
 
     if !cur_blocks.is_empty() || (!cur_title.is_empty() && !after_pg_header) {
+        sync_origins(&cur_blocks, &mut cur_origins);
         push_section(
             &mut sections,
             &mut pending_nodes,
@@ -1813,6 +2330,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
             ParsedSection {
                 title: cur_title,
                 blocks: cur_blocks,
+                align_origins: cur_origins,
                 is_continuation: cur_is_continuation,
                 is_lightbox_wrapper,
                 used_html_title_fallback,
@@ -2283,12 +2801,15 @@ mod tests {
         let xhtml = format!(
             r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body>{body}</body></html>"#
         );
+        let css_rules = CssAlignRules::default();
         let (sections, _) = parse_xhtml_sections(
             &xhtml,
             "OEBPS/ch1.xhtml",
             "OEBPS",
             "Chapter 1",
             None,
+            false,
+            &css_rules,
             false,
             &mut archive,
             &zip_index,

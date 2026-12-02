@@ -26,16 +26,16 @@ fn sample_cleanup_work() -> Work {
                     kind: NodeKind::Chapter,
                     title: "Chapter 1 -- \"Measurements\"".into(),
                     blocks: vec![
-                        Block::Paragraph(vec![Inline::Text(
+                        Block::paragraph(vec![Inline::Text(
                             "The plank measured 12\" long and 5' tall in the '90s -- ''truly'' rock 'n' roll...".into(),
                         )]),
-                        Block::Paragraph(vec![Inline::Text(
+                        Block::paragraph(vec![Inline::Text(
                             "Duplicate boilerplate line to delete.".into(),
                         )]),
-                        Block::Paragraph(vec![Inline::Text(
+                        Block::paragraph(vec![Inline::Text(
                             "Second boilerplate line to delete.".into(),
                         )]),
-                        Block::Paragraph(vec![Inline::Text(
+                        Block::paragraph(vec![Inline::Text(
                             "İstanbul and Straße met at café.".into(),
                         )]),
                     ],
@@ -45,7 +45,7 @@ fn sample_cleanup_work() -> Work {
                     id: NodeId(2),
                     kind: NodeKind::Chapter,
                     title: "Chapter 2 -- \"Untouched\"".into(),
-                    blocks: vec![Block::Paragraph(vec![Inline::Text(
+                    blocks: vec![Block::paragraph(vec![Inline::Text(
                         "Straight \"quotes\" outside scoped replace.".into(),
                     )])],
                     children: Vec::new(),
@@ -95,7 +95,10 @@ fn smart_typography_dry_run_idempotency_and_container_scope() {
         .unwrap()
         .find_node(NodeId(1))
         .unwrap();
-    let Block::Paragraph(inlines) = &ch1.blocks[0] else {
+    let Block::Paragraph {
+        content: inlines, ..
+    } = &ch1.blocks[0]
+    else {
         panic!("expected paragraph");
     };
     let rendered: String = inlines
@@ -145,7 +148,7 @@ fn many_chapter_work(chapters: u32, paragraphs: usize) -> Work {
                 title: format!("Chapter {c}"),
                 blocks: (0..paragraphs)
                     .map(|p| {
-                        Block::Paragraph(vec![Inline::Text(format!(
+                        Block::paragraph(vec![Inline::Text(format!(
                             "Para {p} -- \"one\" and 'two'... then the theme of the day."
                         ))])
                     })
@@ -448,7 +451,7 @@ fn boilerplate_detection_preserves_editorial_matter_and_plates() {
                 id: NodeId(1),
                 kind: NodeKind::FrontMatter,
                 title: "Copyright".into(),
-                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                blocks: vec![Block::paragraph(vec![Inline::Text(
                     "Copyright © 2026 All rights reserved.".into(),
                 )])],
                 children: Vec::new(),
@@ -457,7 +460,7 @@ fn boilerplate_detection_preserves_editorial_matter_and_plates() {
                 id: NodeId(2),
                 kind: NodeKind::FrontMatter,
                 title: "Preface".into(),
-                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                blocks: vec![Block::paragraph(vec![Inline::Text(
                     "The author explains the origin of this chronicle in careful detail. "
                         .repeat(15),
                 )])],
@@ -478,7 +481,7 @@ fn boilerplate_detection_preserves_editorial_matter_and_plates() {
                 id: NodeId(4),
                 kind: NodeKind::Chapter,
                 title: "Chapter 1: Opening".into(),
-                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                blocks: vec![Block::paragraph(vec![Inline::Text(
                     "It was a bright cold day in April. ".repeat(20),
                 )])],
                 children: Vec::new(),
@@ -487,7 +490,7 @@ fn boilerplate_detection_preserves_editorial_matter_and_plates() {
                 id: NodeId(5),
                 kind: NodeKind::BackMatter,
                 title: "Glossary".into(),
-                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                blocks: vec![Block::paragraph(vec![Inline::Text(
                     "Folio — a sheet folded once to produce four pages. ".repeat(12),
                 )])],
                 children: Vec::new(),
@@ -496,7 +499,7 @@ fn boilerplate_detection_preserves_editorial_matter_and_plates() {
                 id: NodeId(6),
                 kind: NodeKind::BackMatter,
                 title: "Project Gutenberg License".into(),
-                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                blocks: vec![Block::paragraph(vec![Inline::Text(
                     "THE FULL PROJECT GUTENBERG LICENSE please read this before you distribute."
                         .into(),
                 )])],
@@ -528,7 +531,7 @@ fn boilerplate_detection_preserves_editorial_matter_and_plates() {
                 id: NodeId(9),
                 kind: NodeKind::BackMatter,
                 title: "Transcriber's Note".into(),
-                blocks: vec![Block::Paragraph(vec![Inline::Text(
+                blocks: vec![Block::paragraph(vec![Inline::Text(
                     "Minor typographical errors were corrected by the transcriber.".into(),
                 )])],
                 children: Vec::new(),

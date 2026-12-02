@@ -316,12 +316,28 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('autoSplitVolumes', [opts]);
   }
 
-  readChapter(nodeId: number, offset = 0, limit = 80): Promise<ChapterView> {
-    return this.call('readChapter', [nodeId, offset, limit]);
+  readChapter(
+    nodeId: number,
+    offset = 0,
+    limit = 80,
+    options?: import('./types').ReadChapterOptions,
+  ): Promise<ChapterView> {
+    return this.call('readChapter', [
+      nodeId,
+      offset,
+      limit,
+      options?.format,
+      options?.includeInlines,
+    ]);
   }
 
-  editBlock(nodeId: number, blockIndex: number, newText: string): Promise<EditBlockResult> {
-    return this.call('editBlock', [nodeId, blockIndex, newText]);
+  editBlock(
+    nodeId: number,
+    blockIndex: number,
+    patch: string | import('./types').EditBlockOptions,
+  ): Promise<EditBlockResult> {
+    const opts = typeof patch === 'string' ? { newText: patch } : patch;
+    return this.call('editBlock', [nodeId, blockIndex, opts.newText, opts.format, opts.align]);
   }
 
   deleteBlock(nodeId: number, blockIndex: number): Promise<void> {

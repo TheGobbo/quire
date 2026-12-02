@@ -495,17 +495,33 @@ export class LocalHttpQuireClient implements QuireClient {
     return this.callTool<VolumeEstimate[]>('set_physical_splits', args);
   }
 
-  async readChapter(nodeId: number, offset = 0, limit = 80): Promise<ChapterView> {
-    return this.callTool<ChapterView>('read_chapter', { node_id: nodeId, offset, limit });
+  async readChapter(
+    nodeId: number,
+    offset = 0,
+    limit = 80,
+    options?: import('./types').ReadChapterOptions,
+  ): Promise<ChapterView> {
+    const args: Record<string, unknown> = { node_id: nodeId, offset, limit };
+    if (options?.format) args.format = options.format;
+    if (options?.includeInlines !== undefined) args.include_inlines = options.includeInlines;
+    return this.callTool<ChapterView>('read_chapter', args);
   }
 
-  async editBlock(nodeId: number, blockIndex: number, newText: string): Promise<EditBlockResult> {
-    return this.callTool<EditBlockResult>('edit_text', {
+  async editBlock(
+    nodeId: number,
+    blockIndex: number,
+    patch: string | import('./types').EditBlockOptions,
+  ): Promise<EditBlockResult> {
+    const opts = typeof patch === 'string' ? { newText: patch } : patch;
+    const args: Record<string, unknown> = {
       action: 'edit_block',
       node_id: nodeId,
       block_index: blockIndex,
-      new_text: newText,
-    });
+    };
+    if (opts.newText !== undefined) args.new_text = opts.newText;
+    if (opts.format !== undefined) args.format = opts.format;
+    if (opts.align !== undefined) args.align = opts.align;
+    return this.callTool<EditBlockResult>('edit_text', args);
   }
 
   async deleteBlock(nodeId: number, blockIndex: number): Promise<void> {

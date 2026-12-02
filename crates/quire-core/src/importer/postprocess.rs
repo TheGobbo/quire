@@ -40,7 +40,7 @@ pub fn block_heading_plain_text(block: &Block, max_paragraph_chars: usize) -> Op
             }
             Some(h)
         }
-        Block::Paragraph(content) => {
+        Block::Paragraph { content, .. } => {
             let mut h = String::new();
             for i in content {
                 i.plain_text(&mut h);
@@ -214,7 +214,7 @@ pub fn split_single_file_heading_chapters(work: &mut Work) {
             .iter()
             .enumerate()
             .filter_map(|(i, b)| match b {
-                Block::Heading { level, content } if *level == target_level => {
+                Block::Heading { level, content, .. } if *level == target_level => {
                     let mut h = String::new();
                     for inl in content {
                         inl.plain_text(&mut h);

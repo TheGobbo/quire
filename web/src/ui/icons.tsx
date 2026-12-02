@@ -82,6 +82,13 @@ export const ChevronDown = makeIcon(<path d="m6 9 6 6 6-6" />);
 export const ChevronLeft = makeIcon(<path d="m15 18-6-6 6-6" />);
 export const ChevronRight = makeIcon(<path d="m9 18 6-6-6-6" />);
 export const ChevronUp = makeIcon(<path d="m18 15-6-6-6 6" />);
+export const Code2 = makeIcon(
+  <>
+    <path d="m18 16 4-4-4-4" />
+    <path d="m6 8-4 4 4 4" />
+    <path d="m14.5 4-5 16" />
+  </>,
+);
 export const Copy = makeIcon(
   <>
     <rect width="14" height="14" x="8" y="8" rx="2" />

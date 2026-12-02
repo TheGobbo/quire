@@ -926,7 +926,7 @@ mod tests {
             id: NodeId(1),
             kind: crate::model::NodeKind::Chapter,
             title: "Philology".into(),
-            blocks: vec![Block::Paragraph(vec![Inline::Text(
+            blocks: vec![Block::paragraph(vec![Inline::Text(
                 "Rare glyph: \u{20000} and \u{20B9F}.".into(),
             )])],
             children: vec![],

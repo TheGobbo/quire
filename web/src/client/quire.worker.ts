@@ -304,12 +304,24 @@ async function handleCall(
       };
     }
     case 'readChapter': {
-      const [nodeId, offset = 0, limit = 80] = args as [number, number?, number?];
-      return { value: JSON.parse(s.read_chapter(nodeId, offset, limit)) };
+      const [nodeId, offset = 0, limit = 80, format, includeInlines] = args as [
+        number,
+        number?,
+        number?,
+        string?,
+        boolean?,
+      ];
+      return { value: JSON.parse(s.read_chapter(nodeId, offset, limit, format, includeInlines)) };
     }
     case 'editBlock': {
-      const [nodeId, blockIndex, newText] = args as [number, number, string];
-      return { value: JSON.parse(s.edit_block(nodeId, blockIndex, newText)) };
+      const [nodeId, blockIndex, newText, format, align] = args as [
+        number,
+        number,
+        string | undefined,
+        string | undefined,
+        string | undefined,
+      ];
+      return { value: JSON.parse(s.edit_block(nodeId, blockIndex, newText, format, align)) };
     }
     case 'deleteBlock': {
       const [nodeId, blockIndex] = args as [number, number];
