@@ -1560,6 +1560,31 @@ describe('createStudioStore (Zustand)', () => {
     expect(store.getState().textDrafts['1:1']).toEqual({ value: 'Ch1 block 2 draft', format: 'plain' });
     expect(store.getState().textDrafts['1:2']).toBeUndefined();
 
+    // 5b. Drafts remap atomically with activeChapter (never a frame ahead while readChapter is pending).
+    let releaseRead!: () => void;
+    const delayedRead = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const origReadChapter = mockClient.readChapter;
+    mockClient.readChapter = vi.fn(async (nodeId, offset, limit, opts) => {
+      await delayedRead;
+      return origReadChapter(nodeId, offset, limit, opts);
+    });
+    const pendingDel = store.getState().deleteBlock(1, 0);
+    await Promise.resolve();
+    await Promise.resolve();
+    // While readChapter has not resolved yet, the draft still sits at its pre-delete key `1:1`.
+    expect(store.getState().textDrafts['1:1']).toEqual({ value: 'Ch1 block 2 draft', format: 'plain' });
+    expect(store.getState().textDrafts['1:0']).toBeUndefined();
+    releaseRead();
+    await pendingDel;
+    mockClient.readChapter = origReadChapter;
+    expect(store.getState().textDrafts['1:0']).toEqual({ value: 'Ch1 block 2 draft', format: 'plain' });
+    expect(store.getState().textDrafts['1:1']).toBeUndefined();
+    // Restore draft at `1:1` for the following assertions.
+    store.getState().setTextDraft('1:0', null);
+    store.getState().setTextDraft('1:1', { value: 'Ch1 block 2 draft', format: 'plain' });
+
     // 6. <session expired> markup tag stays an inline block error (never misclassified as transport failure).
     editBlock.mockRejectedValueOnce(
       new Error("unsupported tag '<session expired>' at byte 0; allowed tags are <b>, <i>"),

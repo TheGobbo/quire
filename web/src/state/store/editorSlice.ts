@@ -859,14 +859,19 @@ export function createEditorSlice(
         const gen = get().projectGen;
         await client.deleteBlock(nodeId, blockIndex);
         if (gen !== get().projectGen) return;
-        h.remapChapterTextDrafts(nodeId, [blockIndex]);
-        const ch = await readChapterBlocks(
-          client,
-          nodeId,
-          Math.max(80, get().activeChapter?.blocks.length ?? 80),
-        );
+        let ch;
+        try {
+          ch = await readChapterBlocks(
+            client,
+            nodeId,
+            Math.max(80, get().activeChapter?.blocks.length ?? 80),
+          );
+        } catch (err) {
+          if (gen === get().projectGen) h.remapChapterTextDrafts(nodeId, [blockIndex]);
+          throw err;
+        }
         if (gen !== get().projectGen) return;
-        set({ activeChapter: ch });
+        h.remapChapterTextDrafts(nodeId, [blockIndex], ch);
         await internals.refreshStructureAndSettings();
         if (gen !== get().projectGen) return;
         await internals.invalidateCompiled(true, get().activeVolumeId, nodeId);
@@ -878,14 +883,19 @@ export function createEditorSlice(
         const gen = get().projectGen;
         const n = await client.deleteBlocks(nodeId, indices);
         if (gen !== get().projectGen) return;
-        h.remapChapterTextDrafts(nodeId, indices);
-        const ch = await readChapterBlocks(
-          client,
-          nodeId,
-          Math.max(80, get().activeChapter?.blocks.length ?? 80),
-        );
+        let ch;
+        try {
+          ch = await readChapterBlocks(
+            client,
+            nodeId,
+            Math.max(80, get().activeChapter?.blocks.length ?? 80),
+          );
+        } catch (err) {
+          if (gen === get().projectGen) h.remapChapterTextDrafts(nodeId, indices);
+          throw err;
+        }
         if (gen !== get().projectGen) return;
-        set({ activeChapter: ch });
+        h.remapChapterTextDrafts(nodeId, indices, ch);
         await internals.refreshStructureAndSettings();
         if (gen !== get().projectGen) return;
         await internals.invalidateCompiled(true, get().activeVolumeId, nodeId);

@@ -107,7 +107,7 @@ export function scrollElementIntoContainer(
     let nextTop: number | null = null;
     if (block === 'center') {
       const availH = Math.max(1, yContainer.clientHeight - padTop - padBottom);
-      nextTop = relTop - padTop - (availH - tRect.height) / 2;
+      nextTop = relTop - padTop - Math.max(0, availH - tRect.height) / 2;
     } else if (block === 'start') {
       nextTop = relTop - padTop;
     } else {
@@ -116,7 +116,7 @@ export function scrollElementIntoContainer(
       if (relTop < viewTop) {
         nextTop = relTop - padTop;
       } else if (relBottom > viewBottom) {
-        nextTop = relBottom - yContainer.clientHeight + padBottom;
+        nextTop = Math.min(relTop - padTop, relBottom - yContainer.clientHeight + padBottom);
       }
     }
 

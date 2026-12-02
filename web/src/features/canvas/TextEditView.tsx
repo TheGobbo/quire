@@ -344,11 +344,7 @@ export function TextEditView() {
     }
     try {
       await remove();
-      if (pendingDeleteRemapRef.current) {
-        const leftover = pendingDeleteRemapRef.current;
-        pendingDeleteRemapRef.current = null;
-        applyDeleteRemap(leftover.nodeId, leftover.deletedIndices);
-      } else if (deletedNodeId === null) {
+      if (deletedNodeId === null) {
         setActiveBlockKey(null);
       }
     } finally {

@@ -1,5 +1,5 @@
 import { humanizeError } from '@/client/humanizeError';
-import type { QuireClient, VolumeSettingsView } from '@/client/types';
+import type { ChapterView, QuireClient, VolumeSettingsView } from '@/client/types';
 import type { ToastNotice } from '@/ui';
 import {
   applyOptimisticImposition,
@@ -30,7 +30,11 @@ export interface RuntimeHelpers {
   markSaved: (revAtSave: number, undoDepthAtSave: number) => void;
   syncHistoryDirty: (currentUndoDepth: number) => void;
   clearTextDrafts: () => void;
-  remapChapterTextDrafts: (nodeId: number, deletedIndices: number[]) => void;
+  remapChapterTextDrafts: (
+    nodeId: number,
+    deletedIndices: number[],
+    nextChapter?: ChapterView,
+  ) => void;
   scheduleDraftSnapshot: (title: string, assetBytes?: number) => void;
   waitForPendingPatches: () => Promise<void>;
   withQueuedOptimistic: (volId: number, base: VolumeSettingsView) => VolumeSettingsView;
@@ -207,7 +211,13 @@ export function createRuntimeHelpers(
 
   // Drop drafts/errors on deleted indices and shift surviving same-chapter drafts down so
   // deleting another block never wipes an unrelated open draft in the same or other chapters.
-  const remapChapterTextDrafts = (nodeId: number, deletedIndices: number[]) => {
+  // When `nextChapter` is provided, drafts and `activeChapter` swap in one atomic store update
+  // so dirty draft editors never flash onto a shifted neighbor block for a frame.
+  const remapChapterTextDrafts = (
+    nodeId: number,
+    deletedIndices: number[],
+    nextChapter?: ChapterView,
+  ) => {
     const prefix = `${nodeId}:`;
     const deletedSet = new Set(deletedIndices);
     const sortedDeleted = Array.from(deletedSet).sort((a, b) => a - b);
@@ -241,6 +251,7 @@ export function createRuntimeHelpers(
         textBlockErrors: nextErrors,
         textSelection: nextSel,
         hasUnsavedChanges: dirty,
+        ...(nextChapter !== undefined ? { activeChapter: nextChapter } : {}),
       };
     });
   };
