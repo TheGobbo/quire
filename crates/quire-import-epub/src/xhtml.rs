@@ -114,14 +114,14 @@ fn resolve_element_align(
     if let Some(style) = attr_value(e, "style")
         && let Some(val) = parse_inline_style_text_align(&style)
     {
-        return css_align_to_entry(val, is_rtl, is_doc_root, start_edge, None);
+        return css_align_to_entry(val, is_rtl, is_doc_root, start_edge, Some("style".into()));
     }
 
     // 2. Legacy HTML align="..." attribute
     if let Some(raw_align) = attr_value(e, "align")
         && let Some(val) = parse_css_align_value(&raw_align)
     {
-        return css_align_to_entry(val, is_rtl, is_doc_root, start_edge, None);
+        return css_align_to_entry(val, is_rtl, is_doc_root, start_edge, Some("align".into()));
     }
 
     // 3. Legacy <center> element
@@ -132,24 +132,36 @@ fn resolve_element_align(
         });
     }
 
-    // 4. CSS class rules (`tag.class` outranks `.class`; stylesheet cascade order breaks ties).
+    // 4. CSS class rules (`!important` outranks normal; `tag.class` outranks `.class`; cascade order breaks ties).
     if let Some(class_attr) = attr_value(e, "class") {
-        let mut best_tag_cls: Option<(u32, CssAlignValue, String)> = None;
-        let mut best_cls: Option<(u32, CssAlignValue, String)> = None;
+        let mut best_tag_cls: Option<(bool, u32, CssAlignValue, String)> = None;
+        let mut best_cls: Option<(bool, u32, CssAlignValue, String)> = None;
         for raw_cls in class_attr.split_whitespace() {
-            let cls = raw_cls.to_ascii_lowercase();
-            if let Some(&(order, val)) = css_rules.tag_classes.get(&(tag.to_string(), cls.clone()))
-                && best_tag_cls.as_ref().is_none_or(|(o, _, _)| order >= *o)
+            if let Some(&(order, imp, val)) = css_rules
+                .tag_classes
+                .get(&(tag.to_string(), raw_cls.to_string()))
+                && best_tag_cls
+                    .as_ref()
+                    .is_none_or(|&(prev_imp, o, _, _)| (imp, order) >= (prev_imp, o))
             {
-                best_tag_cls = Some((order, val, format!("{tag}.{cls}")));
+                best_tag_cls = Some((imp, order, val, format!("{tag}.{raw_cls}")));
             }
-            if let Some(&(order, val)) = css_rules.classes.get(&cls)
-                && best_cls.as_ref().is_none_or(|(o, _, _)| order >= *o)
+            if let Some(&(order, imp, val)) = css_rules.classes.get(raw_cls)
+                && best_cls
+                    .as_ref()
+                    .is_none_or(|&(prev_imp, o, _, _)| (imp, order) >= (prev_imp, o))
             {
-                best_cls = Some((order, val, format!(".{cls}")));
+                best_cls = Some((imp, order, val, format!(".{raw_cls}")));
             }
         }
-        if let Some((_, val, key)) = best_tag_cls.or(best_cls) {
+        let chosen = match (best_tag_cls, best_cls) {
+            (Some(t), Some(c)) => {
+                // `!important` on `.class` beats a normal `tag.class`; otherwise `tag.class` wins specificity.
+                if c.0 && !t.0 { Some(c) } else { Some(t) }
+            }
+            (t, c) => t.or(c),
+        };
+        if let Some((_, _, val, key)) = chosen {
             return css_align_to_entry(val, is_rtl, is_doc_root, start_edge, Some(key));
         }
     }
@@ -709,6 +721,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     let mut quote_origins: Vec<Option<String>> = Vec::new();
     let mut figure: Option<FigureState> = None;
     let mut align_stack: Vec<(String, AlignEntry)> = Vec::new();
+    let mut dir_stack: Vec<(String, TextDirection)> = Vec::new();
 
     let mut in_list: Option<bool> = None;
     let mut list_items: Vec<Vec<Inline>> = Vec::new();
@@ -1110,13 +1123,35 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     });
                 }
 
-                let eff_is_rtl = doc_meta.dir == Some(TextDirection::Rtl)
-                    || (doc_meta.dir.is_none()
-                        && (doc_meta
-                            .lang
-                            .as_deref()
-                            .is_some_and(quire_core::model::is_rtl_language)
-                            || book_is_rtl));
+                let elem_dir = attr_value(&e, "dir").and_then(|d| {
+                    let dl = d.trim().to_ascii_lowercase();
+                    if dl == "rtl" {
+                        Some(TextDirection::Rtl)
+                    } else if dl == "ltr" {
+                        Some(TextDirection::Ltr)
+                    } else {
+                        None
+                    }
+                });
+                let inherited_dir = elem_dir.or_else(|| dir_stack.last().map(|(_, d)| *d));
+                let eff_is_rtl = match inherited_dir {
+                    Some(TextDirection::Rtl) => true,
+                    Some(TextDirection::Ltr) => false,
+                    None => {
+                        doc_meta.dir == Some(TextDirection::Rtl)
+                            || (doc_meta.dir.is_none()
+                                && (doc_meta
+                                    .lang
+                                    .as_deref()
+                                    .is_some_and(quire_core::model::is_rtl_language)
+                                    || book_is_rtl))
+                    }
+                };
+                if let Some(d) = elem_dir
+                    && !is_void
+                {
+                    dir_stack.push((tag.clone(), d));
+                }
                 let active_css = local_css_rules.as_ref().unwrap_or(manifest_css_rules);
                 let align_entry = if is_align_container_tag(&tag) && !is_void {
                     Some(resolve_element_align(&tag, &e, active_css, eff_is_rtl))
@@ -1152,15 +1187,25 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                             | "hr"
                     )
                 {
-                    if explicit_para
-                        && let Some(pos) = align_stack.iter().rposition(|(t, _)| t == "p")
-                    {
-                        align_stack.remove(pos);
+                    if explicit_para {
+                        if let Some(pos) = align_stack.iter().rposition(|(t, _)| t == "p") {
+                            align_stack.remove(pos);
+                        }
+                        if elem_dir.is_none()
+                            && let Some(pos) = dir_stack.iter().rposition(|(t, _)| t == "p")
+                        {
+                            dir_stack.remove(pos);
+                        }
                     }
                     if let Some(lvl) = active_heading {
                         let htag = format!("h{lvl}");
                         if let Some(pos) = align_stack.iter().rposition(|(t, _)| t == &htag) {
                             align_stack.remove(pos);
+                        }
+                        if elem_dir.is_none()
+                            && let Some(pos) = dir_stack.iter().rposition(|(t, _)| t == &htag)
+                        {
+                            dir_stack.remove(pos);
                         }
                     }
                 }
@@ -2089,6 +2134,9 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                     && let Some(pos) = align_stack.iter().rposition(|(t, _)| t == &tag)
                 {
                     align_stack.truncate(pos);
+                }
+                if let Some(pos) = dir_stack.iter().rposition(|(t, _)| t == &tag) {
+                    dir_stack.truncate(pos);
                 }
 
                 if let Some(fig) = figure.as_mut() {

@@ -100,10 +100,19 @@ pub struct ReadableBlock {
     pub list_items: Option<Vec<Vec<Inline>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub list_items_markup: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub table_headers: Option<Vec<Vec<Inline>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub table_headers_markup: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub table_rows: Option<Vec<Vec<Vec<Inline>>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub table_rows_markup: Option<Vec<Vec<String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub asset_id: Option<AssetId>,
@@ -209,74 +218,67 @@ fn build_readable_block(
     }
     .to_string();
 
-    let (markup, align, heading_level, inlines, children, list_items, table_headers, table_rows) =
-        match b {
-            Block::Paragraph { content, align } => (
-                (options.format == TextFormat::Markup).then(|| format_inlines_markup(content)),
-                *align,
-                None,
-                options.include_inlines.then(|| content.clone()),
-                None,
-                None,
-                None,
-                None,
-            ),
-            Block::Heading {
-                level,
-                content,
-                align,
-            } => (
-                (options.format == TextFormat::Markup).then(|| format_inlines_markup(content)),
-                *align,
-                Some(*level),
-                options.include_inlines.then(|| content.clone()),
-                None,
-                None,
-                None,
-                None,
-            ),
-            Block::BlockQuote(inner) => (
-                None,
-                None,
-                None,
-                None,
-                options.include_inlines.then(|| {
-                    inner
-                        .iter()
-                        .enumerate()
-                        .map(|(ci, child)| {
-                            build_readable_block(child, ci, inner, image_overrides, options)
-                        })
-                        .collect()
-                }),
-                None,
-                None,
-                None,
-            ),
-            Block::List { items, .. } => (
-                None,
-                None,
-                None,
-                None,
-                None,
-                options.include_inlines.then(|| items.clone()),
-                None,
-                None,
-            ),
-            Block::Table { headers, rows } => (
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                options.include_inlines.then(|| headers.clone()),
-                options.include_inlines.then(|| rows.clone()),
-            ),
-            Block::SceneBreak | Block::Image { .. } => {
-                (None, None, None, None, None, None, None, None)
-            }
-        };
+    let want_markup = options.format == TextFormat::Markup;
+    let mut markup = None;
+    let mut align = None;
+    let mut heading_level = None;
+    let mut inlines = None;
+    let mut children = None;
+    let mut list_items = None;
+    let mut list_items_markup = None;
+    let mut table_headers = None;
+    let mut table_headers_markup = None;
+    let mut table_rows = None;
+    let mut table_rows_markup = None;
+
+    match b {
+        Block::Paragraph {
+            content,
+            align: blk_align,
+        } => {
+            markup = want_markup.then(|| format_inlines_markup(content));
+            align = *blk_align;
+            inlines = options.include_inlines.then(|| content.clone());
+        }
+        Block::Heading {
+            level,
+            content,
+            align: blk_align,
+        } => {
+            markup = want_markup.then(|| format_inlines_markup(content));
+            align = *blk_align;
+            heading_level = Some(*level);
+            inlines = options.include_inlines.then(|| content.clone());
+        }
+        Block::BlockQuote(inner) => {
+            children = (options.include_inlines || want_markup).then(|| {
+                inner
+                    .iter()
+                    .enumerate()
+                    .map(|(ci, child)| {
+                        build_readable_block(child, ci, inner, image_overrides, options)
+                    })
+                    .collect()
+            });
+        }
+        Block::List { items, .. } => {
+            list_items = options.include_inlines.then(|| items.clone());
+            list_items_markup =
+                want_markup.then(|| items.iter().map(|it| format_inlines_markup(it)).collect());
+        }
+        Block::Table { headers, rows } => {
+            table_headers = options.include_inlines.then(|| headers.clone());
+            table_headers_markup =
+                want_markup.then(|| headers.iter().map(|c| format_inlines_markup(c)).collect());
+            table_rows = options.include_inlines.then(|| rows.clone());
+            table_rows_markup = want_markup.then(|| {
+                rows.iter()
+                    .map(|row| row.iter().map(|c| format_inlines_markup(c)).collect())
+                    .collect()
+            });
+        }
+        Block::SceneBreak | Block::Image { .. } => {}
+    }
 
     let (asset_id, caption, alt) = match b {
         Block::Image { asset_id, alt, .. } => {
@@ -306,8 +308,11 @@ fn build_readable_block(
         inlines,
         children,
         list_items,
+        list_items_markup,
         table_headers,
+        table_headers_markup,
         table_rows,
+        table_rows_markup,
         asset_id,
         caption,
         alt,
@@ -379,6 +384,11 @@ pub fn edit_block_text_with(
             let mut warnings = Vec::new();
 
             if let Some(next_text) = new_text {
+                if next_text.len() > MAX_MARKUP_BYTES {
+                    return Err(format!(
+                        "block text exceeds maximum size of {MAX_MARKUP_BYTES} bytes"
+                    ));
+                }
                 match format {
                     TextFormat::Markup => {
                         let parsed = parse_inlines_markup(&next_text)?;
@@ -424,6 +434,11 @@ pub fn edit_block_text_with(
             let next_text = new_text.ok_or_else(|| {
                 "missing required string field 'new_text' for image caption edit".to_string()
             })?;
+            if next_text.len() > MAX_MARKUP_BYTES {
+                return Err(format!(
+                    "image caption exceeds maximum size of {MAX_MARKUP_BYTES} bytes"
+                ));
+            }
             let next = if next_text.trim().is_empty() {
                 None
             } else {
@@ -830,15 +845,29 @@ fn splice_inlines_preserving_structure(
                 continue;
             }
 
-            // Pure insertion at the exact end of a non-Text node: keep the node untouched and
-            // let the next boundary (or trailing flush) emit the inserted text.
+            // Pure insertion at the exact end of a non-Text node: absorb word-extending letters
+            // into trailing `<b>`/`<i>` spans (`<b>quick</b>` + `ly` -> `<b>quickly</b>`), while
+            // leaving punctuation/whitespace and atomic nodes untouched for the next boundary.
             if ctx.old_start == ctx.old_end
                 && ctx.old_start == node_end
                 && !matches!(node, Inline::Text(_))
             {
-                out.push(node);
-                *pos = node_end;
-                continue;
+                let extends_styled_word = matches!(node, Inline::Emphasis(_) | Inline::Strong(_))
+                    && ctx
+                        .replacement
+                        .chars()
+                        .next()
+                        .is_some_and(char::is_alphanumeric)
+                    && {
+                        let mut p = String::new();
+                        node.plain_text(&mut p);
+                        p.chars().next_back().is_some_and(char::is_alphanumeric)
+                    };
+                if !extends_styled_word {
+                    out.push(node);
+                    *pos = node_end;
+                    continue;
+                }
             }
 
             let straddles_boundary = ctx.old_start < node_start || ctx.old_end > node_end;
@@ -898,14 +927,37 @@ fn splice_inlines_preserving_structure(
                     *pos = node_end;
                 }
                 Inline::Footnote(children) => {
-                    ctx.loss.lost_footnotes += 1;
-                    let mut fn_plain = String::new();
-                    Inline::Footnote(children).plain_text(&mut fn_plain);
-                    let next = splice_str(&fn_plain, node_start, ctx);
-                    if !next.is_empty() {
-                        out.push(Inline::Text(next));
+                    // `Inline::Footnote` renders as `" [" + children + "]"` (2-char prefix, 1-char suffix).
+                    // If the plain edit stays strictly inside `[...]`, splice the footnote's children
+                    // in place so typo fixes never demote the footnote into body text.
+                    let inner_start = node_start + 2;
+                    let inner_end = node_end.saturating_sub(1);
+                    if node_end >= node_start + 3
+                        && ctx.old_start >= inner_start
+                        && ctx.old_end <= inner_end
+                    {
+                        let mut inner_pos = inner_start;
+                        let mut next_children = walk(children, &mut inner_pos, ctx);
+                        if !ctx.inserted && !ctx.replacement.is_empty() {
+                            next_children.push(Inline::Text(ctx.replacement.to_string()));
+                            ctx.inserted = true;
+                        }
+                        if !plain_text_of_inlines(&next_children).trim().is_empty() {
+                            out.push(Inline::Footnote(next_children));
+                        } else {
+                            ctx.loss.lost_footnotes += 1;
+                        }
+                        *pos = node_end;
+                    } else {
+                        ctx.loss.lost_footnotes += 1;
+                        let mut fn_plain = String::new();
+                        Inline::Footnote(children).plain_text(&mut fn_plain);
+                        let next = splice_str(&fn_plain, node_start, ctx);
+                        if !next.is_empty() {
+                            out.push(Inline::Text(next));
+                        }
+                        *pos = node_end;
                     }
-                    *pos = node_end;
                 }
                 Inline::LineBreak => {
                     ctx.loss.lost_formatting += 1;
@@ -2052,5 +2104,210 @@ mod tests {
         assert_eq!(format_inlines_markup(&decoded), "A");
         let bare = parse_inlines_markup("A & B; stays literal").unwrap();
         assert_eq!(format_inlines_markup(&bare), "A &amp; B; stays literal");
+    }
+
+    #[test]
+    fn qa_regressions_markup_normalization_splicer_smarten_and_read_chapter_markup() {
+        // 1. Nested same-kind emphasis/strong collapses, adjacent identical spans merge, and <BR/> gives canonical hint.
+        let nested_em = parse_inlines_markup("<i><i>nested</i></i>").unwrap();
+        assert_eq!(
+            nested_em,
+            vec![Inline::Emphasis(vec![Inline::Text("nested".into())])]
+        );
+        assert_eq!(format_inlines_markup(&nested_em), "<i>nested</i>");
+
+        let nested_strong = parse_inlines_markup("<b><b>bold</b></b><b> tail</b>").unwrap();
+        assert_eq!(
+            nested_strong,
+            vec![Inline::Strong(vec![Inline::Text("bold tail".into())])]
+        );
+        assert_eq!(format_inlines_markup(&nested_strong), "<b>bold tail</b>");
+
+        let adj_em = parse_inlines_markup("<i>a</i><i>b</i>").unwrap();
+        assert_eq!(format_inlines_markup(&adj_em), "<i>ab</i>");
+
+        let br_err = parse_inlines_markup("line1<BR/>line2").unwrap_err();
+        assert!(
+            br_err.contains("use canonical '<br/>'"),
+            "expected canonical <br/> hint, got: {br_err}"
+        );
+
+        // 2. Symmetric 512 KiB size cap applies to plain edits and image caption edits.
+        let mut cap_work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Cap".into(),
+                blocks: vec![
+                    Block::paragraph(vec![Inline::Text("short".into())]),
+                    Block::Image {
+                        asset_id: AssetId("img1".into()),
+                        alt: "alt".into(),
+                        caption: Some("cap".into()),
+                    },
+                ],
+                children: vec![],
+            }],
+            ..Work::default()
+        };
+        let huge = "a".repeat(512 * 1024 + 1);
+        assert!(edit_block_text(&mut cap_work, NodeId(1), 0, huge.clone()).is_err());
+        assert!(edit_block_text(&mut cap_work, NodeId(1), 1, huge).is_err());
+
+        // 3. Plain edit inside footnote brackets preserves Inline::Footnote, and word-extending suffix
+        //    at trailing edge of <b>/<i> stays styled while trailing punctuation stays outside.
+        let mut splice_work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Splice".into(),
+                blocks: vec![
+                    Block::paragraph(parse_inlines_markup("three<fn>note A</fn> four").unwrap()),
+                    Block::paragraph(
+                        parse_inlines_markup("three<fn>see <b>bold</b></fn> four").unwrap(),
+                    ),
+                    Block::paragraph(parse_inlines_markup("The <b>quick</b> fox").unwrap()),
+                ],
+                children: vec![],
+            }],
+            ..Work::default()
+        };
+        assert_eq!(
+            splice_work.tree[0].blocks[0].plain_text(),
+            "three [note A] four"
+        );
+        let fn_edit = edit_block_text(
+            &mut splice_work,
+            NodeId(1),
+            0,
+            "three [note AA] four".into(),
+        )
+        .unwrap();
+        assert!(fn_edit.changed);
+        assert!(
+            fn_edit.warnings.is_empty(),
+            "in-place footnote edit must not warn: {:?}",
+            fn_edit.warnings
+        );
+        let Block::Paragraph { ref content, .. } = splice_work.tree[0].blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(format_inlines_markup(content), "three<fn>note AA</fn> four");
+
+        let styled_fn = edit_block_text(
+            &mut splice_work,
+            NodeId(1),
+            1,
+            "three [see bolder] four".into(),
+        )
+        .unwrap();
+        assert!(styled_fn.changed);
+        assert!(styled_fn.warnings.is_empty());
+        let Block::Paragraph { ref content, .. } = splice_work.tree[0].blocks[1] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(
+            format_inlines_markup(content),
+            "three<fn>see <b>bolder</b></fn> four"
+        );
+
+        let word_ext =
+            edit_block_text(&mut splice_work, NodeId(1), 2, "The quickly fox".into()).unwrap();
+        assert!(word_ext.changed);
+        assert!(word_ext.warnings.is_empty());
+        let Block::Paragraph { ref content, .. } = splice_work.tree[0].blocks[2] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(format_inlines_markup(content), "The <b>quickly</b> fox");
+
+        let punct =
+            edit_block_text(&mut splice_work, NodeId(1), 2, "The quickly! fox".into()).unwrap();
+        assert!(punct.changed);
+        let Block::Paragraph { ref content, .. } = splice_work.tree[0].blocks[2] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(format_inlines_markup(content), "The <b>quickly</b>! fox");
+
+        // 4. Smart Typography after a footnote opens quotes cleanly instead of closing them.
+        let mut smart_work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Smart".into(),
+                blocks: vec![Block::paragraph(
+                    parse_inlines_markup(r#""B"<fn>"C"</fn>"D""#).unwrap(),
+                )],
+                children: vec![],
+            }],
+            ..Work::default()
+        };
+        let smart_res = apply_smart_typography(
+            &mut smart_work,
+            None,
+            false,
+            &SmartTypographyOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(smart_res.substitutions, 6);
+        let Block::Paragraph { ref content, .. } = smart_work.tree[0].blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(format_inlines_markup(content), "“B”<fn>“C”</fn>“D”");
+
+        // 5. read_chapter(format=Markup, include_inlines=false) populates blockquote children + list/table markup.
+        let read_work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Markup Read".into(),
+                blocks: vec![
+                    Block::BlockQuote(vec![Block::aligned_paragraph(
+                        parse_inlines_markup("<i>Epigraph</i>").unwrap(),
+                        Some(TextAlign::Right),
+                    )]),
+                    Block::List {
+                        ordered: false,
+                        items: vec![parse_inlines_markup("Item <b>one</b>").unwrap()],
+                    },
+                    Block::Table {
+                        headers: vec![parse_inlines_markup("<i>Head</i>").unwrap()],
+                        rows: vec![vec![parse_inlines_markup("<b>Cell</b>").unwrap()]],
+                    },
+                ],
+                children: vec![],
+            }],
+            ..Work::default()
+        };
+        let view = read_chapter_with(
+            &read_work,
+            &BTreeMap::new(),
+            NodeId(1),
+            0,
+            20,
+            ReadChapterOptions {
+                format: TextFormat::Markup,
+                include_inlines: false,
+            },
+        )
+        .unwrap();
+        let q_children = view.blocks[0]
+            .children
+            .as_ref()
+            .expect("blockquote children in markup mode");
+        assert_eq!(q_children[0].markup.as_deref(), Some("<i>Epigraph</i>"));
+        assert_eq!(q_children[0].align, Some(TextAlign::Right));
+        assert!(q_children[0].inlines.is_none());
+        assert_eq!(
+            view.blocks[1].list_items_markup.as_deref(),
+            Some(&["Item <b>one</b>".to_string()][..])
+        );
+        assert_eq!(
+            view.blocks[2].table_headers_markup.as_deref(),
+            Some(&["<i>Head</i>".to_string()][..])
+        );
+        assert_eq!(
+            view.blocks[2].table_rows_markup.as_deref(),
+            Some(&[vec!["<b>Cell</b>".to_string()]][..])
+        );
     }
 }

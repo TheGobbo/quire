@@ -5697,3 +5697,152 @@ fn typst_preserves_numbered_line_after_br_dropcap_trailing_footnote_and_double_n
         "raw double newline must stay spaced without gluing words: {all_text}"
     );
 }
+
+#[test]
+fn typst_string_literals_preserve_numbered_inline_wrappers_nbsp_nested_emph_and_align_undo() {
+    use quire_core::diagnostics::{WarningCode, classify_warning};
+    use quire_core::edit::{BlockAlignPatch, TextFormat, parse_inlines_markup};
+    use quire_core::model::TextAlign;
+    use typst::layout::{Frame, FrameItem};
+
+    fn collect_text(frame: &Frame, out: &mut String) {
+        for (_, item) in frame.items() {
+            match item {
+                FrameItem::Group(g) => collect_text(&g.frame, out),
+                FrameItem::Text(t) => {
+                    out.push_str(&t.text);
+                    out.push(' ');
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Verify DroppedContent diagnostic classification covers Typst ignored-content warnings.
+    assert_eq!(
+        classify_warning("block may not occur inside of a paragraph and was ignored").code,
+        WarningCode::DroppedContent
+    );
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "String Literal Print Fidelity".into(),
+            authors: vec!["Quire".into()],
+            ..WorkMetadata::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![
+                // Leading numbered inline wrapper on chapter's first paragraph (was dropped by Typst #enum).
+                Block::paragraph(
+                    parse_inlines_markup("<i>1984. Was a year</i> first-para-A.").unwrap(),
+                ),
+                // Centered bold numbered lead.
+                Block::aligned_paragraph(
+                    parse_inlines_markup("<b>3. Centered lead</b> tail-B.").unwrap(),
+                    Some(TextAlign::Center),
+                ),
+                // Right-aligned NBSP numbered marker.
+                Block::aligned_paragraph(
+                    vec![Inline::Text("7.\u{00a0}NBSP marker tail-C".into())],
+                    Some(TextAlign::Right),
+                ),
+                // Superscript and footnote with numbered italic starts + nested italic collapsing.
+                Block::paragraph(
+                    parse_inlines_markup(
+                        "x<sup>2. sup</sup> note<fn><i>3. it</i></fn> and <i><i>nested italic</i></i>.",
+                    )
+                    .unwrap(),
+                ),
+                // Heading, blockquote, list item, and table cell starting with numbered inline wrappers.
+                Block::heading(
+                    2,
+                    parse_inlines_markup("<i>7. Emph heading</i> tail-D").unwrap(),
+                ),
+                Block::BlockQuote(vec![Block::paragraph(
+                    parse_inlines_markup("<i>5. Quote item</i> tail-E").unwrap(),
+                )]),
+                Block::List {
+                    ordered: false,
+                    items: vec![parse_inlines_markup("<i>9. List item</i> tail-F").unwrap()],
+                },
+                Block::Table {
+                    headers: vec![vec![Inline::Text("Col".into())]],
+                    rows: vec![vec![
+                        parse_inlines_markup("<i>11. Cell item</i> tail-G").unwrap(),
+                    ]],
+                },
+            ],
+            children: vec![],
+        }],
+        ..Work::default()
+    };
+
+    let mut session = common::make_session(work, true).unwrap();
+    let diag = session.compile_and_inspect(1).unwrap();
+    let unexpected: Vec<&String> = diag
+        .warnings
+        .iter()
+        .filter(|w| !w.contains("no bold face loaded") && !w.contains("no italic face loaded"))
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "expected zero Typst layout/dropped-content warnings, got: {unexpected:?}"
+    );
+
+    let project = session.project().unwrap();
+    let book = &project.volumes[0];
+    let fonts = common::load_test_font().unwrap();
+    let lib = new_library();
+    let (doc, _, _) = compile_document_with_library(
+        project.work().unwrap(),
+        book,
+        &fonts,
+        &lib,
+        &project.custom_assets,
+        &project.image_overrides,
+        &book.imposition,
+    )
+    .expect("direct Typst compile");
+
+    let mut all_text = String::new();
+    for page in doc.pages() {
+        collect_text(&page.frame, &mut all_text);
+    }
+
+    for needle in [
+        "1984. Was a year",
+        "first-para-A.",
+        "3. Centered lead",
+        "tail-B.",
+        "NBSP marker tail-C",
+        "2. sup",
+        "3. it",
+        "nested italic",
+        "7. Emph heading",
+        "tail-D",
+        "5. Quote item",
+        "9. List item",
+        "11. Cell item",
+    ] {
+        assert!(
+            all_text.contains(needle),
+            "expected {needle:?} to survive Typst compile intact; got: {all_text}"
+        );
+    }
+
+    // Alignment-only edit records a distinct "edit_block_align" undo action.
+    session
+        .edit_block_with(
+            NodeId(1),
+            0,
+            None,
+            TextFormat::Plain,
+            Some(BlockAlignPatch::Right),
+        )
+        .unwrap();
+    let undo_rep = session.undo().unwrap();
+    assert_eq!(undo_rep.reverted_action, "edit_block_align");
+}

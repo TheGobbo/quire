@@ -152,9 +152,16 @@ interface SmartScan {
 }
 
 function SmartTypographyPanel() {
-  const { t } = useI18n();
-  const { setRightToolPanel, structure, volumeSettings, selectedNodeId, applySmartTypography } =
-    useStudio();
+  const { t, tp } = useI18n();
+  const {
+    setRightToolPanel,
+    structure,
+    volumeSettings,
+    selectedNodeId,
+    textDrafts,
+    applySmartTypography,
+  } = useStudio();
+  const textDraftCount = Object.keys(textDrafts).length;
   const { applying, runApply, openNodes, toggleNode } = usePanelShell();
 
   const [scopeCurrent, setScopeCurrent] = useState(false);
@@ -297,6 +304,11 @@ function SmartTypographyPanel() {
           paragraphs={report ? report.samples_total ?? report.blocks_modified + report.titles_modified : null}
           changes={changes}
         />
+        {textDraftCount > 0 && (
+          <div className={studioStyles.hint} role="note" data-testid="edit-panel-drafts-note">
+            {tp('edit.unsavedDraftsExcluded', textDraftCount)}
+          </div>
+        )}
       </div>
 
       <div className={styles.rightPanelList}>
@@ -340,8 +352,16 @@ interface FindScan {
 }
 
 function FindReplacePanel() {
-  const { t } = useI18n();
-  const { setRightToolPanel, structure, volumeSettings, selectedNodeId, replaceText } = useStudio();
+  const { t, tp } = useI18n();
+  const {
+    setRightToolPanel,
+    structure,
+    volumeSettings,
+    selectedNodeId,
+    textDrafts,
+    replaceText,
+  } = useStudio();
+  const textDraftCount = Object.keys(textDrafts).length;
   const { applying, runApply, openNodes, toggleNode } = usePanelShell();
 
   const [findStr, setFindStr] = useState('');
@@ -464,6 +484,11 @@ function FindReplacePanel() {
             onClick={() => setRescan((n) => n + 1)}
           />
         </div>
+        {textDraftCount > 0 && (
+          <div className={studioStyles.hint} role="note" data-testid="edit-panel-drafts-note">
+            {tp('edit.unsavedDraftsExcluded', textDraftCount)}
+          </div>
+        )}
       </div>
 
       <div className={styles.rightPanelList}>

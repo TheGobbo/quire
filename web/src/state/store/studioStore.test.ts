@@ -1546,11 +1546,53 @@ describe('createStudioStore (Zustand)', () => {
     await store.getState().editBlock(1, 0, { align: 'right' });
     expect(store.getState().textBlockErrors['1:0']).toContain('<WASM>');
 
-    // 5. Deleting a block in chapter 2 preserves uncommitted drafts in chapter 1.
+    // 5. Deleting a block in chapter 2 preserves uncommitted drafts in chapter 1, and deleting
+    //    block 0 in chapter 1 remaps surviving higher-index drafts down cleanly.
+    store.getState().setTextDraft('1:2', { value: 'Ch1 block 2 draft', format: 'plain' });
     store.getState().setTextDraft('2:0', { value: 'Ch2 draft', format: 'plain' });
     await store.getState().deleteBlock(2, 0);
     expect(store.getState().textDrafts['2:0']).toBeUndefined();
     expect(store.getState().textDrafts['1:0']).toEqual({ value: '<WASM>x</WASM>', format: 'markup' });
+    expect(store.getState().textDrafts['1:2']).toEqual({ value: 'Ch1 block 2 draft', format: 'plain' });
+
+    await store.getState().deleteBlock(1, 0);
+    expect(store.getState().textDrafts['1:0']).toBeUndefined();
+    expect(store.getState().textDrafts['1:1']).toEqual({ value: 'Ch1 block 2 draft', format: 'plain' });
+    expect(store.getState().textDrafts['1:2']).toBeUndefined();
+
+    // 6. <session expired> markup tag stays an inline block error (never misclassified as transport failure).
+    editBlock.mockRejectedValueOnce(
+      new Error("unsupported tag '<session expired>' at byte 0; allowed tags are <b>, <i>"),
+    );
+    store.getState().setTextDraft('1:1', { value: '<session expired>', format: 'markup' });
+    const sessionTagRes = await store
+      .getState()
+      .editBlock(1, 1, { newText: '<session expired>', format: 'markup' });
+    expect(sessionTagRes).toBeNull();
+    expect(store.getState().lastError).toBeNull();
+    expect(store.getState().textBlockErrors['1:1']).toContain('<session expired>');
+
+    // 7. Undoing edit_block_align preserves open text drafts and emits the block alignment toast,
+    //    while undoing edit_block or apply_smart_typography clears open drafts.
+    vi.mocked(mockClient.undo).mockResolvedValueOnce({
+      reverted_action: 'edit_block_align',
+      remaining_undo_depth: 2,
+      redo_depth: 1,
+    });
+    await store.getState().undo();
+    expect(store.getState().textDrafts['1:1']).toEqual({
+      value: '<session expired>',
+      format: 'markup',
+    });
+    expect(store.getState().lastToast).toBe('Undid block alignment');
+
+    vi.mocked(mockClient.undo).mockResolvedValueOnce({
+      reverted_action: 'apply_smart_typography',
+      remaining_undo_depth: 1,
+      redo_depth: 2,
+    });
+    await store.getState().undo();
+    expect(store.getState().textDrafts).toEqual({});
 
     handle.dispose();
   });

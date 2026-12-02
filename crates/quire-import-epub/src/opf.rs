@@ -493,21 +493,41 @@ pub(crate) enum CssAlignValue {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct CssAlignRules {
     next_order: u32,
-    /// `.class` -> `(cascade_order, CssAlignValue)` (lowercased class name).
-    pub(crate) classes: HashMap<String, (u32, CssAlignValue)>,
-    /// `(tag, class)` -> `(cascade_order, CssAlignValue)` (both lowercased).
-    pub(crate) tag_classes: HashMap<(String, String), (u32, CssAlignValue)>,
+    /// `.class` -> `(cascade_order, important, CssAlignValue)` (case-sensitive class name).
+    pub(crate) classes: HashMap<String, (u32, bool, CssAlignValue)>,
+    /// `(tag, class)` -> `(cascade_order, important, CssAlignValue)` (lowercased tag, case-sensitive class).
+    pub(crate) tag_classes: HashMap<(String, String), (u32, bool, CssAlignValue)>,
 }
 
 impl CssAlignRules {
-    pub(crate) fn insert_class(&mut self, cls: String, val: CssAlignValue) {
+    pub(crate) fn insert_class(&mut self, cls: String, val: CssAlignValue, important: bool) {
         self.next_order = self.next_order.saturating_add(1);
-        self.classes.insert(cls, (self.next_order, val));
+        let replace = self
+            .classes
+            .get(&cls)
+            .is_none_or(|&(_, prev_imp, _)| important || !prev_imp);
+        if replace {
+            self.classes.insert(cls, (self.next_order, important, val));
+        }
     }
 
-    pub(crate) fn insert_tag_class(&mut self, tag: String, cls: String, val: CssAlignValue) {
+    pub(crate) fn insert_tag_class(
+        &mut self,
+        tag: String,
+        cls: String,
+        val: CssAlignValue,
+        important: bool,
+    ) {
         self.next_order = self.next_order.saturating_add(1);
-        self.tag_classes.insert((tag, cls), (self.next_order, val));
+        let key = (tag, cls);
+        let replace = self
+            .tag_classes
+            .get(&key)
+            .is_none_or(|&(_, prev_imp, _)| important || !prev_imp);
+        if replace {
+            self.tag_classes
+                .insert(key, (self.next_order, important, val));
+        }
     }
 }
 
@@ -546,36 +566,48 @@ pub(crate) fn scan_css_styles<R: Read + std::io::Seek>(
     summary
 }
 
-pub(crate) fn parse_css_align_value(raw: &str) -> Option<CssAlignValue> {
-    let lowered = raw
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let first_tok = lowered.trim_end_matches("!important");
-    match first_tok {
-        "left" | "-webkit-left" | "-moz-left" => Some(CssAlignValue::Left),
-        "center" | "-webkit-center" | "-moz-center" => Some(CssAlignValue::Center),
-        "right" | "-webkit-right" | "-moz-right" => Some(CssAlignValue::Right),
-        "end" => Some(CssAlignValue::End),
-        "justify" | "justify-all" | "start" | "initial" | "unset" => Some(CssAlignValue::Justify),
-        "inherit" => Some(CssAlignValue::Inherit),
-        _ => None,
-    }
+pub(crate) fn parse_css_align_decl(raw: &str) -> Option<(CssAlignValue, bool)> {
+    let trimmed = raw.trim();
+    let lowered_full = trimmed.to_ascii_lowercase();
+    let important = lowered_full.ends_with("!important")
+        || lowered_full
+            .split_whitespace()
+            .any(|tok| tok == "!important");
+    let first_raw = lowered_full.split_whitespace().next().unwrap_or("");
+    let first_tok = first_raw.trim_end_matches("!important");
+    let val = match first_tok {
+        "left" | "-webkit-left" | "-moz-left" => CssAlignValue::Left,
+        "center" | "-webkit-center" | "-moz-center" => CssAlignValue::Center,
+        "right" | "-webkit-right" | "-moz-right" => CssAlignValue::Right,
+        "end" => CssAlignValue::End,
+        "justify" | "justify-all" | "start" | "initial" | "unset" => CssAlignValue::Justify,
+        "inherit" => CssAlignValue::Inherit,
+        _ => return None,
+    };
+    Some((val, important))
 }
 
-pub(crate) fn parse_inline_style_text_align(style: &str) -> Option<CssAlignValue> {
+pub(crate) fn parse_css_align_value(raw: &str) -> Option<CssAlignValue> {
+    parse_css_align_decl(raw).map(|(v, _)| v)
+}
+
+pub(crate) fn parse_inline_style_text_align_decl(style: &str) -> Option<(CssAlignValue, bool)> {
     let stripped = strip_css_comments(style);
-    let mut found = None;
+    let mut found: Option<(CssAlignValue, bool)> = None;
     for decl in stripped.split(';') {
         if let Some((prop, val)) = decl.split_once(':')
             && prop.trim().eq_ignore_ascii_case("text-align")
-            && let Some(parsed) = parse_css_align_value(val)
+            && let Some((parsed, imp)) = parse_css_align_decl(val)
+            && found.is_none_or(|(_, prev_imp)| imp || !prev_imp)
         {
-            found = Some(parsed);
+            found = Some((parsed, imp));
         }
     }
     found
+}
+
+pub(crate) fn parse_inline_style_text_align(style: &str) -> Option<CssAlignValue> {
+    parse_inline_style_text_align_decl(style).map(|(v, _)| v)
 }
 
 /// Extracts simple `.class` and `tag.class` `text-align` rules from top-level CSS rules.
@@ -657,7 +689,7 @@ pub(crate) fn parse_css_align_rules(css: &str, out: &mut CssAlignRules) {
         }
         let body_end = i - 1;
         let body = &stripped[body_start..body_end];
-        let Some(align_val) = parse_inline_style_text_align(body) else {
+        let Some((align_val, important)) = parse_inline_style_text_align_decl(body) else {
             continue;
         };
 
@@ -673,7 +705,7 @@ pub(crate) fn parse_css_align_rules(css: &str, out: &mut CssAlignRules) {
             }
             if let Some(cls) = sel.strip_prefix('.') {
                 if !cls.is_empty() && !cls.contains('.') {
-                    out.insert_class(cls.to_ascii_lowercase(), align_val);
+                    out.insert_class(cls.to_string(), align_val, important);
                 }
             } else if let Some((tag, cls)) = sel.split_once('.')
                 && !tag.is_empty()
@@ -683,8 +715,9 @@ pub(crate) fn parse_css_align_rules(css: &str, out: &mut CssAlignRules) {
             {
                 out.insert_tag_class(
                     tag.to_ascii_lowercase(),
-                    cls.to_ascii_lowercase(),
+                    cls.to_string(),
                     align_val,
+                    important,
                 );
             }
         }

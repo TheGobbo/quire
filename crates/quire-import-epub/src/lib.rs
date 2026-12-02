@@ -365,7 +365,11 @@ impl Importer for EpubImporter {
             .max_by_key(|(k, (_, count))| (*count, k.as_str()))
             && (opf_primary.is_empty() || opf_primary == "en")
             && top_primary != "en"
-            && *top_count * 2 >= lang_denominator
+            && if opf_primary.is_empty() {
+                *top_count * 2 >= lang_denominator
+            } else {
+                *top_count * 2 > lang_denominator
+            }
         {
             work.detected_language = Some(top_raw.clone());
             if !opf_primary.is_empty() && opf_primary != *top_primary {
@@ -390,9 +394,9 @@ impl Importer for EpubImporter {
             pn.blocks = blocks;
         }
 
-        // Majority-RTL spine signal: untagged prose chapters in a standard LTR EPUB count against
-        // minority `dir="rtl"` appendices so one RTL chapter never flips an LTR book to RTL.
-        let rtl_majority = rtl_files > 0 && rtl_files >= (ltr_files + untagged_prose_files);
+        // Strict majority-RTL spine signal: untagged prose chapters in a standard LTR EPUB count
+        // against minority or 50/50 tied `dir="rtl"` appendices so an LTR book never flips to RTL.
+        let rtl_majority = rtl_files > 0 && rtl_files > (ltr_files + untagged_prose_files);
         let eff_lang = work.effective_language().unwrap_or("").to_string();
 
         // Suppress start-edge CSS-class alignment that covers the dominant body paragraphs
@@ -1880,5 +1884,139 @@ mod tests {
             Some(TextAlign::Left),
             "end resolves to Left in lang=ar book"
         );
+    }
+
+    #[test]
+    fn epub_importer_suppresses_inline_and_html_align_boilerplate_and_honors_tiebreak_dir_important_case()
+     {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let build_zip = |files: &[(&str, &str)]| -> Vec<u8> {
+            let mut buf = Cursor::new(Vec::new());
+            {
+                let mut zw = zip::ZipWriter::new(&mut buf);
+                let opts = SimpleFileOptions::default();
+                zw.start_file("META-INF/container.xml", opts).unwrap();
+                zw.write_all(
+                    br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+                )
+                .unwrap();
+                for &(name, content) in files {
+                    zw.start_file(name, opts).unwrap();
+                    zw.write_all(content.as_bytes()).unwrap();
+                }
+                zw.finish().unwrap();
+            }
+            buf.into_inner()
+        };
+
+        // Case 1: Dominant inline `style="text-align:left"` and HTML `align="left"` boilerplate are
+        // suppressed (>50%, >=4 paragraphs), while minority overrides, `!important`, and case-sensitive classes hold.
+        let bytes_inline = build_zip(&[
+            (
+                "OEBPS/content.opf",
+                r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Inline Boilerplate</dc:title><dc:language>en</dc:language></metadata><manifest><item id="css" href="s.css" media-type="text/css"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+            ),
+            (
+                "OEBPS/s.css",
+                r#".imp { text-align: center !important; }
+.imp { text-align: right; }
+.Upper { text-align: center; }"#,
+            ),
+            (
+                "OEBPS/c1.xhtml",
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body>
+                <p style="text-align:left">Boilerplate 1</p>
+                <p style="text-align:left">Boilerplate 2</p>
+                <p style="text-align:left">Boilerplate 3</p>
+                <p style="text-align:left">Boilerplate 4</p>
+                <p style="text-align:left">Boilerplate 5</p>
+                <p style="text-align:left">Boilerplate 6</p>
+                <p style="text-align:right">Explicit right</p>
+                <p class="imp">Important wins</p>
+                <p style="text-align: center !important; text-align: right">Inline important wins</p>
+                <p class="Upper">Matches Upper</p>
+                <p class="upper">Does not match Upper</p>
+                </body></html>"#,
+            ),
+        ]);
+        let w_inline = EpubImporter
+            .import(&bytes_inline)
+            .expect("import inline ok");
+        let b_in = &w_inline.tree[0].blocks;
+        assert_eq!(b_in[0].align(), None, "dominant inline left suppressed");
+        assert_eq!(b_in[5].align(), None, "dominant inline left suppressed");
+        assert_eq!(b_in[6].align(), Some(TextAlign::Right));
+        assert_eq!(b_in[7].align(), Some(TextAlign::Center));
+        assert_eq!(b_in[8].align(), Some(TextAlign::Center));
+        assert_eq!(b_in[9].align(), Some(TextAlign::Center));
+        assert_eq!(
+            b_in[10].align(),
+            None,
+            "CSS class selectors must stay case-sensitive"
+        );
+
+        let bytes_attr = build_zip(&[
+            (
+                "OEBPS/content.opf",
+                r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Attr Boilerplate</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+            ),
+            (
+                "OEBPS/c1.xhtml",
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body>
+                <p align="left">Attr 1</p>
+                <p align="left">Attr 2</p>
+                <p align="left">Attr 3</p>
+                <p align="left">Attr 4</p>
+                <p align="center">Attr center</p>
+                </body></html>"#,
+            ),
+        ]);
+        let w_attr = EpubImporter.import(&bytes_attr).expect("import attr ok");
+        assert_eq!(w_attr.tree[0].blocks[0].align(), None);
+        assert_eq!(w_attr.tree[0].blocks[3].align(), None);
+        assert_eq!(w_attr.tree[0].blocks[4].align(), Some(TextAlign::Center));
+
+        // Case 2: 50/50 bilingual tie (1 EN + 1 HE) stays LTR and keeps OPF `en`.
+        let bytes_tie = build_zip(&[
+            (
+                "OEBPS/content.opf",
+                r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Bilingual Tie</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#,
+            ),
+            (
+                "OEBPS/c1.xhtml",
+                r#"<html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><title>English</title></head><body><p>Hello world.</p></body></html>"#,
+            ),
+            (
+                "OEBPS/c2.xhtml",
+                r#"<html xmlns="http://www.w3.org/1999/xhtml" dir="rtl" lang="he"><head><title>Hebrew</title></head><body><p>שלום עולם.</p></body></html>"#,
+            ),
+        ]);
+        let w_tie = EpubImporter.import(&bytes_tie).expect("import tie ok");
+        assert_ne!(
+            w_tie.source_writing_mode,
+            Some(SourceWritingMode::HorizontalRtl),
+            "50/50 EN/HE tie must stay LTR"
+        );
+        assert_eq!(w_tie.effective_language(), Some("en"));
+
+        // Case 3: Element-level `dir="ltr"` inside an RTL book resolves `text-align: end` to Right.
+        let bytes_dir = build_zip(&[
+            (
+                "OEBPS/content.opf",
+                r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Element Dir</dc:title><dc:language>he</dc:language></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine page-progression-direction="rtl"><itemref idref="c1"/></spine></package>"#,
+            ),
+            (
+                "OEBPS/c1.xhtml",
+                r#"<html xmlns="http://www.w3.org/1999/xhtml" dir="rtl" lang="he"><head><title>פרק</title></head><body>
+                <p style="text-align:end">סוף עברי</p>
+                <p dir="ltr" style="text-align:end">LTR end</p>
+                </body></html>"#,
+            ),
+        ]);
+        let w_dir = EpubImporter.import(&bytes_dir).expect("import dir ok");
+        assert_eq!(w_dir.tree[0].blocks[0].align(), Some(TextAlign::Left));
+        assert_eq!(w_dir.tree[0].blocks[1].align(), Some(TextAlign::Right));
     }
 }

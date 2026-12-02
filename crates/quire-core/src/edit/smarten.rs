@@ -766,6 +766,8 @@ fn smarten_inlines_with_context(
                 let mut fn_st = LeafState::default();
                 let n = smarten_inlines_with_context(children, pass, &mut fn_st, None);
                 pass.literal("]");
+                st.last = Some(' ');
+                st.last_was_url = false;
                 n
             }
             Inline::Ruby { base, .. } => {

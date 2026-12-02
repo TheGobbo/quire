@@ -104,6 +104,7 @@ pub enum WarningCode {
     LineOverflow,
     SourcePdfDamaged,
     MixedPageSizes,
+    DroppedContent,
     General,
 }
 
@@ -159,6 +160,10 @@ pub fn classify_warning(raw: &str) -> StructuredWarning {
         WarningCode::CollationMarksDense
     } else if low.contains("vertical-rl") || low.contains("vertical text layout") {
         WarningCode::VerticalWritingFallback
+    } else if low.contains("may not occur inside of a paragraph and was ignored")
+        || low.contains("was ignored")
+    {
+        WarningCode::DroppedContent
     } else {
         WarningCode::General
     };

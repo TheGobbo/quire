@@ -681,10 +681,15 @@ impl QuireSession {
         align: Option<BlockAlignPatch>,
     ) -> Result<EditBlockResult, SessionError> {
         let sw = Stopwatch::start();
+        let action_label = if new_text.is_none() && align.is_some() {
+            "edit_block_align"
+        } else {
+            "edit_block"
+        };
         let mut snap = None;
         let res = (|| {
             self.require_editable_work("edit_block")?;
-            snap = self.capture_node_snapshot("edit_block", node_id);
+            snap = self.capture_node_snapshot(action_label, node_id);
             let project = self.project_mut()?;
             let work = project
                 .work_mut()

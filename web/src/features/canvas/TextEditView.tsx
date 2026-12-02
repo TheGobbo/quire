@@ -40,14 +40,19 @@ const BLOCK_KIND_KEYS: Record<string, MessageKey> = {
   heading: 'edit.blockKind.heading',
 };
 
-/** Computes the scroll offset placing `blockIndex` near the top of `stage`, or null if unloaded. */
+/** Computes the scroll offset placing `blockIndex` cleanly below any sticky header, or null if unloaded. */
 function computeSyncedBlockTop(stage: HTMLDivElement, blockIndex: number): number | null {
   if (blockIndex <= 0) return 0;
   const el = stage.querySelector<HTMLElement>(`[data-block-index="${blockIndex}"]`);
   if (!el) return null;
   const stageRect = stage.getBoundingClientRect();
   const elRect = el.getBoundingClientRect();
-  return Math.max(0, elRect.top - stageRect.top + stage.scrollTop - 16);
+  const header = stage.querySelector<HTMLElement>(`.${styles.editorHeader}`);
+  const headerClearance =
+    header && window.getComputedStyle(header).position === 'sticky'
+      ? Math.ceil(header.getBoundingClientRect().height) + 14
+      : 16;
+  return Math.max(0, elRect.top - stageRect.top + stage.scrollTop - headerClearance);
 }
 
 /** Renders a translated template with its one `{slot}` placeholder filled by bold text. */
@@ -277,28 +282,41 @@ export function TextEditView() {
   // the state disables the buttons.
   const [deleting, setDeleting] = useState(false);
   const deletingRef = useRef(false);
-  const runDelete = async (remove: () => Promise<unknown>) => {
+  const runDelete = async (deletedIndices: number[], remove: () => Promise<unknown>) => {
     if (deletingRef.current) return;
     deletingRef.current = true;
     setDeleting(true);
     const deletedNodeId = activeChapter?.node_id ?? null;
     try {
       await remove();
-      setActiveBlockKey(null);
       if (deletedNodeId !== null) {
         const prefix = `${deletedNodeId}:`;
+        const deletedSet = new Set(deletedIndices);
+        const sortedDeleted = Array.from(deletedSet).sort((a, b) => a - b);
+        const remapKey = (key: string): string | null => {
+          if (!key.startsWith(prefix)) return key;
+          const idx = Number(key.slice(prefix.length));
+          if (!Number.isInteger(idx) || idx < 0 || deletedSet.has(idx)) return null;
+          let shift = 0;
+          for (const d of sortedDeleted) {
+            if (d < idx) shift += 1;
+            else break;
+          }
+          return `${deletedNodeId}:${idx - shift}`;
+        };
+        setActiveBlockKey((cur) => (cur ? remapKey(cur) : null));
         setBlockFormatOverrides((prev) => {
           const next: Record<string, TextFormat> = {};
           let changed = false;
           for (const [k, v] of Object.entries(prev)) {
-            if (k.startsWith(prefix)) {
-              changed = true;
-            } else {
-              next[k] = v;
-            }
+            const mapped = remapKey(k);
+            if (mapped !== k) changed = true;
+            if (mapped !== null) next[mapped] = v;
           }
           return changed ? next : prev;
         });
+      } else {
+        setActiveBlockKey(null);
       }
     } finally {
       deletingRef.current = false;
@@ -518,6 +536,7 @@ export function TextEditView() {
             <QButton
               variant={textEditFormat === 'markup' ? 'secondary' : 'ghost'}
               size="xs"
+              pressed={textEditFormat === 'markup'}
               icon={<Code2 size={13} />}
               title={t('edit.markupModeTip')}
               testId="btn-toggle-markup-mode"
@@ -533,9 +552,10 @@ export function TextEditView() {
                 icon={<Trash2 size={13} />}
                 disabled={deleting}
                 testId="btn-delete-selected-blocks"
-                onClick={() =>
-                  void runDelete(() => deleteBlocks(activeChapter.node_id, Array.from(selectedIndices)))
-                }
+                onClick={() => {
+                  const indices = Array.from(selectedIndices);
+                  void runDelete(indices, () => deleteBlocks(activeChapter.node_id, indices));
+                }}
               >
                 {t('edit.deleteSelectedBlocks')} ({selectedIndices.size})
               </QButton>
@@ -586,7 +606,22 @@ export function TextEditView() {
               focusedBlock.nodeId === activeChapter.node_id &&
               focusedBlock.blockIndex === block.index;
 
+            const restoreEditFocus = () => {
+              const nodeId = activeChapter.node_id;
+              const blockIdx = block.index;
+              window.requestAnimationFrame(() => {
+                const editBtn = stageRef.current?.querySelector<HTMLButtonElement>(
+                  `[data-testid="edit-block-${nodeId}-${blockIdx}"]`,
+                );
+                editBtn?.focus();
+              });
+            };
+
             const closeEditor = (discardDraft: boolean) => {
+              const card = stageRef.current?.querySelector<HTMLElement>(
+                `[data-testid="block-card-${activeChapter.node_id}-${block.index}"]`,
+              );
+              const hadFocusInside = Boolean(card && card.contains(document.activeElement));
               if (discardDraft) {
                 setTextDraft(draftKey, null);
               }
@@ -598,10 +633,17 @@ export function TextEditView() {
                 return copy;
               });
               setActiveBlockKey((cur) => (cur === draftKey ? null : cur));
+              if (hadFocusInside) {
+                restoreEditFocus();
+              }
             };
 
             const commitDraft = async () => {
               if (!isDirty) return;
+              const card = stageRef.current?.querySelector<HTMLElement>(
+                `[data-testid="block-card-${activeChapter.node_id}-${block.index}"]`,
+              );
+              const hadFocusInside = Boolean(card && card.contains(document.activeElement));
               const submittedValue = draftValue;
               const submittedFormat = effectiveFormat;
               const res = await editBlock(activeChapter.node_id, block.index, {
@@ -621,6 +663,9 @@ export function TextEditView() {
                   return copy;
                 });
                 setActiveBlockKey((cur) => (cur === draftKey ? null : cur));
+                if (hadFocusInside) {
+                  restoreEditFocus();
+                }
               }
             };
 
@@ -639,15 +684,29 @@ export function TextEditView() {
             const wrapSelectionTag = (el: HTMLTextAreaElement, tag: 'b' | 'i') => {
               const start = el.selectionStart ?? 0;
               const end = el.selectionEnd ?? start;
-              const before = el.value.slice(0, start);
               const selected = el.value.slice(start, end);
-              const after = el.value.slice(end);
-              const next = `${before}<${tag}>${selected}</${tag}>${after}`;
-              setTextDraft(
-                draftKey,
-                next === baseline ? null : { value: next, format: 'markup' },
-              );
+              const wrapped = `<${tag}>${selected}</${tag}>`;
+              const expected = `${el.value.slice(0, start)}${wrapped}${el.value.slice(end)}`;
               const offset = tag.length + 2;
+              el.focus();
+              el.setSelectionRange(start, end);
+              // Prefer execCommand('insertText') so Chromium/Firefox/WebKit preserve the native
+              // Ctrl+Z undo stack inside the textarea; fall back to controlled state update if unavailable.
+              const inserted =
+                typeof document.execCommand === 'function' &&
+                document.execCommand('insertText', false, wrapped);
+              const synced =
+                inserted &&
+                el.value === expected &&
+                (expected === baseline
+                  ? storeApi.getState().textDrafts[draftKey] === undefined
+                  : storeApi.getState().textDrafts[draftKey]?.value === expected);
+              if (!synced) {
+                setTextDraft(
+                  draftKey,
+                  expected === baseline ? null : { value: expected, format: 'markup' },
+                );
+              }
               window.requestAnimationFrame(() => {
                 el.focus();
                 el.setSelectionRange(start + offset, end + offset);
@@ -752,6 +811,7 @@ export function TextEditView() {
                     <QButton
                       variant={keptWithNext ? 'secondary' : 'ghost'}
                       size="xs"
+                      pressed={keptWithNext}
                       icon={<Link2 size={13} />}
                       ariaLabel={t('edit.keepWithNextAria', { index: block.index })}
                       title={
@@ -773,7 +833,9 @@ export function TextEditView() {
                     title={t('common.delete')}
                     disabled={deleting}
                     testId={`delete-block-${activeChapter.node_id}-${block.index}`}
-                    onClick={() => void runDelete(() => deleteBlock(activeChapter.node_id, block.index))}
+                    onClick={() =>
+                      void runDelete([block.index], () => deleteBlock(activeChapter.node_id, block.index))
+                    }
                   />
                 </div>
                 {hasRemoveMe && (
@@ -851,6 +913,7 @@ export function TextEditView() {
                           <QButton
                             variant={effectiveFormat === 'plain' ? 'secondary' : 'ghost'}
                             size="xs"
+                            pressed={effectiveFormat === 'plain'}
                             disabled={isDirty && effectiveFormat !== 'plain'}
                             title={isDirty && effectiveFormat !== 'plain' ? t('edit.formatSwitchDirtyTip') : t('edit.formatPlainTip')}
                             testId={`block-format-plain-${activeChapter.node_id}-${block.index}`}
@@ -861,6 +924,7 @@ export function TextEditView() {
                           <QButton
                             variant={effectiveFormat === 'markup' ? 'secondary' : 'ghost'}
                             size="xs"
+                            pressed={effectiveFormat === 'markup'}
                             disabled={isDirty && effectiveFormat !== 'markup'}
                             title={isDirty && effectiveFormat !== 'markup' ? t('edit.formatSwitchDirtyTip') : t('edit.formatMarkupTip')}
                             testId={`block-format-markup-${activeChapter.node_id}-${block.index}`}
@@ -880,6 +944,7 @@ export function TextEditView() {
                               key={opt.patch}
                               variant={opt.active ? 'secondary' : 'ghost'}
                               size="xs"
+                              pressed={opt.active}
                               icon={opt.icon}
                               ariaLabel={opt.icon ? opt.label : undefined}
                               title={opt.label}
@@ -905,16 +970,18 @@ export function TextEditView() {
                               {t('common.save')}
                             </QButton>
                           )}
-                          <QButton
-                            variant="ghost"
-                            size="xs"
-                            icon={<X size={13} />}
-                            title={isDirty ? t('edit.discardBlockTip') : t('edit.closeBlockTip')}
-                            testId={`cancel-block-${activeChapter.node_id}-${block.index}`}
-                            onClick={() => closeEditor(true)}
-                          >
-                            {isDirty ? t('edit.discardBlock') : t('common.close')}
-                          </QButton>
+                          {(isDirty || !hasRemoveMe) && (
+                            <QButton
+                              variant="ghost"
+                              size="xs"
+                              icon={<X size={13} />}
+                              title={isDirty ? t('edit.discardBlockTip') : t('edit.closeBlockTip')}
+                              testId={`cancel-block-${activeChapter.node_id}-${block.index}`}
+                              onClick={() => closeEditor(true)}
+                            >
+                              {isDirty ? t('edit.discardBlock') : t('common.close')}
+                            </QButton>
+                          )}
                         </div>
                       </div>
                       {effectiveFormat === 'markup' && (

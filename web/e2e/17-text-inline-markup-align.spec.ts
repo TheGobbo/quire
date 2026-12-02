@@ -103,10 +103,21 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
       'Sized with wheat paste.',
     );
 
-    // 3. Opt-in Markup mode: canonical syntax, inline error keeps draft, valid save + Undo/Redo.
-    await page.getByTestId('btn-toggle-markup-mode').click();
+    // 3. Opt-in Markup mode: canonical syntax, aria-pressed state, inline error keeps draft, valid save + Undo/Redo.
+    const markupToggle = page.getByTestId('btn-toggle-markup-mode');
+    await expect(markupToggle).toHaveAttribute('aria-pressed', 'false');
+    await markupToggle.click();
+    await expect(markupToggle).toHaveAttribute('aria-pressed', 'true');
     await firstProse.click();
     await expect(firstEditor).toBeVisible();
+    await expect(page.locator('[data-testid^="block-format-markup-"]').first()).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(page.locator('[data-testid^="block-format-plain-"]').first()).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
     const markupValue = await firstEditor.inputValue();
     expect(markupValue).toContain('<i>linen thread</i>');
     expect(markupValue).toContain('<b>every folio</b>');
@@ -132,7 +143,7 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     await expect(blockError).toContainText('<WASM>');
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-last-error', '');
 
-    // Valid canonical markup with nested bold+italic and ruby saves and updates resting proof prose.
+    // Valid canonical markup with nested bold+italic and ruby saves, updates resting prose, and restores focus.
     const updatedMarkup =
       'A <b><i>nested linen</i></b> proof with <ruby>紙<rt>かみ</rt></ruby> and <fn>Fresh note.</fn>';
     await firstEditor.fill(updatedMarkup);
@@ -141,6 +152,7 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     await expect(firstProse.locator('strong em')).toHaveText('nested linen');
     await expect(firstProse.locator('ruby rt')).toHaveText('かみ');
     await expect(firstProse.locator('[data-testid="inline-footnote"]')).toContainText('Fresh note.');
+    await expect(page.locator(':focus')).toHaveAttribute('data-testid', /^edit-block-/);
 
     // Undo and Redo restore exact inline structure.
     await page.getByTestId('btn-undo').click();
@@ -148,11 +160,17 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     await page.getByTestId('btn-redo').click();
     await expect(firstProse.locator('strong em')).toHaveText('nested linen');
 
-    // 4. Alignment controls (Center -> Right -> Auto -> Undo -> Right) and layout audit in Light & Dark.
-    await page.getByTestId('btn-toggle-markup-mode').click();
+    // 4. Alignment controls (Center -> Right -> Auto -> Undo -> Right), draft-safe align Undo,
+    //    Escape focus restoration, edit-panel unsaved-draft note, and layout audit in Light & Dark.
+    await markupToggle.click();
+    await expect(markupToggle).toHaveAttribute('aria-pressed', 'false');
     await centeredProse.click();
     const activeEditBar = page.locator('[data-testid^="block-edit-bar-"]').first();
     await expect(activeEditBar).toBeVisible();
+    await expect(activeEditBar.locator('[data-testid^="block-align-center-"]')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
     // Plain-mode centered textarea must span full prose column width (never shrink-wrap left).
     const centeredEditor = page.locator('[data-testid^="block-editor-"]').first();
     const [centeredTaBox, centeredBarBox] = await Promise.all([
@@ -181,9 +199,39 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
       document.documentElement.dataset.theme = 'light';
     });
 
+    // Type an unsaved draft, commit Align right, then Undo alignment: draft must stay intact!
+    const draftOriginal = await centeredEditor.inputValue();
+    const unsavedDraft = `${draftOriginal} (unsaved draft)`;
+    await centeredEditor.fill(unsavedDraft);
+
+    // Edit panel tools disclose active unsaved drafts while a draft is open.
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-find-replace').click();
+    await expect(page.getByTestId('edit-panel-drafts-note')).toBeVisible();
+    await page.getByTestId('ribbon-find-replace').click();
+
     await activeEditBar.locator('[data-testid^="block-align-right-"]').click();
+    await expect(activeEditBar.locator('[data-testid^="block-align-right-"]')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await page.getByTestId('btn-undo').click();
+    await expect(centeredEditor).toBeVisible();
+    await expect(centeredEditor).toHaveValue(unsavedDraft);
+    await expect(activeEditBar.locator('[data-testid^="block-align-center-"]')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    // Discard draft, then apply Right -> Close, Auto -> Escape (restores focus to edit-block-*), Undo -> Right.
     await activeEditBar.locator('[data-testid^="cancel-block-"]').click();
+    await expect(page.locator(':focus')).toHaveAttribute('data-testid', /^edit-block-/);
+
+    await centeredProse.click();
+    await activeEditBar.locator('[data-testid^="block-align-right-"]').click();
+    await page.keyboard.press('Escape');
     await expect(centeredProse).toHaveAttribute('data-align', 'right');
+    await expect(page.locator(':focus')).toHaveAttribute('data-testid', /^edit-block-/);
 
     await centeredProse.click();
     await page.locator('[data-testid^="block-align-inherit-"]').first().click();

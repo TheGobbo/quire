@@ -6,32 +6,75 @@ pub const MAX_MARKUP_BYTES: usize = 512 * 1024;
 /// Maximum nesting depth for recursive inline containers (`<b>`, `<i>`, `<fn>`).
 pub const MAX_MARKUP_DEPTH: usize = 16;
 
-/// Normalizes an inline sequence by merging adjacent `Inline::Text` nodes and dropping empty
-/// `Text`/`Strong`/`Emphasis` wrappers so structural equality reflects visible formatting.
+/// Normalizes an inline sequence by merging adjacent `Inline::Text` and same-kind
+/// `Strong`/`Emphasis` runs, collapsing redundant nested same-kind wrappers (`<i><i>x</i></i>`
+/// -> `<i>x</i>` so Typst `#emph` never toggles back to upright), and dropping empty wrappers.
 pub fn normalize_inlines(inlines: Vec<Inline>) -> Vec<Inline> {
-    let mut out: Vec<Inline> = Vec::with_capacity(inlines.len());
+    let mut out = Vec::with_capacity(inlines.len());
+    normalize_into(inlines, false, false, &mut out);
+    out
+}
+
+fn push_normalized(out: &mut Vec<Inline>, node: Inline) {
+    match node {
+        Inline::Text(s) => {
+            if s.is_empty() {
+                return;
+            }
+            if let Some(Inline::Text(prev)) = out.last_mut() {
+                prev.push_str(&s);
+            } else {
+                out.push(Inline::Text(s));
+            }
+        }
+        Inline::Strong(children) => {
+            if children.is_empty() {
+                return;
+            }
+            if let Some(Inline::Strong(prev)) = out.last_mut() {
+                for child in children {
+                    push_normalized(prev, child);
+                }
+            } else {
+                out.push(Inline::Strong(children));
+            }
+        }
+        Inline::Emphasis(children) => {
+            if children.is_empty() {
+                return;
+            }
+            if let Some(Inline::Emphasis(prev)) = out.last_mut() {
+                for child in children {
+                    push_normalized(prev, child);
+                }
+            } else {
+                out.push(Inline::Emphasis(children));
+            }
+        }
+        other => out.push(other),
+    }
+}
+
+fn normalize_into(inlines: Vec<Inline>, in_strong: bool, in_em: bool, out: &mut Vec<Inline>) {
     for node in inlines {
         match node {
-            Inline::Text(s) => {
-                if s.is_empty() {
-                    continue;
-                }
-                if let Some(Inline::Text(prev)) = out.last_mut() {
-                    prev.push_str(&s);
-                } else {
-                    out.push(Inline::Text(s));
-                }
-            }
+            Inline::Text(s) => push_normalized(out, Inline::Text(s)),
             Inline::Strong(children) => {
-                let norm = normalize_inlines(children);
-                if !norm.is_empty() {
-                    out.push(Inline::Strong(norm));
+                if in_strong {
+                    normalize_into(children, true, in_em, out);
+                } else {
+                    let mut inner = Vec::with_capacity(children.len());
+                    normalize_into(children, true, in_em, &mut inner);
+                    push_normalized(out, Inline::Strong(inner));
                 }
             }
             Inline::Emphasis(children) => {
-                let norm = normalize_inlines(children);
-                if !norm.is_empty() {
-                    out.push(Inline::Emphasis(norm));
+                if in_em {
+                    normalize_into(children, in_strong, true, out);
+                } else {
+                    let mut inner = Vec::with_capacity(children.len());
+                    normalize_into(children, in_strong, true, &mut inner);
+                    push_normalized(out, Inline::Emphasis(inner));
                 }
             }
             Inline::Footnote(children) => {
@@ -58,7 +101,6 @@ pub fn normalize_inlines(inlines: Vec<Inline>) -> Vec<Inline> {
             Inline::LineBreak => out.push(Inline::LineBreak),
         }
     }
-    out
 }
 
 /// Serializes `Inline[]` into Quire's lossless canonical inline markup:
@@ -197,6 +239,11 @@ impl<'a> MarkupParser<'a> {
                 },
                 TagKind::SelfClosing("br") | TagKind::Open("br") => {
                     out.push(Inline::LineBreak);
+                }
+                TagKind::SelfClosing(name) if name.eq_ignore_ascii_case("br") => {
+                    return Err(format!(
+                        "unsupported tag '<{name}/>' at byte {tag_start}; use canonical '<br/>'"
+                    ));
                 }
                 TagKind::SelfClosing(name) => {
                     return Err(format!(

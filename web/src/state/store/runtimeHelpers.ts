@@ -30,7 +30,7 @@ export interface RuntimeHelpers {
   markSaved: (revAtSave: number, undoDepthAtSave: number) => void;
   syncHistoryDirty: (currentUndoDepth: number) => void;
   clearTextDrafts: () => void;
-  clearChapterTextDrafts: (nodeId: number) => void;
+  remapChapterTextDrafts: (nodeId: number, deletedIndices: number[]) => void;
   scheduleDraftSnapshot: (title: string, assetBytes?: number) => void;
   waitForPendingPatches: () => Promise<void>;
   withQueuedOptimistic: (volId: number, base: VolumeSettingsView) => VolumeSettingsView;
@@ -205,18 +205,34 @@ export function createRuntimeHelpers(
     set({ textDrafts: {}, textBlockErrors: {}, textSelection: null, hasUnsavedChanges: dirty });
   };
 
-  // Drop drafts and errors only for one chapter whose block indices shifted (block delete),
-  // preserving uncommitted drafts in other chapters.
-  const clearChapterTextDrafts = (nodeId: number) => {
+  // Drop drafts/errors on deleted indices and shift surviving same-chapter drafts down so
+  // deleting another block never wipes an unrelated open draft in the same or other chapters.
+  const remapChapterTextDrafts = (nodeId: number, deletedIndices: number[]) => {
     const prefix = `${nodeId}:`;
+    const deletedSet = new Set(deletedIndices);
+    const sortedDeleted = Array.from(deletedSet).sort((a, b) => a - b);
+    const remapKey = (key: string): string | null => {
+      if (!key.startsWith(prefix)) return key;
+      const idx = Number(key.slice(prefix.length));
+      if (!Number.isInteger(idx) || idx < 0) return null;
+      if (deletedSet.has(idx)) return null;
+      let shift = 0;
+      for (const d of sortedDeleted) {
+        if (d < idx) shift += 1;
+        else break;
+      }
+      return `${nodeId}:${idx - shift}`;
+    };
     set((s) => {
       const nextDrafts: typeof s.textDrafts = {};
       for (const [k, v] of Object.entries(s.textDrafts)) {
-        if (!k.startsWith(prefix)) nextDrafts[k] = v;
+        const mapped = remapKey(k);
+        if (mapped !== null) nextDrafts[mapped] = v;
       }
       const nextErrors: typeof s.textBlockErrors = {};
       for (const [k, v] of Object.entries(s.textBlockErrors)) {
-        if (!k.startsWith(prefix)) nextErrors[k] = v;
+        const mapped = remapKey(k);
+        if (mapped !== null) nextErrors[mapped] = v;
       }
       const nextSel = s.textSelection?.nodeId === nodeId ? null : s.textSelection;
       const dirty = rt.editRevision !== rt.savedRevision || Object.keys(nextDrafts).length > 0;
@@ -323,7 +339,7 @@ export function createRuntimeHelpers(
     markSaved,
     syncHistoryDirty,
     clearTextDrafts,
-    clearChapterTextDrafts,
+    remapChapterTextDrafts,
     scheduleDraftSnapshot,
     waitForPendingPatches,
     withQueuedOptimistic,

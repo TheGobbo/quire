@@ -44,7 +44,7 @@ import type {
   TextDraft,
 } from './types';
 
-export const HISTORY_ACTION_KEYS: Readonly<Record<string, MessageKey>> = {
+const HISTORY_ACTION_MAP = {
   set_typography: 'toast.action.set_typography',
   set_imposition: 'toast.action.set_imposition',
   nudge_trailing_pages: 'toast.action.nudge_trailing_pages',
@@ -55,13 +55,28 @@ export const HISTORY_ACTION_KEYS: Readonly<Record<string, MessageKey>> = {
   toggle_node_excluded: 'toast.action.toggle_node_excluded',
   auto_split_volumes: 'toast.action.auto_split_volumes',
   edit_block: 'toast.action.edit_block',
+  edit_block_align: 'toast.action.edit_block_align',
   delete_block: 'toast.action.delete_block',
   delete_blocks: 'toast.action.delete_blocks',
   replace_text: 'toast.action.replace_text',
   apply_smart_typography: 'toast.action.apply_smart_typography',
   replace_book_asset: 'toast.action.replace_book_asset',
   configure_image: 'toast.action.configure_image',
-};
+} as const satisfies Record<string, MessageKey>;
+
+export const HISTORY_ACTION_KEYS: Readonly<Record<string, MessageKey>> = HISTORY_ACTION_MAP;
+
+type HistoryActionName = keyof typeof HISTORY_ACTION_MAP;
+
+const TEXT_MUTATING_HISTORY_ACTIONS: ReadonlySet<string> = new Set<HistoryActionName>([
+  'edit_block',
+  'delete_block',
+  'delete_blocks',
+  'replace_text',
+  'apply_smart_typography',
+  'group_literary',
+  'ungroup_literary',
+]);
 
 export function formatHistoryAction(actionName: string, t: Translate): string {
   const key = HISTORY_ACTION_KEYS[actionName];
@@ -176,7 +191,11 @@ export function createEditorSlice(
             ? (await client.undo()).reverted_action
             : (await client.redo()).reapplied_action;
         if (gen !== get().projectGen) return;
-        h.clearTextDrafts();
+        // Only drop open text drafts when the undone/redone action mutated block text or block
+        // indices; undoing block alignment or layout settings keeps active drafts intact.
+        if (TEXT_MUTATING_HISTORY_ACTIONS.has(actionName)) {
+          h.clearTextDrafts();
+        }
         const refreshed = await internals.refreshStructureAndSettings(
           get().activeVolumeId,
           get().treeLimit,
@@ -798,7 +817,7 @@ export function createEditorSlice(
         } catch (err) {
           const raw = err instanceof Error ? err.message : String(err);
           const isTransportErr =
-            /^Failed to fetch\b|^NetworkError\b|Failed to reach Local Native server|WASM worker|WASM panic:|WASM out of memory|session expired|unknown or expired Mcp-Session-Id|^HTTP 5\d\d\b/i.test(
+            /^(?:TypeError:\s*)?(?:Failed to fetch|NetworkError|Load failed)\b|^Failed to reach Local Native server|^WASM (?:worker|panic:|out of memory)|^(?:Session expired|Unknown or expired Mcp-Session-Id)|^HTTP 5\d\d\b/i.test(
               raw,
             );
           if (opts.format === 'markup' && !isTransportErr) {
@@ -840,7 +859,7 @@ export function createEditorSlice(
         const gen = get().projectGen;
         await client.deleteBlock(nodeId, blockIndex);
         if (gen !== get().projectGen) return;
-        h.clearChapterTextDrafts(nodeId);
+        h.remapChapterTextDrafts(nodeId, [blockIndex]);
         const ch = await readChapterBlocks(
           client,
           nodeId,
@@ -859,7 +878,7 @@ export function createEditorSlice(
         const gen = get().projectGen;
         const n = await client.deleteBlocks(nodeId, indices);
         if (gen !== get().projectGen) return;
-        h.clearChapterTextDrafts(nodeId);
+        h.remapChapterTextDrafts(nodeId, indices);
         const ch = await readChapterBlocks(
           client,
           nodeId,

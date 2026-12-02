@@ -56,6 +56,7 @@
 /* Text Edit: one continuous manuscript sheet; block controls sit inside each block's padded margins so moving laterally never breaks :hover. */
 .manuscriptStage {
   padding-block-start: 16px;
+  scroll-padding-top: 76px;
   container-type: inline-size;
   container-name: manuscript;
 }
@@ -324,6 +325,11 @@
   overflow-wrap: break-word;
 }
 
+.msProse sup,
+.msProse sub {
+  line-height: 0;
+}
+
 .msProse[data-align='left'],
 .msQuoteItem[data-align='left'] {
   text-align: left;
@@ -417,6 +423,13 @@
   border-inline-start: 1px solid var(--q-border-subtle);
 }
 
+@container manuscript (max-width: 540px) {
+  .msEditBarGroup + .msEditBarGroup {
+    padding-inline-start: 0;
+    border-inline-start: none;
+  }
+}
+
 .msEditBarActions {
   display: inline-flex;
   align-items: center;
@@ -467,7 +480,7 @@
 }
 
 .msQuoteItem {
-  padding-block: 2px;
+  padding: 2px 4px;
 }
 
 .msList {
@@ -486,6 +499,23 @@
 .msTableWrap {
   overflow-x: auto;
   padding: 4px 0;
+  background:
+    linear-gradient(to right, var(--q-bg-surface) 30%, transparent),
+    linear-gradient(to left, var(--q-bg-surface) 30%, transparent),
+    linear-gradient(to right, color-mix(in oklch, var(--q-ink-primary) 14%, transparent), transparent),
+    linear-gradient(to left, color-mix(in oklch, var(--q-ink-primary) 14%, transparent), transparent);
+  background-position:
+    left center,
+    right center,
+    left center,
+    right center;
+  background-repeat: no-repeat;
+  background-size:
+    24px 100%,
+    24px 100%,
+    12px 100%,
+    12px 100%;
+  background-attachment: local, local, scroll, scroll;
 }
 
 .msTable {

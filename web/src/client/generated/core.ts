@@ -458,7 +458,7 @@ export type BlockAlignPatch = "inherit" | "left" | "center" | "right";
 
 export type Inline = { "type": "text", "data": string } | { "type": "emphasis", "data": Array<Inline> } | { "type": "strong", "data": Array<Inline> } | { "type": "superscript", "data": string } | { "type": "subscript", "data": string } | { "type": "ruby", "data": { base: string, annotation: string, } } | { "type": "footnote", "data": Array<Inline> } | { "type": "line_break" };
 
-export type ReadableBlock = { index: number, kind: string, text: string, markup?: string | null, align?: TextAlign | null, heading_level?: number | null, inlines?: Array<Inline> | null, children?: Array<ReadableBlock> | null, list_items?: Array<Array<Inline>> | null, table_headers?: Array<Array<Inline>> | null, table_rows?: Array<Array<Array<Inline>>> | null, asset_id?: AssetId | null, caption?: string | null, alt?: string | null, };
+export type ReadableBlock = { index: number, kind: string, text: string, markup?: string | null, align?: TextAlign | null, heading_level?: number | null, inlines?: Array<Inline> | null, children?: Array<ReadableBlock> | null, list_items?: Array<Array<Inline>> | null, list_items_markup?: Array<string> | null, table_headers?: Array<Array<Inline>> | null, table_headers_markup?: Array<string> | null, table_rows?: Array<Array<Array<Inline>>> | null, table_rows_markup?: Array<Array<string>> | null, asset_id?: AssetId | null, caption?: string | null, alt?: string | null, };
 
 export type ChapterView = { node_id: NodeId, kind: NodeKind, title: string, word_count: number, total_blocks: number, blocks: Array<ReadableBlock>, };
 
@@ -853,7 +853,7 @@ export type SpecialPageKind = "title_page" | "divider_page" | "end_page";
 
 export type SpecialPageMarker = { kind: SpecialPageKind, page: number, node_id?: NodeId, title: string, };
 
-export type WarningCode = "trim_marks_suppressed" | "pages_scaled_down" | "inner_gutter_narrow" | "outer_margins_narrow" | "missing_glyphs" | "creep_excessive" | "page_range_applied" | "page_range_invalid" | "custom_signatures_mismatch" | "spine_thick" | "collation_marks_dense" | "vertical_writing_fallback" | "static_index_pages" | "line_overflow" | "source_pdf_damaged" | "mixed_page_sizes" | "general";
+export type WarningCode = "trim_marks_suppressed" | "pages_scaled_down" | "inner_gutter_narrow" | "outer_margins_narrow" | "missing_glyphs" | "creep_excessive" | "page_range_applied" | "page_range_invalid" | "custom_signatures_mismatch" | "spine_thick" | "collation_marks_dense" | "vertical_writing_fallback" | "static_index_pages" | "line_overflow" | "source_pdf_damaged" | "mixed_page_sizes" | "dropped_content" | "general";
 
 export type StructuredWarning = { code: WarningCode, message: string, };
 

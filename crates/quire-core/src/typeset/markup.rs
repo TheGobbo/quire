@@ -1080,7 +1080,7 @@ pub(super) fn emit_chapter(
     let _ = writeln!(
         out,
         "#heading(level: {chapter_level})[{}] {heading_label}\n",
-        escape_leading_numbered_list(&escape_typst_markup(&node.title))
+        escape_typst_markup(&node.title)
     );
 
     let kwn_set = layout.keep_with_next_blocks.get(&node.id);
@@ -1414,7 +1414,7 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<(String, Str
                     let mut fn_buf = String::new();
                     emit_inlines(&mut fn_buf, children);
                     cur_markup.push_str("#footnote[");
-                    cur_markup.push_str(&escape_leading_numbered_list(&fn_buf));
+                    cur_markup.push_str(&fn_buf);
                     cur_markup.push(']');
                 }
                 Inline::Emphasis(children) => {
@@ -1463,17 +1463,16 @@ fn emit_heading(
     let sub_lvl = (chapter_level + usize::from(level.saturating_sub(1).max(1))).min(5);
     let mut h_rendered = String::new();
     emit_inlines(&mut h_rendered, content);
-    let safe_h = escape_leading_numbered_list(&h_rendered);
     if let Some(a) = align {
         let kw = typst_align_keyword(a);
         let _ = writeln!(
             out,
-            "#[#set align({kw})\n#heading(level: {sub_lvl}, outlined: false)[{safe_h}]]\n"
+            "#[#set align({kw})\n#heading(level: {sub_lvl}, outlined: false)[{h_rendered}]]\n"
         );
     } else {
         let _ = writeln!(
             out,
-            "#heading(level: {sub_lvl}, outlined: false)[{safe_h}]\n"
+            "#heading(level: {sub_lvl}, outlined: false)[{h_rendered}]\n"
         );
     }
 }
@@ -1486,42 +1485,17 @@ fn emit_paragraph(
 ) {
     let mut rendered = String::new();
     emit_inlines(&mut rendered, inlines);
-    let safe = escape_leading_numbered_list(&rendered);
     if let Some(a) = align {
         let kw = typst_align_keyword(a);
         let _ = writeln!(
             out,
-            "#[#set align({kw})\n#par(justify: false, first-line-indent: 0pt)[{safe}]]\n"
+            "#[#set align({kw})\n#par(justify: false, first-line-indent: 0pt)[{rendered}]]\n"
         );
     } else if suppress_indent {
-        let _ = writeln!(out, "#par(first-line-indent: 0pt)[{safe}]\n");
+        let _ = writeln!(out, "#par(first-line-indent: 0pt)[{rendered}]\n");
     } else {
-        out.push_str(&safe);
+        out.push_str(&rendered);
         out.push_str("\n\n");
-    }
-}
-
-/// Escapes leading `"1984. "` or `"1) "` tokens at the start of a paragraph, heading,
-/// or caption so Typst never turns them into numbered lists with hanging indents.
-fn escape_leading_numbered_list(rendered: &str) -> String {
-    let trimmed = rendered.trim_start();
-    let bytes = trimmed.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i > 0
-        && matches!(bytes.get(i), Some(b'.' | b')'))
-        && bytes.get(i + 1).is_some_and(u8::is_ascii_whitespace)
-    {
-        let mut out = String::with_capacity(trimmed.len() + 1);
-        out.push_str(&trimmed[..i]);
-        out.push('\\');
-        out.push(bytes[i] as char);
-        out.push_str(&trimmed[i + 1..]);
-        out
-    } else {
-        rendered.to_string()
     }
 }
 
@@ -1551,16 +1525,19 @@ fn emit_image_block(
     let caption_plain: Option<String> = caption
         .map(|c| c.plain_text())
         .filter(|c| !c.trim().is_empty());
-    let caption_markup: Option<String> = match caption {
-        Some(Caption::Text(c)) => Some(escape_leading_numbered_list(&escape_typst_markup(c))),
-        Some(Caption::Paired(inlines)) => {
-            let mut buf = String::new();
-            emit_inlines(&mut buf, inlines);
-            Some(escape_leading_numbered_list(&buf))
+    let caption_markup: Option<String> = if caption_plain.is_some() {
+        match caption {
+            Some(Caption::Text(c)) => Some(escape_typst_markup(c)),
+            Some(Caption::Paired(inlines)) => {
+                let mut buf = String::new();
+                emit_inlines(&mut buf, inlines);
+                Some(buf)
+            }
+            None => None,
         }
-        None => None,
-    }
-    .filter(|c| !c.trim().is_empty());
+    } else {
+        None
+    };
 
     if let Some(pa) = prepared_assets.get(asset_id) {
         match spec.placement {
@@ -1912,10 +1889,8 @@ fn emit_inlines_with_wrap(out: &mut String, inlines: &[Inline], run_len: &mut us
             }
             Inline::Footnote(children) => {
                 out.push_str("#footnote[");
-                let mut fn_buf = String::new();
                 let mut fn_run = 0usize;
-                emit_inlines_with_wrap(&mut fn_buf, children, &mut fn_run);
-                out.push_str(&escape_leading_numbered_list(&fn_buf));
+                emit_inlines_with_wrap(out, children, &mut fn_run);
                 out.push(']');
             }
             Inline::LineBreak => {
@@ -1944,11 +1919,18 @@ fn is_script_self_breaking(ch: char) -> bool {
     )
 }
 
+/// Emits `s` as a Typst string literal (`#"..."`) in content mode without soft-wrap breaks.
+/// Working in Typst string mode bypasses markup-mode parsing so numbered prefixes (`1984. `,
+/// `7.\u{00a0}`), list markers, smart quotes, `...` shorthands, and punctuation never collide
+/// with Typst syntax inside any content container.
 fn escape_typst_markup_no_wrap(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 4);
-    let mut chars = s.chars().peekable();
+    if s.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(s.len() + 6);
+    out.push_str("#\"");
     let mut prev: Option<char> = None;
-    while let Some(ch) = chars.next() {
+    for ch in s.chars() {
         if matches!(ch, '\r' | '\n') {
             if !matches!(prev, Some('\r' | '\n')) {
                 out.push(' ');
@@ -1956,33 +1938,27 @@ fn escape_typst_markup_no_wrap(s: &str) -> String {
             prev = Some(ch);
             continue;
         }
-        push_escaped_typst_char(&mut out, ch, prev, chars.peek().copied());
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            _ => out.push(ch),
+        }
         prev = Some(ch);
     }
+    out.push_str("\";");
     out
 }
 
-/// Pushes `ch` as literal Typst markup. Straight quotes and dot runs are escaped so Typst
-/// never applies smart quotes or the `...` ellipsis shorthand: the printed text matches the
-/// stored text, and Smart Typography is the only place that curls quotes.
-fn push_escaped_typst_char(out: &mut String, ch: char, prev: Option<char>, next: Option<char>) {
-    let escape = match ch {
-        '\\' | '#' | '[' | ']' | '*' | '_' | '`' | '$' | '<' | '>' | '@' | '~' | '/' | '='
-        | '+' | '-' | '"' | '\'' => true,
-        '.' => prev == Some('.') || next == Some('.'),
-        _ => false,
-    };
-    if escape {
-        out.push('\\');
-    }
-    out.push(ch);
-}
-
+/// Emits `s` as a Typst string literal (`#"..."`) in content mode while inserting `\u{200B}`
+/// soft break opportunities inside overly-long whitespace-free runs so text wraps cleanly inside
+/// the print column instead of clipping past the trim edge.
 fn escape_typst_markup_wrapping(out: &mut String, s: &str, run_len: &mut usize) {
-    let mut chars = s.chars().peekable();
+    if s.is_empty() {
+        return;
+    }
+    out.push_str("#\"");
     let mut prev: Option<char> = None;
-    while let Some(ch) = chars.next() {
-        let next = chars.peek().copied();
+    for ch in s.chars() {
         if matches!(ch, '\r' | '\n') {
             *run_len = 0;
             // Raw newlines in text leaves collapse to a single space so Typst never sees
@@ -1999,7 +1975,11 @@ fn escape_typst_markup_wrapping(out: &mut String, s: &str, run_len: &mut usize) 
             prev = Some(ch);
             continue;
         }
-        push_escaped_typst_char(out, ch, prev, next);
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            _ => out.push(ch),
+        }
         prev = Some(ch);
         if is_script_self_breaking(ch) {
             *run_len = 0;
@@ -2015,6 +1995,7 @@ fn escape_typst_markup_wrapping(out: &mut String, s: &str, run_len: &mut usize) 
             *run_len = 0;
         }
     }
+    out.push_str("\";");
 }
 
 pub(super) fn escape_typst_markup(s: &str) -> String {
