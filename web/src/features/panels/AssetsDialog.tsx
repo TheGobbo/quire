@@ -1,4 +1,4 @@
-import { Check, ExternalLink, Sparkles, Trash2, Type, Upload } from '@/ui/icons';
+import { Check, DropCap, ExternalLink, Fleuron, Trash2, Type, Upload } from '@/ui/icons';
 import { useEffect, useRef, useState } from 'react';
 import type { ImageDiagnostic, ImageRole } from '@/client/types';
 import styles from '@/components/studio.module.css';
@@ -642,7 +642,7 @@ export function AssetsDialog() {
             <div className={styles.blockCardHeader}>
               <div>
                 <h3 className={styles.optSectionTitle}>
-                  <Sparkles size={15} aria-hidden="true" /> {t('assets.ornamentsSection')}
+                  <Fleuron size={15} aria-hidden="true" /> {t('assets.ornamentsSection')}
                 </h3>
                 <div className={styles.optHint}>{t('assets.ornamentsHint')}</div>
               </div>
@@ -748,7 +748,7 @@ export function AssetsDialog() {
             <div className={styles.blockCardHeader}>
               <div>
                 <h3 className={styles.optSectionTitle}>
-                  <Sparkles size={15} aria-hidden="true" /> {t('assets.initialsSection')}
+                  <DropCap size={15} aria-hidden="true" /> {t('assets.initialsSection')}
                 </h3>
                 <div className={styles.optHint}>{t('assets.initialsHint')}</div>
               </div>

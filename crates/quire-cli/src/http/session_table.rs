@@ -56,6 +56,7 @@ pub(super) struct SessionEntry {
     pub last_active: Instant,
 }
 
+#[derive(Debug)]
 pub(super) enum CreateSessionError {
     AtCapacity,
     Internal(String),
@@ -221,6 +222,7 @@ impl HttpAppState {
         // 1. Reclaim expired sessions using two-tier TTL (short for empty sessions, long for loaded projects).
         //    Uses `try_lock()` so creating a new session never blocks behind another session's compile.
         let verbose = self.verbose;
+        let mut revoked_sids = Vec::new();
         table.map.retain(|sid, entry| {
             let occ = session_occupancy(entry);
             if occ == SessionOccupancy::Busy {
@@ -233,8 +235,11 @@ impl HttpAppState {
                 EMPTY_SESSION_TTL
             };
             let keep = now.saturating_duration_since(entry.last_active) < ttl;
-            if !keep && verbose {
-                eprintln!("[quire session] expired sid={sid} has_project={has_project}");
+            if !keep {
+                if verbose {
+                    eprintln!("[quire session] expired sid={sid} has_project={has_project}");
+                }
+                revoked_sids.push(sid.clone());
             }
             keep
         });
@@ -254,6 +259,7 @@ impl HttpAppState {
                     eprintln!("[quire session] evicted empty sid={evict_id} (capacity)");
                 }
                 table.map.remove(&evict_id);
+                revoked_sids.push(evict_id);
             } else {
                 let oldest_idle_loaded = table
                     .map
@@ -270,7 +276,12 @@ impl HttpAppState {
                         eprintln!("[quire session] evicted idle loaded sid={evict_id} (capacity)");
                     }
                     table.map.remove(&evict_id);
+                    revoked_sids.push(evict_id);
                 } else {
+                    drop(table);
+                    for sid in &revoked_sids {
+                        self.files.revoke_session(sid);
+                    }
                     return Err(CreateSessionError::AtCapacity);
                 }
             }
@@ -285,6 +296,10 @@ impl HttpAppState {
                 last_active: now,
             },
         );
+        drop(table);
+        for evicted in &revoked_sids {
+            self.files.revoke_session(evicted);
+        }
         Ok((sid, srv))
     }
 
@@ -297,10 +312,14 @@ impl HttpAppState {
 
     pub(super) fn delete_session(&self, sid: Option<&str>) -> bool {
         let Some(id) = sid else { return false };
-        if let Ok(mut table) = self.sessions.lock() {
-            return table.map.remove(id).is_some();
-        }
-        false
+        let removed = if let Ok(mut table) = self.sessions.lock() {
+            table.map.remove(id).is_some()
+        } else {
+            false
+        };
+        // Revoke any stored tokens for this session after dropping the session table lock.
+        self.files.revoke_session(id);
+        removed
     }
 
     pub(super) fn session_count(&self) -> usize {

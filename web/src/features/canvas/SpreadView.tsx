@@ -1,4 +1,4 @@
-import { BookOpen, ChevronLeft, ChevronRight, FileText, Play, Printer, Sparkles, X } from '@/ui/icons';
+import { BookOpen, ChevronLeft, ChevronRight, FileText, PageFrame, Play, Printer, X } from '@/ui/icons';
 import {
   type ReactNode,
   type UIEvent,
@@ -666,7 +666,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
             <QButton
               variant="secondary"
               size="xs"
-              icon={<Sparkles size={12} />}
+              icon={<PageFrame size={12} />}
               ariaLabel={t('canvas.customizePage')}
               title={t('canvas.customizePageTip')}
               testId="btn-customize-special-page"
@@ -918,7 +918,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
             <QButton
               variant="secondary"
               size="xs"
-              icon={<Sparkles size={12} />}
+              icon={<PageFrame size={12} />}
               testId="btn-customize-divider-page"
               onClick={() =>
                 setPageDesignTarget({

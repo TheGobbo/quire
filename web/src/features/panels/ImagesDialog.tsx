@@ -23,7 +23,7 @@ import styles from './ImagesDialog.module.css';
 import { CanvasPill, ZoomControls } from '@/features/canvas/CanvasPill';
 import { fitScale, useElementSize, useFitZoom } from '@/features/canvas/canvasHooks';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
-import { useDirtyGuard, useReportDirty } from '@/features/useDirtyGuard';
+import { useDirtyGuard, useDirtyState, useReportDirty } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import {
@@ -33,9 +33,11 @@ import {
   QDialog,
   QInput,
   QLightbox,
+  QScrollCue,
   QSegmentedControl,
   QSlider,
   QSwitch,
+  useVerticalScrollEdges,
 } from '@/ui';
 
 /** `ImageSpec::default().width_percent` in quire-core. */
@@ -154,6 +156,8 @@ function ImageInspectorPane({
   const [inspectActualSize, setInspectActualSize] = useState(false);
   const [loadedSize, setLoadedSize] = useState<{ url: string; w: number; h: number } | null>(null);
   const [isDraggingPan, setIsDraggingPan] = useState(false);
+  const [controlsEl, setControlsEl] = useState<HTMLDivElement | null>(null);
+  const { canScrollBottom: hasMoreControls } = useVerticalScrollEdges(controlsEl);
   const zoomState = useFitZoom();
   const [stageRef, stageSize] = useElementSize();
 
@@ -294,11 +298,13 @@ function ImageInspectorPane({
       caption_override: next === sourceCaption.trim() ? null : next,
     });
     setCaptionDraft(null);
+    onDirtyChange(false);
   };
 
   const restoreSourceCaption = async () => {
     await configureImage(item.asset_id, { caption_override: null });
     setCaptionDraft(null);
+    onDirtyChange(false);
   };
 
   const layout = volumeSettings?.layout;
@@ -836,7 +842,8 @@ function ImageInspectorPane({
         {dpiHint && <div className={styles.imageDpiHint}>{dpiHint}</div>}
       </div>
 
-      <div className={styles.imageControlsPane}>
+      <div className={styles.imageControlsWrap}>
+      <div ref={setControlsEl} className={styles.imageControlsPane}>
         <div className={styles.fieldGroup}>
           <span className={styles.controlLabel}>{t('images.placement')}</span>
           <QSegmentedControl<ImagePlacement>
@@ -1094,7 +1101,10 @@ function ImageInspectorPane({
             <QInput
               label={t('images.caption')}
               value={caption}
-              onChange={setCaptionDraft}
+              onChange={(next) => {
+                setCaptionDraft(next);
+                onDirtyChange(next.trim() !== savedCaption.trim());
+              }}
               placeholder={
                 sourceCaption && savedOverride !== null && !savedOverride.trim()
                   ? t('images.captionHiddenPlaceholder')
@@ -1206,6 +1216,8 @@ function ImageInspectorPane({
           </div>
         )}
       </div>
+      <QScrollCue visible={hasMoreControls} surface="subtle" />
+      </div>
 
       <QLightbox
         open={inspectOpen && previewUrl !== null}
@@ -1259,8 +1271,8 @@ export function ImagesDialog() {
     images.find((i) => i.asset_id === selectedImageAssetId) ?? images[0] ?? null;
   const hasBookIllustrations = images.some((i) => i.role === 'illustration');
   // The inspector pane owns the caption draft; it unmounts on close or image switch, dropping it.
-  const [captionDirty, setCaptionDirty] = useState(false);
-  const dirtyGuard = useDirtyGuard(captionDirty);
+  const [captionDirty, setCaptionDirty, isCaptionDirty] = useDirtyState();
+  const dirtyGuard = useDirtyGuard(captionDirty, undefined, isCaptionDirty);
 
   return (
     <QDialog

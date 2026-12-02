@@ -1,4 +1,4 @@
-import { Image as ImageIcon, RotateCcw, Sparkles } from '@/ui/icons';
+import { PageFrame, Palette, RotateCcw } from '@/ui/icons';
 import { useState } from 'react';
 import type {
   ChapterHeadingStyle,
@@ -13,7 +13,7 @@ import studioStyles from '@/components/studio.module.css';
 import styles from './OptionsDialog.module.css';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QButton, QDialog, QInput, QNumberInput, QSelect, QSwitch, useRevealScroll } from '@/ui';
+import { QButton, QDialog, QInput, QNumberInput, QScrollCue, QSelect, QSwitch, useRevealScroll, useVerticalScrollEdges } from '@/ui';
 import {
   BookOptionsPreview,
   type BookPreviewTab,
@@ -44,6 +44,8 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
   }));
 
   const [previewMode, setPreviewMode] = useState<BookPreviewTab>('chapter');
+  const [controlsEl, setControlsEl] = useState<HTMLDivElement | null>(null);
+  const { canScrollBottom: hasMoreControls } = useVerticalScrollEdges(controlsEl);
   const bookHasGroups = Boolean(structure && hasBookContainers(structure.tree));
   const layout = volumeSettings?.layout;
   const toc = volumeSettings?.toc;
@@ -110,7 +112,8 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     >
       {layout && toc && (
         <div className={styles.bookOptLayout}>
-          <div className={styles.bookOptControls}>
+          <div className={styles.bookOptControlsWrap}>
+          <div ref={setControlsEl} className={styles.bookOptControls}>
             <div className={styles.bookOptSection}>
               <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
                 {t('bookOpt.sectionLayout')}
@@ -400,7 +403,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                 <QButton
                   variant="secondary"
                   size="xs"
-                  icon={<Sparkles size={12} />}
+                  icon={<Palette size={12} />}
                   testId="book-options-open-assets"
                   onClick={() => {
                     setBookOptionsOpen(false);
@@ -523,7 +526,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                 <QButton
                   variant="secondary"
                   size="xs"
-                  icon={<ImageIcon size={12} />}
+                  icon={<PageFrame size={12} />}
                   title={t('bookOpt.customPagesHint')}
                   testId="book-options-customize-pages"
                   onClick={() => {
@@ -535,6 +538,8 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                 </QButton>
               </div>
             </div>
+          </div>
+          <QScrollCue visible={hasMoreControls} />
           </div>
 
           <BookOptionsPreview

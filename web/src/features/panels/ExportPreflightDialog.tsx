@@ -133,7 +133,7 @@ export function ExportPreflightDialog() {
         <div style={{ flex: 1, minWidth: 0 }}>
           <p className={styles.preflightLead}>{t('preflight.body')}</p>
           <div className={styles.bookOptChips} style={{ marginBlockStart: 8 }}>
-            {warnCount > 0 && <QBadge tone="warn">{tp('status.warnings', warnCount)}</QBadge>}
+            {warnCount > 0 && <QBadge tone="warn">{tp('status.layoutWarnings', warnCount)}</QBadge>}
             {imageCount > 0 && <QBadge tone="warn">{tp('preflight.imageDpiBadge', imageCount)}</QBadge>}
             {shortCount > 0 && <QBadge tone="warn">{tp('status.shortEnds', shortCount)}</QBadge>}
             {widowCount > 0 && <QBadge tone="warn">{tp('status.widows', widowCount)}</QBadge>}

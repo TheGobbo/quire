@@ -162,8 +162,8 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     page,
     runtimeErrors,
   }, testInfo) => {
-    // The expired session answers 404 before the client initializes again.
-    runtimeErrors.allow(/status of 404 \(Not Found\) \(\S+\/mcp\)$/);
+    // The expired session answers 404 (on /api/upload or /mcp) before the client initializes again.
+    runtimeErrors.allow(/status of 404 \(Not Found\) \(\S+(?:\/mcp|\/api\/upload\b[^)]*)\)$/);
     test.skip(testInfo.project.name !== 'local-native', 'Native session expiry recovery check');
 
     const initSessionIds: string[] = [];

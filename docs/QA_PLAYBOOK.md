@@ -364,7 +364,7 @@ SID=$(curl -s -D - -o /dev/null -X POST "$NATIVE_URL/mcp" -H 'Content-Type: appl
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"qa","version":"0"}}}' \
   | awk 'tolower($1)=="mcp-session-id:"{print $2}' | tr -d '\r')
 mcp '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' > "$QA/tools.json"
-UPLOAD=$(curl -s -X POST --data-binary @"$QA/corpus/illustrated.epub" "$NATIVE_URL/api/upload?filename=illustrated.epub")
+UPLOAD=$(curl -s -X POST -H "Mcp-Session-Id: $SID" --data-binary @"$QA/corpus/illustrated.epub" "$NATIVE_URL/api/upload?filename=illustrated.epub")
 mcp "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"import_source\",\"arguments\":{\"upload_id\":$(echo "$UPLOAD" | node -pe 'JSON.stringify(JSON.parse(require("fs").readFileSync(0)).upload_id)')}}}"
 ```
 

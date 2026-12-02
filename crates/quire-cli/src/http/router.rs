@@ -352,15 +352,20 @@ pub(super) fn handle_connection(
         }
         ("POST", "/api/impose/preview") => handle_impose_preview(&mut stream, &body, cors_origin),
         ("POST", "/api/shutdown") => handle_shutdown(&mut stream, state, cors_origin),
-        ("POST", "/api/upload") => handle_upload(
-            &mut stream,
-            query,
-            head.x_filename,
-            &base_url,
-            state,
-            &body,
-            cors_origin,
-        ),
+        ("POST", "/api/upload") => {
+            let filename = query_param(query, "filename")
+                .or(head.x_filename)
+                .unwrap_or_else(|| "upload.epub".to_string());
+            handle_upload(
+                &mut stream,
+                &filename,
+                req_session_id,
+                &base_url,
+                state,
+                &body,
+                cors_origin,
+            )
+        }
         (_, "/api/upload") => write_plain(
             &mut stream,
             "405 Method Not Allowed",
@@ -372,7 +377,14 @@ pub(super) fn handle_connection(
         ),
         ("GET" | "HEAD", p) if p.starts_with("/api/files/") => {
             let token = &p["/api/files/".len()..];
-            handle_download_file(&mut stream, method, token, state, cors_origin)
+            handle_download_file(
+                &mut stream,
+                method,
+                token,
+                req_session_id,
+                state,
+                cors_origin,
+            )
         }
         ("POST", "/mcp") => handle_mcp_post(
             &mut stream,
@@ -959,26 +971,29 @@ fn handle_shutdown(
 
 fn handle_upload(
     stream: &mut TcpStream,
-    query: &str,
-    x_filename: Option<String>,
+    filename: &str,
+    req_session_id: Option<&str>,
     base_url: &str,
     state: &HttpAppState,
     body: &[u8],
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
+    let Some((sid, _srv)) = require_session(stream, req_session_id, state, cors_origin)? else {
+        return Ok(());
+    };
     if body.is_empty() {
         return write_json(
             stream,
             "400 Bad Request",
             &json!({ "error": "empty upload body" }),
-            None,
+            Some(sid),
             cors_origin,
         );
     }
-    let filename = query_param(query, "filename")
-        .or(x_filename)
-        .unwrap_or_else(|| "upload.epub".to_string());
-    match state.files.put(&filename, "application/octet-stream", body) {
+    match state
+        .files
+        .put(sid, filename, "application/octet-stream", body)
+    {
         Ok((token, stored)) => write_json(
             stream,
             "200 OK",
@@ -988,14 +1003,14 @@ fn handle_upload(
                 "bytes": stored.size,
                 "download_url": format!("{base_url}/api/files/{token}")
             }),
-            None,
+            Some(sid),
             cors_origin,
         ),
         Err(e) => write_json(
             stream,
             "500 Internal Server Error",
             &json!({ "error": e }),
-            None,
+            Some(sid),
             cors_origin,
         ),
     }
@@ -1005,10 +1020,14 @@ fn handle_download_file(
     stream: &mut TcpStream,
     method: &str,
     token: &str,
+    req_session_id: Option<&str>,
     state: &HttpAppState,
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
-    let Some(entry) = state.files.get(token) else {
+    let Some((sid, _srv)) = require_session(stream, req_session_id, state, cors_origin)? else {
+        return Ok(());
+    };
+    let Some(entry) = state.files.get_for_session(token, sid) else {
         return write_plain(
             stream,
             "404 Not Found",
@@ -1018,6 +1037,7 @@ fn handle_download_file(
                 b"File not found"
             },
             ResponseOptions {
+                session_id: Some(sid),
                 cors_origin,
                 ..Default::default()
             },
@@ -1032,10 +1052,10 @@ fn handle_download_file(
     let opts = ResponseOptions {
         content_type: Some(&entry.content_type),
         content_disposition: Some(&disp),
+        session_id: Some(sid),
         cache_control: Some("no-store"),
         content_security_policy: Some(SANDBOXED_ASSET_CSP),
         cors_origin,
-        ..Default::default()
     };
     if method == "HEAD" {
         match fs::metadata(&entry.path) {
@@ -1045,6 +1065,7 @@ fn handle_download_file(
                 "404 Not Found",
                 &[],
                 ResponseOptions {
+                    session_id: Some(sid),
                     cors_origin,
                     ..Default::default()
                 },
@@ -1058,6 +1079,7 @@ fn handle_download_file(
                 "404 Not Found",
                 b"File expired or removed",
                 ResponseOptions {
+                    session_id: Some(sid),
                     cors_origin,
                     ..Default::default()
                 },
@@ -1194,6 +1216,7 @@ fn handle_mcp_post(
 
     let http_ctx = HttpContext {
         base_url,
+        session_id: active_sid.clone(),
         files: Arc::clone(&state.files),
         can_override_compile_limit,
     };

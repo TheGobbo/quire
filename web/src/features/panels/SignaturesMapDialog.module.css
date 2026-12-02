@@ -46,6 +46,14 @@
   min-height: 28px;
 }
 
+.sigDialogListWrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .sigDialogList {
   flex: 1;
   min-height: 0;
@@ -191,6 +199,30 @@
 .sigSqFlyleaf {
   background: color-mix(in oklch, var(--q-gilt) 26%, var(--q-bg-surface));
   border: 1.25px solid var(--q-gilt);
+}
+
+/* Dark theme: keep printed text leaves clearly brighter than the row surface and distinct from hatched blanks. */
+:global([data-theme='dark']) .sigSqText {
+  background: color-mix(in oklch, var(--q-ink-primary) 42%, var(--q-bg-surface));
+  border-color: color-mix(in oklch, var(--q-ink-primary) 64%, var(--q-bg-surface));
+  box-shadow: inset 2px 0 0 color-mix(in oklch, var(--q-bg-workbench) 55%, transparent);
+}
+
+:global([data-theme='dark']) .sigSqBlank {
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      transparent,
+      transparent 2.5px,
+      color-mix(in oklch, var(--q-ink-muted) 56%, transparent) 2.5px,
+      color-mix(in oklch, var(--q-ink-muted) 56%, transparent) 4px
+    ),
+    color-mix(in oklch, var(--q-bg-workbench) 65%, transparent);
+  border-color: color-mix(in oklch, var(--q-ink-muted) 52%, var(--q-bg-surface));
+}
+
+:global([data-theme='dark']) .sigSqFlyleaf {
+  background: color-mix(in oklch, var(--q-gilt) 36%, var(--q-bg-surface));
 }
 
 @media (max-width: 640px) {

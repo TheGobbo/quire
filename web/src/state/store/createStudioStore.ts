@@ -113,6 +113,13 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     selectVolumeSeq: 0,
     selectNodeSeq: 0,
     importSeq: 0,
+    spreadNavSeq: 0,
+    lastSyncedSpreadSeq: 0,
+    textNavSeq: 0,
+    lastSyncedTextSeq: 0,
+    lastNavSource: null,
+    textScrollToken: 0,
+    textReadingBlockByNode: new Map(),
     importQueue: Promise.resolve(),
     pendingReplace: null,
     lastProblem: null,
@@ -138,7 +145,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     // Cross-slice internal calls populated synchronously before any action can run.
     const internals = {} as StoreInternals;
 
-    const render = createRenderSlice(set, get, rt, deps, h);
+    const render = createRenderSlice(set, get, rt, deps, h, internals);
     internals.refreshQuickPreview = render.refreshQuickPreview;
     internals.scheduleQuickPreview = render.scheduleQuickPreview;
     internals.invalidateCompiled = render.invalidateCompiled;
@@ -154,6 +161,8 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
 
     const editor = createEditorSlice(set, get, rt, deps, h, internals);
     internals.refreshLoadedChapter = editor.refreshLoadedChapter;
+    internals.syncReadingPosition = editor.syncReadingPosition;
+    internals.openChapterForPage = editor.openChapterForPage;
 
     const ui = createUiSlice(set, get, rt, deps, h, internals);
     const structure = createStructureSlice(set, get, rt, deps, h, internals);
@@ -185,6 +194,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       bookOptionsOpen: false,
       imposeOptionsOpen: false,
       signaturesDialogOpen: false,
+      signaturesReturnToImposeOptions: false,
       pageDesignTarget: null,
       rightToolPanel: null,
       commandPaletteOpen: false,
@@ -237,6 +247,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       tourStep: null,
       tourRunId: 0,
       focusedBlock: null,
+      pendingTextScrollBlock: null,
       textScrollTops: {},
       textSelection: null,
       tutorialConfirmOpen: false,

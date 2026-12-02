@@ -121,6 +121,12 @@ export function createProjectSlice(
     rt.selectVolumeSeq += 1;
     rt.selectNodeSeq += 1;
     rt.importSeq += 1;
+    rt.spreadNavSeq = 0;
+    rt.lastSyncedSpreadSeq = 0;
+    rt.textNavSeq = 0;
+    rt.lastSyncedTextSeq = 0;
+    rt.lastNavSource = null;
+    rt.textReadingBlockByNode.clear();
 
     rt.savedRevision = rt.editRevision;
     rt.savedUndoDepth = 0;
@@ -129,6 +135,7 @@ export function createProjectSlice(
       projectGen: s.projectGen + 1,
       assetVersion: s.assetVersion + 1,
       signaturesDialogOpen: false,
+      signaturesReturnToImposeOptions: false,
       pageDesignTarget: null,
       inspectorOpen: false,
       imposeOptionsOpen: false,
@@ -155,6 +162,7 @@ export function createProjectSlice(
       renamedNodeCount: 0,
       lastGroupedNode: null,
       focusedBlock: null,
+      pendingTextScrollBlock: null,
       textScrollTops: {},
       textSelection: null,
       ...structureSlicePatch(null),
@@ -192,6 +200,12 @@ export function createProjectSlice(
     rt.previewReqSeq += 1;
     rt.selectVolumeSeq += 1;
     rt.selectNodeSeq += 1;
+    rt.spreadNavSeq = 0;
+    rt.lastSyncedSpreadSeq = 0;
+    rt.textNavSeq = 0;
+    rt.lastSyncedTextSeq = 0;
+    rt.lastNavSource = null;
+    rt.textReadingBlockByNode.clear();
     if (rt.draftTimer !== null) {
       globalThis.clearTimeout(rt.draftTimer);
       rt.draftTimer = null;
@@ -241,6 +255,7 @@ export function createProjectSlice(
       tourStep: null,
       tutorialConfirmOpen: false,
       signaturesDialogOpen: false,
+      signaturesReturnToImposeOptions: false,
       pageDesignTarget: null,
       inspectorOpen: false,
       inspectorTab: isPdf ? 'warnings' : get().inspectorTab,
@@ -252,6 +267,7 @@ export function createProjectSlice(
       assetsOpen: false,
       assetsReturnToBookOptions: false,
       focusedBlock: null,
+      pendingTextScrollBlock: null,
       textScrollTops: {},
       textSelection: null,
       textDrafts: {},
@@ -1222,6 +1238,8 @@ export function createProjectSlice(
         inspectorOpen: false,
         bookOptionsOpen: false,
         imposeOptionsOpen: false,
+        signaturesDialogOpen: false,
+        signaturesReturnToImposeOptions: false,
         imagesModalOpen: false,
         assetsOpen: false,
         assetsReturnToBookOptions: false,
@@ -1232,7 +1250,7 @@ export function createProjectSlice(
       }));
       // switchCanvasView also leaves the Impose tab, so a failed tutorial download cannot strand
       // the ribbon on Impose over a Spread canvas.
-      get().switchCanvasView('spread');
+      get().switchCanvasView('spread', { syncPosition: false });
       // One busy span covers download + import so the canvas card does not blink between them.
       await h.withBusy(
         deps.i18n.t('busy.tutorial'),

@@ -34,6 +34,7 @@ pub struct FileStore {
 
 #[derive(Clone)]
 pub struct StoredFile {
+    pub session_id: String,
     pub filename: String,
     pub content_type: String,
     pub path: PathBuf,
@@ -70,6 +71,7 @@ impl FileStore {
 
     pub fn put(
         &self,
+        session_id: &str,
         filename: &str,
         content_type: &str,
         bytes: &[u8],
@@ -97,6 +99,7 @@ impl FileStore {
 
         let now = Instant::now();
         let entry = StoredFile {
+            session_id: session_id.to_string(),
             filename: safe_name,
             content_type: content_type.to_string(),
             path: disk_path,
@@ -129,16 +132,20 @@ impl FileStore {
         Ok((token, entry))
     }
 
-    pub fn get(&self, token: &str) -> Option<StoredFile> {
+    pub fn get_for_session(&self, token: &str, session_id: &str) -> Option<StoredFile> {
         let now = Instant::now();
         let mut inner = self.inner.lock().ok()?;
         evict_expired(&mut inner, now);
-        inner.entries.get(token).cloned()
+        inner
+            .entries
+            .get(token)
+            .filter(|e| e.session_id == session_id)
+            .cloned()
     }
 
-    /// Refreshes a token's TTL and moves it to the back of the eviction queue when it still exists.
-    /// Returns `true` if the token is live and was refreshed.
-    pub fn touch(&self, token: &str) -> bool {
+    /// Refreshes a token's TTL and moves it to the back of the eviction queue when it still exists
+    /// for `session_id`. Returns `true` if the token is live for that session and was refreshed.
+    pub fn touch_for_session(&self, token: &str, session_id: &str) -> bool {
         let now = Instant::now();
         let Ok(mut inner) = self.inner.lock() else {
             return false;
@@ -147,6 +154,9 @@ impl FileStore {
         let Some(entry) = inner.entries.get_mut(token) else {
             return false;
         };
+        if entry.session_id != session_id {
+            return false;
+        }
         if !entry.path.is_file() {
             if let Some(removed) = inner.entries.remove(token) {
                 inner.total_bytes = inner.total_bytes.saturating_sub(removed.size);
@@ -160,12 +170,48 @@ impl FileStore {
         true
     }
 
-    pub fn read_bytes(&self, token: &str) -> Result<(StoredFile, Vec<u8>), String> {
+    pub fn read_bytes_for_session(
+        &self,
+        token: &str,
+        session_id: &str,
+    ) -> Result<(StoredFile, Vec<u8>), String> {
         let entry = self
-            .get(token)
+            .get_for_session(token, session_id)
             .ok_or_else(|| "unknown or expired upload_id / file token".to_string())?;
         let bytes = fs::read(&entry.path).map_err(|e| format!("read stored file: {e}"))?;
         Ok((entry, bytes))
+    }
+
+    /// Revokes every upload and download token owned by `session_id` and removes its backing files.
+    pub fn revoke_session(&self, session_id: &str) -> usize {
+        let paths = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return 0;
+            };
+            let StoreInner {
+                entries,
+                order,
+                total_bytes,
+            } = &mut *guard;
+            let mut removed_paths = Vec::new();
+            entries.retain(|_, entry| {
+                if entry.session_id == session_id {
+                    *total_bytes = total_bytes.saturating_sub(entry.size);
+                    removed_paths.push(entry.path.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            if !removed_paths.is_empty() {
+                order.retain(|tok| entries.contains_key(tok));
+            }
+            removed_paths
+        };
+        for path in &paths {
+            let _ = fs::remove_file(path);
+        }
+        paths.len()
     }
 }
 
@@ -304,5 +350,47 @@ mod tests {
             );
             assert!(seen.insert(tok), "CSPRNG tokens must be distinct");
         }
+    }
+
+    #[test]
+    fn tokens_are_session_scoped_and_revoked_on_session_close() {
+        let store = FileStore::new().expect("temp file store");
+        let (tok_a, entry_a) = store
+            .put("sid-a", "book.epub", "application/octet-stream", b"alpha")
+            .expect("store a");
+        let (tok_b, entry_b) = store
+            .put("sid-b", "other.pdf", "application/pdf", b"beta")
+            .expect("store b");
+
+        // Owner can read and touch; other sessions cannot.
+        assert!(store.get_for_session(&tok_a, "sid-a").is_some());
+        assert!(store.get_for_session(&tok_a, "sid-b").is_none());
+        assert!(store.touch_for_session(&tok_a, "sid-a"));
+        assert!(!store.touch_for_session(&tok_a, "sid-b"));
+        assert!(store.read_bytes_for_session(&tok_a, "sid-b").is_err());
+        assert_eq!(
+            store
+                .read_bytes_for_session(&tok_a, "sid-a")
+                .expect("owner read")
+                .1,
+            b"alpha"
+        );
+
+        // Revoking sid-a deletes its entry and file on disk while keeping sid-b intact.
+        assert_eq!(store.revoke_session("sid-a"), 1);
+        assert!(store.get_for_session(&tok_a, "sid-a").is_none());
+        assert!(
+            !entry_a.path.exists(),
+            "revoked file must be deleted from disk"
+        );
+        assert!(entry_b.path.exists(), "sibling session file must stay");
+        assert_eq!(
+            store
+                .read_bytes_for_session(&tok_b, "sid-b")
+                .expect("sibling read")
+                .1,
+            b"beta"
+        );
+        store.cleanup();
     }
 }

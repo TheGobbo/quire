@@ -135,7 +135,7 @@ fn empty_sessions_evict_before_lockout_while_loaded_projects_stay_protected() {
     // Fill all 32 slots with EMPTY sessions -> 33rd session evicts oldest empty session (no DoS lockout!).
     let mut empty_ids = Vec::new();
     for _ in 0..MAX_ACTIVE_SESSIONS {
-        let (sid, _) = state.create_session().ok().expect("empty session");
+        let (sid, _) = state.create_session().expect("empty session");
         assert!(
             sid.strip_prefix("quire-").is_some_and(|hex| hex.len() == 32
                 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))),
@@ -170,7 +170,7 @@ fn empty_sessions_evict_before_lockout_while_loaded_projects_stay_protected() {
     .unwrap();
     let mut loaded_ids = Vec::new();
     for _ in 0..MAX_ACTIVE_SESSIONS {
-        let (sid, srv) = state2.create_session().ok().expect("loaded session");
+        let (sid, srv) = state2.create_session().expect("loaded session");
         srv.lock()
             .unwrap()
             .session
@@ -515,7 +515,7 @@ fn http_cross_session_asset_sync_serves_and_evicts_via_api_asset() {
     let upload_resp = send_raw_http(
         &state,
         &format!(
-            "POST /api/upload?filename=star.svg HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: {}\r\n\r\n{svg}",
+            "POST /api/upload?filename=star.svg HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid_a}\r\nContent-Length: {}\r\n\r\n{svg}",
             svg.len()
         ),
     );
@@ -803,9 +803,11 @@ fn http_security_hardening_lan_origin_host_rebinding_session_id_and_body_caps() 
     );
 
     // Wave 0 hardening: /api/files and /api/asset serve SVG with sandboxed CSP to block same-origin XSS.
+    let (file_sid, _) = loop_state.create_session().unwrap();
     let (tok, _) = loop_state
         .files
         .put(
+            &file_sid,
             "preview.svg",
             "image/svg+xml",
             b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>",
@@ -813,7 +815,9 @@ fn http_security_hardening_lan_origin_host_rebinding_session_id_and_body_caps() 
         .unwrap();
     let svg_file = send_raw_http(
         &loop_state,
-        &format!("GET /api/files/{tok} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n"),
+        &format!(
+            "GET /api/files/{tok} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {file_sid}\r\n\r\n"
+        ),
     );
     assert!(svg_file.starts_with("HTTP/1.1 200 OK"), "{svg_file}");
     assert!(
@@ -1281,6 +1285,207 @@ fn http_raw_socket_parser_strictness_and_length_required() {
             "malformed header '{bad_hdr}' must return 400: {resp}"
         );
     }
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn upload_and_download_tokens_are_session_scoped_and_revoked_on_delete_mcp() {
+    let (tmp_root, host) = temp_host("session-scoped-files");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(false),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+
+    let (sid_a, _) = state.create_session().unwrap();
+    let (sid_b, _) = state.create_session().unwrap();
+
+    // 1. POST /api/upload requires a valid Mcp-Session-Id.
+    let no_sid_upload = send_raw_http(
+        &state,
+        "POST /api/upload?filename=a.svg HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 4\r\n\r\ntest",
+    );
+    assert!(
+        no_sid_upload.starts_with("HTTP/1.1 400 Bad Request"),
+        "POST /api/upload without session must return 400: {no_sid_upload}"
+    );
+    let bad_sid_upload = send_raw_http(
+        &state,
+        "POST /api/upload?filename=a.svg HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: quire-missing\r\nContent-Length: 4\r\n\r\ntest",
+    );
+    assert!(
+        bad_sid_upload.starts_with("HTTP/1.1 404 Not Found"),
+        "POST /api/upload with unknown session must return 404: {bad_sid_upload}"
+    );
+
+    // 2. Session A uploads an SVG; Session A can download it, Session B and unauthenticated requests cannot.
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8"/></svg>"#;
+    let upload_a = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/upload?filename=a.svg HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid_a}\r\nContent-Length: {}\r\n\r\n{svg}",
+            svg.len()
+        ),
+    );
+    assert!(upload_a.starts_with("HTTP/1.1 200 OK"), "{upload_a}");
+    let upload_a_json: serde_json::Value =
+        serde_json::from_str(upload_a.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let tok_a = upload_a_json["upload_id"].as_str().unwrap().to_string();
+    let path_a = state
+        .files
+        .get_for_session(&tok_a, &sid_a)
+        .expect("stored file for session A")
+        .path;
+    assert!(path_a.exists());
+
+    // Session B also uploads its own file so we can prove closing A does not revoke B.
+    let upload_b = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/upload?filename=b.svg HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid_b}\r\nContent-Length: {}\r\n\r\n{svg}",
+            svg.len()
+        ),
+    );
+    assert!(upload_b.starts_with("HTTP/1.1 200 OK"), "{upload_b}");
+    let upload_b_json: serde_json::Value =
+        serde_json::from_str(upload_b.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let tok_b = upload_b_json["upload_id"].as_str().unwrap().to_string();
+
+    // Missing session header on GET /api/files -> 400.
+    let get_no_sid = send_raw_http(
+        &state,
+        &format!("GET /api/files/{tok_a} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n"),
+    );
+    assert!(
+        get_no_sid.starts_with("HTTP/1.1 400 Bad Request"),
+        "GET /api/files without session must return 400: {get_no_sid}"
+    );
+
+    // Cross-session download of Session A's token using Session B's header -> 404.
+    let get_cross_sid = send_raw_http(
+        &state,
+        &format!(
+            "GET /api/files/{tok_a} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid_b}\r\n\r\n"
+        ),
+    );
+    assert!(
+        get_cross_sid.starts_with("HTTP/1.1 404 Not Found"),
+        "cross-session GET /api/files must return 404: {get_cross_sid}"
+    );
+
+    // Cross-session MCP tool consumption of Session A's upload_id from Session B -> error.
+    let steal_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "local_assets",
+            "arguments": {
+                "action": "register_asset",
+                "category": "ornaments",
+                "asset_id": "stolen",
+                "upload_id": tok_a
+            }
+        }
+    })
+    .to_string();
+    let steal_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid_b}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{steal_body}",
+            steal_body.len()
+        ),
+    );
+    assert!(steal_resp.starts_with("HTTP/1.1 200 OK"), "{steal_resp}");
+    assert!(
+        steal_resp.contains("\"isError\":true"),
+        "cross-session upload_id must be rejected: {steal_resp}"
+    );
+
+    // Owner Session A downloads its own upload and also generates a downloadable calibration sheet.
+    let get_owner = send_raw_http(
+        &state,
+        &format!(
+            "GET /api/files/{tok_a} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid_a}\r\n\r\n"
+        ),
+    );
+    assert!(get_owner.starts_with("HTTP/1.1 200 OK"), "{get_owner}");
+
+    let cal_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": "generate_calibration_sheet", "arguments": {} }
+    })
+    .to_string();
+    let cal_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid_a}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{cal_body}",
+            cal_body.len()
+        ),
+    );
+    assert!(cal_resp.starts_with("HTTP/1.1 200 OK"), "{cal_resp}");
+    let cal_rpc: serde_json::Value =
+        serde_json::from_str(cal_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let cal_payload: serde_json::Value =
+        serde_json::from_str(cal_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let cal_tok = cal_payload["download_url"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_string();
+    let cal_path = state
+        .files
+        .get_for_session(&cal_tok, &sid_a)
+        .expect("calibration download token for session A")
+        .path;
+    assert!(cal_path.exists());
+
+    // 3. DELETE /mcp closes Session A and immediately revokes both its upload and download tokens.
+    let del_a = send_raw_http(
+        &state,
+        &format!("DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid_a}\r\n\r\n"),
+    );
+    assert!(del_a.starts_with("HTTP/1.1 200 OK"), "{del_a}");
+    assert!(del_a.contains("\"closed\":true"), "{del_a}");
+    assert!(state.files.get_for_session(&tok_a, &sid_a).is_none());
+    assert!(state.files.get_for_session(&cal_tok, &sid_a).is_none());
+    assert!(
+        !path_a.exists(),
+        "upload file must be deleted on session close"
+    );
+    assert!(
+        !cal_path.exists(),
+        "download artifact must be deleted on session close"
+    );
+
+    let after_close = send_raw_http(
+        &state,
+        &format!(
+            "GET /api/files/{cal_tok} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid_a}\r\n\r\n"
+        ),
+    );
+    assert!(
+        after_close.starts_with("HTTP/1.1 404 Not Found"),
+        "revoked download token must return 404: {after_close}"
+    );
+
+    // Session B's file stays intact.
+    let get_b = send_raw_http(
+        &state,
+        &format!(
+            "GET /api/files/{tok_b} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid_b}\r\n\r\n"
+        ),
+    );
+    assert!(get_b.starts_with("HTTP/1.1 200 OK"), "{get_b}");
 
     let _ = fs::remove_dir_all(&tmp_root);
 }

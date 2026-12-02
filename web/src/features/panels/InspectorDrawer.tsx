@@ -1,4 +1,4 @@
-import { Eraser, Image as ImageIcon, Play, SlidersHorizontal, Sparkles, Trash2, X } from '@/ui/icons';
+import { Eraser, FoldVertical, Image as ImageIcon, Play, SlidersHorizontal, Trash2, X } from '@/ui/icons';
 import { useEffect, useMemo, useState } from 'react';
 import type { ImageDiagnostic, NudgeReport } from '@/client/types';
 import styles from '@/components/studio.module.css';
@@ -497,7 +497,7 @@ export function InspectorDrawer() {
               busy={nudgeBusyMode === 'preview'}
               disabled={!canNudge}
               title={t('inspector.nudgePreviewTip')}
-              icon={<Sparkles size={13} />}
+              icon={<FoldVertical size={13} />}
               testId="inspector-nudge-preview"
               onClick={() => void handleNudge(true)}
             >
@@ -834,10 +834,11 @@ export function InspectorDrawer() {
             imageWarnings.map((img) => {
               const roleLabel = imageRoleLabel(img.role, t);
               const hint = imageWarningHint(img, t);
+              const severityLabel = dpiSeverityLabel(img.severity, t);
               const badgeText =
                 img.effective_dpi != null
-                  ? t('images.dpiValue', { dpi: Math.floor(img.effective_dpi) })
-                  : dpiSeverityLabel(img.severity, t);
+                  ? `${t('images.dpiValue', { dpi: Math.floor(img.effective_dpi) })} · ${severityLabel}`
+                  : severityLabel;
               return (
                 <div
                   key={`${img.role}:${img.node_id ?? ''}:${img.asset_id}`}

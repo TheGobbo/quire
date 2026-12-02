@@ -416,7 +416,7 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
         });
       });
       const texts = unitCheck.map((u) => u.text);
-      for (const expected of ['L', 'A', 'Int', 'Ext', 'Sup', 'Inf', 'ent']) {
+      for (const expected of ['L', 'A', 'Int', 'Ext', 'Sup', 'Inf', 'Ent']) {
         expect(texts, `typeset ribbon at ${width}px includes unit "${expected}"`).toContain(expected);
       }
       for (const u of unitCheck) {

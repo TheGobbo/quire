@@ -244,13 +244,17 @@ fn run_mcp_config(args: &[String]) -> Result<(), String> {
     println!("     # Remove later: claude mcp remove --scope user quire\n");
     println!("   Generic JSON (Claude Desktop / Cursor / T3 Code / generic MCP client):");
     println!("{}", indent_json(&http_json));
-    println!("\n   LAN file upload helper (returns `upload_id` for `import_source`):");
+    println!(
+        "\n   LAN file upload helper (pass your Mcp-Session-Id; returns `upload_id` for `import_source`):"
+    );
     if let Some(ref tok) = token {
         println!(
-            "     curl -X POST -H \"Authorization: Bearer {tok}\" --data-binary @book.epub \"{upload_url}\"\n"
+            "     curl -X POST -H \"Authorization: Bearer {tok}\" -H \"Mcp-Session-Id: <session-id>\" --data-binary @book.epub \"{upload_url}\"\n"
         );
     } else {
-        println!("     curl -X POST --data-binary @book.epub \"{upload_url}\"\n");
+        println!(
+            "     curl -X POST -H \"Mcp-Session-Id: <session-id>\" --data-binary @book.epub \"{upload_url}\"\n"
+        );
     }
 
     println!("2) Local stdio (no background server needed):");

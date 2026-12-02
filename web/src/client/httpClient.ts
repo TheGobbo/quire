@@ -381,7 +381,12 @@ export class LocalHttpQuireClient implements QuireClient {
     return JSON.parse(text) as T;
   }
 
-  private async uploadFile(filename: string, bytes: Uint8Array): Promise<string> {
+  private async uploadFile(filename: string, bytes: Uint8Array, allowRetry = true): Promise<string> {
+    if (allowRetry) await this.waitForSessionReady();
+    if (!this.sessionId) {
+      await this.initializeSession();
+    }
+    const sentSid = this.sessionId;
     const safeName = filename.replace(/[\r\n]+/g, ' ').trim() || 'upload.bin';
     const q = encodeURIComponent(safeName);
     const body = new Uint8Array(bytes);
@@ -394,6 +399,10 @@ export class LocalHttpQuireClient implements QuireClient {
     });
     if (!resp.ok) {
       const raw = await resp.text().catch(() => resp.statusText);
+      if (resp.status === 404 && /session/i.test(raw) && allowRetry) {
+        await this.initializeSession(sentSid);
+        return this.uploadFile(filename, bytes, false);
+      }
       const detail = extractHttpErrorMessage(raw, resp.statusText);
       throw new Error(`Upload failed (${resp.status}): ${detail}`);
     }
@@ -402,6 +411,7 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   private async fetchBinary(url: string): Promise<Uint8Array> {
+    await this.waitForSessionReady();
     const target = url.startsWith('http') ? url : `${this.baseUrl}${url}`;
     const resp = await fetch(target, { headers: this.headers() });
     if (!resp.ok) {

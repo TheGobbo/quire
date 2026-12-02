@@ -107,6 +107,8 @@ export interface StudioState {
   bookOptionsOpen: boolean;
   imposeOptionsOpen: boolean;
   signaturesDialogOpen: boolean;
+  /** Reopens Impose Options when the Signatures Map dialog closes. */
+  signaturesReturnToImposeOptions: boolean;
   pageDesignTarget: PageDesignTarget | null;
   rightToolPanel: RightToolPanel;
   commandPaletteOpen: boolean;
@@ -174,6 +176,8 @@ export interface StudioState {
   tourRunId: number;
   /** One-shot block highlight from diff jumps; `scrolled` prevents re-scrolling on remount. */
   focusedBlock: { nodeId: number; blockIndex: number; token: number; scrolled: boolean } | null;
+  /** One-shot reading-position scroll target when syncing Spread -> Text (no diff-highlight ring). */
+  pendingTextScrollBlock: { nodeId: number; blockIndex: number; token: number } | null;
   textScrollTops: Record<number, number>;
   textSelection: { nodeId: number; indices: number[] } | null;
   tutorialConfirmOpen: boolean;
@@ -205,6 +209,14 @@ export interface StudioActions {
   setShowPrintGuides: (show: boolean) => void;
   setTextDraft: (key: string, value: string | null) => void;
   setTextScrollTop: (projectGen: number, nodeId: number, scrollTop: number) => void;
+  setTextReadingBlock: (
+    projectGen: number,
+    nodeId: number,
+    blockIndex: number,
+    fromUser?: boolean,
+  ) => void;
+  clearPendingTextScroll: (token: number) => void;
+  jumpToTextDraft: () => Promise<void>;
   setTextSelection: (selection: { nodeId: number; indices: number[] } | null) => void;
   markFocusedBlockScrolled: (token: number) => void;
   /** Close Book: asks first (pendingReplace.kind 'close') when edits or drafts would be lost. */
@@ -215,14 +227,14 @@ export interface StudioActions {
   /** Syncs route state from browser history (popstate) without calling pushState. */
   syncRouteFromLocation: (pathname: string) => void;
   /** Brings a ribbon tab forward and always expands a collapsed ribbon. */
-  setRibbonTab: (tab: RibbonTabId) => void;
+  setRibbonTab: (tab: RibbonTabId, opts?: { syncPosition?: boolean }) => void;
   setRibbonCollapsed: (collapsed: boolean) => void;
-  setCanvasView: (view: CanvasViewMode) => void;
+  setCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => void;
   /**
    * Canvas view switcher (TopBar): Spread → spread view (and Impose tab falls back to Typeset);
    * Text → Edit tab + edit view; Sheets → Impose tab + imposed view. Never auto-imposes.
    */
-  switchCanvasView: (view: CanvasViewMode) => void;
+  switchCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => void;
   setLeftPaneTab: (tab: LeftPaneTab) => void;
   setLeftPaneOpen: (open: boolean) => void;
   setInspectorOpen: (open: boolean) => void;
@@ -234,7 +246,7 @@ export interface StudioActions {
   setImagesModalOpen: (open: boolean, focusAssetId?: string | null) => void;
   setBookOptionsOpen: (open: boolean) => void;
   setImposeOptionsOpen: (open: boolean) => void;
-  setSignaturesDialogOpen: (open: boolean) => void;
+  setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => void;
   setPageDesignTarget: (target: PageDesignTarget | null) => void;
   setRightToolPanel: (panel: RightToolPanel) => void;
   setCommandPaletteOpen: (open: boolean) => void;
@@ -294,7 +306,7 @@ export interface StudioActions {
   toggleKeepWithNext: (nodeId: number, blockIndex: number) => Promise<void>;
   loadPreviewWindow: (
     pageOffset: number,
-    opts?: { maxPages?: number; targetSpreadPage?: number },
+    opts?: { maxPages?: number; targetSpreadPage?: number; fromSync?: boolean },
   ) => Promise<void>;
   loadMoreBlocks: () => Promise<void>;
   jumpToPageChapter: (pageNumber: number) => Promise<void>;
@@ -467,6 +479,13 @@ export interface StudioRuntime {
   selectVolumeSeq: number;
   selectNodeSeq: number;
   importSeq: number;
+  spreadNavSeq: number;
+  lastSyncedSpreadSeq: number;
+  textNavSeq: number;
+  lastSyncedTextSeq: number;
+  lastNavSource: 'spread' | 'text' | null;
+  textScrollToken: number;
+  textReadingBlockByNode: Map<number, number>;
   importQueue: Promise<unknown>;
   pendingReplace: (() => Promise<void>) | null;
   lastProblem: { raw: string; at: number } | null;
@@ -510,6 +529,13 @@ export interface StoreInternals {
     gen: number,
   ) => Promise<void>;
   refreshLoadedChapter: (client: QuireClient) => Promise<void>;
+  syncReadingPosition: (fromView: CanvasViewMode, toView: CanvasViewMode) => void;
+  openChapterForPage: (
+    nodeId: number,
+    page: number,
+    startPage: number,
+    endPage: number,
+  ) => Promise<void>;
 }
 
 export type StoreSet = (

@@ -11,7 +11,7 @@ import type {
 } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
-import { useDirtyGuard, useReportDirty } from '@/features/useDirtyGuard';
+import { useDirtyGuard, useDirtyState, useReportDirty } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { type PageDesignTarget, useStudio } from '@/state/studioStore';
 import {
@@ -758,19 +758,34 @@ function PageDesignTextForm({
   // Only the text fields on screen count: hidden ones cannot hold edits the user expects to keep.
   const differs = (draft: string, saved: string | null | undefined) =>
     draft.trim() !== (saved ?? '').trim();
-  const dirty =
-    activeTarget.kind === 'title_page'
+  const computeDirty = (next: {
+    title?: string;
+    subtitle?: string;
+    author?: string;
+    dividerTitle?: string;
+    endTitle?: string;
+    endSub?: string;
+  } = {}) => {
+    const tVal = next.title ?? titleDraft;
+    const sVal = next.subtitle ?? subtitleDraft;
+    const aVal = next.author ?? authorDraft;
+    const dVal = next.dividerTitle ?? dividerTitleDraft;
+    const etVal = next.endTitle ?? endTitleDraft;
+    const esVal = next.endSub ?? endSubDraft;
+    return activeTarget.kind === 'title_page'
       ? layout.include_title_page &&
-        !currentAssetId &&
-        (differs(titleDraft, volumeSettings.title) ||
-          differs(subtitleDraft, volumeSettings.subtitle) ||
-          differs(authorDraft, volumeSettings.author_line))
+          !currentAssetId &&
+          (differs(tVal, volumeSettings.title) ||
+            differs(sVal, volumeSettings.subtitle) ||
+            differs(aVal, volumeSettings.author_line))
       : activeTarget.kind === 'divider_page'
-        ? differs(dividerTitleDraft, initialDivider)
+        ? differs(dVal, initialDivider)
         : Boolean(layout.include_end_page) &&
           !currentAssetId &&
-          (differs(endTitleDraft, layout.end_page_title) ||
-            differs(endSubDraft, layout.end_page_subtitle));
+          (differs(etVal, layout.end_page_title) ||
+            differs(esVal, layout.end_page_subtitle));
+  };
+  const dirty = computeDirty();
   useReportDirty(dirty, onDirtyChange);
 
   const defaultEndTitle = t('pageDesign.endTitleDefault', {
@@ -814,7 +829,10 @@ function PageDesignTextForm({
               title={t('pageDesign.bookTitleTip')}
               value={titleDraft}
               testId="page-design-title-input"
-              onChange={setTitleDraft}
+              onChange={(next) => {
+                setTitleDraft(next);
+                onDirtyChange(computeDirty({ title: next }));
+              }}
             />
             <div className={styles.formGrid}>
               <QInput
@@ -823,7 +841,10 @@ function PageDesignTextForm({
                 value={subtitleDraft}
                 placeholder={t('pageDesign.subtitlePlaceholder')}
                 testId="page-design-subtitle-input"
-                onChange={setSubtitleDraft}
+                onChange={(next) => {
+                  setSubtitleDraft(next);
+                  onDirtyChange(computeDirty({ subtitle: next }));
+                }}
               />
               <QInput
                 label={t('pageDesign.authorLine')}
@@ -831,7 +852,10 @@ function PageDesignTextForm({
                 value={authorDraft}
                 placeholder={t('pageDesign.authorPlaceholder')}
                 testId="page-design-author-input"
-                onChange={setAuthorDraft}
+                onChange={(next) => {
+                  setAuthorDraft(next);
+                  onDirtyChange(computeDirty({ author: next }));
+                }}
               />
             </div>
             <div>
@@ -873,7 +897,10 @@ function PageDesignTextForm({
               title={t('pageDesign.dividerTitleTip')}
               value={dividerTitleDraft}
               testId="page-design-divider-title-input"
-              onChange={setDividerTitleDraft}
+              onChange={(next) => {
+                setDividerTitleDraft(next);
+                onDirtyChange(computeDirty({ dividerTitle: next }));
+              }}
             />
           </div>
           <QButton
@@ -916,7 +943,10 @@ function PageDesignTextForm({
             value={endTitleDraft}
             placeholder={defaultEndTitle}
             testId="page-design-end-title-input"
-            onChange={setEndTitleDraft}
+            onChange={(next) => {
+              setEndTitleDraft(next);
+              onDirtyChange(computeDirty({ endTitle: next }));
+            }}
           />
           <QInput
             label={t('pageDesign.endSubtitle')}
@@ -924,7 +954,10 @@ function PageDesignTextForm({
             value={endSubDraft}
             placeholder={defaultEndSub || t('pageDesign.endSubtitlePlaceholder')}
             testId="page-design-end-subtitle-input"
-            onChange={setEndSubDraft}
+            onChange={(next) => {
+              setEndSubDraft(next);
+              onDirtyChange(computeDirty({ endSub: next }));
+            }}
           />
           <div>
             <QButton
@@ -963,8 +996,8 @@ export function PageDesignDialog() {
   const framingControllerRef = useRef<FramingController | null>(null);
   const [thumbRev, setThumbRev] = useState(0);
   const [uploading, setUploading] = useState(false);
-  const [textDirty, setTextDirty] = useState(false);
-  const dirtyGuard = useDirtyGuard(textDirty);
+  const [textDirty, setTextDirty, isTextDirty] = useDirtyState();
+  const dirtyGuard = useDirtyGuard(textDirty, undefined, isTextDirty);
 
   const containers = useMemo(
     () => (structure ? collectContainerNodes(structure.tree) : []),

@@ -115,6 +115,28 @@
   border-color: var(--q-warn);
 }
 
+.statusDrafts {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  min-height: 20px;
+  padding-inline: 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--q-accent-subtle);
+  color: var(--q-accent);
+  font: inherit;
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.statusDrafts:hover {
+  border-color: var(--q-accent);
+}
+
 .statusBusy {
   display: inline-flex;
   align-items: center;
@@ -160,14 +182,16 @@
     display: none;
   }
 
-  .statusWarnings {
+  .statusWarnings,
+  .statusDrafts {
     padding-inline: 6px;
     gap: 4px;
   }
 }
 
 @media (pointer: coarse) {
-  .statusWarnings {
+  .statusWarnings,
+  .statusDrafts {
     min-height: 26px;
     padding-inline: 10px;
   }

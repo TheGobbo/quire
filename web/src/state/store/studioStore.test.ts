@@ -1298,4 +1298,166 @@ describe('createStudioStore (Zustand)', () => {
 
     handle.dispose();
   });
+
+  it('reopens Impose Options after closing Signatures Map when opened via handoff, unless dismissed directly', async () => {
+    const mockClient = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('sigs.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    store.getState().setImposeOptionsOpen(true);
+    store.getState().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
+    store.getState().setImposeOptionsOpen(false);
+    expect(store.getState().signaturesDialogOpen).toBe(true);
+    expect(store.getState().imposeOptionsOpen).toBe(false);
+
+    // Normal close returns to Impose Options.
+    store.getState().setSignaturesDialogOpen(false);
+    expect(store.getState().signaturesDialogOpen).toBe(false);
+    expect(store.getState().imposeOptionsOpen).toBe(true);
+
+    // Explicit opt-out (e.g. View Sheet jump) closes Signatures Map without reopening Impose Options.
+    store.getState().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
+    store.getState().setImposeOptionsOpen(false);
+    store.getState().setSignaturesDialogOpen(false, { returnToImposeOptions: false });
+    expect(store.getState().signaturesDialogOpen).toBe(false);
+    expect(store.getState().imposeOptionsOpen).toBe(false);
+
+    handle.dispose();
+  });
+
+  it('syncs Spread and Text reading position cleanly without clobbering uncommitted drafts', async () => {
+    const twoChapterReport = makeEpubReport();
+    const makeBlocks = (nodeId: number) =>
+      Array.from({ length: 20 }, (_, i) => ({
+        index: i,
+        kind: 'paragraph' as const,
+        text: `Chapter ${nodeId} paragraph ${i}`,
+      }));
+    const mockClient = createMockClient({
+      importEpub: vi.fn(async () => twoChapterReport),
+      inspectStructure: vi.fn(async () => twoChapterReport),
+      readChapter: vi.fn(async (nodeId: number, offset = 0, limit = 80) => ({
+        node_id: nodeId,
+        title: `Chapter ${nodeId}`,
+        kind: 'chapter' as const,
+        word_count: 800,
+        total_blocks: 20,
+        blocks: makeBlocks(nodeId).slice(offset, offset + limit),
+      })),
+      compileBook: vi.fn(async () => ({
+        diagnostics: {
+          total_pages: 10,
+          blank_verso_pages: [],
+          estimated_spine_mm: 0.8,
+          chapters: [
+            {
+              node_id: 1,
+              title: 'Chapter 1',
+              start_page: 3,
+              end_page: 6,
+              page_span: 4,
+              trailing_lines: 18,
+              trailing_fill_ratio: 0.8,
+            },
+            {
+              node_id: 2,
+              title: 'Chapter 2',
+              start_page: 7,
+              end_page: 10,
+              page_span: 4,
+              trailing_lines: 18,
+              trailing_fill_ratio: 0.8,
+            },
+          ],
+          short_trailing_pages: [],
+          widows_and_orphans: [],
+          image_warnings: [],
+          signature_plan: BASE_SIGNATURE_PLAN,
+          warnings: [],
+          structured_warnings: [],
+        },
+        pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+      })),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('sync.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().compileActiveVolume();
+
+    // Draft an edit in Chapter 1 block 10, switch to Spread -> maps to Chapter 1 page 5 & preserves draft.
+    store.getState().switchCanvasView('edit');
+    store.getState().setTextDraft('1:10', 'Uncommitted draft in chapter 1');
+    store.getState().switchCanvasView('spread');
+    expect(store.getState().activeSpreadPage).toBe(5);
+    expect(store.getState().textDrafts['1:10']).toBe('Uncommitted draft in chapter 1');
+
+    // Turn Spread to Chapter 2 page 9, switch to Text -> opens Chapter 2 at block 10 without dropping draft.
+    store.getState().setActiveSpreadPage(9);
+    store.getState().switchCanvasView('edit');
+    await vi.waitFor(() => {
+      expect(store.getState().activeChapter?.node_id).toBe(2);
+      expect(store.getState().pendingTextScrollBlock?.nodeId).toBe(2);
+      expect(store.getState().pendingTextScrollBlock?.blockIndex).toBe(10);
+    });
+    expect(store.getState().textDrafts['1:10']).toBe('Uncommitted draft in chapter 1');
+
+    // Inspector-style explicit page jump followed by switchCanvasView('spread') is never overwritten by Text.
+    store.getState().setActiveSpreadPage(4);
+    store.getState().switchCanvasView('spread');
+    expect(store.getState().activeSpreadPage).toBe(4);
+
+    // Clicking the Status Bar draft pill jumps directly back to Chapter 1 block 10 with the draft intact.
+    await store.getState().jumpToTextDraft();
+    expect(store.getState().canvasView).toBe('edit');
+    expect(store.getState().activeChapter?.node_id).toBe(1);
+    expect(store.getState().focusedBlock).toMatchObject({ nodeId: 1, blockIndex: 10 });
+    expect(store.getState().textDrafts['1:10']).toBe('Uncommitted draft in chapter 1');
+
+    // In Quick Preview mode, switching to Text before a newly selected chapter's preview finishes
+    // must never revert selectedNodeId/activeChapter back to the stale chapterPreview.node_id.
+    store.setState({
+      compiledPdfBytes: null,
+      diagnostics: null,
+      canvasView: 'spread',
+      selectedNodeId: 2,
+      activeChapter: {
+        node_id: 2,
+        title: 'Chapter 2',
+        kind: 'chapter',
+        word_count: 800,
+        total_blocks: 20,
+        blocks: makeBlocks(2),
+      },
+      chapterPreview: {
+        node_id: 1,
+        title: 'Chapter 1',
+        format: 'svg',
+        page_offset: 0,
+        total_chapter_pages: 4,
+        total_pages_estimated: false,
+        rendered_pages: 4,
+        truncated: false,
+        svgs: ['<svg/>'],
+        warnings: [],
+      },
+    });
+    store.getState().switchCanvasView('edit');
+    expect(store.getState().selectedNodeId).toBe(2);
+    expect(store.getState().activeChapter?.node_id).toBe(2);
+
+    handle.dispose();
+  });
 });

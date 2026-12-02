@@ -34,6 +34,7 @@ export function createRenderSlice(
   rt: StudioRuntime,
   deps: StudioDeps,
   h: RuntimeHelpers,
+  internals: StoreInternals,
 ): {
   actions: RenderSliceActions;
   refreshQuickPreview: StoreInternals['refreshQuickPreview'];
@@ -174,10 +175,14 @@ export function createRenderSlice(
   const actions: RenderSliceActions = {
     loadPreviewWindow: async (
       pageOffset: number,
-      opts?: { maxPages?: number; targetSpreadPage?: number },
+      opts?: { maxPages?: number; targetSpreadPage?: number; fromSync?: boolean },
     ) => {
       const s = get();
       if (!s.client || !s.capabilities.can_preview_chapter) return;
+      if (!opts?.fromSync) {
+        rt.spreadNavSeq += 1;
+        rt.lastNavSource = 'spread';
+      }
       if (rt.previewDebounceTimer !== null) {
         globalThis.clearTimeout(rt.previewDebounceTimer);
         rt.previewDebounceTimer = null;
@@ -253,6 +258,7 @@ export function createRenderSlice(
             compileState: 'ready',
             activeSpreadPage: nextPage,
           });
+          rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
           await refreshCompiledVolumeSettings(client, volId, () => h.isStillActive(gen, volId));
           if (!h.isStillActive(gen, volId)) return null;
           h.pushToast(
@@ -514,7 +520,12 @@ export function createRenderSlice(
         (c) => pageNumber >= c.start_page && pageNumber <= c.end_page,
       );
       if (match) {
-        await get().selectNode(match.node_id, true);
+        await internals.openChapterForPage(
+          match.node_id,
+          pageNumber,
+          match.start_page,
+          match.end_page,
+        );
       }
     },
 

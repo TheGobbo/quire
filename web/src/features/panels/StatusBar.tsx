@@ -1,7 +1,8 @@
-import { ChevronDown, ChevronUp, TriangleAlert } from '@/ui/icons';
+import { ChevronDown, ChevronUp, FileEdit, TriangleAlert } from '@/ui/icons';
 import styles from './StatusBar.module.css';
 import { useI18n } from '@/i18n';
 import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
+import { parseDraftKey } from '@/features/canvas/readingSync';
 import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton } from '@/ui';
 import { activeImageWarnings, collectEngineWarnings } from './inspectorWarnings';
@@ -24,6 +25,10 @@ export function StatusBar() {
     dismissedOversize,
     setDismissedOversize,
     setSignaturesDialogOpen,
+    canvasView,
+    activeChapter,
+    textDrafts,
+    jumpToTextDraft,
   } = useStudioShallow((s) => ({
     structure: s.structure,
     isPdfProject: s.isPdfProject,
@@ -40,6 +45,10 @@ export function StatusBar() {
     dismissedOversize: s.dismissedOversize,
     setDismissedOversize: s.setDismissedOversize,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
+    canvasView: s.canvasView,
+    activeChapter: s.activeChapter,
+    textDrafts: s.textDrafts,
+    jumpToTextDraft: s.jumpToTextDraft,
   }));
   const oversize = useOversizeInfo();
 
@@ -90,6 +99,22 @@ export function StatusBar() {
     t,
   ).length;
   const warningCount = engineWarnCount + imageWarnCount;
+  const warningTipParts: string[] = [];
+  if (engineWarnCount > 0) warningTipParts.push(tp('status.layoutWarnings', engineWarnCount));
+  if (imageWarnCount > 0) warningTipParts.push(tp('preflight.imageDpiBadge', imageWarnCount));
+  const warningTip = warningTipParts.length > 0 ? warningTipParts.join(' · ') : undefined;
+  const draftKeys = Object.keys(textDrafts);
+  const textDraftCount = draftKeys.length;
+  const activeChapterNodeId = activeChapter?.node_id ?? null;
+  const hasDraftOutsideActiveChapter =
+    activeChapterNodeId === null
+      ? textDraftCount > 0
+      : draftKeys.some((k) => parseDraftKey(k)?.nodeId !== activeChapterNodeId);
+  const showDraftsPill =
+    Boolean(structure) &&
+    !isPdfProject &&
+    textDraftCount > 0 &&
+    (canvasView !== 'edit' || hasDraftOutsideActiveChapter);
 
   const stateLabel =
     compileState === 'compiling'
@@ -251,6 +276,18 @@ export function StatusBar() {
       </div>
 
       <div className={styles.statusActions}>
+        {showDraftsPill && (
+          <button
+            type="button"
+            className={styles.statusDrafts}
+            data-testid="status-text-drafts"
+            data-q-tip={t('status.textDraftsTip')}
+            onClick={() => void jumpToTextDraft()}
+          >
+            <FileEdit size={13} aria-hidden="true" />
+            {tp('status.textDrafts', textDraftCount)}
+          </button>
+        )}
         {oversize && dismissedOversize === oversize.key && (
           <button
             type="button"
@@ -267,6 +304,7 @@ export function StatusBar() {
             type="button"
             className={styles.statusWarnings}
             data-testid="status-warnings"
+            data-q-tip={warningTip}
             onClick={() => {
               setInspectorTab(engineWarnCount > 0 ? 'warnings' : 'images');
               setInspectorOpen(true);

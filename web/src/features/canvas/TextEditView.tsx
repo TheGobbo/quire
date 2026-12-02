@@ -1,5 +1,5 @@
-import { Check, Image as ImageIcon, Link2, Sparkles, Trash2 } from '@/ui/icons';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Check, Image as ImageIcon, Link2, PageFrame, Trash2 } from '@/ui/icons';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { type MessageKey, useI18n } from '@/i18n';
 import { findNodeSummary } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -25,6 +25,16 @@ const BLOCK_KIND_KEYS: Record<string, MessageKey> = {
   heading: 'edit.blockKind.heading',
 };
 
+/** Computes the scroll offset placing `blockIndex` near the top of `stage`, or null if unloaded. */
+function computeSyncedBlockTop(stage: HTMLDivElement, blockIndex: number): number | null {
+  if (blockIndex <= 0) return 0;
+  const el = stage.querySelector<HTMLElement>(`[data-block-index="${blockIndex}"]`);
+  if (!el) return null;
+  const stageRect = stage.getBoundingClientRect();
+  const elRect = el.getBoundingClientRect();
+  return Math.max(0, elRect.top - stageRect.top + stage.scrollTop - 16);
+}
+
 /** Renders a translated template with its one `{slot}` placeholder filled by bold text. */
 function withStrong(template: string, slot: string, strong: string) {
   const [before, after = ''] = template.split(`{${slot}}`);
@@ -46,12 +56,15 @@ export function TextEditView() {
     activeChapter,
     volumeSettings,
     focusedBlock,
+    pendingTextScrollBlock,
     projectGen,
     textSelection,
     textDrafts,
     tourStep,
     setTextDraft,
     setTextScrollTop,
+    setTextReadingBlock,
+    clearPendingTextScroll,
     setTextSelection,
     markFocusedBlockScrolled,
     setImagesModalOpen,
@@ -68,12 +81,15 @@ export function TextEditView() {
     activeChapter: s.activeChapter,
     volumeSettings: s.volumeSettings,
     focusedBlock: s.focusedBlock,
+    pendingTextScrollBlock: s.pendingTextScrollBlock,
     projectGen: s.projectGen,
     textSelection: s.textSelection,
     textDrafts: s.textDrafts,
     tourStep: s.tourStep,
     setTextDraft: s.setTextDraft,
     setTextScrollTop: s.setTextScrollTop,
+    setTextReadingBlock: s.setTextReadingBlock,
+    clearPendingTextScroll: s.clearPendingTextScroll,
     setTextSelection: s.setTextSelection,
     markFocusedBlockScrolled: s.markFocusedBlockScrolled,
     setImagesModalOpen: s.setImagesModalOpen,
@@ -127,13 +143,82 @@ export function TextEditView() {
   // (e.g. toggling the docked left pane) restores the offset written by the old instance's cleanup
   // without re-triggering this effect in a loop.
   const scrollTopRef = useRef(0);
+  const programmaticScrollRef = useRef(false);
+  const programmaticScrollRafRef = useRef<number | null>(null);
+
+  const setStageScrollProgrammatic = useCallback((stage: HTMLDivElement, top: number) => {
+    programmaticScrollRef.current = true;
+    stage.scrollTop = top;
+    scrollTopRef.current = stage.scrollTop;
+    if (programmaticScrollRafRef.current !== null) {
+      window.cancelAnimationFrame(programmaticScrollRafRef.current);
+    }
+    programmaticScrollRafRef.current = window.requestAnimationFrame(() => {
+      programmaticScrollRafRef.current = null;
+      programmaticScrollRef.current = false;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (programmaticScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(programmaticScrollRafRef.current);
+        programmaticScrollRafRef.current = null;
+      }
+    };
+  }, []);
+
   useLayoutEffect(() => {
     if (chapterNodeId === null) return;
-    const saved = storeApi.getState().textScrollTops[chapterNodeId] ?? 0;
-    if (stageRef.current) stageRef.current.scrollTop = saved;
-    scrollTopRef.current = saved;
+    const state = storeApi.getState();
+    const pending = state.pendingTextScrollBlock;
+    if (pending && pending.nodeId === chapterNodeId && stageRef.current) {
+      const targetTop = computeSyncedBlockTop(stageRef.current, pending.blockIndex);
+      if (targetTop !== null) {
+        setStageScrollProgrammatic(stageRef.current, targetTop);
+        clearPendingTextScroll(pending.token);
+      }
+    } else {
+      const saved = state.textScrollTops[chapterNodeId] ?? 0;
+      if (stageRef.current) setStageScrollProgrammatic(stageRef.current, saved);
+      else scrollTopRef.current = saved;
+    }
     return () => setTextScrollTop(projectGen, chapterNodeId, scrollTopRef.current);
-  }, [chapterNodeId, projectGen, storeApi, setTextScrollTop]);
+  }, [
+    chapterNodeId,
+    projectGen,
+    storeApi,
+    setTextScrollTop,
+    clearPendingTextScroll,
+    setStageScrollProgrammatic,
+  ]);
+
+  useLayoutEffect(() => {
+    if (
+      !pendingTextScrollBlock ||
+      !activeChapter ||
+      activeChapter.node_id !== pendingTextScrollBlock.nodeId
+    ) {
+      return;
+    }
+    if (focusedBlock && !focusedBlock.scrolled && focusedBlock.nodeId === activeChapter.node_id) {
+      clearPendingTextScroll(pendingTextScrollBlock.token);
+      return;
+    }
+    if (stageRef.current) {
+      const targetTop = computeSyncedBlockTop(stageRef.current, pendingTextScrollBlock.blockIndex);
+      if (targetTop !== null) {
+        setStageScrollProgrammatic(stageRef.current, targetTop);
+        clearPendingTextScroll(pendingTextScrollBlock.token);
+      }
+    }
+  }, [
+    pendingTextScrollBlock,
+    activeChapter,
+    focusedBlock,
+    clearPendingTextScroll,
+    setStageScrollProgrammatic,
+  ]);
 
   useEffect(() => {
     if (
@@ -187,7 +272,20 @@ export function TextEditView() {
       className={`${studioStyles.canvasStage} ${styles.manuscriptStage}`}
       data-testid="text-edit-view"
       onScroll={(e) => {
-        scrollTopRef.current = e.currentTarget.scrollTop;
+        const stage = e.currentTarget;
+        scrollTopRef.current = stage.scrollTop;
+        if (programmaticScrollRef.current) return;
+        const stageTop = stage.getBoundingClientRect().top;
+        const cards = stage.querySelectorAll<HTMLElement>('[data-block-index]');
+        for (const card of cards) {
+          if (card.getBoundingClientRect().bottom > stageTop + 8) {
+            const idx = Number(card.dataset.blockIndex);
+            if (Number.isInteger(idx) && idx >= 0) {
+              setTextReadingBlock(projectGen, activeChapter.node_id, idx, true);
+            }
+            break;
+          }
+        }
       }}
     >
       <div className={styles.editorContainer}>
@@ -197,7 +295,7 @@ export function TextEditView() {
             <QButton
               variant="secondary"
               size="xs"
-              icon={<Sparkles size={12} />}
+              icon={<PageFrame size={12} />}
               onClick={() =>
                 setPageDesignTarget({
                   kind: 'divider_page',
@@ -293,6 +391,7 @@ export function TextEditView() {
                 } ${
                   selectedIndices.has(block.index) ? styles.msBlockSelected : ''
                 }`}
+                data-block-index={block.index}
                 data-testid={`block-card-${activeChapter.node_id}-${block.index}`}
                 onKeyDown={(e) => {
                   if (isDirty && (e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'Enter')) {

@@ -3,7 +3,7 @@ import { useCallback, useMemo, useState } from 'react';
 import type { BlankPlacement, ImpositionFormat, SignaturePlan } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
-import { QBadge, QButton, QDialog, QNumberInput, QSelect, QSwitch } from '@/ui';
+import { QBadge, QButton, QDialog, QNumberInput, QScrollCue, QSelect, QSwitch, useVerticalScrollEdges } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './SignaturesMapDialog.module.css';
 import {
@@ -153,6 +153,8 @@ export function SignaturesMapDialog() {
     setSignaturesDialogOpen,
   } = useStudio();
   const [zipExporting, setZipExporting] = useState(false);
+  const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
+  const { canScrollBottom: hasMoreSigs } = useVerticalScrollEdges(listEl);
 
   const activeVolEst = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
   // While the dialog is open the imposed PDF is deliberately not refreshed, so prefer the
@@ -219,7 +221,7 @@ export function SignaturesMapDialog() {
       : 0;
 
   const jumpToSignature = async (row: SigRow) => {
-    setSignaturesDialogOpen(false);
+    setSignaturesDialogOpen(false, { returnToImposeOptions: false });
     if (canvasView !== 'imposed') switchCanvasView('imposed');
     let outputPages = imposedOutput?.outputPdfPages;
     let firstSheet = row.firstSheet;
@@ -379,7 +381,8 @@ export function SignaturesMapDialog() {
           )}
         </div>
 
-        <div className={styles.sigDialogList} role="list" aria-label={t('sig.mapLabel')}>
+        <div className={styles.sigDialogListWrap}>
+        <div ref={setListEl} className={styles.sigDialogList} role="list" aria-label={t('sig.mapLabel')}>
           {sigRows.map((row) => (
             <div
               key={row.sig}
@@ -428,6 +431,8 @@ export function SignaturesMapDialog() {
               </div>
             </div>
           ))}
+        </div>
+        <QScrollCue visible={hasMoreSigs} />
         </div>
       </div>
     </QDialog>

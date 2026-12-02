@@ -394,7 +394,7 @@ describe('formatSmartTypographyToast', () => {
       'Typographie fine\u00a0: 3 paragraphes et 1 titre mis à jour',
     );
     expect(formatSmartTypographyToast(3, 1, de)).toBe(
-      'Typografie-Korrektur aktualisierte 3 Absätze und 1 Überschrift',
+      'Feintypografie aktualisierte 3 Absätze und 1 Überschrift',
     );
   });
 });

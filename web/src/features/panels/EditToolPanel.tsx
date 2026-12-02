@@ -1,4 +1,4 @@
-import { RefreshCw, Replace, Sparkles, X } from '@/ui/icons';
+import { Quote, RefreshCw, Replace, X } from '@/ui/icons';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type {
   ReplaceReport,
@@ -246,7 +246,7 @@ function SmartTypographyPanel() {
       data-testid="smart-typography-dialog"
     >
       <PanelHeader
-        icon={<Sparkles size={15} aria-hidden="true" />}
+        icon={<Quote size={15} aria-hidden="true" />}
         title={t('edit.smartTypography')}
         closeLabel={`${t('common.close')}: ${t('edit.smartTypography')}`}
       />

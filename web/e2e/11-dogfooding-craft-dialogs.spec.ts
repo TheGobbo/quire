@@ -608,4 +608,195 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
       await page.getByTestId('settings-accent-garnet').click().catch(() => {});
     }
   });
+
+  test('Craft polish invariants: Spread/Text sync & draft pill, Impose Options scroll cue/tooltip/Signatures Map handoff, and 0 ms Escape dirty guard', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1280, height: 800 });
+    await importEpubFromWelcome(
+      page,
+      'little-gingerbread-man.epub',
+      GINGERBREAD_EPUB,
+      'The Little Gingerbread Man',
+    );
+
+    // 1. Compile the book so Spread <-> Text reading-position sync runs against real chapter pages.
+    await page.getByTestId('ribbon-compile-book').click();
+    await expect(page.getByTestId('spread-stage')).toBeVisible({ timeout: 40_000 });
+
+    // Edit an uncommitted paragraph draft in Text view -> switch to Spread -> Status Bar surfaces clickable draft pill.
+    await page.getByTestId('view-mode-edit').click();
+    await expect(page.getByTestId('text-edit-view')).toBeVisible();
+    const firstBlock = page.locator('[data-testid^="block-editor-"]').first();
+    const firstBlockTestId = (await firstBlock.getAttribute('data-testid'))!;
+    const origText = await firstBlock.inputValue();
+    const draftedText = `${origText} [draft sync check]`;
+    await firstBlock.fill(draftedText);
+    await expect(page.getByTestId('status-text-drafts')).toHaveCount(0);
+
+    await page.getByTestId('view-mode-spread').click();
+    await expect(page.getByTestId('spread-stage')).toBeVisible();
+    const draftPill = page.getByTestId('status-text-drafts');
+    await expect(draftPill).toBeVisible();
+    await expect(draftPill).toContainText('1 unsaved draft');
+
+    // Audit contrast/occlusion with the draft pill visible in both Light and Dark themes.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    for (const theme of ['light', 'dark'] as const) {
+      await page.evaluate((t) => {
+        document.documentElement.dataset.theme = t;
+      }, theme);
+      await page.evaluate(
+        () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+      );
+      const audit = await page.evaluate(() =>
+        (
+          window as unknown as {
+            __quireAgent: {
+              auditLayout: () => {
+                occludedControls: unknown[];
+                contrastIssues: unknown[];
+                runtimeErrors: string[];
+              };
+            };
+          }
+        ).__quireAgent.auditLayout(),
+      );
+      expect(audit.occludedControls, `no occluded controls in ${theme}`).toEqual([]);
+      expect(audit.contrastIssues, `no contrast issues in ${theme}`).toEqual([]);
+      expect(audit.runtimeErrors, `no runtime errors in ${theme}`).toEqual([]);
+    }
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'light';
+    });
+
+    // Turn Spread to a later chapter page, switch to Text -> syncs to that chapter without clobbering the draft.
+    const nextSpreadBtn = page.getByTestId('btn-next-spread');
+    for (let i = 0; i < 4; i++) {
+      if (await nextSpreadBtn.isEnabled()) {
+        await nextSpreadBtn.click();
+      }
+    }
+    await page.getByTestId('view-mode-edit').click();
+    await expect(page.getByTestId('text-edit-view')).toBeVisible();
+    // Clicking the draft pill returns directly to the drafted paragraph with the draft intact.
+    if (await draftPill.isVisible()) {
+      await draftPill.click();
+    } else {
+      await page.getByTestId('view-mode-spread').click();
+      await expect(draftPill).toBeVisible();
+      await draftPill.click();
+    }
+    await expect(page.getByTestId(firstBlockTestId)).toHaveValue(draftedText);
+    // Restore original text so dirty state stays clean for the rest of the test.
+    await page.getByTestId(firstBlockTestId).fill(origText);
+    await expect(draftPill).toHaveCount(0);
+
+    // 2. Impose Options: scroll cue below fold, Duplex flip hover tip clears Printer feed order,
+    //    Signatures Map round-trip handoff, and 0 ms edit-to-Escape dirty guard.
+    // Dismiss any transient compile toast before opening the modal so it doesn't sit over the dialog footer.
+    const toastDismiss = page.locator('[data-testid^="toast-"] button');
+    while ((await toastDismiss.count()) > 0) {
+      await toastDismiss.first().click();
+    }
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('ribbon-impose-options').click();
+    const imposeDialog = page.getByTestId('impose-options-dialog');
+    await expect(imposeDialog).toBeVisible();
+
+    const scrollCue = imposeDialog.getByTestId('dialog-scroll-cue');
+    await expect(scrollCue).toBeVisible();
+    const imposeAudit = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __quireAgent: {
+            auditLayout: () => { occludedControls: unknown[]; runtimeErrors: string[] };
+          };
+        }
+      ).__quireAgent.auditLayout(),
+    );
+    expect(imposeAudit.occludedControls).toEqual([]);
+    expect(imposeAudit.runtimeErrors).toEqual([]);
+
+    // Scrolling the controls pane to the bottom hides the scroll cue.
+    await imposeDialog.evaluate((dlg) => {
+      const scrollable = [...dlg.querySelectorAll<HTMLElement>('div')].find((el) => {
+        const oy = getComputedStyle(el).overflowY;
+        return (oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 20;
+      });
+      if (scrollable) scrollable.scrollTop = scrollable.scrollHeight;
+    });
+    await expect(scrollCue).toHaveCount(0);
+
+    // Duplex flip hover tip places above the panel and never covers the Printer feed order panel.
+    await page.getByTestId('impose-preview-duplex').click();
+    const flipPanel = page.getByTestId('impose-preview-flip');
+    const feedOrderPanel = page.getByTestId('impose-preview-feed-order');
+    await expect(flipPanel).toBeVisible();
+    await expect(feedOrderPanel).toBeVisible();
+    await flipPanel.hover();
+    const hoverTip = page.getByTestId('hover-tooltip');
+    await expect(hoverTip).toBeVisible({ timeout: 5_000 });
+    const [tipBox, feedBox] = await Promise.all([
+      hoverTip.boundingBox(),
+      feedOrderPanel.boundingBox(),
+    ]);
+    expect(tipBox).not.toBeNull();
+    expect(feedBox).not.toBeNull();
+    expect(
+      tipBox!.y + tipBox!.height,
+      'Duplex flip tooltip must sit above Printer feed order panel',
+    ).toBeLessThanOrEqual(feedBox!.y + 1);
+
+    // Gathering-mode summary banner + round-trip Open Signatures Map handoff.
+    const gatheringBanner = page.getByTestId('impose-gathering-banner');
+    await expect(gatheringBanner).toContainText('Gatherings: Balanced');
+    await page.getByTestId('impose-options-open-signatures-map').click();
+    const sigDialog = page.getByTestId('signatures-dialog');
+    await expect(sigDialog).toBeVisible();
+    await expect(imposeDialog).toBeHidden();
+    await page.getByTestId('sig-dialog-uniform-sigs').click();
+    await sigDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(sigDialog).toBeHidden();
+    await expect(imposeDialog).toBeVisible();
+    await expect(gatheringBanner).toContainText('Gatherings: Uniform');
+
+    // 0 ms edit-to-Escape dirty guard in Impose Options (Custom signatures field).
+    const customSigsInput = page.getByTestId('input-custom-signatures');
+    await customSigsInput.focus();
+    await customSigsInput.evaluate((node) => {
+      const input = node as HTMLInputElement;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input, '4, 4, 2');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+    });
+    await expect(imposeDialog).toBeVisible();
+    await expect(page.getByTestId('dialog-dirty-discard')).toBeVisible();
+    await page.getByTestId('dialog-dirty-discard').click();
+    await expect(imposeDialog).toBeHidden();
+
+    // 3. 0 ms edit-to-Escape dirty guard in ImagesDialog (caption input).
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-open-images').click();
+    const imgDialog = page.getByTestId('images-dialog');
+    await expect(imgDialog).toBeVisible();
+    const captionInput = page.getByTestId('image-caption-input');
+    await captionInput.focus();
+    await captionInput.evaluate((node) => {
+      const input = node as HTMLInputElement;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input, 'Instant caption draft');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+    });
+    await expect(imgDialog).toBeVisible();
+    await expect(page.getByTestId('dialog-dirty-discard')).toBeVisible();
+    await page.getByTestId('dialog-dirty-discard').click();
+    await expect(imgDialog).toBeHidden();
+  });
 });

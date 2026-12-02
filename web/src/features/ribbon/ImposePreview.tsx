@@ -571,6 +571,7 @@ function FlipPanel({
     <g
       data-testid="impose-preview-flip"
       data-q-tip={rotated ? t('impose.preview.flipRotatedLine') : t('impose.preview.flipUprightLine')}
+      data-q-tip-place="above"
     >
       <TipArea x={x} y={y} w={184} h={88} />
       <PanelTitle x={x} y={y + 10}>
@@ -635,7 +636,11 @@ function RegistrationPanel({
   const fx = (v: number) => ox + v * s;
   const fy = (v: number) => oy + (H - v) * s;
   return (
-    <g data-testid="impose-preview-registration" data-q-tip={t('impose.preview.offsetLegend')}>
+    <g
+      data-testid="impose-preview-registration"
+      data-q-tip={t('impose.preview.offsetLegend')}
+      data-q-tip-place="above"
+    >
       <TipArea x={x} y={y} w={176} h={100} />
       <PanelTitle x={x} y={y + 10}>
         {t('impose.preview.registrationTitle')}
@@ -699,7 +704,11 @@ function FeedOrderPanel({ imp, tokens, y }: { imp: ImpositionSpec; tokens: FeedT
     [],
   );
   return (
-    <g data-testid="impose-preview-feed-order" data-q-tip={caption}>
+    <g
+      data-testid="impose-preview-feed-order"
+      data-q-tip={caption}
+      data-q-tip-place="above"
+    >
       <TipArea x={0} y={y - 6} w={DUPLEX_VIEW_W} h={42} />
       <PanelTitle x={6} y={y + 4}>
         {t('impose.preview.feedTitle')}

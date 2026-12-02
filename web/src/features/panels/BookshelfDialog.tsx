@@ -7,13 +7,42 @@ import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput } from '@/ui';
 
-function formatCheckpointLabel(raw: string): string {
+export function formatCheckpointLabel(raw: string, includeSeconds = false): string {
   const base = raw.replace(/\.quire$/i, '');
   const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-(.+))?$/.exec(base);
   if (!m) return base;
-  const [, y, mo, d, h, mi, , tag] = m;
-  const stamp = `${y}-${mo}-${d} ${h}:${mi}`;
+  const [, y, mo, d, h, mi, sec, tag] = m;
+  const stamp = includeSeconds ? `${y}-${mo}-${d} ${h}:${mi}:${sec}` : `${y}-${mo}-${d} ${h}:${mi}`;
   return tag ? `${tag} (${stamp})` : stamp;
+}
+
+/**
+ * Formats checkpoint button labels for one book. Uses compact minute precision when unique,
+ * adds seconds when multiple checkpoints fall in the same minute, and appends an ordinal only if
+ * timestamps still collide to the second.
+ */
+export function formatCheckpointLabels(checkpoints: readonly string[]): string[] {
+  const minuteLabels = checkpoints.map((cp) => formatCheckpointLabel(cp, false));
+  const minuteCounts = new Map<string, number>();
+  for (const label of minuteLabels) {
+    minuteCounts.set(label, (minuteCounts.get(label) ?? 0) + 1);
+  }
+  const secondLabels = checkpoints.map((cp, idx) =>
+    (minuteCounts.get(minuteLabels[idx]) ?? 0) > 1
+      ? formatCheckpointLabel(cp, true)
+      : minuteLabels[idx],
+  );
+  const secondCounts = new Map<string, number>();
+  for (const label of secondLabels) {
+    secondCounts.set(label, (secondCounts.get(label) ?? 0) + 1);
+  }
+  const seen = new Map<string, number>();
+  return secondLabels.map((label) => {
+    if ((secondCounts.get(label) ?? 0) <= 1) return label;
+    const n = (seen.get(label) ?? 0) + 1;
+    seen.set(label, n);
+    return `${label} (#${n})`;
+  });
 }
 
 export function BookshelfDialog() {
@@ -197,32 +226,35 @@ export function BookshelfDialog() {
                     {formatDate(entry.saved_at_unix)}
                   </div>
 
-                  {entry.checkpoints.length > 0 && (
-                    <div className={styles.formRow}>
-                      <span
-                        style={{
-                          fontSize: 'var(--q-text-xs)',
-                          color: 'var(--q-ink-muted)',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                        }}
-                      >
-                        <History size={12} /> {t('bookshelf.checkpoints')}:
-                      </span>
-                      {entry.checkpoints.map((cp) => (
-                        <QButton
-                          key={cp}
-                          variant="ghost"
-                          size="xs"
-                          title={cp}
-                          onClick={() => void openFromBookshelf(entry.project_id, cp)}
+                  {entry.checkpoints.length > 0 && (() => {
+                    const checkpointLabels = formatCheckpointLabels(entry.checkpoints);
+                    return (
+                      <div className={styles.formRow}>
+                        <span
+                          style={{
+                            fontSize: 'var(--q-text-xs)',
+                            color: 'var(--q-ink-muted)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                          }}
                         >
-                          {t('bookshelf.restoreCheckpoint')}: {formatCheckpointLabel(cp)}
-                        </QButton>
-                      ))}
-                    </div>
-                  )}
+                          <History size={12} /> {t('bookshelf.checkpoints')}:
+                        </span>
+                        {entry.checkpoints.map((cp, idx) => (
+                          <QButton
+                            key={cp}
+                            variant="ghost"
+                            size="xs"
+                            title={cp}
+                            onClick={() => void openFromBookshelf(entry.project_id, cp)}
+                          >
+                            {t('bookshelf.restoreCheckpoint')}: {checkpointLabels[idx]}
+                          </QButton>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
               ))}
             </div>

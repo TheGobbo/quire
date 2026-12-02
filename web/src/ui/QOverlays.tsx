@@ -7,11 +7,37 @@ import {
   DialogTitle,
 } from '@ui-sdk/react/dialog';
 import { Button } from '@ui-sdk/react/button';
-import { X } from './icons';
+import { ChevronDown, X } from './icons';
 import { useUiLabels } from './labels';
 import { QButton } from './QButton';
+import { useVerticalScrollEdges } from './useVerticalScrollEdges';
 import React from 'react';
 import styles from './ui.module.css';
+
+export interface QScrollCueProps {
+  visible: boolean;
+  /** Matches the scrollable container's surface so the fade dissolves cleanly into it. */
+  surface?: 'surface' | 'subtle';
+}
+
+/**
+ * Subtle non-interactive bottom-edge fade and chevron shown when a long dialog or controls pane
+ * has controls below the fold. Uses `pointer-events: none` so it never occludes controls.
+ */
+export function QScrollCue({ visible, surface = 'surface' }: QScrollCueProps) {
+  if (!visible) return null;
+  return (
+    <div
+      className={`${styles.scrollCue} ${surface === 'subtle' ? styles.scrollCueSubtle : ''}`}
+      aria-hidden="true"
+      data-testid="dialog-scroll-cue"
+    >
+      <span className={styles.scrollCuePill}>
+        <ChevronDown size={12} strokeWidth={2.25} aria-hidden="true" />
+      </span>
+    </div>
+  );
+}
 
 export type QDialogSize = 'sm' | 'md' | 'lg' | 'xl';
 
@@ -58,6 +84,8 @@ export function flushFocusedNumberInput(root: Element | null) {
  */
 export interface QDialogDirtyGuard {
   dirty: boolean;
+  /** Synchronous live check read on Escape/dismiss before a child-to-parent re-render commits. */
+  isDirty?: () => boolean;
   message: string;
   keepLabel: string;
   discardLabel: string;
@@ -108,13 +136,16 @@ export function QDialog({
 }: QDialogProps) {
   const labels = useUiLabels();
   const [content, setContent] = React.useState<HTMLDivElement | null>(null);
+  const [bodyEl, setBodyEl] = React.useState<HTMLDivElement | null>(null);
+  const bodyScroll = useVerticalScrollEdges(bodyEl, open);
   // The element focused when the guard opened, or null while the guard is hidden.
   const [confirmingDiscard, setConfirmingDiscard] = React.useState<{
     returnFocus: HTMLElement | null;
     closeOnDiscard: boolean;
     afterConfirm?: () => void;
   } | null>(null);
-  const dirty = open && Boolean(dirtyGuard?.dirty);
+  const isDirtyNow = () => open && Boolean(dirtyGuard?.dirty || dirtyGuard?.isDirty?.());
+  const dirty = isDirtyNow();
   if (confirmingDiscard && !dirty) setConfirmingDiscard(null);
   const showGuard = confirmingDiscard !== null && dirty;
 
@@ -151,11 +182,11 @@ export function QDialog({
     onOpenChange(false);
   };
   const requestClose = () => {
-    if (dirty) askToDiscard(true, undefined);
+    if (isDirtyNow()) askToDiscard(true, undefined);
     else closeClean();
   };
   const requestCloseAnd = (afterClose: () => void) => {
-    if (dirty) {
+    if (isDirtyNow()) {
       askToDiscard(true, afterClose);
     } else {
       closeClean();
@@ -163,9 +194,10 @@ export function QDialog({
     }
   };
   const requestGuard = (action: () => void) => {
-    if (dirty) {
+    if (isDirtyNow()) {
       askToDiscard(false, action);
     } else {
+      flushFocusedNumberInput(content);
       action();
     }
   };
@@ -213,7 +245,7 @@ export function QDialog({
           details.cancel();
           return;
         }
-        if (dirty) {
+        if (isDirtyNow()) {
           details.cancel();
           askToDiscard(true, undefined);
           return;
@@ -245,8 +277,11 @@ export function QDialog({
             <X size={15} aria-hidden="true" />
           </Button>
         </div>
-        <div className={styles.dialogBody} data-q-dialog-body="">
-          {bodyContent}
+        <div className={styles.dialogBodyWrap}>
+          <div ref={setBodyEl} className={styles.dialogBody} data-q-dialog-body="">
+            {bodyContent}
+          </div>
+          <QScrollCue visible={bodyScroll.canScrollBottom} />
         </div>
         {(footerContent || showGuard) && (
           <div className={styles.dialogFooter} data-q-dialog-footer="">

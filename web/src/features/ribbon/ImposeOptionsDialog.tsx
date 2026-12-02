@@ -1,4 +1,4 @@
-import { RotateCcw, Ruler } from '@/ui/icons';
+import { Layers, RotateCcw, Ruler } from '@/ui/icons';
 import { useState } from 'react';
 import { humanizeWarningText } from '@/client/humanizeError';
 import type {
@@ -18,8 +18,8 @@ import type {
 } from '@/client/types';
 import { type I18nContextValue, useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
-import { useDirtyGuard, useReportDirty } from '@/features/useDirtyGuard';
-import { QButton, QDialog, QInput, QNumberInput, QSelect, QSwitch, useRevealScroll } from '@/ui';
+import { useDirtyGuard, useDirtyState, useReportDirty } from '@/features/useDirtyGuard';
+import { QButton, QDialog, QInput, QNumberInput, QScrollCue, QSelect, QSwitch, useRevealScroll, useVerticalScrollEdges } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './OptionsDialog.module.css';
 import {
@@ -141,9 +141,11 @@ function CustomSigsField({
   onDirtyChange: (dirty: boolean) => void;
 }) {
   const { t } = useI18n();
+  const savedText = (savedValue?.join(', ') ?? '').trim();
   const [draft, setDraft] = useState(savedValue?.join(', ') ?? '');
   const parsed = parseCustomSigDraft(draft, t);
-  useReportDirty(draft.trim() !== (savedValue?.join(', ') ?? '').trim(), onDirtyChange);
+  const isDirtyFor = (next: string) => next.trim() !== savedText;
+  useReportDirty(isDirtyFor(draft), onDirtyChange);
 
   return (
     <div className={styles.optField}>
@@ -155,14 +157,20 @@ function CustomSigsField({
           title={t('impose.customSigsHint')}
           ariaLabel={t('impose.customSigs')}
           testId="input-custom-signatures"
-          onChange={setDraft}
+          onChange={(next) => {
+            setDraft(next);
+            onDirtyChange(isDirtyFor(next));
+          }}
         />
         <QButton
           variant="secondary"
           size="xs"
           disabled={Boolean(parsed.error)}
           testId="btn-apply-custom-sigs"
-          onClick={() => onPatch({ custom_signatures: parsed.list })}
+          onClick={() => {
+            onDirtyChange(false);
+            onPatch({ custom_signatures: parsed.list });
+          }}
         >
           {t('common.apply')}
         </QButton>
@@ -173,6 +181,7 @@ function CustomSigsField({
             testId="btn-clear-custom-sigs"
             onClick={() => {
               setDraft('');
+              onDirtyChange(false);
               onPatch({ custom_signatures: null });
             }}
           >
@@ -205,9 +214,11 @@ function PageRangeField({
   onDirtyChange: (dirty: boolean) => void;
 }) {
   const { t } = useI18n();
+  const savedText = (savedValue ?? '').trim();
   const [draft, setDraft] = useState(savedValue ?? '');
   const parsed = validatePageRangeDraft(draft, compiledTotalPages, t);
-  useReportDirty(draft.trim() !== (savedValue ?? '').trim(), onDirtyChange);
+  const isDirtyFor = (next: string) => next.trim() !== savedText;
+  useReportDirty(isDirtyFor(draft), onDirtyChange);
 
   return (
     <div className={styles.optField}>
@@ -219,14 +230,20 @@ function PageRangeField({
           title={t('impose.pageRangeHint')}
           ariaLabel={t('impose.pageRange')}
           testId="input-page-range"
-          onChange={setDraft}
+          onChange={(next) => {
+            setDraft(next);
+            onDirtyChange(isDirtyFor(next));
+          }}
         />
         <QButton
           variant="secondary"
           size="xs"
           disabled={Boolean(parsed.error)}
           testId="btn-apply-page-range"
-          onClick={() => onPatch({ page_range: parsed.normalized })}
+          onClick={() => {
+            onDirtyChange(false);
+            onPatch({ page_range: parsed.normalized });
+          }}
         >
           {t('common.apply')}
         </QButton>
@@ -237,6 +254,7 @@ function PageRangeField({
             testId="btn-clear-page-range"
             onClick={() => {
               setDraft('');
+              onDirtyChange(false);
               onPatch({ page_range: null });
             }}
           >
@@ -281,6 +299,7 @@ interface BodyProps {
   resetNonce: number;
   onCustomSigsDirtyChange: (dirty: boolean) => void;
   onPageRangeDirtyChange: (dirty: boolean) => void;
+  onOpenSignaturesMap: () => void;
   onPatch: Patch;
 }
 
@@ -297,6 +316,7 @@ function ImposeOptionsBody({
   resetNonce,
   onCustomSigsDirtyChange,
   onPageRangeDirtyChange,
+  onOpenSignaturesMap,
   onPatch,
 }: BodyProps) {
   const { t, formatNumber } = useI18n();
@@ -313,6 +333,8 @@ function ImposeOptionsBody({
     if (stackOpen) setStackOpen(false);
   }
   const stackPanelRef = useRevealScroll<HTMLDivElement>(stackOpen);
+  const [controlsEl, setControlsEl] = useState<HTMLDivElement | null>(null);
+  const { canScrollBottom: hasMoreControls } = useVerticalScrollEdges(controlsEl);
   const stackCalc = caliperFromStack(stackMm, stackSheets);
   // Front / Back shows most settings at once, so the dialog opens on it.
   const [tab, setTab] = useState<ImposePreviewTab>('sheet');
@@ -394,6 +416,13 @@ function ImposeOptionsBody({
       : isPerfect
         ? 'perfect'
         : 'custom';
+  const gatheringModeLabel = hasCustom
+    ? t('impose.gatheringModeCustom')
+    : imp.uniform_signatures
+      ? t('impose.gatheringModeUniform')
+      : (imp.balance_signatures ?? true)
+        ? t('impose.gatheringModeBalanced')
+        : t('impose.gatheringModeFixed');
 
   const applyPreset = (preset: SigPresetId) => {
     focus('signatures');
@@ -412,7 +441,8 @@ function ImposeOptionsBody({
 
   return (
     <div className={styles.bookOptLayout}>
-      <div className={styles.bookOptControls}>
+      <div className={styles.bookOptControlsWrap}>
+      <div ref={setControlsEl} className={styles.bookOptControls}>
         {planWarnings.length > 0 && (
           <div
             className={`${studioStyles.banner} ${studioStyles.bannerWarn} ${styles.bookOptWarnings}`}
@@ -486,6 +516,19 @@ function ImposeOptionsBody({
                 onPatch(patch);
               }}
             />
+          </div>
+          <div className={styles.bookOptAssetsBanner} data-testid="impose-gathering-banner">
+            <span>{t('impose.gatheringBanner', { mode: gatheringModeLabel })}</span>
+            <QButton
+              variant="secondary"
+              size="xs"
+              icon={<Layers size={12} />}
+              title={t('impose.openSignaturesMapHint')}
+              testId="impose-options-open-signatures-map"
+              onClick={onOpenSignaturesMap}
+            >
+              {t('impose.signaturesMap')}
+            </QButton>
           </div>
         </div>
 
@@ -948,6 +991,8 @@ function ImposeOptionsBody({
           )}
         </div>
       </div>
+      <QScrollCue visible={hasMoreControls} />
+      </div>
 
       <ImposePreview
         imp={imp}
@@ -1006,12 +1051,20 @@ export function ImposeOptionsDialog() {
     imposedOutput,
     imposeOptionsOpen,
     setImposeOptionsOpen,
+    setSignaturesDialogOpen,
     updateImposition,
   } = useStudio();
   const [resetNonce, setResetNonce] = useState(0);
-  const [customSigsDirty, setCustomSigsDirty] = useState(false);
-  const [pageRangeDirty, setPageRangeDirty] = useState(false);
-  const dirtyGuard = useDirtyGuard(customSigsDirty || pageRangeDirty);
+  const [customSigsDirty, setCustomSigsDirty, isCustomSigsDirty] = useDirtyState();
+  const [pageRangeDirty, setPageRangeDirty, isPageRangeDirty] = useDirtyState();
+  const dirtyGuard = useDirtyGuard(
+    customSigsDirty || pageRangeDirty,
+    () => {
+      setCustomSigsDirty(false);
+      setPageRangeDirty(false);
+    },
+    () => isCustomSigsDirty() || isPageRangeDirty(),
+  );
 
   const imp = volumeSettings?.imposition;
   if (!imp) return null;
@@ -1058,6 +1111,8 @@ export function ImposeOptionsDialog() {
             icon={<RotateCcw size={13} />}
             testId="impose-options-reset"
             onClick={() => {
+              setCustomSigsDirty(false);
+              setPageRangeDirty(false);
               setResetNonce((n) => n + 1);
               void updateImposition(IMPOSE_DIALOG_DEFAULTS);
             }}
@@ -1070,24 +1125,32 @@ export function ImposeOptionsDialog() {
         </div>
       )}
     >
-      {imposeOptionsOpen && (
-        <ImposeOptionsBody
-          key={activeVolumeId}
-          imp={imp}
-          fallbackSheetsPerSig={fallbackSheetsPerSig}
-          fallbackSummary={volumeSettings.imposition_summary ?? null}
-          logicalPages={logicalPages}
-          sourcePage={sourcePage}
-          uprightSource={!pdf}
-          caliperMm={volumeSettings?.paper_caliper_mm ?? 0.105}
-          compiledTotalPages={diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? null}
-          planWarnings={volumeSettings?.warnings ?? []}
-          resetNonce={resetNonce}
-          onCustomSigsDirtyChange={setCustomSigsDirty}
-          onPageRangeDirtyChange={setPageRangeDirty}
-          onPatch={(patch) => void updateImposition(patch)}
-        />
-      )}
+      {({ requestGuard }) =>
+        imposeOptionsOpen && (
+          <ImposeOptionsBody
+            key={activeVolumeId}
+            imp={imp}
+            fallbackSheetsPerSig={fallbackSheetsPerSig}
+            fallbackSummary={volumeSettings.imposition_summary ?? null}
+            logicalPages={logicalPages}
+            sourcePage={sourcePage}
+            uprightSource={!pdf}
+            caliperMm={volumeSettings?.paper_caliper_mm ?? 0.105}
+            compiledTotalPages={diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? null}
+            planWarnings={volumeSettings?.warnings ?? []}
+            resetNonce={resetNonce}
+            onCustomSigsDirtyChange={setCustomSigsDirty}
+            onPageRangeDirtyChange={setPageRangeDirty}
+            onOpenSignaturesMap={() =>
+              requestGuard(() => {
+                setSignaturesDialogOpen(true, { returnToImposeOptions: true });
+                setImposeOptionsOpen(false);
+              })
+            }
+            onPatch={(patch) => void updateImposition(patch)}
+          />
+        )
+      }
     </QDialog>
   );
 }

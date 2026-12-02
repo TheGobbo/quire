@@ -1,4 +1,4 @@
-import { Image as ImageIcon, Replace, Sparkles } from '@/ui/icons';
+import { Image as ImageIcon, Quote, Replace } from '@/ui/icons';
 import { useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
 import { QBadgedIcon, QButton, QToolbar, QToolbarGroup } from '@/ui';
@@ -33,7 +33,7 @@ export function EditTab() {
         </QButton>
         <QButton
           variant="ribbon"
-          icon={<Sparkles size={17} />}
+          icon={<Quote size={17} />}
           title={t('tip.smartTypography')}
           active={rightToolPanel === 'smart'}
           pressed={rightToolPanel === 'smart'}

@@ -150,7 +150,7 @@ export function createUiSlice(
       writeRibbonCollapsed(deps.localStorage, collapsed);
     },
 
-    setRibbonTab: (tab: RibbonTabId) => {
+    setRibbonTab: (tab: RibbonTabId, opts?: { syncPosition?: boolean }) => {
       const state = get();
       if (!state.structure && tab !== 'file') return;
       if (tab === 'structure' && !state.capabilities.can_edit_structure) return;
@@ -163,14 +163,15 @@ export function createUiSlice(
         get().setBookOptionsOpen(false);
       }
 
-      let nextCanvasView = state.canvasView;
+      const prevCanvasView = state.canvasView;
+      let nextCanvasView = prevCanvasView;
       if (tab === 'typeset' && state.capabilities.can_typeset) {
         nextCanvasView = 'spread';
       } else if (tab === 'edit' && state.capabilities.can_edit_text) {
         nextCanvasView = 'edit';
       } else if (tab === 'impose') {
         nextCanvasView = 'imposed';
-      } else if (tab === 'structure' && state.canvasView === 'imposed') {
+      } else if (tab === 'structure' && prevCanvasView === 'imposed') {
         nextCanvasView = 'spread';
       }
 
@@ -181,24 +182,31 @@ export function createUiSlice(
         rightToolPanel: tab !== 'edit' ? null : state.rightToolPanel,
         canvasView: nextCanvasView,
       });
+      if (opts?.syncPosition !== false && prevCanvasView !== nextCanvasView) {
+        internals.syncReadingPosition(prevCanvasView, nextCanvasView);
+      }
     },
 
-    setCanvasView: (view: CanvasViewMode) => {
+    setCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => {
+      const prev = get().canvasView;
       if (view === 'edit' && !get().capabilities.can_edit_text) return;
       if (view === 'imposed' && !get().capabilities.can_impose) return;
       set({ canvasView: view });
+      if (opts?.syncPosition !== false && prev !== view) {
+        internals.syncReadingPosition(prev, view);
+      }
     },
 
-    switchCanvasView: (view: CanvasViewMode) => {
+    switchCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => {
       if (view === 'edit') {
-        get().setRibbonTab('edit');
+        get().setRibbonTab('edit', opts);
       } else if (view === 'imposed') {
-        get().setRibbonTab('impose');
+        get().setRibbonTab('impose', opts);
       } else {
-        get().setCanvasView('spread');
+        get().setCanvasView('spread', opts);
         const state = get();
         if (state.ribbonTab === 'impose' && state.capabilities.can_typeset) {
-          get().setRibbonTab('typeset');
+          get().setRibbonTab('typeset', { syncPosition: false });
         }
       }
     },
@@ -302,10 +310,30 @@ export function createUiSlice(
       }
     },
 
-    setSignaturesDialogOpen: (open: boolean) => {
-      set({ signaturesDialogOpen: open });
+    setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => {
+      if (open) {
+        set({
+          signaturesDialogOpen: true,
+          signaturesReturnToImposeOptions: Boolean(options?.returnToImposeOptions),
+        });
+        return;
+      }
+      const wasOpen = get().signaturesDialogOpen;
+      const returnTo =
+        options?.returnToImposeOptions === false ? false : get().signaturesReturnToImposeOptions;
+      set({ signaturesDialogOpen: false, signaturesReturnToImposeOptions: false });
+      if (!wasOpen) return;
+      if (returnTo) {
+        // Impose Options flushes any deferred preview refresh or re-impose when it closes itself.
+        get().setImposeOptionsOpen(true);
+        return;
+      }
       const s = get();
-      if (!open && !s.imposeOptionsOpen) {
+      if (!s.imposeOptionsOpen) {
+        if (rt.pendingPreviewRefresh) {
+          rt.pendingPreviewRefresh = false;
+          void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
+        }
         if (rt.pendingReimpose) {
           rt.pendingReimpose = false;
           if (s.imposedOutput !== null) {
@@ -360,9 +388,17 @@ export function createUiSlice(
     },
 
     setSelectedImageAssetId: (assetId: string | null) => set({ selectedImageAssetId: assetId }),
-    setActiveSpreadPage: (page: number) => set({ activeSpreadPage: page }),
+    setActiveSpreadPage: (page: number) => {
+      rt.spreadNavSeq += 1;
+      rt.lastNavSource = 'spread';
+      set({ activeSpreadPage: page });
+    },
     setActiveSheetIndex: (idx: number) => set({ activeSheetIndex: idx }),
-    setPreviewSpreadPage: (page: number) => set({ previewSpreadPage: page }),
+    setPreviewSpreadPage: (page: number) => {
+      rt.spreadNavSeq += 1;
+      rt.lastNavSource = 'spread';
+      set({ previewSpreadPage: page });
+    },
     openAutoSplit: (targetPages?: number) => set({ autoSplitRequest: { targetPages } }),
     closeAutoSplit: () => set({ autoSplitRequest: null }),
     setExplicitSplitsOpen: (open: boolean) => set({ explicitSplitsOpen: open }),

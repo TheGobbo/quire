@@ -7,6 +7,10 @@ export {
   useHorizontalScrollEdges,
   type HorizontalScrollEdges,
 } from './useHorizontalScrollEdges';
+export {
+  useVerticalScrollEdges,
+  type VerticalScrollEdges,
+} from './useVerticalScrollEdges';
 export { matchesMedia, useMediaQuery } from './useMediaQuery';
 export { useTopLayer } from './topLayer';
 export { QInput, QTextarea, type QInputProps, type QTextareaProps } from './QInput';
@@ -16,10 +20,12 @@ export {
   flushFocusedNumberInput,
   QDialog,
   QLightbox,
+  QScrollCue,
   type QDialogActions,
   type QDialogDirtyGuard,
   type QDialogProps,
   type QLightboxProps,
+  type QScrollCueProps,
 } from './QOverlays';
 export { QBadge, QSeparator, QToastStack, type QBadgeTone, type ToastNotice } from './QPrimitives';
 export { QBadgedIcon, type QBadgedIconProps } from './QBadgedIcon';

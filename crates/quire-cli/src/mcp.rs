@@ -111,6 +111,7 @@ impl From<&str> for McpToolError {
 #[derive(Clone)]
 pub struct HttpContext {
     pub base_url: String,
+    pub session_id: String,
     pub files: Arc<FileStore>,
     /// Whether `set_compile_limit` is permitted (true for loopback/host; false for remote LAN peers).
     pub can_override_compile_limit: bool,
@@ -818,7 +819,9 @@ impl McpServer {
                 }
                 let download_url = if let Some(ctx) = http_ctx {
                     let fname = self.project_download_slug("illustrations.zip");
-                    let (token, _) = ctx.files.put(&fname, "application/zip", &zip_bytes)?;
+                    let (token, _) =
+                        ctx.files
+                            .put(&ctx.session_id, &fname, "application/zip", &zip_bytes)?;
                     Some(format!("{}/api/files/{token}", ctx.base_url))
                 } else {
                     None
@@ -906,7 +909,9 @@ impl McpServer {
                                 volume_id,
                                 &format!("preview-n{}.pdf", preview.node_id.0),
                             );
-                            let (token, _) = ctx.files.put(&fname, "application/pdf", bytes)?;
+                            let (token, _) =
+                                ctx.files
+                                    .put(&ctx.session_id, &fname, "application/pdf", bytes)?;
                             Some(format!("{}/api/files/{token}", ctx.base_url))
                         } else {
                             None
@@ -960,8 +965,12 @@ impl McpServer {
                                     volume_id,
                                     &format!("preview-n{}-p{}.svg", preview.node_id.0, idx + 1),
                                 );
-                                let (token, _) =
-                                    ctx.files.put(&fname, "image/svg+xml", svg.as_bytes())?;
+                                let (token, _) = ctx.files.put(
+                                    &ctx.session_id,
+                                    &fname,
+                                    "image/svg+xml",
+                                    svg.as_bytes(),
+                                )?;
                                 urls.push(format!("{}/api/files/{token}", ctx.base_url));
                             }
                             Some(urls)
@@ -1022,7 +1031,7 @@ impl McpServer {
                                 |(cached_hash, cached_len, tok)| {
                                     (*cached_hash == hash
                                         && *cached_len == pdf.len()
-                                        && ctx.files.touch(tok))
+                                        && ctx.files.touch_for_session(tok, &ctx.session_id))
                                     .then(|| tok.clone())
                                 },
                             );
@@ -1030,13 +1039,20 @@ impl McpServer {
                                 tok
                             } else {
                                 let fname = self.volume_download_slug(volume_id, "source.pdf");
-                                let (tok, _) = ctx.files.put(&fname, "application/pdf", pdf)?;
+                                let (tok, _) = ctx.files.put(
+                                    &ctx.session_id,
+                                    &fname,
+                                    "application/pdf",
+                                    pdf,
+                                )?;
                                 self.cached_source_pdf_token = Some((hash, pdf.len(), tok.clone()));
                                 tok
                             }
                         } else {
                             let fname = self.volume_download_slug(volume_id, "reading-a5.pdf");
-                            let (tok, _) = ctx.files.put(&fname, "application/pdf", pdf)?;
+                            let (tok, _) =
+                                ctx.files
+                                    .put(&ctx.session_id, &fname, "application/pdf", pdf)?;
                             tok
                         };
                         if let Some(obj) = val.as_object_mut() {
@@ -1079,8 +1095,12 @@ impl McpServer {
                         }
                         let download_url = if let Some(ctx) = http_ctx {
                             let fname = self.volume_download_slug(volume_id, "signatures.zip");
-                            let (token, _) =
-                                ctx.files.put(&fname, "application/zip", &zip_bytes)?;
+                            let (token, _) = ctx.files.put(
+                                &ctx.session_id,
+                                &fname,
+                                "application/zip",
+                                &zip_bytes,
+                            )?;
                             Some(format!("{}/api/files/{token}", ctx.base_url))
                         } else {
                             None
@@ -1112,9 +1132,12 @@ impl McpServer {
                                 None => format!("imposed-{sheet_tag}.pdf"),
                             };
                             let fname = self.volume_download_slug(volume_id, &suffix);
-                            let (token, _) =
-                                ctx.files
-                                    .put(&fname, "application/pdf", &imposed.pdf_bytes)?;
+                            let (token, _) = ctx.files.put(
+                                &ctx.session_id,
+                                &fname,
+                                "application/pdf",
+                                &imposed.pdf_bytes,
+                            )?;
                             Some(format!("{}/api/files/{token}", ctx.base_url))
                         } else {
                             None
@@ -1170,7 +1193,9 @@ impl McpServer {
                         "test-page.pdf"
                     };
                     let fname = self.volume_download_slug(volume_id, suffix);
-                    let (token, _) = ctx.files.put(&fname, "application/pdf", &pdf_bytes)?;
+                    let (token, _) =
+                        ctx.files
+                            .put(&ctx.session_id, &fname, "application/pdf", &pdf_bytes)?;
                     Some(format!("{}/api/files/{token}", ctx.base_url))
                 } else {
                     None
@@ -1213,7 +1238,9 @@ impl McpServer {
                         .map(|v| quire_core::impose::sheet_size_slug(&v.imposition))
                         .unwrap_or_else(|| "a4".into());
                     let cal_name = format!("quire-calibration-{sheet_tag}.pdf");
-                    let (token, _) = ctx.files.put(&cal_name, "application/pdf", &pdf)?;
+                    let (token, _) =
+                        ctx.files
+                            .put(&ctx.session_id, &cal_name, "application/pdf", &pdf)?;
                     Some(format!("{}/api/files/{token}", ctx.base_url))
                 } else {
                     None
@@ -1280,8 +1307,12 @@ impl McpServer {
                         }
                         let download_url = if let Some(ctx) = http_ctx {
                             let fname = self.project_download_slug("project.quire");
-                            let (token, _) =
-                                ctx.files.put(&fname, "application/octet-stream", &bytes)?;
+                            let (token, _) = ctx.files.put(
+                                &ctx.session_id,
+                                &fname,
+                                "application/octet-stream",
+                                &bytes,
+                            )?;
                             Some(format!("{}/api/files/{token}", ctx.base_url))
                         } else {
                             None
@@ -2454,7 +2485,9 @@ fn resolve_input_bytes_opt(
                 "upload_id is only available when connected via HTTP (`quire serve`)",
             )
         })?;
-        let (entry, bytes) = ctx.files.read_bytes(upload_id)?;
+        let (entry, bytes) = ctx
+            .files
+            .read_bytes_for_session(upload_id, &ctx.session_id)?;
         let fname = filename_override
             .map(ToString::to_string)
             .unwrap_or(entry.filename);
@@ -3021,6 +3054,7 @@ mod tests {
         let files = Arc::new(FileStore::new().unwrap());
         let http_ctx = HttpContext {
             base_url: "http://127.0.0.1:7420".into(),
+            session_id: "quire-test".into(),
             files: files.clone(),
             can_override_compile_limit: true,
         };
@@ -3163,6 +3197,7 @@ mod tests {
         let files = Arc::new(FileStore::new().unwrap());
         let http_ctx = HttpContext {
             base_url: "http://127.0.0.1:7420".into(),
+            session_id: "quire-test".into(),
             files,
             can_override_compile_limit: true,
         };
@@ -3390,6 +3425,7 @@ mod tests {
 
         let lan_ctx = HttpContext {
             base_url: "http://192.168.1.10:7420".into(),
+            session_id: http_ctx.session_id.clone(),
             files: Arc::clone(&http_ctx.files),
             can_override_compile_limit: false,
         };
@@ -3481,6 +3517,7 @@ mod tests {
         let files = Arc::new(FileStore::new().unwrap());
         let http_ctx = HttpContext {
             base_url: "http://127.0.0.1:7420".into(),
+            session_id: "quire-test".into(),
             files: files.clone(),
             can_override_compile_limit: true,
         };
@@ -3856,6 +3893,7 @@ mod tests {
         let store = Arc::new(FileStore::new().unwrap());
         let http_ctx = HttpContext {
             base_url: "http://127.0.0.1:9999".into(),
+            session_id: "quire-test".into(),
             files: store.clone(),
             can_override_compile_limit: true,
         };
@@ -5228,11 +5266,17 @@ mod tests {
         let files = Arc::new(FileStore::new().unwrap());
         let http_ctx = HttpContext {
             base_url: "http://127.0.0.1:7420".into(),
+            session_id: "quire-test".into(),
             files: files.clone(),
             can_override_compile_limit: true,
         };
         let (upload_id, _) = files
-            .put("plate-01.svg", "image/svg+xml", SVG_BYTES)
+            .put(
+                &http_ctx.session_id,
+                "plate-01.svg",
+                "image/svg+xml",
+                SVG_BYTES,
+            )
             .expect("store upload");
         let replaced = srv
             .dispatch_tool(
@@ -5257,7 +5301,9 @@ mod tests {
             .as_str()
             .expect("download_url over HTTP");
         let dl_id = dl_url.rsplit('/').next().expect("download id");
-        let (_, zip_bytes) = files.read_bytes(dl_id).expect("stored zip download");
+        let (_, zip_bytes) = files
+            .read_bytes_for_session(dl_id, &http_ctx.session_id)
+            .expect("stored zip download");
         assert!(zip_bytes.starts_with(b"PK\x03\x04"), "valid ZIP header");
         assert!(
             zip_bytes
@@ -5340,6 +5386,7 @@ mod tests {
         let files = Arc::new(FileStore::new().unwrap());
         let http_ctx = HttpContext {
             base_url: "http://127.0.0.1:7420".into(),
+            session_id: "quire-test".into(),
             files: Arc::clone(&files),
             can_override_compile_limit: true,
         };
@@ -5403,7 +5450,12 @@ mod tests {
 
         // 2. HTTP mode via `upload_id` (conflict without overwrite, then success with overwrite).
         let (upload_id, _) = files
-            .put("Demo.zip", "application/zip", &zip_bytes)
+            .put(
+                &http_ctx.session_id,
+                "Demo.zip",
+                "application/zip",
+                &zip_bytes,
+            )
             .unwrap();
         let conflict_err = session_a
             .dispatch_tool(

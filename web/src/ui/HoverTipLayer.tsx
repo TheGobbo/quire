@@ -53,6 +53,7 @@ function hasActiveFloatingControl(): boolean {
 }
 
 function shouldPreferAbove(el: Element): boolean {
+  if (el.getAttribute('data-q-tip-place') === 'above') return true;
   return (
     el.matches(PREFER_ABOVE_SLOT_SELECTORS) ||
     el.querySelector(PREFER_ABOVE_CHILD_SELECTORS) !== null

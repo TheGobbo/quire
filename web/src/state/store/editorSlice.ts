@@ -6,6 +6,13 @@ import type {
   SmartTypographyOptions,
 } from '@/client/types';
 import {
+  blockIndexToSpreadPage,
+  chapterForSpreadPage,
+  parseDraftKey,
+  pickFirstDraftTarget,
+  spreadPageToBlockIndex,
+} from '@/features/canvas/readingSync';
+import {
   encodeOutputSide,
   sheetIndexForPage,
   sheetLocationForPage,
@@ -57,6 +64,9 @@ export type EditorSliceActions = Pick<
   StudioActions,
   | 'setTextDraft'
   | 'setTextScrollTop'
+  | 'setTextReadingBlock'
+  | 'clearPendingTextScroll'
+  | 'jumpToTextDraft'
   | 'setTextSelection'
   | 'markFocusedBlockScrolled'
   | 'selectNode'
@@ -107,6 +117,8 @@ export function createEditorSlice(
 ): {
   actions: EditorSliceActions;
   refreshLoadedChapter: StoreInternals['refreshLoadedChapter'];
+  syncReadingPosition: StoreInternals['syncReadingPosition'];
+  openChapterForPage: StoreInternals['openChapterForPage'];
 } {
   // After a text-wide edit, re-read every block the Text view has loaded (not only the first
   // page), so the paragraphs on screen show the new text.
@@ -238,8 +250,233 @@ export function createEditorSlice(
     return next;
   };
 
+  const openChapterForPage = async (
+    nodeId: number,
+    page: number,
+    startPage: number,
+    endPage: number,
+    opts?: { switchView?: boolean },
+  ) => {
+    const gen = get().projectGen;
+    const nodeSeq = ++rt.selectNodeSeq;
+    set({ selectedNodeId: nodeId, pendingTextScrollBlock: null });
+    if (opts?.switchView !== false) {
+      get().switchCanvasView('edit', { syncPosition: false });
+    }
+    const existing = get().activeChapter;
+    if (existing && existing.node_id === nodeId) {
+      const targetBlock = spreadPageToBlockIndex(page, startPage, endPage, existing.total_blocks);
+      if (targetBlock < existing.blocks.length) {
+        rt.textReadingBlockByNode.set(nodeId, targetBlock);
+        rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+        rt.lastSyncedTextSeq = rt.textNavSeq;
+        set({
+          pendingTextScrollBlock: {
+            nodeId,
+            blockIndex: targetBlock,
+            token: ++rt.textScrollToken,
+          },
+        });
+        return;
+      }
+    }
+    await h.withBusy(
+      deps.i18n.t('busy.openChapter'),
+      async () => {
+        await h.runAction(async (client) => {
+          let ch =
+            existing && existing.node_id === nodeId
+              ? existing
+              : await client.readChapter(nodeId, 0, 80);
+          if (nodeSeq !== rt.selectNodeSeq || gen !== get().projectGen) return;
+          const targetBlock = spreadPageToBlockIndex(page, startPage, endPage, ch.total_blocks);
+          if (targetBlock >= ch.blocks.length && ch.blocks.length < ch.total_blocks) {
+            const needed = Math.min(2000, Math.max(80, targetBlock + 20));
+            ch = await readChapterBlocks(client, nodeId, needed);
+            if (nodeSeq !== rt.selectNodeSeq || gen !== get().projectGen) return;
+          }
+          rt.textReadingBlockByNode.set(nodeId, targetBlock);
+          rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+          rt.lastSyncedTextSeq = rt.textNavSeq;
+          set({
+            activeChapter: ch,
+            ...(get().canvasView === 'edit'
+              ? {
+                  pendingTextScrollBlock: {
+                    nodeId,
+                    blockIndex: targetBlock,
+                    token: ++rt.textScrollToken,
+                  },
+                }
+              : {}),
+          });
+        });
+      },
+      'preview',
+    );
+  };
+
+  const syncReadingPosition = (fromView: CanvasViewMode, toView: CanvasViewMode) => {
+    const s = get();
+    if (!s.structure || s.isPdfProject || !s.capabilities.can_edit_text) return;
+
+    if (fromView === 'spread' && toView === 'edit') {
+      const spreadMoved = rt.spreadNavSeq > rt.lastSyncedSpreadSeq;
+      if (s.compiledPdfBytes && s.diagnostics) {
+        const hit = chapterForSpreadPage(s.diagnostics, s.activeSpreadPage);
+        if (!hit) {
+          rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+          return;
+        }
+        const chapterChanged = s.activeChapter?.node_id !== hit.chapter.node_id;
+        if (!chapterChanged && !spreadMoved) {
+          rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+          return;
+        }
+        rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+        rt.lastSyncedTextSeq = rt.textNavSeq;
+        void openChapterForPage(
+          hit.chapter.node_id,
+          hit.page,
+          hit.chapter.start_page,
+          hit.chapter.end_page,
+          { switchView: false },
+        );
+        return;
+      }
+
+      if (s.chapterPreview) {
+        const previewNodeId = s.chapterPreview.node_id;
+        // Quick Preview renders one chapter asynchronously; ignore a stale preview whose node
+        // no longer matches the user's current selection (e.g. switching to Text before preview finishes).
+        if (s.selectedNodeId !== null && previewNodeId !== s.selectedNodeId) {
+          rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+          return;
+        }
+        const leafId = firstLeafIdOf(s.structure.tree, previewNodeId) ?? previewNodeId;
+        const chapterChanged = s.activeChapter?.node_id !== leafId;
+        if (!chapterChanged && !spreadMoved) {
+          rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+          return;
+        }
+        rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+        rt.lastSyncedTextSeq = rt.textNavSeq;
+        const totalPreviewPages =
+          previewNodeId === leafId ? Math.max(1, s.chapterPreview.total_chapter_pages) : 1;
+        const previewPage =
+          previewNodeId === leafId
+            ? Math.max(1, Math.min(totalPreviewPages, s.previewSpreadPage))
+            : 1;
+        void openChapterForPage(leafId, previewPage, 1, totalPreviewPages, { switchView: false });
+      }
+      return;
+    }
+
+    if (fromView === 'edit' && toView === 'spread') {
+      const spreadJustNavigated =
+        rt.lastNavSource === 'spread' && rt.spreadNavSeq > rt.lastSyncedSpreadSeq;
+      if (spreadJustNavigated) {
+        rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+        rt.lastSyncedTextSeq = rt.textNavSeq;
+        return;
+      }
+      const ch = s.activeChapter;
+      if (!ch) return;
+      const textMoved = rt.textNavSeq > rt.lastSyncedTextSeq;
+      const nodeId = ch.node_id;
+      const totalBlocks = Math.max(1, ch.total_blocks);
+      const readingBlock = rt.textReadingBlockByNode.get(nodeId) ?? 0;
+
+      if (s.compiledPdfBytes && s.diagnostics) {
+        if (!textMoved) return;
+        const metric = s.diagnostics.chapters.find((c) => c.node_id === nodeId);
+        if (!metric) return;
+        const targetPage = blockIndexToSpreadPage(
+          readingBlock,
+          totalBlocks,
+          metric.start_page,
+          metric.end_page,
+        );
+        rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+        rt.lastSyncedTextSeq = rt.textNavSeq;
+        set({ activeSpreadPage: targetPage });
+        return;
+      }
+
+      if (!s.capabilities.can_preview_chapter) return;
+      const samePreviewChapter = s.chapterPreview?.node_id === nodeId;
+      if (samePreviewChapter && s.chapterPreview) {
+        if (!textMoved) return;
+        const totalPreviewPages = Math.max(1, s.chapterPreview.total_chapter_pages);
+        const targetPage = blockIndexToSpreadPage(readingBlock, totalBlocks, 1, totalPreviewPages);
+        const winStart = (s.chapterPreview.page_offset ?? 0) + 1;
+        const winEnd =
+          winStart +
+          Math.max(1, s.chapterPreview.svgs?.length ?? s.chapterPreview.rendered_pages ?? 1) -
+          1;
+        rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+        rt.lastSyncedTextSeq = rt.textNavSeq;
+        if (targetPage >= winStart && targetPage <= winEnd) {
+          set({ previewSpreadPage: targetPage });
+        } else {
+          void get().loadPreviewWindow(Math.max(0, targetPage - 1), {
+            targetSpreadPage: targetPage,
+            fromSync: true,
+          });
+        }
+        return;
+      }
+
+      // Quick Preview was showing a different chapter than the one edited in Text view.
+      const client = s.client;
+      if (!client) return;
+      const reqSeq = ++rt.previewReqSeq;
+      const gen = s.projectGen;
+      const volId = s.activeVolumeId;
+      rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+      rt.lastSyncedTextSeq = rt.textNavSeq;
+      const previewPages = MEMORY_PROFILE_LIMITS[s.memoryProfile].previewPages;
+      void client
+        .previewChapterSvg(volId, nodeId, previewPages, 0, true)
+        .then((prev) => {
+          if (
+            reqSeq !== rt.previewReqSeq ||
+            gen !== get().projectGen ||
+            get().activeVolumeId !== volId
+          ) {
+            return;
+          }
+          const totalPreviewPages = Math.max(1, prev.total_chapter_pages);
+          const targetPage = blockIndexToSpreadPage(readingBlock, totalBlocks, 1, totalPreviewPages);
+          const winStart = (prev.page_offset ?? 0) + 1;
+          const winEnd =
+            winStart + Math.max(1, prev.svgs?.length ?? prev.rendered_pages ?? 1) - 1;
+          if (targetPage >= winStart && targetPage <= winEnd) {
+            set({ chapterPreview: prev, previewSpreadPage: targetPage });
+          } else {
+            set({ chapterPreview: prev, previewSpreadPage: winStart });
+            void get().loadPreviewWindow(Math.max(0, targetPage - 1), {
+              targetSpreadPage: targetPage,
+              fromSync: true,
+            });
+          }
+        })
+        .catch(() => {
+          // Keep current preview if the newly selected chapter cannot render yet.
+        });
+    }
+  };
+
   const actions: EditorSliceActions = {
     setTextDraft: (key: string, value: string | null) => {
+      if (value !== null) {
+        const parsed = parseDraftKey(key);
+        if (parsed) {
+          rt.textReadingBlockByNode.set(parsed.nodeId, parsed.blockIndex);
+          rt.textNavSeq += 1;
+          rt.lastNavSource = 'text';
+        }
+      }
       set((s) => {
         const next = { ...s.textDrafts };
         if (value === null) {
@@ -260,6 +497,44 @@ export function createEditorSlice(
       );
     },
 
+    setTextReadingBlock: (
+      projectGen: number,
+      nodeId: number,
+      blockIndex: number,
+      fromUser = true,
+    ) => {
+      if (get().projectGen !== projectGen) return;
+      rt.textReadingBlockByNode.set(nodeId, Math.max(0, blockIndex));
+      if (fromUser) {
+        rt.textNavSeq += 1;
+        rt.lastNavSource = 'text';
+      }
+    },
+
+    clearPendingTextScroll: (token: number) => {
+      set((s) =>
+        s.pendingTextScrollBlock?.token === token ? { pendingTextScrollBlock: null } : s,
+      );
+    },
+
+    jumpToTextDraft: async () => {
+      const s = get();
+      if (!s.structure || s.isPdfProject || !s.capabilities.can_edit_text) return;
+      const orderedLeafIds = collectLeafIds(s.structure.tree);
+      const target = pickFirstDraftTarget(s.textDrafts, orderedLeafIds, {
+        preferredNodeId: s.selectedNodeId,
+        excludeNodeId: s.canvasView === 'edit' ? (s.activeChapter?.node_id ?? null) : null,
+      });
+      if (!target) return;
+      const gen = s.projectGen;
+      const targetVol = s.structure.volumes.find((v) => (v.node_ids ?? []).includes(target.nodeId));
+      if (targetVol && targetVol.volume_id !== s.activeVolumeId) {
+        await get().selectVolume(targetVol.volume_id);
+        if (get().projectGen !== gen) return;
+      }
+      await get().jumpToBlock(target.nodeId, target.blockIndex);
+    },
+
     setTextSelection: (selection) => set({ textSelection: selection }),
 
     markFocusedBlockScrolled: (token: number) => {
@@ -269,8 +544,8 @@ export function createEditorSlice(
     },
 
     selectNode: async (nodeId: number, switchToEdit = false) => {
-      set({ selectedNodeId: nodeId });
-      if (switchToEdit) get().switchCanvasView('edit');
+      set({ selectedNodeId: nodeId, pendingTextScrollBlock: null });
+      if (switchToEdit) get().switchCanvasView('edit', { syncPosition: false });
       const s = get();
       const targetView: CanvasViewMode = switchToEdit ? 'edit' : s.canvasView;
       const compiled = Boolean(s.compiledPdfBytes && s.diagnostics);
@@ -290,6 +565,14 @@ export function createEditorSlice(
       const leafId = isContainer
         ? (containerLeaves.find((id) => activeIds.has(id)) ?? containerLeaves[0] ?? nodeId)
         : nodeId;
+      rt.textReadingBlockByNode.set(leafId, 0);
+      if (targetView === 'edit') {
+        rt.textNavSeq += 1;
+        rt.lastNavSource = 'text';
+      } else {
+        rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+        rt.lastSyncedTextSeq = rt.textNavSeq;
+      }
       const dividerMarker = isContainer
         ? s.diagnostics?.special_pages?.find(
             (p) => p.kind === 'divider_page' && p.node_id === nodeId,
@@ -366,7 +649,7 @@ export function createEditorSlice(
           }
         } else {
           // Not compiled/imposed yet: switch to Spread (and its Typeset tab) so the chapter/divider is visibly shown.
-          get().switchCanvasView('spread');
+          get().switchCanvasView('spread', { syncPosition: false });
         }
       }
 
@@ -422,8 +705,11 @@ export function createEditorSlice(
     },
 
     jumpToBlock: async (nodeId: number, blockIndex: number) => {
-      set({ selectedNodeId: nodeId });
-      get().switchCanvasView('edit');
+      rt.textReadingBlockByNode.set(nodeId, Math.max(0, blockIndex));
+      rt.textNavSeq += 1;
+      rt.lastNavSource = 'text';
+      set({ selectedNodeId: nodeId, pendingTextScrollBlock: null });
+      get().switchCanvasView('edit', { syncPosition: false });
       const gen = get().projectGen;
       await h.runAction(async (client) => {
         const ch = await readChapterBlocks(client, nodeId, Math.max(80, blockIndex + 20));
@@ -731,14 +1017,16 @@ export function createEditorSlice(
       }
 
       if (view === 'spread') {
-        get().switchCanvasView('spread');
+        get().switchCanvasView('spread', { syncPosition: false });
         await get().selectNode(resolvedNodeId, false);
         return;
       }
 
       const nodeSeq = ++rt.selectNodeSeq;
-      set({ selectedNodeId: resolvedNodeId });
-      get().switchCanvasView('edit');
+      rt.textNavSeq += 1;
+      rt.lastNavSource = 'text';
+      set({ selectedNodeId: resolvedNodeId, pendingTextScrollBlock: null });
+      get().switchCanvasView('edit', { syncPosition: false });
       await h.withBusy(
         deps.i18n.t('busy.openChapter'),
         async () => {
@@ -768,6 +1056,9 @@ export function createEditorSlice(
               );
             }
             if (nodeSeq !== rt.selectNodeSeq || gen !== get().projectGen) return;
+            if (match) {
+              rt.textReadingBlockByNode.set(resolvedNodeId, match.index);
+            }
             set({
               activeChapter: loaded,
               ...(match
@@ -792,5 +1083,5 @@ export function createEditorSlice(
     },
   };
 
-  return { actions, refreshLoadedChapter };
+  return { actions, refreshLoadedChapter, syncReadingPosition, openChapterForPage };
 }

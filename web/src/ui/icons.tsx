@@ -95,6 +95,40 @@ export const Download = makeIcon(
     <line x1="12" x2="12" y1="15" y2="3" />
   </>,
 );
+/** Framed drop-cap initial box beside wrapped text lines: woodcut initials. */
+export const DropCap = makeIcon(
+  <>
+    <rect x="3" y="4" width="9" height="9" rx="1.5" />
+    <path d="M6.2 10.5 7.5 6.5l1.3 4" />
+    <path d="M6.7 9.3h1.6" />
+    <line x1="15" x2="21" y1="6" y2="6" />
+    <line x1="15" x2="21" y1="10" y2="10" />
+    <line x1="3" x2="21" y1="16" y2="16" />
+    <line x1="3" x2="17" y1="20" y2="20" />
+  </>,
+);
+/** Printer's centered diamond ornament flanked by rules: scene-break ornaments. */
+export const Fleuron = makeIcon(
+  <>
+    <path d="M2 12h4" />
+    <path d="M18 12h4" />
+    <path d="M12 6.5 16.5 12 12 17.5 7.5 12Z" />
+    <circle cx="12" cy="12" r="1.2" fill="currentColor" />
+  </>,
+);
+/** Converging arrows around a rule: pull trailing lines onto the prior page. */
+export const FoldVertical = makeIcon(
+  <>
+    <path d="M12 22v-6" />
+    <path d="M12 8V2" />
+    <path d="M4 12H2" />
+    <path d="M10 12H8" />
+    <path d="M16 12h-2" />
+    <path d="M22 12h-2" />
+    <path d="m15 19-3-3-3 3" />
+    <path d="m15 5-3 3-3-3" />
+  </>,
+);
 export const Eraser = makeIcon(
   <>
     <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
@@ -201,6 +235,14 @@ export const MoveHorizontal = makeIcon(
     <path d="m6 8-4 4 4 4" />
   </>,
 );
+/** Portrait page sheet with an inset artwork frame: custom title, divider, and end pages. */
+export const PageFrame = makeIcon(
+  <>
+    <rect x="4" y="2.5" width="16" height="19" rx="2" />
+    <rect x="7.5" y="6" width="9" height="10" rx="1" />
+    <line x1="9" x2="15" y1="18.5" y2="18.5" />
+  </>,
+);
 export const Palette = makeIcon(
   <>
     <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
@@ -227,6 +269,13 @@ export const Power = makeIcon(
   <>
     <path d="M12 2v10" />
     <path d="M18.4 6.6a9 9 0 1 1-12.77.04" />
+  </>,
+);
+/** Curly typographic quotation marks: Smart Typography. */
+export const Quote = makeIcon(
+  <>
+    <path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z" />
+    <path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z" />
   </>,
 );
 export const Redo2 = makeIcon(
@@ -323,13 +372,6 @@ export const SlidersHorizontal = makeIcon(
     <line x1="14" x2="14" y1="2" y2="6" />
     <line x1="8" x2="8" y1="10" y2="14" />
     <line x1="16" x2="16" y1="18" y2="22" />
-  </>,
-);
-export const Sparkles = makeIcon(
-  <>
-    <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
-    <path d="M20 3v4" />
-    <path d="M22 5h-4" />
   </>,
 );
 export const Split = makeIcon(
