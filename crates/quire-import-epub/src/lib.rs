@@ -2018,5 +2018,38 @@ mod tests {
         let w_dir = EpubImporter.import(&bytes_dir).expect("import dir ok");
         assert_eq!(w_dir.tree[0].blocks[0].align(), Some(TextAlign::Left));
         assert_eq!(w_dir.tree[0].blocks[1].align(), Some(TextAlign::Right));
+
+        // Case 4: CSS cascade edges: sheet `!important` beats normal inline style, class beats HTML
+        // `align` attribute, `! important` with whitespace is recognized, and unclosed `<p dir="rtl">`
+        // does not corrupt `text-align: end` on the following paragraph.
+        let bytes_cascade = build_zip(&[
+            (
+                "OEBPS/content.opf",
+                r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Cascade Edges</dc:title><dc:language>en</dc:language></metadata><manifest><item id="css" href="s.css" media-type="text/css"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+            ),
+            (
+                "OEBPS/s.css",
+                r#".imp { text-align: center ! important; }
+.cls { text-align: center; }"#,
+            ),
+            (
+                "OEBPS/c1.xhtml",
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body>
+                <p class="imp" style="text-align: right">Sheet important beats inline</p>
+                <p class="imp" style="text-align: right ! important">Inline important beats sheet</p>
+                <p class="cls" align="right">Class beats align attr</p>
+                <p dir="rtl">Unclosed RTL paragraph
+                <p style="text-align: end">Following LTR end paragraph</p>
+                </body></html>"#,
+            ),
+        ]);
+        let w_cas = EpubImporter
+            .import(&bytes_cascade)
+            .expect("import cascade ok");
+        let b_cas = &w_cas.tree[0].blocks;
+        assert_eq!(b_cas[0].align(), Some(TextAlign::Center));
+        assert_eq!(b_cas[1].align(), Some(TextAlign::Right));
+        assert_eq!(b_cas[2].align(), Some(TextAlign::Center));
+        assert_eq!(b_cas[4].align(), Some(TextAlign::Right));
     }
 }

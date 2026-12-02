@@ -279,46 +279,80 @@ export function TextEditView() {
 
   // One delete at a time: block indices shift after a delete, so a second click that lands before
   // the re-render would remove the paragraph that moved into place. The ref closes that window;
-  // the state disables the buttons.
+  // the state disables the buttons. Remapping runs synchronously in useLayoutEffect the instant
+  // `activeChapter` swaps so a clean open editor never flashes onto the shifted neighbor block.
   const [deleting, setDeleting] = useState(false);
   const deletingRef = useRef(false);
+  const pendingDeleteRemapRef = useRef<{
+    nodeId: number;
+    deletedIndices: number[];
+    prevChapter: typeof activeChapter;
+  } | null>(null);
+
+  const applyDeleteRemap = useCallback((deletedNodeId: number, deletedIndices: number[]) => {
+    const prefix = `${deletedNodeId}:`;
+    const deletedSet = new Set(deletedIndices);
+    const sortedDeleted = Array.from(deletedSet).sort((a, b) => a - b);
+    const remapKey = (key: string): string | null => {
+      if (!key.startsWith(prefix)) return key;
+      const idx = Number(key.slice(prefix.length));
+      if (!Number.isInteger(idx) || idx < 0 || deletedSet.has(idx)) return null;
+      let shift = 0;
+      for (const d of sortedDeleted) {
+        if (d < idx) shift += 1;
+        else break;
+      }
+      return `${deletedNodeId}:${idx - shift}`;
+    };
+    setActiveBlockKey((cur) => (cur ? remapKey(cur) : null));
+    setBlockFormatOverrides((prev) => {
+      const next: Record<string, TextFormat> = {};
+      let changed = false;
+      for (const [k, v] of Object.entries(prev)) {
+        const mapped = remapKey(k);
+        if (mapped !== k) changed = true;
+        if (mapped !== null) next[mapped] = v;
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  useLayoutEffect(() => {
+    const pending = pendingDeleteRemapRef.current;
+    if (
+      !pending ||
+      activeChapter === pending.prevChapter ||
+      activeChapter?.node_id !== pending.nodeId
+    ) {
+      return;
+    }
+    pendingDeleteRemapRef.current = null;
+    applyDeleteRemap(pending.nodeId, pending.deletedIndices);
+  }, [activeChapter, applyDeleteRemap]);
+
   const runDelete = async (deletedIndices: number[], remove: () => Promise<unknown>) => {
     if (deletingRef.current) return;
     deletingRef.current = true;
     setDeleting(true);
     const deletedNodeId = activeChapter?.node_id ?? null;
+    if (deletedNodeId !== null) {
+      pendingDeleteRemapRef.current = {
+        nodeId: deletedNodeId,
+        deletedIndices,
+        prevChapter: activeChapter,
+      };
+    }
     try {
       await remove();
-      if (deletedNodeId !== null) {
-        const prefix = `${deletedNodeId}:`;
-        const deletedSet = new Set(deletedIndices);
-        const sortedDeleted = Array.from(deletedSet).sort((a, b) => a - b);
-        const remapKey = (key: string): string | null => {
-          if (!key.startsWith(prefix)) return key;
-          const idx = Number(key.slice(prefix.length));
-          if (!Number.isInteger(idx) || idx < 0 || deletedSet.has(idx)) return null;
-          let shift = 0;
-          for (const d of sortedDeleted) {
-            if (d < idx) shift += 1;
-            else break;
-          }
-          return `${deletedNodeId}:${idx - shift}`;
-        };
-        setActiveBlockKey((cur) => (cur ? remapKey(cur) : null));
-        setBlockFormatOverrides((prev) => {
-          const next: Record<string, TextFormat> = {};
-          let changed = false;
-          for (const [k, v] of Object.entries(prev)) {
-            const mapped = remapKey(k);
-            if (mapped !== k) changed = true;
-            if (mapped !== null) next[mapped] = v;
-          }
-          return changed ? next : prev;
-        });
-      } else {
+      if (pendingDeleteRemapRef.current) {
+        const leftover = pendingDeleteRemapRef.current;
+        pendingDeleteRemapRef.current = null;
+        applyDeleteRemap(leftover.nodeId, leftover.deletedIndices);
+      } else if (deletedNodeId === null) {
         setActiveBlockKey(null);
       }
     } finally {
+      pendingDeleteRemapRef.current = null;
       deletingRef.current = false;
       setDeleting(false);
     }
@@ -518,7 +552,7 @@ export function TextEditView() {
             </QButton>
           </div>
         )}
-        <div className={styles.editorHeader}>
+        <div className={styles.editorHeader} data-sticky-header="">
           <h2 className={styles.editorTitle} title={activeChapter.title}>
             {activeChapter.title}
           </h2>
@@ -613,7 +647,14 @@ export function TextEditView() {
                 const editBtn = stageRef.current?.querySelector<HTMLButtonElement>(
                   `[data-testid="edit-block-${nodeId}-${blockIdx}"]`,
                 );
-                editBtn?.focus();
+                if (editBtn) {
+                  editBtn.focus();
+                  return;
+                }
+                const textarea = stageRef.current?.querySelector<HTMLTextAreaElement>(
+                  `[data-testid="block-editor-${nodeId}-${blockIdx}"]`,
+                );
+                textarea?.focus();
               });
             };
 

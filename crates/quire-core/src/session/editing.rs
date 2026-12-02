@@ -4,8 +4,8 @@ use crate::diagnostics::{analyze_pdf_document, classify_warnings};
 use crate::edit::{
     BlockAlignPatch, ChapterView, EditBlockResult, ReadChapterOptions, ReplaceOptions,
     ReplaceReport, SampleWindow, SmartTypographyOptions, TextFormat, TypographyCleanReport,
-    apply_smart_typography, delete_block, delete_blocks, detect_boilerplate, edit_block_text_with,
-    read_chapter_with, replace_text,
+    apply_smart_typography, delete_block, delete_blocks, detect_boilerplate,
+    edit_block_text_with_detail, read_chapter_with, replace_text,
 };
 use crate::error::SessionError;
 use crate::images::{
@@ -681,22 +681,19 @@ impl QuireSession {
         align: Option<BlockAlignPatch>,
     ) -> Result<EditBlockResult, SessionError> {
         let sw = Stopwatch::start();
-        let action_label = if new_text.is_none() && align.is_some() {
-            "edit_block_align"
-        } else {
-            "edit_block"
-        };
         let mut snap = None;
+        let mut text_changed = false;
         let res = (|| {
             self.require_editable_work("edit_block")?;
-            snap = self.capture_node_snapshot(action_label, node_id);
+            snap = self.capture_node_snapshot("edit_block", node_id);
             let project = self.project_mut()?;
             let work = project
                 .work_mut()
                 .ok_or(SessionError::UnsupportedForPdf("edit_block"))?;
-            let edit_res =
-                edit_block_text_with(work, node_id, block_index, new_text, format, align)
+            let (edit_res, did_text_change) =
+                edit_block_text_with_detail(work, node_id, block_index, new_text, format, align)
                     .map_err(SessionError::InvalidInput)?;
+            text_changed = did_text_change;
             if edit_res.changed {
                 self.invalidate_compiled_all();
             }
@@ -704,8 +701,11 @@ impl QuireSession {
         })();
         if let Ok(ref edit_res) = res
             && edit_res.changed
-            && let Some(s) = snap
+            && let Some(mut s) = snap
         {
+            if !text_changed {
+                s.action = "edit_block_align".into();
+            }
             self.push_snapshot(s);
         }
         self.record_result("edit_block", &sw, res, |r| {

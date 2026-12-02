@@ -5701,7 +5701,7 @@ fn typst_preserves_numbered_line_after_br_dropcap_trailing_footnote_and_double_n
 #[test]
 fn typst_string_literals_preserve_numbered_inline_wrappers_nbsp_nested_emph_and_align_undo() {
     use quire_core::diagnostics::{WarningCode, classify_warning};
-    use quire_core::edit::{BlockAlignPatch, TextFormat, parse_inlines_markup};
+    use quire_core::edit::{BlockAlignPatch, ReadChapterOptions, TextFormat, parse_inlines_markup};
     use quire_core::model::TextAlign;
     use typst::layout::{Frame, FrameItem};
 
@@ -5833,7 +5833,8 @@ fn typst_string_literals_preserve_numbered_inline_wrappers_nbsp_nested_emph_and_
         );
     }
 
-    // Alignment-only edit records a distinct "edit_block_align" undo action.
+    // Alignment-only edit records a distinct "edit_block_align" undo action,
+    // both when `new_text` is omitted and when `new_text` equals the existing text.
     session
         .edit_block_with(
             NodeId(1),
@@ -5845,4 +5846,253 @@ fn typst_string_literals_preserve_numbered_inline_wrappers_nbsp_nested_emph_and_
         .unwrap();
     let undo_rep = session.undo().unwrap();
     assert_eq!(undo_rep.reverted_action, "edit_block_align");
+
+    let current_markup = session
+        .read_chapter_with(
+            NodeId(1),
+            0,
+            1,
+            ReadChapterOptions {
+                format: TextFormat::Markup,
+                include_inlines: false,
+            },
+        )
+        .unwrap()
+        .blocks[0]
+        .markup
+        .clone()
+        .unwrap();
+    session
+        .edit_block_with(
+            NodeId(1),
+            0,
+            Some(current_markup),
+            TextFormat::Markup,
+            Some(BlockAlignPatch::Center),
+        )
+        .unwrap();
+    let undo_same_text = session.undo().unwrap();
+    assert_eq!(undo_same_text.reverted_action, "edit_block_align");
+}
+
+#[test]
+fn typst_normalizes_whitespace_inside_string_literals_and_drop_cap_preserves_non_alpha_styled_leads()
+ {
+    use quire_core::edit::parse_inlines_markup;
+    use quire_core::model::{DropCapStyle, TextAlign};
+
+    // 1. Whitespace normalization across <br/>, inline boundaries, trailing spaces on right-aligned
+    //    blocks, tabs, and Unicode line/paragraph separators.
+    let ws_work = Work {
+        metadata: WorkMetadata {
+            title: "Whitespace Proof".into(),
+            authors: vec!["Quire".into()],
+            ..WorkMetadata::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![
+                // Verse lines after <br/> with leading pretty-print indentation must stay flush left.
+                Block::aligned_paragraph(
+                    vec![
+                        Inline::Text("Verse line one,".into()),
+                        Inline::LineBreak,
+                        Inline::Text("\n   verse line two,".into()),
+                        Inline::LineBreak,
+                        Inline::Text("\n   verse line three.".into()),
+                    ],
+                    Some(TextAlign::Left),
+                ),
+                // Double spaces across inline edges and whitespace-only styled spans collapse to one space.
+                Block::aligned_paragraph(
+                    vec![
+                        Inline::Text("aa ".into()),
+                        Inline::Emphasis(vec![Inline::Text(" bb".into())]),
+                        Inline::Text(" ".into()),
+                        Inline::Strong(vec![Inline::Text(" ".into())]),
+                        Inline::Text(" cc".into()),
+                    ],
+                    Some(TextAlign::Left),
+                ),
+                Block::aligned_paragraph(
+                    vec![Inline::Text("aa bb cc".into())],
+                    Some(TextAlign::Left),
+                ),
+                // Leading space inside italic does not indent; trailing space inside italic does not
+                // shift right-aligned text off the right margin.
+                Block::aligned_paragraph(
+                    vec![Inline::Emphasis(vec![Inline::Text(" lead-flush".into())])],
+                    Some(TextAlign::Left),
+                ),
+                Block::aligned_paragraph(
+                    vec![
+                        Inline::Text("Signed, ".into()),
+                        Inline::Emphasis(vec![Inline::Text("Name ".into())]),
+                    ],
+                    Some(TextAlign::Right),
+                ),
+                Block::aligned_paragraph(
+                    vec![
+                        Inline::Text("Signed, ".into()),
+                        Inline::Emphasis(vec![Inline::Text("Name".into())]),
+                    ],
+                    Some(TextAlign::Right),
+                ),
+                // Tabs and Unicode line/paragraph separators fold to single spaces (never glued or broken).
+                Block::aligned_paragraph(
+                    vec![Inline::Text("Three.\tTabbed\t\tword.".into())],
+                    Some(TextAlign::Left),
+                ),
+                Block::aligned_paragraph(
+                    vec![Inline::Text(
+                        "SepA\u{2028}SepB\u{2029}SepC\u{0085}SepD\x0BSepE\x0CSepF".into(),
+                    )],
+                    Some(TextAlign::Left),
+                ),
+            ],
+            children: vec![],
+        }],
+        ..Work::default()
+    };
+
+    let fonts = common::load_test_font().unwrap();
+    let lib = new_library();
+    let mut ws_book = Project::from_work(ws_work.clone()).volumes[0].clone();
+    ws_book.layout.include_title_page = false;
+    let (ws_doc, _, _) = compile_document_with_library(
+        &ws_work,
+        &ws_book,
+        &fonts,
+        &lib,
+        &AssetStore::default(),
+        &BTreeMap::new(),
+        &ws_book.imposition,
+    )
+    .expect("compile whitespace work");
+    let lines = common::extract_frame_lines(&ws_doc.pages()[0].frame, 0.0, 900.0);
+    let find_line = |needle: &str| {
+        lines
+            .iter()
+            .find(|l| l.text.contains(needle))
+            .unwrap_or_else(|| panic!("missing line containing {needle:?} in {lines:?}"))
+    };
+
+    let v1 = find_line("Verse line one,");
+    let v2 = find_line("verse line two,");
+    let v3 = find_line("verse line three.");
+    assert!(
+        (v1.min_x_pt - v2.min_x_pt).abs() <= 0.25 && (v1.min_x_pt - v3.min_x_pt).abs() <= 0.25,
+        "lines after <br/> must not be indented: v1={v1:?}, v2={v2:?}, v3={v3:?}"
+    );
+
+    let lead_line = find_line("lead-flush");
+    assert!(
+        (lead_line.min_x_pt - v1.min_x_pt).abs() <= 0.25,
+        "leading space inside <i> must be trimmed: lead={lead_line:?}, ref={v1:?}"
+    );
+
+    let aa_lines: Vec<_> = lines
+        .iter()
+        .filter(|l| l.text.contains("aa") && l.text.contains("cc"))
+        .collect();
+    assert_eq!(
+        aa_lines.len(),
+        2,
+        "expected two 'aa bb cc' lines: {lines:?}"
+    );
+    let w_styled = aa_lines[0].max_x_pt - aa_lines[0].min_x_pt;
+    let w_plain = aa_lines[1].max_x_pt - aa_lines[1].min_x_pt;
+    assert!(
+        (w_styled - w_plain).abs() <= 1.0,
+        "collapsed inter-inline spaces must not double-width: styled={w_styled:.2}pt vs plain={w_plain:.2}pt"
+    );
+
+    let signed_lines: Vec<_> = lines
+        .iter()
+        .filter(|l| l.text.contains("Signed,"))
+        .collect();
+    assert_eq!(
+        signed_lines.len(),
+        2,
+        "expected two Signed lines: {lines:?}"
+    );
+    assert!(
+        (signed_lines[0].max_x_pt - signed_lines[1].max_x_pt).abs() <= 0.25,
+        "trailing space inside <i> must not pull right-aligned text off margin: {signed_lines:?}"
+    );
+
+    let tab_line = find_line("Three.");
+    assert!(
+        tab_line.text.contains("Three. Tabbed word."),
+        "tabs must fold to single spaces, never glue words: {tab_line:?}"
+    );
+
+    let sep_line = find_line("SepA");
+    assert!(
+        sep_line.text.contains("SepA SepB SepC SepD SepE SepF"),
+        "Unicode separators/VT/FF must fold to single spaces on one line: {sep_line:?}"
+    );
+
+    // 2. Drop caps must NEVER silently delete an opening styled run whose first char is non-alphabetic.
+    for (label, markup, must_keep) in [
+        (
+            "italic quoted lead",
+            "<i>\"Quoted italic\"</i> and the story goes on cleanly.",
+            "Quoted italic",
+        ),
+        (
+            "bold digit lead",
+            "<b>1984</b> was a bright cold day in April.",
+            "1984",
+        ),
+        (
+            "superscript lead",
+            "<sup>1</sup>Opening numbered note goes here.",
+            "Opening numbered note",
+        ),
+    ] {
+        let dc_work = Work {
+            metadata: WorkMetadata {
+                title: "Drop Cap Guard".into(),
+                authors: vec!["Quire".into()],
+                ..WorkMetadata::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![Block::paragraph(parse_inlines_markup(markup).unwrap())],
+                children: vec![],
+            }],
+            ..Work::default()
+        };
+        let mut dc_book = Project::from_work(dc_work.clone()).volumes[0].clone();
+        dc_book.layout.include_title_page = false;
+        dc_book.layout.drop_cap = DropCapStyle::Typographic {
+            font_family: None,
+            lines: 3,
+            gap_mm: 2.0,
+        };
+        let (dc_doc, _, _) = compile_document_with_library(
+            &dc_work,
+            &dc_book,
+            &fonts,
+            &lib,
+            &AssetStore::default(),
+            &BTreeMap::new(),
+            &dc_book.imposition,
+        )
+        .expect("compile drop-cap guard work");
+        let dc_text: String = common::extract_frame_lines(&dc_doc.pages()[0].frame, 0.0, 900.0)
+            .into_iter()
+            .map(|l| l.text)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            dc_text.contains(must_keep),
+            "drop cap ({label}) dropped opening text; expected {must_keep:?} in {dc_text:?}"
+        );
+    }
 }

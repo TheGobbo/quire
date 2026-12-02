@@ -143,7 +143,24 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
 
     const firstBlock = page.locator('[data-testid^="block-editor-"]').first();
     await expect(firstBlock).toHaveValue(/REMOVE ME/);
+    // Normal tutorial path (after Next Spread -> Text): REMOVE ME block must sit cleanly below
+    // the sticky chapter header, hide the dead Close button while clean, and keep focus on Discard.
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const header = document.querySelector<HTMLElement>('[data-sticky-header]');
+          const card = document.querySelector<HTMLElement>('[data-testid^="block-card-"]');
+          if (!header || !card) return -999;
+          return Math.round(card.getBoundingClientRect().top - header.getBoundingClientRect().bottom);
+        }),
+      )
+      .toBeGreaterThanOrEqual(0);
+    await expect(page.locator('[data-testid^="cancel-block-"]')).toHaveCount(0);
     const original = await firstBlock.inputValue();
+    await firstBlock.fill(`${original} temp`);
+    await page.locator('[data-testid^="cancel-block-"]').first().click();
+    await expect(firstBlock).toHaveValue(original);
+    await expect(page.locator(':focus')).toHaveAttribute('data-testid', /^block-editor-/);
     await firstBlock.fill(original.replace('REMOVE ME ', ''));
     await page.locator('[data-testid^="save-block-"]').first().click();
     await expect(page.locator('[data-testid^="block-prose-"]').first()).not.toContainText(

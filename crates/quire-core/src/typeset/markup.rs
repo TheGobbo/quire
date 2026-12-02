@@ -1313,6 +1313,7 @@ fn try_emit_drop_cap_paragraph(
 /// formatting across every remaining word token as `(plain_for_measure, typst_markup)`.
 fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<(String, String)>)> {
     let mut initial: Option<char> = None;
+    let mut aborted = false;
     let mut tokens: Vec<(String, String)> = Vec::new();
     let mut cur_plain = String::new();
     let mut cur_markup = String::new();
@@ -1323,16 +1324,21 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<(String, Str
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         inlines: &[Inline],
         em: bool,
         strong: bool,
         initial: &mut Option<char>,
+        aborted: &mut bool,
         cur_plain: &mut String,
         cur_markup: &mut String,
         tokens: &mut Vec<(String, String)>,
     ) {
         for inline in inlines {
+            if *aborted {
+                return;
+            }
             match inline {
                 Inline::Text(s) => {
                     let mut chars = s.chars().peekable();
@@ -1347,6 +1353,7 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<(String, Str
                                     chars.next();
                                 }
                             } else {
+                                *aborted = true;
                                 return;
                             }
                         }
@@ -1391,18 +1398,30 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<(String, Str
                     push_seg(&mut seg, cur_plain, cur_markup);
                 }
                 Inline::Superscript(s) => {
+                    if initial.is_none() {
+                        *aborted = true;
+                        return;
+                    }
                     cur_plain.push_str(s);
                     cur_markup.push_str("#super[");
                     cur_markup.push_str(&escape_typst_markup(s));
                     cur_markup.push(']');
                 }
                 Inline::Subscript(s) => {
+                    if initial.is_none() {
+                        *aborted = true;
+                        return;
+                    }
                     cur_plain.push_str(s);
                     cur_markup.push_str("#sub[");
                     cur_markup.push_str(&escape_typst_markup(s));
                     cur_markup.push(']');
                 }
                 Inline::Ruby { base, annotation } => {
+                    if initial.is_none() {
+                        *aborted = true;
+                        return;
+                    }
                     cur_plain.push_str(base);
                     cur_markup.push_str("#quire-ruby[");
                     cur_markup.push_str(&escape_typst_markup_no_wrap(base));
@@ -1411,6 +1430,10 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<(String, Str
                     cur_markup.push(']');
                 }
                 Inline::Footnote(children) => {
+                    if initial.is_none() {
+                        *aborted = true;
+                        return;
+                    }
                     let mut fn_buf = String::new();
                     emit_inlines(&mut fn_buf, children);
                     cur_markup.push_str("#footnote[");
@@ -1419,13 +1442,19 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<(String, Str
                 }
                 Inline::Emphasis(children) => {
                     walk(
-                        children, true, strong, initial, cur_plain, cur_markup, tokens,
+                        children, true, strong, initial, aborted, cur_plain, cur_markup, tokens,
                     );
                 }
                 Inline::Strong(children) => {
-                    walk(children, em, true, initial, cur_plain, cur_markup, tokens);
+                    walk(
+                        children, em, true, initial, aborted, cur_plain, cur_markup, tokens,
+                    );
                 }
                 Inline::LineBreak => {
+                    if initial.is_none() {
+                        *aborted = true;
+                        return;
+                    }
                     flush(cur_plain, cur_markup, tokens);
                 }
             }
@@ -1437,10 +1466,14 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<(String, Str
         false,
         false,
         &mut initial,
+        &mut aborted,
         &mut cur_plain,
         &mut cur_markup,
         &mut tokens,
     );
+    if aborted {
+        return None;
+    }
     flush(&mut cur_plain, &mut cur_markup, &mut tokens);
     initial.map(|ch| (ch, tokens))
 }
@@ -1839,63 +1872,212 @@ fn emit_scene_break(
     }
 }
 
-fn emit_inlines(out: &mut String, inlines: &[Inline]) {
-    let mut run_len = 0usize;
-    emit_inlines_with_wrap(out, inlines, &mut run_len);
+/// Collapsible prose whitespace (ASCII space/tab/newlines/VT/FF and Unicode line/paragraph
+/// separators). Intentional typographic spaces such as NBSP (`\u{00A0}`), NNBSP (`\u{202F}`),
+/// em/en/thin spaces, and CJK ideographic space (`\u{3000}`) are preserved verbatim.
+fn is_collapsible_ws(ch: char) -> bool {
+    matches!(
+        ch,
+        ' ' | '\t' | '\n' | '\r' | '\x0B' | '\x0C' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+    )
 }
 
-/// Emits Typst inline markup while inserting zero-width soft break opportunities (`\u{200B}`)
-/// inside overly-long whitespace-free runs (e.g. URLs or adjacent unspaced `<em>` tokens)
-/// so text wraps cleanly inside the print column instead of clipping past the trim edge.
-fn emit_inlines_with_wrap(out: &mut String, inlines: &[Inline], run_len: &mut usize) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WsState {
+    /// Start of block/container or immediately after `#linebreak()`: drop collapsible whitespace.
+    AtStart,
+    /// Immediately after visible content: collapsible whitespace transitions to `PendingSpace`.
+    AfterContent,
+    /// Collapsible whitespace seen after content; flush one `' '` before the next visible non-break
+    /// item, or drop if the container ends or `#linebreak()` occurs.
+    PendingSpace,
+    /// One `' '` was just flushed right before opening an inline wrapper (`#emph[`/`#strong[`):
+    /// any leading collapsible whitespace inside the wrapper is dropped so spaces never double.
+    JustEmittedSpace,
+}
+
+struct InlineEmitState {
+    run_len: usize,
+    ws: WsState,
+}
+
+impl InlineEmitState {
+    fn new() -> Self {
+        Self {
+            run_len: 0,
+            ws: WsState::AtStart,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InlineLeadKind {
+    Empty,
+    WhitespaceOnly,
+    LineBreak,
+    Visible,
+}
+
+fn classify_inlines_lead(inlines: &[Inline]) -> InlineLeadKind {
+    let mut saw_ws = false;
+    for inline in inlines {
+        let kind = match inline {
+            Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
+                if s.chars().any(|c| !is_collapsible_ws(c)) {
+                    InlineLeadKind::Visible
+                } else if !s.is_empty() {
+                    InlineLeadKind::WhitespaceOnly
+                } else {
+                    InlineLeadKind::Empty
+                }
+            }
+            Inline::Ruby { .. } | Inline::Footnote(_) => InlineLeadKind::Visible,
+            Inline::LineBreak => InlineLeadKind::LineBreak,
+            Inline::Emphasis(children) | Inline::Strong(children) => {
+                classify_inlines_lead(children)
+            }
+        };
+        match kind {
+            InlineLeadKind::Empty => {}
+            InlineLeadKind::WhitespaceOnly => saw_ws = true,
+            InlineLeadKind::LineBreak => return InlineLeadKind::LineBreak,
+            InlineLeadKind::Visible => return InlineLeadKind::Visible,
+        }
+    }
+    if saw_ws {
+        InlineLeadKind::WhitespaceOnly
+    } else {
+        InlineLeadKind::Empty
+    }
+}
+
+fn emit_inlines(out: &mut String, inlines: &[Inline]) {
+    let mut state = InlineEmitState::new();
+    emit_inlines_with_state(out, inlines, &mut state);
+}
+
+/// Emits Typst inline markup using string literals (`#"..."`) while normalizing collapsible
+/// whitespace across inline boundaries and inserting `\u{200B}` soft break opportunities inside
+/// overly-long whitespace-free runs (e.g. URLs or adjacent unspaced `<em>` tokens).
+fn emit_inlines_with_state(out: &mut String, inlines: &[Inline], state: &mut InlineEmitState) {
     for inline in inlines {
         match inline {
-            Inline::Text(s) => escape_typst_markup_wrapping(out, s, run_len),
-            Inline::Emphasis(children) => {
-                if *run_len >= 16 {
-                    out.push('\u{200B}');
-                    *run_len = 0;
+            Inline::Text(s) => emit_typst_string_literal(out, s, state, true),
+            Inline::Emphasis(children) => match classify_inlines_lead(children) {
+                InlineLeadKind::Empty => {}
+                InlineLeadKind::WhitespaceOnly => {
+                    if state.ws == WsState::AfterContent {
+                        state.ws = WsState::PendingSpace;
+                        state.run_len = 0;
+                    }
                 }
-                out.push_str("#emph[");
-                emit_inlines_with_wrap(out, children, run_len);
-                out.push(']');
-            }
-            Inline::Strong(children) => {
-                if *run_len >= 16 {
-                    out.push('\u{200B}');
-                    *run_len = 0;
+                InlineLeadKind::LineBreak => {
+                    out.push_str("#emph[");
+                    emit_inlines_with_state(out, children, state);
+                    out.push(']');
                 }
-                out.push_str("#strong[");
-                emit_inlines_with_wrap(out, children, run_len);
-                out.push(']');
-            }
+                InlineLeadKind::Visible => {
+                    if state.ws == WsState::PendingSpace {
+                        out.push(' ');
+                        state.ws = WsState::JustEmittedSpace;
+                        state.run_len = 0;
+                    } else if state.run_len >= 16 {
+                        out.push('\u{200B}');
+                        state.run_len = 0;
+                    }
+                    out.push_str("#emph[");
+                    emit_inlines_with_state(out, children, state);
+                    out.push(']');
+                }
+            },
+            Inline::Strong(children) => match classify_inlines_lead(children) {
+                InlineLeadKind::Empty => {}
+                InlineLeadKind::WhitespaceOnly => {
+                    if state.ws == WsState::AfterContent {
+                        state.ws = WsState::PendingSpace;
+                        state.run_len = 0;
+                    }
+                }
+                InlineLeadKind::LineBreak => {
+                    out.push_str("#strong[");
+                    emit_inlines_with_state(out, children, state);
+                    out.push(']');
+                }
+                InlineLeadKind::Visible => {
+                    if state.ws == WsState::PendingSpace {
+                        out.push(' ');
+                        state.ws = WsState::JustEmittedSpace;
+                        state.run_len = 0;
+                    } else if state.run_len >= 16 {
+                        out.push('\u{200B}');
+                        state.run_len = 0;
+                    }
+                    out.push_str("#strong[");
+                    emit_inlines_with_state(out, children, state);
+                    out.push(']');
+                }
+            },
             Inline::Superscript(s) => {
+                if !s.chars().any(|c| !is_collapsible_ws(c)) {
+                    if !s.is_empty() && state.ws == WsState::AfterContent {
+                        state.ws = WsState::PendingSpace;
+                        state.run_len = 0;
+                    }
+                    continue;
+                }
+                if state.ws == WsState::PendingSpace {
+                    out.push(' ');
+                    state.ws = WsState::JustEmittedSpace;
+                    state.run_len = 0;
+                }
                 out.push_str("#super[");
-                escape_typst_markup_wrapping(out, s, run_len);
+                emit_typst_string_literal(out, s, state, true);
                 out.push(']');
             }
             Inline::Subscript(s) => {
+                if !s.chars().any(|c| !is_collapsible_ws(c)) {
+                    if !s.is_empty() && state.ws == WsState::AfterContent {
+                        state.ws = WsState::PendingSpace;
+                        state.run_len = 0;
+                    }
+                    continue;
+                }
+                if state.ws == WsState::PendingSpace {
+                    out.push(' ');
+                    state.ws = WsState::JustEmittedSpace;
+                    state.run_len = 0;
+                }
                 out.push_str("#sub[");
-                escape_typst_markup_wrapping(out, s, run_len);
+                emit_typst_string_literal(out, s, state, true);
                 out.push(']');
             }
             Inline::Ruby { base, annotation } => {
+                if state.ws == WsState::PendingSpace {
+                    out.push(' ');
+                }
                 out.push_str("#quire-ruby[");
                 out.push_str(&escape_typst_markup_no_wrap(base));
                 out.push_str("][");
                 out.push_str(&escape_typst_markup_no_wrap(annotation));
                 out.push(']');
-                *run_len = 0;
+                state.ws = WsState::AfterContent;
+                state.run_len = 0;
             }
             Inline::Footnote(children) => {
+                if state.ws == WsState::PendingSpace {
+                    out.push(' ');
+                }
                 out.push_str("#footnote[");
-                let mut fn_run = 0usize;
-                emit_inlines_with_wrap(out, children, &mut fn_run);
+                let mut fn_state = InlineEmitState::new();
+                emit_inlines_with_state(out, children, &mut fn_state);
                 out.push(']');
+                state.ws = WsState::AfterContent;
+                state.run_len = 0;
             }
             Inline::LineBreak => {
                 out.push_str("#linebreak()");
-                *run_len = 0;
+                state.ws = WsState::AtStart;
+                state.run_len = 0;
             }
         }
     }
@@ -1919,89 +2101,82 @@ fn is_script_self_breaking(ch: char) -> bool {
     )
 }
 
-/// Emits `s` as a Typst string literal (`#"..."`) in content mode without soft-wrap breaks.
-/// Working in Typst string mode bypasses markup-mode parsing so numbered prefixes (`1984. `,
-/// `7.\u{00a0}`), list markers, smart quotes, `...` shorthands, and punctuation never collide
-/// with Typst syntax inside any content container.
-fn escape_typst_markup_no_wrap(s: &str) -> String {
-    if s.is_empty() {
-        return String::new();
-    }
-    let mut out = String::with_capacity(s.len() + 6);
-    out.push_str("#\"");
-    let mut prev: Option<char> = None;
+/// Emits `s` as a Typst string literal (`#"..."`) in content mode while collapsing ASCII/line-break
+/// whitespace runs (matching Typst's markup-mode whitespace behavior without invoking markup-mode
+/// syntax parsing for numbered lists, headings, or smart quotes).
+fn emit_typst_string_literal(
+    out: &mut String,
+    s: &str,
+    state: &mut InlineEmitState,
+    soft_wrap: bool,
+) {
+    let mut literal = String::new();
+    let mut leading_space = false;
+
     for ch in s.chars() {
-        if matches!(ch, '\r' | '\n') {
-            if !matches!(prev, Some('\r' | '\n')) {
-                out.push(' ');
+        if is_collapsible_ws(ch) {
+            state.run_len = 0;
+            if state.ws == WsState::AfterContent {
+                state.ws = WsState::PendingSpace;
             }
-            prev = Some(ch);
             continue;
         }
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            _ => out.push(ch),
+
+        if state.ws == WsState::PendingSpace {
+            if literal.is_empty() {
+                leading_space = true;
+            } else {
+                literal.push(' ');
+            }
+            state.run_len = 0;
         }
-        prev = Some(ch);
+        state.ws = WsState::AfterContent;
+
+        match ch {
+            '\\' => literal.push_str("\\\\"),
+            '"' => literal.push_str("\\\""),
+            _ => literal.push(ch),
+        }
+
+        if soft_wrap {
+            if ch.is_whitespace() || is_script_self_breaking(ch) {
+                state.run_len = 0;
+                continue;
+            }
+            state.run_len += 1;
+            let is_break_punct = matches!(
+                ch,
+                '/' | '-' | '_' | '.' | ',' | ';' | ':' | '?' | '&' | '=' | ']' | ')' | '—' | '…'
+            );
+            if (state.run_len >= 24 && is_break_punct) || state.run_len >= 36 {
+                literal.push('\u{200B}');
+                state.run_len = 0;
+            }
+        }
     }
-    out.push_str("\";");
-    out
+
+    if !literal.is_empty() {
+        if leading_space {
+            out.push(' ');
+        }
+        out.push_str("#\"");
+        out.push_str(&literal);
+        out.push_str("\";");
+    }
 }
 
-/// Emits `s` as a Typst string literal (`#"..."`) in content mode while inserting `\u{200B}`
-/// soft break opportunities inside overly-long whitespace-free runs so text wraps cleanly inside
-/// the print column instead of clipping past the trim edge.
-fn escape_typst_markup_wrapping(out: &mut String, s: &str, run_len: &mut usize) {
-    if s.is_empty() {
-        return;
-    }
-    out.push_str("#\"");
-    let mut prev: Option<char> = None;
-    for ch in s.chars() {
-        if matches!(ch, '\r' | '\n') {
-            *run_len = 0;
-            // Raw newlines in text leaves collapse to a single space so Typst never sees
-            // accidental `parbreak` or line-start list syntax; explicit breaks use `Inline::LineBreak`.
-            if !matches!(prev, Some('\r' | '\n')) {
-                out.push(' ');
-            }
-            prev = Some(ch);
-            continue;
-        }
-        if ch.is_whitespace() {
-            *run_len = 0;
-            out.push(ch);
-            prev = Some(ch);
-            continue;
-        }
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            _ => out.push(ch),
-        }
-        prev = Some(ch);
-        if is_script_self_breaking(ch) {
-            *run_len = 0;
-            continue;
-        }
-        *run_len += 1;
-        let is_break_punct = matches!(
-            ch,
-            '/' | '-' | '_' | '.' | ',' | ';' | ':' | '?' | '&' | '=' | ']' | ')' | '—' | '…'
-        );
-        if (*run_len >= 24 && is_break_punct) || *run_len >= 36 {
-            out.push('\u{200B}');
-            *run_len = 0;
-        }
-    }
-    out.push_str("\";");
+/// Emits `s` as a Typst string literal (`#"..."`) in content mode without soft-wrap breaks.
+fn escape_typst_markup_no_wrap(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 6);
+    let mut state = InlineEmitState::new();
+    emit_typst_string_literal(&mut out, s, &mut state, false);
+    out
 }
 
 pub(super) fn escape_typst_markup(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
-    let mut run_len = 0usize;
-    escape_typst_markup_wrapping(&mut out, s, &mut run_len);
+    let mut state = InlineEmitState::new();
+    emit_typst_string_literal(&mut out, s, &mut state, true);
     out
 }
 

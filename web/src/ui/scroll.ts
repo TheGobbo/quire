@@ -85,21 +85,38 @@ export function scrollElementIntoContainer(
   if (yContainer && yContainer.scrollHeight > yContainer.clientHeight + 1) {
     const cRect = yContainer.getBoundingClientRect();
     const tRect = target.getBoundingClientRect();
+    const cs = window.getComputedStyle(yContainer);
+    let padTop = Math.max(12, Number.parseFloat(cs.scrollPaddingTop) || 0);
+    const padBottom = Math.max(12, Number.parseFloat(cs.scrollPaddingBottom) || 0);
+    const stickyHeader = yContainer.querySelector<HTMLElement>('[data-sticky-header]');
+    if (stickyHeader) {
+      const stickyCs = window.getComputedStyle(stickyHeader);
+      if (stickyCs.position === 'sticky') {
+        const hRect = stickyHeader.getBoundingClientRect();
+        if (hRect.height > 0) {
+          const stickyTop = Number.parseFloat(stickyCs.top) || 0;
+          const stuckBottom = Math.max(0, stickyTop + hRect.height);
+          const liveBottom = hRect.top <= cRect.top + 24 ? hRect.bottom - cRect.top : 0;
+          padTop = Math.max(padTop, stuckBottom + 12, liveBottom + 12);
+        }
+      }
+    }
     const relTop = tRect.top - cRect.top + yContainer.scrollTop;
     const relBottom = relTop + tRect.height;
 
     let nextTop: number | null = null;
     if (block === 'center') {
-      nextTop = relTop - (yContainer.clientHeight - tRect.height) / 2;
+      const availH = Math.max(1, yContainer.clientHeight - padTop - padBottom);
+      nextTop = relTop - padTop - (availH - tRect.height) / 2;
     } else if (block === 'start') {
-      nextTop = relTop - 12;
+      nextTop = relTop - padTop;
     } else {
-      const viewTop = yContainer.scrollTop;
-      const viewBottom = viewTop + yContainer.clientHeight;
+      const viewTop = yContainer.scrollTop + padTop;
+      const viewBottom = yContainer.scrollTop + yContainer.clientHeight - padBottom;
       if (relTop < viewTop) {
-        nextTop = relTop - 12;
+        nextTop = relTop - padTop;
       } else if (relBottom > viewBottom) {
-        nextTop = relBottom - yContainer.clientHeight + 12;
+        nextTop = relBottom - yContainer.clientHeight + padBottom;
       }
     }
 

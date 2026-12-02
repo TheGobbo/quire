@@ -353,6 +353,20 @@ pub fn edit_block_text_with(
     format: TextFormat,
     align_patch: Option<BlockAlignPatch>,
 ) -> Result<EditBlockResult, String> {
+    edit_block_text_with_detail(work, node_id, block_index, new_text, format, align_patch)
+        .map(|(res, _)| res)
+}
+
+/// Internal variant returning `(result, text_changed)` so session undo history can label
+/// alignment-only edits `"edit_block_align"` even when `new_text` matches the existing text.
+pub(crate) fn edit_block_text_with_detail(
+    work: &mut Work,
+    node_id: NodeId,
+    block_index: usize,
+    new_text: Option<String>,
+    format: TextFormat,
+    align_patch: Option<BlockAlignPatch>,
+) -> Result<(EditBlockResult, bool), String> {
     if new_text.is_none() && align_patch.is_none() {
         return Err("edit_block requires at least one of 'new_text' or 'align'".into());
     }
@@ -380,7 +394,8 @@ pub fn edit_block_text_with(
             align,
             ..
         } => {
-            let mut changed = false;
+            let mut text_changed = false;
+            let mut align_changed = false;
             let mut warnings = Vec::new();
 
             if let Some(next_text) = new_text {
@@ -395,7 +410,7 @@ pub fn edit_block_text_with(
                         let current_norm = normalize_inlines(inlines.clone());
                         if parsed != current_norm {
                             *inlines = parsed;
-                            changed = true;
+                            text_changed = true;
                         }
                     }
                     TextFormat::Plain => {
@@ -403,7 +418,7 @@ pub fn edit_block_text_with(
                         if next_text != old_plain {
                             warnings =
                                 splice_inlines_preserving_structure(inlines, &old_plain, &next_text);
-                            changed = true;
+                            text_changed = true;
                         }
                     }
                 }
@@ -413,11 +428,17 @@ pub fn edit_block_text_with(
                 let next_align = patch.into_option();
                 if *align != next_align {
                     *align = next_align;
-                    changed = true;
+                    align_changed = true;
                 }
             }
 
-            Ok(EditBlockResult { changed, warnings })
+            Ok((
+                EditBlockResult {
+                    changed: text_changed || align_changed,
+                    warnings,
+                },
+                text_changed,
+            ))
         }
         Block::Image { caption, .. } => {
             if align_patch.is_some() {
@@ -445,16 +466,22 @@ pub fn edit_block_text_with(
                 Some(next_text)
             };
             if *caption == next {
-                return Ok(EditBlockResult {
-                    changed: false,
-                    warnings: Vec::new(),
-                });
+                return Ok((
+                    EditBlockResult {
+                        changed: false,
+                        warnings: Vec::new(),
+                    },
+                    false,
+                ));
             }
             *caption = next;
-            Ok(EditBlockResult {
-                changed: true,
-                warnings: Vec::new(),
-            })
+            Ok((
+                EditBlockResult {
+                    changed: true,
+                    warnings: Vec::new(),
+                },
+                true,
+            ))
         }
         _ => Err(
             "cannot edit text or alignment on a scene_break, list, table, or nested blockquote directly"
@@ -845,19 +872,22 @@ fn splice_inlines_preserving_structure(
                 continue;
             }
 
-            // Pure insertion at the exact end of a non-Text node: absorb word-extending letters
-            // into trailing `<b>`/`<i>` spans (`<b>quick</b>` + `ly` -> `<b>quickly</b>`), while
-            // leaving punctuation/whitespace and atomic nodes untouched for the next boundary.
+            // Pure insertion at the exact end of a non-Text node: absorb only the leading
+            // word-extending alphanumeric prefix into trailing `<b>`/`<i>` spans
+            // (`<b>quick</b>` + `ly ` -> `<b>quickly</b> `), keeping spaces/punctuation outside.
             if ctx.old_start == ctx.old_end
                 && ctx.old_start == node_end
                 && !matches!(node, Inline::Text(_))
             {
-                let extends_styled_word = matches!(node, Inline::Emphasis(_) | Inline::Strong(_))
-                    && ctx
-                        .replacement
-                        .chars()
-                        .next()
-                        .is_some_and(char::is_alphanumeric)
+                let alnum_prefix_len = ctx
+                    .replacement
+                    .char_indices()
+                    .take_while(|(_, ch)| ch.is_alphanumeric())
+                    .last()
+                    .map(|(i, ch)| i + ch.len_utf8())
+                    .unwrap_or(0);
+                let extends_styled_word = alnum_prefix_len > 0
+                    && matches!(node, Inline::Emphasis(_) | Inline::Strong(_))
                     && {
                         let mut p = String::new();
                         node.plain_text(&mut p);
@@ -866,6 +896,36 @@ fn splice_inlines_preserving_structure(
                 if !extends_styled_word {
                     out.push(node);
                     *pos = node_end;
+                    continue;
+                }
+                if alnum_prefix_len < ctx.replacement.len() {
+                    let (word_ext, trailing) = ctx.replacement.split_at(alnum_prefix_len);
+                    let mut inner_ctx = SpliceCtx {
+                        old_start: ctx.old_start,
+                        old_end: ctx.old_end,
+                        replacement: word_ext,
+                        inserted: false,
+                        loss: ctx.loss,
+                    };
+                    match node {
+                        Inline::Emphasis(children) => {
+                            let next = walk(children, pos, &mut inner_ctx);
+                            if !next.is_empty() {
+                                out.push(Inline::Emphasis(next));
+                            }
+                        }
+                        Inline::Strong(children) => {
+                            let next = walk(children, pos, &mut inner_ctx);
+                            if !next.is_empty() {
+                                out.push(Inline::Strong(next));
+                            }
+                        }
+                        _ => unreachable!(),
+                    }
+                    if inner_ctx.inserted {
+                        out.push(Inline::Text(trailing.to_string()));
+                        ctx.inserted = true;
+                    }
                     continue;
                 }
             }
@@ -2227,6 +2287,28 @@ mod tests {
             panic!("expected paragraph");
         };
         assert_eq!(format_inlines_markup(content), "The <b>quickly</b>! fox");
+
+        // Word-extending insertion followed by a space keeps the trailing space outside `<b>`.
+        let mut glued_work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Glued".into(),
+                blocks: vec![Block::paragraph(
+                    parse_inlines_markup("<b>quick</b>fox").unwrap(),
+                )],
+                children: vec![],
+            }],
+            ..Work::default()
+        };
+        let split_res =
+            edit_block_text(&mut glued_work, NodeId(1), 0, "quickly fox".into()).unwrap();
+        assert!(split_res.changed);
+        assert!(split_res.warnings.is_empty());
+        let Block::Paragraph { ref content, .. } = glued_work.tree[0].blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(format_inlines_markup(content), "<b>quickly</b> fox");
 
         // 4. Smart Typography after a footnote opens quotes cleanly instead of closing them.
         let mut smart_work = Work {

@@ -567,14 +567,15 @@ pub(crate) fn scan_css_styles<R: Read + std::io::Seek>(
 }
 
 pub(crate) fn parse_css_align_decl(raw: &str) -> Option<(CssAlignValue, bool)> {
-    let trimmed = raw.trim();
-    let lowered_full = trimmed.to_ascii_lowercase();
-    let important = lowered_full.ends_with("!important")
-        || lowered_full
-            .split_whitespace()
-            .any(|tok| tok == "!important");
-    let first_raw = lowered_full.split_whitespace().next().unwrap_or("");
-    let first_tok = first_raw.trim_end_matches("!important");
+    let lowered_full = raw.trim().to_ascii_lowercase();
+    let (val_part, important) = match lowered_full.split_once('!') {
+        Some((v, rest)) => (
+            v.trim(),
+            rest.split_whitespace().next() == Some("important"),
+        ),
+        None => (lowered_full.as_str(), false),
+    };
+    let first_tok = val_part.split_whitespace().next().unwrap_or("");
     let val = match first_tok {
         "left" | "-webkit-left" | "-moz-left" => CssAlignValue::Left,
         "center" | "-webkit-center" | "-moz-center" => CssAlignValue::Center,
@@ -604,10 +605,6 @@ pub(crate) fn parse_inline_style_text_align_decl(style: &str) -> Option<(CssAlig
         }
     }
     found
-}
-
-pub(crate) fn parse_inline_style_text_align(style: &str) -> Option<CssAlignValue> {
-    parse_inline_style_text_align_decl(style).map(|(v, _)| v)
 }
 
 /// Extracts simple `.class` and `tag.class` `text-align` rules from top-level CSS rules.

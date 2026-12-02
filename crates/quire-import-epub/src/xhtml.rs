@@ -19,7 +19,7 @@ use quire_core::model::{
 use crate::budget::{ImportContentBudget, count_inline_nodes, count_inline_words};
 use crate::opf::{
     CssAlignRules, CssAlignValue, attr_value, css_declares_vertical_rl, inspect_writing_mode_meta,
-    local_name, parse_css_align_rules, parse_css_align_value, parse_inline_style_text_align,
+    local_name, parse_css_align_rules, parse_css_align_value, parse_inline_style_text_align_decl,
 };
 use crate::zip_io::{
     MAX_EPUB_ENTRY_BYTES, ZipBudget, ZipIndex, file_stem, guess_mime, percent_decode,
@@ -110,30 +110,12 @@ fn resolve_element_align(
         TextAlign::Left
     };
 
-    // 1. Explicit inline style="text-align: ..."
-    if let Some(style) = attr_value(e, "style")
-        && let Some(val) = parse_inline_style_text_align(&style)
-    {
-        return css_align_to_entry(val, is_rtl, is_doc_root, start_edge, Some("style".into()));
-    }
+    // Parse inline `style="text-align: ..."` with its `!important` flag.
+    let inline_decl = attr_value(e, "style").and_then(|s| parse_inline_style_text_align_decl(&s));
 
-    // 2. Legacy HTML align="..." attribute
-    if let Some(raw_align) = attr_value(e, "align")
-        && let Some(val) = parse_css_align_value(&raw_align)
-    {
-        return css_align_to_entry(val, is_rtl, is_doc_root, start_edge, Some("align".into()));
-    }
-
-    // 3. Legacy <center> element
-    if tag == "center" {
-        return AlignEntry::Set(AlignSource {
-            align: TextAlign::Center,
-            css_class: None,
-        });
-    }
-
-    // 4. CSS class rules (`!important` outranks normal; `tag.class` outranks `.class`; cascade order breaks ties).
-    if let Some(class_attr) = attr_value(e, "class") {
+    // Find best CSS class rule (`!important` outranks normal; `tag.class` outranks `.class`;
+    // stylesheet cascade order breaks ties).
+    let class_decl = attr_value(e, "class").and_then(|class_attr| {
         let mut best_tag_cls: Option<(bool, u32, CssAlignValue, String)> = None;
         let mut best_cls: Option<(bool, u32, CssAlignValue, String)> = None;
         for raw_cls in class_attr.split_whitespace() {
@@ -154,16 +136,47 @@ fn resolve_element_align(
                 best_cls = Some((imp, order, val, format!(".{raw_cls}")));
             }
         }
-        let chosen = match (best_tag_cls, best_cls) {
+        match (best_tag_cls, best_cls) {
             (Some(t), Some(c)) => {
-                // `!important` on `.class` beats a normal `tag.class`; otherwise `tag.class` wins specificity.
-                if c.0 && !t.0 { Some(c) } else { Some(t) }
+                if c.0 && !t.0 {
+                    Some(c)
+                } else {
+                    Some(t)
+                }
             }
             (t, c) => t.or(c),
-        };
-        if let Some((_, _, val, key)) = chosen {
-            return css_align_to_entry(val, is_rtl, is_doc_root, start_edge, Some(key));
         }
+    });
+
+    // CSS cascade priority:
+    // 1. Inline `!important`
+    if let Some((val, true)) = inline_decl {
+        return css_align_to_entry(val, is_rtl, is_doc_root, start_edge, Some("style".into()));
+    }
+    // 2. Stylesheet class `!important` (beats non-important inline style)
+    if let Some((true, _, val, key)) = class_decl {
+        return css_align_to_entry(val, is_rtl, is_doc_root, start_edge, Some(key));
+    }
+    // 3. Inline normal `style="text-align: ..."`
+    if let Some((val, false)) = inline_decl {
+        return css_align_to_entry(val, is_rtl, is_doc_root, start_edge, Some("style".into()));
+    }
+    // 4. Stylesheet normal class rule (beats legacy HTML presentational hints)
+    if let Some((false, _, val, key)) = class_decl {
+        return css_align_to_entry(val, is_rtl, is_doc_root, start_edge, Some(key));
+    }
+    // 5. Legacy HTML `align="..."` presentational attribute (specificity 0)
+    if let Some(raw_align) = attr_value(e, "align")
+        && let Some(val) = parse_css_align_value(&raw_align)
+    {
+        return css_align_to_entry(val, is_rtl, is_doc_root, start_edge, Some("align".into()));
+    }
+    // 6. Legacy `<center>` element
+    if tag == "center" {
+        return AlignEntry::Set(AlignSource {
+            align: TextAlign::Center,
+            css_class: None,
+        });
     }
 
     AlignEntry::Inherit
@@ -1133,35 +1146,9 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         None
                     }
                 });
-                let inherited_dir = elem_dir.or_else(|| dir_stack.last().map(|(_, d)| *d));
-                let eff_is_rtl = match inherited_dir {
-                    Some(TextDirection::Rtl) => true,
-                    Some(TextDirection::Ltr) => false,
-                    None => {
-                        doc_meta.dir == Some(TextDirection::Rtl)
-                            || (doc_meta.dir.is_none()
-                                && (doc_meta
-                                    .lang
-                                    .as_deref()
-                                    .is_some_and(quire_core::model::is_rtl_language)
-                                    || book_is_rtl))
-                    }
-                };
-                if let Some(d) = elem_dir
-                    && !is_void
-                {
-                    dir_stack.push((tag.clone(), d));
-                }
-                let active_css = local_css_rules.as_ref().unwrap_or(manifest_css_rules);
-                let align_entry = if is_align_container_tag(&tag) && !is_void {
-                    Some(resolve_element_align(&tag, &e, active_css, eff_is_rtl))
-                } else {
-                    None
-                };
-
-                // Pop dangling alignment entries when lenient HTML implicitly closes an open `<p>`
-                // or `<h1..h6>` upon entering another block element (`active_block_align` already
-                // captured the flushing block's alignment).
+                // Pop dangling alignment and direction entries FIRST when lenient HTML implicitly
+                // closes an open `<p>` or `<h1..h6>` upon entering another block element, so the
+                // new element resolves `dir` and `text-align: end` cleanly without stale state.
                 if table_depth == 0
                     && !in_list_item
                     && matches!(
@@ -1191,9 +1178,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         if let Some(pos) = align_stack.iter().rposition(|(t, _)| t == "p") {
                             align_stack.remove(pos);
                         }
-                        if elem_dir.is_none()
-                            && let Some(pos) = dir_stack.iter().rposition(|(t, _)| t == "p")
-                        {
+                        if let Some(pos) = dir_stack.iter().rposition(|(t, _)| t == "p") {
                             dir_stack.remove(pos);
                         }
                     }
@@ -1202,13 +1187,37 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
                         if let Some(pos) = align_stack.iter().rposition(|(t, _)| t == &htag) {
                             align_stack.remove(pos);
                         }
-                        if elem_dir.is_none()
-                            && let Some(pos) = dir_stack.iter().rposition(|(t, _)| t == &htag)
-                        {
+                        if let Some(pos) = dir_stack.iter().rposition(|(t, _)| t == &htag) {
                             dir_stack.remove(pos);
                         }
                     }
                 }
+
+                let inherited_dir = elem_dir.or_else(|| dir_stack.last().map(|(_, d)| *d));
+                let eff_is_rtl = match inherited_dir {
+                    Some(TextDirection::Rtl) => true,
+                    Some(TextDirection::Ltr) => false,
+                    None => {
+                        doc_meta.dir == Some(TextDirection::Rtl)
+                            || (doc_meta.dir.is_none()
+                                && (doc_meta
+                                    .lang
+                                    .as_deref()
+                                    .is_some_and(quire_core::model::is_rtl_language)
+                                    || book_is_rtl))
+                    }
+                };
+                if let Some(d) = elem_dir
+                    && !is_void
+                {
+                    dir_stack.push((tag.clone(), d));
+                }
+                let active_css = local_css_rules.as_ref().unwrap_or(manifest_css_rules);
+                let align_entry = if is_align_container_tag(&tag) && !is_void {
+                    Some(resolve_element_align(&tag, &e, active_css, eff_is_rtl))
+                } else {
+                    None
+                };
 
                 // Flush implicit bare text before entering a new alignment container (e.g. <div> or <center>).
                 if align_entry.is_some()
