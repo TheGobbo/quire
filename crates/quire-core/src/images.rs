@@ -14,11 +14,20 @@ use typst::visualize::SvgImage;
 use typst::{Library, LibraryExt, World};
 
 use crate::model::{
-    Asset, AssetId, AssetStore, Block, Caption, DropCapStyle, ImagePlacement, ImageSpec,
-    LayoutSpec, LiteraryNode, NodeId, PhysicalBook, Work, image_source_caption,
+    Asset, AssetId, AssetStore, Block, Caption, DropCapStyle, ImageAlignment, ImagePlacement,
+    ImageRotation, ImageSpec, LayoutSpec, LiteraryNode, NodeId, PageArtworkFit, PageArtworkFraming,
+    PhysicalBook, Work, image_source_caption,
 };
 
 const MM_PER_INCH: f64 = 25.4;
+
+fn default_diag_plate_fit() -> PageArtworkFit {
+    PageArtworkFit::Margins
+}
+
+fn default_diag_zoom() -> f64 {
+    1.0
+}
 
 /// Maximum allowed single image asset size (matches `.quire` archive per-entry cap: 64 MiB).
 pub const MAX_IMAGE_ASSET_BYTES: usize = crate::archive::MAX_ARCHIVE_ENTRY_BYTES;
@@ -73,6 +82,18 @@ pub struct ImageDiagnostic {
     pub brightness: f64,
     pub width_percent: f64,
     pub cap_to_natural_size: bool,
+    #[serde(default)]
+    pub rotation: ImageRotation,
+    #[serde(default)]
+    pub alignment: ImageAlignment,
+    #[serde(default = "default_diag_plate_fit")]
+    pub plate_fit: PageArtworkFit,
+    #[serde(default = "default_diag_zoom")]
+    pub zoom: f64,
+    #[serde(default)]
+    pub offset_x: f64,
+    #[serde(default)]
+    pub offset_y: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub caption_override: Option<String>,
@@ -93,15 +114,62 @@ pub struct ImageDiagnostic {
     pub note: Option<String>,
 }
 
+/// Validated intrinsic dimensions: exact raster pixels, or SVG viewport units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ImageIntrinsicDims {
+    Raster { width_px: u32, height_px: u32 },
+    Svg { width: f64, height: f64 },
+}
+
+impl ImageIntrinsicDims {
+    pub fn aspect_dims(self) -> (f64, f64) {
+        match self {
+            Self::Raster {
+                width_px,
+                height_px,
+            } => (f64::from(width_px.max(1)), f64::from(height_px.max(1))),
+            Self::Svg { width, height } => (width.max(1e-3), height.max(1e-3)),
+        }
+    }
+
+    pub fn raster_px(self) -> Option<(u32, u32)> {
+        match self {
+            Self::Raster {
+                width_px,
+                height_px,
+            } => Some((width_px, height_px)),
+            Self::Svg { .. } => None,
+        }
+    }
+}
+
+/// Exact millimeter placement of a rotated, scaled, and focal-positioned image inside a clipped
+/// frame box of `(frame_w_mm, frame_h_mm)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FramedImageGeometry {
+    pub frame_w_mm: f64,
+    pub frame_h_mm: f64,
+    pub vis_w_mm: f64,
+    pub vis_h_mm: f64,
+    pub pre_rot_w_mm: f64,
+    pub pre_rot_h_mm: f64,
+    pub dx_mm: f64,
+    pub dy_mm: f64,
+    pub rotation: ImageRotation,
+}
+
 /// Computes the effective inline print width (mm) for a raster image,
 /// capping tiny images so they never upscale below 150 DPI when `spec.cap_to_natural_size` is true.
+/// `w_px` is the visual horizontal pixel count (already accounting for quarter-turn rotation).
 pub fn effective_inline_width_mm(w_px: Option<u32>, body_w_mm: f64, spec: &ImageSpec) -> f64 {
     let pct_w = body_w_mm * (spec.width_percent.clamp(5.0, 100.0) / 100.0);
     if spec.cap_to_natural_size
         && let Some(px) = w_px
         && px > 0
     {
-        let natural_150dpi_mm = (f64::from(px) / 150.0 * MM_PER_INCH).max(10.0);
+        let eff_zoom = spec.zoom.clamp(1.0, 3.0);
+        let visible_px = f64::from(px) / eff_zoom;
+        let natural_150dpi_mm = (visible_px / 150.0 * MM_PER_INCH).max(10.0);
         pct_w.min(natural_150dpi_mm)
     } else {
         pct_w
@@ -119,9 +187,16 @@ pub fn effective_inline_box_mm(
     spec: &ImageSpec,
     has_caption: bool,
 ) -> (f64, Option<f64>) {
-    let w = effective_inline_width_mm(w_px, body_w_mm, spec);
+    let (rot_w, rot_h) = match (w_px, h_px) {
+        (Some(wp), Some(hp)) => {
+            let (rw, rh) = spec.rotation.rotated_dims_u32(wp, hp);
+            (Some(rw), Some(rh))
+        }
+        (w, h) => (w, h),
+    };
+    let w = effective_inline_width_mm(rot_w, body_w_mm, spec);
     let max_h = (body_h_mm * if has_caption { 0.74 } else { 0.82 }).max(24.0);
-    match (w_px, h_px) {
+    match (rot_w, rot_h) {
         (Some(wp), Some(hp)) if wp > 0 && hp > 0 => {
             let aspect = f64::from(hp) / f64::from(wp);
             let h = (w * aspect).min(max_h);
@@ -132,15 +207,217 @@ pub fn effective_inline_box_mm(
     }
 }
 
-/// The `(width_mm, height_mm)` an image of `w_px` x `h_px` takes when fitted with `fit: "contain"`
+/// Same as `effective_inline_box_mm`, but accepts floating-point intrinsic dimensions (such as SVG
+/// viewport units) when raster pixel dimensions are absent.
+pub fn effective_inline_box_f64(
+    intrinsic: Option<(f64, f64)>,
+    raster_px: Option<(u32, u32)>,
+    body_w_mm: f64,
+    body_h_mm: f64,
+    spec: &ImageSpec,
+    has_caption: bool,
+) -> (f64, Option<f64>) {
+    if let Some((wp, hp)) = raster_px {
+        return effective_inline_box_mm(
+            Some(wp),
+            Some(hp),
+            body_w_mm,
+            body_h_mm,
+            spec,
+            has_caption,
+        );
+    }
+    let w = effective_inline_width_mm(None, body_w_mm, spec);
+    let max_h = (body_h_mm * if has_caption { 0.74 } else { 0.82 }).max(24.0);
+    match intrinsic {
+        Some((sw, sh)) if sw > 0.0 && sh > 0.0 => {
+            let (rw, rh) = spec.rotation.rotated_dims_f64(sw, sh);
+            let aspect = rh / rw.max(1e-6);
+            let h = (w * aspect).min(max_h);
+            let actual_w = (h / aspect.max(1e-6)).min(w);
+            (actual_w, Some(h))
+        }
+        _ => (w.min(max_h * 2.0), None),
+    }
+}
+
+/// The `(width_mm, height_mm)` an image of `w` x `h` takes when fitted with `fit: "contain"`
 /// inside a `box_w_mm` x `box_h_mm` box.
-pub fn fit_contain_mm(w_px: u32, h_px: u32, box_w_mm: f64, box_h_mm: f64) -> (f64, f64) {
-    let aspect = f64::from(h_px.max(1)) / f64::from(w_px.max(1));
+pub fn fit_contain_f64(w: f64, h: f64, box_w_mm: f64, box_h_mm: f64) -> (f64, f64) {
+    let aspect = h.max(1e-6) / w.max(1e-6);
     if box_w_mm * aspect <= box_h_mm {
         (box_w_mm, box_w_mm * aspect)
     } else {
         (box_h_mm / aspect, box_h_mm)
     }
+}
+
+/// The `(width_mm, height_mm)` an image of `w` x `h` takes when fitted with `fit: "cover"`
+/// inside a `box_w_mm` x `box_h_mm` box.
+pub fn fit_cover_f64(w: f64, h: f64, box_w_mm: f64, box_h_mm: f64) -> (f64, f64) {
+    let aspect = h.max(1e-6) / w.max(1e-6);
+    if box_w_mm * aspect >= box_h_mm {
+        (box_w_mm, box_w_mm * aspect)
+    } else {
+        (box_h_mm / aspect, box_h_mm)
+    }
+}
+
+/// The `(width_mm, height_mm)` an image of `w_px` x `h_px` takes when fitted with `fit: "contain"`
+/// inside a `box_w_mm` x `box_h_mm` box.
+pub fn fit_contain_mm(w_px: u32, h_px: u32, box_w_mm: f64, box_h_mm: f64) -> (f64, f64) {
+    fit_contain_f64(
+        f64::from(w_px.max(1)),
+        f64::from(h_px.max(1)),
+        box_w_mm,
+        box_h_mm,
+    )
+}
+
+/// Single-source-of-truth millimeter geometry for placing a rotated, zoomed, and focal-positioned
+/// image inside a clipped frame `(frame_w_mm, frame_h_mm)`.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_framed_geometry(
+    src_w: f64,
+    src_h: f64,
+    frame_w_mm: f64,
+    frame_h_mm: f64,
+    fit: PageArtworkFit,
+    rotation: ImageRotation,
+    zoom: f64,
+    min_zoom: f64,
+    offset_x: f64,
+    offset_y: f64,
+) -> FramedImageGeometry {
+    let (rot_w, rot_h) = rotation.rotated_dims_f64(src_w.max(1e-6), src_h.max(1e-6));
+    let (base_w, base_h, eff_zoom) = match fit {
+        PageArtworkFit::Cover => {
+            let (bw, bh) = fit_cover_f64(rot_w, rot_h, frame_w_mm, frame_h_mm);
+            (bw, bh, zoom.clamp(1.0, 3.0))
+        }
+        PageArtworkFit::Contain | PageArtworkFit::Margins => {
+            let (bw, bh) = fit_contain_f64(rot_w, rot_h, frame_w_mm, frame_h_mm);
+            (bw, bh, zoom.clamp(min_zoom, 3.0))
+        }
+    };
+    let vis_w_mm = base_w * eff_zoom;
+    let vis_h_mm = base_h * eff_zoom;
+    let (pre_rot_w_mm, pre_rot_h_mm) = if rotation.swaps_dimensions() {
+        (vis_h_mm, vis_w_mm)
+    } else {
+        (vis_w_mm, vis_h_mm)
+    };
+    let u = (offset_x.clamp(-1.0, 1.0) + 1.0) * 0.5;
+    let v = (offset_y.clamp(-1.0, 1.0) + 1.0) * 0.5;
+    let dx_mm = (frame_w_mm - vis_w_mm) * u;
+    let dy_mm = (frame_h_mm - vis_h_mm) * v;
+    FramedImageGeometry {
+        frame_w_mm,
+        frame_h_mm,
+        vis_w_mm,
+        vis_h_mm,
+        pre_rot_w_mm,
+        pre_rot_h_mm,
+        dx_mm,
+        dy_mm,
+        rotation,
+    }
+}
+
+/// Frame dimensions `(width_mm, height_mm)` for full-page custom artwork (title, divider, end page).
+pub fn page_artwork_frame_mm(layout: &LayoutSpec, fit: PageArtworkFit) -> (f64, f64) {
+    match fit {
+        PageArtworkFit::Margins => (body_width_mm(layout), body_height_mm(layout)),
+        PageArtworkFit::Contain | PageArtworkFit::Cover => {
+            (layout.trim_width_mm, layout.trim_height_mm)
+        }
+    }
+}
+
+/// Conservative line-count estimate for an 8.5 pt italic plate caption within `body_w_mm`.
+pub fn estimate_caption_lines(caption: &str, body_w_mm: f64) -> usize {
+    let trimmed = caption.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    // 8.5 pt italic averages ~1.35-1.55 mm/char; 1.65 mm keeps wrapping estimates conservative
+    // so the reserved band does not slice long captions at the bottom trim edge.
+    let cpl = (body_w_mm / 1.65).floor().max(8.0) as usize;
+    let mut total_lines = 0usize;
+    for raw_line in trimmed.split('\n') {
+        let mut line_len = 0usize;
+        let mut lines = 1usize;
+        for word in raw_line.split_whitespace() {
+            let wlen = word.chars().count();
+            if line_len == 0 {
+                lines += wlen.saturating_sub(1) / cpl;
+                line_len = ((wlen - 1) % cpl) + 1;
+            } else if line_len + 1 + wlen <= cpl {
+                line_len += 1 + wlen;
+            } else {
+                lines += 1;
+                lines += wlen.saturating_sub(1) / cpl;
+                line_len = ((wlen - 1) % cpl) + 1;
+            }
+        }
+        total_lines += lines;
+    }
+    total_lines.max(1)
+}
+
+fn caption_line_pitch_mm(layout: &LayoutSpec) -> f64 {
+    let leading_gap_pt = (layout.leading_pt - layout.font_size_pt).max(1.5);
+    (8.5 + leading_gap_pt) * MM_PER_INCH / 72.0
+}
+
+/// Frame dimensions `(width_mm, height_mm)` for a chapter `FullPagePlate` given its resolved
+/// caption text, plus a boolean indicating whether the caption still exceeds the maximum 55%
+/// reserved band so the compiler can emit a warning.
+pub fn plate_frame_mm_with_caption(
+    layout: &LayoutSpec,
+    fit: PageArtworkFit,
+    caption: Option<&str>,
+) -> ((f64, f64), bool) {
+    let cap = caption.map(str::trim).filter(|s| !s.is_empty());
+    let body_w = body_width_mm(layout);
+    let body_h = body_height_mm(layout);
+    let Some(text) = cap else {
+        return match fit {
+            PageArtworkFit::Margins => ((body_w, body_h * 0.94), false),
+            PageArtworkFit::Contain | PageArtworkFit::Cover => {
+                ((layout.trim_width_mm, layout.trim_height_mm), false)
+            }
+        };
+    };
+    let lines = estimate_caption_lines(text, body_w) as f64;
+    let text_h = lines * caption_line_pitch_mm(layout);
+    match fit {
+        PageArtworkFit::Margins => {
+            let baseline_reserve = body_h * 0.14;
+            let needed = text_h + 2.5 + 3.0;
+            let max_reserve = body_h * 0.55;
+            let reserve = needed.max(baseline_reserve).min(max_reserve);
+            ((body_w, (body_h - reserve).max(20.0)), needed > max_reserve)
+        }
+        PageArtworkFit::Contain | PageArtworkFit::Cover => {
+            let baseline_reserve = (layout.margin_bottom_mm + 14.0).max(24.0);
+            let needed = layout.margin_bottom_mm + 2.5 + text_h + 4.0;
+            let max_reserve = layout.trim_height_mm * 0.55;
+            let reserve = needed.max(baseline_reserve).min(max_reserve);
+            (
+                (
+                    layout.trim_width_mm,
+                    (layout.trim_height_mm - reserve).max(20.0),
+                ),
+                needed > max_reserve,
+            )
+        }
+    }
+}
+
+/// Frame dimensions `(width_mm, height_mm)` for a chapter `FullPagePlate`.
+pub fn plate_frame_mm(layout: &LayoutSpec, fit: PageArtworkFit, has_caption: bool) -> (f64, f64) {
+    plate_frame_mm_with_caption(layout, fit, has_caption.then_some("x")).0
 }
 
 /// The lower of the horizontal and vertical print DPI, rounded to 0.1 DPI.
@@ -299,7 +576,7 @@ impl World for SvgValidationWorld {
     }
 }
 
-fn validate_svg_text(bytes: &[u8]) -> Result<(), String> {
+fn validate_svg_dimensions(bytes: &[u8]) -> Result<(f64, f64), String> {
     let txt =
         std::str::from_utf8(bytes).map_err(|_| "SVG asset is not valid UTF-8 text".to_string())?;
     let trimmed = txt.trim_start_matches('\u{feff}').trim();
@@ -309,31 +586,56 @@ fn validate_svg_text(bytes: &[u8]) -> Result<(), String> {
     let data = Bytes::new(bytes.to_vec());
     let world = SvgValidationWorld::shared();
     let tracked = comemo::Track::track(world as &dyn World);
-    SvgImage::with_fonts_images(data.clone(), tracked, &[], Some(world.main())).map_err(|err| {
-        let diag = err.within(&Loaded::new(Spanned::detached(LoadSource::Bytes), data));
-        format!("invalid SVG image: {}", diag.message)
-    })?;
-    Ok(())
+    let svg = SvgImage::with_fonts_images(data.clone(), tracked, &[], Some(world.main())).map_err(
+        |err| {
+            let diag = err.within(&Loaded::new(Spanned::detached(LoadSource::Bytes), data));
+            format!("invalid SVG image: {}", diag.message)
+        },
+    )?;
+    let w = svg.width();
+    let h = svg.height();
+    let dims = if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
+        (w, h)
+    } else {
+        (1.0, 1.0)
+    };
+    Ok(dims)
+}
+
+fn validate_svg_text(bytes: &[u8]) -> Result<(), String> {
+    validate_svg_dimensions(bytes).map(|_| ())
+}
+
+/// Validates image bytes and returns their intrinsic dimensions (exact raster pixel dimensions or
+/// SVG viewport size).
+pub fn validate_image_intrinsic_dims(
+    mime: &str,
+    bytes: &[u8],
+) -> Result<ImageIntrinsicDims, String> {
+    if bytes.is_empty() {
+        return Err("empty image file (0 bytes)".into());
+    }
+    if mime.eq_ignore_ascii_case("image/svg+xml") {
+        let (width, height) = validate_svg_dimensions(bytes)?;
+        return Ok(ImageIntrinsicDims::Svg { width, height });
+    }
+    let decoded = image::load_from_memory(bytes)
+        .map_err(|e| format!("failed to decode raster image: {e}"))?;
+    let (width_px, height_px) = (decoded.width(), decoded.height());
+    if width_px == 0 || height_px == 0 {
+        return Err("raster image has zero width or height".into());
+    }
+    Ok(ImageIntrinsicDims::Raster {
+        width_px,
+        height_px,
+    })
 }
 
 /// Verifies that raw image bytes can actually be decoded cleanly (catching truncated PNGs,
 /// garbage JPEGs, unsupported CMYK JPEGs, and malformed SVGs before Typst compile).
 /// Returns `Ok(Some((w, h)))` for valid raster images, `Ok(None)` for valid SVG, or `Err(reason)`.
 pub fn validate_image_bytes(mime: &str, bytes: &[u8]) -> Result<Option<(u32, u32)>, String> {
-    if bytes.is_empty() {
-        return Err("empty image file (0 bytes)".into());
-    }
-    if mime.eq_ignore_ascii_case("image/svg+xml") {
-        validate_svg_text(bytes)?;
-        return Ok(None);
-    }
-    let decoded = image::load_from_memory(bytes)
-        .map_err(|e| format!("failed to decode raster image: {e}"))?;
-    let (w, h) = (decoded.width(), decoded.height());
-    if w == 0 || h == 0 {
-        return Err("raster image has zero width or height".into());
-    }
-    Ok(Some((w, h)))
+    validate_image_intrinsic_dims(mime, bytes).map(ImageIntrinsicDims::raster_px)
 }
 
 /// Inspects an image asset's pixel dimensions and computes its effective print DPI
@@ -355,9 +657,10 @@ pub fn inspect_image_with_caption(
     layout: &LayoutSpec,
     source_caption: Option<String>,
 ) -> ImageDiagnostic {
-    let has_caption = spec
+    let resolved_caption = spec
         .resolve_caption(source_caption.as_deref().map(Caption::Text))
-        .is_some();
+        .map(|c| c.plain_text());
+    let has_caption = resolved_caption.is_some();
     let base = ImageDiagnostic {
         role: ImageRole::Illustration,
         node_id: None,
@@ -373,6 +676,12 @@ pub fn inspect_image_with_caption(
         brightness: spec.brightness,
         width_percent: spec.width_percent,
         cap_to_natural_size: spec.cap_to_natural_size,
+        rotation: spec.rotation,
+        alignment: spec.alignment,
+        plate_fit: spec.plate_fit,
+        zoom: spec.zoom,
+        offset_x: spec.offset_x,
+        offset_y: spec.offset_y,
         caption_override: spec.caption_override.clone(),
         source_caption,
         effective_dpi: None,
@@ -392,9 +701,9 @@ pub fn inspect_image_with_caption(
         ..base
     };
 
+    let (rot_w, rot_h) = spec.rotation.rotated_dims_u32(w_px, h_px);
     let body_w_mm = body_width_mm(layout);
-    let body_h_mm =
-        (layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm).max(10.0);
+    let body_h_mm = body_height_mm(layout);
     let mut height_clamped_note: Option<String> = None;
     let mut effective_width_percent = None;
     let (target_w_mm, target_h_mm) = match spec.placement {
@@ -405,7 +714,7 @@ pub fn inspect_image_with_caption(
             };
         }
         ImagePlacement::Inline => {
-            let requested_w = effective_inline_width_mm(Some(w_px), body_w_mm, spec);
+            let requested_w = effective_inline_width_mm(Some(rot_w), body_w_mm, spec);
             let (actual_w, actual_h) = effective_inline_box_mm(
                 Some(w_px),
                 Some(h_px),
@@ -421,21 +730,35 @@ pub fn inspect_image_with_caption(
             }
             effective_width_percent =
                 Some((((actual_w / body_w_mm) * 1000.0).round() / 10.0).clamp(0.0, 100.0));
-            (actual_w, actual_h.unwrap_or(body_h_mm * 0.82))
+            let eff_zoom = spec.zoom.clamp(1.0, 3.0);
+            (
+                actual_w * eff_zoom,
+                actual_h.unwrap_or(body_h_mm * 0.82) * eff_zoom,
+            )
         }
-        // Typst's plate height budget: 94% of the body uncaptioned, 86% with a caption.
-        ImagePlacement::FullPagePlate => fit_contain_mm(
-            w_px,
-            h_px,
-            body_w_mm,
-            body_h_mm * if has_caption { 0.86 } else { 0.94 },
-        ),
+        ImagePlacement::FullPagePlate => {
+            let ((frame_w, frame_h), _) =
+                plate_frame_mm_with_caption(layout, spec.plate_fit, resolved_caption.as_deref());
+            let geom = compute_framed_geometry(
+                f64::from(w_px),
+                f64::from(h_px),
+                frame_w,
+                frame_h,
+                spec.plate_fit,
+                spec.rotation,
+                spec.zoom,
+                1.0,
+                spec.offset_x,
+                spec.offset_y,
+            );
+            (geom.vis_w_mm, geom.vis_h_mm)
+        }
     };
 
-    let dpi = compute_effective_dpi(w_px, h_px, target_w_mm, target_h_mm);
+    let dpi = compute_effective_dpi(rot_w, rot_h, target_w_mm, target_h_mm);
     let severity = classify_dpi(dpi);
     let mut note = match severity {
-        DpiSeverity::Critical if spec.cap_to_natural_size && w_px < 60 => Some(format!(
+        DpiSeverity::Critical if spec.cap_to_natural_size && rot_w < 60 => Some(format!(
             "low print resolution ({dpi:.0} DPI < 150; 200+ DPI recommended; tiny {w_px}x{h_px}px source hits 10 mm minimum inline size; use a higher-res asset, set an explicit small width_percent, or hide)"
         )),
         DpiSeverity::Critical => Some(format!(
@@ -462,8 +785,12 @@ pub fn inspect_image_with_caption(
     }
 }
 
-fn body_width_mm(layout: &LayoutSpec) -> f64 {
+pub fn body_width_mm(layout: &LayoutSpec) -> f64 {
     (layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm).max(10.0)
+}
+
+pub fn body_height_mm(layout: &LayoutSpec) -> f64 {
+    (layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm).max(10.0)
 }
 
 /// Decodes the asset for inspection. `Ok` carries raster pixel dimensions; `Err` carries the
@@ -642,17 +969,36 @@ pub fn inspect_layout_artwork(
     continued_containers: &BTreeSet<NodeId>,
 ) -> Vec<ImageDiagnostic> {
     let layout = &book.layout;
-    let trim = (layout.trim_width_mm, layout.trim_height_mm);
-    let full_page = |w_px, h_px| fit_contain_mm(w_px, h_px, trim.0, trim.1);
     let mut out = Vec::new();
-    let mut inspect = |role: ImageRole,
-                       node_id: Option<NodeId>,
-                       asset_id: &AssetId,
-                       placement: ImagePlacement,
-                       target: &dyn Fn(u32, u32) -> (f64, f64)| {
+    let inspect_page = |out: &mut Vec<ImageDiagnostic>,
+                        role: ImageRole,
+                        node_id: Option<NodeId>,
+                        asset_id: &AssetId,
+                        framing: &PageArtworkFraming| {
         if let Some(asset) = resolve_asset(asset_id, &work.assets, extra_assets) {
+            let (frame_w, frame_h) = page_artwork_frame_mm(layout, framing.fit);
             out.push(inspect_artwork(
-                role, node_id, asset_id, asset, placement, target,
+                role,
+                node_id,
+                asset_id,
+                asset,
+                ImagePlacement::FullPagePlate,
+                Some(framing),
+                &|w_px, h_px| {
+                    let geom = compute_framed_geometry(
+                        f64::from(w_px),
+                        f64::from(h_px),
+                        frame_w,
+                        frame_h,
+                        framing.fit,
+                        framing.rotation,
+                        framing.zoom,
+                        0.25,
+                        framing.offset_x,
+                        framing.offset_y,
+                    );
+                    (geom.vis_w_mm, geom.vis_h_mm)
+                },
             ));
         }
     };
@@ -660,12 +1006,12 @@ pub fn inspect_layout_artwork(
     if layout.include_title_page
         && let Some(aid) = &layout.title_page_asset
     {
-        inspect(
+        inspect_page(
+            &mut out,
             ImageRole::TitlePage,
             None,
             aid,
-            ImagePlacement::FullPagePlate,
-            &full_page,
+            &layout.title_page_framing,
         );
     }
 
@@ -678,15 +1024,14 @@ pub fn inspect_layout_artwork(
                 }
             }
         }
+        let default_framing = PageArtworkFraming::default();
         for cid in dividers {
             if let Some(aid) = layout.divider_page_assets.get(&cid) {
-                inspect(
-                    ImageRole::DividerPage,
-                    Some(cid),
-                    aid,
-                    ImagePlacement::FullPagePlate,
-                    &full_page,
-                );
+                let framing = layout
+                    .divider_page_framings
+                    .get(&cid)
+                    .unwrap_or(&default_framing);
+                inspect_page(&mut out, ImageRole::DividerPage, Some(cid), aid, framing);
             }
         }
     }
@@ -694,14 +1039,26 @@ pub fn inspect_layout_artwork(
     if layout.include_end_page
         && let Some(aid) = &layout.end_page_asset
     {
-        inspect(
+        inspect_page(
+            &mut out,
             ImageRole::EndPage,
             None,
             aid,
-            ImagePlacement::FullPagePlate,
-            &full_page,
+            &layout.end_page_framing,
         );
     }
+
+    let mut inspect = |role: ImageRole,
+                       node_id: Option<NodeId>,
+                       asset_id: &AssetId,
+                       placement: ImagePlacement,
+                       target: &dyn Fn(u32, u32) -> (f64, f64)| {
+        if let Some(asset) = resolve_asset(asset_id, &work.assets, extra_assets) {
+            out.push(inspect_artwork(
+                role, node_id, asset_id, asset, placement, None, target,
+            ));
+        }
+    };
 
     if let Some(aid) = &layout.scene_break_asset {
         let box_w = body_width_mm(layout);
@@ -774,8 +1131,14 @@ fn inspect_artwork(
     asset_id: &AssetId,
     asset: &Asset,
     placement: ImagePlacement,
+    framing: Option<&PageArtworkFraming>,
     target: &dyn Fn(u32, u32) -> (f64, f64),
 ) -> ImageDiagnostic {
+    let rotation = framing.map(|f| f.rotation).unwrap_or(ImageRotation::Deg0);
+    let plate_fit = framing.map(|f| f.fit).unwrap_or(PageArtworkFit::Contain);
+    let zoom = framing.map(|f| f.zoom).unwrap_or(1.0);
+    let offset_x = framing.map(|f| f.offset_x).unwrap_or(0.0);
+    let offset_y = framing.map(|f| f.offset_y).unwrap_or(0.0);
     let base = ImageDiagnostic {
         role,
         node_id,
@@ -791,6 +1154,12 @@ fn inspect_artwork(
         brightness: 0.0,
         width_percent: 100.0,
         cap_to_natural_size: false,
+        rotation,
+        alignment: ImageAlignment::Center,
+        plate_fit,
+        zoom,
+        offset_x,
+        offset_y,
         caption_override: None,
         source_caption: None,
         effective_dpi: None,
@@ -802,8 +1171,9 @@ fn inspect_artwork(
         Ok(dims) => dims,
         Err(finished) => return *finished,
     };
+    let (rot_w, rot_h) = rotation.rotated_dims_u32(w_px, h_px);
     let (target_w_mm, target_h_mm) = target(w_px, h_px);
-    let dpi = compute_effective_dpi(w_px, h_px, target_w_mm, target_h_mm);
+    let dpi = compute_effective_dpi(rot_w, rot_h, target_w_mm, target_h_mm);
     let severity = classify_dpi(dpi);
     let note = (severity != DpiSeverity::Ok).then(|| {
         let level = if severity == DpiSeverity::Critical {

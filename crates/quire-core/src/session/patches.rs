@@ -12,8 +12,8 @@ use crate::impose::{
 };
 use crate::model::{
     AssetId, ChapterHeadingStyle, ChapterStart, DropCapStyle, LayoutSpec, NodeId, NodeKind,
-    PageDirection, PageNumberPosition, PdfSourceInfo, ProjectCapabilities, SourceKind,
-    SourceWritingMode, TextDirection, TocConfig, TocStyle,
+    PageArtworkFramingPatch, PageDirection, PageNumberPosition, PdfSourceInfo, ProjectCapabilities,
+    SourceKind, SourceWritingMode, TextDirection, TocConfig, TocStyle,
 };
 use crate::structure::{TocPreviewEntry, VolumeEstimate};
 
@@ -227,6 +227,8 @@ pub struct TypographyPatch {
     #[cfg_attr(feature = "schemars", schemars(with = "Option<AssetId>"))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
     pub title_page_asset: Option<Option<AssetId>>,
+    /// Partial framing patch (`fit`, `rotation`, `zoom`, `offset_x`, `offset_y`) for `title_page_asset`.
+    pub title_page_framing: Option<PageArtworkFramingPatch>,
     /// Map of container `NodeId` -> full-page custom divider artwork (`null` clears that divider).
     #[serde(default)]
     #[cfg_attr(
@@ -234,6 +236,13 @@ pub struct TypographyPatch {
         ts(optional, type = "Record<string, AssetId | null>")
     )]
     pub divider_page_assets: BTreeMap<NodeId, Option<AssetId>>,
+    /// Map of container `NodeId` -> partial framing patch (`null` resets that divider's framing).
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "ts-rs",
+        ts(optional, type = "Record<string, PageArtworkFramingPatch | null>")
+    )]
+    pub divider_page_framings: BTreeMap<NodeId, Option<PageArtworkFramingPatch>>,
     /// Toggle optional End-of-Volume / Colophon closing page.
     pub include_end_page: Option<bool>,
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
@@ -248,6 +257,8 @@ pub struct TypographyPatch {
     #[cfg_attr(feature = "schemars", schemars(with = "Option<AssetId>"))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
     pub end_page_asset: Option<Option<AssetId>>,
+    /// Partial framing patch (`fit`, `rotation`, `zoom`, `offset_x`, `offset_y`) for `end_page_asset`.
+    pub end_page_framing: Option<PageArtworkFramingPatch>,
     pub drop_cap: Option<DropCapStyle>,
     /// Clears all existing `chapter_overrides` before applying any new entries below.
     #[serde(default)]

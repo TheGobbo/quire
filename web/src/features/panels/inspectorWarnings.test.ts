@@ -308,6 +308,68 @@ describe('inspectorWarnings', () => {
         expectKey: (tr) => tr('images.dpiHintLowFixed'),
       },
       {
+        name: '< 150 DPI critical plate in cover fit',
+        diag: makeTestImageDiagnostic({
+          role: 'illustration',
+          placement: 'full_page_plate',
+          plate_fit: 'cover',
+          severity: 'critical',
+          effective_dpi: 80,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('images.dpiHintCriticalFramed'),
+      },
+      {
+        name: '< 150 DPI critical plate zoomed in margins fit',
+        diag: makeTestImageDiagnostic({
+          role: 'illustration',
+          placement: 'full_page_plate',
+          plate_fit: 'margins',
+          zoom: 1.8,
+          severity: 'critical',
+          effective_dpi: 90,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('images.dpiHintCriticalZoom'),
+      },
+      {
+        name: '150-199 DPI borderline title page zoomed in contain fit',
+        diag: makeTestImageDiagnostic({
+          role: 'title_page',
+          placement: 'full_page_plate',
+          plate_fit: 'contain',
+          zoom: 1.5,
+          severity: 'low',
+          effective_dpi: 170,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('images.dpiHintLowZoom'),
+      },
+      {
+        name: '< 150 DPI critical inline zoomed',
+        diag: makeTestImageDiagnostic({
+          role: 'illustration',
+          placement: 'inline',
+          zoom: 1.6,
+          severity: 'critical',
+          effective_dpi: 100,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('images.dpiHintCriticalInlineZoom'),
+      },
+      {
+        name: '150-199 DPI borderline inline zoomed',
+        diag: makeTestImageDiagnostic({
+          role: 'illustration',
+          placement: 'inline',
+          zoom: 1.4,
+          severity: 'low',
+          effective_dpi: 175,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('images.dpiHintLowInlineZoom'),
+      },
+      {
         name: 'title page critical',
         diag: makeTestImageDiagnostic({
           role: 'title_page',

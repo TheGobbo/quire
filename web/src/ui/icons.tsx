@@ -35,6 +35,27 @@ function makeIcon(paths: React.ReactNode) {
   };
 }
 
+export const AlignLeft = makeIcon(
+  <>
+    <line x1="21" x2="3" y1="6" y2="6" />
+    <line x1="15" x2="3" y1="12" y2="12" />
+    <line x1="17" x2="3" y1="18" y2="18" />
+  </>,
+);
+export const AlignCenter = makeIcon(
+  <>
+    <line x1="21" x2="3" y1="6" y2="6" />
+    <line x1="17" x2="7" y1="12" y2="12" />
+    <line x1="19" x2="5" y1="18" y2="18" />
+  </>,
+);
+export const AlignRight = makeIcon(
+  <>
+    <line x1="21" x2="3" y1="6" y2="6" />
+    <line x1="21" x2="9" y1="12" y2="12" />
+    <line x1="21" x2="7" y1="18" y2="18" />
+  </>,
+);
 export const ArrowLeft = makeIcon(
   <>
     <path d="m12 19-7-7 7-7" />
@@ -226,6 +247,12 @@ export const RotateCcw = makeIcon(
   <>
     <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
     <path d="M3 3v5h5" />
+  </>,
+);
+export const RotateCw = makeIcon(
+  <>
+    <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+    <path d="M21 3v5h-5" />
   </>,
 );
 /** A portrait sheet with an arrow turning it a quarter: swap the sheet's width and height. */

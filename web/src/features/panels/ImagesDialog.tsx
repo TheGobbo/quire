@@ -1,7 +1,22 @@
-import { BookOpen, Download, FileText, RotateCcw, Upload, ZoomIn } from '@/ui/icons';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ImageDiagnostic, ImagePlacement, ImageSpecPatch } from '@/client/types';
+import { BookOpen, Download, FileText, RotateCcw, RotateCw, Upload, ZoomIn } from '@/ui/icons';
+import { type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  ImageAlignment,
+  ImageDiagnostic,
+  ImagePlacement,
+  ImageRotation,
+  ImageSpecPatch,
+  PageArtworkFit,
+} from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
+import {
+  applyDragDeltaToOffsets,
+  computePreviewPlacement,
+  plateFrameHeightMm,
+  rectoMarginRectPx,
+  rotationDegrees,
+  stepRotation,
+} from './artworkFraming';
 import { pickIllustrationTargetNodeId, shortAssetName } from './assetNames';
 import { dpiSeverityLabel, imageWarningHint } from './inspectorWarnings';
 import styles from './ImagesDialog.module.css';
@@ -26,6 +41,11 @@ import {
 /** `ImageSpec::default().width_percent` in quire-core. */
 const DEFAULT_WIDTH_PERCENT = 85;
 
+function formatOffsetPct(value: number): string {
+  const pct = Math.round(value * 100) || 0;
+  return pct > 0 ? `+${pct}%` : `${pct}%`;
+}
+
 function FilmstripItem({
   item,
   selected,
@@ -46,36 +66,46 @@ function FilmstripItem({
       data-testid={`image-card-${item.asset_id}`}
       onClick={onSelect}
     >
-      {thumbUrl ? (
-        <img
-          src={thumbUrl}
-          alt={item.caption_override || item.source_caption || shortAssetName(item.asset_id)}
-          loading="lazy"
-          decoding="async"
-          className={styles.imageRailThumb}
-          style={{
-            filter: item.grayscale
-              ? `grayscale(1) contrast(${item.contrast}) brightness(${1 + item.brightness})`
-              : `contrast(${item.contrast}) brightness(${1 + item.brightness})`,
-          }}
-        />
-      ) : (
-        <span className={styles.imageRailThumb} aria-hidden="true" />
-      )}
+      <span className={styles.imageRailThumbFrame}>
+        {thumbUrl ? (
+          <img
+            src={thumbUrl}
+            alt={item.caption_override || item.source_caption || shortAssetName(item.asset_id)}
+            loading="lazy"
+            decoding="async"
+            className={styles.imageRailThumb}
+            style={{
+              filter: item.grayscale
+                ? `grayscale(1) contrast(${item.contrast}) brightness(${1 + item.brightness})`
+                : `contrast(${item.contrast}) brightness(${1 + item.brightness})`,
+              transform: `rotate(${rotationDegrees(item.rotation)}deg)`,
+            }}
+          />
+        ) : (
+          <span className={styles.imageRailThumb} aria-hidden="true" />
+        )}
+      </span>
       <span className={styles.imageRailMeta}>
         <span className={styles.imageRailName} title={item.asset_id}>
           {shortAssetName(item.asset_id)}
         </span>
         <span className={styles.imageRailSub}>
-          <QBadge tone={tone} testId={`image-dpi-${item.asset_id}`}>
-            {item.effective_dpi != null
-              ? t('images.dpiValue', { dpi: Math.floor(item.effective_dpi) })
-              : item.severity === 'ok' && item.mime.toLowerCase() === 'image/svg+xml'
-                ? t('images.vector')
-                : dpiSeverityLabel(item.severity, t)}
-          </QBadge>
-          {item.placement === 'hidden' && <span>{t('images.placementHidden')}</span>}
-          {item.placement === 'full_page_plate' && <span>{t('images.placementPlateShort')}</span>}
+          {item.placement === 'hidden' ? (
+            <QBadge tone="neutral" testId={`image-dpi-${item.asset_id}`}>
+              {t('images.placementHidden')}
+            </QBadge>
+          ) : (
+            <>
+              <QBadge tone={tone} testId={`image-dpi-${item.asset_id}`}>
+                {item.effective_dpi != null
+                  ? t('images.dpiValue', { dpi: Math.floor(item.effective_dpi) })
+                  : item.severity === 'ok' && item.mime.toLowerCase() === 'image/svg+xml'
+                    ? t('images.vector')
+                    : dpiSeverityLabel(item.severity, t)}
+              </QBadge>
+              {item.placement === 'full_page_plate' && <span>{t('images.placementPlateShort')}</span>}
+            </>
+          )}
         </span>
       </span>
     </button>
@@ -115,10 +145,15 @@ function ImageInspectorPane({
   const [draftWidth, setDraftWidth] = useState<number | null>(null);
   const [draftContrast, setDraftContrast] = useState<number | null>(null);
   const [draftBrightness, setDraftBrightness] = useState<number | null>(null);
+  const [draftZoom, setDraftZoom] = useState<number | null>(null);
+  const [draftOffsetX, setDraftOffsetX] = useState<number | null>(null);
+  const [draftOffsetY, setDraftOffsetY] = useState<number | null>(null);
   const [captionDraft, setCaptionDraft] = useState<string | null>(null);
   const [showOriginal, setShowOriginal] = useState(false);
   const [inspectOpen, setInspectOpen] = useState(false);
   const [inspectActualSize, setInspectActualSize] = useState(false);
+  const [loadedSize, setLoadedSize] = useState<{ url: string; w: number; h: number } | null>(null);
+  const [isDraggingPan, setIsDraggingPan] = useState(false);
   const zoomState = useFitZoom();
   const [stageRef, stageSize] = useElementSize();
 
@@ -129,6 +164,44 @@ function ImageInspectorPane({
   const editSeqRef = useRef(0);
   const assetIdRef = useRef(item.asset_id);
   const configureImageRef = useRef(configureImage);
+  const frameBoxRef = useRef<HTMLDivElement | null>(null);
+  const pointerOriginRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startOffsetX: number;
+    startOffsetY: number;
+    panRangeX: number;
+    panRangeY: number;
+    lastOffsetX: number;
+    lastOffsetY: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressNextClickRef = useRef(false);
+
+  useEffect(() => {
+    if (!isDraggingPan) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const drag = dragStateRef.current;
+      dragStateRef.current = null;
+      pointerOriginRef.current = null;
+      // Suppress the click that fires when the user releases the mouse button after Escape.
+      suppressNextClickRef.current = true;
+      setIsDraggingPan(false);
+      if (drag && frameBoxRef.current?.hasPointerCapture?.(drag.pointerId)) {
+        frameBoxRef.current.releasePointerCapture(drag.pointerId);
+      }
+      setDraftOffsetX(null);
+      setDraftOffsetY(null);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [isDraggingPan]);
+
   useEffect(() => {
     assetIdRef.current = item.asset_id;
     configureImageRef.current = configureImage;
@@ -149,11 +222,34 @@ function ImageInspectorPane({
     };
   }, []);
 
+  const clearSliderDrafts = () => {
+    setDraftWidth(null);
+    setDraftContrast(null);
+    setDraftBrightness(null);
+    setDraftZoom(null);
+    setDraftOffsetX(null);
+    setDraftOffsetY(null);
+  };
+
   const cancelPendingPatch = () => {
     if (commitTimerRef.current !== null) window.clearTimeout(commitTimerRef.current);
     commitTimerRef.current = null;
     pendingPatchRef.current = {};
     editSeqRef.current += 1;
+  };
+
+  const commitImmediatePatch = async (patch: ImageSpecPatch) => {
+    if (commitTimerRef.current !== null) {
+      window.clearTimeout(commitTimerRef.current);
+      commitTimerRef.current = null;
+    }
+    const toSend: ImageSpecPatch = { ...pendingPatchRef.current, ...patch };
+    pendingPatchRef.current = {};
+    editSeqRef.current += 1;
+    const sentSeq = editSeqRef.current;
+    await configureImage(item.asset_id, toSend);
+    if (editSeqRef.current !== sentSeq) return;
+    clearSliderDrafts();
   };
 
   const schedulePatch = (patch: ImageSpecPatch) => {
@@ -167,9 +263,7 @@ function ImageInspectorPane({
       const sentSeq = editSeqRef.current;
       void configureImage(item.asset_id, toSend).then(() => {
         if (editSeqRef.current !== sentSeq) return;
-        setDraftWidth(null);
-        setDraftContrast(null);
-        setDraftBrightness(null);
+        clearSliderDrafts();
       });
     }, 180);
   };
@@ -177,12 +271,20 @@ function ImageInspectorPane({
   const widthPercent = draftWidth ?? item.width_percent;
   const contrast = draftContrast ?? item.contrast;
   const brightness = draftBrightness ?? item.brightness;
+  const rotation: ImageRotation = item.rotation ?? 'deg0';
+  const alignment: ImageAlignment = item.alignment ?? 'center';
+  const plateFit: PageArtworkFit = item.plate_fit ?? 'margins';
+  const zoom = draftZoom ?? item.zoom ?? 1;
+  const offsetX = draftOffsetX ?? item.offset_x ?? 0;
+  const offsetY = draftOffsetY ?? item.offset_y ?? 0;
+
   // A null override prints the source caption, a blank one hides it, any other text replaces it.
   const sourceCaption = item.source_caption ?? '';
   const savedOverride = item.caption_override ?? null;
   const savedCaption = savedOverride ?? sourceCaption;
   const caption = captionDraft ?? savedCaption;
   const isCaptionDirty = caption.trim() !== savedCaption.trim();
+  const hasCaption = item.placement !== 'hidden' && Boolean(caption.trim());
   useReportDirty(isCaptionDirty, onDirtyChange);
 
   const saveCaption = async () => {
@@ -202,6 +304,11 @@ function ImageInspectorPane({
   const layout = volumeSettings?.layout;
   const trimWmm = layout?.trim_width_mm ?? 148;
   const trimHmm = layout?.trim_height_mm ?? 210;
+  const marginInnerMm = layout?.margin_inner_mm ?? 18;
+  const marginOuterMm = layout?.margin_outer_mm ?? 14;
+  const marginTopMm = layout?.margin_top_mm ?? 16;
+  const marginBottomMm = layout?.margin_bottom_mm ?? 18;
+  const pageDirection = layout?.page_direction ?? 'ltr';
   const pagePt = { width: (trimWmm * 72) / 25.4, height: (trimHmm * 72) / 25.4 };
   const stagePad = { top: 16, inline: 16, bottom: 52 };
   const scale = fitScale(stageSize, pagePt, stagePad, zoomState.zoom, zoomState.mode);
@@ -209,6 +316,16 @@ function ImageInspectorPane({
   const relativeZoom = baseScale > 0 ? scale / baseScale : 1;
   const mockW = scale > 0 ? Math.round(pagePt.width * scale) : 260;
   const mockH = scale > 0 ? Math.round(pagePt.height * scale) : Math.round((260 * trimHmm) / trimWmm);
+
+  const marginRect = rectoMarginRectPx(mockW, mockH, {
+    trim_width_mm: trimWmm,
+    trim_height_mm: trimHmm,
+    margin_inner_mm: marginInnerMm,
+    margin_outer_mm: marginOuterMm,
+    margin_top_mm: marginTopMm,
+    margin_bottom_mm: marginBottomMm,
+    page_direction: pageDirection,
+  });
 
   // The core reports the printed width after the natural-size cap and the height budget. While
   // dragging, a capped image keeps that ceiling so the preview never grows past what prints.
@@ -222,6 +339,184 @@ function ImageInspectorPane({
         ? Math.max(12, capBinds ? Math.min(draftWidth, effectivePct) : draftWidth)
         : Math.max(12, Math.min(100, effectivePct ?? widthPercent));
   const dpiHint = imageWarningHint(item, t, { widthPercent });
+
+  const naturalSize = loadedSize && loadedSize.url === previewUrl ? loadedSize : null;
+  const srcW = naturalSize?.w ?? item.width_px ?? 4;
+  const srcH = naturalSize?.h ?? item.height_px ?? 3;
+
+  const fontSizePt = layout?.font_size_pt ?? 10.5;
+  const leadingPt = layout?.leading_pt ?? 14.5;
+  const captionStyle = {
+    fontSize: `${Math.max(1, 8.5 * scale).toFixed(2)}px`,
+    lineHeight: (8.5 + Math.max(0, leadingPt - fontSizePt)) / 8.5,
+  };
+
+  const computeFrameAndPlacement = (
+    rot: ImageRotation,
+    fitForPlate: PageArtworkFit,
+    z: number,
+    ox: number,
+    oy: number,
+  ) => {
+    if (item.placement === 'full_page_plate') {
+      const fW = fitForPlate === 'margins' ? marginRect.width : mockW;
+      const frameHmm = plateFrameHeightMm(
+        {
+          trim_width_mm: trimWmm,
+          trim_height_mm: trimHmm,
+          margin_inner_mm: marginInnerMm,
+          margin_outer_mm: marginOuterMm,
+          margin_top_mm: marginTopMm,
+          margin_bottom_mm: marginBottomMm,
+          font_size_pt: fontSizePt,
+          leading_pt: leadingPt,
+        },
+        fitForPlate,
+        hasCaption ? caption : null,
+      );
+      const fH = mockH * (frameHmm / Math.max(1, trimHmm));
+      const frameW = Math.max(12, fW);
+      const frameH = Math.max(12, fH);
+      return {
+        frameW,
+        frameH,
+        placement: computePreviewPlacement({
+          srcW,
+          srcH,
+          frameW,
+          frameH,
+          fit: fitForPlate,
+          rotation: rot,
+          zoom: z,
+          minZoom: 1,
+          offsetX: ox,
+          offsetY: oy,
+        }),
+      };
+    }
+    const boxW = Math.max(12, marginRect.width * (visualWidthPct / 100));
+    const swapped = rot === 'deg90' || rot === 'deg270';
+    const aspect = swapped ? srcW / Math.max(1e-3, srcH) : srcH / Math.max(1e-3, srcW);
+    const maxH = Math.max(24, marginRect.height * (hasCaption ? 0.74 : 0.82));
+    const rawH = Math.min(boxW * aspect, maxH);
+    const rawW = Math.min(rawH / Math.max(1e-6, aspect), boxW);
+    const frameW = Math.max(8, rawW);
+    const frameH = Math.max(8, rawH);
+    return {
+      frameW,
+      frameH,
+      placement: computePreviewPlacement({
+        srcW,
+        srcH,
+        frameW,
+        frameH,
+        fit: 'contain',
+        rotation: rot,
+        zoom: z,
+        minZoom: 1,
+        offsetX: ox,
+        offsetY: oy,
+      }),
+    };
+  };
+
+  const previewPlateFit: PageArtworkFit = showOriginal ? 'margins' : plateFit;
+  const controlsFrame = computeFrameAndPlacement(rotation, plateFit, zoom, offsetX, offsetY);
+  const previewFrame = showOriginal
+    ? computeFrameAndPlacement('deg0', 'margins', 1, 0, 0)
+    : controlsFrame;
+  const controlsPlacement = controlsFrame.placement;
+  const previewPlacement = previewFrame.placement;
+  const isBleedPlate =
+    item.placement === 'full_page_plate' && previewPlateFit !== 'margins';
+  const canDragPan =
+    previewPlacement.canPan &&
+    !showOriginal &&
+    previewUrl !== null &&
+    item.placement !== 'hidden';
+
+  const handleFramePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    suppressNextClickRef.current = false;
+    if (e.button !== 0) return;
+    pointerOriginRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+    if (!canDragPan) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startOffsetX: offsetX,
+      startOffsetY: offsetY,
+      panRangeX: previewPlacement.panRangeX,
+      panRangeY: previewPlacement.panRangeY,
+      lastOffsetX: offsetX,
+      lastOffsetY: offsetY,
+      moved: false,
+    };
+    setIsDraggingPan(true);
+  };
+
+  const handleFramePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const deltaPxX = e.clientX - drag.startClientX;
+    const deltaPxY = e.clientY - drag.startClientY;
+    if (!drag.moved && Math.hypot(deltaPxX, deltaPxY) > 4) {
+      drag.moved = true;
+    }
+    if (!drag.moved) return;
+    const next = applyDragDeltaToOffsets({
+      startOffsetX: drag.startOffsetX,
+      startOffsetY: drag.startOffsetY,
+      deltaPxX,
+      deltaPxY,
+      panRangeX: drag.panRangeX,
+      panRangeY: drag.panRangeY,
+    });
+    drag.lastOffsetX = next.offsetX;
+    drag.lastOffsetY = next.offsetY;
+    setDraftOffsetX(next.offsetX);
+    setDraftOffsetY(next.offsetY);
+  };
+
+  const finishFrameDrag = (e: ReactPointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    const origin = pointerOriginRef.current;
+    if (origin && origin.pointerId === e.pointerId) {
+      pointerOriginRef.current = null;
+      if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 4) {
+        suppressNextClickRef.current = true;
+        window.setTimeout(() => {
+          suppressNextClickRef.current = false;
+        }, 0);
+      }
+    }
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    dragStateRef.current = null;
+    setIsDraggingPan(false);
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (cancelled) {
+      setDraftOffsetX(null);
+      setDraftOffsetY(null);
+    } else if (drag.moved) {
+      suppressNextClickRef.current = true;
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 0);
+      void commitImmediatePatch({ offset_x: drag.lastOffsetX, offset_y: drag.lastOffsetY });
+    }
+  };
+
+  const handleFrameClick = () => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
+    if (previewUrl) setInspectOpen(true);
+  };
 
   const filterCss = showOriginal
     ? 'none'
@@ -240,13 +535,17 @@ function ImageInspectorPane({
     Math.abs(brightness) > 0.01 ||
     widthPercent !== DEFAULT_WIDTH_PERCENT ||
     !item.cap_to_natural_size ||
+    rotation !== 'deg0' ||
+    alignment !== 'center' ||
+    plateFit !== 'margins' ||
+    Math.abs(zoom - 1) > 0.01 ||
+    Math.abs(offsetX) > 0.01 ||
+    Math.abs(offsetY) > 0.01 ||
     savedOverride !== null;
 
   const resetDefaults = async () => {
     cancelPendingPatch();
-    setDraftWidth(null);
-    setDraftContrast(null);
-    setDraftBrightness(null);
+    clearSliderDrafts();
     setCaptionDraft(null);
     await configureImage(item.asset_id, {
       placement: 'inline',
@@ -255,9 +554,68 @@ function ImageInspectorPane({
       brightness: 0.0,
       width_percent: DEFAULT_WIDTH_PERCENT,
       cap_to_natural_size: true,
+      rotation: 'deg0',
+      alignment: 'center',
+      plate_fit: 'margins',
+      zoom: 1.0,
+      offset_x: 0.0,
+      offset_y: 0.0,
       caption_override: null,
     });
   };
+
+  const frameClassName = [
+    styles.mockFrameBox,
+    isBleedPlate ? styles.mockFrameBleed : '',
+    canDragPan ? (isDraggingPan ? styles.mockFrameDragging : styles.mockFramePannable) : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const artworkFrame = (
+    <div
+      ref={frameBoxRef}
+      className={frameClassName}
+      style={{
+        width: previewFrame.frameW,
+        height: previewFrame.frameH,
+        ...(isBleedPlate ? { position: 'absolute', left: 0, top: 0, zIndex: 1 } : undefined),
+      }}
+      title={canDragPan ? t('images.dragToPanHint') : t('images.inspectOriginalTip')}
+      onPointerDown={handleFramePointerDown}
+      onPointerMove={handleFramePointerMove}
+      onPointerUp={(e) => finishFrameDrag(e, false)}
+      onPointerCancel={(e) => finishFrameDrag(e, true)}
+      onLostPointerCapture={(e) => finishFrameDrag(e, false)}
+      onClick={handleFrameClick}
+    >
+      {previewUrl ? (
+        <img
+          src={previewUrl}
+          alt={caption.trim() || shortAssetName(item.asset_id)}
+          draggable={false}
+          className={styles.imagePreviewImg}
+          style={{
+            left: `${previewPlacement.left}px`,
+            top: `${previewPlacement.top}px`,
+            width: `${previewPlacement.preW}px`,
+            height: `${previewPlacement.preH}px`,
+            transform: previewPlacement.deg ? `rotate(${previewPlacement.deg}deg)` : undefined,
+            filter: filterCss,
+          }}
+          data-testid="image-live-preview"
+          onLoad={(e) => {
+            const { naturalWidth, naturalHeight } = e.currentTarget;
+            if (naturalWidth > 0 && naturalHeight > 0) {
+              setLoadedSize({ url: previewUrl, w: naturalWidth, h: naturalHeight });
+            }
+          }}
+        />
+      ) : (
+        <div className={styles.imagePreviewPlaceholder}>{item.mime}</div>
+      )}
+    </div>
+  );
 
   return (
     <div className={styles.imageWorkspace} data-testid="image-preview-workspace">
@@ -267,13 +625,19 @@ function ImageInspectorPane({
             <h3 className={styles.imageTitle} title={item.asset_id}>
               {shortAssetName(item.asset_id)}
             </h3>
-            <QBadge tone={severityTone}>
-              {item.effective_dpi != null
-                ? t('images.dpiValue', { dpi: Math.floor(item.effective_dpi) })
-                : item.severity === 'ok' && item.mime.toLowerCase() === 'image/svg+xml'
-                  ? t('images.vector')
-                  : severityLabel}
-            </QBadge>
+            {item.placement === 'hidden' ? (
+              <QBadge tone="neutral" testId="image-stage-status-badge">
+                {t('images.placementHidden')}
+              </QBadge>
+            ) : (
+              <QBadge tone={severityTone} testId="image-stage-status-badge">
+                {item.effective_dpi != null
+                  ? t('images.dpiValue', { dpi: Math.floor(item.effective_dpi) })
+                  : item.severity === 'ok' && item.mime.toLowerCase() === 'image/svg+xml'
+                    ? t('images.vector')
+                    : severityLabel}
+              </QBadge>
+            )}
           </div>
           <div className={studioStyles.ribbonRow}>
             <span className={styles.imageDims}>
@@ -317,64 +681,143 @@ function ImageInspectorPane({
           </div>
         </div>
 
-        {/* Live zoomable book page mockup showing real placement, scale, filter, and caption */}
+        {/* Live zoomable book page mockup showing real placement, framing, filter, and caption */}
         <div className={styles.imageStageShell} ref={stageRef} data-agent-watch="">
           <div className={styles.imagePageStage}>
             <div
               className={`${styles.imageMockPage} ${
                 item.placement === 'full_page_plate' ? styles.imageMockPlate : ''
               }`}
-              style={{ width: mockW, height: mockH }}
+              style={
+                item.placement === 'full_page_plate'
+                  ? { width: mockW, height: mockH }
+                  : {
+                      width: mockW,
+                      height: mockH,
+                      paddingTop: marginRect.top,
+                      paddingBottom: marginRect.bottom,
+                      paddingLeft: marginRect.left,
+                      paddingRight: Math.max(0, mockW - marginRect.left - marginRect.width),
+                    }
+              }
               data-testid="image-page-preview"
               data-placement={item.placement}
+              data-rotation={rotation}
+              data-alignment={alignment}
+              data-plate-fit={plateFit}
             >
-              {item.placement === 'inline' && (
-                <div className={styles.mockLines} aria-hidden="true">
-                  <span style={{ width: '94%' }} />
-                  <span style={{ width: '100%' }} />
-                  <span style={{ width: '76%' }} />
-                </div>
-              )}
-
-              <div
-                className={`${styles.mockFigure} ${
-                  item.placement === 'hidden' ? styles.mockFigureHidden : ''
-                }`}
-                style={{ width: `${visualWidthPct}%` }}
-              >
-                {previewUrl ? (
-                  <img
-                    src={previewUrl}
-                    alt={caption.trim() || shortAssetName(item.asset_id)}
-                    className={styles.imagePreviewImg}
-                    style={{ filter: filterCss }}
-                    data-testid="image-live-preview"
-                    title={t('images.inspectOriginalTip')}
-                    onClick={() => setInspectOpen(true)}
+              {item.placement === 'full_page_plate' ? (
+                <>
+                  <div
+                    className={styles.mockMarginGuide}
+                    style={{
+                      left: marginRect.left,
+                      top: marginRect.top,
+                      width: marginRect.width,
+                      height: marginRect.height,
+                      opacity: previewPlateFit === 'margins' ? 0.5 : 0.28,
+                    }}
+                    aria-hidden="true"
                   />
-                ) : (
-                  <div className={styles.imagePreviewPlaceholder}>{item.mime}</div>
-                )}
-                {item.placement === 'hidden' && (
-                  <span className={styles.mockHiddenBadge}>{t('images.hiddenLabel')}</span>
-                )}
-              </div>
-              {item.placement !== 'hidden' && caption.trim() && (
-                <span
-                  className={styles.mockCaption}
-                  style={{ fontSize: `${Math.max(7, 8.5 * scale)}px` }}
-                  data-testid="image-preview-caption"
-                >
-                  {caption.trim()}
-                </span>
-              )}
+                  {previewPlateFit === 'margins' ? (
+                    <div
+                      className={styles.plateMarginsBox}
+                      style={{
+                        left: marginRect.left,
+                        top: marginRect.top,
+                        width: marginRect.width,
+                        height: marginRect.height,
+                        gap: Math.max(1, 2.5 * (mockH / Math.max(1, trimHmm))),
+                      }}
+                    >
+                      {artworkFrame}
+                      {hasCaption && (
+                        <span
+                          className={styles.mockCaption}
+                          style={captionStyle}
+                          data-testid="image-preview-caption"
+                        >
+                          {caption.trim()}
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      {artworkFrame}
+                      {hasCaption && (
+                        <div
+                          className={styles.plateBleedCaptionBand}
+                          style={{
+                            left: marginRect.left,
+                            width: marginRect.width,
+                            top:
+                              previewFrame.frameH +
+                              Math.max(1, 2.5 * (mockH / Math.max(1, trimHmm))),
+                          }}
+                        >
+                          <span
+                            className={styles.mockCaption}
+                            style={captionStyle}
+                            data-testid="image-preview-caption"
+                          >
+                            {caption.trim()}
+                          </span>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  {item.placement === 'inline' && (
+                    <div className={styles.mockLines} aria-hidden="true">
+                      <span style={{ width: '94%' }} />
+                      <span style={{ width: '100%' }} />
+                      <span style={{ width: '76%' }} />
+                    </div>
+                  )}
 
-              {item.placement === 'inline' && (
-                <div className={styles.mockLines} aria-hidden="true">
-                  <span style={{ width: '92%' }} />
-                  <span style={{ width: '100%' }} />
-                  <span style={{ width: '88%' }} />
-                </div>
+                  <div
+                    className={`${styles.mockFigure} ${
+                      item.placement === 'hidden' ? styles.mockFigureHidden : ''
+                    }`}
+                    style={
+                      item.placement === 'inline'
+                        ? {
+                            alignSelf:
+                              alignment === 'left'
+                                ? 'flex-start'
+                                : alignment === 'right'
+                                  ? 'flex-end'
+                                  : 'center',
+                            width: alignment === 'center' ? undefined : previewFrame.frameW,
+                          }
+                        : { alignSelf: 'center' }
+                    }
+                  >
+                    {artworkFrame}
+                    {item.placement === 'hidden' && (
+                      <span className={styles.mockHiddenBadge}>{t('images.hiddenLabel')}</span>
+                    )}
+                    {hasCaption && (
+                      <span
+                        className={styles.mockCaption}
+                        style={captionStyle}
+                        data-testid="image-preview-caption"
+                      >
+                        {caption.trim()}
+                      </span>
+                    )}
+                  </div>
+
+                  {item.placement === 'inline' && (
+                    <div className={styles.mockLines} aria-hidden="true">
+                      <span style={{ width: '92%' }} />
+                      <span style={{ width: '100%' }} />
+                      <span style={{ width: '88%' }} />
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -417,124 +860,275 @@ function ImageInspectorPane({
                 title: t('images.placementHiddenTip'),
               },
             ]}
-            onChange={(placement) => void configureImage(item.asset_id, { placement })}
+            onChange={(placement) => void commitImmediatePatch({ placement })}
           />
         </div>
 
-        <QSwitch
-          label={t('images.grayscale')}
-          checked={item.grayscale}
-          title={t('images.grayscaleTip')}
-          onChange={(grayscale) => void configureImage(item.asset_id, { grayscale })}
-        />
+        {item.placement !== 'hidden' && (
+          <div className={styles.controlSection}>
+            <h3 className={studioStyles.optSectionTitle}>{t('images.sectionFraming')}</h3>
 
-        <QSlider
-          label={t('images.widthPercent')}
-          value={widthPercent}
-          min={5}
-          max={100}
-          step={5}
-          disabled={item.placement !== 'inline'}
-          displayValue={
-            item.placement === 'inline' && capBinds && effectivePct != null
-              ? `${widthPercent}% → ${formatNumber(Math.round(effectivePct), 0)}%`
-              : `${widthPercent}%`
-          }
-          title={t('images.widthPercentTip')}
-          testId="image-slider-width"
-          onChange={(v) => {
-            setDraftWidth(v);
-            schedulePatch({ width_percent: v });
-          }}
-        />
+            <div className={styles.rotationRow}>
+              <span className={styles.controlLabel}>{t('images.rotation')}</span>
+              <div className={styles.rotationControls}>
+                <QButton
+                  variant="secondary"
+                  size="xs"
+                  icon={<RotateCcw size={12} />}
+                  ariaLabel={t('images.rotateCcw')}
+                  title={t('images.rotateCcw')}
+                  testId="image-rotate-ccw"
+                  onClick={() =>
+                    void commitImmediatePatch({ rotation: stepRotation(rotation, -1) })
+                  }
+                />
+                <span
+                  className={`q-mono ${styles.rotationValue}`}
+                  data-testid="image-rotation-value"
+                >
+                  {t('images.rotationAngle', { deg: rotationDegrees(rotation) })}
+                </span>
+                <QButton
+                  variant="secondary"
+                  size="xs"
+                  icon={<RotateCw size={12} />}
+                  ariaLabel={t('images.rotateCw')}
+                  title={t('images.rotateCw')}
+                  testId="image-rotate-cw"
+                  onClick={() =>
+                    void commitImmediatePatch({ rotation: stepRotation(rotation, 1) })
+                  }
+                />
+              </div>
+            </div>
 
-        <QSlider
-          label={t('images.contrast')}
-          value={contrast}
-          min={0.1}
-          max={5.0}
-          step={0.05}
-          displayValue={`${formatNumber(contrast, 2, 2)}×`}
-          title={t('images.contrastTip')}
-          testId="image-slider-contrast"
-          onChange={(v) => {
-            setDraftContrast(v);
-            schedulePatch({ contrast: v });
-          }}
-        />
+            {item.placement === 'inline' && (
+              <>
+                <div className={styles.fieldGroup}>
+                  <span className={styles.controlLabel}>{t('images.alignment')}</span>
+                  <QSegmentedControl<ImageAlignment>
+                    ariaLabel={t('images.alignment')}
+                    value={alignment}
+                    testId="image-alignment-control"
+                    options={[
+                      { value: 'left', label: t('images.alignLeft') },
+                      { value: 'center', label: t('images.alignCenter') },
+                      { value: 'right', label: t('images.alignRight') },
+                    ]}
+                    onChange={(nextAlignment) =>
+                      void commitImmediatePatch({ alignment: nextAlignment })
+                    }
+                  />
+                </div>
 
-        <QSlider
-          label={t('images.brightness')}
-          value={brightness}
-          min={-1.0}
-          max={1.0}
-          step={0.05}
-          displayValue={
-            brightness >= 0
-              ? `+${formatNumber(brightness, 2, 2)}`
-              : formatNumber(brightness, 2, 2)
-          }
-          title={t('images.brightnessTip')}
-          testId="image-slider-brightness"
-          onChange={(v) => {
-            setDraftBrightness(v);
-            schedulePatch({ brightness: v });
-          }}
-        />
+                <QSlider
+                  label={t('images.widthPercent')}
+                  value={widthPercent}
+                  min={5}
+                  max={100}
+                  step={5}
+                  displayValue={
+                    capBinds && effectivePct != null
+                      ? `${widthPercent}% → ${formatNumber(Math.round(effectivePct), 0)}%`
+                      : `${widthPercent}%`
+                  }
+                  title={t('images.widthPercentTip')}
+                  testId="image-slider-width"
+                  onChange={(v) => {
+                    setDraftWidth(v);
+                    schedulePatch({ width_percent: v });
+                  }}
+                />
+              </>
+            )}
 
-        <QCheckbox
-          label={t('images.capNatural')}
-          checked={item.cap_to_natural_size}
-          title={t('images.capNaturalTip')}
-          onChange={(cap_to_natural_size) =>
-            void configureImage(item.asset_id, { cap_to_natural_size })
-          }
-        />
+            {item.placement === 'full_page_plate' && (
+              <div className={styles.fieldGroup}>
+                <span className={styles.controlLabel}>{t('images.fit')}</span>
+                <QSegmentedControl<PageArtworkFit>
+                  ariaLabel={t('images.fit')}
+                  value={plateFit}
+                  testId="image-plate-fit-control"
+                  options={[
+                    {
+                      value: 'margins',
+                      label: t('images.fitMargins'),
+                      title: t('images.fitMarginsTip'),
+                    },
+                    {
+                      value: 'contain',
+                      label: t('images.fitContain'),
+                      title: t('images.fitContainTip'),
+                    },
+                    {
+                      value: 'cover',
+                      label: t('images.fitCover'),
+                      title: t('images.fitCoverTip'),
+                    },
+                  ]}
+                  onChange={(nextFit) => void commitImmediatePatch({ plate_fit: nextFit })}
+                />
+              </div>
+            )}
 
-        <form
-          className={styles.captionRow}
-          onSubmit={(e) => {
-            e.preventDefault();
-            void saveCaption();
-          }}
-        >
-          <QInput
-            label={t('images.caption')}
-            value={caption}
-            onChange={setCaptionDraft}
-            placeholder={
-              sourceCaption && savedOverride !== null && !savedOverride.trim()
-                ? t('images.captionHiddenPlaceholder')
-                : t('images.captionPlaceholder')
-            }
-            title={t('images.captionTip')}
-            testId="image-caption-input"
-            className={styles.captionField}
-          />
-          <QButton
-            type="submit"
-            variant={isCaptionDirty ? 'primary' : 'secondary'}
-            size="xs"
-            disabled={!isCaptionDirty}
-            ariaLabel={t('images.saveCaptionAria', { id: item.asset_id })}
-            testId="image-caption-save"
-          >
-            {t('common.save')}
-          </QButton>
-        </form>
-        {savedOverride !== null && (
-          <QButton
-            variant="ghost"
-            size="xs"
-            icon={<RotateCcw size={12} />}
-            className={styles.captionReset}
-            title={t('images.captionResetTip')}
-            testId="image-caption-reset"
-            onClick={() => void restoreSourceCaption()}
-          >
-            {t('images.captionReset')}
-          </QButton>
+            <QSlider
+              label={t('images.scale')}
+              value={Math.round(zoom * 100)}
+              min={100}
+              max={300}
+              step={5}
+              displayValue={`${Math.round(zoom * 100)}%`}
+              title={t('images.scaleTip')}
+              testId="image-slider-zoom"
+              onChange={(v) => {
+                const nextZoom = Math.round(v) / 100;
+                setDraftZoom(nextZoom);
+                schedulePatch({ zoom: nextZoom });
+              }}
+            />
+
+            {controlsPlacement.canPan && (
+              <div className={styles.offsetSection}>
+                <div className={styles.offsetGrid}>
+                  <QSlider
+                    label={t('images.offsetX')}
+                    value={Math.round(offsetX * 100)}
+                    min={-100}
+                    max={100}
+                    step={5}
+                    disabled={!controlsPlacement.canPanX}
+                    displayValue={formatOffsetPct(offsetX)}
+                    title={t('images.offsetXTip')}
+                    testId="image-slider-offset-x"
+                    onChange={(v) => {
+                      const nextX = Math.round(v) / 100;
+                      setDraftOffsetX(nextX);
+                      schedulePatch({ offset_x: nextX });
+                    }}
+                  />
+                  <QSlider
+                    label={t('images.offsetY')}
+                    value={Math.round(offsetY * 100)}
+                    min={-100}
+                    max={100}
+                    step={5}
+                    disabled={!controlsPlacement.canPanY}
+                    displayValue={formatOffsetPct(offsetY)}
+                    title={t('images.offsetYTip')}
+                    testId="image-slider-offset-y"
+                    onChange={(v) => {
+                      const nextY = Math.round(v) / 100;
+                      setDraftOffsetY(nextY);
+                      schedulePatch({ offset_y: nextY });
+                    }}
+                  />
+                </div>
+                <span className={styles.panHint}>{t('images.dragToPanHint')}</span>
+              </div>
+            )}
+          </div>
         )}
+
+        <div className={styles.controlSection}>
+          <h3 className={studioStyles.optSectionTitle}>{t('images.sectionTone')}</h3>
+
+          <QSwitch
+            label={t('images.grayscale')}
+            checked={item.grayscale}
+            title={t('images.grayscaleTip')}
+            onChange={(grayscale) => void commitImmediatePatch({ grayscale })}
+          />
+
+          <QSlider
+            label={t('images.contrast')}
+            value={contrast}
+            min={0.1}
+            max={5.0}
+            step={0.05}
+            displayValue={`${formatNumber(contrast, 2, 2)}×`}
+            title={t('images.contrastTip')}
+            testId="image-slider-contrast"
+            onChange={(v) => {
+              setDraftContrast(v);
+              schedulePatch({ contrast: v });
+            }}
+          />
+
+          <QSlider
+            label={t('images.brightness')}
+            value={brightness}
+            min={-1.0}
+            max={1.0}
+            step={0.05}
+            displayValue={
+              brightness >= 0
+                ? `+${formatNumber(brightness, 2, 2)}`
+                : formatNumber(brightness, 2, 2)
+            }
+            title={t('images.brightnessTip')}
+            testId="image-slider-brightness"
+            onChange={(v) => {
+              setDraftBrightness(v);
+              schedulePatch({ brightness: v });
+            }}
+          />
+
+          <QCheckbox
+            label={t('images.capNatural')}
+            checked={item.cap_to_natural_size}
+            title={t('images.capNaturalTip')}
+            onChange={(cap_to_natural_size) =>
+              void commitImmediatePatch({ cap_to_natural_size })
+            }
+          />
+        </div>
+
+        <div className={styles.controlSection}>
+          <form
+            className={styles.captionRow}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void saveCaption();
+            }}
+          >
+            <QInput
+              label={t('images.caption')}
+              value={caption}
+              onChange={setCaptionDraft}
+              placeholder={
+                sourceCaption && savedOverride !== null && !savedOverride.trim()
+                  ? t('images.captionHiddenPlaceholder')
+                  : t('images.captionPlaceholder')
+              }
+              title={t('images.captionTip')}
+              testId="image-caption-input"
+              className={styles.captionField}
+            />
+            <QButton
+              type="submit"
+              variant={isCaptionDirty ? 'primary' : 'secondary'}
+              size="xs"
+              disabled={!isCaptionDirty}
+              ariaLabel={t('images.saveCaptionAria', { id: item.asset_id })}
+              testId="image-caption-save"
+            >
+              {t('common.save')}
+            </QButton>
+          </form>
+          {savedOverride !== null && (
+            <QButton
+              variant="ghost"
+              size="xs"
+              icon={<RotateCcw size={12} />}
+              className={styles.captionReset}
+              title={t('images.captionResetTip')}
+              testId="image-caption-reset"
+              onClick={() => void restoreSourceCaption()}
+            >
+              {t('images.captionReset')}
+            </QButton>
+          )}
+        </div>
 
         {(item.role === 'illustration' || targetNodeId !== null) && (
           <div className={styles.imageActionsSection}>

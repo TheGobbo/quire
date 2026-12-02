@@ -15,9 +15,10 @@ pub use imposition::{
 };
 pub(crate) use layout::deserialize_double_option;
 pub use layout::{
-    ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, ImagePlacement, ImageSpec,
-    ImageSpecPatch, LayoutSpec, PageDirection, PageNumberPosition, SourceWritingMode,
-    TextDirection, TocConfig, TocStyle, format_f64_compact, validate_text_field,
+    ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, ImageAlignment,
+    ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, LayoutSpec, PageArtworkFit,
+    PageArtworkFraming, PageArtworkFramingPatch, PageDirection, PageNumberPosition,
+    SourceWritingMode, TextDirection, TocConfig, TocStyle, format_f64_compact, validate_text_field,
 };
 pub(crate) use work::is_cover_title;
 pub use work::{
@@ -585,6 +586,12 @@ impl Project {
                             vol.id, nid.0
                         ));
                     }
+                    if let Some(&nid) = vol.layout.divider_page_framings.keys().next() {
+                        return Err(format!(
+                            "volume {} divider_page_framings references unknown node_id {}",
+                            vol.id, nid.0
+                        ));
+                    }
                     if let Some(&nid) = vol.layout.keep_with_next_blocks.keys().next() {
                         return Err(format!(
                             "volume {} keep_with_next_blocks references unknown node_id {}",
@@ -611,6 +618,14 @@ impl Project {
                         if work.find_node(nid).is_none() {
                             return Err(format!(
                                 "volume {} divider_page_assets references unknown node_id {}",
+                                vol.id, nid.0
+                            ));
+                        }
+                    }
+                    for &nid in vol.layout.divider_page_framings.keys() {
+                        if work.find_node(nid).is_none() {
+                            return Err(format!(
+                                "volume {} divider_page_framings references unknown node_id {}",
                                 vol.id, nid.0
                             ));
                         }

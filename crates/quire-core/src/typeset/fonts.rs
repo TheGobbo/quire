@@ -7,10 +7,12 @@ use typst::text::{Font, FontBook, FontStyle};
 use typst::utils::LazyHash;
 use typst::{Library, World};
 
+use crate::images::plate_frame_mm_with_caption;
 use crate::model::{
-    AssetId, Block, Caption, DropCapStyle, ImagePlacement, ImageSpec, Inline, LiteraryNode,
-    PageDirection, PhysicalBook, SourceWritingMode, TextDirection, Work,
-    is_cjk_traditionally_vertical_language, is_rtl_language, primary_lang_subtag,
+    AssetId, Block, Caption, DropCapStyle, ImagePlacement, ImageSpec, Inline, LayoutSpec,
+    LiteraryNode, PageDirection, PhysicalBook, SourceWritingMode, TextDirection, Work,
+    image_source_caption, is_cjk_traditionally_vertical_language, is_rtl_language,
+    primary_lang_subtag,
 };
 
 use super::markup::{escape_typst_string, resolve_end_page_lines};
@@ -472,6 +474,7 @@ pub(super) fn collect_content_warnings(
     struct ContentScan<'a> {
         fonts: &'a FontRegistry,
         work: &'a Work,
+        layout: &'a LayoutSpec,
         image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
         bad_assets: &'a HashMap<AssetId, String>,
         uses_bold: bool,
@@ -484,6 +487,7 @@ pub(super) fn collect_content_warnings(
         missing_total: usize,
         warned_svgs: HashSet<AssetId>,
         warned_bad: HashSet<AssetId>,
+        warned_plate_captions: HashSet<AssetId>,
         warnings: Vec<String>,
     }
 
@@ -537,7 +541,7 @@ pub(super) fn collect_content_warnings(
         }
 
         fn scan_blocks(&mut self, node_title: &str, blocks: &[Block]) {
-            for block in blocks {
+            for (idx, block) in blocks.iter().enumerate() {
                 match block {
                     Block::Paragraph(inlines)
                     | Block::Heading {
@@ -579,6 +583,26 @@ pub(super) fn collect_content_warnings(
                         if !hidden && let Some(Caption::Text(c)) = printed {
                             self.scan_str(c, false);
                         }
+                        if let Some(s) = spec
+                            && s.placement == ImagePlacement::FullPagePlate
+                        {
+                            let plate_source = image_source_caption(blocks, idx);
+                            if let Some(cap) = s.resolve_caption(plate_source) {
+                                let plain = cap.plain_text();
+                                let (_, overflows) = plate_frame_mm_with_caption(
+                                    self.layout,
+                                    s.plate_fit,
+                                    Some(&plain),
+                                );
+                                if overflows && self.warned_plate_captions.insert(asset_id.clone())
+                                {
+                                    self.warnings.push(format!(
+                                        "plate caption for '{}' is very long for this trim size and may clip at the bottom edge; shorten the caption or use a larger trim",
+                                        asset_id.0
+                                    ));
+                                }
+                            }
+                        }
                         if !hidden
                             && let Some(reason) = self.bad_assets.get(asset_id)
                             && self.warned_bad.insert(asset_id.clone())
@@ -610,6 +634,7 @@ pub(super) fn collect_content_warnings(
     let mut scan = ContentScan {
         fonts,
         work,
+        layout,
         image_overrides,
         bad_assets,
         uses_bold: false,
@@ -622,6 +647,7 @@ pub(super) fn collect_content_warnings(
         missing_total: 0,
         warned_svgs: HashSet::new(),
         warned_bad: HashSet::new(),
+        warned_plate_captions: HashSet::new(),
         warnings: out,
     };
 

@@ -4547,6 +4547,39 @@ mod tests {
             5.0,
             100.0,
         );
+        assert_bounds(&img_spec["zoom"], "configure_image.spec.zoom", 1.0, 3.0);
+        assert_bounds(
+            &img_spec["offset_x"],
+            "configure_image.spec.offset_x",
+            -1.0,
+            1.0,
+        );
+        assert_bounds(
+            &img_spec["offset_y"],
+            "configure_image.spec.offset_y",
+            -1.0,
+            1.0,
+        );
+
+        let tp_framing = &typo_patch["title_page_framing"]["properties"];
+        assert_bounds(
+            &tp_framing["zoom"],
+            "set_typography.patch.title_page_framing.zoom",
+            0.25,
+            3.0,
+        );
+        assert_bounds(
+            &tp_framing["offset_x"],
+            "set_typography.patch.title_page_framing.offset_x",
+            -1.0,
+            1.0,
+        );
+        assert_bounds(
+            &tp_framing["offset_y"],
+            "set_typography.patch.title_page_framing.offset_y",
+            -1.0,
+            1.0,
+        );
 
         let imp_patch = &by_name["set_imposition"]["properties"]["patch"]["properties"];
         for (field, lo, hi) in [
@@ -5025,6 +5058,9 @@ mod tests {
             ("width_percent", 0.5, |s: &mut ImageSpec, v| {
                 s.width_percent = v
             }),
+            ("zoom", 0.05, |s: &mut ImageSpec, v| s.zoom = v),
+            ("offset_x", 0.05, |s: &mut ImageSpec, v| s.offset_x = v),
+            ("offset_y", 0.05, |s: &mut ImageSpec, v| s.offset_y = v),
         ] {
             let (lo, hi) = bounds(&img[field]);
             for (val, want_ok) in [(lo, true), (hi, true), (lo - eps, false), (hi + eps, false)] {
@@ -5034,6 +5070,32 @@ mod tests {
                     spec.validate().is_ok(),
                     want_ok,
                     "ImageSpec bound drift for {field} ({val})"
+                );
+            }
+        }
+
+        // 3b. PageArtworkFramingPatch bounds match PageArtworkFraming::validate().
+        let tp_framing = typo["title_page_framing"]["properties"]
+            .as_object()
+            .unwrap();
+        for (field, eps, set) in [
+            (
+                "zoom",
+                0.05,
+                (|f: &mut quire_core::model::PageArtworkFraming, v| f.zoom = v)
+                    as fn(&mut quire_core::model::PageArtworkFraming, f64),
+            ),
+            ("offset_x", 0.05, |f, v| f.offset_x = v),
+            ("offset_y", 0.05, |f, v| f.offset_y = v),
+        ] {
+            let (lo, hi) = bounds(&tp_framing[field]);
+            for (val, want_ok) in [(lo, true), (hi, true), (lo - eps, false), (hi + eps, false)] {
+                let mut spec = LayoutSpec::default();
+                set(&mut spec.title_page_framing, val);
+                assert_eq!(
+                    spec.validate(None, None).is_ok(),
+                    want_ok,
+                    "PageArtworkFraming bound drift for {field} ({val})"
                 );
             }
         }

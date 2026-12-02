@@ -4,6 +4,8 @@ import type {
   ChapterView,
   ImpositionPatch,
   MemoryProfile,
+  PageArtworkFraming,
+  PageArtworkFramingPatch,
   PhysicalSplitSpec,
   ProjectCapabilities,
   QuireClient,
@@ -356,11 +358,48 @@ export function mergeTypographyPatch(
       ...(incoming.keep_with_next_blocks ?? {}),
     };
   }
+  if (base.title_page_framing || incoming.title_page_framing) {
+    merged.title_page_framing = {
+      ...(base.title_page_framing ?? {}),
+      ...(incoming.title_page_framing ?? {}),
+    };
+  }
+  if (incoming.title_page_asset === null && !incoming.title_page_framing) {
+    delete merged.title_page_framing;
+  }
+  if (base.end_page_framing || incoming.end_page_framing) {
+    merged.end_page_framing = {
+      ...(base.end_page_framing ?? {}),
+      ...(incoming.end_page_framing ?? {}),
+    };
+  }
+  if (incoming.end_page_asset === null && !incoming.end_page_framing) {
+    delete merged.end_page_framing;
+  }
   if (base.divider_page_assets || incoming.divider_page_assets) {
     merged.divider_page_assets = {
       ...(base.divider_page_assets ?? {}),
       ...(incoming.divider_page_assets ?? {}),
     };
+  }
+  if (base.divider_page_framings || incoming.divider_page_framings) {
+    const nextFramings: Record<string, PageArtworkFramingPatch | null> = {
+      ...(base.divider_page_framings ?? {}),
+    };
+    for (const [k, v] of Object.entries(incoming.divider_page_framings ?? {})) {
+      if (v === null) {
+        nextFramings[k] = null;
+      } else {
+        const prev = nextFramings[k];
+        nextFramings[k] =
+          prev === null
+            ? { fit: 'contain', rotation: 'deg0', zoom: 1, offset_x: 0, offset_y: 0, ...v }
+            : prev
+              ? { ...prev, ...v }
+              : { ...v };
+      }
+    }
+    merged.divider_page_framings = nextFramings;
   }
   return merged;
 }
@@ -427,19 +466,70 @@ export function applyOptimisticTypography(
   if (patch.scene_break_height_mm !== undefined) {
     nextLayout.scene_break_height_mm = patch.scene_break_height_mm;
   }
-  if (patch.title_page_asset !== undefined) nextLayout.title_page_asset = patch.title_page_asset;
+  const defaultFraming: PageArtworkFraming = {
+    fit: 'contain',
+    rotation: 'deg0',
+    zoom: 1,
+    offset_x: 0,
+    offset_y: 0,
+  };
+  if (patch.title_page_asset !== undefined) {
+    nextLayout.title_page_asset = patch.title_page_asset;
+    if (patch.title_page_asset === null && !patch.title_page_framing) {
+      nextLayout.title_page_framing = { ...defaultFraming };
+    }
+  }
+  if (patch.title_page_framing) {
+    nextLayout.title_page_framing = {
+      ...(nextLayout.title_page_framing ?? defaultFraming),
+      ...patch.title_page_framing,
+    };
+  }
   if (patch.divider_page_assets) {
     const nextDivs = { ...(nextLayout.divider_page_assets ?? {}) };
+    const nextDivFramings = { ...(nextLayout.divider_page_framings ?? {}) };
     for (const [k, v] of Object.entries(patch.divider_page_assets)) {
-      if (v === null) delete nextDivs[k];
-      else nextDivs[k] = v;
+      if (v === null) {
+        delete nextDivs[k];
+        delete nextDivFramings[k];
+      } else {
+        nextDivs[k] = v;
+      }
     }
     nextLayout.divider_page_assets = nextDivs;
+    nextLayout.divider_page_framings = nextDivFramings;
+  }
+  if (patch.divider_page_framings) {
+    const nextDivFramings: Record<string, PageArtworkFraming> = {
+      ...(nextLayout.divider_page_framings ?? {}),
+    };
+    for (const [k, v] of Object.entries(patch.divider_page_framings)) {
+      if (v === null) {
+        delete nextDivFramings[k];
+      } else {
+        nextDivFramings[k] = {
+          ...(nextDivFramings[k] ?? defaultFraming),
+          ...v,
+        };
+      }
+    }
+    nextLayout.divider_page_framings = nextDivFramings;
   }
   if (patch.include_end_page !== undefined) nextLayout.include_end_page = patch.include_end_page;
   if (patch.end_page_title !== undefined) nextLayout.end_page_title = patch.end_page_title;
   if (patch.end_page_subtitle !== undefined) nextLayout.end_page_subtitle = patch.end_page_subtitle;
-  if (patch.end_page_asset !== undefined) nextLayout.end_page_asset = patch.end_page_asset;
+  if (patch.end_page_asset !== undefined) {
+    nextLayout.end_page_asset = patch.end_page_asset;
+    if (patch.end_page_asset === null && !patch.end_page_framing) {
+      nextLayout.end_page_framing = { ...defaultFraming };
+    }
+  }
+  if (patch.end_page_framing) {
+    nextLayout.end_page_framing = {
+      ...(nextLayout.end_page_framing ?? defaultFraming),
+      ...patch.end_page_framing,
+    };
+  }
   if (patch.drop_cap !== undefined) nextLayout.drop_cap = patch.drop_cap;
   if (patch.clear_chapter_overrides) {
     nextLayout.chapter_overrides = {};

@@ -297,13 +297,28 @@ export function imageWarningHint(
     return img.severity === 'critical' ? t('images.dpiHintUnreadable') : t('images.dpiLow');
   }
   const dpi = Math.floor(img.effective_dpi);
+  const isZoomed = (img.zoom ?? 1) > 1.01;
+  const isCover = img.plate_fit === 'cover';
+  const framedHint = () => {
+    if (isCover) {
+      return img.severity === 'critical'
+        ? t('images.dpiHintCriticalFramed')
+        : t('images.dpiHintLowFramed');
+    }
+    if (isZoomed) {
+      return img.severity === 'critical'
+        ? t('images.dpiHintCriticalZoom')
+        : t('images.dpiHintLowZoom');
+    }
+    return img.severity === 'critical'
+      ? t('images.dpiHintCriticalFixed')
+      : t('images.dpiHintLowFixed');
+  };
   switch (img.role) {
     case 'title_page':
     case 'divider_page':
     case 'end_page':
-      return img.severity === 'critical'
-        ? t('images.dpiHintCriticalFixed')
-        : t('images.dpiHintLowFixed');
+      return framedHint();
     case 'scene_break':
       return t('assets.ornamentDpiTip', { dpi });
     case 'drop_cap':
@@ -312,15 +327,19 @@ export function imageWarningHint(
       break;
   }
   if (img.placement !== 'inline') {
-    return img.severity === 'critical'
-      ? t('images.dpiHintCriticalFixed')
-      : t('images.dpiHintLowFixed');
+    return framedHint();
   }
   if (img.severity === 'critical') {
-    if (img.cap_to_natural_size && img.width_px != null && img.width_px < 60) {
+    if (img.cap_to_natural_size && !isZoomed && img.width_px != null && img.width_px < 60) {
       return t('images.dpiHintCriticalTiny');
     }
+    if (isZoomed) {
+      return t('images.dpiHintCriticalInlineZoom');
+    }
     return t('images.dpiHintCritical');
+  }
+  if (isZoomed) {
+    return t('images.dpiHintLowInlineZoom');
   }
   const requestedWidth = opts?.widthPercent ?? img.width_percent;
   const effectivePct = img.effective_width_percent ?? null;

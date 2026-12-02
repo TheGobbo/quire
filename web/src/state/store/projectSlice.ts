@@ -901,6 +901,9 @@ export function createProjectSlice(
     registerUserFont: async (file: File, overwrite = true) => {
       await h.runAction(async (client) => {
         const gen = get().projectGen;
+        const existed = Boolean(
+          get().localAssets?.fonts.some((f) => f.toLowerCase() === file.name.toLowerCase()),
+        );
         const bytes = new Uint8Array(await file.arrayBuffer());
         await client.registerUserFont(file.name, bytes, overwrite);
         set({ localAssets: await client.listLocalAssets() });
@@ -912,7 +915,7 @@ export function createProjectSlice(
         }
         h.pushToast(
           'ok',
-          deps.i18n.t(overwrite ? 'toast.fontReplaced' : 'toast.fontAdded', { name: file.name }),
+          deps.i18n.t(existed ? 'toast.fontReplaced' : 'toast.fontAdded', { name: file.name }),
         );
       });
     },
@@ -925,6 +928,7 @@ export function createProjectSlice(
     ) => {
       const gen = get().projectGen;
       await h.runAction(async (client) => {
+        const existed = Boolean(get().localAssets?.[category]?.includes(assetId));
         const bytes = new Uint8Array(await file.arrayBuffer());
         await client.registerCraftAsset(category, assetId, file.name, bytes, overwrite);
         const assets = await client.listLocalAssets();
@@ -932,7 +936,7 @@ export function createProjectSlice(
         await refreshVolumeAfterAssetChange(client, gen);
         h.pushToast(
           'ok',
-          deps.i18n.t(overwrite ? 'toast.assetReplaced' : 'toast.assetRegistered', {
+          deps.i18n.t(existed ? 'toast.assetReplaced' : 'toast.assetRegistered', {
             category: deps.i18n.t(`assets.category.${category}`),
             id: assetId,
           }),

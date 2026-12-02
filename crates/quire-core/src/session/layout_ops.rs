@@ -5,7 +5,10 @@ use crate::diagnostics::{
 };
 use crate::error::SessionError;
 use crate::impose::{ImpositionSpec, parse_page_range};
-use crate::model::{Block, ChapterStart, DropCapStyle, NodeId, ProjectSource, format_f64_compact};
+use crate::model::{
+    Block, ChapterStart, DropCapStyle, NodeId, PageArtworkFraming, ProjectSource,
+    format_f64_compact,
+};
 use crate::structure::{estimate_volume_pagination, unassigned_non_boilerplate_nodes};
 use crate::trace::Stopwatch;
 use crate::typeset::{
@@ -170,21 +173,79 @@ impl QuireSession {
                     next_layout.scene_break_height_mm = v;
                 }
                 if let Some(v) = patch.title_page_asset {
+                    if v.is_none() {
+                        next_layout.title_page_framing = PageArtworkFraming::default();
+                    }
                     next_layout.title_page_asset = v;
+                }
+                if let Some(fp) = patch.title_page_framing {
+                    next_layout.title_page_framing.apply_patch(fp);
+                    if next_layout.title_page_asset.is_none()
+                        && !next_layout.title_page_framing.is_default()
+                    {
+                        return Err(SessionError::InvalidInput(
+                            "title_page_framing requires title_page_asset to be set".into(),
+                        ));
+                    }
                 }
                 let work = project
                     .work()
                     .ok_or(SessionError::UnsupportedForPdf("set_typography"))?;
                 for (nid, maybe_asset) in patch.divider_page_assets {
-                    if work.find_node(nid).is_none() {
+                    let Some(node) = work.find_node(nid) else {
                         return Err(SessionError::NodeNotFound(nid.0));
-                    }
+                    };
                     match maybe_asset {
                         Some(aid) => {
+                            if node.children.is_empty() {
+                                return Err(SessionError::InvalidInput(format!(
+                                    "divider_page_assets[{}]: node {} is not a container with a divider page",
+                                    nid.0, nid.0
+                                )));
+                            }
                             next_layout.divider_page_assets.insert(nid, aid);
                         }
                         None => {
                             next_layout.divider_page_assets.remove(&nid);
+                            next_layout.divider_page_framings.remove(&nid);
+                        }
+                    }
+                }
+                for (nid, maybe_framing) in patch.divider_page_framings {
+                    let Some(node) = work.find_node(nid) else {
+                        return Err(SessionError::InvalidInput(format!(
+                            "divider_page_framings[{}]: literary node {} not found",
+                            nid.0, nid.0
+                        )));
+                    };
+                    match maybe_framing {
+                        Some(fp) => {
+                            if node.children.is_empty() {
+                                return Err(SessionError::InvalidInput(format!(
+                                    "divider_page_framings[{}]: node {} is not a container with a divider page",
+                                    nid.0, nid.0
+                                )));
+                            }
+                            let mut merged = next_layout
+                                .divider_page_framings
+                                .get(&nid)
+                                .cloned()
+                                .unwrap_or_default();
+                            merged.apply_patch(fp);
+                            if merged.is_default() {
+                                next_layout.divider_page_framings.remove(&nid);
+                            } else {
+                                if !next_layout.divider_page_assets.contains_key(&nid) {
+                                    return Err(SessionError::InvalidInput(format!(
+                                        "divider_page_framings[{}]: divider_page_assets[{}] must be set first",
+                                        nid.0, nid.0
+                                    )));
+                                }
+                                next_layout.divider_page_framings.insert(nid, merged);
+                            }
+                        }
+                        None => {
+                            next_layout.divider_page_framings.remove(&nid);
                         }
                     }
                 }
@@ -200,7 +261,20 @@ impl QuireSession {
                         v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                 }
                 if let Some(v) = patch.end_page_asset {
+                    if v.is_none() {
+                        next_layout.end_page_framing = PageArtworkFraming::default();
+                    }
                     next_layout.end_page_asset = v;
+                }
+                if let Some(fp) = patch.end_page_framing {
+                    next_layout.end_page_framing.apply_patch(fp);
+                    if next_layout.end_page_asset.is_none()
+                        && !next_layout.end_page_framing.is_default()
+                    {
+                        return Err(SessionError::InvalidInput(
+                            "end_page_framing requires end_page_asset to be set".into(),
+                        ));
+                    }
                 }
                 if let Some(mut v) = patch.drop_cap {
                     v.normalize_keys();

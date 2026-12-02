@@ -2153,6 +2153,7 @@ fn custom_pages_ornament_height_toc_bold_and_scene_break_sticky() {
             vpath: "/assets/hat.svg".into(),
             width_px: None,
             height_px: None,
+            intrinsic_size: None,
         },
     );
     let typst_src = quire_core::typeset::generate_typst_source(
@@ -2406,6 +2407,7 @@ fn image_keep_with_next_is_sticky_and_moves_with_following_paragraph() {
             vpath: "/assets/fig.png".into(),
             width_px: Some(1200),
             height_px: Some(900),
+            intrinsic_size: Some((1200.0, 900.0)),
         },
     );
     let src = quire_core::typeset::generate_typst_source(
@@ -2591,6 +2593,7 @@ fn caption_override_replaces_or_hides_the_paired_source_caption() {
                 vpath: "/assets/fig.png".into(),
                 width_px: Some(600),
                 height_px: Some(400),
+                intrinsic_size: Some((600.0, 400.0)),
             },
         )]);
         quire_core::typeset::generate_typst_source(
@@ -4335,5 +4338,775 @@ fn export_book_assets_zip_sanitizes_resolves_collisions_and_rejects_empty_books(
     assert!(
         matches!(err, SessionError::InvalidInput(ref msg) if msg.contains("no illustrations to export")),
         "expected empty-illustrations InvalidInput, got: {err:?}"
+    );
+}
+
+#[test]
+fn framed_image_geometry_invariants_hold_for_fit_rotation_zoom_and_offset() {
+    use quire_core::images::compute_framed_geometry;
+    use quire_core::model::{ImageRotation, PageArtworkFit};
+
+    // Wide 2:1 landscape image inside A5 portrait (148 x 210 mm):
+    // Cover fills 210 mm tall -> 420 mm wide; offset_x = -1..+1 stays gapless across [0, 148].
+    for ox in [-1.0, 0.0, 1.0] {
+        let g = compute_framed_geometry(
+            1200.0,
+            600.0,
+            148.0,
+            210.0,
+            PageArtworkFit::Cover,
+            ImageRotation::Deg0,
+            0.5, // Cover clamps zoom < 1.0 up to 1.0 so no gaps open.
+            0.25,
+            ox,
+            0.0,
+        );
+        assert!((g.vis_h_mm - 210.0).abs() < 1e-6);
+        assert!((g.vis_w_mm - 420.0).abs() < 1e-6);
+        assert!(g.dx_mm <= 1e-6, "cover must never leave left gap: {g:?}");
+        assert!(
+            g.dx_mm + g.vis_w_mm >= 148.0 - 1e-6,
+            "cover must never leave right gap: {g:?}"
+        );
+    }
+
+    // Rotating 90° turns 1200x600 landscape into 600x1200 portrait (1:2).
+    // In Cover on 148x210, width fills 148 mm and height becomes 296 mm; pre_rot swaps back.
+    let g_rot = compute_framed_geometry(
+        1200.0,
+        600.0,
+        148.0,
+        210.0,
+        PageArtworkFit::Cover,
+        ImageRotation::Deg90,
+        1.0,
+        0.25,
+        0.0,
+        -1.0,
+    );
+    assert!((g_rot.vis_w_mm - 148.0).abs() < 1e-6);
+    assert!((g_rot.vis_h_mm - 296.0).abs() < 1e-6);
+    assert!((g_rot.pre_rot_w_mm - 296.0).abs() < 1e-6);
+    assert!((g_rot.pre_rot_h_mm - 148.0).abs() < 1e-6);
+    assert!((g_rot.dy_mm - 0.0).abs() < 1e-6);
+
+    // Contain at zoom 0.5 centers a smaller emblem cleanly inside frame; offset -1..+1 stays inside.
+    let g_small = compute_framed_geometry(
+        1000.0,
+        1000.0,
+        148.0,
+        210.0,
+        PageArtworkFit::Contain,
+        ImageRotation::Deg0,
+        0.5,
+        0.25,
+        1.0,
+        -1.0,
+    );
+    assert!((g_small.vis_w_mm - 74.0).abs() < 1e-6);
+    assert!((g_small.vis_h_mm - 74.0).abs() < 1e-6);
+    assert!((g_small.dx_mm - 74.0).abs() < 1e-6);
+    assert!((g_small.dy_mm - 0.0).abs() < 1e-6);
+}
+
+#[test]
+fn illustration_rotation_alignment_plate_fit_and_zoom_compile_and_update_dpi() {
+    use quire_core::model::{ImageAlignment, ImageRotation, PageArtworkFit};
+
+    let png_wide = common::make_png(1200, 600);
+    let svg_art = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\" viewBox=\"0 0 200 100\"><rect width=\"200\" height=\"100\" fill=\"#444\"/></svg>".to_vec();
+
+    let mut assets = AssetStore::default();
+    assets.insert("wide", "image/png", png_wide);
+    assets.insert("vec", "image/svg+xml", svg_art);
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Framed Plates".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![
+                Block::Paragraph(vec![Inline::Text("Opening text.".into())]),
+                Block::Image {
+                    asset_id: AssetId("wide".into()),
+                    alt: "Wide map".into(),
+                    caption: Some("A wide foldout map.".into()),
+                },
+                Block::Image {
+                    asset_id: AssetId("vec".into()),
+                    alt: "Vector crest".into(),
+                    caption: None,
+                },
+            ],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+
+    // Inline: rotate 90°, align left, zoom 1.5x, offset.
+    let updated = session
+        .configure_image(
+            AssetId("wide".into()),
+            ImageSpecPatch {
+                width_percent: Some(60.0),
+                cap_to_natural_size: Some(false),
+                rotation: Some(ImageRotation::Deg90),
+                alignment: Some(ImageAlignment::Left),
+                zoom: Some(1.5),
+                offset_x: Some(-0.5),
+                offset_y: Some(0.25),
+                ..Default::default()
+            },
+        )
+        .expect("configure inline framing");
+    assert_eq!(updated.rotation, ImageRotation::Deg90);
+    assert_eq!(updated.alignment, ImageAlignment::Left);
+    assert!((updated.zoom - 1.5).abs() < 1e-6);
+
+    let diag_inline = session
+        .inspect_images(1)
+        .unwrap()
+        .into_iter()
+        .find(|d| d.asset_id.0 == "wide")
+        .unwrap();
+    let inline_dpi = diag_inline.effective_dpi.expect("raster dpi");
+
+    // FullPagePlate Cover on wide 1200x600 (0°): stretches 600px across ~182mm -> ~84 DPI (critical).
+    // Rotating 90° makes it 600x1200 portrait -> 600px across 148mm -> ~103 DPI (higher!).
+    session
+        .configure_image(
+            AssetId("wide".into()),
+            ImageSpecPatch {
+                placement: Some(ImagePlacement::FullPagePlate),
+                plate_fit: Some(PageArtworkFit::Cover),
+                rotation: Some(ImageRotation::Deg0),
+                zoom: Some(1.0),
+                offset_x: Some(0.0),
+                offset_y: Some(0.0),
+                ..Default::default()
+            },
+        )
+        .expect("plate cover deg0");
+    let dpi_cover_0 = session
+        .inspect_images(1)
+        .unwrap()
+        .into_iter()
+        .find(|d| d.asset_id.0 == "wide")
+        .unwrap()
+        .effective_dpi
+        .unwrap();
+
+    session
+        .configure_image(
+            AssetId("wide".into()),
+            ImageSpecPatch {
+                rotation: Some(ImageRotation::Deg90),
+                ..Default::default()
+            },
+        )
+        .expect("plate cover deg90");
+    let dpi_cover_90 = session
+        .inspect_images(1)
+        .unwrap()
+        .into_iter()
+        .find(|d| d.asset_id.0 == "wide")
+        .unwrap()
+        .effective_dpi
+        .unwrap();
+    assert!(
+        dpi_cover_90 > dpi_cover_0 + 10.0,
+        "rotating wide plate 90° into portrait cover should raise DPI ({dpi_cover_0} -> {dpi_cover_90}; inline was {inline_dpi})"
+    );
+
+    // SVG illustration with rotation + plate cover stays vector (effective_dpi None, Ok).
+    session
+        .configure_image(
+            AssetId("vec".into()),
+            ImageSpecPatch {
+                placement: Some(ImagePlacement::FullPagePlate),
+                plate_fit: Some(PageArtworkFit::Cover),
+                rotation: Some(ImageRotation::Deg270),
+                zoom: Some(1.4),
+                offset_x: Some(0.5),
+                offset_y: Some(-0.5),
+                ..Default::default()
+            },
+        )
+        .expect("configure svg plate");
+    let vec_diag = session
+        .inspect_images(1)
+        .unwrap()
+        .into_iter()
+        .find(|d| d.asset_id.0 == "vec")
+        .unwrap();
+    assert_eq!(vec_diag.effective_dpi, None);
+    assert_eq!(vec_diag.severity, DpiSeverity::Ok);
+    assert_eq!(vec_diag.rotation, ImageRotation::Deg270);
+
+    // Real Typst compilation succeeds with zero errors for both rotated raster & SVG plates.
+    let compiled = session
+        .compile_and_inspect(1)
+        .expect("compile framed plates");
+    assert!(compiled.total_pages >= 4);
+
+    // Inline rotated + aligned compilation also succeeds.
+    session
+        .configure_image(
+            AssetId("wide".into()),
+            ImageSpecPatch {
+                placement: Some(ImagePlacement::Inline),
+                alignment: Some(ImageAlignment::Right),
+                rotation: Some(ImageRotation::Deg180),
+                zoom: Some(1.3),
+                ..Default::default()
+            },
+        )
+        .expect("switch back to inline");
+    let compiled_inline = session
+        .compile_and_inspect(1)
+        .expect("compile framed inline");
+    assert!(compiled_inline.total_pages >= 2);
+}
+
+#[test]
+fn page_artwork_framing_compiles_updates_dpi_roundtrips_archive_and_cleans_on_clear() {
+    use quire_core::model::{ImageRotation, PageArtworkFit, PageArtworkFramingPatch};
+    use quire_core::typeset::PreviewFormat;
+
+    let png_wide = common::make_png(1200, 600);
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Custom Cover Book".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(10),
+            kind: NodeKind::Part,
+            title: "Part I".into(),
+            blocks: Vec::new(),
+            children: vec![LiteraryNode {
+                id: NodeId(11),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![Block::Paragraph(vec![Inline::Text("Body copy.".into())])],
+                children: Vec::new(),
+            }],
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    assert!(session.ensure_custom_asset("cover-art", "image/png", png_wide));
+
+    // Assign title, divider, and end artwork with Contain default first.
+    let view_contain = session
+        .set_typography(
+            1,
+            TypographyPatch {
+                include_title_page: Some(true),
+                title_page_asset: Some(Some(AssetId("cover-art".into()))),
+                divider_page_assets: BTreeMap::from([(
+                    NodeId(10),
+                    Some(AssetId("cover-art".into())),
+                )]),
+                include_end_page: Some(true),
+                end_page_asset: Some(Some(AssetId("cover-art".into()))),
+                ..Default::default()
+            },
+        )
+        .expect("assign artwork");
+    let dpi_contain = view_contain
+        .artwork_diagnostics
+        .iter()
+        .find(|d| d.role == quire_core::images::ImageRole::TitlePage)
+        .unwrap()
+        .effective_dpi
+        .unwrap();
+    // 1200px across 148mm -> ~205.9 DPI (Ok).
+    assert!(
+        dpi_contain >= 200.0,
+        "expected >=200 DPI, got {dpi_contain}"
+    );
+
+    // Switch title to Cover + zoom 1.5, divider to Margins + Deg90, end to Contain + zoom 0.6.
+    let view_framed = session
+        .set_typography(
+            1,
+            TypographyPatch {
+                title_page_framing: Some(PageArtworkFramingPatch {
+                    fit: Some(PageArtworkFit::Cover),
+                    zoom: Some(1.5),
+                    offset_x: Some(-0.4),
+                    offset_y: Some(0.2),
+                    ..Default::default()
+                }),
+                divider_page_framings: BTreeMap::from([(
+                    NodeId(10),
+                    Some(PageArtworkFramingPatch {
+                        fit: Some(PageArtworkFit::Margins),
+                        rotation: Some(ImageRotation::Deg90),
+                        ..Default::default()
+                    }),
+                )]),
+                end_page_framing: Some(PageArtworkFramingPatch {
+                    fit: Some(PageArtworkFit::Contain),
+                    zoom: Some(0.6),
+                    offset_y: Some(-0.5),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("apply page framing");
+
+    let title_diag = view_framed
+        .artwork_diagnostics
+        .iter()
+        .find(|d| d.role == quire_core::images::ImageRole::TitlePage)
+        .unwrap();
+    assert_eq!(title_diag.plate_fit, PageArtworkFit::Cover);
+    assert!((title_diag.zoom - 1.5).abs() < 1e-6);
+    assert!(
+        title_diag.effective_dpi.unwrap() < 100.0,
+        "zoomed Cover must drop DPI sharply (got {:?})",
+        title_diag.effective_dpi
+    );
+    assert_eq!(title_diag.severity, DpiSeverity::Critical);
+
+    // Compile full book + preview divider page cleanly.
+    let compiled = session
+        .compile_and_inspect(1)
+        .expect("compile framed pages");
+    assert_eq!(compiled.special_pages.len(), 3);
+    let div_prev = session
+        .preview_chapter(1, Some(NodeId(10)), 1, PreviewFormat::Svg)
+        .expect("preview framed divider");
+    assert_eq!(div_prev.svgs.len(), 1);
+
+    // Archive round-trip preserves all three framings.
+    let archive_bytes = session.export_project_archive().expect("export archive");
+    let mut reloaded = quire_core::session::QuireSession::new();
+    if let Some(fb) = common::load_test_font_bytes() {
+        reloaded.add_font_bytes(fb);
+    }
+    reloaded
+        .load_project_archive(&archive_bytes)
+        .expect("import archive");
+    let reloaded_view = reloaded.get_volume_settings(1).unwrap();
+    assert_eq!(
+        reloaded_view.layout.title_page_framing.fit,
+        PageArtworkFit::Cover
+    );
+    assert!((reloaded_view.layout.title_page_framing.zoom - 1.5).abs() < 1e-6);
+    assert_eq!(
+        reloaded_view
+            .layout
+            .divider_page_framings
+            .get(&NodeId(10))
+            .unwrap()
+            .rotation,
+        ImageRotation::Deg90
+    );
+    assert!((reloaded_view.layout.end_page_framing.offset_y - (-0.5)).abs() < 1e-6);
+
+    // Clearing title_page_asset resets title_page_framing back to default; ungrouping cleans divider_page_framings.
+    let cleared = session
+        .set_typography(
+            1,
+            TypographyPatch {
+                title_page_asset: Some(None),
+                ..Default::default()
+            },
+        )
+        .expect("clear title artwork");
+    assert!(cleared.layout.title_page_framing.is_default());
+
+    session
+        .ungroup_literary(NodeId(10))
+        .expect("ungroup container");
+    let after_ungroup = session.get_volume_settings(1).unwrap();
+    assert!(
+        !after_ungroup
+            .layout
+            .divider_page_framings
+            .contains_key(&NodeId(10))
+    );
+
+    // Orphan framings (without an asset, on leaf chapters, or unknown node ids) are rejected with field-named errors.
+    let err_title = session
+        .set_typography(
+            1,
+            TypographyPatch {
+                title_page_framing: Some(PageArtworkFramingPatch {
+                    zoom: Some(1.5),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(
+        err_title.to_string().contains("title_page_framing"),
+        "expected title_page_framing error, got: {err_title}"
+    );
+
+    let err_end_clear = session
+        .set_typography(
+            1,
+            TypographyPatch {
+                end_page_asset: Some(None),
+                end_page_framing: Some(PageArtworkFramingPatch {
+                    zoom: Some(2.0),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(
+        err_end_clear.to_string().contains("end_page_framing"),
+        "expected end_page_framing error, got: {err_end_clear}"
+    );
+
+    let err_leaf = session
+        .set_typography(
+            1,
+            TypographyPatch {
+                divider_page_framings: BTreeMap::from([(
+                    NodeId(11),
+                    Some(PageArtworkFramingPatch {
+                        fit: Some(PageArtworkFit::Cover),
+                        ..Default::default()
+                    }),
+                )]),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(
+        err_leaf.to_string().contains("divider_page_framings"),
+        "expected divider_page_framings leaf error, got: {err_leaf}"
+    );
+
+    let err_unknown = session
+        .set_typography(
+            1,
+            TypographyPatch {
+                divider_page_framings: BTreeMap::from([(
+                    NodeId(9999),
+                    Some(PageArtworkFramingPatch {
+                        fit: Some(PageArtworkFit::Cover),
+                        ..Default::default()
+                    }),
+                )]),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(
+        err_unknown.to_string().contains("divider_page_framings"),
+        "expected divider_page_framings unknown-node error, got: {err_unknown}"
+    );
+}
+
+#[test]
+fn rotated_overflowing_artwork_covers_full_page_in_pdf_across_all_quarter_turns() {
+    use quire_core::model::{ImageRotation, PageArtworkFit, PageArtworkFramingPatch};
+
+    // Tall 400x800 PNG (1:2 portrait) rotated 90°/270° overflows A5 width in Cover;
+    // wide 800x400 PNG overflows A5 width at 0°/180° and height at 90°/270°.
+    let tall_png = common::make_png(400, 800);
+    let wide_png = common::make_png(800, 400);
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Rotated Cover Fidelity".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![Block::Paragraph(vec![Inline::Text("Body text.".into())])],
+            children: Vec::new(),
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    assert!(session.ensure_custom_asset("tall", "image/png", tall_png));
+    assert!(session.ensure_custom_asset("wide", "image/png", wide_png));
+
+    let page_w_pt = 148.0 * 72.0 / 25.4;
+    let page_h_pt = 210.0 * 72.0 / 25.4;
+
+    let cases = [
+        ("tall", ImageRotation::Deg90, 1.0, 0.0, 0.0),
+        ("tall", ImageRotation::Deg90, 1.0, -1.0, 0.0),
+        ("tall", ImageRotation::Deg90, 1.0, 1.0, 0.0),
+        ("tall", ImageRotation::Deg90, 3.0, 0.0, 0.0),
+        ("wide", ImageRotation::Deg180, 1.0, 0.0, 0.0),
+        ("wide", ImageRotation::Deg180, 1.0, 1.0, 0.0),
+        ("wide", ImageRotation::Deg270, 1.0, 0.0, 0.0),
+        ("wide", ImageRotation::Deg270, 1.0, 0.0, 1.0),
+    ];
+
+    for (asset, rot, zoom, ox, oy) in cases {
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    include_title_page: Some(true),
+                    title_page_asset: Some(Some(AssetId(asset.into()))),
+                    title_page_framing: Some(PageArtworkFramingPatch {
+                        fit: Some(PageArtworkFit::Cover),
+                        rotation: Some(rot),
+                        zoom: Some(zoom),
+                        offset_x: Some(ox),
+                        offset_y: Some(oy),
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("set rotated cover framing");
+
+        session
+            .compile_and_inspect(1)
+            .expect("compile book for rotated cover");
+        let pdf_bytes = session.compiled_pdf(1).expect("compiled pdf bytes");
+        let doc = lopdf::Document::load_mem(pdf_bytes).expect("parse pdf");
+        let page1_id = *doc.get_pages().get(&1).expect("page 1");
+        let content = doc
+            .get_and_decode_page_content(page1_id)
+            .expect("decode page 1");
+
+        // Walk PDF graphics state stack (`q`, `Q`, `cm`, `Do`) to find the image's device-space bbox.
+        let mut stack: Vec<[f64; 6]> = vec![[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]];
+        let mul = |a: [f64; 6], b: [f64; 6]| -> [f64; 6] {
+            [
+                b[0] * a[0] + b[1] * a[2],
+                b[0] * a[1] + b[1] * a[3],
+                b[2] * a[0] + b[3] * a[2],
+                b[2] * a[1] + b[3] * a[3],
+                b[4] * a[0] + b[5] * a[2] + a[4],
+                b[4] * a[1] + b[5] * a[3] + a[5],
+            ]
+        };
+        let mut found_bbox: Option<(f64, f64, f64, f64)> = None;
+        for op in &content.operations {
+            match op.operator.as_str() {
+                "q" => stack.push(*stack.last().unwrap()),
+                "Q" => {
+                    if stack.len() > 1 {
+                        stack.pop();
+                    }
+                }
+                "cm" if op.operands.len() == 6 => {
+                    let nums: Vec<f64> = op
+                        .operands
+                        .iter()
+                        .filter_map(|o| {
+                            o.as_float()
+                                .map(f64::from)
+                                .or_else(|_| o.as_i64().map(|i| i as f64))
+                                .ok()
+                        })
+                        .collect();
+                    if nums.len() == 6 {
+                        let m = [nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]];
+                        let top = stack.last_mut().unwrap();
+                        *top = mul(*top, m);
+                    }
+                }
+                "Do" => {
+                    let m = *stack.last().unwrap();
+                    let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)];
+                    let xs = corners.iter().map(|(x, y)| x * m[0] + y * m[2] + m[4]);
+                    let ys = corners.iter().map(|(x, y)| x * m[1] + y * m[3] + m[5]);
+                    let min_x = xs.clone().fold(f64::INFINITY, f64::min);
+                    let max_x = xs.fold(f64::NEG_INFINITY, f64::max);
+                    let min_y = ys.clone().fold(f64::INFINITY, f64::min);
+                    let max_y = ys.fold(f64::NEG_INFINITY, f64::max);
+                    found_bbox = Some((min_x, min_y, max_x, max_y));
+                }
+                _ => {}
+            }
+        }
+        let (min_x, min_y, max_x, max_y) =
+            found_bbox.expect("expected image Do operator on title page");
+        assert!(
+            min_x <= 0.5 && max_x >= page_w_pt - 0.5 && min_y <= 0.5 && max_y >= page_h_pt - 0.5,
+            "case ({asset}, {rot:?}, zoom={zoom}, ox={ox}, oy={oy}) failed to cover A5 trim ({page_w_pt:.1}x{page_h_pt:.1}pt): got bbox ({min_x:.1}, {min_y:.1})..({max_x:.1}, {max_y:.1})"
+        );
+        // Verify exact edge alignment when pinned to left (-1), right (+1), or bottom (+1) in PDF coords (y=0 bottom).
+        if (ox - (-1.0)).abs() < 1e-6 {
+            assert!(
+                min_x.abs() < 1.0,
+                "ox=-1 must pin left edge to x=0, got min_x={min_x:.2} for ({asset}, {rot:?})"
+            );
+        }
+        if (ox - 1.0).abs() < 1e-6 {
+            assert!(
+                (max_x - page_w_pt).abs() < 1.0,
+                "ox=+1 must pin right edge to page_w, got max_x={max_x:.2} vs {page_w_pt:.2} for ({asset}, {rot:?})"
+            );
+        }
+        if (oy - 1.0).abs() < 1e-6 {
+            assert!(
+                min_y.abs() < 1.0,
+                "oy=+1 must pin bottom edge to y=0, got min_y={min_y:.2} for ({asset}, {rot:?})"
+            );
+        }
+    }
+}
+
+#[test]
+fn long_plate_caption_expands_band_on_small_trim_and_warns_past_cap() {
+    use quire_core::model::PageArtworkFit;
+
+    let img_bytes = common::make_png(600, 600);
+    let mut assets = AssetStore::default();
+    assets.insert("plate.png", "image/png", img_bytes.clone());
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Plate Caption Test".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![
+                Block::Paragraph(vec![Inline::Text("Opening text.".into())]),
+                Block::Image {
+                    asset_id: AssetId("plate.png".into()),
+                    alt: "Plate".into(),
+                    caption: None,
+                },
+            ],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    assert!(session.ensure_custom_asset("leaf-div", "image/png", img_bytes));
+
+    // Leaf chapters have no divider page, so divider_page_assets rejects them consistently with divider_page_framings.
+    let leaf_err = session
+        .set_typography(
+            1,
+            TypographyPatch {
+                divider_page_assets: BTreeMap::from([(
+                    NodeId(1),
+                    Some(AssetId("leaf-div".into())),
+                )]),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(
+        leaf_err.to_string().contains("divider_page_assets[1]"),
+        "expected field-named error, got {leaf_err}"
+    );
+
+    // Switch to A6 trim (105x148 mm) with 16/12/14/16 margins.
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                trim_width_mm: Some(105.0),
+                trim_height_mm: Some(148.0),
+                margin_inner_mm: Some(16.0),
+                margin_outer_mm: Some(12.0),
+                margin_top_mm: Some(14.0),
+                margin_bottom_mm: Some(16.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let cap_500 =
+        "Descriptive archival plate legend explaining provenance and woodblock craft. ".repeat(6);
+    assert!(cap_500.chars().count() <= 500);
+    session
+        .configure_image(
+            AssetId("plate.png".into()),
+            ImageSpecPatch {
+                placement: Some(ImagePlacement::FullPagePlate),
+                plate_fit: Some(PageArtworkFit::Cover),
+                caption_override: Some(Some(cap_500.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let layout = session.get_volume_settings(1).unwrap().layout;
+    let ((_, h_500), ov_500) = quire_core::images::plate_frame_mm_with_caption(
+        &layout,
+        PageArtworkFit::Cover,
+        Some(&cap_500),
+    );
+    assert!(
+        h_500 < 98.0 && !ov_500,
+        "~460-char caption on A6 should shrink plate frame cleanly without overflow (h={h_500:.1}, ov={ov_500})"
+    );
+    let diag_500 = session.compile_and_inspect(1).unwrap();
+    assert!(
+        !diag_500
+            .warnings
+            .iter()
+            .any(|w| w.contains("plate caption")),
+        "caption fitting inside expanded band must not warn: {:?}",
+        diag_500.warnings
+    );
+
+    // On a miniature trim (85x115 mm), a max-length 500-char caption hits the 55% reserve cap
+    // and emits a clear compile warning instead of silently clipping.
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                trim_width_mm: Some(85.0),
+                trim_height_mm: Some(115.0),
+                margin_inner_mm: Some(12.0),
+                margin_outer_mm: Some(10.0),
+                margin_top_mm: Some(10.0),
+                margin_bottom_mm: Some(14.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mini_layout = session.get_volume_settings(1).unwrap().layout;
+    let (_, ov_mini) = quire_core::images::plate_frame_mm_with_caption(
+        &mini_layout,
+        PageArtworkFit::Cover,
+        Some(&cap_500),
+    );
+    assert!(ov_mini);
+    let diag_mini = session.compile_and_inspect(1).unwrap();
+    assert!(
+        diag_mini
+            .warnings
+            .iter()
+            .any(|w| w.contains("plate caption") && w.contains("plate.png")),
+        "overflowing miniature-trim caption must emit plate caption warning: {:?}",
+        diag_mini.warnings
     );
 }

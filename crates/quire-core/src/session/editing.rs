@@ -341,6 +341,7 @@ impl QuireSession {
                 ungroup_literary_node(work, container_id).map_err(SessionError::InvalidInput)?;
             for vol in &mut project.volumes {
                 vol.layout.divider_page_assets.remove(&container_id);
+                vol.layout.divider_page_framings.remove(&container_id);
             }
             self.compiled_cache.clear();
             Ok(restored)

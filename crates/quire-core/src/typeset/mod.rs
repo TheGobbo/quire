@@ -1030,9 +1030,8 @@ mod tests {
         assert!(!prepared.contains_key(&other));
 
         let src = generate_typst_source(&work, &book, &nodes, &prepared, &overrides);
-        let art = format!("#quire-full-page-art(\"{}\")", prepared[&plate].vpath);
         assert!(
-            src.contains(&art),
+            src.contains("#quire-full-page-art(") && src.contains(prepared[&plate].vpath.as_str()),
             "title page must print the artwork:\n{src}"
         );
         assert_eq!(

@@ -111,6 +111,54 @@ describe('studioStore helpers', () => {
     expect(isCaliperOnlyPatch({ paper_caliper_mm: 0.12, creep_mm: 1 })).toBe(false);
     expect(typographyNeedsStructureInspect({ trim_width_mm: 130 })).toBe(true);
     expect(typographyNeedsStructureInspect({ running_headers: false })).toBe(false);
+
+    // Full-page artwork framing merge & optimistic clear semantics.
+    const framingMerged = mergeTypographyPatch(
+      {
+        title_page_framing: { fit: 'cover', zoom: 1.5 },
+        divider_page_framings: { '10': null },
+      },
+      {
+        title_page_framing: { offset_x: -0.4 },
+        divider_page_framings: { '10': { rotation: 'deg90' } },
+      },
+    );
+    expect(framingMerged.title_page_framing).toEqual({ fit: 'cover', zoom: 1.5, offset_x: -0.4 });
+    expect(framingMerged.divider_page_framings?.['10']).toEqual({
+      fit: 'contain',
+      rotation: 'deg90',
+      zoom: 1,
+      offset_x: 0,
+      offset_y: 0,
+    });
+
+    const framed = applyOptimisticTypography(base, {
+      title_page_asset: 'cover',
+      title_page_framing: { fit: 'cover', rotation: 'deg90', zoom: 1.4, offset_x: 0.25 },
+      divider_page_assets: { '10': 'div-art' },
+      divider_page_framings: { '10': { fit: 'margins' } },
+    });
+    expect(framed.layout.title_page_framing).toEqual({
+      fit: 'cover',
+      rotation: 'deg90',
+      zoom: 1.4,
+      offset_x: 0.25,
+      offset_y: 0,
+    });
+    expect(framed.layout.divider_page_framings?.['10']?.fit).toBe('margins');
+
+    const cleared = applyOptimisticTypography(framed, {
+      title_page_asset: null,
+      divider_page_assets: { '10': null },
+    });
+    expect(cleared.layout.title_page_framing).toEqual({
+      fit: 'contain',
+      rotation: 'deg0',
+      zoom: 1,
+      offset_x: 0,
+      offset_y: 0,
+    });
+    expect(cleared.layout.divider_page_framings?.['10']).toBeUndefined();
   });
 
   it('derives empty capabilities when no structure is loaded', () => {

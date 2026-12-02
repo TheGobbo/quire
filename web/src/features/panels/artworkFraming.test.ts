@@ -1,0 +1,141 @@
+import { describe, expect, it } from 'vitest';
+import {
+  applyDragDeltaToOffsets,
+  computePreviewPlacement,
+  estimateCaptionLines,
+  plateFrameHeightMm,
+  rectoMarginRectPx,
+  stepRotation,
+} from './artworkFraming';
+
+describe('artworkFraming', () => {
+  it('steps clockwise and counter-clockwise through quarter turns', () => {
+    expect(stepRotation('deg0', 1)).toBe('deg90');
+    expect(stepRotation('deg90', 1)).toBe('deg180');
+    expect(stepRotation('deg270', 1)).toBe('deg0');
+    expect(stepRotation('deg0', -1)).toBe('deg270');
+  });
+
+  it('keeps cover placement gapless across all offsets and swaps dimensions on 90deg rotation', () => {
+    const cover0 = computePreviewPlacement({
+      srcW: 1200,
+      srcH: 600,
+      frameW: 148,
+      frameH: 210,
+      fit: 'cover',
+      rotation: 'deg0',
+      zoom: 0.5,
+      minZoom: 0.25,
+      offsetX: -1,
+      offsetY: 0,
+    });
+    expect(cover0.visH).toBeCloseTo(210, 4);
+    expect(cover0.visW).toBeCloseTo(420, 4);
+    expect(cover0.dx).toBeCloseTo(0, 4);
+    expect(cover0.canPanX).toBe(true);
+    expect(cover0.canPanY).toBe(false);
+
+    const cover90 = computePreviewPlacement({
+      srcW: 1200,
+      srcH: 600,
+      frameW: 148,
+      frameH: 210,
+      fit: 'cover',
+      rotation: 'deg90',
+      zoom: 1,
+      minZoom: 0.25,
+      offsetX: 0,
+      offsetY: 1,
+    });
+    expect(cover90.visW).toBeCloseTo(148, 4);
+    expect(cover90.visH).toBeCloseTo(296, 4);
+    expect(cover90.preW).toBeCloseTo(296, 4);
+    expect(cover90.preH).toBeCloseTo(148, 4);
+    expect(cover90.dy).toBeCloseTo(148 - 296 + (210 - 148), 4);
+    expect(cover90.canPanY).toBe(true);
+  });
+
+  it('tracks pointer drags 1:1 for both oversized cover crops and undersized emblems', () => {
+    // Cover overflow: panRangeX = 148 - 420 = -272; dragging right by +68px moves offset_x toward -1.
+    const coverDrag = applyDragDeltaToOffsets({
+      startOffsetX: 0,
+      startOffsetY: 0,
+      deltaPxX: 68,
+      deltaPxY: 0,
+      panRangeX: -272,
+      panRangeY: 0,
+    });
+    expect(coverDrag.offsetX).toBeCloseTo(-0.5, 2);
+
+    // Undersized emblem: panRangeX = 148 - 74 = +74; dragging right by +18.5px moves offset_x toward +1.
+    const smallDrag = applyDragDeltaToOffsets({
+      startOffsetX: 0,
+      startOffsetY: 0,
+      deltaPxX: 18.5,
+      deltaPxY: 0,
+      panRangeX: 74,
+      panRangeY: 136,
+    });
+    expect(smallDrag.offsetX).toBeCloseTo(0.5, 2);
+  });
+
+  it('computes LTR and RTL recto margin rectangles accurately', () => {
+    const ltr = rectoMarginRectPx(148, 210, {
+      trim_width_mm: 148,
+      trim_height_mm: 210,
+      margin_inner_mm: 20,
+      margin_outer_mm: 12,
+      margin_top_mm: 16,
+      margin_bottom_mm: 18,
+      page_direction: 'ltr',
+    });
+    expect(ltr.left).toBeCloseTo(20, 4);
+    expect(ltr.width).toBeCloseTo(116, 4);
+
+    const rtl = rectoMarginRectPx(148, 210, {
+      trim_width_mm: 148,
+      trim_height_mm: 210,
+      margin_inner_mm: 20,
+      margin_outer_mm: 12,
+      margin_top_mm: 16,
+      margin_bottom_mm: 18,
+      page_direction: 'rtl',
+    });
+    expect(rtl.left).toBeCloseTo(12, 4);
+    expect(rtl.width).toBeCloseTo(116, 4);
+  });
+
+  it('expands plate caption reserve on small trims while keeping short captions at baseline', () => {
+    const a5 = {
+      trim_width_mm: 148,
+      trim_height_mm: 210,
+      margin_inner_mm: 18,
+      margin_outer_mm: 14,
+      margin_top_mm: 16,
+      margin_bottom_mm: 18,
+      font_size_pt: 10.5,
+      leading_pt: 14.5,
+    };
+    expect(estimateCaptionLines('Short legend.', 116)).toBe(1);
+    expect(plateFrameHeightMm(a5, 'cover', 'Short legend.')).toBeCloseTo(178, 3);
+    expect(plateFrameHeightMm(a5, 'margins', 'Short legend.')).toBeCloseTo(176 * 0.86, 3);
+
+    const a6 = {
+      trim_width_mm: 105,
+      trim_height_mm: 148,
+      margin_inner_mm: 16,
+      margin_outer_mm: 12,
+      margin_top_mm: 14,
+      margin_bottom_mm: 16,
+      font_size_pt: 10.5,
+      leading_pt: 14.5,
+    };
+    const longCap =
+      'Descriptive archival plate legend explaining provenance, binding craft, and woodblock details. '.repeat(
+        6,
+      );
+    const hCover = plateFrameHeightMm(a6, 'cover', longCap);
+    expect(hCover).toBeLessThan(95);
+    expect(hCover).toBeGreaterThanOrEqual(148 * 0.45 - 0.1);
+  });
+});

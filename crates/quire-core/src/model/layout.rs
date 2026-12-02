@@ -284,6 +284,189 @@ pub enum ImagePlacement {
     Hidden,
 }
 
+/// Lossless quarter-turn clockwise rotation applied during typesetting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ImageRotation {
+    #[default]
+    Deg0,
+    Deg90,
+    Deg180,
+    Deg270,
+}
+
+impl ImageRotation {
+    /// Clockwise angle in degrees (`0`, `90`, `180`, or `270`).
+    pub const fn degrees(self) -> u16 {
+        match self {
+            Self::Deg0 => 0,
+            Self::Deg90 => 90,
+            Self::Deg180 => 180,
+            Self::Deg270 => 270,
+        }
+    }
+
+    /// True when the rotation swaps visual width and height (`90°` or `270°`).
+    pub const fn swaps_dimensions(self) -> bool {
+        matches!(self, Self::Deg90 | Self::Deg270)
+    }
+
+    pub const fn rotated_dims_u32(self, w: u32, h: u32) -> (u32, u32) {
+        if self.swaps_dimensions() {
+            (h, w)
+        } else {
+            (w, h)
+        }
+    }
+
+    pub const fn rotated_dims_f64(self, w: f64, h: f64) -> (f64, f64) {
+        if self.swaps_dimensions() {
+            (h, w)
+        } else {
+            (w, h)
+        }
+    }
+
+    pub const fn is_default(self) -> bool {
+        matches!(self, Self::Deg0)
+    }
+}
+
+/// Horizontal alignment of an inline illustration within the body text column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ImageAlignment {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+/// How full-page artwork or a full-page plate fits its page box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PageArtworkFit {
+    /// Entire image fits edge-to-edge within the full trim page without cropping.
+    #[default]
+    Contain,
+    /// Fills the entire trim page edge-to-edge, cropping overflow cleanly to the trim box.
+    Cover,
+    /// Entire image fits inside the book's typographic margins (gutter, outer, top, bottom).
+    Margins,
+}
+
+/// Framing and orientation for full-page custom artwork (title, divider, or end page).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct PageArtworkFraming {
+    #[serde(default)]
+    pub fit: PageArtworkFit,
+    #[serde(default)]
+    pub rotation: ImageRotation,
+    /// Scale multiplier (`0.25..=3.0`, default `1.0`). Under `cover` fit, values below `1.0`
+    /// clamp to `1.0` so the artwork always fills the page with no empty gaps.
+    #[serde(default = "default_one_f64")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.25, max = 3.0)))]
+    pub zoom: f64,
+    /// Horizontal focal position in `[-1.0, 1.0]` (`-1.0` = left, `0.0` = center, `1.0` = right).
+    #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = -1.0, max = 1.0)))]
+    pub offset_x: f64,
+    /// Vertical focal position in `[-1.0, 1.0]` (`-1.0` = top, `0.0` = center, `1.0` = bottom).
+    #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = -1.0, max = 1.0)))]
+    pub offset_y: f64,
+}
+
+impl Default for PageArtworkFraming {
+    fn default() -> Self {
+        Self {
+            fit: PageArtworkFit::Contain,
+            rotation: ImageRotation::Deg0,
+            zoom: 1.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+        }
+    }
+}
+
+/// Partial patch for `PageArtworkFraming` so updating one field preserves unrelated fields.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct PageArtworkFramingPatch {
+    pub fit: Option<PageArtworkFit>,
+    pub rotation: Option<ImageRotation>,
+    /// Scale multiplier (`0.25..=3.0`; default `1.0`).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.25, max = 3.0)))]
+    pub zoom: Option<f64>,
+    /// Horizontal focal position (`-1.0..=1.0`; `0.0` = center).
+    #[cfg_attr(feature = "schemars", schemars(range(min = -1.0, max = 1.0)))]
+    pub offset_x: Option<f64>,
+    /// Vertical focal position (`-1.0..=1.0`; `0.0` = center).
+    #[cfg_attr(feature = "schemars", schemars(range(min = -1.0, max = 1.0)))]
+    pub offset_y: Option<f64>,
+}
+
+impl PageArtworkFraming {
+    pub fn is_default(&self) -> bool {
+        self.fit == PageArtworkFit::Contain
+            && self.rotation == ImageRotation::Deg0
+            && (self.zoom - 1.0).abs() < 1e-9
+            && self.offset_x.abs() < 1e-9
+            && self.offset_y.abs() < 1e-9
+    }
+
+    pub fn apply_patch(&mut self, patch: PageArtworkFramingPatch) {
+        if let Some(v) = patch.fit {
+            self.fit = v;
+        }
+        if let Some(v) = patch.rotation {
+            self.rotation = v;
+        }
+        if let Some(v) = patch.zoom {
+            self.zoom = v;
+        }
+        if let Some(v) = patch.offset_x {
+            self.offset_x = v;
+        }
+        if let Some(v) = patch.offset_y {
+            self.offset_y = v;
+        }
+    }
+
+    pub fn validate(&self, prefix: &str) -> Result<(), String> {
+        if !self.zoom.is_finite() || !(0.25..=3.0).contains(&self.zoom) {
+            return Err(format!(
+                "{prefix}.zoom must be between 0.25 and 3.0 (got {})",
+                format_f64_compact(self.zoom)
+            ));
+        }
+        if !self.offset_x.is_finite() || !(-1.0..=1.0).contains(&self.offset_x) {
+            return Err(format!(
+                "{prefix}.offset_x must be between -1.0 and 1.0 (got {})",
+                format_f64_compact(self.offset_x)
+            ));
+        }
+        if !self.offset_y.is_finite() || !(-1.0..=1.0).contains(&self.offset_y) {
+            return Err(format!(
+                "{prefix}.offset_y must be between -1.0 and 1.0 (got {})",
+                format_f64_compact(self.offset_y)
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -314,6 +497,27 @@ pub struct ImageSpec {
     /// `None` prints the source caption, a blank string hides it, any other text replaces it.
     #[serde(default)]
     pub caption_override: Option<String>,
+    /// Quarter-turn clockwise rotation (`deg0`, `deg90`, `deg180`, `deg270`).
+    #[serde(default)]
+    pub rotation: ImageRotation,
+    /// Horizontal alignment in the text column for `Inline` placement (default `center`).
+    #[serde(default)]
+    pub alignment: ImageAlignment,
+    /// Page fit mode for `FullPagePlate` placement (default `margins`).
+    #[serde(default = "default_plate_fit")]
+    pub plate_fit: PageArtworkFit,
+    /// Crop zoom multiplier inside the image frame (`1.0..=3.0`, default `1.0`).
+    #[serde(default = "default_one_f64")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1.0, max = 3.0)))]
+    pub zoom: f64,
+    /// Horizontal focal position in `[-1.0, 1.0]` (`-1.0` = left, `0.0` = center, `1.0` = right).
+    #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = -1.0, max = 1.0)))]
+    pub offset_x: f64,
+    /// Vertical focal position in `[-1.0, 1.0]` (`-1.0` = top, `0.0` = center, `1.0` = bottom).
+    #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = -1.0, max = 1.0)))]
+    pub offset_y: f64,
 }
 
 fn default_one_f64() -> f64 {
@@ -322,6 +526,10 @@ fn default_one_f64() -> f64 {
 
 fn default_width_percent() -> f64 {
     85.0
+}
+
+fn default_plate_fit() -> PageArtworkFit {
+    PageArtworkFit::Margins
 }
 
 fn default_true() -> bool {
@@ -379,6 +587,21 @@ pub struct ImageSpecPatch {
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
     pub caption_override: Option<Option<String>>,
+    /// Quarter-turn clockwise rotation (`deg0`, `deg90`, `deg180`, `deg270`).
+    pub rotation: Option<ImageRotation>,
+    /// Horizontal alignment in the text column for `Inline` placement (`left`, `center`, `right`).
+    pub alignment: Option<ImageAlignment>,
+    /// Page fit mode for `FullPagePlate` placement (`margins`, `contain`, `cover`).
+    pub plate_fit: Option<PageArtworkFit>,
+    /// Crop zoom multiplier inside the image frame (`1.0..=3.0`; default `1.0`).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1.0, max = 3.0)))]
+    pub zoom: Option<f64>,
+    /// Horizontal focal position (`-1.0..=1.0`; `0.0` = center).
+    #[cfg_attr(feature = "schemars", schemars(range(min = -1.0, max = 1.0)))]
+    pub offset_x: Option<f64>,
+    /// Vertical focal position (`-1.0..=1.0`; `0.0` = center).
+    #[cfg_attr(feature = "schemars", schemars(range(min = -1.0, max = 1.0)))]
+    pub offset_y: Option<f64>,
 }
 
 impl ImageSpec {
@@ -414,6 +637,24 @@ impl ImageSpec {
         if let Some(v) = patch.caption_override {
             self.caption_override = v;
         }
+        if let Some(v) = patch.rotation {
+            self.rotation = v;
+        }
+        if let Some(v) = patch.alignment {
+            self.alignment = v;
+        }
+        if let Some(v) = patch.plate_fit {
+            self.plate_fit = v;
+        }
+        if let Some(v) = patch.zoom {
+            self.zoom = v;
+        }
+        if let Some(v) = patch.offset_x {
+            self.offset_x = v;
+        }
+        if let Some(v) = patch.offset_y {
+            self.offset_y = v;
+        }
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -435,6 +676,24 @@ impl ImageSpec {
                 format_f64_compact(self.brightness)
             ));
         }
+        if !self.zoom.is_finite() || !(1.0..=3.0).contains(&self.zoom) {
+            return Err(format!(
+                "image zoom must be between 1.0 and 3.0 (got {})",
+                format_f64_compact(self.zoom)
+            ));
+        }
+        if !self.offset_x.is_finite() || !(-1.0..=1.0).contains(&self.offset_x) {
+            return Err(format!(
+                "image offset_x must be between -1.0 and 1.0 (got {})",
+                format_f64_compact(self.offset_x)
+            ));
+        }
+        if !self.offset_y.is_finite() || !(-1.0..=1.0).contains(&self.offset_y) {
+            return Err(format!(
+                "image offset_y must be between -1.0 and 1.0 (got {})",
+                format_f64_compact(self.offset_y)
+            ));
+        }
         if let Some(ref cap) = self.caption_override {
             validate_text_field(cap, "caption_override", 500)?;
         }
@@ -452,6 +711,12 @@ impl Default for ImageSpec {
             width_percent: 85.0,
             cap_to_natural_size: true,
             caption_override: None,
+            rotation: ImageRotation::Deg0,
+            alignment: ImageAlignment::Center,
+            plate_fit: PageArtworkFit::Margins,
+            zoom: 1.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
         }
     }
 }
@@ -520,10 +785,17 @@ pub struct LayoutSpec {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub title_page_asset: Option<AssetId>,
+    /// Framing (fit, rotation, zoom, focal offset) for `title_page_asset`.
+    #[serde(default)]
+    pub title_page_framing: PageArtworkFraming,
     /// Optional external full-page artwork replacing specific Book/Part/Volume half-title divider pages.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(feature = "ts-rs", ts(type = "Record<string, AssetId>"))]
     pub divider_page_assets: BTreeMap<NodeId, AssetId>,
+    /// Framing overrides for specific divider page artworks.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts-rs", ts(type = "Record<string, PageArtworkFraming>"))]
+    pub divider_page_framings: BTreeMap<NodeId, PageArtworkFraming>,
     /// Append a closing / End-of-Volume page after the final chapter (default `false`).
     #[serde(default)]
     pub include_end_page: bool,
@@ -539,6 +811,9 @@ pub struct LayoutSpec {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub end_page_asset: Option<AssetId>,
+    /// Framing (fit, rotation, zoom, focal offset) for `end_page_asset`.
+    #[serde(default)]
+    pub end_page_framing: PageArtworkFraming,
     pub drop_cap: DropCapStyle,
     #[cfg_attr(feature = "ts-rs", ts(type = "Record<string, ChapterOverride>"))]
     pub chapter_overrides: BTreeMap<NodeId, ChapterOverride>,
@@ -694,6 +969,11 @@ impl LayoutSpec {
                 }
             }
         }
+        self.title_page_framing.validate("title_page_framing")?;
+        self.end_page_framing.validate("end_page_framing")?;
+        for (nid, framing) in &self.divider_page_framings {
+            framing.validate(&format!("divider_page_framings[{}]", nid.0))?;
+        }
         match &self.drop_cap {
             DropCapStyle::None => {}
             DropCapStyle::Typographic {
@@ -802,11 +1082,14 @@ impl Default for LayoutSpec {
             scene_break_asset: None,
             scene_break_height_mm: default_scene_break_height_mm(),
             title_page_asset: None,
+            title_page_framing: PageArtworkFraming::default(),
             divider_page_assets: BTreeMap::new(),
+            divider_page_framings: BTreeMap::new(),
             include_end_page: false,
             end_page_title: None,
             end_page_subtitle: None,
             end_page_asset: None,
+            end_page_framing: PageArtworkFraming::default(),
             drop_cap: DropCapStyle::None,
             chapter_overrides: BTreeMap::new(),
             keep_with_next_blocks: BTreeMap::new(),

@@ -2,13 +2,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::images::{
-    effective_inline_box_mm, image_mime_to_ext, prepare_image_for_print, validate_image_bytes,
+    FramedImageGeometry, compute_framed_geometry, effective_inline_box_f64, image_mime_to_ext,
+    page_artwork_frame_mm, plate_frame_mm_with_caption, prepare_image_for_print,
+    validate_image_intrinsic_dims,
 };
 use crate::model::{
     AssetId, AssetStore, Block, Caption, ChapterHeadingStyle, ChapterStart, DropCapStyle,
-    ImagePlacement, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, PageDirection,
-    PageNumberPosition, PhysicalBook, TextDirection, TocStyle, Work, image_source_caption,
-    primary_lang_subtag,
+    ImageAlignment, ImagePlacement, ImageRotation, ImageSpec, Inline, LayoutSpec, LiteraryNode,
+    NodeId, PageArtworkFit, PageArtworkFraming, PageDirection, PageNumberPosition, PhysicalBook,
+    TextDirection, TocStyle, Work, image_source_caption, primary_lang_subtag,
 };
 
 use super::fonts::{
@@ -21,6 +23,91 @@ pub struct PreparedAsset {
     pub vpath: String,
     pub width_px: Option<u32>,
     pub height_px: Option<u32>,
+    /// Intrinsic aspect dimensions (pixels for raster, viewBox units for SVG).
+    pub intrinsic_size: Option<(f64, f64)>,
+}
+
+impl PreparedAsset {
+    pub fn aspect_dims(&self) -> Option<(f64, f64)> {
+        self.intrinsic_size.or_else(|| {
+            self.width_px
+                .zip(self.height_px)
+                .map(|(w, h)| (f64::from(w), f64::from(h)))
+        })
+    }
+}
+
+fn format_framed_image_box(vpath: &str, geom: FramedImageGeometry) -> String {
+    let escaped = escape_typst_string(vpath);
+    let img = format!(
+        "#box(width: {:.3}mm, height: {:.3}mm)[#image(\"{escaped}\", width: {:.3}mm, height: {:.3}mm, fit: \"contain\")]",
+        geom.pre_rot_w_mm, geom.pre_rot_h_mm, geom.pre_rot_w_mm, geom.pre_rot_h_mm,
+    );
+    // Rotate with `origin: top + left, reflow: false` so Typst applies a pure rotation around
+    // `(0, 0)` without measuring/clamping overflowing boxes against the clipped frame's region.
+    let (place_dx, place_dy, rotated) = match geom.rotation {
+        ImageRotation::Deg0 => (geom.dx_mm, geom.dy_mm, img),
+        ImageRotation::Deg90 => (
+            geom.dx_mm + geom.vis_w_mm,
+            geom.dy_mm,
+            format!("#rotate(90deg, origin: top + left, reflow: false)[{img}]"),
+        ),
+        ImageRotation::Deg180 => (
+            geom.dx_mm + geom.vis_w_mm,
+            geom.dy_mm + geom.vis_h_mm,
+            format!("#rotate(180deg, origin: top + left, reflow: false)[{img}]"),
+        ),
+        ImageRotation::Deg270 => (
+            geom.dx_mm,
+            geom.dy_mm + geom.vis_h_mm,
+            format!("#rotate(270deg, origin: top + left, reflow: false)[{img}]"),
+        ),
+    };
+    format!(
+        "#box(width: {:.3}mm, height: {:.3}mm, clip: true)[#place(top + left, dx: {place_dx:.3}mm, dy: {place_dy:.3}mm)[{rotated}]]",
+        geom.frame_w_mm, geom.frame_h_mm,
+    )
+}
+
+fn format_page_art_content(
+    pa: &PreparedAsset,
+    layout: &LayoutSpec,
+    framing: &PageArtworkFraming,
+) -> (String, bool) {
+    let (frame_w, frame_h) = page_artwork_frame_mm(layout, framing.fit);
+    let bleed = framing.fit != PageArtworkFit::Margins;
+    if let Some((src_w, src_h)) = pa.aspect_dims() {
+        let geom = compute_framed_geometry(
+            src_w,
+            src_h,
+            frame_w,
+            frame_h,
+            framing.fit,
+            framing.rotation,
+            framing.zoom,
+            0.25,
+            framing.offset_x,
+            framing.offset_y,
+        );
+        (format_framed_image_box(&pa.vpath, geom), bleed)
+    } else {
+        let fit_str = match framing.fit {
+            PageArtworkFit::Cover => "cover",
+            PageArtworkFit::Contain | PageArtworkFit::Margins => "contain",
+        };
+        let escaped = escape_typst_string(&pa.vpath);
+        let img = format!("#image(\"{escaped}\", width: 100%, height: 100%, fit: \"{fit_str}\")");
+        let rotated = match framing.rotation.degrees() {
+            0 => img,
+            deg => format!("#rotate({deg}deg, reflow: true)[{img}]"),
+        };
+        (
+            format!(
+                "#box(width: {frame_w:.3}mm, height: {frame_h:.3}mm, clip: true)[#align(center + horizon)[{rotated}]]"
+            ),
+            bleed,
+        )
+    }
 }
 
 type PreparedAssetsBundle = (
@@ -57,7 +144,7 @@ pub(super) fn prepare_virtual_assets(
             if spec.placement == ImagePlacement::Hidden && !page_artwork.contains(id) {
                 continue;
             }
-            let dims = match validate_image_bytes(&asset.mime, &asset.bytes) {
+            let dims = match validate_image_intrinsic_dims(&asset.mime, &asset.bytes) {
                 Ok(d) => d,
                 Err(reason) => {
                     bad_assets.insert(id.clone(), reason);
@@ -68,12 +155,14 @@ pub(super) fn prepare_virtual_assets(
             let ext = image_mime_to_ext(&mime);
             seq += 1;
             let vpath = format!("/assets/a{seq:04}.{ext}");
+            let raster_px = dims.raster_px();
             prepared.insert(
                 id.clone(),
                 PreparedAsset {
                     vpath: vpath.clone(),
-                    width_px: dims.map(|(w, _)| w),
-                    height_px: dims.map(|(_, h)| h),
+                    width_px: raster_px.map(|(w, _)| w),
+                    height_px: raster_px.map(|(_, h)| h),
+                    intrinsic_size: Some(dims.aspect_dims()),
                 },
             );
             virtual_files.insert(vpath, bytes);
@@ -379,15 +468,17 @@ pub(super) fn generate_typst_source_with_options(
   }}
 }})
 
-// Full-page custom artwork helper (centers image edge-to-edge on trim box without overflowing).
-#let quire-full-page-art(path, extra: none) = block(width: 100%, height: 100%, breakable: false)[
+// Full-page custom artwork helper (bleed places on trim box; margins places inside page margins).
+#let quire-full-page-art(content, bleed: true, extra: none) = block(width: 100%, height: 100%, breakable: false)[
   #if extra != none {{ place(top + left)[#extra] }}
-  #context {{
-    let even = calc.even(here().page())
-    let left-m = if {rtl_pages} {{ if even {{ {mi}mm }} else {{ {mo}mm }} }} else {{ if even {{ {mo}mm }} else {{ {mi}mm }} }}
-    place(top + left, dx: -left-m, dy: -{mt}mm, box(width: {w}mm, height: {h}mm)[
-      #align(center + horizon)[#image(path, width: 100%, height: 100%, fit: "contain")]
-    ])
+  #if bleed {{
+    context {{
+      let even = calc.even(here().page())
+      let left-m = if {rtl_pages} {{ if even {{ {mi}mm }} else {{ {mo}mm }} }} else {{ if even {{ {mo}mm }} else {{ {mi}mm }} }}
+      place(top + left, dx: -left-m, dy: -{mt}mm, content)
+    }}
+  }} else {{
+    place(top + left, content)
   }}
 ]
 "#,
@@ -420,10 +511,10 @@ pub(super) fn generate_typst_source_with_options(
         if let Some(ref tp_id) = l.title_page_asset
             && let Some(pa) = prepared_assets.get(tp_id)
         {
+            let (content, bleed) = format_page_art_content(pa, l, &l.title_page_framing);
             let _ = writeln!(
                 out,
-                "#metadata(true) <quire-plate>\n#metadata((kind: \"title-page\")) <quire-marker>\n#quire-full-page-art(\"{}\")\n",
-                escape_typst_string(&pa.vpath),
+                "#metadata(true) <quire-plate>\n#metadata((kind: \"title-page\")) <quire-marker>\n#quire-full-page-art([{content}], bleed: {bleed})\n",
             );
         } else {
             let _ = writeln!(
@@ -594,10 +685,15 @@ pub(super) fn emit_divider_page(
     if let Some(aid) = layout.divider_page_assets.get(&node_id)
         && let Some(pa) = prepared_assets.get(aid)
     {
+        let default_framing = PageArtworkFraming::default();
+        let framing = layout
+            .divider_page_framings
+            .get(&node_id)
+            .unwrap_or(&default_framing);
+        let (content, bleed) = format_page_art_content(pa, layout, framing);
         let _ = writeln!(
             out,
-            "#quire-full-page-art(\"{}\", extra: hide[#heading(level: {heading_lvl}, outlined: true)[{}] <quire-part-heading-hidden>])\n",
-            escape_typst_string(&pa.vpath),
+            "#quire-full-page-art([{content}], bleed: {bleed}, extra: hide[#heading(level: {heading_lvl}, outlined: true)[{}] <quire-part-heading-hidden>])\n",
             escape_typst_markup(title),
         );
     } else {
@@ -629,11 +725,9 @@ fn emit_end_page(
     if let Some(ref aid) = book.layout.end_page_asset
         && let Some(pa) = prepared_assets.get(aid)
     {
-        let _ = writeln!(
-            out,
-            "#quire-full-page-art(\"{}\")\n",
-            escape_typst_string(&pa.vpath),
-        );
+        let (content, bleed) =
+            format_page_art_content(pa, &book.layout, &book.layout.end_page_framing);
+        let _ = writeln!(out, "#quire-full-page-art([{content}], bleed: {bleed})\n",);
     } else {
         let sub_markup = end_sub
             .as_deref()
@@ -1406,6 +1500,9 @@ fn emit_image_block(
         (layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm).max(20.0);
 
     // Captions print as plain italic text, without Typst injecting a "Figure N:" prefix.
+    let caption_plain: Option<String> = caption
+        .map(|c| c.plain_text())
+        .filter(|c| !c.trim().is_empty());
     let caption_markup: Option<String> = match caption {
         Some(Caption::Text(c)) => Some(escape_leading_numbered_list(&escape_typst_markup(c))),
         Some(Caption::Paired(inlines)) => {
@@ -1420,47 +1517,141 @@ fn emit_image_block(
     if let Some(pa) = prepared_assets.get(asset_id) {
         match spec.placement {
             ImagePlacement::Inline => {
-                let (target_w_mm, target_h_mm) = effective_inline_box_mm(
-                    pa.width_px,
-                    pa.height_px,
+                let (target_w_mm, target_h_mm) = effective_inline_box_f64(
+                    pa.aspect_dims(),
+                    pa.width_px.zip(pa.height_px),
                     body_w_mm,
                     body_h_mm,
                     spec,
                     caption_markup.is_some(),
                 );
-                let h_expr = target_h_mm
-                    .map(|h| format!("{h:.2}mm"))
-                    .unwrap_or_else(|| "auto".to_string());
-                let _ = writeln!(
-                    out,
-                    "#block(breakable: false, sticky: {sticky}, width: 100%, above: 3mm, below: 3mm)[#align(center)[\n  #box(height: auto)[#image(\"{}\", width: {:.2}mm, height: {h_expr}, fit: \"contain\")]",
-                    escape_typst_string(&pa.vpath),
-                    target_w_mm
-                );
-                if let Some(cap) = caption_markup {
+                let align_str = match spec.alignment {
+                    ImageAlignment::Left => "left",
+                    ImageAlignment::Center => "center",
+                    ImageAlignment::Right => "right",
+                };
+                let is_framed =
+                    spec.rotation != ImageRotation::Deg0 || (spec.zoom - 1.0).abs() > 1e-4;
+                let img_markup = if is_framed
+                    && let Some((src_w, src_h)) = pa.aspect_dims()
+                    && let Some(h_mm) = target_h_mm
+                {
+                    let geom = compute_framed_geometry(
+                        src_w,
+                        src_h,
+                        target_w_mm,
+                        h_mm,
+                        PageArtworkFit::Contain,
+                        spec.rotation,
+                        spec.zoom,
+                        1.0,
+                        spec.offset_x,
+                        spec.offset_y,
+                    );
+                    format_framed_image_box(&pa.vpath, geom)
+                } else {
+                    let h_expr = target_h_mm
+                        .map(|h| format!("{h:.2}mm"))
+                        .unwrap_or_else(|| "auto".to_string());
+                    let inner = format!(
+                        "#image(\"{}\", width: {:.2}mm, height: {h_expr}, fit: \"contain\")",
+                        escape_typst_string(&pa.vpath),
+                        target_w_mm
+                    );
+                    let rotated = match spec.rotation.degrees() {
+                        0 => inner,
+                        deg => format!("#rotate({deg}deg, reflow: true)[{inner}]"),
+                    };
+                    format!("#box(height: auto)[{rotated}]")
+                };
+
+                if spec.alignment == ImageAlignment::Center {
                     let _ = writeln!(
                         out,
-                        "  #v(1.8mm)\n  #set par(first-line-indent: 0pt, justify: false)\n  #text(size: 8.5pt, style: \"italic\")[{cap}]"
+                        "#block(breakable: false, sticky: {sticky}, width: 100%, above: 3mm, below: 3mm)[#align(center)[\n  {img_markup}",
                     );
+                    if let Some(cap) = caption_markup {
+                        let _ = writeln!(
+                            out,
+                            "  #v(1.8mm)\n  #set par(first-line-indent: 0pt, justify: false)\n  #text(size: 8.5pt, style: \"italic\")[{cap}]"
+                        );
+                    }
+                    out.push_str("]]\n\n");
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "#block(breakable: false, sticky: {sticky}, width: 100%, above: 3mm, below: 3mm)[#align({align_str})[#box(width: {target_w_mm:.2}mm)[#align(center)[\n  {img_markup}",
+                    );
+                    if let Some(cap) = caption_markup {
+                        let _ = writeln!(
+                            out,
+                            "  #v(1.8mm)\n  #set par(first-line-indent: 0pt, justify: false)\n  #text(size: 8.5pt, style: \"italic\")[{cap}]"
+                        );
+                    }
+                    out.push_str("]]]]\n\n");
                 }
-                out.push_str("]]\n\n");
             }
             ImagePlacement::FullPagePlate => {
                 out.push_str("#pagebreak(weak: true)\n");
                 out.push_str("#metadata(true) <quire-plate>\n");
-                let cap_snippet = caption_markup
-                    .map(|c| {
-                        format!(
-                            "\n  #v(2.5mm)\n  #set par(first-line-indent: 0pt, justify: false)\n  #text(size: 8.5pt, style: \"italic\")[{c}]"
-                        )
-                    })
-                    .unwrap_or_default();
-                let img_h = if cap_snippet.is_empty() { "94%" } else { "86%" };
-                let _ = writeln!(
-                    out,
-                    "#align(center + horizon)[#block(breakable: false)[#image(\"{}\", width: 100%, height: {img_h}, fit: \"contain\"){cap_snippet}]]\n#pagebreak(weak: true)\n",
-                    escape_typst_string(&pa.vpath),
-                );
+                let ((frame_w, frame_h), _) =
+                    plate_frame_mm_with_caption(layout, spec.plate_fit, caption_plain.as_deref());
+                let framed = if let Some((src_w, src_h)) = pa.aspect_dims() {
+                    let geom = compute_framed_geometry(
+                        src_w,
+                        src_h,
+                        frame_w,
+                        frame_h,
+                        spec.plate_fit,
+                        spec.rotation,
+                        spec.zoom,
+                        1.0,
+                        spec.offset_x,
+                        spec.offset_y,
+                    );
+                    format_framed_image_box(&pa.vpath, geom)
+                } else {
+                    let fit_str = match spec.plate_fit {
+                        PageArtworkFit::Cover => "cover",
+                        PageArtworkFit::Contain | PageArtworkFit::Margins => "contain",
+                    };
+                    let inner = format!(
+                        "#image(\"{}\", width: 100%, height: 100%, fit: \"{fit_str}\")",
+                        escape_typst_string(&pa.vpath),
+                    );
+                    let rotated = match spec.rotation.degrees() {
+                        0 => inner,
+                        deg => format!("#rotate({deg}deg, reflow: true)[{inner}]"),
+                    };
+                    format!(
+                        "#box(width: {frame_w:.3}mm, height: {frame_h:.3}mm, clip: true)[#align(center + horizon)[{rotated}]]"
+                    )
+                };
+
+                if spec.plate_fit == PageArtworkFit::Margins {
+                    let cap_snippet = caption_markup
+                        .map(|c| {
+                            format!(
+                                "\n  #v(2.5mm)\n  #set par(first-line-indent: 0pt, justify: false)\n  #text(size: 8.5pt, style: \"italic\")[{c}]"
+                            )
+                        })
+                        .unwrap_or_default();
+                    let _ = writeln!(
+                        out,
+                        "#align(center + horizon)[#block(breakable: false)[{framed}{cap_snippet}]]\n#pagebreak(weak: true)\n",
+                    );
+                } else if let Some(cap) = caption_markup {
+                    let caption_dy_mm = frame_h - layout.margin_top_mm + 2.5;
+                    let _ = writeln!(
+                        out,
+                        "#quire-full-page-art([{framed}], bleed: true, extra: place(top + left, dy: {caption_dy_mm:.3}mm)[#block(width: {body_w_mm:.3}mm, breakable: false)[#align(center)[#set par(first-line-indent: 0pt, justify: false)\n#text(size: 8.5pt, style: \"italic\")[{cap}]]]])\n#pagebreak(weak: true)\n",
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "#quire-full-page-art([{framed}], bleed: true)\n#pagebreak(weak: true)\n",
+                    );
+                }
             }
             ImagePlacement::Hidden => {}
         }

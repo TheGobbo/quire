@@ -587,13 +587,27 @@ describe('createStudioStore (Zustand)', () => {
       structured_warnings: [],
     };
 
-    // Replacing artwork in use invalidates the compile in the core.
+    // First upload of a new asset ID reports Registered (not Replaced), and invalidates the compile.
     store.setState({ diagnostics: compiledDiagnostics, compileState: 'ready' });
     settings = { ...makeTestVolumeSettings(), artwork_diagnostics: [lowTitle] };
     await store.getState().registerCraftAsset('pages', 'page-lowres', makeFile('p.png', [1]));
     expect(store.getState().volumeSettings?.artwork_diagnostics).toEqual([lowTitle]);
     expect(store.getState().diagnostics).toBeNull();
     expect(store.getState().compileState).toBe('idle');
+    expect(store.getState().toasts.at(-1)?.message).toContain('Registered');
+
+    // Re-uploading an already-registered asset ID reports Replaced.
+    store.setState({
+      localAssets: {
+        fonts: [],
+        loaded_font_families: [],
+        initials: [],
+        ornaments: [],
+        pages: ['page-lowres'],
+      },
+    });
+    await store.getState().registerCraftAsset('pages', 'page-lowres', makeFile('p2.png', [2]));
+    expect(store.getState().toasts.at(-1)?.message).toContain('Replaced');
 
     // Before a compile, export preflight counts the artwork warning.
     store.getState().requestExportPdf('reading');

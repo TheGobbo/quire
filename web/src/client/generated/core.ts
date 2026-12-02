@@ -35,6 +35,41 @@ export type ChapterOverride = { leading_delta_pt: number, tracking_em: number, d
 
 export type ImagePlacement = "inline" | "full_page_plate" | "hidden";
 
+export type ImageRotation = "deg0" | "deg90" | "deg180" | "deg270";
+
+export type ImageAlignment = "left" | "center" | "right";
+
+export type PageArtworkFit = "contain" | "cover" | "margins";
+
+export type PageArtworkFraming = { fit: PageArtworkFit, rotation: ImageRotation, 
+/**
+ * Scale multiplier (`0.25..=3.0`, default `1.0`). Under `cover` fit, values below `1.0`
+ * clamp to `1.0` so the artwork always fills the page with no empty gaps.
+ */
+zoom: number, 
+/**
+ * Horizontal focal position in `[-1.0, 1.0]` (`-1.0` = left, `0.0` = center, `1.0` = right).
+ */
+offset_x: number, 
+/**
+ * Vertical focal position in `[-1.0, 1.0]` (`-1.0` = top, `0.0` = center, `1.0` = bottom).
+ */
+offset_y: number, };
+
+export type PageArtworkFramingPatch = { fit?: PageArtworkFit, rotation?: ImageRotation, 
+/**
+ * Scale multiplier (`0.25..=3.0`; default `1.0`).
+ */
+zoom?: number, 
+/**
+ * Horizontal focal position (`-1.0..=1.0`; `0.0` = center).
+ */
+offset_x?: number, 
+/**
+ * Vertical focal position (`-1.0..=1.0`; `0.0` = center).
+ */
+offset_y?: number, };
+
 export type ImageSpec = { placement: ImagePlacement, 
 /**
  * Convert to 8-bit grayscale for crisp B&W laser printing.
@@ -61,7 +96,31 @@ cap_to_natural_size: boolean,
 /**
  * `None` prints the source caption, a blank string hides it, any other text replaces it.
  */
-caption_override: string | null, };
+caption_override: string | null, 
+/**
+ * Quarter-turn clockwise rotation (`deg0`, `deg90`, `deg180`, `deg270`).
+ */
+rotation: ImageRotation, 
+/**
+ * Horizontal alignment in the text column for `Inline` placement (default `center`).
+ */
+alignment: ImageAlignment, 
+/**
+ * Page fit mode for `FullPagePlate` placement (default `margins`).
+ */
+plate_fit: PageArtworkFit, 
+/**
+ * Crop zoom multiplier inside the image frame (`1.0..=3.0`, default `1.0`).
+ */
+zoom: number, 
+/**
+ * Horizontal focal position in `[-1.0, 1.0]` (`-1.0` = left, `0.0` = center, `1.0` = right).
+ */
+offset_x: number, 
+/**
+ * Vertical focal position in `[-1.0, 1.0]` (`-1.0` = top, `0.0` = center, `1.0` = bottom).
+ */
+offset_y: number, };
 
 export type ImageSpecPatch = { placement?: ImagePlacement, grayscale?: boolean, 
 /**
@@ -85,7 +144,31 @@ cap_to_natural_size?: boolean,
 /**
  * Printed caption: `null` restores the source caption, `""` hides it, other text replaces it.
  */
-caption_override?: string | null, };
+caption_override?: string | null, 
+/**
+ * Quarter-turn clockwise rotation (`deg0`, `deg90`, `deg180`, `deg270`).
+ */
+rotation?: ImageRotation, 
+/**
+ * Horizontal alignment in the text column for `Inline` placement (`left`, `center`, `right`).
+ */
+alignment?: ImageAlignment, 
+/**
+ * Page fit mode for `FullPagePlate` placement (`margins`, `contain`, `cover`).
+ */
+plate_fit?: PageArtworkFit, 
+/**
+ * Crop zoom multiplier inside the image frame (`1.0..=3.0`; default `1.0`).
+ */
+zoom?: number, 
+/**
+ * Horizontal focal position (`-1.0..=1.0`; `0.0` = center).
+ */
+offset_x?: number, 
+/**
+ * Vertical focal position (`-1.0..=1.0`; `0.0` = center).
+ */
+offset_y?: number, };
 
 export type LayoutSpec = { trim_width_mm: number, trim_height_mm: number, margin_inner_mm: number, margin_outer_mm: number, margin_top_mm: number, margin_bottom_mm: number, font_family: string, font_size_pt: number, leading_pt: number, indent_em: number, text_direction: TextDirection, page_direction: PageDirection, chapter_start: ChapterStart, chapter_break_space_mm: number, chapter_top_space_mm: number, chapter_heading_style: ChapterHeadingStyle, include_title_page: boolean, justify: boolean, hyphenate: boolean, widow_orphan_control: boolean, running_headers: boolean, 
 /**
@@ -105,9 +188,17 @@ scene_break_height_mm: number,
  */
 title_page_asset?: AssetId | null, 
 /**
+ * Framing (fit, rotation, zoom, focal offset) for `title_page_asset`.
+ */
+title_page_framing: PageArtworkFraming, 
+/**
  * Optional external full-page artwork replacing specific Book/Part/Volume half-title divider pages.
  */
 divider_page_assets?: Record<string, AssetId>, 
+/**
+ * Framing overrides for specific divider page artworks.
+ */
+divider_page_framings?: Record<string, PageArtworkFraming>, 
 /**
  * Append a closing / End-of-Volume page after the final chapter (default `false`).
  */
@@ -123,7 +214,11 @@ end_page_subtitle?: string | null,
 /**
  * Optional external full-page artwork replacing the typographic End-of-Volume page.
  */
-end_page_asset?: AssetId | null, drop_cap: DropCapStyle, chapter_overrides: Record<string, ChapterOverride>, 
+end_page_asset?: AssetId | null, 
+/**
+ * Framing (fit, rotation, zoom, focal offset) for `end_page_asset`.
+ */
+end_page_framing: PageArtworkFraming, drop_cap: DropCapStyle, chapter_overrides: Record<string, ChapterOverride>, 
 /**
  * Per-block indices wrapped in Typst `block(sticky: true)` to keep a paragraph, heading,
  * or scene break attached to the following block (manual widow/orphan fine-tuning).
@@ -453,7 +548,7 @@ node_id?: NodeId | null,
 /**
  * Reading-order literary node IDs where this book illustration is referenced.
  */
-used_in_node_ids?: Array<NodeId>, asset_id: AssetId, mime: string, size_bytes: number, width_px?: number | null, height_px?: number | null, placement: ImagePlacement, grayscale: boolean, contrast: number, brightness: number, width_percent: number, cap_to_natural_size: boolean, caption_override?: string | null, 
+used_in_node_ids?: Array<NodeId>, asset_id: AssetId, mime: string, size_bytes: number, width_px?: number | null, height_px?: number | null, placement: ImagePlacement, grayscale: boolean, contrast: number, brightness: number, width_percent: number, cap_to_natural_size: boolean, rotation: ImageRotation, alignment: ImageAlignment, plate_fit: PageArtworkFit, zoom: number, offset_x: number, offset_y: number, caption_override?: string | null, 
 /**
  * The caption the image carries from its source: its own caption, else a paired
  * figure-caption paragraph. `caption_override` replaces or hides it in print.
@@ -544,13 +639,25 @@ title?: string, subtitle?: string | null, author_line?: string | null,
  */
 title_page_asset?: AssetId | null, 
 /**
+ * Partial framing patch (`fit`, `rotation`, `zoom`, `offset_x`, `offset_y`) for `title_page_asset`.
+ */
+title_page_framing?: PageArtworkFramingPatch, 
+/**
  * Map of container `NodeId` -> full-page custom divider artwork (`null` clears that divider).
  */
 divider_page_assets?: Record<string, AssetId | null>, 
 /**
+ * Map of container `NodeId` -> partial framing patch (`null` resets that divider's framing).
+ */
+divider_page_framings?: Record<string, PageArtworkFramingPatch | null>, 
+/**
  * Toggle optional End-of-Volume / Colophon closing page.
  */
-include_end_page?: boolean, end_page_title?: string | null, end_page_subtitle?: string | null, end_page_asset?: AssetId | null, drop_cap?: DropCapStyle, 
+include_end_page?: boolean, end_page_title?: string | null, end_page_subtitle?: string | null, end_page_asset?: AssetId | null, 
+/**
+ * Partial framing patch (`fit`, `rotation`, `zoom`, `offset_x`, `offset_y`) for `end_page_asset`.
+ */
+end_page_framing?: PageArtworkFramingPatch, drop_cap?: DropCapStyle, 
 /**
  * Clears all existing `chapter_overrides` before applying any new entries below.
  */
