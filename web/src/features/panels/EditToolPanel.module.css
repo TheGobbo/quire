@@ -162,7 +162,7 @@
 
   .rightPanelControls {
     flex: 0 1 auto;
-    padding: 4px 10px;
+    padding: 5px 10px;
     gap: 4px;
     max-height: 36%;
     overflow-y: auto;
@@ -216,7 +216,7 @@
 }
 
 .editGroupToggle:focus-visible {
-  outline: 2px solid var(--q-accent);
+  outline: 2px solid var(--q-border-focus);
   outline-offset: -2px;
 }
 

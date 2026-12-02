@@ -193,7 +193,7 @@
 
 .bookFolderChevron:focus-visible,
 .bookFolderSelect:focus-visible {
-  outline: 2px solid var(--q-accent);
+  outline: 2px solid var(--q-border-focus);
   outline-offset: -2px;
 }
 

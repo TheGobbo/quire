@@ -175,3 +175,7 @@
   opacity: 0;
   cursor: pointer;
 }
+
+.customInput:focus-visible {
+  outline: none;
+}

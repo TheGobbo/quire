@@ -76,6 +76,13 @@
   background: var(--q-accent-fill-hover);
   border-color: var(--q-accent-fill-hover);
 }
+/* Filled accent/danger surfaces match --q-border-focus in light mode; inset light ink keeps >= 4.5:1 contrast. */
+.btn-primary:focus-visible,
+.btn-ribbon.btn-primary:focus-visible,
+.btn-danger:hover:not(:disabled):not([aria-disabled='true']):focus-visible {
+  outline: 2px solid var(--q-ink-on-accent);
+  outline-offset: -3px;
+}
 
 .btn-secondary {
   background: var(--q-bg-surface);
@@ -447,6 +454,10 @@
   padding: 4px;
 }
 
+.selectContent:focus-visible {
+  outline: none;
+}
+
 .selectItem {
   display: flex;
   align-items: center;
@@ -597,6 +608,19 @@
   border-color: var(--q-accent-fill);
 }
 
+/* Tiny filled toggles keep an outward ring so it never covers the thumb or checkmark.
+   scroll-margin-block keeps that 4px ring clear of scrollport edges on keyboard Tab. */
+.switchRoot,
+.checkboxRoot {
+  scroll-margin-block: 8px;
+}
+
+.switchRoot:focus-visible,
+.checkboxRoot:focus-visible {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: 2px;
+}
+
 /* Slider */
 .sliderRoot {
   display: inline-flex;
@@ -648,6 +672,7 @@
   border: 2px solid var(--q-accent);
   box-shadow: var(--q-shadow-sm);
   cursor: grab;
+  scroll-margin-block: 8px;
 }
 
 .sliderThumb[data-dragging] {
@@ -656,8 +681,12 @@
 
 .sliderThumb:focus-visible,
 .sliderThumb:has(:focus-visible) {
-  box-shadow: 0 0 0 3px var(--q-accent-subtle);
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: 2px;
   border-color: var(--q-border-focus);
+}
+
+.sliderThumb :focus-visible {
   outline: none;
 }
 
@@ -854,6 +883,10 @@
   min-height: 0;
 }
 
+.tabsPanel:focus-visible {
+  outline: none;
+}
+
 /* Hide inert outgoing tab panels immediately so flex rows (e.g. ribbon) never split width during exit frames. */
 .tabsPanel[data-ending-style] {
   display: none;
@@ -893,6 +926,10 @@
   align-items: stretch;
   flex: 1 1 auto;
   min-width: 0;
+  /* Reclaim 4px of .toolbar's top padding into the track clip box without shifting group geometry,
+     so the top row's outward switch focus ring never clips against overflow-y: hidden. */
+  margin-block-start: -4px;
+  padding-block-start: 4px;
   overflow-x: auto;
   overflow-y: hidden;
   scroll-padding-inline: 24px;
@@ -1120,6 +1157,11 @@
   overflow: clip;
 }
 
+.dialogContent:focus-visible,
+.lightboxContent:focus-visible {
+  outline: none;
+}
+
 .dialogSm {
   width: min(460px, calc(100vw - 32px - var(--q-tour-dock-right, 0px)));
 }
@@ -1233,6 +1275,7 @@
   padding: 16px;
   padding-block-end: 28px;
   overflow-y: auto;
+  scroll-padding-block: 8px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1321,6 +1364,16 @@
 .treeItem {
   display: flex;
   flex-direction: column;
+}
+
+/* Paint the focus ring on the item's own row so expanded parents do not outline their subtree. */
+.treeItem:focus-visible {
+  outline: none;
+}
+
+.treeItem:focus-visible > .treeRow {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: -2px;
 }
 
 .treeRow {
@@ -1460,6 +1513,20 @@
 .splitHandle:hover,
 .splitHandle[data-dragging] {
   background: var(--q-accent);
+}
+
+.splitHandle:focus-visible {
+  background: var(--q-border-focus);
+  outline: none;
+}
+
+.splitHandleHorizontal:focus-visible::before {
+  background: var(--q-accent-strong-subtle);
+  box-shadow: inset 0 0 0 2px var(--q-border-focus);
+}
+
+.splitHandleVertical:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--q-border-focus);
 }
 
 /* Badges, Separator & Toast */

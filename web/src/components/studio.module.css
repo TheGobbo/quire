@@ -119,7 +119,7 @@
 
 .topGroup > .projectTitle:focus-visible {
   outline: 2px solid var(--q-border-focus);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 .topDivider {
@@ -1635,8 +1635,8 @@
 }
 
 .splitCardToggle:focus-visible {
-  outline: 2px solid var(--q-accent);
-  outline-offset: 1px;
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: -2px;
 }
 
 .splitCardToggle > svg {

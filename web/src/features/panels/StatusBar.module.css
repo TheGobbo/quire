@@ -72,7 +72,9 @@
 .statusLink {
   background: none;
   border: none;
-  padding: 0;
+  padding: 2px 4px;
+  margin-inline: -4px;
+  border-radius: var(--q-radius-xs);
   font: inherit;
   color: inherit;
   cursor: pointer;

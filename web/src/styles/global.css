@@ -30,7 +30,18 @@ textarea {
 
 :focus-visible {
   outline: 2px solid var(--q-border-focus);
-  outline-offset: 1px;
+  outline-offset: -2px;
+}
+
+/* Inline prose links keep breathing room around glyphs rather than hugging text. */
+a:where(:not([data-q-slot])):focus-visible {
+  outline-offset: 2px;
+}
+
+/* Modal shells receive programmatic tabindex="-1" focus; never draw a focus frame on them. */
+[role='dialog']:focus-visible,
+[role='alertdialog']:focus-visible {
+  outline: none;
 }
 
 .q-mono {
