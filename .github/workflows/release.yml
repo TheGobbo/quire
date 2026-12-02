@@ -39,16 +39,18 @@ jobs:
         working-directory: web
         run: |
           pnpm install --frozen-lockfile
-          # Native build.rs skips .wasm and quire.worker; provide a lightweight stub so Vite
-          # builds cleanly without compiling wasm32 on every native runner.
+          # Native build.rs skips .wasm and quire.worker; provide lightweight stubs so Vite
+          # resolves quire.worker.ts and its WASM URL cleanly without compiling wasm32 on every runner.
           mkdir -p src/wasm-pkg
+          printf '\x00asm\x01\x00\x00\x00' > src/wasm-pkg/quire_wasm_bg.wasm
           cat <<'EOF' > src/wasm-pkg/quire_wasm.js
           export default async function init() {}
           export function quire_version() { return ''; }
           export class WasmQuireSession {}
           EOF
           cat <<'EOF' > src/wasm-pkg/quire_wasm.d.ts
-          export default function init(input?: RequestInfo | URL | Response | BufferSource | WebAssembly.Module): Promise<unknown>;
+          export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
+          export default function init(input?: InitInput | { module_or_path?: InitInput }): Promise<unknown>;
           export function quire_version(): string;
           export class WasmQuireSession { [key: string]: any; }
           EOF
@@ -127,7 +129,19 @@ jobs:
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp "target/${{ matrix.target }}/release/quire" "$APP/Contents/MacOS/quire"
           chmod +x "$APP/Contents/MacOS/quire"
-          cp web/public/favicon.svg "$APP/Contents/Resources/quire.svg"
+          ICONSET="$RUNNER_TEMP/Quire.iconset"
+          rm -rf "$ICONSET" && mkdir -p "$ICONSET"
+          sips -z 16 16 web/public/icon-512.png --out "$ICONSET/icon_16x16.png" >/dev/null
+          sips -z 32 32 web/public/icon-512.png --out "$ICONSET/icon_16x16@2x.png" >/dev/null
+          sips -z 32 32 web/public/icon-512.png --out "$ICONSET/icon_32x32.png" >/dev/null
+          sips -z 64 64 web/public/icon-512.png --out "$ICONSET/icon_32x32@2x.png" >/dev/null
+          sips -z 128 128 web/public/icon-512.png --out "$ICONSET/icon_128x128.png" >/dev/null
+          sips -z 256 256 web/public/icon-512.png --out "$ICONSET/icon_128x128@2x.png" >/dev/null
+          sips -z 256 256 web/public/icon-512.png --out "$ICONSET/icon_256x256.png" >/dev/null
+          cp web/public/icon-512.png "$ICONSET/icon_256x256@2x.png"
+          cp web/public/icon-512.png "$ICONSET/icon_512x512.png"
+          sips -z 1024 1024 web/public/icon-512.png --out "$ICONSET/icon_512x512@2x.png" >/dev/null
+          iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Quire.icns"
           cat <<EOF > "$APP/Contents/Info.plist"
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -139,6 +153,7 @@ jobs:
             <key>CFBundleVersion</key><string>${BUILD_VER}</string>
             <key>CFBundleShortVersionString</key><string>${SHORT_VER}</string>
             <key>CFBundleExecutable</key><string>quire</string>
+            <key>CFBundleIconFile</key><string>Quire</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>LSUIElement</key><true/>
           </dict>
@@ -238,7 +253,7 @@ jobs:
             "version": tag,
             "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
-            "notes": f"Quire {tag} desktop release — EPUB typesetting and Folio, Quarto, Octavo & Sextodecimo PDF imposition.",
+            "notes": f"Quire {tag} desktop release: EPUB typesetting and Folio, Quarto, Octavo & Sextodecimo PDF imposition.",
             "assets": assets,
           }
           with open(os.path.join(files_dir, "release.json"), "w", encoding="utf-8") as f:
@@ -273,16 +288,16 @@ jobs:
             else f"https://github.com/{repo}/commits/{tag}"
           )
           sections = [
-            f"**Quire {tag}** — Local-first craft bookbinding studio for EPUB typesetting and Folio, Quarto, Octavo & Sextodecimo signature imposition.",
+            f"**Quire {tag}**: Local-first craft bookbinding studio for EPUB typesetting and Folio, Quarto, Octavo & Sextodecimo signature imposition.",
             "",
-            f"- **Browser app (no install):** {homepage}",
-            f"- **Desktop downloads & checksums:** {homepage}/download",
+            f"- **Browser app (offline PWA):** {homepage}/download",
+            f"- **Open Studio directly:** {homepage}/studio",
           ]
           if tag_body:
             sections += ["", tag_body]
           sections += [
             "",
-            "> **First-run note (unsigned binaries):** On macOS, right-click `Quire.app` → **Open** (or allow under *System Settings → Privacy & Security*). On Windows SmartScreen, click **More info → Run anyway**. Verify downloads with `sha256sum -c SHA256SUMS.txt`.",
+            "> **First-run notes (unsigned community builds):** On macOS, open `Quire.app` once, then allow it under *System Settings -> Privacy & Security -> Open Anyway*. On Windows SmartScreen, click **More info -> Run anyway**. On Linux, extract the tarball and run `./quire` (requires glibc 2.39+ / Ubuntu 24.04 or newer). Verify your download against `SHA256SUMS.txt` (`sha256sum --ignore-missing -c SHA256SUMS.txt` on Linux, `shasum -a 256` on macOS, or `Get-FileHash` on Windows).",
             "",
             f"<details>",
             f"<summary>Full changelog ({len(commits)} {'commit' if len(commits) == 1 else 'commits'})</summary>",

@@ -1,5 +1,5 @@
 import { LocalHttpQuireClient } from './httpClient';
-import type { BootProgress, QuireClient } from './types';
+import type { BootProgress, QuireClient, RuntimeInfo } from './types';
 import { APP_VERSION } from './version';
 import { WasmWorkerQuireClient } from './wasmClient';
 
@@ -58,6 +58,7 @@ export function writeStoredAuthToken(token: string | null): void {
 export async function createQuireClient(
   explicitToken?: string,
   onBootProgress?: (progress: BootProgress) => void,
+  onModeDetected?: (mode: RuntimeInfo['mode']) => void,
 ): Promise<QuireClient> {
   const forcedMode = new URLSearchParams(window.location.search).get('runtime');
   const token = explicitToken?.trim() || readStoredAuthToken();
@@ -89,6 +90,7 @@ export async function createQuireClient(
         const data = (await resp.json()) as ProbeInfo;
         if (data.name === 'quire' && data.mode === 'local_native') {
           confirmedLocalNative = true;
+          onModeDetected?.('local_native');
           if (explicitToken && explicitToken.trim()) {
             writeStoredAuthToken(explicitToken);
           }
@@ -121,6 +123,7 @@ export async function createQuireClient(
     }
   }
 
+  onModeDetected?.('browser_wasm');
   const wasmClient = new WasmWorkerQuireClient(onBootProgress);
   await wasmClient.init();
   return wasmClient;

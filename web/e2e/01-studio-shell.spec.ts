@@ -233,4 +233,152 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     expect(restored.accent).toBe(oxbloodLight.accent);
     await settingsDialog.getByRole('button', { name: 'Close' }).click();
   });
+
+  test('promotes Browser PWA install above Local Native cards on /download with device steps, prompt flow, standalone detection, and clean mobile/dark layout', async ({
+    page,
+    browser,
+  }, testInfo) => {
+    const isNative = testInfo.project.name === 'local-native';
+
+    await page.goto('/download');
+    await expect(page.getByTestId('download-view')).toBeVisible();
+    await expect(page.getByTestId('download-native-section')).toBeVisible();
+    await expect(page.getByTestId('download-first-run')).toBeVisible();
+
+    if (isNative) {
+      await expect(page.getByTestId('download-pwa-section')).toHaveCount(0);
+      // Even with a slow `/api/info` probe on reload, Local Native never flashes the Browser PWA card.
+      await page.route('**/api/info', async (route) => {
+        await new Promise((r) => setTimeout(r, 150));
+        await route.continue();
+      });
+      await page.addInitScript(() => {
+        const obs = new MutationObserver(() => {
+          if (document.querySelector('[data-testid="download-pwa-section"]')) {
+            (window as unknown as { __sawPwaFlash?: boolean }).__sawPwaFlash = true;
+          }
+        });
+        obs.observe(document, { childList: true, subtree: true });
+      });
+      await page.reload();
+      await expect(page.getByTestId('download-native-section')).toBeVisible();
+      const sawPwaDuringReload = await page.evaluate(
+        () => Boolean((window as unknown as { __sawPwaFlash?: boolean }).__sawPwaFlash),
+      );
+      expect(sawPwaDuringReload).toBe(false);
+      await expect(page.getByTestId('download-pwa-section')).toHaveCount(0);
+      return;
+    }
+
+    // Browser Mode promotes Option 1 (PWA) above Option 2 (Local Native).
+    const pwaSection = page.getByTestId('download-pwa-section');
+    const nativeSection = page.getByTestId('download-native-section');
+    await expect(pwaSection).toBeVisible();
+    await expect(page.getByTestId('download-native-perks')).toBeVisible();
+
+    const pwaBox = await pwaSection.boundingBox();
+    const nativeBox = await nativeSection.boundingBox();
+    expect(pwaBox).not.toBeNull();
+    expect(nativeBox).not.toBeNull();
+    expect(pwaBox!.y).toBeLessThan(nativeBox!.y);
+
+    // Device selector defaults to desktop on Desktop Chrome and switches cleanly between guides.
+    await expect(page.getByTestId('download-pwa-steps-desktop')).toBeVisible();
+    await page.getByTestId('download-pwa-device-ios').click();
+    await expect(page.getByTestId('download-pwa-steps-ios')).toBeVisible();
+    await expect(page.getByTestId('download-pwa-steps-ios')).toContainText('Open as Web App');
+    await page.getByTestId('download-pwa-device-android').click();
+    await expect(page.getByTestId('download-pwa-steps-android')).toBeVisible();
+    await expect(page.getByTestId('download-pwa-steps-android')).toContainText('Install app');
+    await page.getByTestId('download-pwa-device-desktop').click();
+    await expect(page.getByTestId('download-pwa-steps-desktop')).toBeVisible();
+
+    // Synthetic beforeinstallprompt reveals the one-click Install now button and handles acceptance.
+    await page.evaluate(() => {
+      const ev = new Event('beforeinstallprompt', { cancelable: true }) as Event & {
+        prompt: () => Promise<void>;
+        userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+      };
+      (window as unknown as { __pwaPromptCalls?: number }).__pwaPromptCalls = 0;
+      ev.prompt = async () => {
+        (window as unknown as { __pwaPromptCalls: number }).__pwaPromptCalls += 1;
+      };
+      ev.userChoice = Promise.resolve({ outcome: 'accepted', platform: 'web' });
+      window.dispatchEvent(ev);
+    });
+    const installBtn = page.getByTestId('download-pwa-install');
+    await expect(installBtn).toBeVisible();
+    await installBtn.click();
+    const installedNotice = page.getByTestId('download-pwa-installed');
+    await expect(installedNotice).toBeVisible();
+    await expect(installedNotice).toHaveAttribute('role', 'status');
+    await expect(installedNotice).toHaveAttribute('aria-live', 'polite');
+    expect(
+      await page.evaluate(() => (window as unknown as { __pwaPromptCalls?: number }).__pwaPromptCalls),
+    ).toBe(1);
+
+    // On narrow phone widths (360px), the check icon inside the install status box must not shrink.
+    await page.setViewportSize({ width: 360, height: 740 });
+    const iconBox = await installedNotice.locator('svg').boundingBox();
+    expect(iconBox).not.toBeNull();
+    expect(iconBox!.width).toBeGreaterThanOrEqual(14);
+
+    // Layout and contrast audit on Light and Dark at desktop and phone viewports.
+    for (const vp of [
+      { width: 1280, height: 900 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(vp);
+      for (const theme of ['light', 'dark'] as const) {
+        const current = await page.evaluate(() => document.documentElement.dataset.theme);
+        if (current !== theme) {
+          await page.getByTestId('btn-theme-toggle').click();
+          await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+        }
+        await expect
+          .poll(() =>
+            page.evaluate(() => {
+              const a = window.__quireAgent.auditLayout();
+              return {
+                clipped: a.clippedControls,
+                overflow: a.horizontalOverflows,
+                contrast: a.contrastIssues,
+                occluded: a.occludedControls,
+                errors: a.runtimeErrors,
+              };
+            }),
+          )
+          .toEqual({
+            clipped: [],
+            overflow: [],
+            contrast: [],
+            occluded: [],
+            errors: [],
+          });
+      }
+    }
+
+    // Standalone PWA context + iPhone UA: detects standalone mode and auto-selects iPhone & iPad guide.
+    const baseURL = testInfo.project.use.baseURL;
+    const iosStandaloneCtx = await browser.newContext({
+      baseURL,
+      viewport: { width: 390, height: 844 },
+      userAgent:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+    });
+    try {
+      const iosPage = await iosStandaloneCtx.newPage();
+      await iosPage.addInitScript(() => {
+        Object.defineProperty(navigator, 'standalone', { value: true, configurable: true });
+      });
+      await iosPage.goto('/download');
+      await expect(iosPage.getByTestId('download-pwa-standalone')).toBeVisible();
+      await expect(iosPage.getByTestId('download-pwa-install')).toHaveCount(0);
+      await expect(iosPage.getByTestId('download-pwa-steps-ios')).toBeVisible();
+      // Mobile visitors should not get a "For your OS" badge on desktop binary cards.
+      await expect(iosPage.getByTestId('download-native-section')).not.toContainText('For your OS');
+    } finally {
+      await iosStandaloneCtx.close();
+    }
+  });
 });

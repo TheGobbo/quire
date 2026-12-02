@@ -75,6 +75,8 @@ export interface StudioState {
   initError: string | null;
   authRequired: { invalid: boolean } | null;
   serverStopped: boolean;
+  /** Resolved as soon as the `/api/info` probe completes, before WASM finishes booting. */
+  detectedRuntimeMode: RuntimeInfo['mode'] | null;
   runtime: RuntimeInfo | null;
   client: QuireClient | null;
 
@@ -402,6 +404,7 @@ export interface StudioDeps {
   createClient: (
     explicitToken?: string,
     onBootProgress?: (progress: BootProgress) => void,
+    onModeDetected?: (mode: RuntimeInfo['mode']) => void,
   ) => Promise<QuireClient>;
   draftStore: DraftStoreBridge;
   localStorage: StorageLike | null;

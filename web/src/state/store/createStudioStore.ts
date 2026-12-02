@@ -163,6 +163,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       initError: null,
       authRequired: null,
       serverStopped: false,
+      detectedRuntimeMode: null,
       runtime: null,
       client: null,
 

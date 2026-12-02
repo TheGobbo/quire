@@ -4,10 +4,14 @@ import '@/styles/global.css';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { initPwaInstallMonitor } from './client/pwaInstall';
 import { preloadInitialLocale } from './i18n';
 
 // Initialize @ui-sdk/react/agent BEFORE rendering so every Q* component registers automatically.
 initQuireAgentBridge();
+
+// Capture `beforeinstallprompt` before async locale loading or navigation to `/download`.
+initPwaInstallMonitor();
 
 // Register offline PWA service worker on HTTPS static deployments (never on local native loopback).
 if ('serviceWorker' in navigator && import.meta.env.PROD && window.location.protocol === 'https:') {

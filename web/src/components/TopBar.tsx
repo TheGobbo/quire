@@ -46,7 +46,7 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
     undo: s.undo,
     redo: s.redo,
     requestCloseProject: s.requestCloseProject,
-    runtimeMode: s.runtime?.mode,
+    runtimeMode: s.runtime?.mode ?? s.detectedRuntimeMode,
     setRoute: s.setRoute,
   }));
 

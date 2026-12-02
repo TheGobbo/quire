@@ -85,8 +85,15 @@ if (fs.existsSync(innerIgnore)) {
 }
 
 const bgWasmPath = path.join(outDir, 'quire_wasm_bg.wasm');
+const requireWasmOpt = process.env.QUIRE_REQUIRE_WASM_OPT === '1';
+if (requireWasmOpt && skipOpt) {
+  console.error(
+    '[quire-wasm] ERROR: QUIRE_REQUIRE_WASM_OPT=1 cannot be combined with QUIRE_WASM_SKIP_OPT=1 or QUIRE_WASM_PROFILE=dev.',
+  );
+  process.exit(1);
+}
 const checkWasmOpt = skipOpt
-  ? { status: 1, stdout: '' }
+  ? { status: 1, stdout: '', stderr: '', error: undefined }
   : spawnSync('wasm-opt', ['--version'], { encoding: 'utf8' });
 if (checkWasmOpt.status === 0) {
   const beforeBytes = fs.statSync(bgWasmPath).size;
@@ -106,6 +113,18 @@ if (checkWasmOpt.status === 0) {
   const afterBytes = fs.statSync(bgWasmPath).size;
   console.log(
     `[quire-wasm] wasm-opt reduced raw wasm ${(beforeBytes / 1_048_576).toFixed(2)} MiB -> ${(afterBytes / 1_048_576).toFixed(2)} MiB`,
+  );
+} else if (!skipOpt) {
+  const missing = checkWasmOpt.error?.code === 'ENOENT';
+  const reason = missing
+    ? '`wasm-opt` (Binaryen) was not found in PATH'
+    : `\`wasm-opt --version\` failed (${checkWasmOpt.error?.message || checkWasmOpt.stderr?.trim() || `exit ${checkWasmOpt.status}`})`;
+  if (requireWasmOpt) {
+    console.error(`[quire-wasm] ERROR: ${reason}, and QUIRE_REQUIRE_WASM_OPT=1 is set.`);
+    process.exit(1);
+  }
+  console.log(
+    `[quire-wasm] ${reason}; skipping -Oz optimization (Cloudflare Pages deploys install Binaryen).`,
   );
 }
 

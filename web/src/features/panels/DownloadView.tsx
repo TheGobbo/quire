@@ -1,5 +1,6 @@
-import { ArrowLeft, BookOpen, Download, ExternalLink, RefreshCw } from '@/ui/icons';
+import { ArrowLeft, BookOpen, Check, Download, ExternalLink, RefreshCw } from '@/ui/icons';
 import { Fragment, type ReactNode, useEffect, useMemo, useState } from 'react';
+import { detectPwaDevice, type PwaDevice, usePwaInstall } from '@/client/pwaInstall';
 import {
   APP_VERSION,
   compareCalVer,
@@ -8,10 +9,10 @@ import {
   QUIRE_GITHUB_REPO_URL,
 } from '@/client/version';
 import studioStyles from '@/components/studio.module.css';
-import styles from './DownloadView.module.css';
 import { landingHrefFor, type MessageKey, useI18n } from '@/i18n';
 import { useStudio } from '@/state/studioStore';
-import { QBadge, QButton } from '@/ui';
+import { QBadge, QButton, QSegmentedControl } from '@/ui';
+import styles from './DownloadView.module.css';
 
 type PlatformKey = 'linux_x86_64' | 'macos_arm64' | 'macos_x86_64' | 'windows_x86_64';
 
@@ -43,6 +44,31 @@ const PLATFORM_CARDS: ReadonlyArray<{
   },
 ];
 
+const PWA_DEVICE_GUIDES: Record<
+  PwaDevice,
+  { steps: readonly [MessageKey, MessageKey]; note: MessageKey }
+> = {
+  desktop: {
+    steps: ['download.pwaDesktopStep1', 'download.pwaDesktopStep2'],
+    note: 'download.pwaDesktopNote',
+  },
+  ios: {
+    steps: ['download.pwaIosStep1', 'download.pwaIosStep2'],
+    note: 'download.pwaIosNote',
+  },
+  android: {
+    steps: ['download.pwaAndroidStep1', 'download.pwaAndroidStep2'],
+    note: 'download.pwaAndroidNote',
+  },
+};
+
+const NATIVE_PERKS: ReadonlyArray<{ titleKey: MessageKey; bodyKey: MessageKey }> = [
+  { titleKey: 'download.nativePerkBookshelfTitle', bodyKey: 'download.nativePerkBookshelfBody' },
+  { titleKey: 'download.nativePerkLargeTitle', bodyKey: 'download.nativePerkLargeBody' },
+  { titleKey: 'download.nativePerkFontsTitle', bodyKey: 'download.nativePerkFontsBody' },
+  { titleKey: 'download.nativePerkMcpTitle', bodyKey: 'download.nativePerkMcpBody' },
+];
+
 /** Renders a translated template with each `{file}` slot as a `<code>` element, without raw HTML. */
 function renderWithCode(template: string, file: string): ReactNode {
   return template.split('{file}').map((part, idx) => (
@@ -61,11 +87,11 @@ export function detectVisitorPlatform(
   const ua = `${nav.userAgent ?? ''} ${nav.platform ?? ''}`.toLowerCase();
   if (/android|iphone|ipad|ipod|mobile|crios|fxios/.test(ua)) return null;
   if ((nav.maxTouchPoints ?? 0) > 1 && ua.includes('macintosh')) return null;
-  if (ua.includes('win')) return 'windows_x86_64';
-  if (ua.includes('mac') || ua.includes('darwin')) {
-    return ua.includes('intel') && !ua.includes('arm') ? 'macos_x86_64' : 'macos_arm64';
-  }
-  if (ua.includes('linux')) return 'linux_x86_64';
+  // Check macOS before Windows because `darwin` contains `win`. Modern Mac browsers freeze the UA
+  // to `Intel Mac OS X` even on Apple Silicon, so default desktop Macs to the Apple Silicon build.
+  if (/macintosh|mac os x|macintel|darwin/.test(ua)) return 'macos_arm64';
+  if (/windows|win32|win64|wow64/.test(ua)) return 'windows_x86_64';
+  if (ua.includes('linux') && !/aarch64|arm64|armv\d|riscv/.test(ua)) return 'linux_x86_64';
   return null;
 }
 
@@ -73,6 +99,7 @@ export function DownloadView() {
   const { t, locale } = useI18n();
   const {
     runtime,
+    detectedRuntimeMode,
     setRoute,
     latestRelease: manifest,
     setLatestRelease,
@@ -82,8 +109,11 @@ export function DownloadView() {
   const [manifestFailed, setManifestFailed] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
+  const [pwaDevice, setPwaDevice] = useState<PwaDevice>(() => detectPwaDevice());
+  const pwa = usePwaInstall();
+
   const detectedPlatform = useMemo(() => detectVisitorPlatform(), []);
-  const runtimeMode = runtime?.mode;
+  const runtimeMode = runtime?.mode ?? detectedRuntimeMode;
   const isNative = runtimeMode === 'local_native';
   // The web deploy serves the current manifest itself; the native binary embeds none.
   const manifestUrl = isNative ? DEFAULT_RELEASE_MANIFEST_URL : '/release.json';
@@ -139,6 +169,7 @@ export function DownloadView() {
   const fallbackReleasesUrl = manifest?.release_url ?? `${QUIRE_GITHUB_REPO_URL}/releases`;
   const showBackToStudio = downloadOpenedFromStudio || isNative;
   const fallbackVersion = runtime?.version ?? APP_VERSION;
+  const activeGuide = PWA_DEVICE_GUIDES[pwaDevice];
 
   const orderedCards = useMemo(() => {
     if (!detectedPlatform) return PLATFORM_CARDS;
@@ -147,6 +178,14 @@ export function DownloadView() {
       ...PLATFORM_CARDS.filter((c) => c.key !== detectedPlatform),
     ];
   }, [detectedPlatform]);
+
+  // Wait for the quick `/api/info` runtime probe before painting so Local Native never flashes
+  // the Browser PWA layout on a direct `/download` load or reload.
+  if (!runtimeMode) {
+    return (
+      <main className={styles.downloadPage} data-testid="download-view" aria-busy="true" />
+    );
+  }
 
   return (
     <main className={styles.downloadPage} data-testid="download-view">
@@ -162,7 +201,7 @@ export function DownloadView() {
             >
               {showBackToStudio ? t('download.backToStudio') : t('download.openStudio')}
             </QButton>
-            {runtime?.mode !== 'local_native' && (
+            {!isNative && (
               <QButton
                 variant="ghost"
                 size="sm"
@@ -197,100 +236,217 @@ export function DownloadView() {
         </div>
 
         <div>
-          <h1 className={studioStyles.welcomeTitle}>{t('download.title')}</h1>
-          <p className={studioStyles.welcomeBody} style={{ marginBlockStart: 6, maxWidth: '64ch' }}>
-            {t('download.subtitle')}
+          <h1 className={studioStyles.welcomeTitle}>
+            {isNative ? t('download.nativePageTitle') : t('download.title')}
+          </h1>
+          <p className={`${studioStyles.welcomeBody} ${styles.pageSubtitle}`}>
+            {isNative ? t('download.nativePageSubtitle') : t('download.subtitle')}
           </p>
         </div>
 
-        <div className={studioStyles.banner}>
-          <span style={{ fontSize: 'var(--q-text-sm)' }}>{t('download.doubleClickNote')}</span>
-        </div>
+        {!isNative && (
+          <section className={styles.pwaCard} data-testid="download-pwa-section">
+            <div className={styles.sectionHeader}>
+              <h2 className={styles.sectionTitle}>{t('download.pwaTitle')}</h2>
+              <QBadge tone={pwa.isStandalone ? 'ok' : 'accent'}>
+                {pwa.isStandalone
+                  ? t('download.pwaBadgeInstalled')
+                  : t('download.pwaBadgeRecommended')}
+              </QBadge>
+            </div>
+            <p className={styles.sectionLead}>{t('download.pwaSubtitle')}</p>
 
-        {manifest?.notes && (
-          <p
-            style={{
-              fontSize: 'var(--q-text-xs)',
-              color: 'var(--q-ink-secondary)',
-              margin: 0,
-            }}
-            data-testid="download-release-notes"
-          >
-            {manifest.notes}
-          </p>
+            {pwa.isStandalone ? (
+              <div
+                className={styles.pwaStatusOk}
+                role="status"
+                aria-live="polite"
+                data-testid="download-pwa-standalone"
+              >
+                <Check size={15} aria-hidden="true" />
+                <span>{t('download.pwaAlreadyInstalled')}</span>
+              </div>
+            ) : pwa.outcome === 'accepted' ? (
+              <div
+                className={styles.pwaStatusOk}
+                role="status"
+                aria-live="polite"
+                data-testid="download-pwa-installed"
+              >
+                <Check size={15} aria-hidden="true" />
+                <span>{t('download.pwaInstalledNow')}</span>
+              </div>
+            ) : pwa.canPrompt || pwa.prompting ? (
+              <div className={styles.pwaActionRow}>
+                <QButton
+                  variant="primary"
+                  size="md"
+                  icon={<Download size={15} />}
+                  busy={pwa.prompting}
+                  disabled={pwa.prompting}
+                  testId="download-pwa-install"
+                  onClick={() => void pwa.promptInstall()}
+                >
+                  {t('download.pwaInstallNow')}
+                </QButton>
+                <span className={styles.pwaActionHint}>{t('download.pwaInstallReadyHint')}</span>
+              </div>
+            ) : null}
+
+            <div className={styles.pwaGuide}>
+              <div className={styles.pwaDeviceRow}>
+                <span className={styles.pwaGuideLabel}>{t('download.pwaGuideLabel')}</span>
+                <QSegmentedControl<PwaDevice>
+                  ariaLabel={t('download.pwaDeviceAria')}
+                  value={pwaDevice}
+                  testId="download-pwa-device"
+                  onChange={setPwaDevice}
+                  options={[
+                    {
+                      value: 'desktop',
+                      label: t('download.pwaDeviceDesktop'),
+                      testId: 'download-pwa-device-desktop',
+                    },
+                    {
+                      value: 'ios',
+                      label: t('download.pwaDeviceIos'),
+                      testId: 'download-pwa-device-ios',
+                    },
+                    {
+                      value: 'android',
+                      label: t('download.pwaDeviceAndroid'),
+                      testId: 'download-pwa-device-android',
+                    },
+                  ]}
+                />
+              </div>
+              <ol className={styles.pwaSteps} data-testid={`download-pwa-steps-${pwaDevice}`}>
+                {activeGuide.steps.map((stepKey) => (
+                  <li key={stepKey}>{t(stepKey)}</li>
+                ))}
+              </ol>
+              <p className={styles.pwaFootnote}>{t(activeGuide.note)}</p>
+            </div>
+          </section>
         )}
 
-        {manifestFailed && !manifest && (
-          <div className={`${studioStyles.banner} ${studioStyles.bannerWarn}`} data-testid="download-manifest-fallback">
-            <span>{t('download.manifestFallback')}</span>
-            <a
-              href={fallbackReleasesUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={styles.downloadLinkBtn}
-              data-testid="download-releases-fallback-link"
+        <section className={styles.nativeSection} data-testid="download-native-section">
+          {!isNative && (
+            <>
+              <div className={styles.sectionHeader}>
+                <h2 className={styles.sectionTitle}>
+                  {renderWithCode(t('download.nativeTitle'), 'quire')}
+                </h2>
+                <QBadge tone="neutral">{t('download.nativeBadge')}</QBadge>
+              </div>
+              <p className={styles.sectionLead}>{t('download.nativeSubtitle')}</p>
+              <ul className={styles.nativePerks} data-testid="download-native-perks">
+                {NATIVE_PERKS.map((perk) => (
+                  <li key={perk.titleKey} className={styles.nativePerkItem}>
+                    <span className={styles.nativePerkTitle}>{t(perk.titleKey)}</span>
+                    <span>{t(perk.bodyKey)}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+
+          {locale === 'en' && manifest?.notes && (
+            <p className={styles.releaseNotes} data-testid="download-release-notes">
+              {manifest.notes}
+            </p>
+          )}
+
+          {manifestFailed && !manifest && (
+            <div
+              className={`${studioStyles.banner} ${studioStyles.bannerWarn}`}
+              data-testid="download-manifest-fallback"
             >
-              <ExternalLink size={14} aria-hidden="true" />
-              <span>{t('download.openReleases')}</span>
-            </a>
-          </div>
-        )}
+              <span>{t('download.manifestFallback')}</span>
+              <a
+                href={fallbackReleasesUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={styles.downloadLinkBtn}
+                data-testid="download-releases-fallback-link"
+              >
+                <ExternalLink size={14} aria-hidden="true" />
+                <span>{t('download.openReleases')}</span>
+              </a>
+            </div>
+          )}
 
-        {statusMessage && (
-          <div className={`${studioStyles.banner} ${studioStyles.bannerWarn}`} data-testid="download-update-status">
-            <span>{statusMessage}</span>
-          </div>
-        )}
+          {statusMessage && (
+            <div
+              className={`${studioStyles.banner} ${studioStyles.bannerWarn}`}
+              data-testid="download-update-status"
+            >
+              <span>{statusMessage}</span>
+            </div>
+          )}
 
-        <div className={styles.downloadGrid}>
-          {orderedCards.map((card) => {
-            const asset = manifest?.assets?.[card.key];
-            const isRecommended = card.key === detectedPlatform;
-            return (
-              <div key={card.key} className={styles.downloadCard} data-testid={`download-card-${card.key}`}>
-                <div className={studioStyles.blockCardHeader}>
-                  <strong>{t(card.labelKey)}</strong>
-                  {isRecommended && <QBadge tone="ok">{t('download.recommended')}</QBadge>}
-                </div>
-                <span style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>
-                  {renderWithCode(t(card.noteKey), card.file)}
-                </span>
-                {asset ? (
-                  <>
-                    <code style={{ fontSize: '0.72rem', wordBreak: 'break-all' }}>{asset.filename}</code>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--q-ink-muted)', wordBreak: 'break-all' }}>
-                      <strong>{t('download.checksum')}:</strong>{' '}
-                      {asset.sha256 ? asset.sha256 : t('download.checksumPending')}
-                    </div>
-                    <div style={{ marginBlockStart: 'auto', paddingBlockStart: 6 }}>
+          <div className={styles.downloadGrid}>
+            {orderedCards.map((card) => {
+              const asset = manifest?.assets?.[card.key];
+              const isRecommended = card.key === detectedPlatform;
+              return (
+                <div
+                  key={card.key}
+                  className={styles.downloadCard}
+                  data-testid={`download-card-${card.key}`}
+                >
+                  <div className={studioStyles.blockCardHeader}>
+                    <strong>{t(card.labelKey)}</strong>
+                    {isRecommended && <QBadge tone="ok">{t('download.recommended')}</QBadge>}
+                  </div>
+                  <span className={styles.cardNote}>{renderWithCode(t(card.noteKey), card.file)}</span>
+                  {asset ? (
+                    <>
+                      <code className={styles.cardFilename}>{asset.filename}</code>
+                      <div className={styles.cardChecksum}>
+                        <strong>{t('download.checksum')}:</strong>{' '}
+                        {asset.sha256 ? asset.sha256 : t('download.checksumPending')}
+                      </div>
+                      <div className={styles.cardAction}>
+                        <a
+                          href={asset.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={styles.downloadLinkBtn}
+                        >
+                          <Download size={14} aria-hidden="true" />
+                          <span>{t('common.download')}</span>
+                        </a>
+                      </div>
+                    </>
+                  ) : (
+                    <div className={styles.cardAction}>
                       <a
-                        href={asset.url}
+                        href={fallbackReleasesUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className={styles.downloadLinkBtn}
+                        className={styles.downloadLinkBtnSecondary}
                       >
-                        <Download size={14} aria-hidden="true" />
-                        <span>{t('common.download')}</span>
+                        <ExternalLink size={13} aria-hidden="true" />
+                        <span>{t('download.openReleases')}</span>
                       </a>
                     </div>
-                  </>
-                ) : (
-                  <div style={{ marginBlockStart: 'auto', paddingBlockStart: 6 }}>
-                    <a
-                      href={fallbackReleasesUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={styles.downloadLinkBtnSecondary}
-                    >
-                      <ExternalLink size={13} aria-hidden="true" />
-                      <span>{t('download.openReleases')}</span>
-                    </a>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className={styles.firstRunBox} data-testid="download-first-run">
+            <h3 className={styles.firstRunTitle}>{t('download.firstRunTitle')}</h3>
+            <p className={styles.firstRunLead}>{t('download.doubleClickNote')}</p>
+            <ul className={styles.firstRunList}>
+              <li>{renderWithCode(t('download.firstRunMacos'), 'Quire.app')}</li>
+              <li>{renderWithCode(t('download.firstRunWindows'), 'quire.exe')}</li>
+              <li>{renderWithCode(t('download.firstRunLinux'), './quire')}</li>
+            </ul>
+          </div>
+        </section>
       </div>
     </main>
   );

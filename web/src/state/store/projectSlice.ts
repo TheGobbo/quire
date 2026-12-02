@@ -512,11 +512,19 @@ export function createProjectSlice(
   const actions: ProjectSliceActions = {
     connectClient: async (explicitToken?: string, isCancelled?: () => boolean) => {
       try {
-        const client = await deps.createClient(explicitToken, (progress) => {
-          if (!isCancelled?.() && !rt.disposed) {
-            set({ bootProgress: progress });
-          }
-        });
+        const client = await deps.createClient(
+          explicitToken,
+          (progress) => {
+            if (!isCancelled?.() && !rt.disposed) {
+              set({ bootProgress: progress });
+            }
+          },
+          (mode) => {
+            if (!isCancelled?.() && !rt.disposed) {
+              set({ detectedRuntimeMode: mode });
+            }
+          },
+        );
         if (isCancelled?.() || rt.disposed) {
           await client.dispose();
           return;
@@ -526,6 +534,7 @@ export function createProjectSlice(
         set({
           initError: null,
           client,
+          detectedRuntimeMode: client.info.mode,
           runtime: client.info,
           authRequired: null,
         });

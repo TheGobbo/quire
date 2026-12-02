@@ -96,7 +96,7 @@ jobs:
       - name: Build WASM + Studio PWA
         working-directory: web
         run: |
-          pnpm build:wasm
+          QUIRE_REQUIRE_WASM_OPT=1 pnpm build:wasm
           pnpm typecheck
           pnpm test:unit
           pnpm lint

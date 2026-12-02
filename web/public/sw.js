@@ -1,12 +1,19 @@
 const CACHE_NAME = /* __QUIRE_CACHE_NAME__ */ 'quire-pwa-dev';
 const PRECACHE_URLS = [
   '/',
+  '/pt-br/',
+  '/es/',
+  '/fr/',
+  '/de/',
   '/studio',
   '/download',
   '/landing-locale.js',
   '/theme-init.js',
   '/favicon.svg',
+  '/icon-192.png',
+  '/icon-512.png',
   '/manifest.webmanifest',
+  '/screenshots/typeset-spread.webp',
   '/fonts/LiberationSerif-Regular.ttf',
   '/fonts/LiberationSerif-Italic.ttf',
   '/fonts/LiberationSerif-Bold.ttf',
@@ -21,7 +28,11 @@ self.addEventListener('install', (event) => {
     caches.open(CACHE_NAME).then((cache) =>
       Promise.allSettled(
         PRECACHE_URLS.map(async (url) => {
-          const resp = await fetch(url, { cache: 'reload' });
+          // Content-hashed Vite assets (including the WASM engine) are immutable, so reuse the
+          // browser HTTP cache instead of downloading them a second time on first visit.
+          const resp = await fetch(url, {
+            cache: url.startsWith('/assets/') ? 'default' : 'reload',
+          });
           if (resp.ok && !resp.redirected) {
             await cache.put(url, resp);
           }

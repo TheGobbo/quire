@@ -110,8 +110,9 @@ Set `QUIRE_LOG=debug` (or pass `--verbose`) to mirror privacy-safe structured tr
 
 Release binaries are currently community-built without paid code-signing certificates:
 
-- **macOS:** On first launch, right-click `Quire.app` and choose **Open** (or allow it under **System Settings → Privacy & Security**).
-- **Windows:** If SmartScreen prompts on `quire.exe`, click **More info → Run anyway** (you can verify the SHA-256 checksum from `SHA256SUMS.txt` first).
+- **macOS:** On first launch, open `Quire.app` once, then allow it under **System Settings -> Privacy & Security -> Open Anyway**.
+- **Windows:** If SmartScreen prompts on `quire.exe`, click **More info -> Run anyway** (you can verify the SHA-256 checksum from `SHA256SUMS.txt` first).
+- **Linux:** Extract the tarball and run `./quire` (requires glibc 2.39+ / Ubuntu 24.04 or newer). To add it to your desktop app menu, copy `quire` onto your `PATH` (for example `~/.local/bin/quire`), `quire.desktop` to `~/.local/share/applications/`, and `quire.svg` to `~/.local/share/icons/hicolor/scalable/apps/`.
 
 ## What Quire Is Not
 
