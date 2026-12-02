@@ -119,6 +119,7 @@ fn guess_mime(path: &Path) -> &'static str {
         Some("otf") => "font/otf",
         Some("woff2") => "font/woff2",
         Some("txt") => "text/plain; charset=utf-8",
+        Some("mp3") => "audio/mpeg",
         // Tutorial sample book (`web/public/samples/*.epub`), fetched by the Studio's Tutorial Mode.
         Some("epub") => "application/epub+zip",
         _ => "application/octet-stream",

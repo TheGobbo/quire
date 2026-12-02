@@ -35,6 +35,11 @@ import {
   runConfettiCanvas,
 } from './confetti';
 import {
+  playConfettiSound,
+  preloadConfettiSound,
+  stopConfettiSound,
+} from './confettiSound';
+import {
   type Box,
   clampLayout,
   computeLayout,
@@ -551,6 +556,8 @@ export function GuidedTour() {
   const [finishBurstId, setFinishBurstId] = useState<number | null>(null);
   const clearFinishBurst = useCallback(() => setFinishBurstId(null), []);
 
+  useEffect(() => () => stopConfettiSound(), []);
+
   useEffect(() => {
     if (finishBurstId === null) return;
     // Safety ceiling in case a background tab throttles requestAnimationFrame.
@@ -760,6 +767,12 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
     return () => window.clearTimeout(id);
   }, [celebrating, stepIndex, setTourStep]);
 
+  useEffect(() => {
+    if (active && isLast) {
+      preloadConfettiSound();
+    }
+  }, [active, isLast]);
+
   // The first placement and transitions to or from the full-width top banner appear in place;
   // only moves between floating/docked positions glide.
   const [settled, setSettled] = useState(false);
@@ -925,6 +938,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
             onClick={() => {
               if (isLast) {
                 if (!prefersReducedMotion()) {
+                  playConfettiSound();
                   onFinishBurst(Date.now());
                 }
                 setTourStep(null);

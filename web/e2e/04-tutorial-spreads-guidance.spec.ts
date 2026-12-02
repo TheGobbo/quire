@@ -365,8 +365,14 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     // Step 9: Save .quire (File tab) -> Step 10: Quick Find.
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '9');
     await page.getByTestId('ribbon-tab-file').click();
+    const hornResponsePromise = page.waitForResponse((res) =>
+      /\/assets\/party-horn-[^/]+\.mp3$/i.test(new URL(res.url()).pathname),
+    );
     await page.getByTestId('tour-next').click();
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '10');
+    const hornResponse = await hornResponsePromise;
+    expect(hornResponse.status()).toBe(200);
+    expect(hornResponse.headers()['content-type']).toMatch(/^audio\/mpeg\b/i);
     const finish = page.getByTestId('tour-next');
     await expect(finish).toHaveText('Finish');
 
@@ -421,6 +427,10 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
   test('Guided Tour skips finish confetti when prefers-reduced-motion is enabled', async ({
     page,
   }) => {
+    const hornRequests: string[] = [];
+    page.on('request', (req) => {
+      if (/party-horn.*\.mp3/i.test(req.url())) hornRequests.push(req.url());
+    });
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await openTutorialBook(page, { width: 1366, height: 768 });
     const tour = page.getByTestId('tour-bar');
@@ -431,6 +441,7 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await page.getByTestId('tour-next').click();
     await expect(tour).toBeHidden();
     await expect(page.getByTestId('tour-finish-burst')).toHaveCount(0);
+    expect(hornRequests).toEqual([]);
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute(
       'data-quire-last-toast',
       /Tutorial complete/i,

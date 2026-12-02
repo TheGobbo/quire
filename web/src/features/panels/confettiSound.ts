@@ -1,0 +1,248 @@
+import { prefersReducedMotion } from './confetti';
+import partyHornUrl from './party-horn.mp3';
+
+/**
+ * Bundled party-horn celebration sound played when the Guided Tour finish confetti fires.
+ *
+ * Loudness is bounded at two layers so high system volume never startles the user:
+ * 1. The bundled mono MP3 is pre-mastered -10 dB below the source recording (-15.2 dBFS true
+ *    peak, -27.9 LUFS mono / -24.9 LUFS dual-mono playback), which protects environments where
+ *    `HTMLAudioElement.volume` is read-only (iOS Safari).
+ * 2. Playback applies `CONFETTI_SOUND_GAIN` (~-3.7 dB further) via Web Audio `GainNode` (with
+ *    `HTMLAudioElement.volume` fallback), landing around -19 dBFS peak / -28.6 LUFS integrated.
+ */
+export const CONFETTI_SOUND_URL = partyHornUrl;
+export const CONFETTI_SOUND_GAIN = 0.65;
+
+type AudioWindow = Window & {
+  AudioContext?: typeof AudioContext;
+  webkitAudioContext?: typeof AudioContext;
+};
+
+let sharedContext: AudioContext | null = null;
+let cachedBytesPromise: Promise<ArrayBuffer | null> | null = null;
+let cachedBuffer: AudioBuffer | null = null;
+let stopActivePlayback: (() => void) | null = null;
+let playbackToken = 0;
+
+function getAudioContextCtor(): typeof AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as AudioWindow;
+  return typeof w.AudioContext === 'function'
+    ? w.AudioContext
+    : typeof w.webkitAudioContext === 'function'
+      ? w.webkitAudioContext
+      : null;
+}
+
+function getSharedAudioContext(): AudioContext | null {
+  if (sharedContext && sharedContext.state !== 'closed') {
+    return sharedContext;
+  }
+  const Ctor = getAudioContextCtor();
+  if (!Ctor) return null;
+  try {
+    sharedContext = new Ctor();
+    return sharedContext;
+  } catch {
+    return null;
+  }
+}
+
+function fetchSoundBytes(): Promise<ArrayBuffer | null> {
+  if (cachedBytesPromise) return cachedBytesPromise;
+  if (typeof fetch !== 'function') return Promise.resolve(null);
+  try {
+    const pending = fetch(CONFETTI_SOUND_URL)
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .catch(() => null)
+      .then((bytes) => {
+        if (!bytes) {
+          cachedBytesPromise = null;
+        }
+        return bytes;
+      });
+    cachedBytesPromise = pending;
+    return pending;
+  } catch {
+    return Promise.resolve(null);
+  }
+}
+
+function attachReducedMotionStop(token: number): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return () => {};
+  }
+  const mediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  if (typeof mediaQuery?.addEventListener !== 'function') {
+    return () => {};
+  }
+  const onChange = (e: MediaQueryListEvent) => {
+    if (e.matches && token === playbackToken) {
+      stopConfettiSound();
+    }
+  };
+  mediaQuery.addEventListener('change', onChange);
+  return () => {
+    mediaQuery.removeEventListener?.('change', onChange);
+  };
+}
+
+function startDecodedBuffer(ctx: AudioContext, buffer: AudioBuffer, token: number): void {
+  if (token !== playbackToken || prefersReducedMotion()) return;
+  const detachMotion = attachReducedMotionStop(token);
+  let source: AudioBufferSourceNode | null = null;
+  let gain: GainNode | null = null;
+  let cleaned = false;
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    detachMotion();
+    try {
+      source?.disconnect();
+    } catch {
+      // Already disconnected.
+    }
+    try {
+      gain?.disconnect();
+    } catch {
+      // Already disconnected.
+    }
+    if (token === playbackToken) {
+      stopActivePlayback = null;
+    }
+  };
+
+  try {
+    source = ctx.createBufferSource();
+    source.buffer = buffer;
+    gain = ctx.createGain();
+    gain.gain.value = CONFETTI_SOUND_GAIN;
+    source.connect(gain);
+    gain.connect(ctx.destination);
+    source.onended = cleanup;
+
+    stopActivePlayback = () => {
+      try {
+        source?.stop();
+      } catch {
+        // Source already stopped or not started.
+      }
+      cleanup();
+    };
+    source.start(0);
+  } catch {
+    cleanup();
+  }
+}
+
+function playWithHtmlAudio(token: number): void {
+  if (token !== playbackToken || prefersReducedMotion() || typeof Audio !== 'function') return;
+  const detachMotion = attachReducedMotionStop(token);
+  let cleaned = false;
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    detachMotion();
+    if (token === playbackToken) {
+      stopActivePlayback = null;
+    }
+  };
+
+  try {
+    const audio = new Audio(CONFETTI_SOUND_URL);
+    audio.volume = CONFETTI_SOUND_GAIN;
+    audio.preload = 'auto';
+    audio.onended = cleanup;
+    stopActivePlayback = () => {
+      try {
+        audio.pause();
+        audio.currentTime = 0;
+      } catch {
+        // Ignore media reset errors in restricted environments.
+      }
+      cleanup();
+    };
+    const played = audio.play();
+    if (played && typeof played.catch === 'function') {
+      void played.catch(() => cleanup());
+    }
+  } catch {
+    cleanup();
+  }
+}
+
+/**
+ * Fetches the sound bytes ahead of time (without creating an `AudioContext` before a user
+ * gesture) so Finish-click playback starts in sync with the confetti burst.
+ */
+export function preloadConfettiSound(): void {
+  if (typeof window === 'undefined' || prefersReducedMotion()) return;
+  if (cachedBuffer) return;
+  void fetchSoundBytes();
+}
+
+/** Stops any currently playing celebration horn and cancels any in-flight decode. */
+export function stopConfettiSound(): void {
+  playbackToken += 1;
+  const stop = stopActivePlayback;
+  stopActivePlayback = null;
+  stop?.();
+}
+
+/**
+ * Plays the celebration horn once at speaker-safe volume. Call synchronously inside the user
+ * click handler so browsers honor the user gesture for Web Audio / media autoplay policies.
+ */
+export function playConfettiSound(): void {
+  if (typeof window === 'undefined' || prefersReducedMotion()) return;
+  stopConfettiSound();
+  const token = playbackToken;
+
+  const ctx = getSharedAudioContext();
+  if (!ctx) {
+    playWithHtmlAudio(token);
+    return;
+  }
+
+  if (ctx.state === 'suspended') {
+    try {
+      const resumed = ctx.resume();
+      if (resumed && typeof resumed.catch === 'function') {
+        void resumed.catch(() => {});
+      }
+    } catch {
+      // Continue; playback silently waits if autoplay is blocked.
+    }
+  }
+
+  if (cachedBuffer) {
+    startDecodedBuffer(ctx, cachedBuffer, token);
+    return;
+  }
+
+  void fetchSoundBytes().then(async (bytes) => {
+    if (!bytes || token !== playbackToken || prefersReducedMotion()) return;
+    try {
+      const decoded = await ctx.decodeAudioData(bytes.slice(0));
+      cachedBuffer = decoded;
+      if (token === playbackToken && !prefersReducedMotion()) {
+        startDecodedBuffer(ctx, decoded, token);
+      }
+    } catch {
+      if (token === playbackToken && !prefersReducedMotion()) {
+        playWithHtmlAudio(token);
+      }
+    }
+  });
+}
+
+/** Resets cached audio state between unit tests. */
+export function resetConfettiSoundForTests(): void {
+  stopConfettiSound();
+  sharedContext = null;
+  cachedBytesPromise = null;
+  cachedBuffer = null;
+}
