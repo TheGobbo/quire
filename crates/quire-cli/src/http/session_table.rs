@@ -158,7 +158,7 @@ impl HttpAppState {
         let canonical = peer_ip.to_canonical();
         if is_loopback_peer(canonical) {
             self.active_loopback_conns
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
                     (cur < MAX_LOOPBACK_CONNS).then_some(cur + 1)
                 })
                 .ok()?;
