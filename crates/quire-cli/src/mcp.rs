@@ -1431,7 +1431,7 @@ impl McpServer {
                             ));
                         }
                         let overwrite = parsed.overwrite.unwrap_or(false);
-                        let (saved, stored_name, faces, new_rev) = if http_ctx.is_some() {
+                        let (saved_first, report) = if http_ctx.is_some() {
                             let (filename, bytes) = resolve_input_bytes(
                                 parsed.path.as_deref(),
                                 parsed.upload_id.as_deref(),
@@ -1440,41 +1440,37 @@ impl McpServer {
                                 http_ctx,
                                 "font.ttf",
                             )?;
-                            let (dst_path, faces, new_rev) = assets.install_font_bytes(
+                            let report = assets.install_font_upload(
                                 &mut self.session,
                                 &filename,
                                 bytes,
                                 overwrite,
                             )?;
-                            let stored = Path::new(&dst_path)
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .map(String::from);
-                            (None, stored, faces, new_rev)
+                            (None, report)
                         } else {
                             let path_str = parsed.path.as_deref().ok_or_else(|| {
                                 McpToolError::invalid_input("missing required string field 'path'")
                             })?;
-                            let (saved, faces, new_rev) = assets.install_font_from_path(
+                            let report = assets.install_font_upload_from_path(
                                 &mut self.session,
                                 Path::new(path_str),
                                 overwrite,
                             )?;
-                            let stored = Path::new(&saved)
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .map(String::from);
-                            (Some(saved), stored, faces, new_rev)
+                            let saved_first = report.saved_paths.first().cloned();
+                            (saved_first, report)
                         };
-                        if new_rev == self.synced_font_rev.wrapping_add(1) {
-                            self.synced_font_rev = new_rev;
+                        if report.font_rev == self.synced_font_rev.wrapping_add(1) {
+                            self.synced_font_rev = report.font_rev;
                         } else {
                             self.sync_library();
                         }
+                        let first_filename = report.filenames.first().cloned();
                         Ok(json!({
-                            "saved_path": saved,
-                            "filename": stored_name,
-                            "faces_added": faces,
+                            "saved_path": saved_first,
+                            "filename": first_filename,
+                            "filenames": report.filenames,
+                            "faces_added": report.faces_added,
+                            "skipped_variable_count": report.skipped_variable_count,
                             "loaded_font_families": self.session.font_families()
                         }))
                     }
@@ -2953,7 +2949,7 @@ fn tool_definitions() -> Value {
         ),
         tool_def::<LocalAssetsMcpArgs>(
             "local_assets",
-            "List, install, or remove persistent local fonts, woodcut initials, ornaments, and custom full-page artwork in the local Quire asset library. Saved initials, ornaments, and pages load automatically into new projects by `asset_id`. Over HTTP use `upload_id` or `base64_data` (+ `filename`); host `path` is stdio-only.",
+            "List, install, or remove persistent local fonts (`register_font` accepts `.ttf`, `.otf`, `.ttc`, or `.zip` font archives), woodcut initials, ornaments, and custom full-page artwork in the local Quire asset library. Saved initials, ornaments, and pages load automatically into new projects by `asset_id`. Over HTTP use `upload_id` or `base64_data` (+ `filename`); host `path` is stdio-only.",
         ),
         tool_def::<GetTracesArgs>(
             "get_traces",
@@ -3663,41 +3659,41 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    fn encode_base64(bytes: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b0 = u32::from(chunk[0]);
+            let b1 = if chunk.len() > 1 {
+                u32::from(chunk[1])
+            } else {
+                0
+            };
+            let b2 = if chunk.len() > 2 {
+                u32::from(chunk[2])
+            } else {
+                0
+            };
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+            if chunk.len() > 1 {
+                out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+            } else {
+                out.push('=');
+            }
+            if chunk.len() > 2 {
+                out.push(TABLE[(n & 0x3F) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+        out
+    }
+
     #[test]
     fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
-        fn encode_base64(bytes: &[u8]) -> String {
-            const TABLE: &[u8; 64] =
-                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-            let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-            for chunk in bytes.chunks(3) {
-                let b0 = u32::from(chunk[0]);
-                let b1 = if chunk.len() > 1 {
-                    u32::from(chunk[1])
-                } else {
-                    0
-                };
-                let b2 = if chunk.len() > 2 {
-                    u32::from(chunk[2])
-                } else {
-                    0
-                };
-                let n = (b0 << 16) | (b1 << 8) | b2;
-                out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
-                out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
-                if chunk.len() > 1 {
-                    out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
-                } else {
-                    out.push('=');
-                }
-                if chunk.len() > 2 {
-                    out.push(TABLE[(n & 0x3F) as usize] as char);
-                } else {
-                    out.push('=');
-                }
-            }
-            out
-        }
-
         let tmp = std::env::temp_dir().join(format!("quire-mcp-pdf-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         let host = Arc::new(HostServices::with_data_root(tmp.clone()));
@@ -5331,6 +5327,133 @@ mod tests {
             srv.dispatch_tool("export_book_assets_zip", &json!({ "bogus": true }), None)
                 .is_err()
         );
+
+        files.cleanup();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_local_assets_register_font_accepts_zip_in_stdio_and_http_modes() {
+        let (tmp, host) = temp_mcp_host("font-zip");
+        let mut session_a = McpServer::with_host(Arc::clone(&host), false);
+        let mut session_b = McpServer::with_host(Arc::clone(&host), false);
+        let files = Arc::new(FileStore::new().unwrap());
+        let http_ctx = HttpContext {
+            base_url: "http://127.0.0.1:7420".into(),
+            files: Arc::clone(&files),
+            can_override_compile_limit: true,
+        };
+
+        let regular = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../web/public/fonts/LiberationSerif-Regular.ttf"),
+        )
+        .expect("bundled regular font");
+        let bold = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../web/public/fonts/LiberationSerif-Bold.ttf"),
+        )
+        .expect("bundled bold font");
+        let italic = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../web/public/fonts/LiberationSerif-Italic.ttf"),
+        )
+        .expect("bundled italic font");
+
+        let zip_bytes = crate::assets::tests::build_stored_zip(&[
+            ("OFL.txt", b"License text"),
+            ("__MACOSX/static/._Demo-Regular.ttf", &regular),
+            ("Demo-VariableFont_wght.ttf", &regular),
+            ("static/Demo-Regular.ttf", &regular),
+            ("static/Demo-Bold.ttf", &bold),
+        ]);
+
+        // 1. Stdio mode via host `path`.
+        fs::create_dir_all(&tmp).unwrap();
+        let disk_zip = tmp.join("Demo.zip");
+        fs::write(&disk_zip, &zip_bytes).unwrap();
+        let stdio_res = session_a
+            .dispatch_tool(
+                "local_assets",
+                &json!({
+                    "action": "register_font",
+                    "path": disk_zip.to_string_lossy()
+                }),
+                None,
+            )
+            .expect("stdio register_font zip");
+        assert!(stdio_res["saved_path"].is_string());
+        assert_eq!(stdio_res["filename"], "Demo-Bold.ttf");
+        assert_eq!(
+            stdio_res["filenames"],
+            json!(["Demo-Bold.ttf", "Demo-Regular.ttf"])
+        );
+        assert_eq!(stdio_res["faces_added"], 2);
+        assert_eq!(stdio_res["skipped_variable_count"], 1);
+        assert!(stdio_res["loaded_font_families"].is_array());
+
+        // Sibling session syncs the newly registered fonts from disk.
+        let b_list = session_b
+            .dispatch_tool("local_assets", &json!({ "action": "list" }), None)
+            .unwrap();
+        assert_eq!(
+            b_list["library"]["fonts"],
+            json!(["Demo-Bold.ttf", "Demo-Regular.ttf"])
+        );
+
+        // 2. HTTP mode via `upload_id` (conflict without overwrite, then success with overwrite).
+        let (upload_id, _) = files
+            .put("Demo.zip", "application/zip", &zip_bytes)
+            .unwrap();
+        let conflict_err = session_a
+            .dispatch_tool(
+                "local_assets",
+                &json!({
+                    "action": "register_font",
+                    "upload_id": upload_id
+                }),
+                Some(&http_ctx),
+            )
+            .expect_err("duplicate zip upload without overwrite must fail");
+        assert!(conflict_err.contains("already exist"));
+
+        let http_overwrite = session_a
+            .dispatch_tool(
+                "local_assets",
+                &json!({
+                    "action": "register_font",
+                    "upload_id": upload_id,
+                    "overwrite": true
+                }),
+                Some(&http_ctx),
+            )
+            .expect("HTTP register_font zip overwrite");
+        assert!(http_overwrite["saved_path"].is_null());
+        assert_eq!(http_overwrite["filename"], "Demo-Bold.ttf");
+        assert_eq!(
+            http_overwrite["filenames"],
+            json!(["Demo-Bold.ttf", "Demo-Regular.ttf"])
+        );
+        assert_eq!(http_overwrite["skipped_variable_count"], 1);
+
+        // 3. HTTP mode via `base64_data` WITHOUT `.zip` filename (magic bytes sniffing!).
+        let italic_zip =
+            crate::assets::tests::build_stored_zip(&[("static/Demo-Italic.ttf", &italic)]);
+        let b64_res = session_a
+            .dispatch_tool(
+                "local_assets",
+                &json!({
+                    "action": "register_font",
+                    "base64_data": encode_base64(&italic_zip)
+                }),
+                Some(&http_ctx),
+            )
+            .expect("HTTP register_font zip via base64 magic sniffing");
+        assert!(b64_res["saved_path"].is_null());
+        assert_eq!(b64_res["filename"], "Demo-Italic.ttf");
+        assert_eq!(b64_res["filenames"], json!(["Demo-Italic.ttf"]));
+        assert_eq!(b64_res["faces_added"], 1);
+        assert_eq!(b64_res["skipped_variable_count"], 0);
 
         files.cleanup();
         let _ = fs::remove_dir_all(&tmp);

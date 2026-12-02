@@ -26,7 +26,7 @@ import { GuidedTour, TutorialConfirmDialog } from '@/features/panels/GuidedTour'
 import { StatusBar } from '@/features/panels/StatusBar';
 import { Ribbon } from '@/features/ribbon/Ribbon';
 import { I18nProvider, type LocaleMessages, useI18n } from '@/i18n';
-import { StudioProvider, useStudioSelector, useStudioShallow } from '@/state/studioStore';
+import { StudioProvider, useStudioShallow } from '@/state/studioStore';
 import { ThemeProvider } from '@/theme/ThemeProvider';
 import {
   createSplitController,
@@ -183,9 +183,68 @@ function CanvasArea() {
   );
 }
 
-function InspectorSlot() {
-  const inspectorOpen = useStudioSelector((s) => s.inspectorOpen);
-  return inspectorOpen ? <InspectorDrawer /> : null;
+/** Main workspace area: empty dropzone, or horizontal split of LeftPane and CanvasArea. */
+function WorkspaceBody({
+  hasStructure,
+  leftPaneOpen,
+  isMobileDrawer,
+  setLeftPaneOpen,
+}: {
+  hasStructure: boolean;
+  leftPaneOpen: boolean;
+  isMobileDrawer: boolean;
+  setLeftPaneOpen: (open: boolean) => void;
+}) {
+  const { t } = useI18n();
+  const navSplit = usePinnedPanelWidth('left-nav', hasStructure && leftPaneOpen && !isMobileDrawer);
+
+  return (
+    <div className={styles.workspaceBody}>
+      {!hasStructure ? (
+        <div className={styles.canvasColumn}>
+          <div className={styles.canvasStage}>
+            <WelcomeDropzone />
+          </div>
+          <BusyOverlay />
+        </div>
+      ) : leftPaneOpen && !isMobileDrawer ? (
+        <QSplitPane
+          orientation="horizontal"
+          autoSaveId="quire-main-split-v2"
+          className={styles.mainSplit}
+          controller={navSplit.controller}
+          onLayoutCommit={navSplit.onLayoutCommit}
+        >
+          <QSplitPanel id="left-nav" defaultSize="260px" minSize="160px" maxSize="420px">
+            <LeftPane />
+          </QSplitPanel>
+          <QSplitHandle orientation="horizontal" ariaLabel={t('pane.resizeNav')} />
+          <QSplitPanel id="center-canvas" minSize="200px">
+            <CanvasArea />
+          </QSplitPanel>
+        </QSplitPane>
+      ) : (
+        <>
+          <div className={styles.mainSplit}>
+            <CanvasArea />
+          </div>
+          {leftPaneOpen && isMobileDrawer && (
+            <>
+              <div
+                className={styles.drawerScrim}
+                data-testid="left-pane-scrim"
+                aria-hidden="true"
+                onClick={() => setLeftPaneOpen(false)}
+              />
+              <div className={styles.leftPaneDrawer} data-testid="left-pane-drawer">
+                <LeftPane onRequestClose={() => setLeftPaneOpen(false)} />
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
 }
 
 /** Conditionally mounts modals & top-layer overlays only while active, keeping Ctrl+K global. */
@@ -328,6 +387,7 @@ function StudioShell() {
     canvasView,
     leftPaneOpen,
     setLeftPaneOpen,
+    inspectorOpen,
     busyLabel,
     tourStep,
     importDroppedFile,
@@ -355,6 +415,7 @@ function StudioShell() {
     canvasView: s.canvasView,
     leftPaneOpen: s.leftPaneOpen,
     setLeftPaneOpen: s.setLeftPaneOpen,
+    inspectorOpen: s.inspectorOpen,
     busyLabel: s.busyLabel,
     tourStep: s.tourStep,
     importDroppedFile: s.importDroppedFile,
@@ -363,7 +424,8 @@ function StudioShell() {
   }));
 
   const isMobileDrawer = useMediaQuery('(max-width: 720px)');
-  const navSplit = usePinnedPanelWidth('left-nav', hasStructure && leftPaneOpen && !isMobileDrawer);
+  const isShortViewport = useMediaQuery('(max-height: 500px)');
+  const inspectorSplitActive = inspectorOpen && !isMobileDrawer && !isShortViewport;
   const [windowDragOver, setWindowDragOver] = useState(false);
   const [tokenInput, setTokenInput] = useState('');
   const [tokenBusy, setTokenBusy] = useState(false);
@@ -610,53 +672,42 @@ function StudioShell() {
         <>
           <Ribbon />
 
-          <div className={styles.workspaceBody}>
-            {!hasStructure ? (
-              <div className={styles.canvasColumn}>
-                <div className={styles.canvasStage}>
-                  <WelcomeDropzone />
-                </div>
-                <BusyOverlay />
-              </div>
-            ) : leftPaneOpen && !isMobileDrawer ? (
-              <QSplitPane
-                orientation="horizontal"
-                autoSaveId="quire-main-split-v2"
-                className={styles.mainSplit}
-                controller={navSplit.controller}
-                onLayoutCommit={navSplit.onLayoutCommit}
+          {inspectorSplitActive ? (
+            <QSplitPane
+              orientation="vertical"
+              autoSaveId="quire-inspector-split-v1"
+              className={styles.verticalSplit}
+            >
+              <QSplitPanel id="workspace-main" minSize="180px">
+                <WorkspaceBody
+                  hasStructure={hasStructure}
+                  leftPaneOpen={leftPaneOpen}
+                  isMobileDrawer={isMobileDrawer}
+                  setLeftPaneOpen={setLeftPaneOpen}
+                />
+              </QSplitPanel>
+              <QSplitHandle orientation="vertical" ariaLabel={t('pane.resizeInspector')} />
+              <QSplitPanel
+                id="craft-inspector-panel"
+                defaultSize="260px"
+                minSize="120px"
+                maxSize={65}
               >
-                <QSplitPanel id="left-nav" defaultSize="260px" minSize="160px" maxSize="420px">
-                  <LeftPane />
-                </QSplitPanel>
-                <QSplitHandle orientation="horizontal" ariaLabel={t('pane.resizeNav')} />
-                <QSplitPanel id="center-canvas" minSize="200px">
-                  <CanvasArea />
-                </QSplitPanel>
-              </QSplitPane>
-            ) : (
-              <>
-                <div className={styles.mainSplit}>
-                  <CanvasArea />
-                </div>
-                {leftPaneOpen && isMobileDrawer && (
-                  <>
-                    <div
-                      className={styles.drawerScrim}
-                      data-testid="left-pane-scrim"
-                      aria-hidden="true"
-                      onClick={() => setLeftPaneOpen(false)}
-                    />
-                    <div className={styles.leftPaneDrawer} data-testid="left-pane-drawer">
-                      <LeftPane onRequestClose={() => setLeftPaneOpen(false)} />
-                    </div>
-                  </>
-                )}
-              </>
-            )}
-          </div>
+                <InspectorDrawer />
+              </QSplitPanel>
+            </QSplitPane>
+          ) : (
+            <>
+              <WorkspaceBody
+                hasStructure={hasStructure}
+                leftPaneOpen={leftPaneOpen}
+                isMobileDrawer={isMobileDrawer}
+                setLeftPaneOpen={setLeftPaneOpen}
+              />
+              {inspectorOpen && <InspectorDrawer />}
+            </>
+          )}
 
-          <InspectorSlot />
           <StatusBar />
         </>
       )}

@@ -1,0 +1,31 @@
+/* Scoped styles for Craft Assets & Fonts dialog */
+.fontHeaderText {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.externalLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-xs);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--q-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  border-radius: var(--q-radius-xs);
+}
+
+.externalLink:hover {
+  color: var(--q-accent-hover);
+}
+
+.externalLink:focus-visible {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: 2px;
+}

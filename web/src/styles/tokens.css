@@ -57,7 +57,7 @@
   --q-border-strong: #c2b6a3;
   --q-border-focus: var(--q-accent);
 
-  /* Craft Accent (Oxblood crimson buckram: 1 seed derives all light variants in OKLCH) */
+  /* Craft Accent (Garnet crimson buckram: 1 seed derives all light variants in OKLCH) */
   --q-accent: #83291d;
   --q-accent-hover: color-mix(in oklch, var(--q-accent) 86%, black);
   --q-accent-subtle: color-mix(in oklch, var(--q-accent) 10%, transparent);
@@ -65,7 +65,7 @@
   /* Filled surfaces (primary buttons, switches) carrying --q-ink-on-accent text. */
   --q-accent-fill: var(--q-accent);
   --q-accent-fill-hover: var(--q-accent-hover);
-  /* Gilt thread used for progress, flyleaves, and tour highlights */
+  /* Gilt thread used for flyleaves and tour highlights */
   --q-gilt: #b5832a;
 
   /* Semantic Status */

@@ -169,22 +169,22 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     await page.goto('/studio');
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
-    // Start in explicit Light mode with default Oxblood accent.
+    // Start in explicit Light mode with default Garnet accent.
     await page.getByTestId('btn-settings').click();
     const settingsDialog = page.getByTestId('settings-dialog');
     await expect(settingsDialog).toBeVisible();
     await page.getByTestId('settings-theme-control').getByRole('radio', { name: 'Light' }).click();
 
-    const oxbloodLight = await readAccentColors();
-    expect(oxbloodLight.accentAttr).toBeNull();
+    const garnetLight = await readAccentColors();
+    expect(garnetLight.accentAttr).toBeNull();
 
     // Switch to Forest preset and verify computed --q-accent and --q-accent-subtle update.
     await page.getByTestId('settings-accent-forest').click();
     const forestLight = await readAccentColors();
     expect(forestLight.accentAttr).toBe('forest');
     expect(forestLight.stored).toBe('forest');
-    expect(forestLight.accent).not.toBe(oxbloodLight.accent);
-    expect(forestLight.subtle).not.toBe(oxbloodLight.subtle);
+    expect(forestLight.accent).not.toBe(garnetLight.accent);
+    expect(forestLight.subtle).not.toBe(garnetLight.subtle);
 
     // Switch to Dark mode and confirm Forest adapts both ink and fill tokens while staying AA-clean.
     await page.getByTestId('settings-theme-control').getByRole('radio', { name: 'Dark' }).click();
@@ -223,15 +223,23 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     expect(afterReload.customVar).toBe('#00ffff');
     expect(afterReload.stored).toBe('custom:#00ffff');
 
-    // Resetting back to Oxblood clears data-accent and --q-accent-custom.
+    // Resetting back to Garnet clears data-accent and --q-accent-custom.
     await page.getByTestId('btn-settings').click();
     await expect(settingsDialog).toBeVisible();
-    await page.getByTestId('settings-accent-oxblood').click();
+    await page.getByTestId('settings-accent-garnet').click();
     const restored = await readAccentColors();
     expect(restored.accentAttr).toBeNull();
     expect(restored.customVar).toBe('');
-    expect(restored.accent).toBe(oxbloodLight.accent);
+    expect(restored.accent).toBe(garnetLight.accent);
     await settingsDialog.getByRole('button', { name: 'Close' }).click();
+
+    // Legacy persisted 'oxblood' accent migrates silently to default Garnet on reload.
+    await page.evaluate(() => localStorage.setItem('quire.accent', 'oxblood'));
+    await page.reload();
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    const migrated = await readAccentColors();
+    expect(migrated.accentAttr).toBeNull();
+    expect(migrated.accent).toBe(garnetLight.accent);
   });
 
   test('promotes Browser PWA install above Local Native cards on /download with device steps, prompt flow, standalone detection, and clean mobile/dark layout', async ({

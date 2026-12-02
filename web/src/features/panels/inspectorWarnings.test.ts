@@ -119,6 +119,24 @@ describe('inspectorWarnings', () => {
 
     expect(activeImageWarnings(compiled, images, artwork, true)).toEqual([]);
     expect(activeImageWarnings(null, images, artwork, true)).toEqual([]);
+
+    // Pre-compile multi-book scoping excludes illustrations that live only in other books.
+    const vol1Fig = makeTestImageDiagnostic({
+      asset_id: 'vol1.png',
+      severity: 'low',
+      effective_dpi: 170,
+      used_in_node_ids: [1, 2],
+    });
+    const vol2Fig = makeTestImageDiagnostic({
+      asset_id: 'vol2.png',
+      severity: 'critical',
+      effective_dpi: 110,
+      used_in_node_ids: [3],
+    });
+    expect(activeImageWarnings(null, [vol1Fig, vol2Fig], [], false, new Set([3]))).toEqual([
+      vol2Fig,
+    ]);
+    expect(activeImageWarnings(null, [vol1Fig, vol2Fig], [], false, new Set([4]))).toEqual([]);
   });
 
   it('imageRoleLabel names layout artwork and leaves illustrations unlabeled', () => {

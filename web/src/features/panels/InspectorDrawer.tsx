@@ -28,6 +28,16 @@ import {
   warningActionsFor,
 } from './inspectorWarnings';
 
+interface NudgeEntry {
+  projectKey: string;
+  layoutSpecSig: string;
+  shortTrailingSig: string;
+  overrideSig: string;
+  maxLeadingDelta: number;
+  maxTrackingEm: number;
+  report: NudgeReport;
+}
+
 export function InspectorDrawer() {
   const { t, tp, formatNumber } = useI18n();
   const {
@@ -42,6 +52,7 @@ export function InspectorDrawer() {
     activeVolumeId,
     selectedNodeId,
     activeChapter,
+    compileState,
     diagnostics,
     imposedOutput,
     images,
@@ -76,6 +87,7 @@ export function InspectorDrawer() {
     activeVolumeId: s.activeVolumeId,
     selectedNodeId: s.selectedNodeId,
     activeChapter: s.activeChapter,
+    compileState: s.compileState,
     diagnostics: s.diagnostics,
     imposedOutput: s.imposedOutput,
     images: s.images,
@@ -111,11 +123,12 @@ export function InspectorDrawer() {
 
   const [maxLeadingDelta, setMaxLeadingDelta] = useState(0.35);
   const [maxTrackingEm, setMaxTrackingEm] = useState(0.01);
-  const [nudgeEntry, setNudgeEntry] = useState<{ key: string; report: NudgeReport } | null>(null);
-  const [nudgeBusy, setNudgeBusy] = useState(false);
+  const [nudgeEntry, setNudgeEntry] = useState<NudgeEntry | null>(null);
+  const [nudgeBusyMode, setNudgeBusyMode] = useState<'preview' | 'apply' | 'apply-previewed' | null>(null);
   const [pickedOverride, setPickedOverride] = useState<{
     forSelected: number | null;
     nodeId: number;
+    seed?: { leading_delta_pt: number; tracking_em: number };
   } | null>(null);
   const [openingLetterCache, setOpeningLetterCache] = useState<Record<string, string | null>>({});
 
@@ -123,14 +136,16 @@ export function InspectorDrawer() {
     () => (structure ? collectLeafNodes(structure.tree) : []),
     [structure],
   );
-  const chapterEntries = useMemo(() => {
+  const activeVolNodeIds = useMemo(() => {
     const activeVol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
-    if (activeVol?.node_ids && activeVol.node_ids.length > 0) {
-      const allowed = new Set(activeVol.node_ids);
-      return allLeafEntries.filter((e) => allowed.has(e.node.id));
+    return activeVol?.node_ids?.length ? new Set(activeVol.node_ids) : null;
+  }, [structure, activeVolumeId]);
+  const chapterEntries = useMemo(() => {
+    if (activeVolNodeIds) {
+      return allLeafEntries.filter((e) => activeVolNodeIds.has(e.node.id));
     }
     return allLeafEntries;
-  }, [structure, activeVolumeId, allLeafEntries]);
+  }, [activeVolNodeIds, allLeafEntries]);
   const chapterTitleById = useMemo(
     () => new Map(allLeafEntries.map((e) => [e.node.id, e.node.title])),
     [allLeafEntries],
@@ -202,8 +217,6 @@ export function InspectorDrawer() {
     openingLetterCache,
   ]);
 
-  const nudgePreview = nudgeEntry?.key === projectKey ? nudgeEntry.report : null;
-
   if (!inspectorOpen) return null;
 
   const canTypeset = capabilities.can_typeset;
@@ -215,6 +228,7 @@ export function InspectorDrawer() {
     images,
     volumeSettings?.artwork_diagnostics,
     isPdfProject,
+    activeVolNodeIds,
   );
   const openImageWarning = (img: ImageDiagnostic) => {
     switch (img.role) {
@@ -282,6 +296,66 @@ export function InspectorDrawer() {
   const overrideEntries = Object.entries(chapterOverrides);
   const overrideCount = overrideEntries.length;
 
+  const layoutSpecSig = volumeSettings
+    ? JSON.stringify([
+        { ...volumeSettings.layout, chapter_overrides: undefined },
+        volumeSettings.toc,
+      ])
+    : '';
+  const shortTrailingSig = shortTrailing
+    .map((s) => `${s.node_id}@${s.page}:${s.trailing_lines}`)
+    .join(',');
+  const overrideSig = overrideEntries
+    .map(([id, ov]) => `${id}:${ov.leading_delta_pt}:${ov.tracking_em}:${ov.drop_cap_asset ?? ''}`)
+    .sort()
+    .join(',');
+
+  // Invalidate nudge summaries once the book, layout, diagnostics, or overrides diverge.
+  const nudgePreview: NudgeReport | null = (() => {
+    if (!nudgeEntry || !diagnostics) return null;
+    const { report } = nudgeEntry;
+    if (
+      nudgeEntry.projectKey !== projectKey ||
+      (nudgeEntry.layoutSpecSig !== '' && nudgeEntry.layoutSpecSig !== layoutSpecSig) ||
+      report.volume_id !== activeVolumeId
+    ) {
+      return null;
+    }
+    if (report.dry_run) {
+      if (
+        diagnostics.total_pages !== report.before_pages ||
+        shortTrailing.length !== report.before_short_trailing ||
+        diagnostics.signature_plan.total_sheets !== report.before_sheets ||
+        nudgeEntry.shortTrailingSig !== shortTrailingSig ||
+        nudgeEntry.overrideSig !== overrideSig ||
+        nudgeEntry.maxLeadingDelta !== maxLeadingDelta ||
+        nudgeEntry.maxTrackingEm !== maxTrackingEm
+      ) {
+        return null;
+      }
+      return report;
+    }
+    if (
+      diagnostics.total_pages !== report.after_pages ||
+      shortTrailing.length !== report.after_short_trailing ||
+      diagnostics.signature_plan.total_sheets !== report.after_sheets
+    ) {
+      return null;
+    }
+    for (const act of report.actions) {
+      if (!act.resolved) continue;
+      const savedOv = chapterOverrides[String(act.node_id)];
+      if (
+        !savedOv ||
+        Math.abs(savedOv.leading_delta_pt - act.leading_delta_pt) > 1e-4 ||
+        Math.abs(savedOv.tracking_em - act.tracking_em) > 1e-5
+      ) {
+        return null;
+      }
+    }
+    return report;
+  })();
+
   const activeSavedOverride =
     activeOverrideNodeId !== null ? chapterOverrides[String(activeOverrideNodeId)] : undefined;
   const activeOpeningLetter =
@@ -291,22 +365,68 @@ export function InspectorDrawer() {
         ? (openingLetterCache[activeOverrideCacheKey] ?? null)
         : null;
 
-  const handleNudge = async (dryRun: boolean) => {
-    setNudgeBusy(true);
+  const nudgeBusy = nudgeBusyMode !== null;
+  const handleNudge = async (
+    dryRun: boolean,
+    mode: 'preview' | 'apply' | 'apply-previewed' = dryRun ? 'preview' : 'apply',
+  ) => {
+    setNudgeBusyMode(mode);
     try {
       const report = await nudgeTrailingPages({
         maxLeadingDeltaPt: maxLeadingDelta,
         maxTrackingEm,
         dryRun,
       });
-      setNudgeEntry(report ? { key: projectKey, report } : null);
+      setNudgeEntry(
+        report
+          ? {
+              projectKey,
+              layoutSpecSig,
+              shortTrailingSig,
+              overrideSig,
+              maxLeadingDelta,
+              maxTrackingEm,
+              report,
+            }
+          : null,
+      );
     } finally {
-      setNudgeBusy(false);
+      setNudgeBusyMode(null);
     }
   };
 
+  const applyOverridePatch = async (
+    patch: Parameters<typeof updateTypography>[0],
+    keepPickedNodeId?: number | null,
+  ) => {
+    setNudgeEntry(null);
+    if (keepPickedNodeId !== undefined) {
+      setPickedOverride(
+        keepPickedNodeId !== null
+          ? { forSelected: selectedNodeId, nodeId: keepPickedNodeId }
+          : null,
+      );
+    }
+    await updateTypography(patch, true, { recompileIfCompiled: true });
+  };
+
+  const activeSeed =
+    pickedOverride &&
+    pickedOverride.forSelected === selectedNodeId &&
+    pickedOverride.nodeId === activeOverrideNodeId
+      ? pickedOverride.seed
+      : undefined;
+
+  const nudgeResolvedCount = nudgePreview
+    ? nudgePreview.actions.filter((a) => a.resolved).length
+    : 0;
+  const nudgeWarnings = nudgePreview?.warnings ?? [];
+
+  const isCompiling = compileState === 'compiling';
   const effectiveInspectorTab: InspectorTabId = canTypeset ? inspectorTab : 'warnings';
-  const canNudge = Boolean(structure) && shortTrailing.length > 0 && !nudgeBusy;
+  const canNudge = Boolean(structure) && shortTrailing.length > 0 && !nudgeBusy && !isCompiling;
+  const showDirectPreviewApply = Boolean(nudgePreview?.dry_run && nudgeResolvedCount > 0);
+  const dryRunZeroResolved = Boolean(nudgePreview?.dry_run && nudgeResolvedCount === 0);
 
   return (
     <section
@@ -374,32 +494,36 @@ export function InspectorDrawer() {
             <QButton
               variant="secondary"
               size="xs"
+              busy={nudgeBusyMode === 'preview'}
               disabled={!canNudge}
+              title={t('inspector.nudgePreviewTip')}
               icon={<Sparkles size={13} />}
               testId="inspector-nudge-preview"
               onClick={() => void handleNudge(true)}
             >
               {t('inspector.nudgePreview')}
             </QButton>
-            <QButton
-              variant="primary"
-              size="xs"
-              disabled={!canNudge}
-              testId="inspector-nudge-apply"
-              onClick={() => void handleNudge(false)}
-            >
-              {t('inspector.nudgeApply')}
-            </QButton>
+            {!showDirectPreviewApply && (
+              <QButton
+                variant={dryRunZeroResolved ? 'secondary' : 'primary'}
+                size="xs"
+                busy={nudgeBusyMode === 'apply'}
+                disabled={!canNudge || dryRunZeroResolved}
+                title={t('inspector.nudgeApplyTip')}
+                testId="inspector-nudge-apply"
+                onClick={() => void handleNudge(false)}
+              >
+                {t('inspector.nudgeApply')}
+              </QButton>
+            )}
             {overrideCount > 0 && (
               <QButton
                 variant="ghost"
                 size="xs"
+                disabled={isCompiling || nudgeBusy}
                 icon={<Eraser size={13} />}
                 testId="inspector-clear-overrides"
-                onClick={() => {
-                  setNudgeEntry(null);
-                  void updateTypography({ clear_chapter_overrides: true });
-                }}
+                onClick={() => void applyOverridePatch({ clear_chapter_overrides: true })}
               >
                 {t('inspector.clearOverrides')} ({overrideCount})
               </QButton>
@@ -407,29 +531,119 @@ export function InspectorDrawer() {
           </div>
 
           {nudgePreview && (
-            <div className={styles.diagRow} data-testid="nudge-preview-summary">
-              <span>
-                {nudgePreview.dry_run ? t('inspector.nudgeDryRun') : t('inspector.nudgeApplied')}{' '}
-                {t('inspector.nudgeSummary', {
-                  beforePages: nudgePreview.before_pages,
-                  afterPages: nudgePreview.after_pages,
-                  beforeShort: nudgePreview.before_short_trailing,
-                  afterShort: nudgePreview.after_short_trailing,
-                  beforeSheets: nudgePreview.before_sheets,
-                  afterSheets: nudgePreview.after_sheets,
-                })}
-              </span>
-              <QBadge
-                tone={
-                  nudgePreview.after_short_trailing < nudgePreview.before_short_trailing
-                    ? 'ok'
-                    : 'neutral'
-                }
-              >
-                {t('inspector.nudgeResolved', {
-                  count: nudgePreview.actions.filter((a) => a.resolved).length,
-                })}
-              </QBadge>
+            <div className={styles.nudgeCard} data-testid="nudge-preview-summary">
+              <div className={styles.nudgeCardHeader}>
+                <span>
+                  <strong>
+                    {nudgePreview.dry_run
+                      ? t('inspector.nudgeDryRun')
+                      : t('inspector.nudgeApplied')}
+                  </strong>{' '}
+                  {t('inspector.nudgeSummary', {
+                    beforePages: nudgePreview.before_pages,
+                    afterPages: nudgePreview.after_pages,
+                    beforeShort: nudgePreview.before_short_trailing,
+                    afterShort: nudgePreview.after_short_trailing,
+                    beforeSheets: nudgePreview.before_sheets,
+                    afterSheets: nudgePreview.after_sheets,
+                  })}
+                </span>
+                <div className={styles.nudgeCardActions}>
+                  <QBadge tone={nudgeResolvedCount > 0 ? 'ok' : 'neutral'}>
+                    {t('inspector.nudgeResolved', { count: nudgeResolvedCount })}
+                  </QBadge>
+                  {nudgePreview.dry_run && nudgeResolvedCount > 0 && (
+                    <QButton
+                      variant="primary"
+                      size="xs"
+                      busy={nudgeBusyMode === 'apply-previewed'}
+                      disabled={!canNudge}
+                      testId="inspector-nudge-apply-previewed"
+                      onClick={() => void handleNudge(false, 'apply-previewed')}
+                    >
+                      {t('inspector.nudgeApplyPreviewed', { count: nudgeResolvedCount })}
+                    </QButton>
+                  )}
+                </div>
+              </div>
+
+              {nudgePreview.dry_run && nudgeResolvedCount === 0 && nudgeWarnings.length === 0 && (
+                <div className={styles.nudgeNote} data-testid="nudge-no-resolved-hint">
+                  {t('inspector.nudgeNoResolved')}
+                </div>
+              )}
+
+              {nudgeWarnings.length > 0 && (
+                <div className={styles.nudgeWarnings} data-testid="nudge-preview-warnings">
+                  {nudgeWarnings.map((warn, idx) => (
+                    <div key={idx}>{warn}</div>
+                  ))}
+                </div>
+              )}
+
+              {nudgePreview.actions.length > 0 && (
+                <div className={styles.nudgeActionList} data-testid="nudge-action-list">
+                  {nudgePreview.actions.map((act) => {
+                    const deltas: string[] = [];
+                    if (Math.abs(act.leading_delta_pt) > 1e-6) {
+                      const sign = act.leading_delta_pt > 0 ? '+' : '';
+                      deltas.push(
+                        t('inspector.overrideLeadingVal', {
+                          delta: `${sign}${formatNumber(act.leading_delta_pt, 2, 2)}`,
+                        }),
+                      );
+                    }
+                    if (Math.abs(act.tracking_em) > 1e-6) {
+                      const sign = act.tracking_em > 0 ? '+' : '';
+                      deltas.push(
+                        t('inspector.overrideTrackingVal', {
+                          delta: `${sign}${formatNumber(act.tracking_em, 3, 3)}`,
+                        }),
+                      );
+                    }
+                    return (
+                      <div
+                        key={act.node_id}
+                        className={styles.nudgeActionRow}
+                        data-testid={`nudge-action-${act.node_id}`}
+                      >
+                        <span className={styles.nudgeActionMain}>
+                          <QBadge tone={act.resolved ? 'ok' : 'neutral'}>
+                            {act.resolved
+                              ? t('inspector.nudgeActionResolved')
+                              : t('inspector.nudgeActionUnresolved')}
+                          </QBadge>
+                          <strong>{act.title}</strong>
+                          {deltas.length > 0 && (
+                            <span className={styles.nudgeActionDeltas}>
+                              · {deltas.join(' · ')}
+                            </span>
+                          )}
+                        </span>
+                        <QButton
+                          variant="ghost"
+                          size="xs"
+                          icon={<SlidersHorizontal size={12} />}
+                          testId={`nudge-action-tune-${act.node_id}`}
+                          onClick={() => {
+                            setPickedOverride({
+                              forSelected: selectedNodeId,
+                              nodeId: act.node_id,
+                              seed: {
+                                leading_delta_pt: act.leading_delta_pt,
+                                tracking_em: act.tracking_em,
+                              },
+                            });
+                            setInspectorTab('overrides');
+                          }}
+                        >
+                          {t('inspector.overrideTune')}
+                        </QButton>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -673,20 +887,24 @@ export function InspectorDrawer() {
 
                 {activeOverrideNodeId !== null && (
                   <ChapterOverrideEditor
-                    key={`${activeVolumeId}-${activeOverrideNodeId}-${activeSavedOverride?.leading_delta_pt ?? 0}-${activeSavedOverride?.tracking_em ?? 0}-${activeSavedOverride?.drop_cap_asset ?? ''}`}
+                    key={`${activeVolumeId}-${activeOverrideNodeId}-${activeSavedOverride?.leading_delta_pt ?? 0}-${activeSavedOverride?.tracking_em ?? 0}-${activeSavedOverride?.drop_cap_asset ?? ''}-${activeSeed?.leading_delta_pt ?? ''}-${activeSeed?.tracking_em ?? ''}`}
                     nodeId={activeOverrideNodeId}
                     saved={activeSavedOverride}
+                    seed={activeSeed}
                     initials={localAssets?.initials ?? []}
                     openingLetter={activeOpeningLetter}
+                    disabled={isCompiling || nudgeBusy}
                     onSave={async (override) => {
-                      await updateTypography({
-                        chapter_overrides: { [String(activeOverrideNodeId)]: override },
-                      });
+                      await applyOverridePatch(
+                        { chapter_overrides: { [String(activeOverrideNodeId)]: override } },
+                        activeOverrideNodeId,
+                      );
                     }}
                     onClear={async () => {
-                      await updateTypography({
-                        chapter_overrides: { [String(activeOverrideNodeId)]: null },
-                      });
+                      await applyOverridePatch(
+                        { chapter_overrides: { [String(activeOverrideNodeId)]: null } },
+                        activeOverrideNodeId,
+                      );
                     }}
                   />
                 )}
@@ -695,9 +913,10 @@ export function InspectorDrawer() {
                   <QButton
                     variant="ghost"
                     size="xs"
+                    disabled={isCompiling || nudgeBusy}
                     icon={<Eraser size={12} />}
                     testId="override-clear-all-btn"
-                    onClick={() => void updateTypography({ clear_chapter_overrides: true })}
+                    onClick={() => void applyOverridePatch({ clear_chapter_overrides: true })}
                   >
                     {t('inspector.clearOverrides')} ({overrideCount})
                   </QButton>
@@ -758,11 +977,12 @@ export function InspectorDrawer() {
                         <QButton
                           variant="ghost"
                           size="xs"
+                          disabled={isCompiling || nudgeBusy}
                           icon={<Trash2 size={12} />}
                           ariaLabel={t('inspector.removeOverrideAria', { title })}
                           testId={`override-delete-${nidKey}`}
                           onClick={() =>
-                            void updateTypography({ chapter_overrides: { [nidKey]: null } })
+                            void applyOverridePatch({ chapter_overrides: { [nidKey]: null } })
                           }
                         />
                       </div>

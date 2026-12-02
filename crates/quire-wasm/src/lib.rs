@@ -11,7 +11,9 @@ use quire_core::impose::{ImpositionPreviewQuery, ImpositionSpec, preview_imposit
 use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
 use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch};
 use quire_core::structure::PhysicalSplitSpec;
-use quire_core::typeset::{MemoryProfile, PreviewFormat};
+use quire_core::typeset::{
+    MemoryProfile, PreviewFormat, extract_fonts_from_zip as core_extract_fonts_from_zip,
+};
 use quire_import_epub::EpubImporter;
 
 #[wasm_bindgen]
@@ -24,9 +26,17 @@ extern "C" {
 export function record_last_panic(msg) {
   globalThis.__quireLastPanic = msg;
 }
+export function create_font_zip_result(skipped_variable_count) {
+  return { fonts: [], skipped_variable_count };
+}
+export function push_font_zip_entry(result, filename, bytes) {
+  result.fonts.push({ filename, bytes: bytes.slice() });
+}
 ")]
 extern "C" {
     fn record_last_panic(msg: &str);
+    fn create_font_zip_result(skipped_variable_count: f64) -> JsValue;
+    fn push_font_zip_entry(result: &JsValue, filename: &str, bytes: &[u8]);
 }
 
 static PANIC_HOOK_INIT: Once = Once::new();
@@ -64,6 +74,19 @@ fn parse_options<T: serde::de::DeserializeOwned + Default>(
 #[wasm_bindgen]
 pub fn quire_version() -> String {
     QUIRE_VERSION.to_string()
+}
+
+/// Extracts validated font files from a `.zip` archive as `{ fonts: [{ filename, bytes }], skipped_variable_count }`.
+#[wasm_bindgen]
+pub fn extract_fonts_from_zip(zip_bytes: &[u8]) -> Result<JsValue, JsValue> {
+    install_panic_hook();
+    let extracted = core_extract_fonts_from_zip(zip_bytes)
+        .map_err(|err| session_err(SessionError::InvalidInput(err)))?;
+    let result = create_font_zip_result(extracted.skipped_variable_count as f64);
+    for font in extracted.fonts {
+        push_font_zip_entry(&result, &font.filename, &font.bytes);
+    }
+    Ok(result)
 }
 
 /// Stateful browser-side handle backed by the exact same `QuireSession` command bus

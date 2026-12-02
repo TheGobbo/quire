@@ -1,7 +1,7 @@
 import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
 import type { QuireClient } from '@/client/types';
-import { activeImageWarnings } from '@/features/panels/inspectorWarnings';
-import { imposedFilenameSuffix, sheetSizeSlug, slugFile } from './helpers';
+import { activeImageWarnings, collectEngineWarnings } from '@/features/panels/inspectorWarnings';
+import { cacheCompiledVolume, imposedFilenameSuffix, sheetSizeSlug, slugFile } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
   StoreGet,
@@ -106,6 +106,7 @@ export function createRenderSlice(
     volId = get().activeVolumeId,
     nodeId = get().selectedNodeId,
   ) => {
+    rt.compiledByVol.clear();
     set({
       compileState: 'idle',
       diagnostics: null,
@@ -219,22 +220,38 @@ export function createRenderSlice(
       );
     },
 
-    compileActiveVolume: async () => {
+    compileActiveVolume: async (opts?: { preservePage?: boolean }) => {
       // Compile what the user sees: let queued Typeset / Impose patches reach the engine first.
       await h.waitForPendingPatches();
       const gen = get().projectGen;
       const volId = get().activeVolumeId;
+      const preservePage = Boolean(opts && typeof opts === 'object' && opts.preservePage === true);
+      const previousPage = get().activeSpreadPage;
       set({ compileState: 'compiling' });
       const res = await h.runAction(
         async (client) => {
           const out = await client.compileBook(volId);
           if (!h.isStillActive(gen, volId)) return null;
+          const nextPage = preservePage
+            ? Math.max(1, Math.min(previousPage, Math.max(1, out.diagnostics.total_pages)))
+            : 1;
+          cacheCompiledVolume(
+            rt.compiledByVol,
+            volId,
+            {
+              diagnostics: out.diagnostics,
+              compiledPdfBytes: out.pdfBytes,
+              activeSpreadPage: nextPage,
+            },
+            get().memoryProfile,
+            get().isPdfProject,
+          );
           set({
             diagnostics: out.diagnostics,
             compiledPdfBytes: out.pdfBytes,
             imposedOutput: null,
             compileState: 'ready',
-            activeSpreadPage: 1,
+            activeSpreadPage: nextPage,
           });
           await refreshCompiledVolumeSettings(client, volId, () => h.isStillActive(gen, volId));
           if (!h.isStillActive(gen, volId)) return null;
@@ -504,20 +521,29 @@ export function createRenderSlice(
     requestExportPdf: (kind: 'reading' | 'imposed') => {
       const s = get();
       if (kind === 'reading' && !s.capabilities.can_typeset) return;
-      const imposedWarns = kind === 'imposed' ? (s.imposedOutput?.warnings.length ?? 0) : 0;
-      const imgWarnCount = activeImageWarnings(
+      const isImposed = kind === 'imposed';
+      const activeVol = s.structure?.volumes.find((v) => v.volume_id === s.activeVolumeId);
+      const volumeNodeIds = activeVol?.node_ids?.length ? new Set(activeVol.node_ids) : null;
+      const imgWarns = activeImageWarnings(
         s.diagnostics,
         s.images,
         s.volumeSettings?.artwork_diagnostics,
         s.isPdfProject,
-      ).length;
+        volumeNodeIds,
+      );
+      const engineWarns = collectEngineWarnings(
+        {
+          diagnostics: s.diagnostics,
+          volumeSettings: isImposed ? s.volumeSettings : null,
+          imposedOutput: isImposed ? s.imposedOutput : null,
+        },
+        deps.i18n.t,
+      );
       const hasWarnings =
-        (s.diagnostics?.short_trailing_pages.length ?? 0) +
-          (s.diagnostics?.widows_and_orphans.length ?? 0) +
-          imgWarnCount +
-          (s.diagnostics?.warnings.length ?? 0) +
-          imposedWarns >
-        0;
+        (s.diagnostics?.short_trailing_pages.length ?? 0) > 0 ||
+        (s.diagnostics?.widows_and_orphans.length ?? 0) > 0 ||
+        imgWarns.length > 0 ||
+        engineWarns.length > 0;
       if (hasWarnings) {
         set({ exportPreflight: { kind } });
         return;

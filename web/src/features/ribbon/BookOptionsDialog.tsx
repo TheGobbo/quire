@@ -245,7 +245,10 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                   onChange={(mode) => {
                     setPreviewMode('chapter');
                     if (mode === 'woodcut') {
-                      const byLetter: Record<string, string> = {};
+                      const byLetter: Record<string, string> =
+                        layout.drop_cap.mode === 'woodcut_images'
+                          ? { ...layout.drop_cap.assets_by_letter }
+                          : {};
                       for (const id of localAssets?.initials ?? []) {
                         const match = /(?:^|[-_])([a-zA-Z])$/.exec(id) ?? /^([a-zA-Z])/.exec(id);
                         if (match) byLetter[match[1].toUpperCase()] = id;
@@ -270,7 +273,8 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                   options={[
                     { value: 'none', label: t('typeset.dropCapNone') },
                     { value: 'typographic', label: t('typeset.dropCapTypographic') },
-                    ...((localAssets?.initials.length ?? 0) > 0
+                    ...((localAssets?.initials.length ?? 0) > 0 ||
+                    layout.drop_cap.mode === 'woodcut_images'
                       ? [{ value: 'woodcut' as const, label: t('typeset.dropCapWoodcut') }]
                       : []),
                   ]}
@@ -340,7 +344,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
               )}
 
               <div className={studioStyles.formGrid} style={{ alignItems: 'flex-start' }}>
-                {localAssets && localAssets.ornaments.length > 0 && (
+                {((localAssets?.ornaments.length ?? 0) > 0 || Boolean(layout.scene_break_asset)) && (
                   <QSelect
                     label={t('bookOpt.sceneBreakOrnament')}
                     title={t('bookOpt.ornamentHint')}
@@ -354,7 +358,11 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                     }}
                     options={[
                       { value: '__none__', label: t('bookOpt.textGlyphFallback') },
-                      ...localAssets.ornaments.map((id) => ({ value: id, label: id })),
+                      ...(localAssets?.ornaments ?? []).map((id) => ({ value: id, label: id })),
+                      ...(layout.scene_break_asset &&
+                      !(localAssets?.ornaments ?? []).includes(layout.scene_break_asset)
+                        ? [{ value: layout.scene_break_asset, label: layout.scene_break_asset }]
+                        : []),
                     ]}
                   />
                 )}
@@ -396,7 +404,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                   testId="book-options-open-assets"
                   onClick={() => {
                     setBookOptionsOpen(false);
-                    setAssetsOpen(true);
+                    setAssetsOpen(true, { returnToBookOptions: true });
                   }}
                 >
                   {t('bookOpt.manageAssets')}

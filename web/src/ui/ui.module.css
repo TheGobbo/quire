@@ -1506,8 +1506,19 @@
 }
 
 .splitHandleVertical {
-  height: 4px;
+  height: 1px;
   cursor: row-resize;
+  position: relative;
+  z-index: 2;
+  background: var(--q-border-strong);
+}
+
+/* Wide invisible grab area around the 1px hairline. */
+.splitHandleVertical::before {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  inset-block: -4px;
 }
 
 .splitHandle:hover,
@@ -1525,7 +1536,8 @@
   box-shadow: inset 0 0 0 2px var(--q-border-focus);
 }
 
-.splitHandleVertical:focus-visible {
+.splitHandleVertical:focus-visible::before {
+  background: var(--q-accent-strong-subtle);
   box-shadow: inset 0 0 0 2px var(--q-border-focus);
 }
 

@@ -835,7 +835,13 @@ function PageDesignTextForm({
               />
             </div>
             <div>
-              <QButton type="submit" variant="secondary" size="xs" testId="page-design-save-text">
+              <QButton
+                type="submit"
+                variant={dirty ? 'primary' : 'secondary'}
+                size="xs"
+                disabled={!dirty}
+                testId="page-design-save-text"
+              >
                 {t('pageDesign.applyText')}
               </QButton>
             </div>
@@ -870,7 +876,13 @@ function PageDesignTextForm({
               onChange={setDividerTitleDraft}
             />
           </div>
-          <QButton type="submit" variant="secondary" size="sm" testId="page-design-save-text">
+          <QButton
+            type="submit"
+            variant={dirty ? 'primary' : 'secondary'}
+            size="sm"
+            disabled={!dirty}
+            testId="page-design-save-text"
+          >
             {t('pageDesign.rename')}
           </QButton>
         </form>
@@ -915,7 +927,13 @@ function PageDesignTextForm({
             onChange={setEndSubDraft}
           />
           <div>
-            <QButton type="submit" variant="secondary" size="xs" testId="page-design-save-text">
+            <QButton
+              type="submit"
+              variant={dirty ? 'primary' : 'secondary'}
+              size="xs"
+              disabled={!dirty}
+              testId="page-design-save-text"
+            >
               {t('pageDesign.applyText')}
             </QButton>
           </div>
@@ -1162,8 +1180,8 @@ export function PageDesignDialog() {
           <span className={styles.optHint}>
             {t('pageDesign.trimSize', { width: trimWidth, height: trimHeight })}
           </span>
-          <QButton variant="primary" size="sm" onClick={requestClose}>
-            {t('common.done')}
+          <QButton variant="secondary" size="sm" onClick={requestClose}>
+            {t('common.close')}
           </QButton>
         </div>
       )}
@@ -1240,7 +1258,7 @@ export function PageDesignDialog() {
                     icon={<Trash2 size={12} />}
                     title={t('pageDesign.useTypographyTip')}
                     testId="page-design-clear-artwork"
-                    onClick={() => void assignArtwork(null)}
+                    onClick={() => requestGuard(() => void assignArtwork(null))}
                   >
                     {t('pageDesign.useTypography')}
                   </QButton>

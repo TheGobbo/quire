@@ -182,6 +182,12 @@ export interface LocalAssetListing {
   loaded_font_families: string[];
 }
 
+export interface FontRegisterResult {
+  families: string[];
+  filenames: string[];
+  skippedVariableCount: number;
+}
+
 export type RuntimeMode = 'browser_wasm' | 'local_native';
 
 export interface BootProgress {
@@ -301,7 +307,11 @@ export interface QuireClient {
   exportProjectArchive(): Promise<Uint8Array>;
   loadProjectArchive(filename: string, bytes: Uint8Array): Promise<StructureReport>;
 
-  registerUserFont(filename: string, bytes: Uint8Array, overwrite?: boolean): Promise<string[]>;
+  registerUserFont(
+    filename: string,
+    bytes: Uint8Array,
+    overwrite?: boolean,
+  ): Promise<FontRegisterResult>;
   registerCraftAsset(
     category: 'initials' | 'ornaments' | 'pages',
     assetId: string,

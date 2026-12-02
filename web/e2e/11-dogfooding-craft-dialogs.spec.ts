@@ -164,7 +164,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
       buffer: FULL_PAGE_SVG,
     });
     await expect(page.getByTestId('page-design-artwork-preview')).toBeVisible({ timeout: 15_000 });
-    await pageDialog.getByRole('button', { name: 'Done' }).click();
+    await pageDialog.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(pageDialog).toBeHidden();
 
     // 4. Upload a scene-break ornament and verify Book Options renders the real ornament image,
@@ -223,7 +223,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await expect(page.getByTestId('btn-customize-special-page')).toBeVisible();
     await page.getByTestId('spread-page-1').dblclick();
     await expect(page.getByTestId('page-design-dialog')).toBeVisible();
-    await page.getByTestId('page-design-dialog').getByRole('button', { name: 'Done' }).click();
+    await page.getByTestId('page-design-dialog').getByRole('button', { name: 'Close', exact: true }).click();
   });
 
   test('Imposition Options disables Single Booklet above 64 sheets, previews Front/Back/Signatures, and Signatures Map toggles uniform 4-sheet signatures without flicker', async ({
@@ -393,7 +393,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
       timeout: 15_000,
     });
     await expect(page.getByTestId('page-design-artwork-dpi-note')).toBeVisible();
-    await pageDialog.getByRole('button', { name: 'Done' }).click();
+    await pageDialog.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(pageDialog).toBeHidden();
     // Custom Pages opened from Book Options returns there.
     const bookOptions = page.getByTestId('typeset-craft-dialog');
@@ -605,7 +605,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
           timeout: 10_000,
         });
       }
-      await page.getByTestId('settings-accent-oxblood').click().catch(() => {});
+      await page.getByTestId('settings-accent-garnet').click().catch(() => {});
     }
   });
 });

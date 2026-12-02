@@ -9,21 +9,27 @@ import { inferInitialLetter } from './inspectorWarnings';
 export function ChapterOverrideEditor({
   nodeId,
   saved,
+  seed,
   initials,
   openingLetter,
+  disabled = false,
   onSave,
   onClear,
 }: {
   nodeId: number;
   saved: ChapterOverride | undefined;
+  seed?: { leading_delta_pt: number; tracking_em: number };
   initials: string[];
   openingLetter: string | null;
+  disabled?: boolean;
   onSave: (override: ChapterOverride | null) => Promise<void>;
   onClear: () => Promise<void>;
 }) {
   const { t } = useI18n();
-  const [leadingDelta, setLeadingDelta] = useState(saved?.leading_delta_pt ?? 0);
-  const [trackingEm, setTrackingEm] = useState(saved?.tracking_em ?? 0);
+  const [leadingDelta, setLeadingDelta] = useState(
+    seed?.leading_delta_pt ?? saved?.leading_delta_pt ?? 0,
+  );
+  const [trackingEm, setTrackingEm] = useState(seed?.tracking_em ?? saved?.tracking_em ?? 0);
   const [dropCapAsset, setDropCapAsset] = useState(saved?.drop_cap_asset ?? '');
   const [busy, setBusy] = useState(false);
 
@@ -76,6 +82,17 @@ export function ChapterOverrideEditor({
     }
   };
 
+  const isBusy = busy || disabled;
+
+  const handleClear = async () => {
+    setBusy(true);
+    try {
+      await onClear();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
       <div className={styles.overrideFormRow} data-testid={`override-editor-${nodeId}`}>
@@ -117,7 +134,7 @@ export function ChapterOverrideEditor({
         <QButton
           variant="primary"
           size="xs"
-          disabled={busy}
+          disabled={isBusy}
           testId="override-apply-btn"
           onClick={() => void handleApply()}
         >
@@ -127,10 +144,10 @@ export function ChapterOverrideEditor({
           <QButton
             variant="ghost"
             size="xs"
-            disabled={busy}
+            disabled={isBusy}
             icon={<Eraser size={12} />}
             testId="override-reset-btn"
-            onClick={() => void onClear()}
+            onClick={() => void handleClear()}
           >
             {t('common.reset')}
           </QButton>

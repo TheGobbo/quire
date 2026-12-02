@@ -1,6 +1,20 @@
 /// <reference lib="webworker" />
-import initWasm, { WasmQuireSession, quire_version } from '../wasm-pkg/quire_wasm.js';
+import initWasm, {
+  WasmQuireSession,
+  extract_fonts_from_zip,
+  quire_version,
+} from '../wasm-pkg/quire_wasm.js';
 import type { ReplaceTextOptions, SmartTypographyOptions } from './types';
+
+interface ExtractedFontEntry {
+  filename: string;
+  bytes: Uint8Array | number[];
+}
+
+interface ExtractedFontsZip {
+  fonts: ExtractedFontEntry[];
+  skipped_variable_count?: number;
+}
 
 interface WorkerRequest {
   id: number;
@@ -96,6 +110,25 @@ function scopeJson(ids: number[] | undefined): string | undefined {
 }
 let cachedDefaultFonts: Uint8Array[] = [];
 const registeredUserFontNames = new Set<string>();
+
+function findRegisteredFontName(filename: string): string | undefined {
+  const lower = filename.toLowerCase();
+  for (const existing of registeredUserFontNames) {
+    if (existing.toLowerCase() === lower) return existing;
+  }
+  return undefined;
+}
+
+function isZipUpload(filename: string, bytes: Uint8Array): boolean {
+  return (
+    filename.toLowerCase().endsWith('.zip') ||
+    (bytes.length >= 4 &&
+      bytes[0] === 0x50 &&
+      bytes[1] === 0x4b &&
+      bytes[2] === 0x03 &&
+      bytes[3] === 0x04)
+  );
+}
 const registeredCustomAssets: {
   initials: Map<string, { mime: string; bytes: Uint8Array }>;
   ornaments: Map<string, { mime: string; bytes: Uint8Array }>;
@@ -497,7 +530,69 @@ async function handleCall(
     }
     case 'registerUserFont': {
       const [filename, bytes, overwrite = true] = args as [string, Uint8Array, boolean?];
-      if (!overwrite && registeredUserFontNames.has(filename)) {
+      if (isZipUpload(filename, bytes)) {
+        const extracted = extract_fonts_from_zip(bytes) as ExtractedFontsZip;
+        const rawFonts = Array.isArray(extracted?.fonts) ? extracted.fonts : [];
+        const skippedVariableCount =
+          typeof extracted?.skipped_variable_count === 'number'
+            ? extracted.skipped_variable_count
+            : 0;
+        if (rawFonts.length === 0) {
+          throw new Error('No valid TTF/OTF/TTC font faces found in ZIP archive');
+        }
+        if (!overwrite) {
+          const conflicts: string[] = [];
+          for (const item of rawFonts) {
+            if (findRegisteredFontName(item.filename)) {
+              conflicts.push(item.filename);
+            }
+          }
+          if (conflicts.length === 1) {
+            throw new Error(
+              `font '${conflicts[0]}' already exists in local library; pass overwrite: true or remove it first`,
+            );
+          }
+          if (conflicts.length > 1) {
+            throw new Error(
+              `fonts (${conflicts.join(', ')}) already exist in local library; pass overwrite: true or remove them first`,
+            );
+          }
+        }
+        const added: Array<{ filename: string; bytes: Uint8Array }> = [];
+        const replacedNames: string[] = [];
+        for (const item of rawFonts) {
+          const rawBytes =
+            item.bytes instanceof Uint8Array ? item.bytes : new Uint8Array(item.bytes);
+          // Copy into a dedicated buffer so transferring back to the main thread never touches WASM memory.
+          const owned = new Uint8Array(rawBytes);
+          const faces = s.add_user_font_bytes(item.filename, owned);
+          if (faces > 0) {
+            const existing = findRegisteredFontName(item.filename);
+            if (existing && existing !== item.filename) {
+              registeredUserFontNames.delete(existing);
+              replacedNames.push(existing);
+            }
+            registeredUserFontNames.add(item.filename);
+            added.push({ filename: item.filename, bytes: owned });
+          }
+        }
+        if (added.length === 0) {
+          throw new Error('No valid TTF/OTF/TTC font faces found in ZIP archive');
+        }
+        return {
+          value: {
+            families: JSON.parse(s.font_families()) as string[],
+            filenames: added.map((f) => f.filename),
+            skippedVariableCount,
+            extracted: added,
+            replacedNames,
+          },
+          transfer: added.map((f) => f.bytes.buffer),
+        };
+      }
+
+      const existing = findRegisteredFontName(filename);
+      if (!overwrite && existing) {
         throw new Error(
           `font '${filename}' already exists in local library; pass overwrite: true or remove it first`,
         );
@@ -506,8 +601,20 @@ async function handleCall(
       if (faces === 0) {
         throw new Error('No valid TTF/OTF/TTC font faces found in file');
       }
+      const replacedNames: string[] = [];
+      if (existing && existing !== filename) {
+        registeredUserFontNames.delete(existing);
+        replacedNames.push(existing);
+      }
       registeredUserFontNames.add(filename);
-      return { value: JSON.parse(s.font_families()) };
+      return {
+        value: {
+          families: JSON.parse(s.font_families()) as string[],
+          filenames: [filename],
+          skippedVariableCount: 0,
+          replacedNames,
+        },
+      };
     }
     case 'rebuildUserFonts': {
       const [remainingFonts] = args as [Array<{ id: string; bytes: Uint8Array }>];
@@ -550,7 +657,12 @@ async function handleCall(
       const ornaments = new Set(registeredCustomAssets.ornaments.keys());
       const pages = new Set(registeredCustomAssets.pages.keys());
       for (const cid of sessionCustomIds) {
-        if (!initials.has(cid) && !ornaments.has(cid) && !pages.has(cid)) {
+        if (initials.has(cid) || ornaments.has(cid) || pages.has(cid)) continue;
+        if (/^init-[a-z]$/i.test(cid)) {
+          initials.add(cid);
+        } else if (cid.startsWith('page-')) {
+          pages.add(cid);
+        } else {
           ornaments.add(cid);
         }
       }

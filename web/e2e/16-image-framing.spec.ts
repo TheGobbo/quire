@@ -79,7 +79,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await page.getByTestId('page-design-fit-control').getByRole('radio', { name: 'Fill page' }).click();
     await page.getByTestId('page-design-rotate-cw').click();
     await expect(page.getByTestId('page-design-rotation-value')).toHaveText('90°');
-    await dialog.getByRole('button', { name: 'Done' }).click();
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(dialog).toBeHidden();
 
     // Close Book Options if it re-opened, then compile.

@@ -259,7 +259,7 @@ type SplitPatch = Partial<Pick<DraftSplit, 'title' | 'subtitle' | 'author_line'>
  */
 function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
   const { t } = useI18n();
-  const { setPhysicalSplits, setExplicitSplitsOpen } = useStudio();
+  const { activeVolumeId, setPhysicalSplits, setExplicitSplitsOpen } = useStudio();
   const nextKeyRef = useRef(structure.volumes.length + 1);
   const [initialDrafts] = useState(() => draftsFromStructure(structure));
   const [draftSplits, setDraftSplits] = useState<DraftSplit[]>(initialDrafts);
@@ -275,8 +275,11 @@ function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
         );
       }),
   );
-  // Draft keys start at 1, so the first book opens.
-  const [expandedKey, setExpandedKey] = useState<number | null>(1);
+  // Open the active book's card first so the binder keeps context when editing splits.
+  const [expandedKey, setExpandedKey] = useState<number | null>(() => {
+    const activeIdx = structure.volumes.findIndex((v) => v.volume_id === activeVolumeId);
+    return activeIdx >= 0 ? activeIdx + 1 : 1;
+  });
   const close = () => setExplicitSplitsOpen(false);
 
   const leafEntries = useMemo(() => collectLeafNodes(structure.tree), [structure.tree]);
@@ -504,6 +507,7 @@ const SplitCard = memo(function SplitCard({
   const firstPos = positions.length > 0 ? Math.min(...positions) : -1;
   const lastPos = positions.length > 0 ? Math.max(...positions) : -1;
   const wordSum = positions.reduce((sum, p) => sum + leafEntries[p].node.word_count, 0);
+  const displayChapterCount = positions.filter((p) => leafEntries[p].node.kind === 'chapter').length;
   const firstTitle = firstPos >= 0 ? leafEntries[firstPos].node.title : '';
   const lastTitle = lastPos >= 0 ? leafEntries[lastPos].node.title : '';
   const range =
@@ -539,7 +543,7 @@ const SplitCard = memo(function SplitCard({
         <div className={styles.ribbonRow}>
           <QBadge tone={split.nodeIds.length > 0 ? 'accent' : 'warn'}>
             {t('structure.splitCardStats', {
-              chapters: split.nodeIds.length,
+              chapters: displayChapterCount,
               words: formatNumber(wordSum),
             })}
           </QBadge>

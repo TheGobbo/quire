@@ -30,7 +30,7 @@ export const STARTER_THEME_CSS = `/* Quire Custom Theme Starter
  * (and --q-accent-fill in dark mode).
  */
 :root {
-  /* Accent & interactive ink (Oxblood default) */
+  /* Accent & interactive ink (Garnet default) */
   --q-accent: #83291d;
   /* --q-danger: #9b1c13; */
 

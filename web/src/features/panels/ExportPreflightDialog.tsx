@@ -19,6 +19,8 @@ export function ExportPreflightDialog() {
   const { t, tp } = useI18n();
   const {
     exportPreflight,
+    structure,
+    activeVolumeId,
     volumeSettings,
     diagnostics,
     imposedOutput,
@@ -35,11 +37,14 @@ export function ExportPreflightDialog() {
   const isImposed = exportPreflight.kind === 'imposed';
   const shortItems = diagnostics?.short_trailing_pages ?? [];
   const widowItems = diagnostics?.widows_and_orphans ?? [];
+  const activeVol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
+  const volumeNodeIds = activeVol?.node_ids?.length ? new Set(activeVol.node_ids) : null;
   const imageItems = activeImageWarnings(
     diagnostics,
     images,
     volumeSettings?.artwork_diagnostics,
     isPdfProject,
+    volumeNodeIds,
   );
   const engineWarnings = collectEngineWarnings(
     {

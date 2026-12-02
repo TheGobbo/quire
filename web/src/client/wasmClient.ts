@@ -11,6 +11,7 @@ import type {
   ChapterPreview,
   ChapterView,
   EditBlockResult,
+  FontRegisterResult,
   ImageDiagnostic,
   ImageSpecPatch,
   ImposedOutput,
@@ -65,6 +66,20 @@ function guessImageMimeOptional(filename: string): string {
 
 function guessImageMime(filename: string): string {
   return guessImageMimeOptional(filename) || 'image/png';
+}
+
+function mimeForFont(filename: string): string {
+  const dot = filename.lastIndexOf('.');
+  if (dot < 0) return 'font/ttf';
+  switch (filename.slice(dot + 1).toLowerCase()) {
+    case 'otf':
+      return 'font/otf';
+    case 'ttc':
+      return 'font/collection';
+    case 'ttf':
+    default:
+      return 'font/ttf';
+  }
 }
 
 const FATAL_WASM_ERROR_RE =
@@ -454,15 +469,29 @@ export class WasmWorkerQuireClient implements QuireClient {
     filename: string,
     bytes: Uint8Array,
     overwrite = true,
-  ): Promise<string[]> {
+  ): Promise<FontRegisterResult> {
     const copy = new Uint8Array(bytes);
-    const families = await this.call<string[]>(
-      'registerUserFont',
-      [filename, copy, overwrite],
-      [copy.buffer],
-    );
-    await saveBrowserAsset('fonts', filename, 'font/ttf', bytes);
-    return families;
+    const res = await this.call<
+      FontRegisterResult & {
+        extracted?: Array<{ filename: string; bytes: Uint8Array }>;
+        replacedNames?: string[];
+      }
+    >('registerUserFont', [filename, copy, overwrite], [copy.buffer]);
+    for (const oldName of res.replacedNames ?? []) {
+      await deleteBrowserAsset('fonts', oldName);
+    }
+    if (res.extracted && res.extracted.length > 0) {
+      for (const item of res.extracted) {
+        await saveBrowserAsset('fonts', item.filename, mimeForFont(item.filename), item.bytes);
+      }
+    } else {
+      await saveBrowserAsset('fonts', filename, mimeForFont(filename), bytes);
+    }
+    return {
+      families: res.families,
+      filenames: res.filenames,
+      skippedVariableCount: res.skippedVariableCount,
+    };
   }
 
   async registerCraftAsset(

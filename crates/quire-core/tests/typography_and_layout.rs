@@ -5110,3 +5110,277 @@ fn long_plate_caption_expands_band_on_small_trim_and_warns_past_cap() {
         diag_mini.warnings
     );
 }
+fn compile_trace_count(session: &quire_core::session::QuireSession) -> usize {
+    session
+        .export_trace_report()
+        .traces
+        .iter()
+        .filter(|e| e.op == "compile_book")
+        .count()
+}
+
+/// Builds a deterministic book whose single chapter ends with 1-3 trailing lines on its final
+/// page so `nudge_trailing_pages` can pull it back cleanly.
+fn build_short_trailing_work() -> Option<(Work, quire_core::session::QuireSession)> {
+    let sentence =
+        "The binder folded linen sheets into signatures and pressed every spine under oak boards. ";
+    let mut blocks: Vec<Block> = (0..18)
+        .map(|i| {
+            Block::Paragraph(vec![Inline::Text(format!(
+                "Paragraph {i}: {}",
+                sentence.repeat(3)
+            ))])
+        })
+        .collect();
+    for extra in 0..25 {
+        blocks.push(Block::Paragraph(vec![Inline::Text(format!(
+            "Tail {extra}: {sentence}"
+        ))]));
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Nudge Cache Test".into(),
+                authors: vec!["Binder".into()],
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: blocks.clone(),
+                children: Vec::new(),
+            }],
+            assets: AssetStore::default(),
+            ..Default::default()
+        };
+        let mut s = common::make_session(work.clone(), true)?;
+        let diag = s.compile_and_inspect(1).unwrap();
+        if diag.short_trailing_pages.len() == 1 && diag.short_trailing_pages[0].trailing_lines <= 3
+        {
+            return Some((work, s));
+        }
+    }
+    panic!("failed to construct a chapter with 1-3 trailing lines");
+}
+
+#[test]
+fn nudge_trailing_pages_dry_run_cache_reuses_compile_supports_undo_and_invalidates_on_edits() {
+    let Some((work, mut session)) = build_short_trailing_work() else {
+        return;
+    };
+    let mut uncached_session = common::make_session(work.clone(), true).unwrap();
+
+    // 1. Dry-run miss compiles and populates cache without mutating chapter_overrides.
+    session.clear_traces();
+    let dry1 = session
+        .nudge_trailing_pages(1, 1.0, 0.02, true)
+        .expect("first dry-run");
+    assert!(dry1.dry_run);
+    assert_eq!(dry1.actions.len(), 1);
+    assert!(
+        dry1.actions[0].resolved,
+        "expected trailing page to resolve under nudge: {dry1:?}"
+    );
+    assert_eq!(dry1.after_short_trailing, 0);
+    assert!(dry1.after_pages < dry1.before_pages);
+    assert_eq!(compile_trace_count(&session), 1);
+    assert!(
+        session
+            .get_volume_settings(1)
+            .unwrap()
+            .layout
+            .chapter_overrides
+            .is_empty()
+    );
+
+    // 2. Repeated dry-run with same key hits cache with 0 compiles.
+    session.clear_traces();
+    let dry2 = session
+        .nudge_trailing_pages(1, 1.0, 0.02, true)
+        .expect("second dry-run cache hit");
+    assert_eq!(compile_trace_count(&session), 0);
+    assert!(dry2.dry_run);
+    assert_eq!(dry2.before_pages, dry1.before_pages);
+    assert_eq!(dry2.after_pages, dry1.after_pages);
+    assert_eq!(dry2.actions.len(), dry1.actions.len());
+
+    // 3. Immediate apply hits cache with 0 compiles and matches direct uncached apply identically.
+    session.clear_traces();
+    let applied = session
+        .nudge_trailing_pages(1, 1.0, 0.02, false)
+        .expect("cached apply");
+    assert_eq!(
+        compile_trace_count(&session),
+        0,
+        "full-resolution cached apply must not recompile"
+    );
+    assert!(!applied.dry_run);
+    assert_eq!(applied.before_pages, dry1.before_pages);
+    assert_eq!(applied.after_pages, dry1.after_pages);
+    assert_eq!(applied.after_short_trailing, 0);
+    assert_eq!(applied.after_sheets, dry1.after_sheets);
+    assert!(session.compiled_pdf(1).is_some());
+
+    let direct = uncached_session
+        .nudge_trailing_pages(1, 1.0, 0.02, false)
+        .expect("uncached apply");
+    assert_eq!(applied.before_pages, direct.before_pages);
+    assert_eq!(applied.after_pages, direct.after_pages);
+    assert_eq!(applied.after_short_trailing, direct.after_short_trailing);
+    assert_eq!(applied.after_sheets, direct.after_sheets);
+    assert_eq!(
+        session
+            .get_volume_settings(1)
+            .unwrap()
+            .layout
+            .chapter_overrides,
+        uncached_session
+            .get_volume_settings(1)
+            .unwrap()
+            .layout
+            .chapter_overrides
+    );
+
+    // Follow-up compile_and_inspect after cached apply hits the warm compiled_cache directly.
+    session.clear_traces();
+    let fresh = session.compile_and_inspect(1).unwrap();
+    assert_eq!(fresh.total_pages, applied.after_pages);
+    assert_eq!(
+        fresh.short_trailing_pages.len(),
+        applied.after_short_trailing
+    );
+    assert_eq!(fresh.signature_plan.total_sheets, applied.after_sheets);
+    assert!(
+        session
+            .export_trace_report()
+            .traces
+            .iter()
+            .any(|e| e.op == "compile_book" && e.summary.contains("cached=true")),
+        "compile_and_inspect right after cached nudge apply should reuse compiled_cache"
+    );
+
+    // 4. Undo removes overrides cleanly and invalidates cache; redo restores overrides.
+    let undone = session.undo().expect("undo cached nudge");
+    assert_eq!(undone.reverted_action, "nudge_trailing_pages");
+    assert!(
+        session
+            .get_volume_settings(1)
+            .unwrap()
+            .layout
+            .chapter_overrides
+            .is_empty()
+    );
+    let redone = session.redo().expect("redo cached nudge");
+    assert_eq!(redone.reapplied_action, "nudge_trailing_pages");
+    assert!(
+        !session
+            .get_volume_settings(1)
+            .unwrap()
+            .layout
+            .chapter_overrides
+            .is_empty()
+    );
+    session.undo().unwrap();
+
+    // 5. Negative-zero vs positive-zero cache key normalization (no-op apply pushes no undo).
+    let undo_before_noop = session.undo_depth();
+    let zero_dry = session.nudge_trailing_pages(1, 0.0, 0.0, true).unwrap();
+    assert!(zero_dry.actions.is_empty());
+    session.clear_traces();
+    let neg_zero_dry = session.nudge_trailing_pages(1, -0.0, -0.0, true).unwrap();
+    assert_eq!(compile_trace_count(&session), 0);
+    assert!(neg_zero_dry.dry_run);
+    session.clear_traces();
+    let neg_zero_apply = session.nudge_trailing_pages(1, -0.0, -0.0, false).unwrap();
+    assert_eq!(compile_trace_count(&session), 0);
+    assert!(!neg_zero_apply.dry_run);
+    assert_eq!(session.undo_depth(), undo_before_noop);
+
+    // 6. Typography change between dry-run and apply invalidates the cache.
+    session.nudge_trailing_pages(1, 1.0, 0.02, true).unwrap();
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_size_pt: Some(11.5),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    session.clear_traces();
+    let _ = session.nudge_trailing_pages(1, 1.0, 0.02, false).unwrap();
+    assert!(
+        compile_trace_count(&session) >= 1,
+        "typography edit must invalidate nudge cache"
+    );
+
+    // 7. Text change between dry-run and apply invalidates the cache.
+    let mut text_session = common::make_session(work.clone(), true).unwrap();
+    text_session
+        .nudge_trailing_pages(1, 1.0, 0.02, true)
+        .unwrap();
+    text_session
+        .edit_block(NodeId(1), 0, "Edited opening paragraph text.".into())
+        .unwrap();
+    text_session.clear_traces();
+    let _ = text_session
+        .nudge_trailing_pages(1, 1.0, 0.02, false)
+        .unwrap();
+    assert!(
+        compile_trace_count(&text_session) >= 1,
+        "text edit must invalidate nudge cache"
+    );
+
+    // 8. Non-PDF-invalidating imposition change between dry-run and apply invalidates the cache.
+    let mut imp_session = common::make_session(work.clone(), true).unwrap();
+    let imp_dry = imp_session
+        .nudge_trailing_pages(1, 1.0, 0.02, true)
+        .unwrap();
+    imp_session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                format: Some(quire_core::model::ImpositionFormat::Octavo),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    imp_session.clear_traces();
+    let imp_apply = imp_session
+        .nudge_trailing_pages(1, 1.0, 0.02, false)
+        .unwrap();
+    assert!(
+        compile_trace_count(&imp_session) >= 1,
+        "imposition edit must invalidate nudge cache"
+    );
+    assert_ne!(
+        imp_apply.after_sheets, imp_dry.after_sheets,
+        "sheet count must reflect updated Octavo imposition rather than stale Folio cache"
+    );
+
+    // 9. LowMemory profile omits cached CompiledBook so apply runs a single compile (not 2).
+    let mut low_session = common::make_session(work, true).unwrap();
+    low_session.set_memory_profile(quire_core::typeset::MemoryProfile::LowMemory);
+    let low_dry = low_session
+        .nudge_trailing_pages(1, 1.0, 0.02, true)
+        .unwrap();
+    assert_eq!(low_dry.after_short_trailing, 0);
+    low_session.clear_traces();
+    let low_apply = low_session
+        .nudge_trailing_pages(1, 1.0, 0.02, false)
+        .unwrap();
+    assert_eq!(
+        compile_trace_count(&low_session),
+        1,
+        "LowMemory cache hit must run exactly one compile"
+    );
+    assert_eq!(low_apply.after_pages, low_dry.after_pages);
+    assert_eq!(low_apply.after_short_trailing, 0);
+    assert!(
+        !low_session
+            .get_volume_settings(1)
+            .unwrap()
+            .layout
+            .chapter_overrides
+            .is_empty()
+    );
+}

@@ -12,3 +12,7 @@ pub mod session;
 pub mod structure;
 pub mod trace;
 pub mod typeset;
+
+pub use typeset::{
+    ExtractedFontFile, FontZipExtraction, extract_fonts_from_zip, has_sfnt_fvar_table, is_zip_bytes,
+};

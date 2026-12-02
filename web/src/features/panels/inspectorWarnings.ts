@@ -242,18 +242,29 @@ export function extractOpeningLetter(ch: ChapterView | null): string | null {
 /**
  * The image DPI warnings to show. A compiled book's `image_warnings` already covers chapter
  * illustrations and layout artwork. Before a compile, the same two sources come from
- * `inspect_images` and `VolumeSettingsView.artwork_diagnostics`.
+ * `inspect_images` and `VolumeSettingsView.artwork_diagnostics`. When `volumeNodeIds` is provided
+ * before a compile, illustrations referenced only by other books in a multi-book split are omitted.
  */
 export function activeImageWarnings(
   diagnostics: Pick<BookDiagnostics, 'image_warnings'> | null | undefined,
   images: ImageDiagnostic[],
   artworkDiagnostics: ImageDiagnostic[] | null | undefined,
   isPdfProject: boolean,
+  volumeNodeIds?: ReadonlySet<number> | null,
 ): ImageDiagnostic[] {
   if (isPdfProject) return [];
   if (diagnostics) return diagnostics.image_warnings;
+  const scopedImages =
+    volumeNodeIds && volumeNodeIds.size > 0
+      ? images.filter(
+          (i) =>
+            !i.used_in_node_ids ||
+            i.used_in_node_ids.length === 0 ||
+            i.used_in_node_ids.some((nid) => volumeNodeIds.has(nid)),
+        )
+      : images;
   return [
-    ...images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden'),
+    ...scopedImages.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden'),
     ...(artworkDiagnostics ?? []).filter((i) => i.severity !== 'ok'),
   ];
 }

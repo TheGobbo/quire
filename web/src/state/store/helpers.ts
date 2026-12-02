@@ -14,7 +14,7 @@ import type {
   VolumeEstimate,
   VolumeSettingsView,
 } from '@/client/types';
-import type { StorageLike } from './types';
+import type { CachedVolumeCompile, StorageLike } from './types';
 
 /** Bundled public-domain 1910 tutorial book (George Haven Putnam / Robert Gaston Herbert). */
 export const TUTORIAL_BOOK_URL = '/samples/little-gingerbread-man.epub';
@@ -704,4 +704,30 @@ export function isCaliperOnlyPatch(patch: ImpositionPatch): boolean {
     (k) => patch[k] !== undefined,
   );
   return keys.length > 0 && keys.every((k) => k === 'paper_caliper_mm');
+}
+
+export const MAX_CACHED_COMPILED_VOLS = 4;
+
+/**
+ * Stores a volume's compiled diagnostics and PDF in a small LRU cache so switching volumes
+ * does not discard an already-compiled book. Skips caching in `low_memory` mode or PDF projects.
+ */
+export function cacheCompiledVolume(
+  cache: Map<number, CachedVolumeCompile>,
+  volId: number,
+  entry: CachedVolumeCompile,
+  memoryProfile: MemoryProfile,
+  isPdfProject: boolean,
+): void {
+  if (memoryProfile === 'low_memory' || isPdfProject) {
+    cache.delete(volId);
+    return;
+  }
+  cache.delete(volId);
+  cache.set(volId, entry);
+  while (cache.size > MAX_CACHED_COMPILED_VOLS) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
 }

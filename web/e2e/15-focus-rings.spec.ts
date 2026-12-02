@@ -203,6 +203,30 @@ test('focus-visible rings never clip in ribbons, segmented controls, filmstrips,
     'Book Options switch',
   );
   expect(optSwitch.outlineOffset, 'dialog switch keeps an outward focus ring').toBeGreaterThan(0);
+  await bookOptions.locator('[data-q-dialog-dismiss]').click();
+  await expect(bookOptions).toBeHidden();
+
+  // Vertical Craft Inspector split handle: 1px hairline paints its focus ring on the 9px ::before hit area.
+  await page.getByTestId('status-inspector-toggle').click();
+  const splitHandle = page.getByRole('separator', { name: 'Resize Craft Inspector' });
+  await expect(splitHandle).toBeVisible();
+  await splitHandle.focus();
+  await page.keyboard.press('Shift');
+  const handleBefore = await splitHandle.evaluate((el) => {
+    const cs = getComputedStyle(el, '::before');
+    return {
+      boxShadow: cs.boxShadow,
+      height: parseFloat(cs.height) || 0,
+      focusVisible: el.matches(':focus-visible'),
+    };
+  });
+  expect(handleBefore.focusVisible, 'split handle activates :focus-visible on Shift').toBe(true);
+  expect(handleBefore.boxShadow, 'vertical split handle paints inset focus ring on ::before').not.toBe(
+    'none',
+  );
+  expect(handleBefore.height, 'vertical split handle ::before hit area is tall enough to show ring').toBeGreaterThanOrEqual(
+    8,
+  );
 });
 
 test('modal dialog shells suppress focus-visible outline on Shift', async ({ page }) => {

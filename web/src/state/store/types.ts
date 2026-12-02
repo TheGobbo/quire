@@ -7,6 +7,7 @@ import type {
   ChapterPreview,
   ChapterView,
   EditBlockResult,
+  FontRegisterResult,
   ImageDiagnostic,
   ImageSpecPatch,
   ImposedOutput,
@@ -57,9 +58,15 @@ export type PageDesignTarget = (
 
 export type CompileState = 'idle' | 'compiling' | 'imposing' | 'ready' | 'error';
 
+export type RegisterFontOutcome =
+  | { status: 'ok'; result: FontRegisterResult }
+  | { status: 'conflict'; message: string };
+
 export interface PendingTypography {
   patch: TypographyPatch;
   autoPreview: boolean;
+  /** Keep a compiled book compiled in place instead of dropping back to Quick Preview. */
+  recompile?: boolean;
   /** Settings shown before this queue entry's first optimistic apply (rollback fallback). */
   snapshot: VolumeSettingsView | null;
 }
@@ -94,6 +101,8 @@ export interface StudioState {
   settingsOpen: boolean;
   bookshelfOpen: boolean;
   assetsOpen: boolean;
+  /** Reopens Book Options when the Assets dialog closes. */
+  assetsReturnToBookOptions: boolean;
   imagesModalOpen: boolean;
   bookOptionsOpen: boolean;
   imposeOptionsOpen: boolean;
@@ -220,7 +229,7 @@ export interface StudioActions {
   setInspectorTab: (tab: InspectorTabId) => void;
   setSettingsOpen: (open: boolean) => void;
   setBookshelfOpen: (open: boolean) => void;
-  setAssetsOpen: (open: boolean) => void;
+  setAssetsOpen: (open: boolean, options?: { returnToBookOptions?: boolean }) => void;
   /** Opening the Illustrations gallery re-reads the image list first. */
   setImagesModalOpen: (open: boolean, focusAssetId?: string | null) => void;
   setBookOptionsOpen: (open: boolean) => void;
@@ -290,9 +299,13 @@ export interface StudioActions {
   loadMoreBlocks: () => Promise<void>;
   jumpToPageChapter: (pageNumber: number) => Promise<void>;
 
-  updateTypography: (patch: TypographyPatch, autoPreview?: boolean) => Promise<void>;
+  updateTypography: (
+    patch: TypographyPatch,
+    autoPreview?: boolean,
+    opts?: { recompileIfCompiled?: boolean },
+  ) => Promise<void>;
   updateImposition: (patch: ImpositionPatch) => Promise<void>;
-  compileActiveVolume: () => Promise<BookDiagnostics | null>;
+  compileActiveVolume: (opts?: { preservePage?: boolean }) => Promise<BookDiagnostics | null>;
   imposeActiveVolume: (download?: boolean) => Promise<ImposedOutput | null>;
   downloadSignaturePdf: (signatureIndex: number) => Promise<void>;
   downloadAllSignaturesZip: () => Promise<void>;
@@ -346,7 +359,11 @@ export interface StudioActions {
   }) => Promise<NudgeReport | null>;
 
   refreshAssets: () => Promise<void>;
-  registerUserFont: (file: File, overwrite?: boolean) => Promise<void>;
+  registerUserFont: (
+    file: File,
+    overwrite?: boolean,
+    opts?: { silent?: boolean },
+  ) => Promise<RegisterFontOutcome | null>;
   registerCraftAsset: (
     category: 'initials' | 'ornaments' | 'pages',
     assetId: string,
@@ -418,6 +435,13 @@ export interface StudioDeps {
   theme: ThemeBridge;
 }
 
+/** Cached compiled output per volume so switching between already-compiled books stays instant. */
+export interface CachedVolumeCompile {
+  diagnostics: BookDiagnostics;
+  compiledPdfBytes: Uint8Array | null;
+  activeSpreadPage: number;
+}
+
 /** Per-store mutable coordination state (timers, in-flight queues, sequence guards). */
 export interface StudioRuntime {
   toastSeq: number;
@@ -438,6 +462,7 @@ export interface StudioRuntime {
   impPendingByVol: Map<number, PendingImposition>;
   impInFlight: boolean;
   impWaiters: Array<() => void>;
+  compiledByVol: Map<number, CachedVolumeCompile>;
   historyChain: Promise<void>;
   selectVolumeSeq: number;
   selectNodeSeq: number;

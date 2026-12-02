@@ -443,3 +443,101 @@ export function buildOversizeEpub(opts?: {
     paragraphsPerChapter: opts?.paragraphsPerChapter ?? 110,
   });
 }
+
+/**
+ * Builds a compact 10-chapter EPUB whose chapters step across 5..14 paragraphs so multiple
+ * chapters land with 1-4 short trailing lines under default A5 typography while compiling fast.
+ */
+export function buildShortTrailingEpub(): Buffer {
+  const title = 'Short Trailing Study';
+  const author = 'Quire Bindery';
+  const chapters = 10;
+  const manifestItems: string[] = [
+    '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
+  ];
+  const spineItems: string[] = [];
+  const navLinks: string[] = [];
+  const entries: ZipEntry[] = [
+    { name: 'mimetype', data: Buffer.from('application/epub+zip', 'ascii') },
+    {
+      name: 'META-INF/container.xml',
+      data: Buffer.from(
+        `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`,
+        'utf8',
+      ),
+    },
+  ];
+  for (let i = 0; i < chapters; i++) {
+    const id = `ch${i + 1}`;
+    const href = `${id}.xhtml`;
+    const chTitle = `Chapter ${i + 1}: Page Fit ${i + 5}`;
+    manifestItems.push(`<item id="${id}" href="${href}" media-type="application/xhtml+xml"/>`);
+    spineItems.push(`<itemref idref="${id}"/>`);
+    navLinks.push(`<li><a href="${href}">${chTitle}</a></li>`);
+    entries.push({
+      name: `OEBPS/${href}`,
+      data: Buffer.from(
+        `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en">
+  <head><title>${chTitle}</title></head>
+  <body>
+    <h1>${chTitle}</h1>
+    ${paragraphBlock(i, i + 5)}
+  </body>
+</html>`,
+        'utf8',
+      ),
+    });
+  }
+  entries.push({
+    name: 'OEBPS/nav.xhtml',
+    data: Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+  <head><title>Contents</title></head>
+  <body><nav epub:type="toc"><ol>${navLinks.join('')}</ol></nav></body>
+</html>`,
+      'utf8',
+    ),
+  });
+  entries.push({
+    name: 'OEBPS/content.opf',
+    data: Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:short-trailing-study</dc:identifier>
+    <dc:title>${title}</dc:title>
+    <dc:creator>${author}</dc:creator>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>${manifestItems.join('')}</manifest>
+  <spine>${spineItems.join('')}</spine>
+</package>`,
+      'utf8',
+    ),
+  });
+  return buildZip(entries);
+}
+
+/**
+ * Builds a Google-Fonts-style `.zip` containing static `.ttf` files under `static/`,
+ * license metadata, and macOS `__MACOSX/` clutter for dual-runtime font archive tests.
+ */
+export function buildSampleFontZip(prefix = 'BundleSerif'): Buffer {
+  const fixtureDir = dirname(fileURLToPath(import.meta.url));
+  const regular = readFileSync(resolve(fixtureDir, '../public/fonts/LiberationSerif-Regular.ttf'));
+  const italic = readFileSync(resolve(fixtureDir, '../public/fonts/LiberationSerif-Italic.ttf'));
+  return buildZip([
+    { name: 'OFL.txt', data: Buffer.from('SIL Open Font License\n', 'utf8') },
+    { name: 'README.txt', data: Buffer.from('Font bundle\n', 'utf8') },
+    { name: '__MACOSX/._junk.ttf', data: Buffer.from('not a font', 'utf8') },
+    { name: `static/${prefix}-Regular.ttf`, data: regular },
+    { name: `static/${prefix}-Italic.ttf`, data: italic },
+  ]);
+}

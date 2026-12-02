@@ -280,7 +280,11 @@ function createMockClient(overrides?: Partial<QuireClient>): QuireClient {
       pages: [],
       loaded_font_families: ['EB Garamond'],
     })),
-    registerUserFont: vi.fn(async () => ['EB Garamond']),
+    registerUserFont: vi.fn(async (filename: string) => ({
+      families: ['EB Garamond'],
+      filenames: [filename],
+      skippedVariableCount: 0,
+    })),
     registerCraftAsset: vi.fn(async () => undefined),
     getTraces: vi.fn(async () => []),
     dispose: vi.fn(async () => undefined),
@@ -663,6 +667,156 @@ describe('createStudioStore (Zustand)', () => {
     handle.dispose();
   });
 
+  it('returns Assets to Book Options when opened from it and defers preview refresh until closed', async () => {
+    const mockClient = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const preview = vi.mocked(mockClient.previewChapterSvg);
+
+    // Opened from Book Options: typography edits defer, closing Assets reopens Book Options.
+    store.getState().setBookOptionsOpen(true);
+    store.getState().setBookOptionsOpen(false);
+    store.getState().setAssetsOpen(true, { returnToBookOptions: true });
+    expect(store.getState().assetsOpen).toBe(true);
+    expect(store.getState().assetsReturnToBookOptions).toBe(true);
+    preview.mockClear();
+    await store.getState().updateTypography({ scene_break_asset: 'fleuron' });
+    expect(preview).not.toHaveBeenCalled();
+
+    store.getState().setAssetsOpen(false);
+    expect(store.getState().assetsOpen).toBe(false);
+    expect(store.getState().assetsReturnToBookOptions).toBe(false);
+    expect(store.getState().bookOptionsOpen).toBe(true);
+    expect(preview).not.toHaveBeenCalled();
+
+    store.getState().setBookOptionsOpen(false);
+    await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
+
+    // Opened directly: closing Assets returns straight to the canvas and flushes the refresh.
+    store.getState().setAssetsOpen(true);
+    expect(store.getState().assetsReturnToBookOptions).toBe(false);
+    preview.mockClear();
+    await store.getState().updateTypography({ scene_break_asset: null });
+    expect(preview).not.toHaveBeenCalled();
+
+    store.getState().setAssetsOpen(false);
+    expect(store.getState().bookOptionsOpen).toBe(false);
+    await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
+
+    // Closing the project clears any pending return-to-Book-Options flag.
+    store.getState().setAssetsOpen(true, { returnToBookOptions: true });
+    await store.getState().closeProject();
+    expect(store.getState().assetsOpen).toBe(false);
+    expect(store.getState().assetsReturnToBookOptions).toBe(false);
+
+    handle.dispose();
+  });
+
+  it('registers ZIP font bundles, returns conflicts without error toasts, and summarizes replaced families', async () => {
+    const installedFonts: string[] = [];
+    const loadedFamilies = ['Liberation Serif'];
+    const tSpy = vi.fn((key: string, params?: Record<string, string | number>) =>
+      params ? `${key}:${JSON.stringify(params)}` : key,
+    );
+    const tpSpy = vi.fn(
+      (baseKey: string, count: number, params?: Record<string, string | number>) =>
+        `${baseKey}[${count}]:${JSON.stringify(params ?? {})}`,
+    );
+
+    const mockClient = createMockClient({
+      listLocalAssets: vi.fn(async () => ({
+        fonts: [...installedFonts],
+        initials: [],
+        ornaments: [],
+        pages: [],
+        loaded_font_families: [...loadedFamilies],
+      })),
+      registerUserFont: vi.fn(async (_filename: string, _bytes: Uint8Array, overwrite = true) => {
+        const extracted = ['EBGaramond-Regular.ttf', 'EBGaramond-Italic.ttf'];
+        if (!overwrite && installedFonts.some((f) => extracted.includes(f))) {
+          throw new Error(
+            'fonts (EBGaramond-Regular.ttf, EBGaramond-Italic.ttf) already exist in local library; pass overwrite: true or remove them first',
+          );
+        }
+        for (const name of extracted) {
+          if (!installedFonts.includes(name)) installedFonts.push(name);
+        }
+        if (!loadedFamilies.includes('EB Garamond')) loadedFamilies.push('EB Garamond');
+        return {
+          families: [...loadedFamilies],
+          filenames: extracted,
+          skippedVariableCount: 1,
+        };
+      }),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+      i18n: { t: tSpy as never, tp: tpSpy },
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // Initial ZIP upload registers all extracted fonts and summarizes the newly added family.
+    const zipFile = makeFile('EB_Garamond.zip', [0x50, 0x4b, 0x03, 0x04]);
+    const added = await store.getState().registerUserFont(zipFile, false);
+    expect(added).toEqual({
+      status: 'ok',
+      result: {
+        families: ['Liberation Serif', 'EB Garamond'],
+        filenames: ['EBGaramond-Regular.ttf', 'EBGaramond-Italic.ttf'],
+        skippedVariableCount: 1,
+      },
+    });
+    expect(tpSpy).toHaveBeenLastCalledWith('toast.fontsAdded', 2, {
+      count: 2,
+      families: 'EB Garamond',
+    });
+    expect(store.getState().localAssets?.fonts).toEqual([
+      'EBGaramond-Regular.ttf',
+      'EBGaramond-Italic.ttf',
+    ]);
+
+    // Re-uploading without overwrite returns a conflict cleanly without logging a problem or danger toast.
+    const toastsBefore = store.getState().toasts.length;
+    const conflict = await store.getState().registerUserFont(zipFile, false);
+    expect(conflict?.status).toBe('conflict');
+    expect(store.getState().lastError).toBeNull();
+    expect(store.getState().problemLog).toEqual([]);
+    expect(store.getState().toasts.length).toBe(toastsBefore);
+
+    // Re-uploading with overwrite succeeds and still names the matching family in the replace toast.
+    const replaced = await store.getState().registerUserFont(zipFile, true);
+    expect(replaced?.status).toBe('ok');
+    expect(tpSpy).toHaveBeenLastCalledWith('toast.fontsReplaced', 2, {
+      count: 2,
+      families: 'EB Garamond',
+    });
+
+    // Non-conflict errors still flow through reportProblem.
+    vi.mocked(mockClient.registerUserFont).mockRejectedValueOnce(
+      new Error('No valid TTF/OTF/TTC font faces found in ZIP archive'),
+    );
+    const failed = await store.getState().registerUserFont(makeFile('empty.zip', [0x50, 0x4b]), false);
+    expect(failed).toBeNull();
+    expect(store.getState().lastError).toBe('No valid TTF/OTF/TTC font faces found in ZIP archive');
+    expect(store.getState().problemLog.length).toBe(1);
+
+    handle.dispose();
+  });
+
   it('refreshes volumeSettings after compileBook so toc_preview switches from estimated to exact', async () => {
     const estEntry = {
       node_id: 1,
@@ -983,6 +1137,164 @@ describe('createStudioStore (Zustand)', () => {
     expect(store.getState().activeVolumeId).toBe(2);
     expect(store.getState().canvasView).toBe('spread');
     expect(store.getState().selectedNodeId).toBe(2);
+
+    handle.dispose();
+  });
+
+  it('caches compiled volumes across selectVolume, respects engine eviction, clears stale diagnostics on recompile failure or font upload, and enforces preflight honestly', async () => {
+    const multiVolReport = makeEpubReport({
+      volumes: [
+        {
+          volume_id: 1,
+          title: 'Book 1',
+          chapter_count: 1,
+          node_count: 1,
+          word_count: 1000,
+          estimated_pages: 12,
+          estimated_spine_mm: 0.9,
+          literary_containers: [],
+          estimated_signature_plan: BASE_SIGNATURE_PLAN,
+          first_node: 1,
+          last_node: 1,
+          node_ids: [1],
+        },
+        {
+          volume_id: 2,
+          title: 'Book 2',
+          chapter_count: 1,
+          node_count: 1,
+          word_count: 1000,
+          estimated_pages: 12,
+          estimated_spine_mm: 0.9,
+          literary_containers: [],
+          estimated_signature_plan: BASE_SIGNATURE_PLAN,
+          first_node: 2,
+          last_node: 2,
+          node_ids: [2],
+        },
+      ],
+    });
+    const compiledByEngine = new Set<number>();
+    const volWarningsByVol = new Map<number, string[]>();
+    const triggerDownload = vi.fn();
+    const mockClient = createMockClient({
+      importEpub: vi.fn(async () => multiVolReport),
+      inspectStructure: vi.fn(async () => multiVolReport),
+      getVolumeSettings: vi.fn(async (volId: number) => ({
+        ...makeTestVolumeSettings(),
+        volume_id: volId,
+        compiled_signature_plan: compiledByEngine.has(volId) ? BASE_SIGNATURE_PLAN : null,
+        warnings: volWarningsByVol.get(volId) ?? [],
+      })),
+      compileBook: vi.fn(async (volId: number) => {
+        compiledByEngine.add(volId);
+        return {
+          diagnostics: {
+            total_pages: 12,
+            blank_verso_pages: [],
+            estimated_spine_mm: 1.2,
+            chapters: [],
+            short_trailing_pages: [
+              { node_id: 1, title: 'Chapter 1', page: 12, trailing_lines: 2, trailing_fill_ratio: 0.05 },
+            ],
+            widows_and_orphans: [],
+            image_warnings: [],
+            signature_plan: BASE_SIGNATURE_PLAN,
+            warnings: [],
+            structured_warnings: [],
+          },
+          pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+        };
+      }),
+      registerUserFont: vi.fn(async () => {
+        compiledByEngine.clear();
+        return {
+          families: ['Liberation Serif', 'DejaVu Serif'],
+          filenames: ['DejaVuSerif.ttf'],
+          skippedVariableCount: 0,
+        };
+      }),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload,
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('multi.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // Compile Book 1, navigate to page 9, then recompile with preservePage: true -> stays on page 9.
+    await store.getState().compileActiveVolume();
+    store.getState().setActiveSpreadPage(9);
+    await store.getState().compileActiveVolume({ preservePage: true });
+    expect(store.getState().activeSpreadPage).toBe(9);
+    expect(store.getState().compileState).toBe('ready');
+
+    // Switch to Book 2 (uncompiled), then back to Book 1 -> Book 1 restores compiled state & page 9.
+    await store.getState().selectVolume(2);
+    expect(store.getState().activeVolumeId).toBe(2);
+    expect(store.getState().diagnostics).toBeNull();
+
+    await store.getState().selectVolume(1);
+    expect(store.getState().activeVolumeId).toBe(1);
+    expect(store.getState().compileState).toBe('ready');
+    expect(store.getState().diagnostics?.total_pages).toBe(12);
+    expect(store.getState().activeSpreadPage).toBe(9);
+
+    // Export preflight never silently suppresses future warnings after a one-time "Download Anyway".
+    store.getState().requestExportPdf('reading');
+    expect(store.getState().exportPreflight).toEqual({ kind: 'reading' });
+    await store.getState().confirmExportPreflight();
+    expect(triggerDownload).toHaveBeenCalledTimes(1);
+
+    store.getState().requestExportPdf('reading');
+    expect(store.getState().exportPreflight).toEqual({ kind: 'reading' });
+    store.getState().cancelExportPreflight();
+
+    // If the engine evicts Book 1 while Book 2 is active, switching back evicts the stale UI cache.
+    await store.getState().selectVolume(2);
+    compiledByEngine.delete(1);
+    await store.getState().selectVolume(1);
+    expect(store.getState().compileState).toBe('idle');
+    expect(store.getState().diagnostics).toBeNull();
+
+    // Volume-level imposition warnings gate imposed export even before compile (matching ExportPreflightDialog).
+    volWarningsByVol.set(1, ['Page range excludes pages beyond the end of the book']);
+    await store.getState().selectVolume(2);
+    await store.getState().selectVolume(1);
+    store.getState().requestExportPdf('imposed');
+    expect(store.getState().exportPreflight).toEqual({ kind: 'imposed' });
+    store.getState().cancelExportPreflight();
+    volWarningsByVol.clear();
+
+    // Registering a user font drops compiled state on the active volume (matching craft asset siblings).
+    await store.getState().compileActiveVolume();
+    expect(store.getState().compileState).toBe('ready');
+    await store.getState().registerUserFont(makeFile('DejaVuSerif.ttf', [0, 1, 0, 0]), true);
+    expect(store.getState().compileState).toBe('idle');
+    expect(store.getState().diagnostics).toBeNull();
+
+    // If setTypography succeeds during recompileIfCompiled and compileBook fails, stale diagnostics clear.
+    await store.getState().compileActiveVolume();
+    expect(store.getState().compileState).toBe('ready');
+    vi.mocked(mockClient.setTypography).mockImplementationOnce(async (volId, patch) => {
+      compiledByEngine.delete(volId);
+      const base = { ...makeTestVolumeSettings(), volume_id: volId };
+      return {
+        ...base,
+        compiled_signature_plan: null,
+        layout: {
+          ...base.layout,
+          font_size_pt: patch.font_size_pt ?? base.layout.font_size_pt,
+        },
+      };
+    });
+    vi.mocked(mockClient.compileBook).mockRejectedValueOnce(new Error('Typst failed'));
+    await store.getState().updateTypography({ font_size_pt: 12 }, true, { recompileIfCompiled: true });
+    expect(store.getState().compileState).toBe('error');
+    expect(store.getState().diagnostics).toBeNull();
 
     handle.dispose();
   });

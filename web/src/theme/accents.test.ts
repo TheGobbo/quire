@@ -111,7 +111,13 @@ describe('accent preference parsing and serialization', () => {
     expect(makeCustomAccent('  #00ff88 ')).toBe('custom:#00ff88');
   });
 
-  it('falls back safely to oxblood on invalid, malformed, or injection inputs', () => {
+  it('migrates legacy oxblood preferences to garnet', () => {
+    expect(isAccentPresetId('oxblood')).toBe(false);
+    expect(parseAccentPreference('oxblood')).toBe('garnet');
+    expect(parseAccentPreference('  OXBLOOD ')).toBe('garnet');
+  });
+
+  it('falls back safely to garnet on invalid, malformed, or injection inputs', () => {
     const invalid = [
       null,
       undefined,
@@ -154,10 +160,10 @@ describe('tokens.css cascade specificity and preset seed parity', () => {
 
     const lightRoot = extractBlock(tokensCss, ':root');
     const darkRoot = extractBlock(tokensCss, `:root[data-theme='dark']`);
-    const oxblood = ACCENT_PRESETS.find((p) => p.id === 'oxblood')!;
-    expect(lightRoot['--q-accent']).toBe(oxblood.light);
-    expect(darkRoot['--q-accent']).toBe(oxblood.dark);
-    expect(darkRoot['--q-accent-fill']).toBe(oxblood.darkFill);
+    const garnet = ACCENT_PRESETS.find((p) => p.id === 'garnet')!;
+    expect(lightRoot['--q-accent']).toBe(garnet.light);
+    expect(darkRoot['--q-accent']).toBe(garnet.dark);
+    expect(darkRoot['--q-accent-fill']).toBe(garnet.darkFill);
   });
 });
 
@@ -355,5 +361,25 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
     for (const id of nonDefaultIds) {
       expect(initJs, `theme-init.js missing preset ${id}`).toContain(`'${id}'`);
     }
+  });
+
+  it('keeps busy spinner and top progress bar purely accent-derived without fixed gilt clash', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const studioCss = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/studio.module.css'),
+      'utf8',
+    );
+    const busyRing = extractBlock(studioCss, '.busyMark::before');
+    const progressThread = extractBlock(studioCss, '.progressThread');
+    // extractBlock captures `--q-*` vars; also inspect raw rule text for both selectors.
+    expect(Object.keys(busyRing)).toEqual([]);
+    expect(Object.keys(progressThread)).toEqual([]);
+    const busyRaw = /\.busyMark::before\s*\{([\s\S]*?)\n\}/.exec(studioCss)?.[1] ?? '';
+    const progressRaw = /\.progressThread\s*\{([\s\S]*?)\n\}/.exec(studioCss)?.[1] ?? '';
+    expect(busyRaw).toContain('--q-accent');
+    expect(busyRaw).not.toContain('--q-gilt');
+    expect(progressRaw).toContain('--q-accent');
+    expect(progressRaw).not.toContain('--q-gilt');
   });
 });

@@ -75,11 +75,15 @@ export function StatusBar() {
   const showVolume = !isPdfProject && (structure?.volumes.length ?? 0) > 1;
   const shortEnds = isPdfProject ? 0 : (diagnostics?.short_trailing_pages.length ?? 0);
   const widows = isPdfProject ? 0 : (diagnostics?.widows_and_orphans.length ?? 0);
+  const activeVolumeNodeIds = activeEstimate?.node_ids?.length
+    ? new Set(activeEstimate.node_ids)
+    : null;
   const imageWarnCount = activeImageWarnings(
     diagnostics,
     images,
     volumeSettings?.artwork_diagnostics,
     isPdfProject,
+    activeVolumeNodeIds,
   ).length;
   const engineWarnCount = collectEngineWarnings(
     { structure, volumeSettings, diagnostics, imposedOutput },
@@ -204,12 +208,12 @@ export function StatusBar() {
                 {t('status.spine', { mm: formatNumber(spineMm, 1) })}
               </span>
             )}
-            {diagnostics && !isPdfProject && (
+            {diagnostics && !isPdfProject && (shortEnds > 0 || widows > 0 || warningCount === 0) && (
               <span
-                className={`${styles.statusSeg} ${shortEnds === 0 && widows === 0 ? styles.statusSegClean : ''}`}
+                className={`${styles.statusSeg} ${shortEnds === 0 && widows === 0 && warningCount === 0 ? styles.statusSegClean : ''}`}
                 data-seg="layout"
               >
-                {shortEnds === 0 && widows === 0 ? (
+                {shortEnds === 0 && widows === 0 && warningCount === 0 ? (
                   <span data-testid="status-layout-clean">{t('status.layoutClean')}</span>
                 ) : (
                   <>

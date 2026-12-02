@@ -1,4 +1,4 @@
-import { Check, Sparkles, Trash2, Type, Upload } from '@/ui/icons';
+import { Check, ExternalLink, Sparkles, Trash2, Type, Upload } from '@/ui/icons';
 import { useEffect, useRef, useState } from 'react';
 import type { ImageDiagnostic, ImageRole } from '@/client/types';
 import styles from '@/components/studio.module.css';
@@ -7,6 +7,7 @@ import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useDirtyGuard } from '@/features/useDirtyGuard';
 import { useStudio } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput, QNumberInput, QSelect, QSeparator } from '@/ui';
+import localStyles from './AssetsDialog.module.css';
 import { dpiSeverityLabel, imageWarningHint, inferInitialLetter } from './inspectorWarnings';
 
 const INITIAL_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
@@ -58,6 +59,35 @@ function inferBulkInitialLetter(filename: string): string | null {
   return null;
 }
 
+function isZipFilename(name: string): boolean {
+  return name.toLowerCase().endsWith('.zip');
+}
+
+function normalizeFontToken(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function summarizeRegisteredFamilies(
+  prevFamilies: ReadonlySet<string>,
+  nextFamilies: readonly string[],
+  filenames: readonly string[],
+  fallbackName: string,
+): string {
+  const added = nextFamilies.filter((fam) => !prevFamilies.has(fam));
+  let chosen = added;
+  if (chosen.length === 0 && nextFamilies.length > 0) {
+    const fileTokens = filenames.map((name) => normalizeFontToken(name.replace(/\.[^.]+$/, '')));
+    chosen = nextFamilies.filter((fam) => {
+      const famToken = normalizeFontToken(fam);
+      return famToken.length > 0 && fileTokens.some((ft) => ft.includes(famToken));
+    });
+  }
+  if (chosen.length === 0) {
+    return fallbackName;
+  }
+  return chosen.length > 3 ? `${chosen.slice(0, 3).join(', ')}…` : chosen.join(', ');
+}
+
 interface InitialUploadItem {
   assetId: string;
   letter: string;
@@ -66,6 +96,14 @@ interface InitialUploadItem {
 
 type PendingOverwrite =
   | { kind: 'font'; file: File; existingName: string }
+  | { kind: 'fontZip'; file: File; remainingZips: File[] }
+  | {
+      kind: 'fontsBulk';
+      files: File[];
+      conflicts: File[];
+      fresh: File[];
+      remainingZips: File[];
+    }
   | { kind: 'ornament'; assetId: string; file: File }
   | {
       kind: 'initials';
@@ -283,13 +321,144 @@ export function AssetsDialog() {
     setThumbRev((n) => n + 1);
   };
 
-  const handleFontFile = (file: File) => {
-    const existing = fonts.find((f) => f.toLowerCase() === file.name.toLowerCase());
-    if (existing) {
-      setPendingOverwrite({ kind: 'font', file, existingName: existing });
+  const processZipQueue = async (zips: File[], overwriteFirst = false) => {
+    for (let i = 0; i < zips.length; i += 1) {
+      const file = zips[i];
+      const overwrite = i === 0 ? overwriteFirst : false;
+      const outcome = await registerUserFont(file, overwrite);
+      if (outcome?.status === 'conflict') {
+        setPendingOverwrite({
+          kind: 'fontZip',
+          file,
+          remainingZips: zips.slice(i + 1),
+        });
+        return;
+      }
+    }
+  };
+
+  const commitFontFiles = async (
+    files: File[],
+    overwrite: boolean,
+    remainingZips: File[] = [],
+  ) => {
+    if (files.length === 1) {
+      const file = files[0];
+      const outcome = await registerUserFont(file, overwrite);
+      if (outcome?.status === 'conflict') {
+        setPendingOverwrite(
+          isZipFilename(file.name)
+            ? { kind: 'fontZip', file, remainingZips }
+            : { kind: 'font', file, existingName: file.name },
+        );
+        return;
+      }
+    } else if (files.length > 1) {
+      const prevFamilies = new Set(localAssets?.loaded_font_families ?? []);
+      const uploadedNames: string[] = [];
+      const conflicted: File[] = [];
+      let lastFamilies: string[] = [];
+      for (const file of files) {
+        const outcome = await registerUserFont(file, overwrite, { silent: true });
+        if (outcome?.status === 'ok') {
+          uploadedNames.push(...outcome.result.filenames);
+          lastFamilies = outcome.result.families;
+        } else if (outcome?.status === 'conflict') {
+          conflicted.push(file);
+        }
+      }
+      if (uploadedNames.length === 1) {
+        pushToast(
+          'ok',
+          t(overwrite ? 'toast.fontReplaced' : 'toast.fontAdded', { name: uploadedNames[0] }),
+        );
+      } else if (uploadedNames.length > 1) {
+        const families = summarizeRegisteredFamilies(
+          prevFamilies,
+          lastFamilies,
+          uploadedNames,
+          uploadedNames.slice(0, 2).join(', '),
+        );
+        pushToast(
+          'ok',
+          tp(overwrite ? 'toast.fontsReplaced' : 'toast.fontsAdded', uploadedNames.length, {
+            count: uploadedNames.length,
+            families,
+          }),
+        );
+      }
+      if (conflicted.length > 0) {
+        setPendingOverwrite({
+          kind: 'fontsBulk',
+          files: conflicted,
+          conflicts: conflicted,
+          fresh: [],
+          remainingZips,
+        });
+        return;
+      }
+    }
+    if (remainingZips.length > 0) {
+      await processZipQueue(remainingZips, false);
+    }
+  };
+
+  const handleFontFiles = async (fileList: FileList) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    if (files.length === 1) {
+      const file = files[0];
+      if (isZipFilename(file.name)) {
+        await processZipQueue([file], false);
+        return;
+      }
+      const existing = fonts.find((f) => f.toLowerCase() === file.name.toLowerCase());
+      if (existing) {
+        setPendingOverwrite({ kind: 'font', file, existingName: existing });
+        return;
+      }
+      const outcome = await registerUserFont(file, false);
+      if (outcome?.status === 'conflict') {
+        setPendingOverwrite({ kind: 'font', file, existingName: file.name });
+      }
       return;
     }
-    void registerUserFont(file, false);
+
+    const zipFiles: File[] = [];
+    const fontFiles: File[] = [];
+    const seenNames = new Set<string>();
+    for (const file of files) {
+      if (isZipFilename(file.name)) {
+        zipFiles.push(file);
+        continue;
+      }
+      const key = file.name.toLowerCase();
+      if (seenNames.has(key)) continue;
+      seenNames.add(key);
+      fontFiles.push(file);
+    }
+
+    if (fontFiles.length === 0) {
+      await processZipQueue(zipFiles, false);
+      return;
+    }
+
+    const existingLower = new Set(fonts.map((f) => f.toLowerCase()));
+    const conflicts = fontFiles.filter((f) => existingLower.has(f.name.toLowerCase()));
+    const fresh = fontFiles.filter((f) => !existingLower.has(f.name.toLowerCase()));
+
+    if (conflicts.length > 0) {
+      setPendingOverwrite({
+        kind: 'fontsBulk',
+        files: fontFiles,
+        conflicts,
+        fresh,
+        remainingZips: zipFiles,
+      });
+      return;
+    }
+    await commitFontFiles(fontFiles, false, zipFiles);
   };
 
   const handleOrnamentFile = (file: File) => {
@@ -376,7 +545,7 @@ export function AssetsDialog() {
     <>
       <QDialog
         open={assetsOpen}
-        onOpenChange={setAssetsOpen}
+        onOpenChange={(open) => setAssetsOpen(open)}
         title={t('assets.title')}
         size="lg"
         testId="assets-dialog"
@@ -395,22 +564,34 @@ export function AssetsDialog() {
           {/* 1. Book Fonts */}
           <section className={styles.assetSection}>
             <div className={styles.blockCardHeader}>
-              <div>
+              <div className={localStyles.fontHeaderText}>
                 <h3 className={styles.optSectionTitle}>
                   <Type size={15} aria-hidden="true" /> {t('assets.fontsSection')}
                 </h3>
                 <div className={styles.optHint}>{t('assets.fontsHint')}</div>
+                <a
+                  href="https://fonts.google.com/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="assets-google-fonts-link"
+                  className={localStyles.externalLink}
+                >
+                  <span>{t('assets.browseGoogleFonts')}</span>
+                  <ExternalLink size={12} aria-hidden="true" />
+                </a>
               </div>
               <div>
                 <input
                   ref={fontInputRef}
                   type="file"
-                  accept=".ttf,.otf,.ttc"
+                  accept=".ttf,.otf,.ttc,.zip"
+                  multiple
                   data-testid="assets-font-file"
                   style={{ display: 'none' }}
                   onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) handleFontFile(file);
+                    if (e.target.files && e.target.files.length > 0) {
+                      void handleFontFiles(e.target.files);
+                    }
                     e.target.value = '';
                   }}
                 />
@@ -720,15 +901,20 @@ export function AssetsDialog() {
               <QButton variant="secondary" size="sm" onClick={() => setPendingOverwrite(null)}>
                 {t('common.cancel')}
               </QButton>
-              {pendingOverwrite.kind === 'initials' && pendingOverwrite.fresh.length > 0 && (
+              {((pendingOverwrite.kind === 'initials' && pendingOverwrite.fresh.length > 0) ||
+                (pendingOverwrite.kind === 'fontsBulk' && pendingOverwrite.fresh.length > 0)) && (
                 <QButton
                   variant="secondary"
                   size="sm"
                   testId="skip-assets-overwrite"
                   onClick={() => {
-                    const fresh = pendingOverwrite.fresh;
+                    const target = pendingOverwrite;
                     setPendingOverwrite(null);
-                    void commitInitialsUpload(fresh, false);
+                    if (target.kind === 'initials') {
+                      void commitInitialsUpload(target.fresh, false);
+                    } else if (target.kind === 'fontsBulk') {
+                      void commitFontFiles(target.fresh, false, target.remainingZips);
+                    }
                   }}
                 >
                   {t('assets.skipExisting', { count: pendingOverwrite.fresh.length })}
@@ -743,6 +929,10 @@ export function AssetsDialog() {
                   setPendingOverwrite(null);
                   if (target.kind === 'font') {
                     void registerUserFont(target.file, true);
+                  } else if (target.kind === 'fontZip') {
+                    void processZipQueue([target.file, ...target.remainingZips], true);
+                  } else if (target.kind === 'fontsBulk') {
+                    void commitFontFiles(target.files, true, target.remainingZips);
                   } else if (target.kind === 'ornament') {
                     void registerCraftAsset('ornaments', target.assetId, target.file, true).then(
                       () => setThumbRev((n) => n + 1),
@@ -766,20 +956,38 @@ export function AssetsDialog() {
                   id: pendingOverwrite.existingName,
                   file: pendingOverwrite.file.name,
                 })
-              : pendingOverwrite.kind === 'ornament'
-                ? t('assets.overwriteSingle', {
-                    id: pendingOverwrite.assetId,
-                    file: pendingOverwrite.file.name,
-                  })
-                : pendingOverwrite.items.length === 1
-                  ? t('assets.overwriteSingle', {
-                      id: pendingOverwrite.items[0].assetId,
-                      file: pendingOverwrite.items[0].file.name,
-                    })
-                  : t('assets.overwriteBulk', {
-                      count: pendingOverwrite.conflicts.length,
-                      ids: pendingOverwrite.conflicts.map((c) => c.letter).join(', '),
-                    })}
+              : pendingOverwrite.kind === 'fontZip'
+                ? t('assets.overwriteZip', { file: pendingOverwrite.file.name })
+                : pendingOverwrite.kind === 'fontsBulk'
+                  ? pendingOverwrite.files.length === 1
+                    ? t('assets.overwriteSingle', {
+                        id: pendingOverwrite.conflicts[0].name,
+                        file: pendingOverwrite.files[0].name,
+                      })
+                    : t('assets.overwriteFontsBulk', {
+                        count: pendingOverwrite.conflicts.length,
+                        ids:
+                          pendingOverwrite.conflicts.length > 3
+                            ? `${pendingOverwrite.conflicts
+                                .slice(0, 3)
+                                .map((f) => f.name)
+                                .join(', ')}…`
+                            : pendingOverwrite.conflicts.map((f) => f.name).join(', '),
+                      })
+                  : pendingOverwrite.kind === 'ornament'
+                    ? t('assets.overwriteSingle', {
+                        id: pendingOverwrite.assetId,
+                        file: pendingOverwrite.file.name,
+                      })
+                    : pendingOverwrite.items.length === 1
+                      ? t('assets.overwriteSingle', {
+                          id: pendingOverwrite.items[0].assetId,
+                          file: pendingOverwrite.items[0].file.name,
+                        })
+                      : t('assets.overwriteBulk', {
+                          count: pendingOverwrite.conflicts.length,
+                          ids: pendingOverwrite.conflicts.map((c) => c.letter).join(', '),
+                        })}
           </p>
         )}
       </QDialog>

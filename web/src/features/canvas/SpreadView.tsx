@@ -355,18 +355,23 @@ function TestPrintDialog({
   open,
   onOpenChange,
   visiblePages,
+  blankPages,
   nodeId,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   visiblePages: number[];
+  blankPages?: number[];
   nodeId?: number;
 }) {
   const { t } = useI18n();
   const { downloadTestPrint, volumeSettings } = useStudio();
   const choices = visiblePages.length > 0 ? visiblePages : [1];
-  const [selectedPage, setSelectedPage] = useState<number>(choices[0]);
-  const activePage = choices.includes(selectedPage) ? selectedPage : choices[0];
+  const blankSet = useMemo(() => new Set(blankPages ?? []), [blankPages]);
+  const [selectedPage, setSelectedPage] = useState<number | null>(null);
+  const activePage =
+    selectedPage !== null && choices.includes(selectedPage) ? selectedPage : choices[0];
+  const isBlankActive = blankSet.has(activePage);
 
   const imp = volumeSettings?.imposition;
   const sheetDesc = imp
@@ -396,12 +401,23 @@ function TestPrintDialog({
               testId="test-print-page-picker"
               options={choices.map((p) => ({
                 value: String(p),
-                label: t('canvas.pageNum', { page: p }),
+                label: blankSet.has(p)
+                  ? t('canvas.pageNumBlank', { page: p })
+                  : t('canvas.pageNum', { page: p }),
                 testId: `test-print-pick-p${p}`,
               }))}
               onChange={(val) => setSelectedPage(Number(val))}
             />
           </div>
+        )}
+        {isBlankActive && (
+          <p
+            className={`${studioStyles.optHint} ${styles.testPrintCardHint}`}
+            style={{ color: 'var(--q-warn)' }}
+            data-testid="test-print-blank-note"
+          >
+            {t('canvas.testPrintBlankNote', { page: activePage })}
+          </p>
         )}
 
         <div className={studioStyles.blockCard}>
@@ -691,6 +707,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
       <TestPrintDialog
         open={testPrintOpen}
         onOpenChange={setTestPrintOpen}
+        blankPages={diagnostics?.blank_verso_pages}
         visiblePages={
           spread
             ? spread.start === spread.end
@@ -704,7 +721,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
 }
 
 function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const {
     structure,
     volumeSettings,
@@ -987,7 +1004,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
                             testId="btn-preview-next-window"
                             onClick={loadNextWindow}
                           >
-                            {t('canvas.previewNextWindow', { count: nextBatch })}
+                            {tp('canvas.previewNextWindow', nextBatch)}
                           </QButton>
                         )}
                         {hasPrevWindow && (
@@ -1076,7 +1093,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           <QButton
             variant="secondary"
             size="xs"
-            title={t('canvas.previewNextWindow', { count: nextBatch })}
+            title={tp('canvas.previewNextWindow', nextBatch)}
             testId="pill-preview-next-window"
             onClick={loadNextWindow}
           >

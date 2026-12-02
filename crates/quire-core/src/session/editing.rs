@@ -306,7 +306,7 @@ impl QuireSession {
                 .ok_or(SessionError::UnsupportedForPdf("group_literary"))?;
             let id = group_literary_nodes(work, kind, title, member_ids)
                 .map_err(SessionError::InvalidInput)?;
-            self.compiled_cache.clear();
+            self.invalidate_compiled_all();
             Ok(id)
         })();
         if res.is_ok()
@@ -343,7 +343,7 @@ impl QuireSession {
                 vol.layout.divider_page_assets.remove(&container_id);
                 vol.layout.divider_page_framings.remove(&container_id);
             }
-            self.compiled_cache.clear();
+            self.invalidate_compiled_all();
             Ok(restored)
         })();
         if res.is_ok()
@@ -375,7 +375,7 @@ impl QuireSession {
             changed = update_node_metadata(work, node_id, title, kind)
                 .map_err(SessionError::InvalidInput)?;
             if changed {
-                self.compiled_cache.clear();
+                self.invalidate_compiled_all();
             }
             Ok(())
         })();
@@ -412,7 +412,7 @@ impl QuireSession {
                     image_overrides: before_images,
                     replaced_book_asset: None,
                 });
-                self.compiled_cache.clear();
+                self.invalidate_compiled_all();
             }
             Ok(out)
         })();
@@ -493,12 +493,12 @@ impl QuireSession {
                     for (idx, vol) in project.volumes.iter_mut().enumerate() {
                         vol.id = (idx + 1) as u32;
                     }
-                    self.compiled_cache.clear();
+                    self.invalidate_compiled_all();
                 } else {
                     let vol = &mut project.volumes[v_idx];
                     vol.node_ids = vol_leaves[v_idx].clone();
                     let vid = vol.id;
-                    self.compiled_cache.remove(&vid);
+                    self.invalidate_compiled_volume(vid);
                 }
                 true
             } else {
@@ -524,7 +524,7 @@ impl QuireSession {
                 let vol = &mut project.volumes[dest_idx];
                 vol.node_ids = next_ids;
                 let vid = vol.id;
-                self.compiled_cache.remove(&vid);
+                self.invalidate_compiled_volume(vid);
                 false
             };
             // Moving a chapter can change which volume opens a Volume/Part in a neighbour.
@@ -601,7 +601,7 @@ impl QuireSession {
                     image_overrides: before_images,
                     replaced_book_asset: None,
                 });
-                self.compiled_cache.clear();
+                self.invalidate_compiled_all();
             }
             Ok(out)
         })();
@@ -657,7 +657,7 @@ impl QuireSession {
             let edit_res = edit_block_text(work, node_id, block_index, new_text)
                 .map_err(SessionError::InvalidInput)?;
             if edit_res.changed {
-                self.compiled_cache.clear();
+                self.invalidate_compiled_all();
             }
             Ok(edit_res)
         })();
@@ -691,7 +691,7 @@ impl QuireSession {
                 .ok_or(SessionError::UnsupportedForPdf("delete_block"))?;
             delete_block(work, node_id, block_index).map_err(SessionError::InvalidInput)?;
             remap_keep_with_next_after_delete(&mut project.volumes, node_id, &[block_index]);
-            self.compiled_cache.clear();
+            self.invalidate_compiled_all();
             Ok(())
         })();
         if res.is_ok()
@@ -726,7 +726,7 @@ impl QuireSession {
             let n =
                 delete_blocks(work, node_id, block_indices).map_err(SessionError::InvalidInput)?;
             remap_keep_with_next_after_delete(&mut project.volumes, node_id, block_indices);
-            self.compiled_cache.clear();
+            self.invalidate_compiled_all();
             Ok(n)
         })();
         if res.is_ok()
@@ -795,7 +795,7 @@ impl QuireSession {
             let report = replace_text(work, scope, find, replace, opts, dry_run)
                 .map_err(SessionError::InvalidInput)?;
             if !dry_run && report.replacements > 0 {
-                self.compiled_cache.clear();
+                self.invalidate_compiled_all();
             }
             Ok(report)
         })();
@@ -844,7 +844,7 @@ impl QuireSession {
             let report = apply_smart_typography(work, scope, dry_run, opts)
                 .map_err(SessionError::InvalidInput)?;
             if !dry_run && (report.blocks_modified > 0 || report.titles_modified > 0) {
-                self.compiled_cache.clear();
+                self.invalidate_compiled_all();
             }
             Ok(report)
         })();
@@ -1072,7 +1072,7 @@ impl QuireSession {
                     image_overrides: project.image_overrides.clone(),
                     replaced_book_asset: Some((asset_id.clone(), prev)),
                 });
-                self.compiled_cache.clear();
+                self.invalidate_compiled_all();
                 changed = true;
             }
             self.inspect_single_book_asset(asset_id, volume_id)
@@ -1128,7 +1128,7 @@ impl QuireSession {
                     replaced_book_asset: None,
                 });
                 project.image_overrides.insert(asset_id, merged.clone());
-                self.compiled_cache.clear();
+                self.invalidate_compiled_all();
                 changed = true;
             }
             Ok(merged)

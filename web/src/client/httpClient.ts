@@ -5,6 +5,7 @@ import type {
   ChapterPreview,
   ChapterView,
   EditBlockResult,
+  FontRegisterResult,
   ImageDiagnostic,
   ImageSpecPatch,
   ImposedOutput,
@@ -811,14 +812,29 @@ export class LocalHttpQuireClient implements QuireClient {
     filename: string,
     bytes: Uint8Array,
     overwrite = true,
-  ): Promise<string[]> {
+  ): Promise<FontRegisterResult> {
     const uploadId = await this.uploadFile(filename, bytes);
-    const res = await this.callTool<{ loaded_font_families: string[] }>('local_assets', {
+    const res = await this.callTool<{
+      saved_path?: string | null;
+      filename?: string | null;
+      filenames?: string[];
+      faces_added?: number;
+      skipped_variable_count?: number;
+      loaded_font_families: string[];
+    }>('local_assets', {
       action: 'register_font',
       upload_id: uploadId,
       overwrite,
     });
-    return res.loaded_font_families;
+    const filenames =
+      Array.isArray(res.filenames) && res.filenames.length > 0
+        ? res.filenames
+        : [res.filename ?? filename];
+    return {
+      families: res.loaded_font_families ?? [],
+      filenames,
+      skippedVariableCount: res.skipped_variable_count ?? 0,
+    };
   }
 
   async registerCraftAsset(

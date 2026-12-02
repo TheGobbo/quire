@@ -132,6 +132,10 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     await expect(bookOptDialog).toBeHidden();
     await expect(page.getByTestId('assets-dialog')).toBeVisible();
     await page.getByTestId('assets-dialog').getByRole('button', { name: 'Close' }).click();
+    await expect(page.getByTestId('assets-dialog')).toBeHidden();
+    await expect(bookOptDialog).toBeVisible();
+    await bookOptDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(bookOptDialog).toBeHidden();
 
     // Compact monitor (1000x650) -> full-screen responsive sheet
     await page.setViewportSize({ width: 1000, height: 650 });
@@ -473,17 +477,19 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     const studio = await openStudio(page, { width: 1366, height: 860 });
     await importEpubFromWelcome(page, 'guard.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
 
-    // Page Design (hybrid): Done, Escape, and the header dismiss all ask; Escape on the guard keeps editing.
+    // Page Design (hybrid): Close, Escape, and the header dismiss all ask; Apply text enables only when dirty.
     await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOptions = page.getByTestId('typeset-craft-dialog');
     await page.getByTestId('book-options-customize-pages').click();
     const pageDesign = page.getByTestId('page-design-dialog');
     await expect(pageDesign).toBeVisible();
+    await expect(page.getByTestId('page-design-save-text')).toBeDisabled();
     const subtitle = page.getByTestId('page-design-subtitle-input');
     const savedSubtitle = await subtitle.inputValue();
     await subtitle.fill('Draft Subtitle');
-    await pageDesign.getByRole('button', { name: 'Done' }).click();
+    await expect(page.getByTestId('page-design-save-text')).toBeEnabled();
+    await pageDesign.getByRole('button', { name: 'Close', exact: true }).click();
     await expectGuardKeeps(page, pageDesign, subtitle, 'Draft Subtitle');
     await subtitle.focus();
     await page.keyboard.press('Escape');
@@ -523,11 +529,11 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(bookOptions).toBeVisible();
     await page.getByTestId('book-options-customize-pages').click();
     await expect(subtitle).toHaveValue(savedSubtitle);
-    await pageDesign.getByRole('button', { name: 'Done' }).click();
+    await pageDesign.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(pageDesign).toBeHidden();
     await expect(bookOptions).toBeVisible();
 
-    // Fonts & Ornaments: a typed craft ID asks on Escape; Discard clears it.
+    // Fonts & Ornaments: a typed craft ID asks on Escape; Discard clears it and returns to Book Options.
     await page.getByTestId('book-options-open-assets').click();
     const assets = page.getByTestId('assets-dialog');
     await expect(assets).toBeVisible();
@@ -536,12 +542,14 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expectGuardKeeps(page, assets, page.getByTestId('assets-craft-id'), 'draft-fleuron');
     await page.keyboard.press('Escape');
     await discardFromGuard(assets);
-    await page.getByTestId('ribbon-tab-typeset').click();
-    await page.getByTestId('btn-more-typeset-options').click();
+    await expect(bookOptions).toBeVisible();
     await page.getByTestId('book-options-open-assets').click();
     await expect(page.getByTestId('assets-craft-id')).toHaveValue('');
     await assets.getByRole('button', { name: 'Close' }).click();
     await expect(assets).toBeHidden();
+    await expect(bookOptions).toBeVisible();
+    await bookOptions.getByRole('button', { name: 'Close' }).click();
+    await expect(bookOptions).toBeHidden();
 
     // Illustrations: a caption draft asks on Close and on Escape.
     await page.getByTestId('ribbon-tab-edit').click();
@@ -658,17 +666,17 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(bookOptions).toBeVisible();
 
     await page.getByTestId('book-options-customize-pages').click();
-    await pageDesign.getByRole('button', { name: 'Done' }).click();
+    await pageDesign.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(bookOptions).toBeVisible();
     await bookOptions.getByRole('button', { name: 'Close Book Options' }).click();
     await expect(bookOptions).toBeHidden();
 
-    // From the canvas, Done returns to the canvas.
+    // From the canvas, Close returns to the canvas.
     await page.getByTestId('ribbon-compile-book').click();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 60_000 });
     await page.getByTestId('btn-customize-special-page').click();
     await expect(pageDesign).toBeVisible();
-    await pageDesign.getByRole('button', { name: 'Done' }).click();
+    await pageDesign.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(pageDesign).toBeHidden();
     await expect(bookOptions).toBeHidden();
   });

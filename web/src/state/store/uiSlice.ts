@@ -83,6 +83,9 @@ export function createUiSlice(
 ): UiSliceActions {
   return {
     setMemoryProfile: (profile: MemoryProfile) => {
+      if (profile === 'low_memory') {
+        rt.compiledByVol.clear();
+      }
       set({ memoryProfile: profile });
       writeMemoryProfile(deps.localStorage, profile);
       void get()
@@ -206,7 +209,29 @@ export function createUiSlice(
     setInspectorTab: (tab: InspectorTabId) => set({ inspectorTab: tab }),
     setSettingsOpen: (open: boolean) => set({ settingsOpen: open }),
     setBookshelfOpen: (open: boolean) => set({ bookshelfOpen: open }),
-    setAssetsOpen: (open: boolean) => set({ assetsOpen: open }),
+    setAssetsOpen: (open: boolean, options?: { returnToBookOptions?: boolean }) => {
+      if (open) {
+        set({
+          assetsOpen: true,
+          assetsReturnToBookOptions: Boolean(options?.returnToBookOptions),
+        });
+        return;
+      }
+      const wasOpen = get().assetsOpen;
+      const returnTo = get().assetsReturnToBookOptions;
+      set({ assetsOpen: false, assetsReturnToBookOptions: false });
+      if (!wasOpen) return;
+      if (returnTo) {
+        // Book Options flushes any deferred preview refresh when it closes itself.
+        get().setBookOptionsOpen(true);
+        return;
+      }
+      if (rt.pendingPreviewRefresh) {
+        rt.pendingPreviewRefresh = false;
+        const s = get();
+        void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
+      }
+    },
 
     setImagesModalOpen: (open: boolean, focusAssetId?: string | null) => {
       set((s) => ({

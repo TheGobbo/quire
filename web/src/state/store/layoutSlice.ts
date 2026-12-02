@@ -6,6 +6,7 @@ import type {
 import {
   applyOptimisticImposition,
   applyOptimisticTypography,
+  cacheCompiledVolume,
   ENGINE_MAX_UNDO_DEPTH,
   impositionStateDiffers,
   isCaliperOnlyPatch,
@@ -64,13 +65,22 @@ export function createLayoutSlice(
   };
 
   const actions: LayoutSliceActions = {
-    updateTypography: async (patch: TypographyPatch, autoPreview = true) => {
+    updateTypography: async (
+      patch: TypographyPatch,
+      autoPreview = true,
+      opts?: { recompileIfCompiled?: boolean },
+    ) => {
       const targetVolId = get().activeVolumeId;
       const shownBefore = get().volumeSettings;
+      const wantsRecompile = Boolean(
+        opts?.recompileIfCompiled &&
+          (get().diagnostics !== null || get().compileState === 'compiling'),
+      );
       const queued = rt.typoPendingByVol.get(targetVolId);
       rt.typoPendingByVol.set(targetVolId, {
         patch: queued ? mergeTypographyPatch(queued.patch, patch) : patch,
         autoPreview: (queued?.autoPreview ?? false) || autoPreview,
+        recompile: (queued?.recompile ?? false) || wantsRecompile,
         snapshot: queued
           ? queued.snapshot
           : shownBefore?.volume_id === targetVolId
@@ -80,7 +90,12 @@ export function createLayoutSlice(
 
       // 1. Immediate optimistic UI update so rapid toggles & steppers never lag or snap back.
       if (shownBefore && shownBefore.volume_id === targetVolId) {
-        set({ volumeSettings: applyOptimisticTypography(shownBefore, patch) });
+        set({
+          volumeSettings: applyOptimisticTypography(shownBefore, patch),
+          ...(wantsRecompile ? { compileState: 'compiling' as const } : {}),
+        });
+      } else if (wantsRecompile) {
+        set({ compileState: 'compiling' });
       }
 
       // 2. Single-flight engine queue: whoever is already flushing picks this patch up.
@@ -105,6 +120,7 @@ export function createLayoutSlice(
           ];
           rt.typoPendingByVol.delete(volId);
 
+          let typographyCommitted = false;
           const ok = await h.runAction(async (client) => {
             const updated = await client.setTypography(volId, entry.patch);
             if (get().projectGen !== startGen) return true;
@@ -115,7 +131,13 @@ export function createLayoutSlice(
               set({ volumeSettings: h.withQueuedOptimistic(volId, updated) });
             }
             // The engine pushes no undo step for a no-op patch, so neither do we.
-            if (prior && !typographyStateDiffers(prior, updated)) return true;
+            if (prior && !typographyStateDiffers(prior, updated)) {
+              if (entry.recompile && get().activeVolumeId === volId && !rt.typoPendingByVol.has(volId)) {
+                set({ compileState: get().diagnostics ? 'ready' : 'idle' });
+              }
+              return true;
+            }
+            typographyCommitted = true;
 
             const curStruct = get().structure;
             const needsInspect =
@@ -138,9 +160,46 @@ export function createLayoutSlice(
               h.scheduleDraftSnapshot(curStruct.title, curStruct.asset_bytes);
             }
             h.markUnsaved();
+            rt.compiledByVol.delete(volId);
 
             // Compiled output and the preview on screen belong to the active volume only.
             if (get().activeVolumeId !== volId) return true;
+            if (entry.recompile) {
+              // More patches queued for this volume will recompile once after they flush.
+              if (rt.typoPendingByVol.has(volId)) {
+                set({ compileState: 'compiling' });
+                return true;
+              }
+              set({ compileState: 'compiling' });
+              const out = await client.compileBook(volId);
+              if (get().projectGen !== startGen || get().activeVolumeId !== volId) return true;
+              const nextPage = Math.max(
+                1,
+                Math.min(get().activeSpreadPage, Math.max(1, out.diagnostics.total_pages)),
+              );
+              const compiledSettings = await client.getVolumeSettings(volId);
+              if (get().projectGen !== startGen || get().activeVolumeId !== volId) return true;
+              cacheCompiledVolume(
+                rt.compiledByVol,
+                volId,
+                {
+                  diagnostics: out.diagnostics,
+                  compiledPdfBytes: out.pdfBytes,
+                  activeSpreadPage: nextPage,
+                },
+                get().memoryProfile,
+                get().isPdfProject,
+              );
+              set({
+                diagnostics: out.diagnostics,
+                compiledPdfBytes: out.pdfBytes,
+                imposedOutput: null,
+                compileState: 'ready',
+                activeSpreadPage: nextPage,
+                volumeSettings: h.withQueuedOptimistic(volId, compiledSettings),
+              });
+              return true;
+            }
             set({
               compileState: 'idle',
               diagnostics: null,
@@ -149,8 +208,8 @@ export function createLayoutSlice(
             });
 
             const state = get();
-            if (state.bookOptionsOpen || state.pageDesignTarget !== null) {
-              // Keep the background canvas calm while editing inside Book Options / Page Design; flush once on close.
+            if (state.bookOptionsOpen || state.pageDesignTarget !== null || state.assetsOpen) {
+              // Keep the background canvas calm while editing inside Book Options, Page Design, or Assets; flush once on close.
               rt.pendingPreviewRefresh = true;
             } else if (entry.autoPreview && !rt.typoPendingByVol.has(volId)) {
               internals.scheduleQuickPreview(volId, state.selectedNodeId, 140);
@@ -159,6 +218,19 @@ export function createLayoutSlice(
           });
           if (ok === null) {
             await rollbackVolumeSettings(volId, entry.snapshot, startGen);
+            if (entry.recompile && get().projectGen === startGen && get().activeVolumeId === volId) {
+              if (typographyCommitted) {
+                rt.compiledByVol.delete(volId);
+                set({
+                  diagnostics: null,
+                  compiledPdfBytes: null,
+                  imposedOutput: null,
+                  compileState: 'error',
+                });
+              } else {
+                set({ compileState: get().diagnostics ? 'ready' : 'error' });
+              }
+            }
           }
         }
       } finally {
@@ -226,7 +298,11 @@ export function createLayoutSlice(
             h.markUnsaved();
             h.scheduleDraftSnapshot(report.title, report.asset_bytes);
 
-            if (get().activeVolumeId !== volId) return true;
+            if (get().activeVolumeId !== volId) {
+              rt.compiledByVol.delete(volId);
+              return true;
+            }
+            rt.compiledByVol.delete(volId);
             const state = get();
             const modalDeferred = state.imposeOptionsOpen || state.signaturesDialogOpen;
 
@@ -321,13 +397,31 @@ export function createLayoutSlice(
             h.markUnsaved();
             h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);
             if (get().activeVolumeId === volId) {
+              const nextPage = Math.max(
+                1,
+                Math.min(get().activeSpreadPage, Math.max(1, compiled.diagnostics.total_pages)),
+              );
+              cacheCompiledVolume(
+                rt.compiledByVol,
+                volId,
+                {
+                  diagnostics: compiled.diagnostics,
+                  compiledPdfBytes: compiled.pdfBytes,
+                  activeSpreadPage: nextPage,
+                },
+                get().memoryProfile,
+                get().isPdfProject,
+              );
               set({
                 diagnostics: compiled.diagnostics,
                 compiledPdfBytes: compiled.pdfBytes,
                 imposedOutput: null,
                 compileState: 'ready',
+                activeSpreadPage: nextPage,
                 volumeSettings: settings,
               });
+            } else {
+              rt.compiledByVol.delete(volId);
             }
             h.pushToast(
               'ok',

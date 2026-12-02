@@ -18,7 +18,10 @@ use crate::diagnostics::{BookDiagnostics, analyze_document, detect_line_overflow
 use crate::impose::ImpositionSpec;
 use crate::model::{AssetId, AssetStore, ImageSpec, LiteraryNode, NodeId, PhysicalBook, Work};
 
-pub use fonts::FontRegistry;
+pub use fonts::{
+    ExtractedFontFile, FontRegistry, FontZipExtraction, extract_fonts_from_zip,
+    has_sfnt_fvar_table, is_zip_bytes,
+};
 use fonts::{QuireWorld, collect_content_warnings};
 pub use markup::{PreparedAsset, generate_typst_source};
 use markup::{
@@ -1038,6 +1041,304 @@ mod tests {
             src.matches(prepared[&plate].vpath.as_str()).count(),
             1,
             "the hidden inline copy must stay hidden:\n{src}"
+        );
+    }
+
+    fn load_bundled_test_font(name: &str) -> Vec<u8> {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web/public/fonts")
+            .join(name);
+        std::fs::read(&p).unwrap_or_else(|e| panic!("read bundled font {}: {e}", p.display()))
+    }
+
+    /// Injects a valid OpenType `fvar` table (1 `wght` axis) into a static TrueType font
+    /// while keeping the table directory sorted so `typst::text::Font::iter` still parses it.
+    fn synthesize_variable_ttf(src: &[u8]) -> Vec<u8> {
+        assert!(src.len() >= 12);
+        let num_tables = u16::from_be_bytes([src[4], src[5]]) as usize;
+        let old_dir_end = 12 + num_tables * 16;
+        assert!(src.len() >= old_dir_end);
+
+        let mut records: Vec<([u8; 4], u32, u32, u32)> = Vec::with_capacity(num_tables + 1);
+        for i in 0..num_tables {
+            let rec = 12 + i * 16;
+            let tag: [u8; 4] = src[rec..rec + 4].try_into().unwrap();
+            let checksum = u32::from_be_bytes(src[rec + 4..rec + 8].try_into().unwrap());
+            let offset = u32::from_be_bytes(src[rec + 8..rec + 12].try_into().unwrap());
+            let length = u32::from_be_bytes(src[rec + 12..rec + 16].try_into().unwrap());
+            records.push((tag, checksum, offset + 16, length));
+        }
+
+        // Minimal OpenType fvar table: 16-byte header + one 20-byte `wght` axis = 36 bytes.
+        let mut fvar = Vec::with_capacity(36);
+        fvar.extend_from_slice(&1u16.to_be_bytes()); // majorVersion
+        fvar.extend_from_slice(&0u16.to_be_bytes()); // minorVersion
+        fvar.extend_from_slice(&16u16.to_be_bytes()); // axesArrayOffset
+        fvar.extend_from_slice(&2u16.to_be_bytes()); // reserved
+        fvar.extend_from_slice(&1u16.to_be_bytes()); // axisCount
+        fvar.extend_from_slice(&20u16.to_be_bytes()); // axisSize
+        fvar.extend_from_slice(&0u16.to_be_bytes()); // instanceCount
+        fvar.extend_from_slice(&4u16.to_be_bytes()); // instanceSize
+        fvar.extend_from_slice(b"wght");
+        fvar.extend_from_slice(&(400u32 << 16).to_be_bytes()); // minValue
+        fvar.extend_from_slice(&(400u32 << 16).to_be_bytes()); // defaultValue
+        fvar.extend_from_slice(&(700u32 << 16).to_be_bytes()); // maxValue
+        fvar.extend_from_slice(&0u16.to_be_bytes()); // flags
+        fvar.extend_from_slice(&256u16.to_be_bytes()); // axisNameID
+
+        let new_num = (num_tables + 1) as u16;
+        let mut out = Vec::with_capacity(src.len() + 16 + fvar.len() + 4);
+        out.extend_from_slice(&src[..4]);
+        out.extend_from_slice(&new_num.to_be_bytes());
+        let entry_selector = (new_num as u32).ilog2() as u16;
+        let search_range = (1u16 << entry_selector) * 16;
+        let range_shift = new_num * 16 - search_range;
+        out.extend_from_slice(&search_range.to_be_bytes());
+        out.extend_from_slice(&entry_selector.to_be_bytes());
+        out.extend_from_slice(&range_shift.to_be_bytes());
+
+        let mut body_tail = src[old_dir_end..].to_vec();
+        while !body_tail.len().is_multiple_of(4) {
+            body_tail.push(0);
+        }
+        let fvar_offset = (12 + (new_num as usize) * 16 + body_tail.len()) as u32;
+        records.push((*b"fvar", 0, fvar_offset, fvar.len() as u32));
+        records.sort_by_key(|r| r.0);
+
+        for (tag, checksum, offset, length) in records {
+            out.extend_from_slice(&tag);
+            out.extend_from_slice(&checksum.to_be_bytes());
+            out.extend_from_slice(&offset.to_be_bytes());
+            out.extend_from_slice(&length.to_be_bytes());
+        }
+        out.extend_from_slice(&body_tail);
+        out.extend_from_slice(&fvar);
+        out
+    }
+
+    fn build_zip(entries: &[(&str, &[u8], zip::CompressionMethod)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut cur = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut cur);
+            for (name, bytes, method) in entries {
+                let opts = zip::write::SimpleFileOptions::default().compression_method(*method);
+                w.start_file(*name, opts).unwrap();
+                w.write_all(bytes).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        cur.into_inner()
+    }
+
+    #[test]
+    fn sfnt_fvar_detection_handles_static_variable_ttc_and_corrupt_buffers() {
+        let regular = load_bundled_test_font("LiberationSerif-Regular.ttf");
+        let variable = synthesize_variable_ttf(&regular);
+
+        assert!(!has_sfnt_fvar_table(&regular));
+        assert!(has_sfnt_fvar_table(&variable));
+        assert!(!has_sfnt_fvar_table(&[]));
+        assert!(!has_sfnt_fvar_table(b"not a font"));
+        assert!(!has_sfnt_fvar_table(
+            b"ttcf\x00\x01\x00\x00\x00\x00\x00\x99"
+        ));
+
+        // Build minimal TTC wrapper around [regular, variable].
+        let mut ttc = Vec::new();
+        ttc.extend_from_slice(b"ttcf");
+        ttc.extend_from_slice(&1u16.to_be_bytes());
+        ttc.extend_from_slice(&0u16.to_be_bytes());
+        ttc.extend_from_slice(&2u32.to_be_bytes());
+        let off0 = 20u32;
+        let off1 = off0 + regular.len() as u32;
+        ttc.extend_from_slice(&off0.to_be_bytes());
+        ttc.extend_from_slice(&off1.to_be_bytes());
+        ttc.extend_from_slice(&regular);
+        ttc.extend_from_slice(&variable);
+        assert!(has_sfnt_fvar_table(&ttc));
+
+        // TTC containing only static faces reports false.
+        let mut static_ttc = Vec::new();
+        static_ttc.extend_from_slice(b"ttcf");
+        static_ttc.extend_from_slice(&1u16.to_be_bytes());
+        static_ttc.extend_from_slice(&0u16.to_be_bytes());
+        static_ttc.extend_from_slice(&1u32.to_be_bytes());
+        static_ttc.extend_from_slice(&16u32.to_be_bytes());
+        static_ttc.extend_from_slice(&regular);
+        assert!(!has_sfnt_fvar_table(&static_ttc));
+    }
+
+    #[test]
+    fn extract_fonts_from_zip_prefers_static_over_variable_and_ignores_junk() {
+        let regular = load_bundled_test_font("LiberationSerif-Regular.ttf");
+        let bold = load_bundled_test_font("LiberationSerif-Bold.ttf");
+        let variable = synthesize_variable_ttf(&regular);
+
+        let zip_bytes = build_zip(&[
+            (
+                "OFL.txt",
+                b"SIL Open Font License",
+                zip::CompressionMethod::Stored,
+            ),
+            (
+                "__MACOSX/static/._BookSerif-Regular.ttf",
+                &regular,
+                zip::CompressionMethod::Stored,
+            ),
+            (
+                "static/.hidden.ttf",
+                &regular,
+                zip::CompressionMethod::Stored,
+            ),
+            (
+                "BookSerif-VariableFont_wght.ttf",
+                &variable,
+                zip::CompressionMethod::Stored,
+            ),
+            (
+                "BookSerif-AxisOnly.ttf",
+                &variable,
+                zip::CompressionMethod::Stored,
+            ),
+            (
+                "static/BookSerif-Bold.ttf",
+                &bold,
+                zip::CompressionMethod::Stored,
+            ),
+            (
+                "static/BookSerif-Regular.ttf",
+                &regular,
+                zip::CompressionMethod::Stored,
+            ),
+            (
+                "corrupt.ttf",
+                b"not-actually-a-font",
+                zip::CompressionMethod::Stored,
+            ),
+        ]);
+
+        assert!(is_zip_bytes(&zip_bytes));
+        assert!(!is_zip_bytes(&regular));
+
+        let extracted = extract_fonts_from_zip(&zip_bytes).expect("extract google-fonts zip");
+        assert_eq!(extracted.skipped_variable_count, 2);
+        let names: Vec<&str> = extracted
+            .fonts
+            .iter()
+            .map(|f| f.filename.as_str())
+            .collect();
+        assert_eq!(names, vec!["BookSerif-Bold.ttf", "BookSerif-Regular.ttf"]);
+        assert_eq!(extracted.fonts[0].bytes, bold);
+        assert_eq!(extracted.fonts[1].bytes, regular);
+    }
+
+    #[test]
+    fn extract_fonts_from_zip_keeps_variable_only_archives_and_resolves_collisions() {
+        let regular = load_bundled_test_font("LiberationSerif-Regular.ttf");
+        let bold = load_bundled_test_font("LiberationSerif-Bold.ttf");
+        let variable = synthesize_variable_ttf(&regular);
+
+        // Variable-only archive keeps the variable font with skipped_variable_count = 0.
+        let var_only_zip = build_zip(&[(
+            "OnlyVar-VariableFont_wght.ttf",
+            &variable,
+            zip::CompressionMethod::Stored,
+        )]);
+        let extracted = extract_fonts_from_zip(&var_only_zip).expect("variable-only zip");
+        assert_eq!(extracted.skipped_variable_count, 0);
+        assert_eq!(extracted.fonts.len(), 1);
+        assert_eq!(extracted.fonts[0].filename, "OnlyVar-VariableFont_wght.ttf");
+
+        // Collision preferring `static/` over root copy, plus disambiguating two non-static folders.
+        let collision_zip = build_zip(&[
+            ("SameName.ttf", &bold, zip::CompressionMethod::Stored),
+            (
+                "static/SameName.ttf",
+                &regular,
+                zip::CompressionMethod::Stored,
+            ),
+            ("dir_a/Pair.ttf", &regular, zip::CompressionMethod::Stored),
+            ("dir_b/Pair.ttf", &bold, zip::CompressionMethod::Stored),
+        ]);
+        let col = extract_fonts_from_zip(&collision_zip).expect("collision zip");
+        let names: Vec<&str> = col.fonts.iter().map(|f| f.filename.as_str()).collect();
+        assert_eq!(names, vec!["Pair-2.ttf", "Pair.ttf", "SameName.ttf"]);
+        let same = col
+            .fonts
+            .iter()
+            .find(|f| f.filename == "SameName.ttf")
+            .unwrap();
+        assert_eq!(
+            same.bytes, regular,
+            "static/ entry must win basename collision against root entry"
+        );
+    }
+
+    #[test]
+    fn extract_fonts_from_zip_rejects_empty_non_font_traversal_and_zip_bombs() {
+        // Empty / non-font zip rejected.
+        let empty_zip = build_zip(&[("README.txt", b"hello", zip::CompressionMethod::Stored)]);
+        assert!(extract_fonts_from_zip(&empty_zip).is_err());
+
+        // Non-zip bytes rejected.
+        assert!(extract_fonts_from_zip(b"plain bytes").is_err());
+
+        // Path traversal rejected (both `..` and absolute paths).
+        let regular = load_bundled_test_font("LiberationSerif-Regular.ttf");
+        for bad_path in [
+            "../../etc/evil.ttf",
+            "static/../../evil.ttf",
+            "/etc/evil.ttf",
+            r"C:\Windows\Fonts\evil.ttf",
+        ] {
+            let bad_zip = build_zip(&[(bad_path, &regular, zip::CompressionMethod::Stored)]);
+            let err = extract_fonts_from_zip(&bad_zip)
+                .expect_err(&format!("expected path traversal error for {bad_path}"));
+            assert!(err.contains("unsafe path"), "unexpected error: {err}");
+        }
+
+        // Single-entry zip bomb (> 32 MiB decompressed from tiny deflated zeros) rejected.
+        let bomb_payload = vec![0u8; 33 * 1024 * 1024];
+        let bomb_zip = build_zip(&[("bomb.ttf", &bomb_payload, zip::CompressionMethod::Deflated)]);
+        let bomb_err = extract_fonts_from_zip(&bomb_zip).expect_err("zip bomb must be rejected");
+        assert!(
+            bomb_err.contains("exceeds maximum size"),
+            "unexpected zip-bomb error: {bomb_err}"
+        );
+
+        // Over 64 font files rejected.
+        let owned_names: Vec<String> = (0..65).map(|i| format!("f{i}.ttf")).collect();
+        let many_entries: Vec<(&str, &[u8], zip::CompressionMethod)> = owned_names
+            .iter()
+            .map(|n| {
+                (
+                    n.as_str(),
+                    regular.as_slice(),
+                    zip::CompressionMethod::Stored,
+                )
+            })
+            .collect();
+        let too_many_fonts = build_zip(&many_entries);
+        let many_err =
+            extract_fonts_from_zip(&too_many_fonts).expect_err("65 font files must be rejected");
+        assert!(
+            many_err.contains("exceeding the maximum of 64"),
+            "unexpected too-many-fonts error: {many_err}"
+        );
+
+        // Over 512 total entries rejected.
+        let txt_names: Vec<String> = (0..513).map(|i| format!("doc{i}.txt")).collect();
+        let many_txt: Vec<(&str, &[u8], zip::CompressionMethod)> = txt_names
+            .iter()
+            .map(|n| (n.as_str(), b"x".as_slice(), zip::CompressionMethod::Stored))
+            .collect();
+        let too_many_entries = build_zip(&many_txt);
+        let entry_err =
+            extract_fonts_from_zip(&too_many_entries).expect_err("513 entries must be rejected");
+        assert!(
+            entry_err.contains("exceeding the maximum of 512"),
+            "unexpected too-many-entries error: {entry_err}"
         );
     }
 }

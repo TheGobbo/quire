@@ -11,10 +11,19 @@ use quire_core::error::format_error_chain;
 use quire_core::images::validate_image_bytes;
 use quire_core::model::AssetId;
 use quire_core::session::QuireSession;
-use quire_core::typeset::FontRegistry;
+use quire_core::typeset::{FontRegistry, extract_fonts_from_zip, is_zip_bytes};
 
 use crate::files::sanitize_filename;
 use crate::host::{atomic_write, is_regular_non_symlink_file};
+
+#[derive(Debug, Clone)]
+pub struct InstalledFontsReport {
+    pub filenames: Vec<String>,
+    pub saved_paths: Vec<String>,
+    pub faces_added: usize,
+    pub skipped_variable_count: usize,
+    pub font_rev: u64,
+}
 
 #[derive(Debug, Serialize)]
 pub struct LocalAssetListing {
@@ -313,7 +322,165 @@ impl AssetLibrary {
         st.craft_rev
     }
 
+    /// Registers a user font (`.ttf`/`.otf`/`.ttc`) or font `.zip` archive from disk (stdio mode).
+    pub fn install_font_upload_from_path(
+        &self,
+        session: &mut QuireSession,
+        source_path: &Path,
+        overwrite: bool,
+    ) -> Result<InstalledFontsReport, String> {
+        let bytes = fs::read(source_path).map_err(|e| format!("read font: {e}"))?;
+        let file_name = source_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("invalid font filename")?;
+        self.install_font_upload(session, file_name, bytes, overwrite)
+    }
+
+    /// Registers an uploaded single font (`.ttf`/`.otf`/`.ttc`) or font `.zip` archive
+    /// into the persistent library and active session.
+    pub fn install_font_upload(
+        &self,
+        session: &mut QuireSession,
+        raw_filename: &str,
+        bytes: Vec<u8>,
+        overwrite: bool,
+    ) -> Result<InstalledFontsReport, String> {
+        if raw_filename.to_ascii_lowercase().ends_with(".zip") || is_zip_bytes(&bytes) {
+            let extracted = extract_fonts_from_zip(&bytes)?;
+            let mut prepared: Vec<(String, Vec<u8>)> = Vec::with_capacity(extracted.fonts.len());
+            let mut seen_lower: HashSet<String> = HashSet::with_capacity(extracted.fonts.len());
+            let mut faces_added = 0usize;
+
+            for font in extracted.fonts {
+                let mut safe_name = normalize_font_filename(&font.filename, &font.bytes)?;
+                if !seen_lower.insert(safe_name.to_ascii_lowercase()) {
+                    let (stem, ext) = safe_name.rsplit_once('.').unwrap_or((&safe_name, "ttf"));
+                    let mut n = 2usize;
+                    loop {
+                        let suffix = format!("-{n}");
+                        let max_stem = 80usize.saturating_sub(ext.len() + 1 + suffix.len()).max(1);
+                        let prefix: String = stem.chars().take(max_stem).collect();
+                        let trimmed = prefix.trim_end_matches(['.', '-']);
+                        let stem_part = if trimmed.is_empty() { "font" } else { trimmed };
+                        let candidate = format!("{stem_part}{suffix}.{ext}");
+                        if seen_lower.insert(candidate.to_ascii_lowercase()) {
+                            safe_name = candidate;
+                            break;
+                        }
+                        n += 1;
+                    }
+                }
+                let mut probe = FontRegistry::new();
+                let faces = probe.add_font_bytes(font.bytes.clone());
+                if faces == 0 {
+                    return Err("no valid TTF/OTF/TTC font faces found in file".into());
+                }
+                faces_added = faces_added.saturating_add(faces);
+                prepared.push((safe_name, font.bytes));
+            }
+
+            let mut st = self.write_state();
+            let dst_dir = self.root.join("fonts");
+            let mut existed_any = false;
+            let mut conflicts = Vec::new();
+            for (safe_name, _) in &prepared {
+                let dst = dst_dir.join(safe_name);
+                match fs::symlink_metadata(&dst) {
+                    Ok(meta) => {
+                        if !meta.file_type().is_file() {
+                            return Err(
+                                "refusing to overwrite non-regular file in fonts library".into()
+                            );
+                        }
+                        existed_any = true;
+                        if !overwrite {
+                            conflicts.push(safe_name.clone());
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("stat font destination: {e}")),
+                }
+            }
+            if !conflicts.is_empty() {
+                if conflicts.len() == 1 {
+                    return Err(format!(
+                        "font '{}' already exists in local library; pass overwrite: true or remove it first",
+                        conflicts[0]
+                    ));
+                }
+                return Err(format!(
+                    "fonts ({}) already exist in local library; pass overwrite: true or remove them first",
+                    conflicts.join(", ")
+                ));
+            }
+
+            fs::create_dir_all(&dst_dir).map_err(|e| format!("create fonts dir: {e}"))?;
+            let mut written_paths: Vec<PathBuf> = Vec::with_capacity(prepared.len());
+            let mut filenames: Vec<String> = Vec::with_capacity(prepared.len());
+            let mut saved_paths: Vec<String> = Vec::with_capacity(prepared.len());
+            for (safe_name, font_bytes) in &prepared {
+                let dst = dst_dir.join(safe_name);
+                if let Err(err) = atomic_write(&dst, font_bytes) {
+                    if !existed_any {
+                        for prev in &written_paths {
+                            let _ = fs::remove_file(prev);
+                        }
+                    }
+                    return Err(err);
+                }
+                written_paths.push(dst.clone());
+                filenames.push(safe_name.clone());
+                saved_paths.push(dst.display().to_string());
+            }
+
+            st.font_rev = st.font_rev.wrapping_add(1);
+            if st.font_rev == 0 {
+                st.font_rev = 1;
+            }
+            let new_rev = st.font_rev;
+            self.font_rev_fast.store(new_rev, Ordering::Release);
+
+            if existed_any {
+                let disk_fonts = read_user_font_files(&self.root)?;
+                session.clear_fonts();
+                for (file_name, font_bytes) in disk_fonts {
+                    let _ = session.add_user_font_bytes(file_name, font_bytes);
+                }
+                let _ = session.add_shared_fonts(&self.system_fonts);
+            } else {
+                for (safe_name, font_bytes) in prepared {
+                    let _ = session.add_user_font_bytes(safe_name, font_bytes);
+                }
+            }
+
+            return Ok(InstalledFontsReport {
+                filenames,
+                saved_paths,
+                faces_added,
+                skipped_variable_count: extracted.skipped_variable_count,
+                font_rev: new_rev,
+            });
+        }
+
+        let (saved_path, faces_added, font_rev) =
+            self.install_font_bytes(session, raw_filename, bytes, overwrite)?;
+        let filename = Path::new(&saved_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(raw_filename)
+            .to_string();
+        Ok(InstalledFontsReport {
+            filenames: vec![filename],
+            saved_paths: vec![saved_path],
+            faces_added,
+            skipped_variable_count: 0,
+            font_rev,
+        })
+    }
+
     /// Registers a user font (`.ttf`/`.otf`/`.ttc`) from disk (local stdio mode only).
+    #[allow(dead_code)]
     pub fn install_font_from_path(
         &self,
         session: &mut QuireSession,
@@ -1122,7 +1289,7 @@ fn guess_mime(path: &Path) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use quire_core::archive::export_project_archive;
     use quire_core::model::{AssetId, AssetStore, LiteraryNode, NodeId, NodeKind, Project, Work};
@@ -1498,6 +1665,177 @@ mod tests {
             h.join().unwrap();
         }
         assert_eq!(lib.list().ornaments.len(), 4);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    pub(crate) fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &b in data {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    if crc & 1 != 0 {
+                        crc = (crc >> 1) ^ 0xEDB8_8320;
+                    } else {
+                        crc >>= 1;
+                    }
+                }
+            }
+            !crc
+        }
+
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in entries {
+            let name_bytes = name.as_bytes();
+            let crc = crc32(data);
+            let size = data.len() as u32;
+            let local_offset = out.len() as u32;
+
+            // Local file header
+            out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            out.extend_from_slice(&0u16.to_le_bytes()); // flags
+            out.extend_from_slice(&0u16.to_le_bytes()); // method = Stored
+            out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+            out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(data);
+
+            // Central directory header
+            central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes()); // version made by
+            central.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            central.extend_from_slice(&0u16.to_le_bytes()); // flags
+            central.extend_from_slice(&0u16.to_le_bytes()); // method = Stored
+            central.extend_from_slice(&0u16.to_le_bytes()); // mod time
+            central.extend_from_slice(&0u16.to_le_bytes()); // mod date
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            central.extend_from_slice(&0u16.to_le_bytes()); // comment len
+            central.extend_from_slice(&0u16.to_le_bytes()); // disk start
+            central.extend_from_slice(&0u16.to_le_bytes()); // internal attr
+            central.extend_from_slice(&0u32.to_le_bytes()); // external attr
+            central.extend_from_slice(&local_offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        let count = entries.len() as u16;
+        out.extend_from_slice(&central);
+
+        // End of central directory record
+        out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // disk number
+        out.extend_from_slice(&0u16.to_le_bytes()); // cd start disk
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        out
+    }
+
+    #[test]
+    fn install_font_upload_extracts_zip_enforces_conflicts_and_supports_overwrite() {
+        let regular = BUNDLED_LIBERATION_SERIF[0];
+        let bold = BUNDLED_LIBERATION_SERIF[2];
+        let italic = BUNDLED_LIBERATION_SERIF[1];
+
+        let tmp = std::env::temp_dir().join(format!("quire-font-zip-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let lib = AssetLibrary::with_system_fonts(tmp.clone(), Arc::new(FontRegistry::new()));
+        let mut session = QuireSession::new();
+        assert_eq!(lib.load_fonts_into(&mut session).unwrap(), 1);
+
+        let pack_zip = build_stored_zip(&[
+            ("OFL.txt", b"SIL Open Font License"),
+            ("__MACOSX/static/._Pack-Regular.ttf", regular),
+            ("Pack-VariableFont_wght.ttf", regular),
+            ("static/Pack-Regular.ttf", regular),
+            ("static/Pack-Bold.ttf", bold),
+        ]);
+
+        let report = lib
+            .install_font_upload(&mut session, "Pack.zip", pack_zip.clone(), false)
+            .expect("install font zip");
+        assert_eq!(report.filenames, vec!["Pack-Bold.ttf", "Pack-Regular.ttf"]);
+        assert_eq!(report.saved_paths.len(), 2);
+        assert_eq!(report.faces_added, 2);
+        assert_eq!(report.skipped_variable_count, 1);
+        assert_eq!(report.font_rev, 2);
+        assert_eq!(lib.list().fonts, vec!["Pack-Bold.ttf", "Pack-Regular.ttf"]);
+        assert!(
+            session
+                .font_families()
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case("Liberation Serif"))
+        );
+
+        // Multi-file conflict when overwrite=false fails cleanly and lists all conflicts.
+        let multi_err = lib
+            .install_font_upload(&mut session, "Pack.zip", pack_zip.clone(), false)
+            .expect_err("duplicate font zip must fail without overwrite");
+        assert!(
+            multi_err.contains("already exist")
+                && multi_err.contains("Pack-Bold.ttf")
+                && multi_err.contains("Pack-Regular.ttf"),
+            "unexpected conflict error: {multi_err}"
+        );
+        assert_eq!(lib.font_revision(), 2);
+
+        // Partial conflict (1 existing + 1 brand-new file) must reject BEFORE writing ANY file.
+        let partial_zip = build_stored_zip(&[
+            ("static/Pack-Regular.ttf", regular),
+            ("static/Pack-Italic.ttf", italic),
+        ]);
+        let single_err = lib
+            .install_font_upload(&mut session, "Partial.zip", partial_zip, false)
+            .expect_err("partial conflict must fail without overwrite");
+        assert!(
+            single_err.contains("already exists in local library")
+                && single_err.contains("Pack-Regular.ttf"),
+            "unexpected single-conflict error: {single_err}"
+        );
+        assert!(
+            !tmp.join("fonts/Pack-Italic.ttf").exists(),
+            "non-conflicting file must not be written when another entry conflicts"
+        );
+        assert_eq!(lib.font_revision(), 2);
+
+        // Overwrite=true replaces cleanly, bumps font_rev once, and reloads session fonts.
+        let overwrite_report = lib
+            .install_font_upload(&mut session, "Pack.zip", pack_zip.clone(), true)
+            .expect("overwrite font zip");
+        assert_eq!(overwrite_report.font_rev, 3);
+        assert_eq!(overwrite_report.skipped_variable_count, 1);
+        assert_eq!(
+            overwrite_report.filenames,
+            vec!["Pack-Bold.ttf", "Pack-Regular.ttf"]
+        );
+
+        // Path-based upload works identically on a `.zip` file on disk.
+        let zip_disk = tmp.join("italic-only.zip");
+        fs::write(&zip_disk, build_stored_zip(&[("Pack-Italic.ttf", italic)])).unwrap();
+        let disk_report = lib
+            .install_font_upload_from_path(&mut session, &zip_disk, false)
+            .expect("install font zip from path");
+        assert_eq!(disk_report.filenames, vec!["Pack-Italic.ttf"]);
+        assert_eq!(disk_report.font_rev, 4);
+        assert_eq!(
+            lib.list().fonts,
+            vec!["Pack-Bold.ttf", "Pack-Italic.ttf", "Pack-Regular.ttf"]
+        );
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

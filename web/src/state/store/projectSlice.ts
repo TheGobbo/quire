@@ -1,9 +1,10 @@
 import { NativeAuthRequiredError } from '@/client/factory';
 import { LocalHttpQuireClient } from '@/client/httpClient';
 import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
-import type { QuireClient, StructureReport } from '@/client/types';
+import type { FontRegisterResult, QuireClient, StructureReport } from '@/client/types';
 import { findNodeSummary } from '@/state/structureTree';
 import {
+  cacheCompiledVolume,
   findFirstLeafNodeId,
   slugFile,
   sniffDroppedFileKind,
@@ -12,6 +13,7 @@ import {
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
   CompileState,
+  RegisterFontOutcome,
   StoreGet,
   StoreInternals,
   StoreSet,
@@ -19,6 +21,33 @@ import type {
   StudioDeps,
   StudioRuntime,
 } from './types';
+
+const FONT_CONFLICT_RE = /already exists? in local library/i;
+
+function normalizeFontToken(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function summarizeRegisteredFamilies(
+  prevFamilies: ReadonlySet<string>,
+  nextFamilies: readonly string[],
+  filenames: readonly string[],
+  fallbackName: string,
+): string {
+  const added = nextFamilies.filter((fam) => !prevFamilies.has(fam));
+  let chosen = added;
+  if (chosen.length === 0 && nextFamilies.length > 0) {
+    const fileTokens = filenames.map((name) => normalizeFontToken(name.replace(/\.[^.]+$/, '')));
+    chosen = nextFamilies.filter((fam) => {
+      const famToken = normalizeFontToken(fam);
+      return famToken.length > 0 && fileTokens.some((ft) => ft.includes(famToken));
+    });
+  }
+  if (chosen.length === 0) {
+    return fallbackName;
+  }
+  return chosen.length > 3 ? `${chosen.slice(0, 3).join(', ')}…` : chosen.join(', ');
+}
 
 export type ProjectSliceActions = Pick<
   StudioActions,
@@ -85,6 +114,7 @@ export function createProjectSlice(
     rt.previewFollowUp = null;
     rt.pendingPreviewRefresh = false;
     rt.pendingReimpose = false;
+    rt.compiledByVol.clear();
 
     rt.imposeSeq += 1;
     rt.previewReqSeq += 1;
@@ -105,6 +135,7 @@ export function createProjectSlice(
       bookOptionsOpen: false,
       imagesModalOpen: false,
       assetsOpen: false,
+      assetsReturnToBookOptions: false,
       bookshelfOpen: false,
       commandPaletteOpen: false,
       autoSplitRequest: null,
@@ -179,6 +210,7 @@ export function createProjectSlice(
     rt.previewFollowUp = null;
     rt.pendingPreviewRefresh = false;
     rt.pendingReimpose = false;
+    rt.compiledByVol.clear();
     rt.savedRevision = rt.editRevision;
     rt.savedUndoDepth = report.undo_depth;
 
@@ -218,6 +250,7 @@ export function createProjectSlice(
       dismissedOversize: null,
       dryRunSummary: null,
       assetsOpen: false,
+      assetsReturnToBookOptions: false,
       focusedBlock: null,
       textScrollTops: {},
       textSelection: null,
@@ -387,6 +420,10 @@ export function createProjectSlice(
         imposedOutput: null,
         compileState: 'idle',
       });
+      const st = get();
+      if (st.assetsOpen || st.bookOptionsOpen || st.pageDesignTarget !== null) {
+        rt.pendingPreviewRefresh = true;
+      }
     } else {
       set({ volumeSettings: updated });
     }
@@ -771,6 +808,29 @@ export function createProjectSlice(
       // Only a book that already shows sheets follows the switch onto sheets; otherwise the impose
       // card stays until the user imposes (PDF projects are always imposed).
       const hadSheets = cur.imposedOutput !== null || cur.isPdfProject;
+      if (
+        cur.diagnostics &&
+        cur.compileState === 'ready' &&
+        !rt.typoInFlight &&
+        !rt.impInFlight &&
+        cur.activeVolumeId !== volumeId
+      ) {
+        cacheCompiledVolume(
+          rt.compiledByVol,
+          cur.activeVolumeId,
+          {
+            diagnostics: cur.diagnostics,
+            compiledPdfBytes: cur.compiledPdfBytes,
+            activeSpreadPage: cur.activeSpreadPage,
+          },
+          cur.memoryProfile,
+          cur.isPdfProject,
+        );
+      }
+      const cachedTarget =
+        !cur.isPdfProject && cur.memoryProfile !== 'low_memory'
+          ? rt.compiledByVol.get(volumeId)
+          : undefined;
       const imposing = { seq: null as number | null };
       const done = await h.runAction(
         async (client) => {
@@ -781,11 +841,11 @@ export function createProjectSlice(
           rt.imposeSeq += 1;
           set((s) => ({
             activeVolumeId: volumeId,
-            diagnostics: null,
-            compiledPdfBytes: null,
+            diagnostics: cachedTarget?.diagnostics ?? null,
+            compiledPdfBytes: cachedTarget?.compiledPdfBytes ?? null,
             imposedOutput: null,
-            compileState: 'idle',
-            activeSpreadPage: 1,
+            compileState: cachedTarget ? 'ready' : 'idle',
+            activeSpreadPage: cachedTarget?.activeSpreadPage ?? 1,
             activeSheetIndex: 0,
             selectedNodeId: firstNode !== null ? firstNode : s.selectedNodeId,
           }));
@@ -800,7 +860,22 @@ export function createProjectSlice(
           ) {
             return;
           }
-          set({ volumeSettings: settings, images: imgs });
+          const targetStillCompiled = Boolean(
+            cachedTarget && settings.compiled_signature_plan != null,
+          );
+          if (cachedTarget && !targetStillCompiled) {
+            rt.compiledByVol.delete(volumeId);
+            set({
+              volumeSettings: settings,
+              images: imgs,
+              diagnostics: null,
+              compiledPdfBytes: null,
+              compileState: 'idle',
+              activeSpreadPage: 1,
+            });
+          } else {
+            set({ volumeSettings: settings, images: imgs });
+          }
           if (firstNode !== null) {
             try {
               const ch = await client.readChapter(firstNode, 0, 80);
@@ -825,6 +900,17 @@ export function createProjectSlice(
             ) {
               return;
             }
+            cacheCompiledVolume(
+              rt.compiledByVol,
+              volumeId,
+              {
+                diagnostics: compiled.diagnostics,
+                compiledPdfBytes: compiled.pdfBytes,
+                activeSpreadPage: 1,
+              },
+              get().memoryProfile,
+              get().isPdfProject,
+            );
             set({ diagnostics: compiled.diagnostics, compiledPdfBytes: compiled.pdfBytes });
             const compiledSettings = await client.getVolumeSettings(volumeId);
             if (
@@ -847,6 +933,9 @@ export function createProjectSlice(
             }
             set({ imposedOutput: imposed, compileState: 'ready' });
             return;
+          }
+          if (targetStillCompiled) {
+            return true;
           }
           try {
             const reqSeq = ++rt.previewReqSeq;
@@ -898,14 +987,27 @@ export function createProjectSlice(
       });
     },
 
-    registerUserFont: async (file: File, overwrite = true) => {
-      await h.runAction(async (client) => {
+    registerUserFont: async (
+      file: File,
+      overwrite = true,
+      opts?: { silent?: boolean },
+    ): Promise<RegisterFontOutcome | null> => {
+      const prevFamilies = new Set(get().localAssets?.loaded_font_families ?? []);
+      const prevFonts = new Set((get().localAssets?.fonts ?? []).map((f) => f.toLowerCase()));
+      return h.runAction(async (client): Promise<RegisterFontOutcome> => {
         const gen = get().projectGen;
-        const existed = Boolean(
-          get().localAssets?.fonts.some((f) => f.toLowerCase() === file.name.toLowerCase()),
-        );
         const bytes = new Uint8Array(await file.arrayBuffer());
-        await client.registerUserFont(file.name, bytes, overwrite);
+        let result: FontRegisterResult;
+        try {
+          result = await client.registerUserFont(file.name, bytes, overwrite);
+        } catch (err) {
+          const raw = err instanceof Error ? err.message : String(err);
+          if (!overwrite && FONT_CONFLICT_RE.test(raw)) {
+            return { status: 'conflict', message: raw };
+          }
+          throw err;
+        }
+        rt.compiledByVol.clear();
         set({ localAssets: await client.listLocalAssets() });
         if (get().structure && gen === get().projectGen) {
           const updated = await client.inspectStructure(0, get().treeLimit);
@@ -913,10 +1015,37 @@ export function createProjectSlice(
             set(structureSlicePatch(updated));
           }
         }
-        h.pushToast(
-          'ok',
-          deps.i18n.t(existed ? 'toast.fontReplaced' : 'toast.fontAdded', { name: file.name }),
-        );
+        await refreshVolumeAfterAssetChange(client, gen);
+        const replaced =
+          result.filenames.length > 0
+            ? result.filenames.some((name) => prevFonts.has(name.toLowerCase()))
+            : prevFonts.has(file.name.toLowerCase());
+        if (!opts?.silent) {
+          if (result.filenames.length <= 1) {
+            h.pushToast(
+              'ok',
+              deps.i18n.t(replaced ? 'toast.fontReplaced' : 'toast.fontAdded', {
+                name: result.filenames[0] ?? file.name,
+              }),
+            );
+          } else {
+            const families = summarizeRegisteredFamilies(
+              prevFamilies,
+              result.families,
+              result.filenames,
+              file.name,
+            );
+            h.pushToast(
+              'ok',
+              deps.i18n.tp(
+                replaced ? 'toast.fontsReplaced' : 'toast.fontsAdded',
+                result.filenames.length,
+                { count: result.filenames.length, families },
+              ),
+            );
+          }
+        }
+        return { status: 'ok', result };
       });
     },
 
@@ -932,6 +1061,7 @@ export function createProjectSlice(
         const bytes = new Uint8Array(await file.arrayBuffer());
         await client.registerCraftAsset(category, assetId, file.name, bytes, overwrite);
         const assets = await client.listLocalAssets();
+        rt.compiledByVol.clear();
         set((s) => ({ localAssets: assets, assetVersion: s.assetVersion + 1 }));
         await refreshVolumeAfterAssetChange(client, gen);
         h.pushToast(
@@ -969,6 +1099,7 @@ export function createProjectSlice(
           }
         }
         const assets = await client.listLocalAssets();
+        if (uploaded.length > 0) rt.compiledByVol.clear();
         set((s) => ({
           localAssets: assets,
           assetVersion: uploaded.length > 0 ? s.assetVersion + 1 : s.assetVersion,
@@ -1007,6 +1138,7 @@ export function createProjectSlice(
         if (!client.removeLocalAsset) return;
         await client.removeLocalAsset(category, assetId);
         const assets = await client.listLocalAssets();
+        rt.compiledByVol.clear();
         set((s) => ({
           localAssets: assets,
           assetVersion: category === 'fonts' ? s.assetVersion : s.assetVersion + 1,
@@ -1092,6 +1224,7 @@ export function createProjectSlice(
         imposeOptionsOpen: false,
         imagesModalOpen: false,
         assetsOpen: false,
+        assetsReturnToBookOptions: false,
         settingsOpen: false,
         bookshelfOpen: false,
         commandPaletteOpen: false,

@@ -1,5 +1,10 @@
 import { expect, test } from './test';
-import { buildSampleEpub, buildSamplePng } from './fixtures';
+import {
+  buildSampleEpub,
+  buildSampleFontZip,
+  buildSamplePng,
+  buildShortTrailingEpub,
+} from './fixtures';
 import { importEpubFromWelcome, openStudio } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({ chapters: 4, paragraphsPerChapter: 4 });
@@ -299,5 +304,185 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     await expect(lateBlock).toHaveValue(/bookbinder/, { timeout: 15_000 });
     await expect(lateBlock).not.toHaveValue(/craftsperson/);
+  });
+
+  test('Google Fonts link, font .zip archive upload with conflict prompt, and vertically resizable Craft Inspector', async ({
+    page,
+  }) => {
+    const uniquePrefix = `ZipFont${Date.now().toString(36)}`;
+    const fontZip = buildSampleFontZip(uniquePrefix);
+
+    await openStudio(page, { width: 1366, height: 860 });
+
+    // 1. Craft Assets & Fonts: Google Fonts link + direct .zip extraction + conflict overwrite + cleanup
+    await page.getByTestId('ribbon-tab-file').click();
+    await page.getByTestId('ribbon-manage-assets').click();
+    const assetsDialog = page.getByTestId('assets-dialog');
+    await expect(assetsDialog).toBeVisible();
+
+    const googleFontsLink = page.getByTestId('assets-google-fonts-link');
+    await expect(googleFontsLink).toBeVisible();
+    await expect(googleFontsLink).toHaveAttribute('href', 'https://fonts.google.com/');
+    await expect(googleFontsLink).toHaveAttribute('target', '_blank');
+    await expect(googleFontsLink).toHaveAttribute('rel', /noopener/);
+
+    await page.getByTestId('assets-font-file').setInputFiles({
+      name: `${uniquePrefix}.zip`,
+      mimeType: 'application/zip',
+      buffer: fontZip,
+    });
+    await expect(assetsDialog).toContainText(`${uniquePrefix}-Regular.ttf`, { timeout: 15_000 });
+    await expect(assetsDialog).toContainText(`${uniquePrefix}-Italic.ttf`, { timeout: 15_000 });
+
+    // Re-uploading the same .zip prompts Overwrite Confirmation cleanly without an error toast.
+    await page.getByTestId('assets-font-file').setInputFiles({
+      name: `${uniquePrefix}.zip`,
+      mimeType: 'application/zip',
+      buffer: fontZip,
+    });
+    await expect(page.getByTestId('assets-overwrite-confirm')).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId('confirm-assets-overwrite').click();
+    await expect(page.getByTestId('assets-overwrite-confirm')).toBeHidden();
+
+    // Clean up uploaded fonts so Local Native library stays spotless for later tests.
+    await page.getByRole('button', { name: `Remove font ${uniquePrefix}-Regular.ttf` }).click();
+    await page.getByRole('button', { name: `Remove font ${uniquePrefix}-Italic.ttf` }).click();
+    await expect(assetsDialog).not.toContainText(`${uniquePrefix}-Regular.ttf`);
+    await assetsDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(assetsDialog).toBeHidden();
+
+    // 2. Vertically resizable Craft Inspector via drag handle
+    await importEpubFromWelcome(page, 'inspector-resize.epub', SAMPLE_EPUB, 'The Bindery Chronicles');
+    await page.getByTestId('status-inspector-toggle').click();
+    const inspector = page.getByTestId('craft-inspector');
+    await expect(inspector).toBeVisible();
+
+    const beforeBox = (await inspector.boundingBox())!;
+    const handle = page.getByRole('separator', { name: 'Resize Craft Inspector' });
+    await expect(handle).toBeVisible();
+    const handleBox = (await handle.boundingBox())!;
+    await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y - 90, { steps: 6 });
+    await page.mouse.up();
+
+    const afterBox = (await inspector.boundingBox())!;
+    expect(afterBox.height).toBeGreaterThan(beforeBox.height + 50);
+
+    // Dragging back down shrinks it cleanly and layout audit stays clean.
+    const handleBox2 = (await handle.boundingBox())!;
+    await page.mouse.move(handleBox2.x + handleBox2.width / 2, handleBox2.y + handleBox2.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(handleBox2.x + handleBox2.width / 2, handleBox2.y + 70, { steps: 6 });
+    await page.mouse.up();
+    const afterShrink = (await inspector.boundingBox())!;
+    expect(afterShrink.height).toBeLessThan(afterBox.height - 40);
+
+    const audit = await page.evaluate(() => window.__quireAgent.auditLayout());
+    expect(audit.runtimeErrors).toEqual([]);
+    expect(audit.horizontalOverflows).toEqual([]);
+    expect(audit.occludedControls).toEqual([]);
+  });
+
+  test('Short Trailing Pages preview breakdown, cached apply, and stale-summary invalidation', async ({
+    page,
+  }) => {
+    const trailingEpub = buildShortTrailingEpub();
+    await openStudio(page, { width: 1366, height: 860 });
+    await importEpubFromWelcome(page, 'short-trailing.epub', trailingEpub, 'Short Trailing Study');
+
+    const studio = page.locator('[data-quire-studio]');
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('ribbon-compile-book').click();
+    await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', {
+      timeout: 45_000,
+    });
+
+    await page.getByTestId('status-inspector-toggle').click();
+    await expect(page.getByTestId('craft-inspector')).toBeVisible();
+    await page.getByTestId('inspector-tab-trailing').click();
+
+    const shortBefore = Number((await studio.getAttribute('data-quire-short-trailing')) ?? '0');
+    expect(shortBefore).toBeGreaterThan(0);
+
+    // Raise max leading to 1.0 pt so at least one trailing page resolves cleanly.
+    const maxLeading = page
+      .getByTestId('craft-inspector')
+      .getByRole('textbox', { name: 'Max leading Δ (pt)', exact: true });
+    await maxLeading.fill('1');
+    await maxLeading.blur();
+
+    // Preview Nudge shows structured per-chapter action list, hides duplicate toolbar Apply, and seeds Tune.
+    await page.getByTestId('inspector-nudge-preview').click();
+    const summary = page.getByTestId('nudge-preview-summary');
+    await expect(summary).toBeVisible({ timeout: 45_000 });
+    await expect(summary).toContainText(/Dry-run:/);
+    await expect(page.getByTestId('nudge-action-list')).toBeVisible();
+    await expect(page.getByTestId('inspector-tab-overrides')).toContainText('(0)');
+
+    const applyPreviewed = page.getByTestId('inspector-nudge-apply-previewed');
+    await expect(applyPreviewed).toBeVisible();
+    await expect(page.getByTestId('inspector-nudge-apply')).toBeHidden();
+
+    // Clicking Tune on a previewed nudge row seeds the Chapter Override editor with its suggested delta.
+    await page.locator('[data-testid^="nudge-action-tune-"]').first().click();
+    const seededLeading = await page.getByTestId('override-leading-delta').inputValue();
+    expect(Number(seededLeading)).toBeLessThan(0);
+
+    // Applying a manual override on a compiled book keeps the book compiled instead of dropping back to Preview.
+    await page.getByTestId('override-apply-btn').click();
+    await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', {
+      timeout: 45_000,
+    });
+    await expect(page.getByTestId('inspector-tab-overrides')).toContainText('(1)');
+
+    // Return to Short Trailing Pages, clear the manual override (still compiled!), then run Preview -> Apply.
+    await page.getByTestId('inspector-tab-trailing').click();
+    await page.getByTestId('inspector-clear-overrides').click();
+    await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', {
+      timeout: 45_000,
+    });
+    await expect(page.getByTestId('inspector-tab-overrides')).toContainText('(0)');
+
+    await page.getByTestId('inspector-nudge-preview').click();
+    await expect(applyPreviewed).toBeVisible({ timeout: 45_000 });
+    await applyPreviewed.click();
+
+    await expect(summary).toContainText(/Applied:/, { timeout: 45_000 });
+    const shortAfter = Number((await studio.getAttribute('data-quire-short-trailing')) ?? '999');
+    expect(shortAfter).toBeLessThan(shortBefore);
+    await expect(page.getByTestId('inspector-tab-overrides')).not.toContainText('(0)');
+
+    // Changing body font size and recompiling invalidates the stale Applied summary cleanly.
+    const sizeInput = page.getByRole('textbox', { name: 'Size (pt)', exact: true });
+    await sizeInput.fill('12');
+    await sizeInput.blur();
+    await page.getByTestId('ribbon-compile-book').click();
+    await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', {
+      timeout: 45_000,
+    });
+    await expect(summary).toBeHidden();
+
+    // Test Print shows blank versos explicitly rather than silently skipping them.
+    await page.getByTestId('craft-inspector-close').click();
+    await page.getByTestId('btn-next-spread').click();
+    await page.getByTestId('btn-open-test-print').click();
+    const testPrint = page.getByTestId('test-print-dialog');
+    await expect(testPrint).toBeVisible();
+    await expect(page.getByTestId('test-print-pick-p2')).toContainText('(blank)');
+    await expect(page.getByTestId('test-print-blank-note')).toBeVisible();
+    await page.getByTestId('test-print-pick-p3').click();
+    await expect(page.getByTestId('test-print-blank-note')).toBeHidden();
+    await testPrint.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(testPrint).toBeHidden();
+
+    // At 760x700 with docked LeftPane, CanvasPill collapses text labels so Customize Page and Test Print stay inside the viewport.
+    await page.getByTestId('btn-prev-spread').click();
+    await page.setViewportSize({ width: 760, height: 700 });
+    const customizeBox = await page.getByTestId('btn-customize-special-page').boundingBox();
+    const testPrintBox = await page.getByTestId('btn-open-test-print').boundingBox();
+    expect(customizeBox && testPrintBox).toBeTruthy();
+    expect(customizeBox!.x + customizeBox!.width).toBeLessThanOrEqual(760);
+    expect(testPrintBox!.x + testPrintBox!.width).toBeLessThanOrEqual(760);
   });
 });

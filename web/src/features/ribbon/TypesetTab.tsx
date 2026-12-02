@@ -309,7 +309,7 @@ export function TypesetTab() {
             disabled={disabled || structuralBusy}
             busy={compileState === 'compiling'}
             testId="ribbon-compile-book"
-            onClick={compileActiveVolume}
+            onClick={() => void compileActiveVolume()}
           >
             {compileState === 'compiling' ? t('typeset.compiling') : t('typeset.compileBook')}
           </QButton>

@@ -101,11 +101,11 @@
 }
 
 .msBlockDirty::before {
-  background: var(--q-gilt);
+  background: var(--q-warn);
 }
 
 .msBlockDirty {
-  background: color-mix(in oklch, var(--q-bg-surface) 90%, var(--q-gilt) 10%);
+  background: color-mix(in oklch, var(--q-bg-surface) 90%, var(--q-warn) 10%);
 }
 
 .msBlockKeepWithNext::before {

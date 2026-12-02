@@ -1,9 +1,9 @@
 import type { MessageKey } from '@/i18n';
 
-export type AccentPresetId = 'oxblood' | 'forest' | 'indigo' | 'mulberry' | 'ochre' | 'slate';
+export type AccentPresetId = 'garnet' | 'forest' | 'indigo' | 'mulberry' | 'ochre' | 'slate';
 export type AccentPreference = AccentPresetId | `custom:#${string}`;
 
-export const DEFAULT_ACCENT: AccentPresetId = 'oxblood';
+export const DEFAULT_ACCENT: AccentPresetId = 'garnet';
 export const ACCENT_STORAGE_KEY = 'quire.accent';
 
 export interface AccentPreset {
@@ -22,7 +22,7 @@ export interface AccentPreset {
  * swatch and contrast test shares one source of truth.
  */
 export const ACCENT_PRESETS: readonly AccentPreset[] = [
-  { id: 'oxblood', labelKey: 'settings.accentOxblood', light: '#83291d', dark: '#f6a27e', darkFill: '#ad4129' },
+  { id: 'garnet', labelKey: 'settings.accentGarnet', light: '#83291d', dark: '#f6a27e', darkFill: '#ad4129' },
   { id: 'forest', labelKey: 'settings.accentForest', light: '#20533d', dark: '#72cba1', darkFill: '#26664b' },
   { id: 'indigo', labelKey: 'settings.accentIndigo', light: '#284d7a', dark: '#84b6ee', darkFill: '#2f578a' },
   { id: 'mulberry', labelKey: 'settings.accentMulberry', light: '#742d5a', dark: '#e799cc', darkFill: '#843667' },
@@ -37,10 +37,12 @@ export function isAccentPresetId(value: string): value is AccentPresetId {
   return PRESET_IDS.has(value);
 }
 
-/** Parses and validates a persisted `quire.accent` value, falling back safely to Oxblood. */
+/** Parses and validates a persisted `quire.accent` value, falling back safely to Garnet. */
 export function parseAccentPreference(raw: string | null | undefined): AccentPreference {
   if (typeof raw !== 'string') return DEFAULT_ACCENT;
   const trimmed = raw.trim().toLowerCase();
+  // Legacy preference persisted before the default preset was renamed from oxblood to garnet.
+  if (trimmed === 'oxblood') return 'garnet';
   if (isAccentPresetId(trimmed)) return trimmed;
   if (trimmed.startsWith('custom:')) {
     const hex = trimmed.slice('custom:'.length);

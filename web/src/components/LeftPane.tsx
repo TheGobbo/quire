@@ -509,7 +509,11 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
                     {t('pane.volBadge', { id: vol.volume_id })} · {vol.title}
                   </span>
                 </div>
-                {vol.subtitle && <span className={styles.volumeCardSub}>{vol.subtitle}</span>}
+                {vol.subtitle &&
+                  !isBareBookNumber(vol.subtitle) &&
+                  vol.subtitle.trim() !== t('pane.volBadge', { id: vol.volume_id }).trim() && (
+                    <span className={styles.volumeCardSub}>{vol.subtitle}</span>
+                  )}
                 {vol.literary_containers.length > 0 && (
                   <span className={styles.volumeCardSub}>
                     {vol.literary_containers.join(' › ')}

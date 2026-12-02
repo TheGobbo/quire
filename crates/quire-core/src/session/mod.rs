@@ -57,6 +57,18 @@ struct UserFontEntry {
     bytes: Vec<u8>,
 }
 
+/// Cached `nudge_trailing_pages` dry-run result so an immediate apply with matching parameters
+/// can reuse the verified overrides and compiled book without recompiling from scratch.
+pub(super) struct CachedNudgePreview {
+    pub(super) volume_id: u32,
+    pub(super) state_version: u64,
+    pub(super) max_leading_bits: u64,
+    pub(super) max_tracking_bits: u64,
+    pub(super) report: NudgeReport,
+    pub(super) resolved_overrides: Vec<(NodeId, f64, f64)>,
+    pub(super) compiled_final: Option<CompiledBook>,
+}
+
 /// Layer 2 stateful command bus serving MCP, CLI, tests, and the browser WASM worker.
 /// Zero duplicated domain logic across presentation layers.
 pub struct QuireSession {
@@ -72,6 +84,8 @@ pub struct QuireSession {
     archive_fonts: BTreeMap<String, UserFontEntry>,
     library: LazyHash<Library>,
     compiled_cache: BTreeMap<u32, CompiledBook>,
+    state_version: u64,
+    nudge_cache: Option<CachedNudgePreview>,
     memory_profile: MemoryProfile,
     /// Optional user override for the single-volume page ceiling (`None` = profile default,
     /// `Some(0)` = unlimited at user's own risk, `Some(n)` = cap at `n` estimated pages).
@@ -89,8 +103,11 @@ impl Default for QuireSession {
 
 impl Drop for QuireSession {
     fn drop(&mut self) {
-        if !self.compiled_cache.is_empty() || self.project.is_some() {
-            self.compiled_cache.clear();
+        let had_state =
+            !self.compiled_cache.is_empty() || self.nudge_cache.is_some() || self.project.is_some();
+        self.compiled_cache.clear();
+        self.nudge_cache = None;
+        if had_state {
             evict_typst_cache();
         }
     }
@@ -106,12 +123,40 @@ impl QuireSession {
             archive_fonts: BTreeMap::new(),
             library: new_library(),
             compiled_cache: BTreeMap::new(),
+            state_version: 0,
+            nudge_cache: None,
             memory_profile: MemoryProfile::Balanced,
             max_compile_pages_override: None,
             undo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             redo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             traces: TraceBuffer::default(),
         }
+    }
+
+    pub(super) fn bump_state_version(&mut self) {
+        self.state_version = self.state_version.wrapping_add(1);
+    }
+
+    pub(super) fn invalidate_nudge_volume(&mut self, volume_id: u32) {
+        self.bump_state_version();
+        if self
+            .nudge_cache
+            .as_ref()
+            .is_some_and(|c| c.volume_id == volume_id)
+        {
+            self.nudge_cache = None;
+        }
+    }
+
+    pub(super) fn invalidate_compiled_all(&mut self) {
+        self.compiled_cache.clear();
+        self.nudge_cache = None;
+        self.bump_state_version();
+    }
+
+    pub(super) fn invalidate_compiled_volume(&mut self, volume_id: u32) {
+        self.compiled_cache.remove(&volume_id);
+        self.invalidate_nudge_volume(volume_id);
     }
 
     pub fn memory_profile(&self) -> MemoryProfile {
@@ -122,6 +167,7 @@ impl QuireSession {
         self.memory_profile = profile;
         if profile == MemoryProfile::LowMemory {
             self.compiled_cache.clear();
+            self.nudge_cache = None;
         }
         profile.evict_typst_cache();
     }
@@ -135,6 +181,7 @@ impl QuireSession {
     /// never lowering below the active memory profile's default ceiling).
     pub fn set_max_compile_pages_override(&mut self, max_pages: Option<usize>) {
         self.max_compile_pages_override = max_pages;
+        self.nudge_cache = None;
     }
 
     /// Returns the effective `(max_words, max_est_pages)` compile guard currently enforced
@@ -215,17 +262,25 @@ impl QuireSession {
         mime: impl Into<String>,
         bytes: Vec<u8>,
     ) -> bool {
-        if let Some(project) = self.project.as_mut() {
+        let inserted = if let Some(project) = self.project.as_mut() {
             if project.is_pdf() {
-                return false;
+                false
+            } else {
+                let key = AssetId(id.into());
+                if project.custom_assets.get(&key).is_none() {
+                    project.custom_assets.insert(key.0, mime, bytes);
+                    true
+                } else {
+                    false
+                }
             }
-            let key = AssetId(id.into());
-            if project.custom_assets.get(&key).is_none() {
-                project.custom_assets.insert(key.0, mime, bytes);
-                return true;
-            }
+        } else {
+            false
+        };
+        if inserted {
+            self.invalidate_compiled_all();
         }
-        false
+        inserted
     }
 
     /// Removes a custom craft asset from the active project if present and invalidates
@@ -236,7 +291,7 @@ impl QuireSession {
         };
         let removed = project.custom_assets.items.remove(id).is_some();
         if removed {
-            self.compiled_cache.clear();
+            self.invalidate_compiled_all();
         }
         removed
     }
@@ -260,7 +315,7 @@ impl QuireSession {
 
     /// Registers a system or bundled fallback font (never embedded inside `.quire` archives).
     pub fn add_font_bytes(&mut self, bytes: Vec<u8>) -> usize {
-        self.compiled_cache.clear();
+        self.invalidate_compiled_all();
         let mut parsed = FontRegistry::new();
         let added = parsed.add_font_bytes(bytes);
         self.add_base_fonts(&parsed);
@@ -277,7 +332,7 @@ impl QuireSession {
     /// Registers a shared pre-parsed system/fallback `FontRegistry` using cheap `Arc` clones
     /// (zero extra font buffer allocation across concurrent HTTP sessions; never embedded in `.quire`).
     pub fn add_shared_fonts(&mut self, shared: &FontRegistry) -> usize {
-        self.compiled_cache.clear();
+        self.invalidate_compiled_all();
         let added = self.add_base_fonts(shared);
         if added > 0 {
             self.traces.record_ok(
@@ -293,7 +348,7 @@ impl QuireSession {
     /// allowing the host to reload the current font library cleanly after removing a user font.
     /// Fonts embedded in the active project's archive stay registered.
     pub fn clear_fonts(&mut self) {
-        self.compiled_cache.clear();
+        self.invalidate_compiled_all();
         self.user_fonts.clear();
         self.base_fonts = FontRegistry::new();
         self.rebuild_fonts();
@@ -331,13 +386,19 @@ impl QuireSession {
 
     /// Drops cached compiles of volumes whose continued containers differ from `before`.
     fn evict_changed_continuations(&mut self, before: &[(u32, BTreeSet<NodeId>)]) {
-        let Some(project) = self.project.as_ref() else {
-            return;
+        let changed: Vec<u32> = {
+            let Some(project) = self.project.as_ref() else {
+                return;
+            };
+            before
+                .iter()
+                .filter_map(|(vid, continued)| {
+                    (project.containers_continued_in(*vid) != *continued).then_some(*vid)
+                })
+                .collect()
         };
-        for (vid, continued) in before {
-            if project.containers_continued_in(*vid) != *continued {
-                self.compiled_cache.remove(vid);
-            }
+        for vid in changed {
+            self.invalidate_compiled_volume(vid);
         }
     }
 
@@ -345,7 +406,7 @@ impl QuireSession {
     /// and `embedded_fonts` (from the new archive, if any) are registered in their place.
     fn replace_project(&mut self, project: Project, embedded_fonts: AssetStore) {
         self.project = Some(project);
-        self.compiled_cache.clear();
+        self.invalidate_compiled_all();
         self.undo_stack.clear();
         self.redo_stack.clear();
         if self.archive_fonts.is_empty() && embedded_fonts.items.is_empty() {
@@ -408,7 +469,7 @@ impl QuireSession {
             );
             return face_count;
         }
-        self.compiled_cache.clear();
+        self.invalidate_compiled_all();
         let mut parsed = FontRegistry::new();
         let (added, families_lower) = parsed.add_font_bytes_with_families(bytes.clone());
         self.add_base_fonts(&parsed);
@@ -592,7 +653,7 @@ impl QuireSession {
         };
         let inverse_volumes = std::mem::replace(&mut project.volumes, snap.volumes);
         let inverse_images = std::mem::replace(&mut project.image_overrides, snap.image_overrides);
-        self.compiled_cache.clear();
+        self.invalidate_compiled_all();
         Ok((
             action.clone(),
             ProjectSnapshot {
@@ -696,7 +757,7 @@ impl QuireSession {
             validate_image_bytes(&mime, &bytes).map_err(SessionError::InvalidInput)?;
             let project = self.project_mut()?;
             let aid = project.custom_assets.insert(id, mime, bytes);
-            self.compiled_cache.clear();
+            self.invalidate_compiled_all();
             Ok(aid)
         })();
         self.record_result("add_custom_asset", &sw, res, |_| {
