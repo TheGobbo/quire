@@ -1,7 +1,9 @@
 # QA Playbook
 
 This handbook is for an agent doing adversarial QA on Quire. It is complete on its own: follow
-it from top to bottom. The rules for code changes are in [AGENTS.md](../AGENTS.md).
+it from top to bottom. The rules for code changes are in [AGENTS.md](../AGENTS.md), the eight
+quality lenses are in [docs/LENSES.md](LENSES.md), and the multi-lens audit/stabilization
+protocol is in [docs/CONVERGENCE.md](CONVERGENCE.md).
 
 ## Ground Rules
 
@@ -433,6 +435,8 @@ Each finding has:
 
 ```text
 ### [Severity] Short title
+Lens: L1..L8 (primary, plus any coupled lens)
+Origin: regression (since <base-sha>) | pre-existing
 Runtime / theme / locale / viewport: Local Native / dark / pt-BR / 1024x768
 Steps: numbered, from a fresh /studio load or a fresh MCP session
 Expected:

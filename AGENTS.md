@@ -1,8 +1,14 @@
 # Agent Guide
 
-This file is the one set of rules for coding and QA agents working on Quire. Read
-[FOUNDATION.md](FOUNDATION.md) for the product and its principles. For QA work, follow
-[docs/QA_PLAYBOOK.md](docs/QA_PLAYBOOK.md).
+This file is the always-loaded rule hub for coding and QA agents working on Quire. Read
+[FOUNDATION.md](FOUNDATION.md) for the product, principles, and Decision Anchors. Deeper
+reference docs live in `docs/`:
+
+- [docs/LENSES.md](docs/LENSES.md): the multi-lens gradient-descent model, full `L1`..`L8` specs,
+  automated ratchets, and how lenses evolve.
+- [docs/CONVERGENCE.md](docs/CONVERGENCE.md): descent levels (`Level 0`..`Level 3` and seam
+  clusters), fixed scorecard, step-size decay, mid-loop rule freeze, and the exit gate.
+- [docs/QA_PLAYBOOK.md](docs/QA_PLAYBOOK.md): live Playwright, browser, and MCP adversarial QA.
 
 ## Architecture Boundaries
 
@@ -59,62 +65,85 @@ until the timer fires, so confirm the result with a telemetry value that changed
 
 Steps inside `data-agent-confirm` need a person. The bridge refuses them by design.
 
-## Engineering Rules
+## Quality Lenses & Coupled-Lens Impact
 
-**Sibling Sweep Rule.** A bug in one dialog, store slice, or MCP tool is often in its siblings
-too. Before you close a fix, check every sibling (all dialogs, all slices, all tools that share
-the pattern) and fix or record each one. For dialogs this includes the save and dirty-guard
-model: apply, cancel, Escape, and unsaved-change guards behave the same across sibling dialogs.
+Treat every change as multi-objective descent across eight orthogonal lenses (full definitions
+and ratchets in [docs/LENSES.md](docs/LENSES.md)). Never minimize one lens by regressing a
+coupled one.
 
-**Preview Fidelity Rule.** A live preview in a dialog matches what the core outputs, or it says
-clearly that it is approximate. Mark preview regions with `data-agent-watch=""` so
-`auditLayout()` reports overlays that cover them.
+| Lens | Focus |
+|---|---|
+| **L1. Craft & Print Fidelity** | Domain math, EPUB/PDF/Typst/imposition accuracy, preview == exported PDF (`pdftotext`). |
+| **L2. Architecture & Anti-Slop** | No AI Slop Manifesto, subtraction over addition, cohesion-first modularity, zero dead code or filler prose. |
+| **L3. Contracts & Single Truth** | `ts-rs`/`schemars` parity, Mirror Rule, `QuireError.code`, `@ui-sdk/*` boundary, honest docs/CI/Makefile. |
+| **L4. Runtime & Capability Parity** | Browser WASM == Local Native; EPUB (`can_typeset: true`) vs PDF (`can_typeset: false`) gated everywhere. |
+| **L5. Security & Cross-OS Safety** | CRLF/MIME/Typst safety, POSIX + Windows path checks, panic session wrapper, `HostPeer` LAN gates, isolation. |
+| **L6. UI Physics & Surface Matrix** | `auditLayout()` cleanliness, AA contrast, focus rings, tokens, 5 locales, desktop/compact/phone, 3 browsers. |
+| **L7. State & Sibling Symmetry** | Sibling Sweep, checked mutating returns, `projectGen`/seq race guards, `useDirtyState`, modal keyboard/drop guards. |
+| **L8. Budgets & Performance** | `quire_wasm_bg.wasm <= 24.50 MiB`, 3,000-chapter linear scaling, bounded undo/files memory, deterministic E2E. |
 
-**Invariant-Over-Ball-of-Mud Test Rule.** Test the rules the system must keep: state-machine
-transitions, contract round trips, and layout grammar (see `web/e2e/13-ribbon-layout.spec.ts`).
-Do not mock large parts of the app to pin one output. A visual or animation change needs
-screenshots in Light and Dark before and after.
+### Coupled-Lens Impact Table
 
-**Style & Copy Discipline.**
+When your diff touches an area below, verify every listed lens before reporting done:
 
-- Write plain, factual prose without filler or em-dashes. Comments explain invariants the code
-  cannot show and never narrate what the code already says.
-- Colors come from tokens in `web/src/styles/tokens.css`. Every user-facing string goes through
-  i18n across all shipped catalogs in `web/src/i18n/locales/` (`en`, `pt-BR`, `es`, `fr`, `de`).
-  Unit suffixes, `aria-label`s, `title`s, and core diagnostics shown to the user count as
-  user-facing strings.
+| Area touched | Coupled lenses & required checks |
+|---|---|
+| `crates/quire-core/`, `crates/quire-import-epub/` | **L1, L2, L3, L4, L8**: `make ts-bindings`, `coreParity`, WASM/Native + PDF parity, `make wasm` if deps or serde changed. |
+| `crates/quire-cli/` (HTTP, MCP, bookshelf, files, assets) | **L3, L4, L5**: panic-isolated wrapper, `HostPeer`, cross-OS path validator, `_meta.quire_error`, check `web/src/client/quire.worker.ts` parity. |
+| `crates/quire-wasm/`, `web/src/client/` | **L3, L4, L8**: WASM/Native + PDF parity, structured `QuireError.code`, `make wasm` size budget. |
+| `web/src/styles/`, `*.module.css`, `web/src/i18n/` | **L2, L6**: verify opposing extremes (`en`/`de`/`fr`, `390x844` + `1024x768` + `1366x768`, Light + Dark), tokens only, all 5 catalogs. |
+| Dialogs, panels, `web/src/state/store/` | **L4, L7**: Sibling Sweep, `can_typeset` PDF gating, checked return values before toast/clear, `useDirtyState`, `projectGen`, `useStudioSelector`/`useStudioShallow`. |
+| `.github/workflows/`, `Makefile`, `AGENTS.md`, `FOUNDATION.md`, `docs/` | **L3 + Decision Anchors**: check `git log -n 5 -- <file>` and [FOUNDATION.md §6](FOUNDATION.md#6-deliberate-tradeoffs--decision-anchors) before reversing prior policy; never change rules mid-stabilization. |
 
-**Scope.** Do the task you were given. Every new layer, dependency, control, or string must
-justify itself (see the Manifesto in FOUNDATION.md). Record deferred work in
-[TODO.md](TODO.md) instead of growing the change.
+## Engineering Rules & Hard Contracts
 
-### Anti-Debt Guardrails
-
-- **Cohesion-first modularization.** Split a file or function when it bundles distinct
+- **Decision Anchors & Convergence.** Before overturning an existing workflow, default, or
+  tradeoff, check [FOUNDATION.md §6](FOUNDATION.md#6-deliberate-tradeoffs--decision-anchors) and
+  `git log`. For reviews, blind audits, or release stabilization loops, follow
+  [docs/CONVERGENCE.md](docs/CONVERGENCE.md) (fixed `L1`..`L8` scorecard, `regression` vs
+  `pre-existing`, step-size decay, rule freeze, `0 Critical / 0 High` exit gate).
+- **Sibling Sweep Rule (L7).** A bug in one dialog, store slice, or MCP tool is often in its
+  siblings too. Check every sibling (including dialog save, cancel, Escape, and dirty guards) and
+  fix or record each one.
+- **Preview Fidelity Rule (L1).** A live preview in a dialog matches what the core outputs, or it
+  says clearly that it is approximate. Mark preview regions with `data-agent-watch=""` so
+  `auditLayout()` reports overlays that cover them.
+- **Invariant-Over-Ball-of-Mud Test Rule (L2).** Test invariants: state-machine transitions,
+  contract round trips, and layout grammar (see `web/e2e/13-ribbon-layout.spec.ts`). Do not mock
+  large parts of the app to pin one output. A visual or animation change needs screenshots in
+  Light and Dark before and after.
+- **Style, Copy & Scope Discipline (L2, L6).** Write plain, factual prose without filler or
+  em-dashes. Comments explain invariants the code cannot show. Colors come from
+  `web/src/styles/tokens.css`. Every user-facing string (including units, `aria-label`, `title`,
+  and shown core diagnostics) goes through all 5 catalogs in `web/src/i18n/locales/` (`en`,
+  `pt-BR`, `es`, `fr`, `de`). Every new layer, dependency, control, or string must justify itself;
+  defer extras to [TODO.md](TODO.md).
+- **Cohesion-first modularization (L2).** Split a file or function when it bundles distinct
   responsibilities that hurt reading or maintenance, never to reach a line or byte count. Keep a
   large Rust integration suite as `tests/<suite>/main.rs` plus modules: one binary, one Typst
   link.
-- **WASM size budget.** `web/src/wasm-pkg/quire_wasm_bg.wasm` stays at or below `24.50 MiB`
-  (`make wasm` warns above `24.00 MiB`; the Cloudflare Pages cap is `25 MiB`). Run `make wasm`
-  after a core dependency or serialization change. Do not add a second `serde_json` reader or
-  formatter, or a crate the core can do without.
-- **Mirror Rule.** Do not add a TypeScript mirror of a core default, bound, or grammar: add the
-  field to the core contract. A mirror kept for performance carries `// mirrors <rust path>` and
-  a parity test.
-- **Backend HTTP and MCP contracts.** Every MCP error populates `_meta.quire_error`. Every HTTP
-  route that touches a session goes through one shared panic-isolated session wrapper. A write
-  that persists on the host declares its LAN policy through one shared gate. Core diagnostics
-  never name a UI menu path or an adapter.
-- **Frontend store and modal contracts.** A mutating action called by a dialog or toast returns
-  a boolean or result, and the caller reads it before it clears a draft or shows success. An
-  async write scoped to a selection checks a captured sequence or generation. A guarded dialog
+- **WASM size budget (L8).** `web/src/wasm-pkg/quire_wasm_bg.wasm` stays at or below `24.50 MiB`
+  (`make wasm` warns above `24.00 MiB`; Cloudflare Pages cap is `25 MiB`). Run `make wasm` after
+  a core dependency or serialization change. Do not add a second `serde_json` reader or formatter,
+  or a crate the core can do without.
+- **Mirror Rule (L3).** Do not add a TypeScript mirror of a core default, bound, or grammar: add
+  the field to the core contract. A mirror kept for performance carries `// mirrors <rust path>`
+  and a parity test.
+- **Backend HTTP & MCP contracts (L3, L5).** Every MCP error populates `_meta.quire_error`. Every
+  HTTP route that touches a session goes through one shared panic-isolated session wrapper. A
+  write that persists on the host declares its LAN policy through one shared gate. Core
+  diagnostics never name a UI menu path or an adapter.
+- **Frontend store & modal contracts (L7).** A mutating action called by a dialog or toast
+  returns a boolean or result, and the caller reads it before clearing a draft or showing success.
+  An async write scoped to a selection checks a captured sequence or generation. A guarded dialog
   uses the `useDirtyState` sync ref and the standard footer exit styling. Window-level `keydown`
   listeners return early while a `[role="dialog"], [role="alertdialog"]` is open, and window file
-  drops return early over confirmation alerts or asset-upload dialogs.
-  Prefer `useStudioSelector` or `useStudioShallow` over a bare `useStudio()`.
-- **Dead-code, CSS, i18n, and E2E floor.** Zero `#[allow(dead_code)]` in production code, zero unused locale keys,
-  zero unresolved CSS module keys, zero em-dashes in UI or CLI copy, a unique numeric prefix for
-  each E2E spec, and deterministic waits (no new `page.waitForTimeout` sleeps).
+  drops return early over confirmation alerts or asset-upload dialogs. Prefer `useStudioSelector`
+  or `useStudioShallow` over a bare `useStudio()`.
+- **Dead-code, CSS, i18n, and E2E floor (L2, L6, L8).** Zero `#[allow(dead_code)]` in production
+  code, zero unused locale keys, zero unresolved CSS module keys, zero em-dashes in UI or CLI
+  copy, a unique numeric prefix for each E2E spec, and deterministic waits (no new
+  `page.waitForTimeout` sleeps).
 
 ## Verification
 

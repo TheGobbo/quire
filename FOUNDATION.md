@@ -85,9 +85,46 @@ Instead of a multi-step wizard, Quire uses a focused desktop studio workspace bu
 - **Dual-Runtime E2E (`make e2e`):** Full Playwright suite executed against both the **Browser WASM** build and the embedded **Local Native** `quire` binary. It is a local gate: PR CI does not run it.
 - **Packaging:** Static Cloudflare Pages build + single-file native release binaries tagged with `YYYY.MM.DD`. `make wasm` and PR CI fail when `quire_wasm_bg.wasm` exceeds `24.50 MiB`, which keeps it under the Cloudflare Pages `25 MiB` per-file limit.
 
-## 6. Deliberate Tradeoffs
+## 6. Deliberate Tradeoffs & Decision Anchors
 
-- **Color & raster prep:** `ImageSpec.grayscale` stays `false` by default, because inkjets and color or B&W lasers handle color PDFs natively. Grayscale and brightness/contrast levels are opt-in for raster images (with white-paper alpha compositing). SVG images are not rasterized to apply them; they emit an explicit warning and keep their original colors.
-- **No automatic back-of-book index rewriter:** Source-index remapping is brittle across editions and publishers. Quire does not scrape `#Page_N` anchors or regex-rewrite hardcoded index page numbers; it emits an explicit diagnostic warning on included `Index` sections that contain static page numbers, so the binder can exclude or edit them.
-- **Calibration sheet decoupled from Typst:** `generate_calibration_sheet` stays a standalone pure-vector `lopdf` sheet (minimal toner, zero typesetting coupling). It only measures paper-feed registration and duplex flip, and Quire never talks to CUPS/IPP printer drivers directly.
-- **Vertical CJK (`vertical-rl` / `tategaki`):** This waits on upstream Typst: `0.15.1` has no vertical text layout (`unimplemented!("vertical text layout")`). Rather than faking it with rotated-glyph hacks, Quire supports horizontal CJK, native `<ruby>` furigana, and RTL folio imposition, and warns on `writing-mode: vertical-rl`.
+These entries are pinned product and engineering tradeoffs, not bugs or missing features. Do not
+reverse them (even if a fresh audit flags them) without explicit user approval; check `git log`
+for prior rationale before changing any pinned policy. When a decision needs a full
+multi-alternative writeup (or this list grows past ~15 entries), graduate it to
+`docs/adr/NNNN-slug.md` and keep a one-line pointer here.
+
+### Product & Domain
+- **`DA-01` Color & raster prep (`L1` vs `L2`):** `ImageSpec.grayscale` stays `false` by default,
+  because inkjets and color or B&W lasers handle color PDFs natively. Grayscale and
+  brightness/contrast levels are opt-in for raster images (with white-paper alpha compositing).
+  SVG images are not rasterized to apply them; they emit an explicit warning and keep their
+  original colors. *Revisit when:* users need deterministic grayscale preflight for SVG plates.
+- **`DA-02` No automatic back-of-book index rewriter (`L1` vs `L2`):** Source-index remapping is
+  brittle across editions and publishers. Quire does not scrape `#Page_N` anchors or
+  regex-rewrite hardcoded index page numbers; it emits an explicit diagnostic warning on included
+  `Index` sections that contain static page numbers, so the binder can exclude or edit them.
+  *Revisit when:* EPUB index semantics can be mapped deterministically from AST anchors.
+- **`DA-03` Calibration sheet decoupled from Typst (`L1` vs `L2`, `L8`):**
+  `generate_calibration_sheet` stays a standalone pure-vector `lopdf` sheet (minimal toner, zero
+  typesetting coupling). It only measures paper-feed registration and duplex flip, and Quire
+  never talks to CUPS/IPP printer drivers directly. *Revisit when:* Quire adds an explicit native
+  print-spooler layer.
+- **`DA-04` Vertical CJK (`vertical-rl` / `tategaki`) (`L1` vs `L2`):** This waits on upstream
+  Typst: `0.15.1` has no vertical text layout (`unimplemented!("vertical text layout")`). Rather
+  than faking it with rotated-glyph hacks, Quire supports horizontal CJK, native `<ruby>`
+  furigana, and RTL folio imposition, and warns on `writing-mode: vertical-rl`. *Revisit when:*
+  upstream Typst ships native vertical text layout.
+
+### Repo, CI & Distribution
+- **`DA-05` CI and Pages trigger policy (`L3` vs `L8`, commit `188a8b7`):**
+  `.github/workflows/ci.yml` runs on `pull_request`, `workflow_dispatch`, and `workflow_call`
+  (from `release.yml`), intentionally not on every `push` to `main`. Pages deployment runs on
+  demand or release tags. *Revisit when:* `main` switches to external multi-contributor direct
+  merges requiring post-push CI.
+- **`DA-06` Dual-runtime E2E is a local gate (`L4`, `L6` vs `L8`):** Full Playwright E2E against
+  both Browser WASM and Local Native runs locally (`make e2e`), not in PR CI. *Revisit when:*
+  CI runner budget covers dual-runtime browser + WASM builds without slowing PR feedback.
+- **`DA-07` Mechanism, not bundled content packs (`L1` vs `L8`):** Quire ships only a minimal
+  open-source book font set and zero curated ornament or extra font packs so
+  `quire_wasm_bg.wasm` stays safely below the `24.50 MiB` budget (`25 MiB` Cloudflare Pages
+  limit). *Revisit when:* WASM asset loading moves to optional on-demand fetches.
