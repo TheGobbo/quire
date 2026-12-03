@@ -62,7 +62,7 @@ pub struct FoldLayout {
     pub primary_spine_frac_ltr: f64,
     /// Primary outer spine fold X fraction for right-bound (`rtl`) signatures.
     pub primary_spine_frac_rtl: f64,
-    /// Whether the innermost signature centerfold valley appears on the BACK side (`true` for Folio, `false` for Quarto/Octavo).
+    /// Whether the innermost signature centerfold valley appears on the BACK side (`true` for Folio, `false` for Quarto/Octavo/Sextodecimo).
     pub centerfold_is_back: bool,
     /// Grid row holding the signature centerfold valley for `SewingMarksMode::SignatureCenter`.
     pub centerfold_row: usize,

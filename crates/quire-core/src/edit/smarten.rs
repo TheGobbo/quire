@@ -377,7 +377,11 @@ impl SmartPass {
                     if !prev_is_url
                         && !st.double_open
                         && prev.is_some_and(|c| c.is_ascii_alphabetic())
-                        && is_contraction_suffix(rest) =>
+                        && is_contraction_suffix(rest)
+                        && !(ch == open_dq
+                            && has_paired_closing_double_quote(
+                                rest, next_after, open_dq, close_dq,
+                            )) =>
                 {
                     st.single_open = false;
                     Outcome::Sub(SmartRule::SingleQuotes, '’')
@@ -414,9 +418,11 @@ impl SmartPass {
                         && matches!(close_dq, '“' | '”')
                         && prev.is_some_and(|c| c.is_ascii_alphabetic())
                         && is_contraction_suffix(rest)
+                        && !has_paired_closing_double_quote(rest, next_after, open_dq, close_dq)
                     {
                         // Matches the stray-curly-quote contraction rule above so `Person"s` is
-                        // idempotent and subset-commutative while `"A"s` closes as `“A”s`.
+                        // idempotent and subset-commutative while `"A"s` closes as `“A”s` and
+                        // paired quotes like `x"s"` stay balanced as `x“s”`.
                         st.single_open = false;
                         Outcome::Sub(SmartRule::SingleQuotes, '’')
                     } else if !prev_is_url
@@ -446,6 +452,11 @@ impl SmartPass {
                                         p,
                                         '(' | '[' | '{' | '—' | '–' | '‘' | ':' | '=' | '/'
                                     )
+                                    || (!st.double_open
+                                        && p.is_alphanumeric()
+                                        && has_paired_closing_double_quote(
+                                            rest, next_after, open_dq, close_dq,
+                                        ))
                                     || (!p.is_alphanumeric()
                                         && p != close_dq
                                         && !matches!(
@@ -479,7 +490,8 @@ impl SmartPass {
                             .is_some_and(|&c| matches!(c, '"' | '″') || c == close_dq);
                     if !prev_is_url
                         && is_measurement_base(prev)
-                        && (!next.is_some_and(char::is_alphanumeric) || is_compound_measurement)
+                        && ((!st.single_open && !next.is_some_and(char::is_alphanumeric))
+                            || is_compound_measurement)
                     {
                         Outcome::Sub(SmartRule::Primes, '′')
                     } else if !prev_is_url && !st.single_open && prev.is_some_and(is_hebrew_letter)
@@ -488,13 +500,14 @@ impl SmartPass {
                         Outcome::Sub(SmartRule::Hebrew, '\u{05F3}')
                     } else {
                         let open_pos = !prev_is_url
+                            && !(st.single_open && is_quote_close_boundary(next))
                             && prev.is_none_or(|p| {
                                 p.is_whitespace()
                                     || is_cjk_open_boundary(p)
                                     || matches!(p, '(' | '[' | '{' | '—' | '–' | '«' | '„')
                                     || (p == '“' && close_dq != '“')
                             });
-                        if open_pos && is_leading_elision(rest) {
+                        if open_pos && is_leading_elision(rest, next_after) {
                             st.single_open = false;
                             Outcome::Sub(SmartRule::SingleQuotes, '’')
                         } else if open_pos {
@@ -755,7 +768,15 @@ fn smarten_inlines_with_context(
     for i in 0..inlines.len() {
         let next_after = first_visible_inline_char(&inlines[i + 1..]).or(trailing_next);
         total += match &mut inlines[i] {
-            Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
+            Inline::Text(s) => pass.leaf_with_context(s, st, next_after),
+            Inline::Superscript(s) | Inline::Subscript(s) => {
+                // A single-quoted superscript/subscript (e.g. `E=mc<sup>'2'</sup>`) starts a
+                // visually distinct span; keep `st.last` for unquoted suffixes/primes
+                // (`foo<sup>'s</sup>`, `5<sup>'</sup>`).
+                if !st.single_open && has_paired_closing_single_quote_in_span(s) {
+                    st.last = None;
+                    st.last_was_url = false;
+                }
                 pass.leaf_with_context(s, st, next_after)
             }
             Inline::Emphasis(children) | Inline::Strong(children) => {
@@ -766,7 +787,9 @@ fn smarten_inlines_with_context(
                 let mut fn_st = LeafState::default();
                 let n = smarten_inlines_with_context(children, pass, &mut fn_st, None);
                 pass.literal("]");
-                st.last = Some(' ');
+                // Reset `last` to `None` (not `Some(' ')`) so a following opening quote still
+                // opens cleanly while a legitimate single word space after `</fn>` is preserved.
+                st.last = None;
                 st.last_was_url = false;
                 n
             }
@@ -892,6 +915,42 @@ fn is_measurement_base(prev: Option<char>) -> bool {
     })
 }
 
+/// Returns `true` when `rest` begins a non-empty, whitespace-free token that closes with a
+/// matching double quote (`"` or `close_dq`) before any whitespace or another double quote, so
+/// paired quotes glued to a preceding letter or inline tag (e.g. `x"s"`, `<i>x</i>"s"`,
+/// `x<sup>"s"</sup>`, `E=mc<sup>"2"</sup>`) open as a balanced pair instead of turning into an
+/// OCR apostrophe or an unbalanced closing quote.
+fn has_paired_closing_double_quote(
+    rest: &[char],
+    next_after: Option<char>,
+    open_dq: char,
+    close_dq: char,
+) -> bool {
+    let mut prev_c: Option<char> = None;
+    for (idx, &c) in rest.iter().enumerate() {
+        if c.is_whitespace() {
+            return false;
+        }
+        if c == '"' || c == close_dq {
+            let Some(p) = prev_c else {
+                return false;
+            };
+            let next_c = rest.get(idx + 1).copied().or(next_after);
+            if c == '"' && is_hebrew_letter(p) && next_c.is_some_and(is_hebrew_letter) {
+                prev_c = Some(c);
+                continue;
+            }
+            return true;
+        }
+        if c == open_dq || matches!(c, '«' | '„' | '“' | '”' | '»') {
+            return false;
+        }
+        prev_c = Some(c);
+    }
+    prev_c.is_some_and(|p| !is_hebrew_letter(p))
+        && next_after.is_some_and(|c| c == '"' || c == close_dq)
+}
+
 fn is_contraction_suffix(rest: &[char]) -> bool {
     let word: String = rest.iter().take_while(|c| c.is_alphabetic()).collect();
     matches!(
@@ -900,10 +959,51 @@ fn is_contraction_suffix(rest: &[char]) -> bool {
     )
 }
 
-fn is_leading_elision(rest: &[char]) -> bool {
-    // Decades / years: `'90s`, `'05`
-    if rest.len() >= 2 && rest[0].is_ascii_digit() && rest[1].is_ascii_digit() {
-        return true;
+fn has_paired_closing_single_quote_in_span(s: &str) -> bool {
+    let units = pre_pass_units(s);
+    let Some(first) = units.first() else {
+        return false;
+    };
+    if !matches!(first.ch, '\'' | '‘') {
+        return false;
+    }
+    let mut prev_c: Option<char> = None;
+    for (idx, u) in units.iter().enumerate().skip(1) {
+        if matches!(u.ch, '\'' | '’') {
+            let Some(p) = prev_c else {
+                return false;
+            };
+            let next_c = units.get(idx + 1).map(|n| n.ch);
+            return !is_hebrew_letter(p) && !next_c.is_some_and(char::is_alphanumeric);
+        }
+        if u.ch == '‘' {
+            return false;
+        }
+        prev_c = Some(u.ch);
+    }
+    false
+}
+
+fn is_leading_elision(rest: &[char], next_after: Option<char>) -> bool {
+    let char_at = |idx: usize| {
+        rest.get(idx)
+            .copied()
+            .or_else(|| (idx == rest.len()).then_some(next_after).flatten())
+    };
+    // Two-digit year/decade elisions: `'90s`, `'05`, `'68` (never 4-digit years like `'1984'`
+    // or quoted two-digit numbers like `'42'`).
+    if char_at(0).is_some_and(|c| c.is_ascii_digit())
+        && char_at(1).is_some_and(|c| c.is_ascii_digit())
+    {
+        if matches!(char_at(2), Some('\'' | '’')) && !char_at(3).is_some_and(char::is_alphanumeric)
+        {
+            return false;
+        }
+        let after_digits = match char_at(2) {
+            Some('s' | 'S') => char_at(3),
+            other => other,
+        };
+        return !after_digits.is_some_and(char::is_alphanumeric);
     }
     // Common English leading-apostrophe elisions: `'tis`, `'twas`, `'twixt`, `'em`, `'til`, `'cause`, `'round`, `'n'`
     let word: String = rest.iter().take_while(|c| c.is_alphabetic()).collect();

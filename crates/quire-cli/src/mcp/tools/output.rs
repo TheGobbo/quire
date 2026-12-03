@@ -1,0 +1,482 @@
+use std::fs;
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use quire_core::command::{
+    CompileBookArgs, CoreCommand, CoreOutput, ExportTestPrintArgs, GenerateCalibrationSheetArgs,
+    ImposePdfArgs, NudgeTrailingPagesArgs, PreviewChapterArgs, SetImpositionArgs,
+    SetTypographyArgs, default_volume_id,
+};
+use quire_core::typeset::PreviewFormat;
+
+use crate::mcp::args::{
+    CompileBookMcpArgs, ExportTestPrintMcpArgs, GenerateCalibrationSheetMcpArgs, ImposePdfMcpArgs,
+    PreviewChapterMcpArgs, SetImpositionMcpArgs, SetTypographyMcpArgs,
+};
+use crate::mcp::io::{ensure_parent_dir, trim_size_slug};
+use crate::mcp::validate::parse_args;
+use crate::mcp::{HttpContext, McpServer, McpToolError, to_json};
+
+impl McpServer {
+    pub(super) fn tool_set_typography(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: SetTypographyMcpArgs = parse_args(args)?;
+        let volume_id = parsed.volume_id.unwrap_or_else(default_volume_id);
+        let patch = parsed.patch.unwrap_or_default();
+        match self
+            .session
+            .execute(CoreCommand::SetTypography(Box::new(SetTypographyArgs {
+                volume_id,
+                patch,
+            })))? {
+            CoreOutput::VolumeSettings(updated) => to_json(*updated),
+            _ => unreachable!(),
+        }
+    }
+
+    pub(super) fn tool_set_imposition(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: SetImpositionMcpArgs = parse_args(args)?;
+        let volume_id = parsed.volume_id.unwrap_or_else(default_volume_id);
+        let patch = parsed.patch.unwrap_or_default();
+        match self
+            .session
+            .execute(CoreCommand::SetImposition(Box::new(SetImpositionArgs {
+                volume_id,
+                patch,
+            })))? {
+            CoreOutput::VolumeSettings(updated) => to_json(*updated),
+            _ => unreachable!(),
+        }
+    }
+
+    pub(super) fn tool_nudge_trailing_pages(
+        &mut self,
+        args: &Value,
+    ) -> Result<Value, McpToolError> {
+        let parsed: NudgeTrailingPagesArgs = parse_args(args)?;
+        match self
+            .session
+            .execute(CoreCommand::NudgeTrailingPages(parsed))?
+        {
+            CoreOutput::Nudged(report) => to_json(report),
+            _ => unreachable!(),
+        }
+    }
+
+    pub(super) fn tool_preview_chapter(
+        &mut self,
+        args: &Value,
+        http_ctx: Option<&HttpContext>,
+    ) -> Result<Value, McpToolError> {
+        let parsed: PreviewChapterMcpArgs = parse_args(args)?;
+        if parsed.output_path.is_some() && http_ctx.is_some() {
+            return Err(McpToolError::invalid_input(
+                "server filesystem 'output_path' is disabled over HTTP; download via returned download_url / page_download_urls",
+            ));
+        }
+        let inline_svg = parsed
+            .inline_svg
+            .unwrap_or(http_ctx.is_none() && parsed.output_path.is_none());
+        let format = parsed.format;
+        let volume_id = parsed.volume_id;
+        let output_path = parsed.output_path.as_deref();
+
+        let preview =
+            match self
+                .session
+                .execute(CoreCommand::PreviewChapter(PreviewChapterArgs {
+                    volume_id,
+                    node_id: parsed.node_id,
+                    max_pages: parsed.max_pages,
+                    page_offset: parsed.page_offset,
+                    allow_unassigned: parsed.allow_unassigned,
+                    format,
+                }))? {
+                CoreOutput::ChapterPreview(preview) => preview,
+                _ => unreachable!(),
+            };
+
+        match format {
+            PreviewFormat::Pdf => {
+                let bytes = preview
+                    .pdf_bytes
+                    .as_deref()
+                    .ok_or_else(|| "preview did not produce PDF bytes".to_string())?;
+                if let Some(path) = output_path {
+                    ensure_parent_dir(path)?;
+                    fs::write(path, bytes).map_err(|e| format!("write '{path}': {e}"))?;
+                }
+                let download_url = if let Some(ctx) = http_ctx {
+                    let fname = self.volume_download_slug(
+                        volume_id,
+                        &format!("preview-n{}.pdf", preview.node_id.0),
+                    );
+                    let (token, _) =
+                        ctx.files
+                            .put(&ctx.session_id, &fname, "application/pdf", bytes)?;
+                    Some(format!("{}/api/files/{token}", ctx.base_url))
+                } else {
+                    None
+                };
+                Ok(json!({
+                    "node_id": preview.node_id.0,
+                    "title": preview.title,
+                    "format": "pdf",
+                    "page_offset": preview.page_offset,
+                    "total_chapter_pages": preview.total_chapter_pages,
+                    "total_pages_estimated": preview.total_pages_estimated,
+                    "rendered_pages": preview.rendered_pages,
+                    "truncated": preview.truncated,
+                    "bytes": bytes.len(),
+                    "output_path": output_path,
+                    "download_url": download_url,
+                    "warnings": preview.warnings,
+                    "structured_warnings": preview.structured_warnings
+                }))
+            }
+            PreviewFormat::Svg => {
+                let mut written_paths = Vec::new();
+                if let Some(path) = output_path {
+                    let base = Path::new(path);
+                    if base.is_dir() || path.ends_with('/') {
+                        fs::create_dir_all(base)
+                            .map_err(|e| format!("create dir '{path}': {e}"))?;
+                        for (idx, svg) in preview.svgs.iter().enumerate() {
+                            let p = base.join(format!("page-{}.svg", idx + 1));
+                            fs::write(&p, svg)
+                                .map_err(|e| format!("write '{}': {e}", p.display()))?;
+                            written_paths.push(p.display().to_string());
+                        }
+                    } else {
+                        ensure_parent_dir(path)?;
+                        let stem = path.strip_suffix(".svg").unwrap_or(path);
+                        for (idx, svg) in preview.svgs.iter().enumerate() {
+                            let p = if preview.svgs.len() == 1 {
+                                format!("{stem}.svg")
+                            } else {
+                                format!("{stem}-p{}.svg", idx + 1)
+                            };
+                            fs::write(&p, svg).map_err(|e| format!("write '{p}': {e}"))?;
+                            written_paths.push(p);
+                        }
+                    }
+                }
+                let page_download_urls = if let Some(ctx) = http_ctx {
+                    let mut urls = Vec::with_capacity(preview.svgs.len());
+                    for (idx, svg) in preview.svgs.iter().enumerate() {
+                        let fname = self.volume_download_slug(
+                            volume_id,
+                            &format!("preview-n{}-p{}.svg", preview.node_id.0, idx + 1),
+                        );
+                        let (token, _) = ctx.files.put(
+                            &ctx.session_id,
+                            &fname,
+                            "image/svg+xml",
+                            svg.as_bytes(),
+                        )?;
+                        urls.push(format!("{}/api/files/{token}", ctx.base_url));
+                    }
+                    Some(urls)
+                } else {
+                    None
+                };
+                let svg_byte_lengths: Vec<usize> = preview.svgs.iter().map(String::len).collect();
+                let mut out = json!({
+                    "node_id": preview.node_id.0,
+                    "title": preview.title,
+                    "format": "svg",
+                    "page_offset": preview.page_offset,
+                    "total_chapter_pages": preview.total_chapter_pages,
+                    "total_pages_estimated": preview.total_pages_estimated,
+                    "rendered_pages": preview.rendered_pages,
+                    "truncated": preview.truncated,
+                    "svg_byte_lengths": svg_byte_lengths,
+                    "written_paths": written_paths,
+                    "page_download_urls": page_download_urls,
+                    "warnings": preview.warnings,
+                    "structured_warnings": preview.structured_warnings
+                });
+                if inline_svg && let Some(obj) = out.as_object_mut() {
+                    obj.insert("svgs".into(), json!(preview.svgs));
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    pub(super) fn tool_compile_book(
+        &mut self,
+        args: &Value,
+        http_ctx: Option<&HttpContext>,
+    ) -> Result<Value, McpToolError> {
+        let parsed: CompileBookMcpArgs = parse_args(args)?;
+        let volume_id = parsed.volume_id;
+        let write_raw_pdf_path = parsed.write_raw_pdf_path.as_deref();
+        // Fail fast before compiling if HTTP client requests a server filesystem path.
+        if write_raw_pdf_path.is_some() && http_ctx.is_some() {
+            return Err(McpToolError::invalid_input(
+                "server filesystem 'write_raw_pdf_path' is disabled over HTTP; use the returned reading_pdf_download_url",
+            ));
+        }
+        let diag = match self
+            .session
+            .execute(CoreCommand::CompileBook(CompileBookArgs { volume_id }))?
+        {
+            CoreOutput::BookCompiled(diag) => diag,
+            _ => unreachable!(),
+        };
+        let mut val = to_json(&diag)?;
+        if let Some(pdf) = self.session.compiled_pdf(volume_id) {
+            if let Some(out_path) = write_raw_pdf_path {
+                ensure_parent_dir(out_path)?;
+                fs::write(out_path, pdf).map_err(|e| format!("write '{out_path}': {e}"))?;
+            }
+            if let Some(ctx) = http_ctx {
+                let is_pdf = self.session.project().is_ok_and(|p| p.is_pdf());
+                let token = if is_pdf {
+                    // The source PDF never changes within a project, so a live cached token
+                    // is reused without hashing or storing the bytes again.
+                    let reused =
+                        self.cached_source_pdf_token
+                            .as_ref()
+                            .and_then(|(cached_len, tok)| {
+                                (*cached_len == pdf.len()
+                                    && ctx.files.touch_for_session(tok, &ctx.session_id))
+                                .then(|| tok.clone())
+                            });
+                    if let Some(tok) = reused {
+                        tok
+                    } else {
+                        let fname = self.volume_download_slug(volume_id, "source.pdf");
+                        let (tok, _) =
+                            ctx.files
+                                .put(&ctx.session_id, &fname, "application/pdf", pdf)?;
+                        self.cached_source_pdf_token = Some((pdf.len(), tok.clone()));
+                        tok
+                    }
+                } else {
+                    let suffix = self
+                        .session
+                        .project()
+                        .ok()
+                        .and_then(|p| p.volumes.iter().find(|v| v.id == volume_id))
+                        .map_or_else(
+                            || "reading.pdf".to_string(),
+                            |v| format!("reading-{}.pdf", trim_size_slug(&v.layout)),
+                        );
+                    let fname = self.volume_download_slug(volume_id, &suffix);
+                    let (tok, _) =
+                        ctx.files
+                            .put(&ctx.session_id, &fname, "application/pdf", pdf)?;
+                    tok
+                };
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert(
+                        "reading_pdf_download_url".into(),
+                        json!(format!("{}/api/files/{token}", ctx.base_url)),
+                    );
+                }
+            }
+        }
+        Ok(val)
+    }
+
+    pub(super) fn tool_impose_pdf(
+        &mut self,
+        args: &Value,
+        http_ctx: Option<&HttpContext>,
+    ) -> Result<Value, McpToolError> {
+        let parsed: ImposePdfMcpArgs = parse_args(args)?;
+        let volume_id = parsed.volume_id;
+        let output_path = parsed.output_path.as_deref();
+        if output_path.is_some() && http_ctx.is_some() {
+            return Err(McpToolError::invalid_input(
+                "server filesystem 'output_path' is disabled over HTTP; download via returned download_url",
+            ));
+        }
+        if output_path.is_none() && http_ctx.is_none() {
+            return Err(McpToolError::invalid_input(
+                "output_path is required in stdio mode",
+            ));
+        }
+        match self.session.execute(CoreCommand::ImposePdf(ImposePdfArgs {
+            volume_id,
+            signature_index: parsed.signature_index,
+            all_signatures_zip: parsed.all_signatures_zip,
+        }))? {
+            CoreOutput::ImposedSignaturesZip {
+                zip_bytes,
+                signature_count,
+            } => {
+                if let Some(path) = output_path {
+                    ensure_parent_dir(path)?;
+                    fs::write(path, &zip_bytes).map_err(|e| format!("write '{path}': {e}"))?;
+                }
+                let download_url = if let Some(ctx) = http_ctx {
+                    let fname = self.volume_download_slug(volume_id, "signatures.zip");
+                    let (token, _) =
+                        ctx.files
+                            .put(&ctx.session_id, &fname, "application/zip", &zip_bytes)?;
+                    Some(format!("{}/api/files/{token}", ctx.base_url))
+                } else {
+                    None
+                };
+                Ok(json!({
+                    "output_path": output_path,
+                    "download_url": download_url,
+                    "bytes": zip_bytes.len(),
+                    "signature_count": signature_count
+                }))
+            }
+            CoreOutput::ImposedPdf {
+                imposed,
+                structured_warnings,
+            } => {
+                if let Some(path) = output_path {
+                    ensure_parent_dir(path)?;
+                    fs::write(path, &imposed.pdf_bytes)
+                        .map_err(|e| format!("write '{path}': {e}"))?;
+                }
+                let download_url = if let Some(ctx) = http_ctx {
+                    let sheet_tag = self
+                        .session
+                        .get_volume_settings(volume_id)
+                        .map(|v| quire_core::impose::sheet_size_slug(&v.imposition))
+                        .unwrap_or_else(|_| "a4".into());
+                    let suffix = match parsed.signature_index {
+                        Some(sig) => format!("imposed-sig-{sig}-{sheet_tag}.pdf"),
+                        None => format!("imposed-{sheet_tag}.pdf"),
+                    };
+                    let fname = self.volume_download_slug(volume_id, &suffix);
+                    let (token, _) = ctx.files.put(
+                        &ctx.session_id,
+                        &fname,
+                        "application/pdf",
+                        &imposed.pdf_bytes,
+                    )?;
+                    Some(format!("{}/api/files/{token}", ctx.base_url))
+                } else {
+                    None
+                };
+                Ok(json!({
+                    "output_path": output_path,
+                    "download_url": download_url,
+                    "bytes": imposed.pdf_bytes.len(),
+                    "output_pdf_pages": imposed.output_pdf_pages,
+                    "scale_factor": imposed.scale_factor,
+                    "warnings": imposed.warnings,
+                    "structured_warnings": structured_warnings,
+                    "plan": imposed.plan
+                }))
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    pub(super) fn tool_export_test_print(
+        &mut self,
+        args: &Value,
+        http_ctx: Option<&HttpContext>,
+    ) -> Result<Value, McpToolError> {
+        let parsed: ExportTestPrintMcpArgs = parse_args(args)?;
+        let output_path = parsed.output_path.as_deref();
+        if output_path.is_some() && http_ctx.is_some() {
+            return Err(McpToolError::invalid_input(
+                "server filesystem 'output_path' is disabled over HTTP; download via returned download_url",
+            ));
+        }
+        if output_path.is_none() && http_ctx.is_none() {
+            return Err(McpToolError::invalid_input(
+                "output_path is required in stdio mode",
+            ));
+        }
+        let volume_id = parsed.volume_id;
+        let imposed_sheet = parsed.imposed_sheet;
+        let pdf_bytes =
+            match self
+                .session
+                .execute(CoreCommand::ExportTestPrint(ExportTestPrintArgs {
+                    volume_id,
+                    node_id: parsed.node_id,
+                    page: parsed.page,
+                    imposed_sheet,
+                }))? {
+                CoreOutput::TestPrintPdf { pdf_bytes } => pdf_bytes,
+                _ => unreachable!(),
+            };
+        if let Some(path) = output_path {
+            ensure_parent_dir(path)?;
+            fs::write(path, &pdf_bytes).map_err(|e| format!("write '{path}': {e}"))?;
+        }
+        let download_url = if let Some(ctx) = http_ctx {
+            let suffix = if imposed_sheet {
+                "test-sheet.pdf"
+            } else {
+                "test-page.pdf"
+            };
+            let fname = self.volume_download_slug(volume_id, suffix);
+            let (token, _) =
+                ctx.files
+                    .put(&ctx.session_id, &fname, "application/pdf", &pdf_bytes)?;
+            Some(format!("{}/api/files/{token}", ctx.base_url))
+        } else {
+            None
+        };
+        Ok(json!({
+            "output_path": output_path,
+            "download_url": download_url,
+            "bytes": pdf_bytes.len(),
+            "imposed_sheet": imposed_sheet
+        }))
+    }
+
+    pub(super) fn tool_generate_calibration_sheet(
+        &mut self,
+        args: &Value,
+        http_ctx: Option<&HttpContext>,
+    ) -> Result<Value, McpToolError> {
+        let parsed: GenerateCalibrationSheetMcpArgs = parse_args(args)?;
+        let volume_id = parsed.volume_id;
+        let output_path = parsed.output_path.as_deref();
+        if output_path.is_some() && http_ctx.is_some() {
+            return Err(McpToolError::invalid_input(
+                "server filesystem 'output_path' is disabled over HTTP; download via returned download_url",
+            ));
+        }
+        if output_path.is_none() && http_ctx.is_none() {
+            return Err(McpToolError::invalid_input(
+                "output_path is required in stdio mode",
+            ));
+        }
+        let pdf = match self.session.execute(CoreCommand::GenerateCalibrationSheet(
+            GenerateCalibrationSheetArgs { volume_id },
+        ))? {
+            CoreOutput::CalibrationSheetPdf { pdf_bytes } => pdf_bytes,
+            _ => unreachable!(),
+        };
+        if let Some(path) = output_path {
+            ensure_parent_dir(path)?;
+            fs::write(path, &pdf).map_err(|e| format!("write '{path}': {e}"))?;
+        }
+        let download_url = if let Some(ctx) = http_ctx {
+            let sheet_tag = volume_id
+                .and_then(|vid| self.session.get_volume_settings(vid).ok())
+                .or_else(|| self.session.get_volume_settings(1).ok())
+                .map(|v| quire_core::impose::sheet_size_slug(&v.imposition))
+                .unwrap_or_else(|| "a4".into());
+            let cal_name = format!("quire-calibration-{sheet_tag}.pdf");
+            let (token, _) = ctx
+                .files
+                .put(&ctx.session_id, &cal_name, "application/pdf", &pdf)?;
+            Some(format!("{}/api/files/{token}", ctx.base_url))
+        } else {
+            None
+        };
+        Ok(json!({
+            "output_path": output_path,
+            "download_url": download_url,
+            "bytes": pdf.len(),
+            "pages": 2
+        }))
+    }
+}

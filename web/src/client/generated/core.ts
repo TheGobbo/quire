@@ -350,7 +350,7 @@ source_rotation: SourceRotation, };
 
 export type SignaturePlan = { logical_pages: number, padded_pages: number, blank_pages: number, pages_per_sheet: number, front_flyleaf_pages: number, back_flyleaf_pages: number, leading_blank_pages: number, trailing_blank_pages: number, total_sheets: number, 
 /**
- * Number of folded sheets per signature (each sheet = `pages_per_sheet` pages: 4 Folio, 8 Quarto, 16 Octavo).
+ * Number of folded sheets per signature (each sheet = `pages_per_sheet` pages: 4 Folio, 8 Quarto, 16 Octavo, 32 Sextodecimo).
  */
 sheets_per_sig: Array<number>, };
 
@@ -908,5 +908,9 @@ total_pages_estimated: boolean, rendered_pages: number,
 /**
  * `true` when the chapter has more pages past this window or was truncated to fit preview budgets.
  */
-truncated: boolean, svgs?: Array<string>, warnings: Array<string>, };
+truncated: boolean, svgs?: Array<string>, warnings: Array<string>, 
+/**
+ * Machine-readable counterpart to `warnings` with stable `WarningCode` tags.
+ */
+structured_warnings?: Array<StructuredWarning>, };
 

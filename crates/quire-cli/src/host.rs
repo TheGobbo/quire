@@ -98,6 +98,51 @@ impl HostServices {
     }
 }
 
+/// LAN policy a host-persistent write declares when it asks [`HostPeer::allows`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostWritePolicy {
+    /// Under `--lan`, only the machine running the server may write (bookshelf, local asset
+    /// library, compile limit).
+    HostMachineUnderLan,
+    /// Under `--lan`, no HTTP peer may write (custom theme CSS).
+    DisabledUnderLan,
+}
+
+/// Origin of an HTTP request as far as host-persistent state is concerned. The one gate for
+/// writes that outlive a session: every such write passes its policy to [`Self::allows`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostPeer {
+    /// The server listens on a non-loopback address (`quire serve --lan`).
+    pub lan_enabled: bool,
+    /// The TCP peer is this machine. Taken from the socket address, never from a header.
+    pub is_loopback: bool,
+}
+
+impl HostPeer {
+    pub const fn allows(self, policy: HostWritePolicy) -> bool {
+        if !self.lan_enabled {
+            return true;
+        }
+        match policy {
+            HostWritePolicy::HostMachineUnderLan => self.is_loopback,
+            HostWritePolicy::DisabledUnderLan => false,
+        }
+    }
+
+    /// Checks `policy` and names `action` in the refusal the client reads.
+    pub fn require(self, policy: HostWritePolicy, action: &str) -> Result<(), String> {
+        if self.allows(policy) {
+            return Ok(());
+        }
+        Err(match policy {
+            HostWritePolicy::HostMachineUnderLan => {
+                format!("{action} is restricted to the host machine in --lan mode.")
+            }
+            HostWritePolicy::DisabledUnderLan => format!("{action} is disabled in --lan mode"),
+        })
+    }
+}
+
 /// Returns `true` only for regular files (explicitly rejecting symlinks so Quire never follows
 /// symlinks outside its data directory).
 pub(crate) fn is_regular_non_symlink_file(path: &Path) -> bool {

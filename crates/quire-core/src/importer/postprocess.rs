@@ -428,6 +428,16 @@ pub fn collapse_ws(s: &str) -> String {
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Collapsible prose whitespace (ASCII space/tab/newlines/VT/FF and Unicode line/paragraph
+/// separators). Intentional typographic spaces such as NBSP (`\u{00A0}`), NNBSP (`\u{202F}`),
+/// em/en/thin/hair/figure spaces, and CJK ideographic space (`\u{3000}`) are preserved verbatim.
+pub(crate) fn is_collapsible_ws(ch: char) -> bool {
+    matches!(
+        ch,
+        ' ' | '\t' | '\n' | '\r' | '\x0B' | '\x0C' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
 pub fn collapse_inline_ws(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_ws = false;
@@ -435,7 +445,7 @@ pub fn collapse_inline_ws(s: &str) -> String {
         if is_invisible_junk(ch) {
             continue;
         }
-        if ch.is_whitespace() && ch != '\u{00a0}' {
+        if is_collapsible_ws(ch) {
             if !prev_ws {
                 out.push(' ');
                 prev_ws = true;
@@ -446,4 +456,32 @@ pub fn collapse_inline_ws(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{collapse_inline_ws, is_collapsible_ws};
+
+    #[test]
+    fn collapse_inline_ws_preserves_typographic_spaces_and_collapses_prose_whitespace() {
+        let typographic = "«\u{202F}Bonjour\u{2009}!\u{200A}1\u{2007}000\u{2002}en\u{2003}em\u{00A0}nbsp\u{3000}漢字»";
+        assert_eq!(collapse_inline_ws(typographic), typographic);
+
+        for sp in [
+            '\u{00A0}', '\u{2002}', '\u{2003}', '\u{2007}', '\u{2009}', '\u{200A}', '\u{202F}',
+            '\u{3000}',
+        ] {
+            assert!(
+                !is_collapsible_ws(sp),
+                "typographic space U+{:04X} must not be collapsible",
+                sp as u32
+            );
+        }
+
+        let input = "\u{FEFF}Alpha   \t\n\r  Beta\x0B\x0C\u{0085}\u{2028}\u{2029}Gamma\u{202F}!\t\tDelta\0End";
+        assert_eq!(
+            collapse_inline_ws(input),
+            "Alpha Beta Gamma\u{202F}! DeltaEnd"
+        );
+    }
 }

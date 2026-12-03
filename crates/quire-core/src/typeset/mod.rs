@@ -14,15 +14,17 @@ use typst_layout::PagedDocument;
 use typst_pdf::PdfOptions;
 use typst_svg::SvgOptions;
 
-use crate::diagnostics::{BookDiagnostics, analyze_document, detect_line_overflows};
+use crate::diagnostics::{
+    BookDiagnostics, StructuredWarning, analyze_document, classify_warnings, detect_line_overflows,
+};
 use crate::impose::ImpositionSpec;
 use crate::model::{AssetId, AssetStore, ImageSpec, LiteraryNode, NodeId, PhysicalBook, Work};
 
 pub use fonts::{
-    ExtractedFontFile, FontRegistry, FontZipExtraction, extract_fonts_from_zip,
+    ExtractedFontFile, FontRegistry, FontZipExtraction, extract_fonts_from_zip, font_family_names,
     has_sfnt_fvar_table, is_zip_bytes,
 };
-use fonts::{QuireWorld, collect_content_warnings};
+use fonts::{QuireWorld, collect_content_warnings, collect_divider_warnings};
 pub use markup::{PreparedAsset, generate_typst_source};
 use markup::{
     collect_book_needed_assets, collect_needed_assets, emit_divider_page,
@@ -158,6 +160,9 @@ pub struct ChapterPreview {
     #[serde(skip)]
     pub pdf_bytes: Option<Vec<u8>>,
     pub warnings: Vec<String>,
+    /// Machine-readable counterpart to `warnings` with stable `WarningCode` tags.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structured_warnings: Vec<StructuredWarning>,
 }
 
 /// Result of compiling a single physical book through Typst.
@@ -440,6 +445,8 @@ pub fn preview_chapter_window(
     memory_profile.evict_typst_cache();
     let (svgs, pdf_bytes, rendered_pages) = res?;
 
+    let structured_warnings = classify_warnings(&warnings);
+
     Ok(ChapterPreview {
         node_id: node.id,
         title: node.title.clone(),
@@ -453,6 +460,7 @@ pub fn preview_chapter_window(
         svgs,
         pdf_bytes,
         warnings,
+        structured_warnings,
     })
 }
 
@@ -524,15 +532,8 @@ pub fn preview_divider_page(
 
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
-    let mut warnings = Vec::new();
-    if let Some(aid) = preview_book.layout.divider_page_assets.get(&container.id)
-        && let Some(reason) = bad_assets.get(aid)
-    {
-        warnings.push(format!(
-            "unreadable divider_page_asset '{}' ({reason}); fell back to typographic divider",
-            aid.0
-        ));
-    }
+    let mut warnings =
+        collect_divider_warnings(&preview_book.layout, container, fonts, &bad_assets);
     let mut seen_typst_warnings = HashSet::new();
     for w in warned.warnings {
         let msg = w.message.to_string();
@@ -591,6 +592,8 @@ pub fn preview_divider_page(
     memory_profile.evict_typst_cache();
     let (svgs, pdf_bytes, rendered_pages) = res?;
 
+    let structured_warnings = classify_warnings(&warnings);
+
     Ok(ChapterPreview {
         node_id: container.id,
         title: container.title.clone(),
@@ -603,6 +606,7 @@ pub fn preview_divider_page(
         svgs,
         pdf_bytes,
         warnings,
+        structured_warnings,
     })
 }
 
@@ -1340,5 +1344,16 @@ mod tests {
             entry_err.contains("exceeding the maximum of 512"),
             "unexpected too-many-entries error: {entry_err}"
         );
+    }
+
+    #[test]
+    fn font_family_names_extracts_display_family_and_ignores_invalid_bytes() {
+        let regular = load_bundled_test_font("LiberationSerif-Regular.ttf");
+        let bold = load_bundled_test_font("LiberationSerif-Bold.ttf");
+
+        assert_eq!(font_family_names(&regular), vec!["Liberation Serif"]);
+        assert_eq!(font_family_names(&bold), vec!["Liberation Serif"]);
+        assert!(font_family_names(&[]).is_empty());
+        assert!(font_family_names(b"not a valid font").is_empty());
     }
 }

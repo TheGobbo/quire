@@ -1901,6 +1901,7 @@ dependencies = [
 name = "quire-cli"
 version = "2026.11.29"
 dependencies = [
+ "base64 0.22.1",
  "ctrlc",
  "getrandom",
  "mimalloc",

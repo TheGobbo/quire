@@ -1,9 +1,12 @@
+mod system_fonts;
+#[cfg(test)]
+pub(crate) mod tests;
+
 use std::collections::{BTreeMap, HashSet};
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use serde::Serialize;
 
@@ -11,10 +14,12 @@ use quire_core::error::format_error_chain;
 use quire_core::images::validate_image_bytes;
 use quire_core::model::AssetId;
 use quire_core::session::QuireSession;
-use quire_core::typeset::{FontRegistry, extract_fonts_from_zip, is_zip_bytes};
+use quire_core::typeset::{FontRegistry, extract_fonts_from_zip, font_family_names, is_zip_bytes};
 
 use crate::files::sanitize_filename;
 use crate::host::{atomic_write, is_regular_non_symlink_file};
+
+pub use self::system_fonts::shared_system_fonts;
 
 #[derive(Debug, Clone)]
 pub struct InstalledFontsReport {
@@ -29,6 +34,7 @@ pub struct InstalledFontsReport {
 pub struct LocalAssetListing {
     pub root_dir: String,
     pub fonts: Vec<String>,
+    pub font_families: BTreeMap<String, Vec<String>>,
     pub initials: Vec<String>,
     pub ornaments: Vec<String>,
     pub pages: Vec<String>,
@@ -218,9 +224,11 @@ impl AssetLibrary {
 
     pub fn list(&self) -> LocalAssetListing {
         let _guard = self.read_state();
+        let (fonts, font_families) = list_fonts_with_families(&self.root.join("fonts"));
         LocalAssetListing {
             root_dir: self.root.display().to_string(),
-            fonts: list_font_names(&self.root.join("fonts")),
+            fonts,
+            font_families,
             initials: list_dir_stems(&self.root.join("initials")),
             ornaments: list_dir_stems(&self.root.join("ornaments")),
             pages: list_dir_stems(&self.root.join("pages")),
@@ -320,21 +328,6 @@ impl AssetLibrary {
             }
         }
         st.craft_rev
-    }
-
-    /// Registers a user font (`.ttf`/`.otf`/`.ttc`) or font `.zip` archive from disk (stdio mode).
-    pub fn install_font_upload_from_path(
-        &self,
-        session: &mut QuireSession,
-        source_path: &Path,
-        overwrite: bool,
-    ) -> Result<InstalledFontsReport, String> {
-        let bytes = fs::read(source_path).map_err(|e| format!("read font: {e}"))?;
-        let file_name = source_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or("invalid font filename")?;
-        self.install_font_upload(session, file_name, bytes, overwrite)
     }
 
     /// Registers an uploaded single font (`.ttf`/`.otf`/`.ttc`) or font `.zip` archive
@@ -479,22 +472,6 @@ impl AssetLibrary {
         })
     }
 
-    /// Registers a user font (`.ttf`/`.otf`/`.ttc`) from disk (local stdio mode only).
-    #[allow(dead_code)]
-    pub fn install_font_from_path(
-        &self,
-        session: &mut QuireSession,
-        source_path: &Path,
-        overwrite: bool,
-    ) -> Result<(String, usize, u64), String> {
-        let bytes = fs::read(source_path).map_err(|e| format!("read font: {e}"))?;
-        let file_name = source_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or("invalid font filename")?;
-        self.install_font_bytes(session, file_name, bytes, overwrite)
-    }
-
     /// Registers uploaded font bytes into the persistent library and active session, returning
     /// `(saved_path, faces_added, new_font_rev)`.
     pub fn install_font_bytes(
@@ -556,32 +533,6 @@ impl AssetLibrary {
         Ok((dst.display().to_string(), faces, new_rev))
     }
 
-    /// Registers a user woodcut initial, ornament, or full-page image from disk (stdio mode only).
-    pub fn install_craft_asset_from_path(
-        &self,
-        session: &mut QuireSession,
-        library_craft_ids: &mut HashSet<String>,
-        category: &str,
-        asset_id: &str,
-        source_path: &Path,
-        overwrite: bool,
-    ) -> Result<(String, u64), String> {
-        let bytes = fs::read(source_path).map_err(|e| format!("read asset: {e}"))?;
-        let file_name = source_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or("invalid asset filename")?;
-        self.install_craft_asset_bytes(
-            session,
-            library_craft_ids,
-            category,
-            asset_id,
-            file_name,
-            bytes,
-            overwrite,
-        )
-    }
-
     /// Registers uploaded craft image bytes into the persistent library and active EPUB project,
     /// keyed strictly by `asset_id` (+ normalized extension) across a single global craft namespace.
     /// Returns `(saved_path, new_craft_rev)`.
@@ -624,7 +575,7 @@ impl AssetLibrary {
                 && find_asset_file_by_id(&self.root.join(other_cat), asset_id).is_some()
             {
                 return Err(format!(
-                    "asset '{asset_id}' already exists in {other_cat}; craft asset IDs share one namespace across initials, ornaments, and pages — remove it from {other_cat} first"
+                    "asset '{asset_id}' already exists in {other_cat}; craft asset IDs share one namespace across initials, ornaments, and pages. Remove it from {other_cat} first"
                 ));
             }
         }
@@ -858,275 +809,6 @@ fn normalize_font_filename(raw_filename: &str, bytes: &[u8]) -> Result<String, S
     Ok(safe_name)
 }
 
-/// Minimal open-source Latin book serif bundled with Quire so every platform (Windows, macOS,
-/// NixOS, Alpine, minimal containers) always has the default `"Liberation Serif"` family available
-/// out of the box, matching Browser WASM mode (`FOUNDATION.md` §3).
-const BUNDLED_LIBERATION_SERIF: &[&[u8]] = &[
-    include_bytes!("../../../web/public/fonts/LiberationSerif-Regular.ttf"),
-    include_bytes!("../../../web/public/fonts/LiberationSerif-Italic.ttf"),
-    include_bytes!("../../../web/public/fonts/LiberationSerif-Bold.ttf"),
-    include_bytes!("../../../web/public/fonts/LiberationSerif-BoldItalic.ttf"),
-];
-
-pub fn shared_system_fonts() -> Arc<FontRegistry> {
-    static SYSTEM_FONTS: OnceLock<Arc<FontRegistry>> = OnceLock::new();
-    Arc::clone(SYSTEM_FONTS.get_or_init(|| Arc::new(discover_system_fonts())))
-}
-
-fn discover_windows_system_fonts(reg: &mut FontRegistry) {
-    let win_dir = env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".to_string());
-    let fonts_dir = PathBuf::from(win_dir).join("Fonts");
-    if !fonts_dir.is_dir() {
-        return;
-    }
-
-    for name in [
-        "georgia.ttf",
-        "georgiai.ttf",
-        "georgiab.ttf",
-        "georgiaz.ttf",
-        "times.ttf",
-        "timesi.ttf",
-        "timesbd.ttf",
-        "timesbi.ttf",
-        "cambria.ttc",
-        "cambriai.ttf",
-        "cambriab.ttf",
-        "cambriaz.ttf",
-    ] {
-        let p = fonts_dir.join(name);
-        if let Some(s) = p.to_str() {
-            load_font_if_exists(reg, s);
-        }
-    }
-
-    let script_groups: &[&[&[&str]]] = &[
-        // Arabic / Hebrew / general RTL
-        &[
-            &["arial.ttf", "arialbd.ttf"],
-            &["tahoma.ttf", "tahomabd.ttf"],
-        ],
-        &[&["david.ttf", "davidbd.ttf"]],
-        // South & Southeast Asian scripts
-        &[
-            &["Nirmala.ttf", "NirmalaB.ttf"],
-            &["nirmala.ttf", "nirmalab.ttf"],
-        ],
-        &[&["leelawui.ttf", "leelauib.ttf"]],
-        // CJK (Japanese, Simplified Chinese, Korean)
-        &[
-            &["yumin.ttf", "yumindb.ttf"],
-            &["simsun.ttc"],
-            &["msmincho.ttc"],
-            &["malgun.ttf", "malgunbd.ttf"],
-        ],
-    ];
-    for group in script_groups {
-        for family_files in *group {
-            let mut found = 0usize;
-            for name in *family_files {
-                let p = fonts_dir.join(name);
-                if let Some(s) = p.to_str() {
-                    found += load_font_if_exists(reg, s);
-                }
-            }
-            if found > 0 {
-                break;
-            }
-        }
-    }
-}
-
-fn discover_system_fonts() -> FontRegistry {
-    let mut reg = FontRegistry::new();
-
-    // Primary Latin book serif + wide Unicode fallback (covers Latin, Polish, polytonic Greek, Cyrillic).
-    let base_serifs = [
-        "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf",
-        "/usr/share/fonts/liberation-serif/LiberationSerif-Regular.ttf",
-        "/usr/share/fonts/liberation-serif/LiberationSerif-Italic.ttf",
-        "/usr/share/fonts/liberation-serif/LiberationSerif-Bold.ttf",
-        "/usr/share/fonts/liberation-serif/LiberationSerif-BoldItalic.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-BoldItalic.ttf",
-        "/usr/share/fonts/dejavu-serif-fonts/DejaVuSerif.ttf",
-        "/usr/share/fonts/dejavu-serif-fonts/DejaVuSerif-Italic.ttf",
-        "/usr/share/fonts/dejavu-serif-fonts/DejaVuSerif-Bold.ttf",
-        "/usr/share/fonts/dejavu-serif-fonts/DejaVuSerif-BoldItalic.ttf",
-        "/System/Library/Fonts/Supplemental/Georgia.ttf",
-        "/System/Library/Fonts/Supplemental/Georgia Italic.ttf",
-        "/System/Library/Fonts/Supplemental/Georgia Bold.ttf",
-        "/System/Library/Fonts/Supplemental/Georgia Bold Italic.ttf",
-    ];
-    for candidate in base_serifs {
-        load_font_if_exists(&mut reg, candidate);
-    }
-
-    // Per-script multilingual book fonts (stop within each script group once the preferred
-    // serif/book family is found so startup stays fast and RAM stays lean).
-    let script_groups: &[&[&[&str]]] = &[
-        // Arabic / Persian / Urdu
-        &[
-            &[
-                "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
-                "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
-            ],
-            &[
-                "/usr/share/fonts/noto/NotoNaskhArabic-Regular.ttf",
-                "/usr/share/fonts/noto/NotoNaskhArabic-Bold.ttf",
-            ],
-            &[
-                "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
-                "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
-            ],
-            &["/System/Library/Fonts/GeezaPro.ttc"],
-        ],
-        // Hebrew
-        &[
-            &[
-                "/usr/share/fonts/truetype/noto/NotoSerifHebrew-Regular.ttf",
-                "/usr/share/fonts/truetype/noto/NotoSerifHebrew-Bold.ttf",
-            ],
-            &[
-                "/usr/share/fonts/noto/NotoSerifHebrew-Regular.ttf",
-                "/usr/share/fonts/noto/NotoSerifHebrew-Bold.ttf",
-            ],
-            &[
-                "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
-                "/usr/share/fonts/truetype/noto/NotoSansHebrew-Bold.ttf",
-            ],
-            &["/System/Library/Fonts/Supplemental/NewPeninimMT.ttc"],
-        ],
-        // Bengali
-        &[
-            &[
-                "/usr/share/fonts/truetype/noto/NotoSerifBengali-Regular.ttf",
-                "/usr/share/fonts/truetype/noto/NotoSerifBengali-Bold.ttf",
-            ],
-            &[
-                "/usr/share/fonts/noto/NotoSerifBengali-Regular.ttf",
-                "/usr/share/fonts/noto/NotoSerifBengali-Bold.ttf",
-            ],
-            &[
-                "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
-                "/usr/share/fonts/truetype/noto/NotoSansBengali-Bold.ttf",
-            ],
-            &["/System/Library/Fonts/KohinoorBangla.ttc"],
-        ],
-        // Thai
-        &[
-            &[
-                "/usr/share/fonts/truetype/noto/NotoSerifThai-Regular.ttf",
-                "/usr/share/fonts/truetype/noto/NotoSerifThai-Bold.ttf",
-            ],
-            &[
-                "/usr/share/fonts/noto/NotoSerifThai-Regular.ttf",
-                "/usr/share/fonts/noto/NotoSerifThai-Bold.ttf",
-            ],
-            &[
-                "/usr/share/fonts/truetype/noto/NotoLoopedThai-Regular.ttf",
-                "/usr/share/fonts/truetype/noto/NotoLoopedThai-Bold.ttf",
-            ],
-            &[
-                "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf",
-                "/usr/share/fonts/truetype/noto/NotoSansThai-Bold.ttf",
-            ],
-            &["/System/Library/Fonts/Thonburi.ttc"],
-        ],
-        // Devanagari
-        &[
-            &[
-                "/usr/share/fonts/truetype/noto/NotoSerifDevanagari-Regular.ttf",
-                "/usr/share/fonts/truetype/noto/NotoSerifDevanagari-Bold.ttf",
-            ],
-            &[
-                "/usr/share/fonts/noto/NotoSerifDevanagari-Regular.ttf",
-                "/usr/share/fonts/noto/NotoSerifDevanagari-Bold.ttf",
-            ],
-        ],
-        // CJK (Japanese, Simplified/Traditional Chinese, Korean)
-        &[
-            &[
-                "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
-                "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
-            ],
-            &[
-                "/usr/share/fonts/noto-cjk/NotoSerifCJK-Regular.ttc",
-                "/usr/share/fonts/noto-cjk/NotoSerifCJK-Bold.ttc",
-            ],
-            &[
-                "/usr/share/fonts/google-noto-serif-cjk-fonts/NotoSerifCJK-Regular.ttc",
-                "/usr/share/fonts/google-noto-serif-cjk-fonts/NotoSerifCJK-Bold.ttc",
-            ],
-            &[
-                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-                "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-            ],
-            &[
-                "/System/Library/Fonts/Hiragino Mincho ProN.ttc",
-                "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-            ],
-        ],
-        // CJK Extension B (SIP Plane 2: rare historical / classical / Jōyō Ext-B ideographs)
-        &[
-            &["/usr/share/fonts/truetype/hanazono/HanaMinB.ttf"],
-            &["/usr/share/fonts/opentype/hanazono/HanaMinB.ttf"],
-            &["/usr/share/fonts/hanazono/HanaMinB.ttf"],
-            &["/usr/share/fonts/TTF/HanaMinB.ttf"],
-            &["/usr/share/fonts/truetype/plangothic/PlangothicP2-Regular.ttf"],
-            &["/usr/share/fonts/opentype/plangothic/PlangothicP2-Regular.otf"],
-            &["/usr/share/fonts/truetype/babelstone/BabelStoneHan.ttf"],
-            &["/usr/share/fonts/truetype/cjk-extb/TW-Sung-Ext-B.ttf"],
-            &["/usr/share/fonts/opentype/ipamj/ipamjm.ttf"],
-            &["/usr/share/fonts/truetype/jigmo/Jigmo2.ttf"],
-        ],
-    ];
-
-    for group in script_groups {
-        for family_files in *group {
-            let mut found = 0usize;
-            for path in *family_files {
-                found += load_font_if_exists(&mut reg, path);
-            }
-            if found > 0 {
-                break;
-            }
-        }
-    }
-
-    discover_windows_system_fonts(&mut reg);
-
-    // Ensure the default `"Liberation Serif"` book family is always present even on Windows,
-    // macOS, NixOS, or minimal Linux environments lacking system Liberation Serif.
-    let has_liberation_serif = reg
-        .families()
-        .iter()
-        .any(|f| f.eq_ignore_ascii_case("Liberation Serif"));
-    if !has_liberation_serif {
-        for bytes in BUNDLED_LIBERATION_SERIF {
-            reg.add_font_bytes(bytes.to_vec());
-        }
-    }
-
-    reg
-}
-
-fn load_font_if_exists(reg: &mut FontRegistry, path: &str) -> usize {
-    let p = Path::new(path);
-    if p.exists()
-        && let Ok(bytes) = fs::read(p)
-    {
-        reg.add_font_bytes(bytes)
-    } else {
-        0
-    }
-}
-
 fn detect_font_ext(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() < 4 {
         return None;
@@ -1230,21 +912,31 @@ fn validate_asset_id(asset_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn list_font_names(dir: &Path) -> Vec<String> {
+fn list_fonts_with_families(dir: &Path) -> (Vec<String>, BTreeMap<String, Vec<String>>) {
     let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
+        return (Vec::new(), BTreeMap::new());
     };
-    let mut out: Vec<String> = entries
+    let mut fonts: Vec<(String, PathBuf)> = entries
         .flatten()
         .filter_map(|e| {
             let p = e.path();
             (!is_dotfile(&p) && is_regular_non_symlink_file(&p) && is_font_file(&p))
-                .then(|| e.file_name().to_str().map(String::from))
+                .then(|| e.file_name().to_str().map(|name| (name.to_string(), p)))
                 .flatten()
         })
         .collect();
-    out.sort();
-    out
+    fonts.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut names = Vec::with_capacity(fonts.len());
+    let mut families = BTreeMap::new();
+    for (name, path) in fonts {
+        let parsed = fs::read(&path)
+            .map(|bytes| font_family_names(&bytes))
+            .unwrap_or_default();
+        families.insert(name.clone(), parsed);
+        names.push(name);
+    }
+    (names, families)
 }
 
 fn list_dir_stems(dir: &Path) -> Vec<String> {
@@ -1285,557 +977,5 @@ fn guess_mime(path: &Path) -> &'static str {
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
         _ => "application/octet-stream",
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use quire_core::archive::export_project_archive;
-    use quire_core::model::{AssetId, AssetStore, LiteraryNode, NodeId, NodeKind, Project, Work};
-
-    fn session_with_project() -> QuireSession {
-        let work = Work {
-            tree: vec![LiteraryNode {
-                id: NodeId(1),
-                kind: NodeKind::Chapter,
-                title: "Ch 1".into(),
-                blocks: Vec::new(),
-                children: Vec::new(),
-            }],
-            assets: AssetStore::default(),
-            ..Default::default()
-        };
-        let mut s = QuireSession::new();
-        let bytes = export_project_archive(&Project::from_work(work)).unwrap();
-        s.load_project_archive(&bytes).unwrap();
-        s
-    }
-
-    #[test]
-    fn craft_assets_keyed_by_asset_id_reusable_across_sessions_and_removable() {
-        let tmp = std::env::temp_dir().join(format!("quire-assets-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        let lib = AssetLibrary::with_system_fonts(tmp.clone(), Arc::new(FontRegistry::new()));
-
-        let mut s1 = session_with_project();
-        let mut s1_ids = HashSet::new();
-        let svg_a =
-            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text>A</text></svg>"#;
-        let svg_b =
-            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text>B</text></svg>"#;
-
-        // Corrupt non-image bytes must be rejected cleanly before touching session or disk.
-        let bad_err = lib
-            .install_craft_asset_bytes(
-                &mut s1,
-                &mut s1_ids,
-                "initials",
-                "bad-img",
-                "broken.png",
-                b"NOT_A_VALID_PNG".to_vec(),
-                false,
-            )
-            .expect_err("corrupt image bytes must be rejected");
-        assert!(bad_err.contains("invalid image asset"));
-        assert!(
-            s1.project()
-                .unwrap()
-                .custom_assets
-                .get(&AssetId("bad-img".into()))
-                .is_none()
-        );
-
-        // Two distinct asset_ids uploaded with the SAME raw filename must NOT collide!
-        lib.install_craft_asset_bytes(
-            &mut s1,
-            &mut s1_ids,
-            "initials",
-            "init-a",
-            "same.svg",
-            svg_a.to_vec(),
-            false,
-        )
-        .unwrap();
-        lib.install_craft_asset_bytes(
-            &mut s1,
-            &mut s1_ids,
-            "initials",
-            "init-b",
-            "same.svg",
-            svg_b.to_vec(),
-            false,
-        )
-        .unwrap();
-
-        // Cross-category ID collision must be rejected cleanly so sessions never diverge.
-        let cross_err = lib
-            .install_craft_asset_bytes(
-                &mut s1,
-                &mut s1_ids,
-                "ornaments",
-                "init-a",
-                "other.svg",
-                svg_b.to_vec(),
-                true,
-            )
-            .expect_err("cross-category asset_id collision must be rejected");
-        assert!(cross_err.contains("already exists in initials"));
-
-        // Orphan temp dot-files must never show up in `list()` or load into sessions.
-        fs::write(tmp.join("initials/.orphan.svg.tmp-1-1"), svg_a).unwrap();
-        assert_eq!(lib.list().initials, vec!["init-a", "init-b"]);
-
-        // Extension in craft asset_id must be rejected cleanly so double extensions never occur.
-        let dot_err = lib
-            .install_craft_asset_bytes(
-                &mut s1,
-                &mut s1_ids,
-                "ornaments",
-                "fleuron.svg",
-                "fleuron.svg",
-                svg_a.to_vec(),
-                false,
-            )
-            .expect_err("dotted craft asset_id must be rejected");
-        assert!(dot_err.contains("without a file extension"));
-
-        // Duplicate asset_id without overwrite=true is rejected cleanly.
-        assert!(
-            lib.install_craft_asset_bytes(
-                &mut s1,
-                &mut s1_ids,
-                "initials",
-                "init-a",
-                "same.svg",
-                svg_b.to_vec(),
-                false,
-            )
-            .is_err()
-        );
-
-        // Fresh session loads both saved initials automatically by asset_id!
-        let mut s2 = session_with_project();
-        let mut s2_ids = HashSet::new();
-        let (loaded, rev_s2) = lib.load_craft_assets_into(&mut s2, &mut s2_ids);
-        assert_eq!(loaded, 2);
-        assert_eq!(rev_s2, lib.craft_revision());
-        let p2 = s2.project().unwrap();
-        assert_eq!(
-            p2.custom_assets
-                .get(&AssetId("init-a".into()))
-                .unwrap()
-                .bytes,
-            svg_a
-        );
-        assert_eq!(
-            p2.custom_assets
-                .get(&AssetId("init-b".into()))
-                .unwrap()
-                .bytes,
-            svg_b
-        );
-
-        // Overwrite + removal in s1 propagate cleanly into s2 via sync_craft_assets_into.
-        lib.install_craft_asset_bytes(
-            &mut s1,
-            &mut s1_ids,
-            "initials",
-            "init-b",
-            "same.svg",
-            svg_a.to_vec(),
-            true,
-        )
-        .unwrap();
-        assert!(
-            lib.remove_asset(&mut s1, &mut s1_ids, "initials", "init-a")
-                .unwrap()
-                .0
-        );
-        assert!(
-            !lib.remove_asset(&mut s1, &mut s1_ids, "initials", "init-a")
-                .unwrap()
-                .0
-        );
-
-        let synced_rev = lib.sync_craft_assets_into(&mut s2, &mut s2_ids, rev_s2);
-        assert_eq!(synced_rev, lib.craft_revision());
-        let p2 = s2.project().unwrap();
-        assert!(p2.custom_assets.get(&AssetId("init-a".into())).is_none());
-        assert_eq!(
-            p2.custom_assets
-                .get(&AssetId("init-b".into()))
-                .unwrap()
-                .bytes,
-            svg_a
-        );
-
-        let _ = fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn craft_history_floor_rescan_applies_removals_and_preserves_archive_assets() {
-        let tmp =
-            std::env::temp_dir().join(format!("quire-assets-floor-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        // Tiny history cap of 2 forces `craft_history_floor` to advance quickly.
-        let lib = AssetLibrary::with_config(tmp.clone(), Arc::new(FontRegistry::new()), 2);
-
-        let svg_archive =
-            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><text>E</text></svg>"#;
-        let svg_lib =
-            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><text>L</text></svg>"#;
-
-        let mut s1 = session_with_project();
-        let mut s1_ids = HashSet::new();
-        lib.install_craft_asset_bytes(
-            &mut s1,
-            &mut s1_ids,
-            "ornaments",
-            "to-delete",
-            "a.svg",
-            svg_lib.to_vec(),
-            false,
-        )
-        .unwrap();
-
-        // Session B opens a book containing an archive-embedded `shared-id` plus loads `to-delete`.
-        let mut s2 = session_with_project();
-        s2.add_custom_asset("shared-id", "image/svg+xml", svg_archive.to_vec())
-            .unwrap();
-        let mut s2_ids = HashSet::new();
-        let (loaded, rev_s2) = lib.load_craft_assets_into(&mut s2, &mut s2_ids);
-        assert_eq!(loaded, 1);
-        assert!(s2_ids.contains("to-delete"));
-        assert!(!s2_ids.contains("shared-id"));
-
-        // Mutate >2 distinct IDs (including removing `to-delete` and installing `shared-id`) so
-        // `craft_history_floor` exceeds `rev_s2` and forces the rescan path.
-        lib.remove_asset(&mut s1, &mut s1_ids, "ornaments", "to-delete")
-            .unwrap();
-        lib.install_craft_asset_bytes(
-            &mut s1,
-            &mut s1_ids,
-            "ornaments",
-            "shared-id",
-            "s.svg",
-            svg_lib.to_vec(),
-            false,
-        )
-        .unwrap();
-        lib.install_craft_asset_bytes(
-            &mut s1,
-            &mut s1_ids,
-            "ornaments",
-            "extra-1",
-            "e1.svg",
-            svg_lib.to_vec(),
-            false,
-        )
-        .unwrap();
-        lib.install_craft_asset_bytes(
-            &mut s1,
-            &mut s1_ids,
-            "ornaments",
-            "extra-2",
-            "e2.svg",
-            svg_lib.to_vec(),
-            false,
-        )
-        .unwrap();
-
-        let synced = lib.sync_craft_assets_into(&mut s2, &mut s2_ids, rev_s2);
-        assert_eq!(synced, lib.craft_revision());
-        // Removed library asset is gone, new library assets appeared, archive asset survived!
-        assert!(s2.get_asset(&AssetId("to-delete".into())).is_none());
-        assert!(s2.get_asset(&AssetId("extra-2".into())).is_some());
-        assert_eq!(
-            s2.get_asset(&AssetId("shared-id".into())).map(|(_, b)| b),
-            Some(svg_archive.as_slice()),
-            "floor rescan must never overwrite archive-embedded same-ID asset"
-        );
-
-        let _ = fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn font_registration_normalizes_extensions_caps_80_chars_dedups_and_reloads_on_remove() {
-        let font_bytes = [
-            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        ]
-        .iter()
-        .find_map(|p| fs::read(p).ok())
-        .unwrap_or_else(|| BUNDLED_LIBERATION_SERIF[0].to_vec());
-
-        let tmp =
-            std::env::temp_dir().join(format!("quire-font-assets-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        let lib = AssetLibrary::with_system_fonts(tmp.clone(), Arc::new(FontRegistry::new()));
-
-        let mut session = QuireSession::new();
-        let mut dummy_ids = HashSet::new();
-        let initial_rev = lib.load_fonts_into(&mut session).unwrap();
-        assert_eq!(initial_rev, 1);
-
-        // Bare `.ttf` is rejected cleanly.
-        assert!(
-            lib.install_font_bytes(&mut session, ".ttf", font_bytes.clone(), false)
-                .is_err()
-        );
-
-        // 200-char upload with bogus `.woff2` extension normalizes to <= 80 chars + `.ttf` and is removable!
-        let long_name = format!("{}.woff2", "a".repeat(200));
-        let (saved_path, faces, rev1) = lib
-            .install_font_bytes(&mut session, &long_name, font_bytes.clone(), false)
-            .expect("install normalized font");
-        assert!(faces >= 1);
-        assert_eq!(rev1, 2);
-        let stored_fname = Path::new(&saved_path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap()
-            .to_string();
-        assert!(stored_fname.len() <= 80);
-        assert!(stored_fname.ends_with(".ttf"));
-
-        // Identical font bytes under a second filename do not grow FontRegistry face count.
-        let before_fams = session.font_families();
-        let (_, faces2, _) = lib
-            .install_font_bytes(&mut session, "dup.ttf", font_bytes, false)
-            .unwrap();
-        assert_eq!(faces2, faces);
-        assert_eq!(session.font_families(), before_fams);
-
-        // Remove both font files and verify the session drops the removed font family.
-        assert!(
-            lib.remove_asset(&mut session, &mut dummy_ids, "fonts", &stored_fname)
-                .unwrap()
-                .0
-        );
-        assert!(
-            lib.remove_asset(&mut session, &mut dummy_ids, "fonts", "dup.ttf")
-                .unwrap()
-                .0
-        );
-        assert!(lib.list().fonts.is_empty());
-        assert!(session.font_families().is_empty());
-
-        let _ = fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn asset_library_supports_concurrent_readers_and_writers() {
-        let tmp = std::env::temp_dir().join(format!(
-            "quire-assets-concurrent-test-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&tmp);
-        let lib = Arc::new(AssetLibrary::with_system_fonts(
-            tmp.clone(),
-            Arc::new(FontRegistry::new()),
-        ));
-
-        let mut handles = Vec::new();
-        for t in 0..4 {
-            let lib_c = Arc::clone(&lib);
-            handles.push(std::thread::spawn(move || {
-                let mut s = session_with_project();
-                let mut ids = HashSet::new();
-                let svg = format!(
-                    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><text>{t}</text></svg>"#
-                );
-                let id = format!("thread-orn-{t}");
-                lib_c
-                    .install_craft_asset_bytes(
-                        &mut s,
-                        &mut ids,
-                        "ornaments",
-                        &id,
-                        "t.svg",
-                        svg.into_bytes(),
-                        false,
-                    )
-                    .unwrap();
-                let _ = lib_c.list();
-                let _ = lib_c.load_fonts_into(&mut s).unwrap();
-            }));
-        }
-        for h in handles {
-            h.join().unwrap();
-        }
-        assert_eq!(lib.list().ornaments.len(), 4);
-        let _ = fs::remove_dir_all(&tmp);
-    }
-
-    pub(crate) fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        fn crc32(data: &[u8]) -> u32 {
-            let mut crc = 0xFFFF_FFFFu32;
-            for &b in data {
-                crc ^= u32::from(b);
-                for _ in 0..8 {
-                    if crc & 1 != 0 {
-                        crc = (crc >> 1) ^ 0xEDB8_8320;
-                    } else {
-                        crc >>= 1;
-                    }
-                }
-            }
-            !crc
-        }
-
-        let mut out = Vec::new();
-        let mut central = Vec::new();
-        for (name, data) in entries {
-            let name_bytes = name.as_bytes();
-            let crc = crc32(data);
-            let size = data.len() as u32;
-            let local_offset = out.len() as u32;
-
-            // Local file header
-            out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
-            out.extend_from_slice(&20u16.to_le_bytes()); // version needed
-            out.extend_from_slice(&0u16.to_le_bytes()); // flags
-            out.extend_from_slice(&0u16.to_le_bytes()); // method = Stored
-            out.extend_from_slice(&0u16.to_le_bytes()); // mod time
-            out.extend_from_slice(&0u16.to_le_bytes()); // mod date
-            out.extend_from_slice(&crc.to_le_bytes());
-            out.extend_from_slice(&size.to_le_bytes());
-            out.extend_from_slice(&size.to_le_bytes());
-            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes()); // extra len
-            out.extend_from_slice(name_bytes);
-            out.extend_from_slice(data);
-
-            // Central directory header
-            central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
-            central.extend_from_slice(&20u16.to_le_bytes()); // version made by
-            central.extend_from_slice(&20u16.to_le_bytes()); // version needed
-            central.extend_from_slice(&0u16.to_le_bytes()); // flags
-            central.extend_from_slice(&0u16.to_le_bytes()); // method = Stored
-            central.extend_from_slice(&0u16.to_le_bytes()); // mod time
-            central.extend_from_slice(&0u16.to_le_bytes()); // mod date
-            central.extend_from_slice(&crc.to_le_bytes());
-            central.extend_from_slice(&size.to_le_bytes());
-            central.extend_from_slice(&size.to_le_bytes());
-            central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes()); // extra len
-            central.extend_from_slice(&0u16.to_le_bytes()); // comment len
-            central.extend_from_slice(&0u16.to_le_bytes()); // disk start
-            central.extend_from_slice(&0u16.to_le_bytes()); // internal attr
-            central.extend_from_slice(&0u32.to_le_bytes()); // external attr
-            central.extend_from_slice(&local_offset.to_le_bytes());
-            central.extend_from_slice(name_bytes);
-        }
-
-        let cd_offset = out.len() as u32;
-        let cd_size = central.len() as u32;
-        let count = entries.len() as u16;
-        out.extend_from_slice(&central);
-
-        // End of central directory record
-        out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes()); // disk number
-        out.extend_from_slice(&0u16.to_le_bytes()); // cd start disk
-        out.extend_from_slice(&count.to_le_bytes());
-        out.extend_from_slice(&count.to_le_bytes());
-        out.extend_from_slice(&cd_size.to_le_bytes());
-        out.extend_from_slice(&cd_offset.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes()); // comment len
-        out
-    }
-
-    #[test]
-    fn install_font_upload_extracts_zip_enforces_conflicts_and_supports_overwrite() {
-        let regular = BUNDLED_LIBERATION_SERIF[0];
-        let bold = BUNDLED_LIBERATION_SERIF[2];
-        let italic = BUNDLED_LIBERATION_SERIF[1];
-
-        let tmp = std::env::temp_dir().join(format!("quire-font-zip-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        let lib = AssetLibrary::with_system_fonts(tmp.clone(), Arc::new(FontRegistry::new()));
-        let mut session = QuireSession::new();
-        assert_eq!(lib.load_fonts_into(&mut session).unwrap(), 1);
-
-        let pack_zip = build_stored_zip(&[
-            ("OFL.txt", b"SIL Open Font License"),
-            ("__MACOSX/static/._Pack-Regular.ttf", regular),
-            ("Pack-VariableFont_wght.ttf", regular),
-            ("static/Pack-Regular.ttf", regular),
-            ("static/Pack-Bold.ttf", bold),
-        ]);
-
-        let report = lib
-            .install_font_upload(&mut session, "Pack.zip", pack_zip.clone(), false)
-            .expect("install font zip");
-        assert_eq!(report.filenames, vec!["Pack-Bold.ttf", "Pack-Regular.ttf"]);
-        assert_eq!(report.saved_paths.len(), 2);
-        assert_eq!(report.faces_added, 2);
-        assert_eq!(report.skipped_variable_count, 1);
-        assert_eq!(report.font_rev, 2);
-        assert_eq!(lib.list().fonts, vec!["Pack-Bold.ttf", "Pack-Regular.ttf"]);
-        assert!(
-            session
-                .font_families()
-                .iter()
-                .any(|f| f.eq_ignore_ascii_case("Liberation Serif"))
-        );
-
-        // Multi-file conflict when overwrite=false fails cleanly and lists all conflicts.
-        let multi_err = lib
-            .install_font_upload(&mut session, "Pack.zip", pack_zip.clone(), false)
-            .expect_err("duplicate font zip must fail without overwrite");
-        assert!(
-            multi_err.contains("already exist")
-                && multi_err.contains("Pack-Bold.ttf")
-                && multi_err.contains("Pack-Regular.ttf"),
-            "unexpected conflict error: {multi_err}"
-        );
-        assert_eq!(lib.font_revision(), 2);
-
-        // Partial conflict (1 existing + 1 brand-new file) must reject BEFORE writing ANY file.
-        let partial_zip = build_stored_zip(&[
-            ("static/Pack-Regular.ttf", regular),
-            ("static/Pack-Italic.ttf", italic),
-        ]);
-        let single_err = lib
-            .install_font_upload(&mut session, "Partial.zip", partial_zip, false)
-            .expect_err("partial conflict must fail without overwrite");
-        assert!(
-            single_err.contains("already exists in local library")
-                && single_err.contains("Pack-Regular.ttf"),
-            "unexpected single-conflict error: {single_err}"
-        );
-        assert!(
-            !tmp.join("fonts/Pack-Italic.ttf").exists(),
-            "non-conflicting file must not be written when another entry conflicts"
-        );
-        assert_eq!(lib.font_revision(), 2);
-
-        // Overwrite=true replaces cleanly, bumps font_rev once, and reloads session fonts.
-        let overwrite_report = lib
-            .install_font_upload(&mut session, "Pack.zip", pack_zip.clone(), true)
-            .expect("overwrite font zip");
-        assert_eq!(overwrite_report.font_rev, 3);
-        assert_eq!(overwrite_report.skipped_variable_count, 1);
-        assert_eq!(
-            overwrite_report.filenames,
-            vec!["Pack-Bold.ttf", "Pack-Regular.ttf"]
-        );
-
-        // Path-based upload works identically on a `.zip` file on disk.
-        let zip_disk = tmp.join("italic-only.zip");
-        fs::write(&zip_disk, build_stored_zip(&[("Pack-Italic.ttf", italic)])).unwrap();
-        let disk_report = lib
-            .install_font_upload_from_path(&mut session, &zip_disk, false)
-            .expect("install font zip from path");
-        assert_eq!(disk_report.filenames, vec!["Pack-Italic.ttf"]);
-        assert_eq!(disk_report.font_rev, 4);
-        assert_eq!(
-            lib.list().fonts,
-            vec!["Pack-Bold.ttf", "Pack-Italic.ttf", "Pack-Regular.ttf"]
-        );
-
-        let _ = fs::remove_dir_all(&tmp);
     }
 }

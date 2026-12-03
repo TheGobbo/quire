@@ -229,6 +229,10 @@ pub(crate) fn parse_opf(xml: &str, opf_dir: &str) -> Result<OpfData, ImportError
             Ok(Event::Text(e)) if current_meta_tag.is_some() => {
                 meta_text.push_str(e.as_ref());
             }
+            // Legacy EPUBs wrap metadata values in CDATA sections.
+            Ok(Event::CData(e)) if current_meta_tag.is_some() => {
+                meta_text.push_str(e.as_ref());
+            }
             Ok(Event::GeneralRef(e)) if current_meta_tag.is_some() => {
                 push_entity_ref(e.as_ref(), &mut meta_text);
             }
@@ -397,6 +401,7 @@ pub(crate) fn parse_ncx(xml: &str, ncx_dir: &str) -> Vec<TocEntry> {
                 }
             }
             Ok(Event::Text(e)) if in_nav_map && in_text => cur_label.push_str(e.as_ref()),
+            Ok(Event::CData(e)) if in_nav_map && in_text => cur_label.push_str(e.as_ref()),
             Ok(Event::GeneralRef(e)) if in_nav_map && in_text => {
                 push_entity_ref(e.as_ref(), &mut cur_label);
             }
@@ -443,6 +448,7 @@ fn parse_epub3_nav(xml: &str, nav_dir: &str) -> Vec<TocEntry> {
                 }
             }
             Ok(Event::Text(e)) if cur_href.is_some() => cur_label.push_str(e.as_ref()),
+            Ok(Event::CData(e)) if cur_href.is_some() => cur_label.push_str(e.as_ref()),
             Ok(Event::GeneralRef(e)) if cur_href.is_some() => {
                 push_entity_ref(e.as_ref(), &mut cur_label);
             }

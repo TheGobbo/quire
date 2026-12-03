@@ -1,250 +1,29 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+mod assets;
+mod drop_cap;
+mod inlines;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use crate::images::{
-    FramedImageGeometry, compute_framed_geometry, effective_inline_box_f64, image_mime_to_ext,
-    page_artwork_frame_mm, plate_frame_mm_with_caption, prepare_image_for_print,
-    validate_image_intrinsic_dims,
+    compute_framed_geometry, effective_inline_box_f64, plate_frame_mm_with_caption,
 };
 use crate::model::{
-    AssetId, AssetStore, Block, Caption, ChapterHeadingStyle, ChapterStart, DropCapStyle,
-    ImageAlignment, ImagePlacement, ImageRotation, ImageSpec, Inline, LayoutSpec, LiteraryNode,
-    NodeId, PageArtworkFit, PageArtworkFraming, PageDirection, PageNumberPosition, PhysicalBook,
-    TextAlign, TextDirection, TocStyle, Work, image_source_caption, primary_lang_subtag,
+    AssetId, Block, Caption, ChapterHeadingStyle, ChapterStart, ImageAlignment, ImagePlacement,
+    ImageRotation, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, PageArtworkFit,
+    PageArtworkFraming, PageDirection, PageNumberPosition, PhysicalBook, TextAlign, TextDirection,
+    TocStyle, Work, image_source_caption, primary_lang_subtag,
 };
 
-use super::fonts::{
-    FontRegistry, build_font_list_expr, collect_cjk_ext_b_chars, is_cursive_joining_char,
+use super::fonts::{FontRegistry, build_font_list_expr, collect_cjk_ext_b_chars};
+pub use assets::PreparedAsset;
+pub(super) use assets::{
+    collect_book_needed_assets, collect_needed_assets, prepare_virtual_assets,
 };
-
-/// Prepared virtual asset metadata passed into Typst markup generation.
-#[derive(Debug, Clone)]
-pub struct PreparedAsset {
-    pub vpath: String,
-    pub width_px: Option<u32>,
-    pub height_px: Option<u32>,
-    /// Intrinsic aspect dimensions (pixels for raster, viewBox units for SVG).
-    pub intrinsic_size: Option<(f64, f64)>,
-}
-
-impl PreparedAsset {
-    pub fn aspect_dims(&self) -> Option<(f64, f64)> {
-        self.intrinsic_size.or_else(|| {
-            self.width_px
-                .zip(self.height_px)
-                .map(|(w, h)| (f64::from(w), f64::from(h)))
-        })
-    }
-}
-
-fn format_framed_image_box(vpath: &str, geom: FramedImageGeometry) -> String {
-    let escaped = escape_typst_string(vpath);
-    let img = format!(
-        "#box(width: {:.3}mm, height: {:.3}mm)[#image(\"{escaped}\", width: {:.3}mm, height: {:.3}mm, fit: \"contain\")]",
-        geom.pre_rot_w_mm, geom.pre_rot_h_mm, geom.pre_rot_w_mm, geom.pre_rot_h_mm,
-    );
-    // Rotate with `origin: top + left, reflow: false` so Typst applies a pure rotation around
-    // `(0, 0)` without measuring/clamping overflowing boxes against the clipped frame's region.
-    let (place_dx, place_dy, rotated) = match geom.rotation {
-        ImageRotation::Deg0 => (geom.dx_mm, geom.dy_mm, img),
-        ImageRotation::Deg90 => (
-            geom.dx_mm + geom.vis_w_mm,
-            geom.dy_mm,
-            format!("#rotate(90deg, origin: top + left, reflow: false)[{img}]"),
-        ),
-        ImageRotation::Deg180 => (
-            geom.dx_mm + geom.vis_w_mm,
-            geom.dy_mm + geom.vis_h_mm,
-            format!("#rotate(180deg, origin: top + left, reflow: false)[{img}]"),
-        ),
-        ImageRotation::Deg270 => (
-            geom.dx_mm,
-            geom.dy_mm + geom.vis_h_mm,
-            format!("#rotate(270deg, origin: top + left, reflow: false)[{img}]"),
-        ),
-    };
-    format!(
-        "#box(width: {:.3}mm, height: {:.3}mm, clip: true)[#place(top + left, dx: {place_dx:.3}mm, dy: {place_dy:.3}mm)[{rotated}]]",
-        geom.frame_w_mm, geom.frame_h_mm,
-    )
-}
-
-fn format_page_art_content(
-    pa: &PreparedAsset,
-    layout: &LayoutSpec,
-    framing: &PageArtworkFraming,
-) -> (String, bool) {
-    let (frame_w, frame_h) = page_artwork_frame_mm(layout, framing.fit);
-    let bleed = framing.fit != PageArtworkFit::Margins;
-    if let Some((src_w, src_h)) = pa.aspect_dims() {
-        let geom = compute_framed_geometry(
-            src_w,
-            src_h,
-            frame_w,
-            frame_h,
-            framing.fit,
-            framing.rotation,
-            framing.zoom,
-            0.25,
-            framing.offset_x,
-            framing.offset_y,
-        );
-        (format_framed_image_box(&pa.vpath, geom), bleed)
-    } else {
-        let fit_str = match framing.fit {
-            PageArtworkFit::Cover => "cover",
-            PageArtworkFit::Contain | PageArtworkFit::Margins => "contain",
-        };
-        let escaped = escape_typst_string(&pa.vpath);
-        let img = format!("#image(\"{escaped}\", width: 100%, height: 100%, fit: \"{fit_str}\")");
-        let rotated = match framing.rotation.degrees() {
-            0 => img,
-            deg => format!("#rotate({deg}deg, reflow: true)[{img}]"),
-        };
-        (
-            format!(
-                "#box(width: {frame_w:.3}mm, height: {frame_h:.3}mm, clip: true)[#align(center + horizon)[{rotated}]]"
-            ),
-            bleed,
-        )
-    }
-}
-
-type PreparedAssetsBundle = (
-    HashMap<String, Vec<u8>>,
-    HashMap<AssetId, PreparedAsset>,
-    HashMap<AssetId, String>,
-);
-
-pub(super) fn prepare_virtual_assets(
-    work_assets: &AssetStore,
-    extra_assets: &AssetStore,
-    image_overrides: &BTreeMap<AssetId, ImageSpec>,
-    layout: &LayoutSpec,
-    filter: Option<&HashSet<AssetId>>,
-) -> PreparedAssetsBundle {
-    let page_artwork: HashSet<&AssetId> = layout.page_artwork_assets().collect();
-    let mut virtual_files: HashMap<String, Vec<u8>> = HashMap::new();
-    let mut prepared: HashMap<AssetId, PreparedAsset> = HashMap::new();
-    let mut bad_assets: HashMap<AssetId, String> = HashMap::new();
-    let mut seq = 0usize;
-
-    for store in [work_assets, extra_assets] {
-        for (id, asset) in &store.items {
-            if prepared.contains_key(id) || bad_assets.contains_key(id) {
-                continue;
-            }
-            if let Some(allowed) = filter
-                && !allowed.contains(id)
-            {
-                continue;
-            }
-            let spec = image_overrides.get(id).cloned().unwrap_or_default();
-            // Hiding a book image inline does not hide it as title, divider or end-page artwork.
-            if spec.placement == ImagePlacement::Hidden && !page_artwork.contains(id) {
-                continue;
-            }
-            let dims = match validate_image_intrinsic_dims(&asset.mime, &asset.bytes) {
-                Ok(d) => d,
-                Err(reason) => {
-                    bad_assets.insert(id.clone(), reason);
-                    continue;
-                }
-            };
-            let (mime, bytes) = prepare_image_for_print(asset, &spec);
-            let ext = image_mime_to_ext(&mime);
-            seq += 1;
-            let vpath = format!("/assets/a{seq:04}.{ext}");
-            let raster_px = dims.raster_px();
-            prepared.insert(
-                id.clone(),
-                PreparedAsset {
-                    vpath: vpath.clone(),
-                    width_px: raster_px.map(|(w, _)| w),
-                    height_px: raster_px.map(|(_, h)| h),
-                    intrinsic_size: Some(dims.aspect_dims()),
-                },
-            );
-            virtual_files.insert(vpath, bytes);
-        }
-    }
-    (virtual_files, prepared, bad_assets)
-}
-
-pub(super) fn collect_book_needed_assets(
-    book: &PhysicalBook,
-    nodes: &[&LiteraryNode],
-) -> HashSet<AssetId> {
-    let mut ids = HashSet::new();
-    let layout = &book.layout;
-    if layout.include_title_page
-        && let Some(ref tp) = layout.title_page_asset
-    {
-        ids.insert(tp.clone());
-    }
-    if layout.include_end_page
-        && let Some(ref ep) = layout.end_page_asset
-    {
-        ids.insert(ep.clone());
-    }
-    for asset_id in layout.divider_page_assets.values() {
-        ids.insert(asset_id.clone());
-    }
-    if let Some(ref orn) = layout.scene_break_asset {
-        ids.insert(orn.clone());
-    }
-    if let DropCapStyle::WoodcutImages {
-        assets_by_letter, ..
-    } = &layout.drop_cap
-    {
-        for id in assets_by_letter.values() {
-            ids.insert(id.clone());
-        }
-    }
-    for node in nodes {
-        if let Some(ov) = layout.chapter_overrides.get(&node.id)
-            && let Some(ref dc) = ov.drop_cap_asset
-        {
-            ids.insert(dc.clone());
-        }
-        collect_block_assets(&node.blocks, &mut ids);
-    }
-    ids
-}
-
-pub(super) fn collect_needed_assets(node: &LiteraryNode, layout: &LayoutSpec) -> HashSet<AssetId> {
-    let mut ids = HashSet::new();
-    if let Some(ref orn) = layout.scene_break_asset {
-        ids.insert(orn.clone());
-    }
-    if let Some(ov) = layout.chapter_overrides.get(&node.id)
-        && let Some(ref dc) = ov.drop_cap_asset
-    {
-        ids.insert(dc.clone());
-    }
-    if let DropCapStyle::WoodcutImages {
-        assets_by_letter, ..
-    } = &layout.drop_cap
-    {
-        for id in assets_by_letter.values() {
-            ids.insert(id.clone());
-        }
-    }
-    collect_block_assets(&node.blocks, &mut ids);
-    ids
-}
-
-fn collect_block_assets(blocks: &[Block], out: &mut HashSet<AssetId>) {
-    for block in blocks {
-        match block {
-            Block::Image { asset_id, .. } => {
-                out.insert(asset_id.clone());
-            }
-            Block::BlockQuote(inner) => collect_block_assets(inner, out),
-            _ => {}
-        }
-    }
-}
+use assets::{format_framed_image_box, format_page_art_content};
+use drop_cap::try_emit_drop_cap_paragraph;
+use inlines::emit_inlines;
+pub(super) use inlines::{escape_typst_markup, escape_typst_string};
 
 /// Generates clean, self-contained Typst markup (zero external Typst packages).
 pub fn generate_typst_source(
@@ -419,7 +198,7 @@ pub(super) fn generate_typst_source_with_options(
   )
 ]
 
-// Pure-Typst drop-cap wrapper preserving inline styling, exact line-height alignment, and next-paragraph indent.
+// Pure-Typst drop-cap wrapper preserving inline styling, forced line breaks, exact line-height alignment, and next-paragraph indent.
 #let quire-dropcap(cap, lines: 3, gap: 2mm, tokens) = layout(avail => {{
   let cap-h = {leading}pt * (lines - 1) + {size}pt * 0.72
   let cap-box = box(height: cap-h, cap)
@@ -429,23 +208,35 @@ pub(super) fn generate_typst_source_with_options(
   let idx = 0
   for _ in range(lines) {{
     if idx >= tokens.len() {{ break }}
+    if tokens.at(idx) == none {{
+      wrapped.push(([], true))
+      idx += 1
+      continue
+    }}
     let cur-plain = tokens.at(idx).at(0)
     let cur-content = tokens.at(idx).at(1)
+    let hard-break = false
     idx += 1
     while idx < tokens.len() {{
-      let cand-plain = cur-plain + " " + tokens.at(idx).at(0)
+      let next-tok = tokens.at(idx)
+      if next-tok == none {{
+        hard-break = true
+        idx += 1
+        break
+      }}
+      let cand-plain = cur-plain + " " + next-tok.at(0)
       if measure(cand-plain).width <= narrow-w {{
         cur-plain = cand-plain
-        cur-content = [#cur-content #tokens.at(idx).at(1)]
+        cur-content = [#cur-content #next-tok.at(1)]
         idx += 1
       }} else {{
         break
       }}
     }}
-    wrapped.push(cur-content)
+    wrapped.push((cur-content, hard-break))
   }}
   let has-rest = idx < tokens.len()
-  block(above: 0pt, below: if has-rest {{ {leading_gap:.3}pt }} else {{ {leading_gap:.3}pt }})[
+  block(above: 0pt, below: {leading_gap:.3}pt)[
     #grid(
       columns: (cap-w, gap, 1fr),
       align: (top + start, top, top + start),
@@ -453,9 +244,12 @@ pub(super) fn generate_typst_source_with_options(
       [],
       {{
         set par(first-line-indent: 0pt, justify: {justify}, leading: {leading_gap:.3}pt, spacing: 0pt)
-        for (i, ln) in wrapped.enumerate() {{
+        for (i, item) in wrapped.enumerate() {{
+          let (ln, hard-break) = item
           ln
-          if i + 1 < wrapped.len() or has-rest {{
+          if i + 1 < wrapped.len() {{
+            linebreak(justify: if hard-break {{ false }} else {{ {justify} }})
+          }} else if has-rest and not hard-break {{
             linebreak(justify: {justify})
           }}
         }}
@@ -463,8 +257,22 @@ pub(super) fn generate_typst_source_with_options(
     )
   ]
   if has-rest {{
-    let rest-items = tokens.slice(idx).map(t => t.at(1))
-    par(first-line-indent: 0pt, justify: {justify})[#rest-items.join([ ])]
+    let rest-content = []
+    let need-space = false
+    for tok in tokens.slice(idx) {{
+      if tok == none {{
+        rest-content = rest-content + linebreak()
+        need-space = false
+      }} else {{
+        if need-space {{
+          rest-content = rest-content + [ ] + tok.at(1)
+        }} else {{
+          rest-content = rest-content + tok.at(1)
+        }}
+        need-space = true
+      }}
+    }}
+    par(first-line-indent: 0pt, justify: {justify})[#rest-content]
   }}
 }})
 
@@ -1207,277 +1015,6 @@ pub(super) fn emit_chapter(
     }
 }
 
-fn try_emit_drop_cap_paragraph(
-    out: &mut String,
-    inlines: &[Inline],
-    layout: &LayoutSpec,
-    override_cfg: Option<&crate::model::ChapterOverride>,
-    prepared_assets: &HashMap<AssetId, PreparedAsset>,
-) -> bool {
-    let cap_cfg: Option<(String, u8, f64)> =
-        if let Some(asset_id) = override_cfg.and_then(|o| o.drop_cap_asset.as_ref()) {
-            prepared_assets.get(asset_id).map(|pa| {
-                (
-                    format!(
-                        "image(\"{}\", height: 100%)",
-                        escape_typst_string(&pa.vpath)
-                    ),
-                    3,
-                    2.0,
-                )
-            })
-        } else {
-            None
-        };
-
-    let Some((initial_letter, tokens)) = extract_drop_cap_tokens(inlines) else {
-        return false;
-    };
-    // Never break a cursive-joining initial letter (e.g. Arabic/Syriac) away from its word.
-    if is_cursive_joining_char(initial_letter) || tokens.len() < 5 {
-        return false;
-    }
-
-    let (cap_expr, lines, gap_mm) = if let Some(cfg) = cap_cfg {
-        cfg
-    } else {
-        match &layout.drop_cap {
-            DropCapStyle::None => return false,
-            DropCapStyle::Typographic {
-                font_family,
-                lines,
-                gap_mm,
-            } => {
-                let font = font_family.as_deref().unwrap_or(&layout.font_family);
-                let lines = (*lines).clamp(2, 5);
-                let cap_h = layout.leading_pt * f64::from(lines - 1) + layout.font_size_pt * 0.72;
-                let cap_size = cap_h / 0.70;
-                (
-                    format!(
-                        "text(font: \"{}\", size: {:.2}pt, top-edge: \"cap-height\", bottom-edge: \"baseline\")[{}]",
-                        escape_typst_string(font),
-                        cap_size,
-                        escape_typst_markup(&initial_letter.to_string())
-                    ),
-                    lines,
-                    *gap_mm,
-                )
-            }
-            DropCapStyle::WoodcutImages {
-                assets_by_letter,
-                lines,
-                gap_mm,
-            } => {
-                let Some(asset_id) = assets_by_letter.get(&initial_letter) else {
-                    return false;
-                };
-                let Some(pa) = prepared_assets.get(asset_id) else {
-                    return false;
-                };
-                (
-                    format!(
-                        "image(\"{}\", height: 100%)",
-                        escape_typst_string(&pa.vpath)
-                    ),
-                    (*lines).clamp(2, 5),
-                    *gap_mm,
-                )
-            }
-        }
-    };
-
-    // Scale drop-cap lines down gently on very short opening paragraphs so they wrap cleanly.
-    let eff_lines = if tokens.len() < 12 {
-        lines.min(2)
-    } else {
-        lines
-    };
-
-    let _ = write!(
-        out,
-        "#quire-dropcap({cap_expr}, lines: {eff_lines}, gap: {gap_mm:.2}mm, ("
-    );
-    for (plain_tok, markup_tok) in &tokens {
-        let _ = write!(
-            out,
-            "(\"{}\", [{}]), ",
-            escape_typst_string(plain_tok),
-            markup_tok
-        );
-    }
-    out.push_str("))\n\n");
-    true
-}
-
-/// Extracts the leading alphabetic drop-cap letter and preserves inline emphasis/strong
-/// formatting across every remaining word token as `(plain_for_measure, typst_markup)`.
-fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<(String, String)>)> {
-    let mut initial: Option<char> = None;
-    let mut aborted = false;
-    let mut tokens: Vec<(String, String)> = Vec::new();
-    let mut cur_plain = String::new();
-    let mut cur_markup = String::new();
-
-    fn flush(cur_plain: &mut String, cur_markup: &mut String, tokens: &mut Vec<(String, String)>) {
-        if !cur_plain.is_empty() || !cur_markup.is_empty() {
-            tokens.push((std::mem::take(cur_plain), std::mem::take(cur_markup)));
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn walk(
-        inlines: &[Inline],
-        em: bool,
-        strong: bool,
-        initial: &mut Option<char>,
-        aborted: &mut bool,
-        cur_plain: &mut String,
-        cur_markup: &mut String,
-        tokens: &mut Vec<(String, String)>,
-    ) {
-        for inline in inlines {
-            if *aborted {
-                return;
-            }
-            match inline {
-                Inline::Text(s) => {
-                    let mut chars = s.chars().peekable();
-                    if initial.is_none() {
-                        while chars.peek().is_some_and(|c| c.is_whitespace()) {
-                            chars.next();
-                        }
-                        if let Some(first) = chars.next() {
-                            if first.is_alphabetic() {
-                                *initial = Some(first.to_ascii_uppercase());
-                                while chars.peek().is_some_and(|c| c.is_whitespace()) {
-                                    chars.next();
-                                }
-                            } else {
-                                *aborted = true;
-                                return;
-                            }
-                        }
-                    }
-                    let mut seg = String::new();
-                    let push_seg =
-                        |seg: &mut String, cur_plain: &mut String, cur_markup: &mut String| {
-                            if seg.is_empty() {
-                                return;
-                            }
-                            cur_plain.push_str(seg);
-                            let esc = escape_typst_markup(seg);
-                            match (em, strong) {
-                                (true, true) => {
-                                    cur_markup.push_str("#strong[#emph[");
-                                    cur_markup.push_str(&esc);
-                                    cur_markup.push_str("]]");
-                                }
-                                (true, false) => {
-                                    cur_markup.push_str("#emph[");
-                                    cur_markup.push_str(&esc);
-                                    cur_markup.push(']');
-                                }
-                                (false, true) => {
-                                    cur_markup.push_str("#strong[");
-                                    cur_markup.push_str(&esc);
-                                    cur_markup.push(']');
-                                }
-                                (false, false) => cur_markup.push_str(&esc),
-                            }
-                            seg.clear();
-                        };
-
-                    for ch in chars {
-                        if ch.is_whitespace() {
-                            push_seg(&mut seg, cur_plain, cur_markup);
-                            flush(cur_plain, cur_markup, tokens);
-                        } else {
-                            seg.push(ch);
-                        }
-                    }
-                    push_seg(&mut seg, cur_plain, cur_markup);
-                }
-                Inline::Superscript(s) => {
-                    if initial.is_none() {
-                        *aborted = true;
-                        return;
-                    }
-                    cur_plain.push_str(s);
-                    cur_markup.push_str("#super[");
-                    cur_markup.push_str(&escape_typst_markup(s));
-                    cur_markup.push(']');
-                }
-                Inline::Subscript(s) => {
-                    if initial.is_none() {
-                        *aborted = true;
-                        return;
-                    }
-                    cur_plain.push_str(s);
-                    cur_markup.push_str("#sub[");
-                    cur_markup.push_str(&escape_typst_markup(s));
-                    cur_markup.push(']');
-                }
-                Inline::Ruby { base, annotation } => {
-                    if initial.is_none() {
-                        *aborted = true;
-                        return;
-                    }
-                    cur_plain.push_str(base);
-                    cur_markup.push_str("#quire-ruby[");
-                    cur_markup.push_str(&escape_typst_markup_no_wrap(base));
-                    cur_markup.push_str("][");
-                    cur_markup.push_str(&escape_typst_markup_no_wrap(annotation));
-                    cur_markup.push(']');
-                }
-                Inline::Footnote(children) => {
-                    if initial.is_none() {
-                        *aborted = true;
-                        return;
-                    }
-                    let mut fn_buf = String::new();
-                    emit_inlines(&mut fn_buf, children);
-                    cur_markup.push_str("#footnote[");
-                    cur_markup.push_str(&fn_buf);
-                    cur_markup.push(']');
-                }
-                Inline::Emphasis(children) => {
-                    walk(
-                        children, true, strong, initial, aborted, cur_plain, cur_markup, tokens,
-                    );
-                }
-                Inline::Strong(children) => {
-                    walk(
-                        children, em, true, initial, aborted, cur_plain, cur_markup, tokens,
-                    );
-                }
-                Inline::LineBreak => {
-                    if initial.is_none() {
-                        *aborted = true;
-                        return;
-                    }
-                    flush(cur_plain, cur_markup, tokens);
-                }
-            }
-        }
-    }
-
-    walk(
-        inlines,
-        false,
-        false,
-        &mut initial,
-        &mut aborted,
-        &mut cur_plain,
-        &mut cur_markup,
-        &mut tokens,
-    );
-    if aborted {
-        return None;
-    }
-    flush(&mut cur_plain, &mut cur_markup, &mut tokens);
-    initial.map(|ch| (ch, tokens))
-}
-
 fn typst_align_keyword(align: TextAlign) -> &'static str {
     match align {
         TextAlign::Left => "left",
@@ -1870,326 +1407,4 @@ fn emit_scene_break(
             escape_typst_markup(&layout.scene_break_glyph)
         );
     }
-}
-
-/// Collapsible prose whitespace (ASCII space/tab/newlines/VT/FF and Unicode line/paragraph
-/// separators). Intentional typographic spaces such as NBSP (`\u{00A0}`), NNBSP (`\u{202F}`),
-/// em/en/thin spaces, and CJK ideographic space (`\u{3000}`) are preserved verbatim.
-fn is_collapsible_ws(ch: char) -> bool {
-    matches!(
-        ch,
-        ' ' | '\t' | '\n' | '\r' | '\x0B' | '\x0C' | '\u{0085}' | '\u{2028}' | '\u{2029}'
-    )
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum WsState {
-    /// Start of block/container or immediately after `#linebreak()`: drop collapsible whitespace.
-    AtStart,
-    /// Immediately after visible content: collapsible whitespace transitions to `PendingSpace`.
-    AfterContent,
-    /// Collapsible whitespace seen after content; flush one `' '` before the next visible non-break
-    /// item, or drop if the container ends or `#linebreak()` occurs.
-    PendingSpace,
-    /// One `' '` was just flushed right before opening an inline wrapper (`#emph[`/`#strong[`):
-    /// any leading collapsible whitespace inside the wrapper is dropped so spaces never double.
-    JustEmittedSpace,
-}
-
-struct InlineEmitState {
-    run_len: usize,
-    ws: WsState,
-}
-
-impl InlineEmitState {
-    fn new() -> Self {
-        Self {
-            run_len: 0,
-            ws: WsState::AtStart,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum InlineLeadKind {
-    Empty,
-    WhitespaceOnly,
-    LineBreak,
-    Visible,
-}
-
-fn classify_inlines_lead(inlines: &[Inline]) -> InlineLeadKind {
-    let mut saw_ws = false;
-    for inline in inlines {
-        let kind = match inline {
-            Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
-                if s.chars().any(|c| !is_collapsible_ws(c)) {
-                    InlineLeadKind::Visible
-                } else if !s.is_empty() {
-                    InlineLeadKind::WhitespaceOnly
-                } else {
-                    InlineLeadKind::Empty
-                }
-            }
-            Inline::Ruby { .. } | Inline::Footnote(_) => InlineLeadKind::Visible,
-            Inline::LineBreak => InlineLeadKind::LineBreak,
-            Inline::Emphasis(children) | Inline::Strong(children) => {
-                classify_inlines_lead(children)
-            }
-        };
-        match kind {
-            InlineLeadKind::Empty => {}
-            InlineLeadKind::WhitespaceOnly => saw_ws = true,
-            InlineLeadKind::LineBreak => return InlineLeadKind::LineBreak,
-            InlineLeadKind::Visible => return InlineLeadKind::Visible,
-        }
-    }
-    if saw_ws {
-        InlineLeadKind::WhitespaceOnly
-    } else {
-        InlineLeadKind::Empty
-    }
-}
-
-fn emit_inlines(out: &mut String, inlines: &[Inline]) {
-    let mut state = InlineEmitState::new();
-    emit_inlines_with_state(out, inlines, &mut state);
-}
-
-/// Emits Typst inline markup using string literals (`#"..."`) while normalizing collapsible
-/// whitespace across inline boundaries and inserting `\u{200B}` soft break opportunities inside
-/// overly-long whitespace-free runs (e.g. URLs or adjacent unspaced `<em>` tokens).
-fn emit_inlines_with_state(out: &mut String, inlines: &[Inline], state: &mut InlineEmitState) {
-    for inline in inlines {
-        match inline {
-            Inline::Text(s) => emit_typst_string_literal(out, s, state, true),
-            Inline::Emphasis(children) => match classify_inlines_lead(children) {
-                InlineLeadKind::Empty => {}
-                InlineLeadKind::WhitespaceOnly => {
-                    if state.ws == WsState::AfterContent {
-                        state.ws = WsState::PendingSpace;
-                        state.run_len = 0;
-                    }
-                }
-                InlineLeadKind::LineBreak => {
-                    out.push_str("#emph[");
-                    emit_inlines_with_state(out, children, state);
-                    out.push(']');
-                }
-                InlineLeadKind::Visible => {
-                    if state.ws == WsState::PendingSpace {
-                        out.push(' ');
-                        state.ws = WsState::JustEmittedSpace;
-                        state.run_len = 0;
-                    } else if state.run_len >= 16 {
-                        out.push('\u{200B}');
-                        state.run_len = 0;
-                    }
-                    out.push_str("#emph[");
-                    emit_inlines_with_state(out, children, state);
-                    out.push(']');
-                }
-            },
-            Inline::Strong(children) => match classify_inlines_lead(children) {
-                InlineLeadKind::Empty => {}
-                InlineLeadKind::WhitespaceOnly => {
-                    if state.ws == WsState::AfterContent {
-                        state.ws = WsState::PendingSpace;
-                        state.run_len = 0;
-                    }
-                }
-                InlineLeadKind::LineBreak => {
-                    out.push_str("#strong[");
-                    emit_inlines_with_state(out, children, state);
-                    out.push(']');
-                }
-                InlineLeadKind::Visible => {
-                    if state.ws == WsState::PendingSpace {
-                        out.push(' ');
-                        state.ws = WsState::JustEmittedSpace;
-                        state.run_len = 0;
-                    } else if state.run_len >= 16 {
-                        out.push('\u{200B}');
-                        state.run_len = 0;
-                    }
-                    out.push_str("#strong[");
-                    emit_inlines_with_state(out, children, state);
-                    out.push(']');
-                }
-            },
-            Inline::Superscript(s) => {
-                if !s.chars().any(|c| !is_collapsible_ws(c)) {
-                    if !s.is_empty() && state.ws == WsState::AfterContent {
-                        state.ws = WsState::PendingSpace;
-                        state.run_len = 0;
-                    }
-                    continue;
-                }
-                if state.ws == WsState::PendingSpace {
-                    out.push(' ');
-                    state.ws = WsState::JustEmittedSpace;
-                    state.run_len = 0;
-                }
-                out.push_str("#super[");
-                emit_typst_string_literal(out, s, state, true);
-                out.push(']');
-            }
-            Inline::Subscript(s) => {
-                if !s.chars().any(|c| !is_collapsible_ws(c)) {
-                    if !s.is_empty() && state.ws == WsState::AfterContent {
-                        state.ws = WsState::PendingSpace;
-                        state.run_len = 0;
-                    }
-                    continue;
-                }
-                if state.ws == WsState::PendingSpace {
-                    out.push(' ');
-                    state.ws = WsState::JustEmittedSpace;
-                    state.run_len = 0;
-                }
-                out.push_str("#sub[");
-                emit_typst_string_literal(out, s, state, true);
-                out.push(']');
-            }
-            Inline::Ruby { base, annotation } => {
-                if state.ws == WsState::PendingSpace {
-                    out.push(' ');
-                }
-                out.push_str("#quire-ruby[");
-                out.push_str(&escape_typst_markup_no_wrap(base));
-                out.push_str("][");
-                out.push_str(&escape_typst_markup_no_wrap(annotation));
-                out.push(']');
-                state.ws = WsState::AfterContent;
-                state.run_len = 0;
-            }
-            Inline::Footnote(children) => {
-                if state.ws == WsState::PendingSpace {
-                    out.push(' ');
-                }
-                out.push_str("#footnote[");
-                let mut fn_state = InlineEmitState::new();
-                emit_inlines_with_state(out, children, &mut fn_state);
-                out.push(']');
-                state.ws = WsState::AfterContent;
-                state.run_len = 0;
-            }
-            Inline::LineBreak => {
-                out.push_str("#linebreak()");
-                state.ws = WsState::AtStart;
-                state.run_len = 0;
-            }
-        }
-    }
-}
-
-/// Returns `true` for scripts with native UAX#14 or dictionary line-breaking in Typst
-/// (CJK ideographs/kana, Thai, Lao, Khmer, Myanmar) where injecting `\u{200B}` would
-/// disrupt kinsoku rules or split words mid-syllable.
-fn is_script_self_breaking(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x0E00..=0x0E7F // Thai
-            | 0x0E80..=0x0EFF // Lao
-            | 0x1000..=0x109F // Myanmar
-            | 0x1780..=0x17FF // Khmer
-            | 0x2E80..=0x9FFF // CJK Radicals, Symbols, Hiragana, Katakana, Ideographs
-            | 0xF900..=0xFAFF // CJK Compatibility Ideographs
-            | 0xFE30..=0xFE4F // CJK Compatibility Forms
-            | 0xFF00..=0xFFEF // Fullwidth & Halfwidth Forms
-            | 0x20000..=0x2FA1F // CJK Extensions
-    )
-}
-
-/// Emits `s` as a Typst string literal (`#"..."`) in content mode while collapsing ASCII/line-break
-/// whitespace runs (matching Typst's markup-mode whitespace behavior without invoking markup-mode
-/// syntax parsing for numbered lists, headings, or smart quotes).
-fn emit_typst_string_literal(
-    out: &mut String,
-    s: &str,
-    state: &mut InlineEmitState,
-    soft_wrap: bool,
-) {
-    let mut literal = String::new();
-    let mut leading_space = false;
-
-    for ch in s.chars() {
-        if is_collapsible_ws(ch) {
-            state.run_len = 0;
-            if state.ws == WsState::AfterContent {
-                state.ws = WsState::PendingSpace;
-            }
-            continue;
-        }
-
-        if state.ws == WsState::PendingSpace {
-            if literal.is_empty() {
-                leading_space = true;
-            } else {
-                literal.push(' ');
-            }
-            state.run_len = 0;
-        }
-        state.ws = WsState::AfterContent;
-
-        match ch {
-            '\\' => literal.push_str("\\\\"),
-            '"' => literal.push_str("\\\""),
-            _ => literal.push(ch),
-        }
-
-        if soft_wrap {
-            if ch.is_whitespace() || is_script_self_breaking(ch) {
-                state.run_len = 0;
-                continue;
-            }
-            state.run_len += 1;
-            let is_break_punct = matches!(
-                ch,
-                '/' | '-' | '_' | '.' | ',' | ';' | ':' | '?' | '&' | '=' | ']' | ')' | '—' | '…'
-            );
-            if (state.run_len >= 24 && is_break_punct) || state.run_len >= 36 {
-                literal.push('\u{200B}');
-                state.run_len = 0;
-            }
-        }
-    }
-
-    if !literal.is_empty() {
-        if leading_space {
-            out.push(' ');
-        }
-        out.push_str("#\"");
-        out.push_str(&literal);
-        out.push_str("\";");
-    }
-}
-
-/// Emits `s` as a Typst string literal (`#"..."`) in content mode without soft-wrap breaks.
-fn escape_typst_markup_no_wrap(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 6);
-    let mut state = InlineEmitState::new();
-    emit_typst_string_literal(&mut out, s, &mut state, false);
-    out
-}
-
-pub(super) fn escape_typst_markup(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 8);
-    let mut state = InlineEmitState::new();
-    emit_typst_string_literal(&mut out, s, &mut state, true);
-    out
-}
-
-pub(super) fn escape_typst_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 8);
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => {}
-            _ => out.push(ch),
-        }
-    }
-    out
 }

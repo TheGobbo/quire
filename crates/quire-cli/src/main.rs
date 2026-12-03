@@ -23,7 +23,7 @@ use quire_core::impose::{
 };
 use quire_core::model::{
     AssetStore, ChapterStart, DEFAULT_PAPER_CALIPER_MM, DropCapStyle, LayoutSpec, NodeKind,
-    PhysicalBook, QUIRE_VERSION, TocConfig,
+    PhysicalBook, QUIRE_VERSION, TocConfig, format_f64_compact,
 };
 use quire_core::typeset::{FontRegistry, compile_book};
 use quire_import_epub::EpubImporter;
@@ -499,7 +499,7 @@ fn run_stress(args: &[String]) -> Result<(), String> {
     }
 
     let epub_path = epub_path.ok_or("missing EPUB path")?;
-    println!("Quire v{QUIRE_VERSION} — Stress Runner");
+    println!("Quire v{QUIRE_VERSION} - Stress Runner");
     println!("Input: {}", epub_path.display());
 
     let t_read = Instant::now();
@@ -616,6 +616,8 @@ fn run_stress(args: &[String]) -> Result<(), String> {
         ..ImpositionSpec::default()
     };
     imp_spec.validate()?;
+    let trim_label = mm_size_label(layout.trim_width_mm, layout.trim_height_mm);
+    let sheet_label = mm_size_label(imp_spec.sheet_width_mm, imp_spec.sheet_height_mm);
 
     let book = PhysicalBook {
         id: 1,
@@ -638,11 +640,11 @@ fn run_stress(args: &[String]) -> Result<(), String> {
     println!("\n=== 2. Typst Compile & Diagnostics ===");
     println!("  Compile + PDF export: {:.1} ms", compile_ms);
     println!(
-        "  Pages / Spine:        {} A5 pages (~{:.1} mm spine), blank versos: {:?}",
+        "  Pages / Spine:        {} pages at {trim_label} trim (~{:.1} mm spine), blank versos: {:?}",
         d.total_pages, d.estimated_spine_mm, d.blank_verso_pages
     );
     println!(
-        "  Signature plan:       {} sigs ({:?} sheets/sig) = {} A4 sheets ({} blanks)",
+        "  Signature plan:       {} sigs ({:?} sheets/sig) = {} sheets of {sheet_label} ({} blanks)",
         d.signature_plan.sheets_per_sig.len(),
         d.signature_plan.sheets_per_sig,
         d.signature_plan.total_sheets,
@@ -662,7 +664,7 @@ fn run_stress(args: &[String]) -> Result<(), String> {
 
     println!("\n=== 3. Pure-Rust Vector Imposition ===");
     println!(
-        "  Impose time:          {:.1} ms ({} A4 sides, {:.1} KiB)",
+        "  Impose time:          {:.1} ms ({} sides of {sheet_label}, {:.1} KiB)",
         impose_ms,
         imposed.output_pdf_pages,
         imposed.pdf_bytes.len() as f64 / 1024.0
@@ -683,6 +685,15 @@ fn run_stress(args: &[String]) -> Result<(), String> {
             .map_err(|e| format!("write diagnostics: {e}"))?;
     }
     Ok(())
+}
+
+/// Formats a page or sheet size for CLI output, such as `148 x 210 mm`.
+fn mm_size_label(width_mm: f64, height_mm: f64) -> String {
+    format!(
+        "{} x {} mm",
+        format_f64_compact(width_mm),
+        format_f64_compact(height_mm)
+    )
 }
 
 fn make_demo_woodcut_svg(letter: char) -> String {
@@ -709,7 +720,7 @@ fn read_peak_rss_mib() -> Option<f64> {
 
 fn print_usage() {
     println!(
-        "Quire {QUIRE_VERSION} — Local-First Craft Bookbinding Engine
+        "Quire {QUIRE_VERSION} - Local-First Craft Bookbinding Engine
 
 Usage:
   quire                                            Launch local Studio UI + MCP server and open browser

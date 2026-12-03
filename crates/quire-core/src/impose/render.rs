@@ -36,7 +36,7 @@ struct FormPage {
     height_pt: f64,
 }
 
-/// Pure-Rust vector PDF imposer supporting Folio (2-up), Quarto (4-up), and Octavo (8-up).
+/// Pure-Rust vector PDF imposer supporting Folio (2-up), Quarto (4-up), Octavo (8-up), and Sextodecimo (16-up).
 ///
 /// Converts source pages into Form XObjects *in place* inside the loaded `lopdf::Document`
 /// so fonts, images, and color spaces remain single shared PDF objects with minimal RAM overhead.

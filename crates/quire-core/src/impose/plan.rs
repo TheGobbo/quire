@@ -1,26 +1,15 @@
 use crate::model::{
     BlankPlacement, ImpositionSpec, MAX_FLYLEAVES, MAX_PAGE_RANGE_PAGES, MAX_SHEETS_PER_SIGNATURE,
-    SignaturePlan, validate_page_range_syntax,
+    SignaturePlan, parse_page_range_segments,
 };
 
 /// Parses a 1-based page range string into ordered 0-based page indices validated against `total_pages`.
 pub fn parse_page_range(raw: &str, total_pages: usize) -> Result<Vec<usize>, String> {
-    validate_page_range_syntax(raw)?;
+    let segments = parse_page_range_segments(raw)?;
     let mut out = Vec::new();
-    for part in raw.trim().split(',') {
-        let tok = part.trim();
-        let (start, end) = if let Some((start_s, end_s)) = tok.split_once('-') {
-            let s: usize = start_s.trim().parse().unwrap();
-            let e: usize = if end_s.trim().is_empty() {
-                total_pages
-            } else {
-                end_s.trim().parse().unwrap()
-            };
-            (s, e)
-        } else {
-            let s: usize = tok.parse().unwrap();
-            (s, s)
-        };
+    for seg in segments {
+        let start = seg.start;
+        let end = seg.end.unwrap_or(total_pages);
         if start > total_pages || end > total_pages {
             return Err(format!(
                 "page_range '{raw}' references page(s) past the document's {total_pages} page(s)"
@@ -142,7 +131,7 @@ pub fn imposition_plan_warnings(total_pages: usize, spec: &ImpositionSpec) -> Ve
     warnings
 }
 
-/// Computes folio signature layout with optional even balancing to avoid 1-sheet stub signatures.
+/// Computes default Folio (2-up) signature layout with optional even balancing to avoid 1-sheet stub signatures; use `plan_signatures_for_spec` for Quarto, Octavo, or Sextodecimo.
 pub fn plan_signatures(logical_pages: usize, target_sheets: usize, balance: bool) -> SignaturePlan {
     let spec = ImpositionSpec {
         sheets_per_signature: target_sheets,

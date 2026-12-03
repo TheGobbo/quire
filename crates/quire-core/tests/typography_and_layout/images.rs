@@ -1,0 +1,1056 @@
+use std::collections::BTreeMap;
+
+use quire_core::images::{
+    DpiSeverity, effective_inline_box_mm, effective_inline_width_mm, inspect_image,
+    prepare_image_for_print,
+};
+use quire_core::impose::ImpositionSpec;
+use quire_core::model::{
+    Asset, AssetId, AssetStore, Block, DEFAULT_PAPER_CALIPER_MM, ImagePlacement, ImageSpec,
+    ImageSpecPatch, Inline, LayoutSpec, LiteraryNode, NodeId, NodeKind, PhysicalBook, TocConfig,
+    Work, WorkMetadata,
+};
+use quire_core::session::TypographyPatch;
+use quire_core::typeset::{compile_document_with_library, new_library};
+
+use crate::common;
+
+#[test]
+fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let library = new_library();
+
+    let small_logo_png = common::make_png(75, 75);
+    let plate_png = common::make_png(1200, 1600);
+    let mut assets = AssetStore::default();
+    assets.insert("logo", "image/png", small_logo_png.clone());
+    assets.insert("plate", "image/png", plate_png);
+
+    // Natural-size DPI cap prevents a 75px inline icon from blowing up to 19 DPI.
+    let layout = LayoutSpec::default();
+    let body_w_mm = layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm;
+    let default_spec = ImageSpec::default();
+    assert!(default_spec.cap_to_natural_size);
+    let capped_w_mm = effective_inline_width_mm(Some(75), body_w_mm, &default_spec);
+    assert!(
+        capped_w_mm <= 13.5,
+        "75px logo at >=150 DPI must cap around ~12.7 mm, got {capped_w_mm:.2} mm"
+    );
+
+    // Partial patch merge: setting grayscale=true preserves existing width_percent, and
+    // setting width_percent leaves cap_to_natural_size alone.
+    let mut merged = ImageSpec::default();
+    merged.apply_patch(ImageSpecPatch {
+        grayscale: Some(true),
+        contrast: Some(1.2),
+        ..Default::default()
+    });
+    assert!(merged.grayscale);
+    assert!(merged.cap_to_natural_size);
+    merged.apply_patch(ImageSpecPatch {
+        width_percent: Some(85.0),
+        ..Default::default()
+    });
+    assert!(merged.cap_to_natural_size);
+
+    let logo_asset = Asset {
+        mime: "image/png".into(),
+        bytes: small_logo_png,
+    };
+    let diag = inspect_image(&AssetId("logo".into()), &logo_asset, &merged, &layout);
+    assert_eq!(diag.effective_dpi, Some(150.0));
+    assert_eq!(diag.severity, DpiSeverity::Low);
+    merged.apply_patch(ImageSpecPatch {
+        cap_to_natural_size: Some(false),
+        ..Default::default()
+    });
+    let diag = inspect_image(&AssetId("logo".into()), &logo_asset, &merged, &layout);
+    assert_eq!(diag.severity, DpiSeverity::Critical);
+    let (mime, gray_bytes) = prepare_image_for_print(&logo_asset, &merged);
+    assert_eq!(mime, "image/png");
+    assert_eq!(
+        image::load_from_memory(&gray_bytes).unwrap().color(),
+        image::ColorType::L8
+    );
+
+    // Transparent RGBA PNG converted to grayscale MUST composite over white paper (255), NOT black (0).
+    let rgba_asset = Asset {
+        mime: "image/png".into(),
+        bytes: common::make_rgba_png(16, 16),
+    };
+    let (_, rgba_gray_bytes) = prepare_image_for_print(
+        &rgba_asset,
+        &ImageSpec {
+            grayscale: true,
+            ..Default::default()
+        },
+    );
+    let rgba_gray = image::load_from_memory(&rgba_gray_bytes)
+        .unwrap()
+        .to_luma8();
+    assert_eq!(
+        rgba_gray.get_pixel(0, 0).0[0],
+        255,
+        "transparent corner must composite onto white paper, not black toner"
+    );
+    assert!(rgba_gray.get_pixel(8, 8).0[0] < 40);
+
+    // 1-channel grayscale image adjusted with contrast-only keeps compact ColorType::L8.
+    let gray_asset = Asset {
+        mime: "image/png".into(),
+        bytes: common::make_gray_png(32, 32),
+    };
+    let (_, levels_bytes) = prepare_image_for_print(
+        &gray_asset,
+        &ImageSpec {
+            grayscale: false,
+            contrast: 1.25,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        image::load_from_memory(&levels_bytes).unwrap().color(),
+        image::ColorType::L8
+    );
+
+    // Exact 150.0 DPI image (natural-size capped) must classify as Low, never Critical ("150 DPI < 150").
+    let exact_150_asset = Asset {
+        mime: "image/png".into(),
+        bytes: common::make_png(450, 300),
+    };
+    let exact_diag = inspect_image(
+        &AssetId("exact150".into()),
+        &exact_150_asset,
+        &ImageSpec::default(),
+        &layout,
+    );
+    assert_eq!(exact_diag.effective_dpi, Some(150.0));
+    assert_eq!(exact_diag.severity, DpiSeverity::Low);
+    let exact_note = exact_diag.note.as_deref().unwrap_or_default();
+    assert!(
+        exact_note.contains("200+ DPI recommended") && !exact_note.contains("300 DPI"),
+        "DPI note must match classify_dpi's 200 DPI threshold: {exact_note}"
+    );
+
+    // Tall portrait inline image height must cap well within body height so it cannot overlap folios.
+    let body_h_mm = layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm;
+    let (_, tall_h_mm) = effective_inline_box_mm(
+        Some(800),
+        Some(3200),
+        body_w_mm,
+        body_h_mm,
+        &ImageSpec {
+            cap_to_natural_size: false,
+            width_percent: 100.0,
+            ..Default::default()
+        },
+        true,
+    );
+    assert!(
+        tall_h_mm.unwrap() <= body_h_mm * 0.75,
+        "tall portrait inline image must stay capped safely above bottom folio"
+    );
+
+    // FullPagePlate suppresses running header & folio; caption avoids duplicate "Figure 1:" prefix;
+    // requesting grayscale on a vector SVG emits an explicit warning.
+    assets.insert(
+        "diagram-svg",
+        "image/svg+xml",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="red"/></svg>"#
+            .to_vec(),
+    );
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Illustrated Work".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1: Plates".into(),
+            blocks: vec![
+                Block::Image {
+                    asset_id: AssetId("logo".into()),
+                    alt: "Publisher mark".into(),
+                    caption: Some("Fig. 1. Publisher Emblem".into()),
+                },
+                Block::Image {
+                    asset_id: AssetId("diagram-svg".into()),
+                    alt: "SVG Diagram".into(),
+                    caption: None,
+                },
+                Block::paragraph(vec![Inline::Text("Introductory note.".into())]),
+                Block::Image {
+                    asset_id: AssetId("plate".into()),
+                    alt: "Full Plate".into(),
+                    caption: None,
+                },
+            ],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+    let mut overrides = BTreeMap::new();
+    overrides.insert(
+        AssetId("plate".into()),
+        ImageSpec {
+            placement: ImagePlacement::FullPagePlate,
+            ..Default::default()
+        },
+    );
+    overrides.insert(
+        AssetId("diagram-svg".into()),
+        ImageSpec {
+            grayscale: true,
+            ..Default::default()
+        },
+    );
+    let book = PhysicalBook {
+        id: 1,
+        title: work.metadata.title.clone(),
+        subtitle: None,
+        author_line: None,
+        node_ids: vec![NodeId(1)],
+        toc: TocConfig {
+            enabled: false,
+            ..Default::default()
+        },
+        layout: LayoutSpec {
+            include_title_page: false,
+            running_headers: true,
+            ..LayoutSpec::default()
+        },
+        imposition: ImpositionSpec::default(),
+        paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
+    };
+    let (doc, diag, _) = compile_document_with_library(
+        &work,
+        &book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &overrides,
+        &ImpositionSpec::default(),
+    )
+    .expect("compile illustrated book");
+    assert!(
+        diag.warnings
+            .iter()
+            .any(|w| w.contains("diagram-svg") && w.contains("ignores grayscale")),
+        "expected SVG grayscale warning, got {:?}",
+        diag.warnings
+    );
+
+    let p1_text: String = common::extract_frame_lines(&doc.pages()[0].frame, 0.0, 700.0)
+        .into_iter()
+        .map(|l| l.text)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(p1_text.contains("Fig. 1. Publisher Emblem"));
+    assert!(
+        !p1_text.contains("Figure 1:"),
+        "must not prepend conflicting Typst 'Figure 1:' prefix: {p1_text}"
+    );
+
+    // FullPagePlate lives on the final page and must have ZERO running header / page number text!
+    let plate_page = doc.pages().last().unwrap();
+    let plate_text = common::extract_frame_lines(&plate_page.frame, 0.0, 700.0);
+    assert!(
+        plate_text.is_empty(),
+        "FullPagePlate must suppress headers and folios; found text: {plate_text:?}"
+    );
+}
+
+/// Keep-with-next on an inline illustration: the session accepts the image index, the image block
+/// is emitted `sticky: true` (also when the flag sits on a caption paragraph the image absorbs),
+/// a full-page plate ignores it, and in the laid-out book a sticky image moves to the next page
+/// with the paragraph that follows it instead of being stranded at the foot of the page.
+#[test]
+fn image_keep_with_next_is_sticky_and_moves_with_following_paragraph() {
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let library = new_library();
+
+    // `filler` one-line paragraphs push the image down the page in steps of one line; the
+    // paragraph after the image is a single unbreakable line, so at some offset it no longer
+    // fits beneath the image.
+    let build_work = |filler: usize, caption_as_paragraph: bool| -> Work {
+        let mut assets = AssetStore::default();
+        assets.insert("fig", "image/png", common::make_png(1200, 900));
+        let mut blocks: Vec<Block> = (0..filler)
+            .map(|i| Block::paragraph(vec![Inline::Text(format!("Filler line {i}."))]))
+            .collect();
+        if caption_as_paragraph {
+            blocks.push(Block::Image {
+                asset_id: AssetId("fig".into()),
+                alt: "Figure".into(),
+                caption: None,
+            });
+            blocks.push(Block::paragraph(vec![Inline::Text(
+                "Fig. 7. The sewing frame.".into(),
+            )]));
+        } else {
+            blocks.push(Block::Image {
+                asset_id: AssetId("fig".into()),
+                alt: "Figure".into(),
+                caption: Some("Fig. 7. The sewing frame.".into()),
+            });
+        }
+        blocks.push(Block::paragraph(vec![Inline::Text("Aftermark.".into())]));
+        Work {
+            metadata: WorkMetadata {
+                title: "Sticky Figures".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks,
+                children: Vec::new(),
+            }],
+            assets,
+            ..Default::default()
+        }
+    };
+
+    // Pages (0-based) holding the caption line and the following paragraph.
+    let placement = |work: &Work, kwn: Option<Vec<usize>>| -> (usize, usize) {
+        let mut layout = LayoutSpec {
+            include_title_page: false,
+            ..LayoutSpec::default()
+        };
+        if let Some(idx) = kwn {
+            layout
+                .keep_with_next_blocks
+                .insert(NodeId(1), idx.into_iter().collect());
+        }
+        let book = PhysicalBook {
+            id: 1,
+            title: work.metadata.title.clone(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(1)],
+            toc: TocConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            layout,
+            imposition: ImpositionSpec::default(),
+            paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
+        };
+        let (doc, _, _) = compile_document_with_library(
+            work,
+            &book,
+            &fonts,
+            &library,
+            &AssetStore::default(),
+            &BTreeMap::new(),
+            &ImpositionSpec::default(),
+        )
+        .expect("compile illustrated chapter");
+        let page_of = |needle: &str| {
+            doc.pages()
+                .iter()
+                .position(|p| {
+                    common::extract_frame_lines(&p.frame, 0.0, 10_000.0)
+                        .iter()
+                        .any(|l| l.text.contains(needle))
+                })
+                .unwrap_or_else(|| panic!("{needle} not laid out"))
+        };
+        (page_of("sewing frame"), page_of("Aftermark"))
+    };
+
+    for caption_as_paragraph in [false, true] {
+        // Find an offset where, without the flag, the image ends a page and the next paragraph
+        // starts the following one.
+        let filler = (1..80)
+            .find(|&n| {
+                let (img, next) = placement(&build_work(n, caption_as_paragraph), None);
+                img != next
+            })
+            .expect("some filler count strands the image at a page foot");
+        let work = build_work(filler, caption_as_paragraph);
+        // The image is block `filler`; a flag on the caption paragraph it absorbs still counts.
+        let flagged = vec![filler + usize::from(caption_as_paragraph)];
+        let (img_page, next_page) = placement(&work, Some(flagged.clone()));
+        assert_eq!(
+            img_page, next_page,
+            "keep-with-next image (flag at {flagged:?}, caption paragraph: {caption_as_paragraph}) must share a page with the next paragraph"
+        );
+    }
+
+    // Session validation accepts an image index; the emitted source marks only the flagged image.
+    let mut session = common::make_session(build_work(2, true), true).unwrap();
+    let mut kwn = BTreeMap::new();
+    kwn.insert(NodeId(1), Some(vec![2]));
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                keep_with_next_blocks: kwn,
+                ..Default::default()
+            },
+        )
+        .expect("keep_with_next accepts an image block");
+    let proj = session.project().unwrap();
+    let vol = proj.volume(1).unwrap();
+    let nodes: Vec<&LiteraryNode> = vec![proj.work().unwrap().find_node(NodeId(1)).unwrap()];
+    let mut prepared = std::collections::HashMap::new();
+    prepared.insert(
+        AssetId("fig".into()),
+        quire_core::typeset::PreparedAsset {
+            vpath: "/assets/fig.png".into(),
+            width_px: Some(1200),
+            height_px: Some(900),
+            intrinsic_size: Some((1200.0, 900.0)),
+        },
+    );
+    let src = quire_core::typeset::generate_typst_source(
+        proj.work().unwrap(),
+        vol,
+        &nodes,
+        &prepared,
+        &BTreeMap::new(),
+    );
+    assert!(
+        src.contains("#block(breakable: false, sticky: true, width: 100%, above: 3mm, below: 3mm)[#align(center)[\n  #box(height: auto)[#image(\"/assets/fig.png\""),
+        "inline image with keep_with_next must emit sticky: true:\n{src}"
+    );
+
+    // The same flag on a full-page plate is ignored: the plate sits between its own page breaks.
+    let mut plate_overrides = BTreeMap::new();
+    plate_overrides.insert(
+        AssetId("fig".into()),
+        ImageSpec {
+            placement: ImagePlacement::FullPagePlate,
+            ..Default::default()
+        },
+    );
+    let plate_src = quire_core::typeset::generate_typst_source(
+        proj.work().unwrap(),
+        vol,
+        &nodes,
+        &prepared,
+        &plate_overrides,
+    );
+    assert!(
+        plate_src.contains("<quire-plate>")
+            && !plate_src.contains("#block(breakable: false, sticky: true"),
+        "full-page plate must not be emitted sticky:\n{plate_src}"
+    );
+}
+
+/// `caption_override`: `None` prints the source caption, a blank string hides it, any other text
+/// replaces it. A paired "Fig. N" paragraph never prints next to the caption that replaced it.
+#[test]
+fn caption_override_replaces_or_hides_the_paired_source_caption() {
+    let fig = AssetId("fig".into());
+    let mut assets = AssetStore::default();
+    assets.insert("fig", "image/png", common::make_png(600, 400));
+    let work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Ch 1".into(),
+            blocks: vec![
+                Block::Image {
+                    asset_id: fig.clone(),
+                    alt: "Plough".into(),
+                    caption: None,
+                },
+                Block::paragraph(vec![Inline::Text("Fig. 2. The plough.".into())]),
+                Block::paragraph(vec![Inline::Text("Body text.".into())]),
+            ],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+    let mut session = common::make_session(work, false).unwrap();
+
+    let typst_src = |session: &quire_core::session::QuireSession| {
+        let proj = session.project().unwrap();
+        let work = proj.work().unwrap();
+        let nodes = vec![work.find_node(NodeId(1)).unwrap()];
+        let prepared = std::collections::HashMap::from([(
+            fig.clone(),
+            quire_core::typeset::PreparedAsset {
+                vpath: "/assets/fig.png".into(),
+                width_px: Some(600),
+                height_px: Some(400),
+                intrinsic_size: Some((600.0, 400.0)),
+            },
+        )]);
+        quire_core::typeset::generate_typst_source(
+            work,
+            proj.volume(1).unwrap(),
+            &nodes,
+            &prepared,
+            &proj.image_overrides,
+        )
+    };
+    let set_override = |session: &mut quire_core::session::QuireSession, value: &str| {
+        session
+            .configure_image(
+                fig.clone(),
+                ImageSpecPatch {
+                    caption_override: Some(Some(value.into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    let image_caption = |session: &quire_core::session::QuireSession| {
+        session.read_chapter(NodeId(1), 0, 10).unwrap().blocks[0]
+            .caption
+            .clone()
+    };
+
+    let diag = &session.inspect_images(1).unwrap()[0];
+    assert_eq!(diag.source_caption.as_deref(), Some("Fig. 2. The plough."));
+    assert_eq!(typst_src(&session).matches("The plough.").count(), 1);
+    // The paired paragraph is listed as block 1, so the image block does not repeat it.
+    assert_eq!(image_caption(&session), None);
+
+    set_override(&mut session, "The heavy plough.");
+    let src = typst_src(&session);
+    assert!(src.contains("The heavy plough."), "{src}");
+    assert!(
+        !src.contains("Fig. 2."),
+        "the replaced paired caption must not print as a paragraph:\n{src}"
+    );
+    assert!(src.contains("Body text."));
+    assert_eq!(
+        image_caption(&session).as_deref(),
+        Some("The heavy plough.")
+    );
+    let diag = &session.inspect_images(1).unwrap()[0];
+    assert_eq!(diag.source_caption.as_deref(), Some("Fig. 2. The plough."));
+
+    set_override(&mut session, "");
+    let src = typst_src(&session);
+    assert!(
+        !src.contains("plough") && !src.contains("#v(1.8mm)"),
+        "a blank override hides the caption:\n{src}"
+    );
+    assert!(src.contains("Body text."));
+    assert_eq!(image_caption(&session), None);
+}
+
+/// A blank `caption_override` also hides an image's own caption, and frees its height budget.
+#[test]
+fn blank_caption_override_hides_an_inline_source_caption() {
+    let fig = AssetId("fig".into());
+    let mut assets = AssetStore::default();
+    assets.insert("fig", "image/png", common::make_png(400, 1200));
+    let work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Ch 1".into(),
+            blocks: vec![Block::Image {
+                asset_id: fig.clone(),
+                alt: String::new(),
+                caption: Some("Plate IV. The bindery.".into()),
+            }],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+    let mut session = common::make_session(work, false).unwrap();
+    let captioned = session.inspect_images(1).unwrap()[0].clone();
+    assert_eq!(
+        session.read_chapter(NodeId(1), 0, 1).unwrap().blocks[0]
+            .caption
+            .as_deref(),
+        Some("Plate IV. The bindery.")
+    );
+
+    session
+        .configure_image(
+            fig.clone(),
+            ImageSpecPatch {
+                caption_override: Some(Some(" ".into())),
+                width_percent: Some(100.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let hidden = session.inspect_images(1).unwrap()[0].clone();
+    assert_eq!(
+        hidden.source_caption.as_deref(),
+        Some("Plate IV. The bindery.")
+    );
+    assert_eq!(
+        session.read_chapter(NodeId(1), 0, 1).unwrap().blocks[0].caption,
+        None
+    );
+
+    session
+        .configure_image(
+            fig,
+            ImageSpecPatch {
+                caption_override: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let restored = session.inspect_images(1).unwrap()[0].clone();
+    assert!(
+        hidden.effective_dpi.unwrap() < restored.effective_dpi.unwrap(),
+        "an uncaptioned tall image gets the larger height budget: {hidden:?} vs {restored:?}"
+    );
+    assert_eq!(captioned.effective_dpi, restored.effective_dpi);
+}
+
+#[test]
+fn lowering_width_percent_keeps_natural_cap_and_never_lowers_dpi() {
+    let layout = LayoutSpec::default();
+    let body_w_mm = layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm;
+    let asset = Asset {
+        mime: "image/png".into(),
+        bytes: common::make_png(450, 300),
+    };
+    let id = AssetId("figure".into());
+    let natural_pct = 450.0 / 150.0 * 25.4 / body_w_mm * 100.0;
+    assert!(
+        natural_pct < 85.0,
+        "fixture must be capped at the default width"
+    );
+
+    let mut spec = ImageSpec::default();
+    let start = inspect_image(&id, &asset, &spec, &layout);
+    assert_eq!(start.effective_dpi, Some(150.0));
+    let start_pct = start.effective_width_percent.expect("inline raster width");
+    assert!(
+        (start_pct - natural_pct).abs() < 0.11,
+        "{start_pct} vs {natural_pct}"
+    );
+
+    let mut prev_dpi = start.effective_dpi.unwrap();
+    for pct in (5..=100).rev().step_by(5).map(f64::from) {
+        spec.apply_patch(ImageSpecPatch {
+            width_percent: Some(pct),
+            ..Default::default()
+        });
+        assert!(
+            spec.cap_to_natural_size,
+            "width_percent {pct} cleared the cap"
+        );
+        let diag = inspect_image(&id, &asset, &spec, &layout);
+        let dpi = diag.effective_dpi.unwrap();
+        assert!(
+            dpi >= 150.0,
+            "capped image fell below 150 DPI at {pct}%: {dpi}"
+        );
+        if pct <= 85.0 {
+            assert!(
+                dpi >= prev_dpi,
+                "DPI dropped from {prev_dpi} to {dpi} at {pct}%"
+            );
+            prev_dpi = dpi;
+        }
+        let eff = diag.effective_width_percent.unwrap();
+        assert!(eff <= pct.min(natural_pct) + 0.11, "{eff} at {pct}%");
+    }
+    spec.apply_patch(ImageSpecPatch {
+        width_percent: Some(40.0),
+        ..Default::default()
+    });
+    let sharp = inspect_image(&id, &asset, &spec, &layout);
+    assert!(
+        sharp.effective_dpi.unwrap() > 200.0,
+        "{:?}",
+        sharp.effective_dpi
+    );
+    assert_eq!(sharp.severity, DpiSeverity::Ok);
+
+    spec.apply_patch(ImageSpecPatch {
+        width_percent: Some(100.0),
+        cap_to_natural_size: Some(false),
+        ..Default::default()
+    });
+    assert!(!spec.cap_to_natural_size);
+    let uncapped = inspect_image(&id, &asset, &spec, &layout);
+    assert!(uncapped.effective_dpi.unwrap() < 150.0);
+    assert_eq!(uncapped.effective_width_percent, Some(100.0));
+}
+
+#[test]
+fn framed_image_geometry_invariants_hold_for_fit_rotation_zoom_and_offset() {
+    use quire_core::images::compute_framed_geometry;
+    use quire_core::model::{ImageRotation, PageArtworkFit};
+
+    // Wide 2:1 landscape image inside A5 portrait (148 x 210 mm):
+    // Cover fills 210 mm tall -> 420 mm wide; offset_x = -1..+1 stays gapless across [0, 148].
+    for ox in [-1.0, 0.0, 1.0] {
+        let g = compute_framed_geometry(
+            1200.0,
+            600.0,
+            148.0,
+            210.0,
+            PageArtworkFit::Cover,
+            ImageRotation::Deg0,
+            0.5, // Cover clamps zoom < 1.0 up to 1.0 so no gaps open.
+            0.25,
+            ox,
+            0.0,
+        );
+        assert!((g.vis_h_mm - 210.0).abs() < 1e-6);
+        assert!((g.vis_w_mm - 420.0).abs() < 1e-6);
+        assert!(g.dx_mm <= 1e-6, "cover must never leave left gap: {g:?}");
+        assert!(
+            g.dx_mm + g.vis_w_mm >= 148.0 - 1e-6,
+            "cover must never leave right gap: {g:?}"
+        );
+    }
+
+    // Rotating 90° turns 1200x600 landscape into 600x1200 portrait (1:2).
+    // In Cover on 148x210, width fills 148 mm and height becomes 296 mm; pre_rot swaps back.
+    let g_rot = compute_framed_geometry(
+        1200.0,
+        600.0,
+        148.0,
+        210.0,
+        PageArtworkFit::Cover,
+        ImageRotation::Deg90,
+        1.0,
+        0.25,
+        0.0,
+        -1.0,
+    );
+    assert!((g_rot.vis_w_mm - 148.0).abs() < 1e-6);
+    assert!((g_rot.vis_h_mm - 296.0).abs() < 1e-6);
+    assert!((g_rot.pre_rot_w_mm - 296.0).abs() < 1e-6);
+    assert!((g_rot.pre_rot_h_mm - 148.0).abs() < 1e-6);
+    assert!((g_rot.dy_mm - 0.0).abs() < 1e-6);
+
+    // Contain at zoom 0.5 centers a smaller emblem cleanly inside frame; offset -1..+1 stays inside.
+    let g_small = compute_framed_geometry(
+        1000.0,
+        1000.0,
+        148.0,
+        210.0,
+        PageArtworkFit::Contain,
+        ImageRotation::Deg0,
+        0.5,
+        0.25,
+        1.0,
+        -1.0,
+    );
+    assert!((g_small.vis_w_mm - 74.0).abs() < 1e-6);
+    assert!((g_small.vis_h_mm - 74.0).abs() < 1e-6);
+    assert!((g_small.dx_mm - 74.0).abs() < 1e-6);
+    assert!((g_small.dy_mm - 0.0).abs() < 1e-6);
+}
+
+#[test]
+fn illustration_rotation_alignment_plate_fit_and_zoom_compile_and_update_dpi() {
+    use quire_core::model::{ImageAlignment, ImageRotation, PageArtworkFit};
+
+    let png_wide = common::make_png(1200, 600);
+    let svg_art = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\" viewBox=\"0 0 200 100\"><rect width=\"200\" height=\"100\" fill=\"#444\"/></svg>".to_vec();
+
+    let mut assets = AssetStore::default();
+    assets.insert("wide", "image/png", png_wide);
+    assets.insert("vec", "image/svg+xml", svg_art);
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Framed Plates".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![
+                Block::paragraph(vec![Inline::Text("Opening text.".into())]),
+                Block::Image {
+                    asset_id: AssetId("wide".into()),
+                    alt: "Wide map".into(),
+                    caption: Some("A wide foldout map.".into()),
+                },
+                Block::Image {
+                    asset_id: AssetId("vec".into()),
+                    alt: "Vector crest".into(),
+                    caption: None,
+                },
+            ],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+
+    // Inline: rotate 90°, align left, zoom 1.5x, offset.
+    let updated = session
+        .configure_image(
+            AssetId("wide".into()),
+            ImageSpecPatch {
+                width_percent: Some(60.0),
+                cap_to_natural_size: Some(false),
+                rotation: Some(ImageRotation::Deg90),
+                alignment: Some(ImageAlignment::Left),
+                zoom: Some(1.5),
+                offset_x: Some(-0.5),
+                offset_y: Some(0.25),
+                ..Default::default()
+            },
+        )
+        .expect("configure inline framing");
+    assert_eq!(updated.rotation, ImageRotation::Deg90);
+    assert_eq!(updated.alignment, ImageAlignment::Left);
+    assert!((updated.zoom - 1.5).abs() < 1e-6);
+
+    let diag_inline = session
+        .inspect_images(1)
+        .unwrap()
+        .into_iter()
+        .find(|d| d.asset_id.0 == "wide")
+        .unwrap();
+    let inline_dpi = diag_inline.effective_dpi.expect("raster dpi");
+
+    // FullPagePlate Cover on wide 1200x600 (0°): stretches 600px across ~182mm -> ~84 DPI (critical).
+    // Rotating 90° makes it 600x1200 portrait -> 600px across 148mm -> ~103 DPI (higher!).
+    session
+        .configure_image(
+            AssetId("wide".into()),
+            ImageSpecPatch {
+                placement: Some(ImagePlacement::FullPagePlate),
+                plate_fit: Some(PageArtworkFit::Cover),
+                rotation: Some(ImageRotation::Deg0),
+                zoom: Some(1.0),
+                offset_x: Some(0.0),
+                offset_y: Some(0.0),
+                ..Default::default()
+            },
+        )
+        .expect("plate cover deg0");
+    let dpi_cover_0 = session
+        .inspect_images(1)
+        .unwrap()
+        .into_iter()
+        .find(|d| d.asset_id.0 == "wide")
+        .unwrap()
+        .effective_dpi
+        .unwrap();
+
+    session
+        .configure_image(
+            AssetId("wide".into()),
+            ImageSpecPatch {
+                rotation: Some(ImageRotation::Deg90),
+                ..Default::default()
+            },
+        )
+        .expect("plate cover deg90");
+    let dpi_cover_90 = session
+        .inspect_images(1)
+        .unwrap()
+        .into_iter()
+        .find(|d| d.asset_id.0 == "wide")
+        .unwrap()
+        .effective_dpi
+        .unwrap();
+    assert!(
+        dpi_cover_90 > dpi_cover_0 + 10.0,
+        "rotating wide plate 90° into portrait cover should raise DPI ({dpi_cover_0} -> {dpi_cover_90}; inline was {inline_dpi})"
+    );
+
+    // SVG illustration with rotation + plate cover stays vector (effective_dpi None, Ok).
+    session
+        .configure_image(
+            AssetId("vec".into()),
+            ImageSpecPatch {
+                placement: Some(ImagePlacement::FullPagePlate),
+                plate_fit: Some(PageArtworkFit::Cover),
+                rotation: Some(ImageRotation::Deg270),
+                zoom: Some(1.4),
+                offset_x: Some(0.5),
+                offset_y: Some(-0.5),
+                ..Default::default()
+            },
+        )
+        .expect("configure svg plate");
+    let vec_diag = session
+        .inspect_images(1)
+        .unwrap()
+        .into_iter()
+        .find(|d| d.asset_id.0 == "vec")
+        .unwrap();
+    assert_eq!(vec_diag.effective_dpi, None);
+    assert_eq!(vec_diag.severity, DpiSeverity::Ok);
+    assert_eq!(vec_diag.rotation, ImageRotation::Deg270);
+
+    // Real Typst compilation succeeds with zero errors for both rotated raster & SVG plates.
+    let compiled = session
+        .compile_and_inspect(1)
+        .expect("compile framed plates");
+    assert!(compiled.total_pages >= 4);
+
+    // Inline rotated + aligned compilation also succeeds.
+    session
+        .configure_image(
+            AssetId("wide".into()),
+            ImageSpecPatch {
+                placement: Some(ImagePlacement::Inline),
+                alignment: Some(ImageAlignment::Right),
+                rotation: Some(ImageRotation::Deg180),
+                zoom: Some(1.3),
+                ..Default::default()
+            },
+        )
+        .expect("switch back to inline");
+    let compiled_inline = session
+        .compile_and_inspect(1)
+        .expect("compile framed inline");
+    assert!(compiled_inline.total_pages >= 2);
+}
+
+#[test]
+fn long_plate_caption_expands_band_on_small_trim_and_warns_past_cap() {
+    use quire_core::model::PageArtworkFit;
+
+    let img_bytes = common::make_png(600, 600);
+    let mut assets = AssetStore::default();
+    assets.insert("plate.png", "image/png", img_bytes.clone());
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Plate Caption Test".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![
+                Block::paragraph(vec![Inline::Text("Opening text.".into())]),
+                Block::Image {
+                    asset_id: AssetId("plate.png".into()),
+                    alt: "Plate".into(),
+                    caption: None,
+                },
+            ],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    assert!(session.ensure_custom_asset("leaf-div", "image/png", img_bytes));
+
+    // Leaf chapters have no divider page, so divider_page_assets rejects them consistently with divider_page_framings.
+    let leaf_err = session
+        .set_typography(
+            1,
+            TypographyPatch {
+                divider_page_assets: BTreeMap::from([(
+                    NodeId(1),
+                    Some(AssetId("leaf-div".into())),
+                )]),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(
+        leaf_err.to_string().contains("divider_page_assets[1]"),
+        "expected field-named error, got {leaf_err}"
+    );
+
+    // Switch to A6 trim (105x148 mm) with 16/12/14/16 margins.
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                trim_width_mm: Some(105.0),
+                trim_height_mm: Some(148.0),
+                margin_inner_mm: Some(16.0),
+                margin_outer_mm: Some(12.0),
+                margin_top_mm: Some(14.0),
+                margin_bottom_mm: Some(16.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let cap_500 =
+        "Descriptive archival plate legend explaining provenance and woodblock craft. ".repeat(6);
+    assert!(cap_500.chars().count() <= 500);
+    session
+        .configure_image(
+            AssetId("plate.png".into()),
+            ImageSpecPatch {
+                placement: Some(ImagePlacement::FullPagePlate),
+                plate_fit: Some(PageArtworkFit::Cover),
+                caption_override: Some(Some(cap_500.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let layout = session.get_volume_settings(1).unwrap().layout;
+    let ((_, h_500), ov_500) = quire_core::images::plate_frame_mm_with_caption(
+        &layout,
+        PageArtworkFit::Cover,
+        Some(&cap_500),
+    );
+    assert!(
+        h_500 < 98.0 && !ov_500,
+        "~460-char caption on A6 should shrink plate frame cleanly without overflow (h={h_500:.1}, ov={ov_500})"
+    );
+    let diag_500 = session.compile_and_inspect(1).unwrap();
+    assert!(
+        !diag_500
+            .warnings
+            .iter()
+            .any(|w| w.contains("plate caption")),
+        "caption fitting inside expanded band must not warn: {:?}",
+        diag_500.warnings
+    );
+
+    // On a miniature trim (85x115 mm), a max-length 500-char caption hits the 55% reserve cap
+    // and emits a clear compile warning instead of silently clipping.
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                trim_width_mm: Some(85.0),
+                trim_height_mm: Some(115.0),
+                margin_inner_mm: Some(12.0),
+                margin_outer_mm: Some(10.0),
+                margin_top_mm: Some(10.0),
+                margin_bottom_mm: Some(14.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mini_layout = session.get_volume_settings(1).unwrap().layout;
+    let (_, ov_mini) = quire_core::images::plate_frame_mm_with_caption(
+        &mini_layout,
+        PageArtworkFit::Cover,
+        Some(&cap_500),
+    );
+    assert!(ov_mini);
+    let diag_mini = session.compile_and_inspect(1).unwrap();
+    assert!(
+        diag_mini
+            .warnings
+            .iter()
+            .any(|w| w.contains("plate caption") && w.contains("plate.png")),
+        "overflowing miniature-trim caption must emit plate caption warning: {:?}",
+        diag_mini.warnings
+    );
+}

@@ -1,0 +1,1131 @@
+use std::collections::BTreeMap;
+
+use quire_core::impose::ImpositionSpec;
+use quire_core::model::{
+    AssetStore, Block, ChapterStart, DEFAULT_PAPER_CALIPER_MM, Inline, LayoutSpec, LiteraryNode,
+    NodeId, NodeKind, PhysicalBook, TocConfig, Work, WorkMetadata,
+};
+use quire_core::session::{ImpositionPatch, TocPatch, TypographyPatch};
+use quire_core::typeset::PreviewFormat;
+
+use crate::common;
+
+#[test]
+fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
+    use quire_core::session::TypographyPatch;
+    use quire_core::typeset::PreviewFormat;
+
+    // Long chapter spanning 8+ pages + a second excluded boilerplate chapter.
+    let long_para = Block::paragraph(vec![Inline::Text(
+        "Craft bookbinding combines careful typographic rhythm with durable sewn signatures that open flat on the reading table. "
+            .repeat(6),
+    )]);
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Bindery Craft".into(),
+            authors: vec!["Master Binder".into()],
+            language: Some("en".into()),
+            identifier: None,
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter I".into(),
+                blocks: (0..26).map(|_| long_para.clone()).collect(),
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::BackMatter,
+                title: "About the Publisher".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Published by the Press.".into(),
+                )])],
+                children: Vec::new(),
+            },
+        ],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+
+    let mut session = common::make_session(work, true).unwrap();
+    // Assign only Chapter I to Vol 1 so Node 2 is excluded from print.
+    session
+        .set_physical_splits(vec![quire_core::structure::PhysicalSplitSpec {
+            title: "Bindery Craft".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(1)],
+            include_toc: None,
+            toc: None,
+        }])
+        .unwrap();
+
+    // 1. Sliding-window preview: window 0 (pages 1..=3) vs window 1 (pages 4..=6).
+    let w0 = session
+        .preview_chapter_window(1, Some(NodeId(1)), 3, 0, false, PreviewFormat::Svg)
+        .expect("window 0");
+    assert_eq!(w0.page_offset, 0);
+    assert_eq!(w0.rendered_pages, 3);
+    assert!(w0.total_chapter_pages >= 6);
+    assert!(w0.truncated);
+
+    let w1 = session
+        .preview_chapter_window(1, Some(NodeId(1)), 3, 3, false, PreviewFormat::Svg)
+        .expect("window 1");
+    assert_eq!(w1.page_offset, 3);
+    assert_eq!(w1.rendered_pages, 3);
+    assert_ne!(
+        w0.svgs[0], w1.svgs[0],
+        "second window must render later pages"
+    );
+
+    // 2. Excluded chapter can be previewed when allow_unassigned = true (rejected when false).
+    assert!(
+        session
+            .preview_chapter_window(1, Some(NodeId(2)), 2, 0, false, PreviewFormat::Svg)
+            .is_err()
+    );
+    let ex_prev = session
+        .preview_chapter_window(1, Some(NodeId(2)), 2, 0, true, PreviewFormat::Svg)
+        .expect("preview excluded chapter");
+    assert_eq!(ex_prev.node_id, NodeId(2));
+    assert_eq!(ex_prev.rendered_pages, 1);
+
+    // 3. Per-block keep_with_next compiles cleanly and remaps indices when an earlier block is deleted.
+    let mut kwn = BTreeMap::new();
+    kwn.insert(NodeId(1), Some(vec![2, 5]));
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                keep_with_next_blocks: kwn,
+                ..Default::default()
+            },
+        )
+        .expect("set keep_with_next_blocks");
+    let view = session.get_volume_settings(1).unwrap();
+    let kept = view.layout.keep_with_next_blocks.get(&NodeId(1)).unwrap();
+    assert!(kept.contains(&2) && kept.contains(&5));
+
+    // Delete block 1 -> indices shift down to [1, 4].
+    session.delete_block(NodeId(1), 1).unwrap();
+    let view_after = session.get_volume_settings(1).unwrap();
+    let kept_after = view_after
+        .layout
+        .keep_with_next_blocks
+        .get(&NodeId(1))
+        .unwrap();
+    assert!(kept_after.contains(&1) && kept_after.contains(&4));
+
+    // Uncompiled single-page & 1-sheet test print work directly from chapter preview.
+    let test_1p = session
+        .export_test_print_pdf(1, Some(NodeId(1)), 2, false)
+        .expect("uncompiled 1-page test print");
+    assert_eq!(
+        lopdf::Document::load_mem(&test_1p)
+            .unwrap()
+            .get_pages()
+            .len(),
+        1
+    );
+    let test_sheet = session
+        .export_test_print_pdf(1, Some(NodeId(1)), 2, true)
+        .expect("uncompiled 1-sheet imposed test print");
+    assert_eq!(
+        lopdf::Document::load_mem(&test_sheet)
+            .unwrap()
+            .get_pages()
+            .len(),
+        2
+    );
+
+    // 4. Single-volume compile limit override setter round-trip + M9 floor + unlimited compile.
+    assert_eq!(session.max_compile_pages_override(), None);
+    session.set_max_compile_pages_override(Some(200));
+    let (eff_words, eff_pages) = session.effective_compile_limits_info();
+    assert!(
+        eff_pages >= 1_500 && eff_words >= 450_000,
+        "M9: finite override below profile default must never lower Balanced limits (got {eff_pages} pp / {eff_words} words)"
+    );
+    session.set_max_compile_pages_override(Some(0));
+    assert_eq!(session.max_compile_pages_override(), Some(0));
+    assert_eq!(
+        session.effective_compile_limits_info(),
+        (usize::MAX, usize::MAX)
+    );
+    let diag = session
+        .compile_and_inspect(1)
+        .expect("compile with unlimited override");
+    assert!(diag.total_pages >= 6);
+
+    // 5. H1: Single-page test print of a compiled Typst book prunes ALL other /Page objects
+    //    (must strip catalog /Names -> /Dests so Typst chapter labels don't pull the full book in).
+    let compiled_1p = session
+        .export_test_print_pdf(1, None, 2, false)
+        .expect("compiled 1-page test print");
+    let compiled_1p_doc = lopdf::Document::load_mem(&compiled_1p).unwrap();
+    let total_page_objs = compiled_1p_doc
+        .objects
+        .values()
+        .filter(|obj| {
+            obj.as_dict()
+                .ok()
+                .and_then(|d| d.get(b"Type").ok())
+                .and_then(|t| t.as_name().ok())
+                == Some(b"Page")
+        })
+        .count();
+    assert_eq!(
+        total_page_objs, 1,
+        "H1: single-page test print must contain exactly 1 /Page object after pruning, got {total_page_objs}"
+    );
+
+    // 6. H3 & M6: Explicit node_id takes precedence over compiled_cache even for excluded chapters.
+    let ex_1p = session
+        .export_test_print_pdf(1, Some(NodeId(2)), 1, false)
+        .expect("excluded chapter explicit test print");
+    assert_eq!(
+        lopdf::Document::load_mem(&ex_1p).unwrap().get_pages().len(),
+        1
+    );
+    assert!(
+        session
+            .export_test_print_pdf(1, Some(NodeId(2)), 5, false)
+            .is_err(),
+        "H3/M6: page 5 of 1-page excluded Node 2 must error instead of reading compiled Vol 1 page 5"
+    );
+
+    // 7. M7: Invalid keep_with_next block index is rejected, and valid index emits `sticky: true`.
+    let mut bad_kwn = BTreeMap::new();
+    bad_kwn.insert(NodeId(1), Some(vec![99_999]));
+    assert!(
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    keep_with_next_blocks: bad_kwn,
+                    ..Default::default()
+                },
+            )
+            .is_err(),
+        "M7: out-of-bounds keep_with_next index must be rejected"
+    );
+    let proj = session.project().unwrap();
+    let vol_nodes: Vec<&LiteraryNode> = proj.volumes[0]
+        .node_ids
+        .iter()
+        .filter_map(|&id| proj.work().unwrap().find_node(id))
+        .collect();
+    let generated_markup = quire_core::typeset::generate_typst_source(
+        proj.work().unwrap(),
+        &proj.volumes[0],
+        &vol_nodes,
+        &std::collections::HashMap::new(),
+        &BTreeMap::new(),
+    );
+    assert!(
+        generated_markup.contains("#block(sticky: true,"),
+        "M7: generated Typst markup must emit #block(sticky: true, ...) for keep_with_next_blocks"
+    );
+
+    // 8. Codex #3: toggle_node_excluded preserves surviving volume's custom typography when an
+    //    earlier 1-chapter volume becomes empty, and refuses to exclude the last printed chapter.
+    session
+        .set_physical_splits(vec![
+            quire_core::structure::PhysicalSplitSpec {
+                title: "Vol One".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(1)],
+                include_toc: None,
+                toc: None,
+            },
+            quire_core::structure::PhysicalSplitSpec {
+                title: "Vol Two".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(2)],
+                include_toc: None,
+                toc: None,
+            },
+        ])
+        .unwrap();
+    session
+        .set_typography(
+            2,
+            TypographyPatch {
+                font_size_pt: Some(13.5),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(session.toggle_node_excluded(NodeId(1)).unwrap());
+    let surviving = session.get_volume_settings(1).unwrap();
+    assert_eq!(surviving.title, "Vol Two");
+    assert!(
+        (surviving.layout.font_size_pt - 13.5).abs() < 1e-6,
+        "surviving Vol Two must retain its own 13.5pt font size, got {}",
+        surviving.layout.font_size_pt
+    );
+    assert!(
+        session.toggle_node_excluded(NodeId(2)).is_err(),
+        "cannot exclude the last remaining printed chapter in the book"
+    );
+    assert!(!session.toggle_node_excluded(NodeId(1)).unwrap());
+
+    // 9. H2: Giant chapter (> 500 blocks) slides smoothly past the opening block cap.
+    let giant_blocks: Vec<Block> = (0..620)
+        .map(|i| {
+            Block::paragraph(vec![Inline::Text(format!(
+                "Giant chapter paragraph {i}: folding rag paper signatures with linen thread across the sewing frame."
+            ))])
+        })
+        .collect();
+    let giant_work = Work {
+        metadata: WorkMetadata {
+            title: "Giant Chapter Test".into(),
+            authors: vec!["Binder".into()],
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Endless Chapter".into(),
+            blocks: giant_blocks,
+            children: Vec::new(),
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let mut giant_session = common::make_session(giant_work, true).unwrap();
+    let g_early = giant_session
+        .preview_chapter_window(1, Some(NodeId(1)), 3, 0, false, PreviewFormat::Svg)
+        .expect("giant offset 0");
+    let g_late = giant_session
+        .preview_chapter_window(1, Some(NodeId(1)), 3, 32, false, PreviewFormat::Svg)
+        .expect("giant offset 32");
+    assert!(
+        g_late.page_offset >= 30,
+        "H2: giant chapter must advance past the 500-block opening cap (got offset {})",
+        g_late.page_offset
+    );
+    assert_ne!(g_early.svgs[0], g_late.svgs[0]);
+}
+
+/// A test print without `node_id` always counts from volume page 1, compiled or not, and a
+/// chapter test print always counts from that chapter's page 1.
+#[test]
+fn test_print_page_does_not_depend_on_compile_cache_state() {
+    let para = |text: &str| Block::paragraph(vec![Inline::Text(text.repeat(20))]);
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Cache Parity".into(),
+            authors: vec!["Binder".into()],
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![para("First chapter text on the opening page. ")],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "Chapter 2".into(),
+                blocks: vec![para("Second chapter text. ")],
+                children: Vec::new(),
+            },
+        ],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                creep_mm: Some(1.5),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        session
+            .get_volume_settings(1)
+            .unwrap()
+            .layout
+            .include_title_page
+    );
+
+    let prints = |session: &mut quire_core::session::QuireSession| -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        // Run the chapter print first so it is exercised before `None` warms the compile cache.
+        for node in [Some(NodeId(1)), None] {
+            for imposed in [false, true] {
+                out.push(session.export_test_print_pdf(1, node, 1, imposed).unwrap());
+            }
+        }
+        out
+    };
+    let page_count = |pdf: &[u8]| lopdf::Document::load_mem(pdf).unwrap().get_pages().len();
+
+    assert!(
+        session
+            .get_volume_settings(1)
+            .unwrap()
+            .compiled_signature_plan
+            .is_none()
+    );
+    let cold = prints(&mut session);
+    let volume_pages = session.compile_and_inspect(1).unwrap().total_pages;
+    let warm = prints(&mut session);
+
+    let original = session.read_chapter(NodeId(2), 0, 1).unwrap().blocks[0]
+        .text
+        .clone();
+    session
+        .edit_block(NodeId(2), 0, "Edited text.".into())
+        .unwrap();
+    session.edit_block(NodeId(2), 0, original).unwrap();
+    assert!(
+        session
+            .get_volume_settings(1)
+            .unwrap()
+            .compiled_signature_plan
+            .is_none(),
+        "an edit invalidates the compile cache"
+    );
+    let cold_again = prints(&mut session);
+
+    assert!(cold == warm, "a warm cache must not change any test print");
+    assert!(
+        cold == cold_again,
+        "an invalidated cache must not change any test print"
+    );
+    let [chapter_page, chapter_sheet, volume_page, volume_sheet] = &cold[..] else {
+        unreachable!()
+    };
+    assert_eq!(page_count(volume_page), 1);
+    assert_eq!(page_count(chapter_page), 1);
+    assert_eq!(page_count(volume_sheet), 2);
+    assert_eq!(page_count(chapter_sheet), 2);
+    assert_ne!(
+        volume_page, chapter_page,
+        "volume page 1 is the title page, not Chapter 1 page 1"
+    );
+    assert_ne!(volume_sheet, chapter_sheet);
+    // Volume page 1 is in range for the volume, never bounded by Chapter 1's page count.
+    assert!(
+        session
+            .export_test_print_pdf(1, None, volume_pages, false)
+            .is_ok()
+    );
+}
+
+/// Each chapter fits on one page, so every start page is fixed by the break rules alone and the
+/// pre-compile estimate must match the compiled book exactly: title page, recto TOC, divider
+/// pages, a continued container that gets no divider, `chapter_start`, the recto end page with no
+/// blank after it, and TOC depth filtering.
+#[test]
+fn volume_pagination_estimate_matches_compiled_breaks_dividers_and_toc() {
+    use quire_core::diagnostics::SpecialPageKind;
+    use quire_core::structure::{PhysicalSplitSpec, TocPreviewEntry, estimate_volume_pagination};
+
+    let chapter = |id: u32| LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Chapter,
+        title: format!("Chapter {id}"),
+        blocks: vec![Block::paragraph(vec![Inline::Text(
+            "The clown smiled beneath the crimson moon. ".repeat(6),
+        )])],
+        children: Vec::new(),
+    };
+    let container =
+        |id: u32, kind: NodeKind, title: &str, children: Vec<LiteraryNode>| LiteraryNode {
+            id: NodeId(id),
+            kind,
+            title: title.into(),
+            blocks: Vec::new(),
+            children,
+        };
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Mysteries".into(),
+            authors: vec!["Author".into()],
+            ..Default::default()
+        },
+        tree: vec![
+            container(
+                10,
+                NodeKind::Volume,
+                "Volume 1: Clown",
+                vec![
+                    container(30, NodeKind::Part, "Part A", vec![chapter(1), chapter(2)]),
+                    chapter(3),
+                ],
+            ),
+            container(20, NodeKind::Volume, "Volume 2: Faceless", vec![chapter(4)]),
+        ],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    let split = |title: &str, ids: &[u32]| PhysicalSplitSpec {
+        title: title.into(),
+        subtitle: None,
+        author_line: None,
+        node_ids: ids.iter().copied().map(NodeId).collect(),
+        include_toc: Some(true),
+        toc: None,
+    };
+    session
+        .set_physical_splits(vec![split("Book 1", &[1, 2]), split("Book 2", &[3, 4])])
+        .unwrap();
+
+    let comparable = |entries: &[TocPreviewEntry]| -> Vec<(NodeId, String, u8, usize, bool)> {
+        entries
+            .iter()
+            .map(|e| (e.node_id, e.title.clone(), e.level, e.page, e.is_divider))
+            .collect()
+    };
+
+    for (chapter_start, include_end_page, depth) in [
+        (ChapterStart::Recto, false, 1),
+        (ChapterStart::Recto, true, 2),
+        (ChapterStart::NextPage, true, 3),
+        (ChapterStart::NextPage, false, 2),
+        (ChapterStart::SamePage, true, 2),
+    ] {
+        let case = format!("{chapter_start:?}, end page {include_end_page}, depth {depth}");
+        for volume_id in [1, 2] {
+            session
+                .set_typography(
+                    volume_id,
+                    TypographyPatch {
+                        chapter_start: Some(chapter_start),
+                        include_end_page: Some(include_end_page),
+                        toc: Some(TocPatch {
+                            enabled: Some(true),
+                            depth: Some(depth),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let estimated = session.get_volume_settings(volume_id).unwrap();
+            let summary = session.inspect_structure(0, 10).unwrap().volumes[volume_id as usize - 1]
+                .estimated_pages;
+            {
+                let project = session.project().unwrap();
+                let direct = estimate_volume_pagination(
+                    project.work().unwrap(),
+                    project.volume(volume_id).unwrap(),
+                    1.0,
+                    &project.containers_continued_in(volume_id),
+                );
+                assert_eq!(direct.estimated_pages, summary, "{case}");
+                assert_eq!(direct.toc_preview, estimated.toc_preview, "{case}");
+            }
+            assert!(estimated.toc_preview.iter().all(|e| !e.exact), "{case}");
+            assert!(
+                estimated.toc_preview.iter().all(|e| e.level <= depth),
+                "{case}: {:?}",
+                estimated.toc_preview
+            );
+
+            let diag = session.compile_and_inspect(volume_id).unwrap();
+            let compiled = session.get_volume_settings(volume_id).unwrap();
+            assert!(compiled.toc_preview.iter().all(|e| e.exact), "{case}");
+            assert_eq!(summary, diag.total_pages, "{case}, book {volume_id}");
+            assert_eq!(
+                comparable(&estimated.toc_preview),
+                comparable(&compiled.toc_preview),
+                "{case}, book {volume_id}"
+            );
+
+            if volume_id == 2 {
+                // Book 2 continues Volume 1: no divider page, and its TOC entry points at the
+                // page where Chapter 3 opens.
+                assert!(
+                    !diag
+                        .special_pages
+                        .iter()
+                        .any(|p| p.kind == SpecialPageKind::DividerPage
+                            && p.node_id == Some(NodeId(10))),
+                    "{case}"
+                );
+                let continued_entry = compiled
+                    .toc_preview
+                    .iter()
+                    .find(|e| e.node_id == NodeId(10))
+                    .map(|e| e.page);
+                let chapter_3_start = diag
+                    .chapters
+                    .iter()
+                    .find(|c| c.node_id == NodeId(3))
+                    .map(|c| c.start_page);
+                assert_eq!(continued_entry, chapter_3_start, "{case}");
+            }
+        }
+    }
+
+    // Depth filtering: depth 1 lists only the outermost containers, depth 3 adds every chapter.
+    let levels = |session: &mut quire_core::session::QuireSession, depth: u8| -> Vec<u8> {
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    toc: Some(TocPatch {
+                        depth: Some(depth),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .toc_preview
+            .iter()
+            .map(|e| e.level)
+            .collect()
+    };
+    assert_eq!(levels(&mut session, 1), vec![1]);
+    assert_eq!(levels(&mut session, 2), vec![1, 2]);
+    assert_eq!(levels(&mut session, 3), vec![1, 2, 3, 3]);
+}
+
+/// A recto chapter start pads a blank verso after every chapter but the last: the last page of
+/// a book is the last page of text, and an end page follows a recto break with no blank after it.
+#[test]
+fn volume_pagination_adds_no_blank_after_last_chapter_or_end_page() {
+    use quire_core::structure::estimate_volume_pagination;
+
+    let one_page_chapter = |id: u32| LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Chapter,
+        title: format!("Chapter {id}"),
+        blocks: vec![Block::paragraph(vec![Inline::Text("Short. ".repeat(20))])],
+        children: Vec::new(),
+    };
+    let work = Work {
+        tree: (1..=3).map(one_page_chapter).collect(),
+        ..Default::default()
+    };
+    let estimate = |layout: LayoutSpec, toc_enabled: bool| {
+        let book = PhysicalBook {
+            id: 1,
+            title: "Book".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(1), NodeId(2), NodeId(3)],
+            toc: TocConfig {
+                enabled: toc_enabled,
+                ..Default::default()
+            },
+            layout,
+            imposition: ImpositionSpec::default(),
+            paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
+        };
+        let est = estimate_volume_pagination(&work, &book, 1.0, &Default::default());
+        (
+            est.estimated_pages,
+            est.toc_preview.iter().map(|e| e.page).collect::<Vec<_>>(),
+        )
+    };
+    let recto = LayoutSpec {
+        chapter_start: ChapterStart::Recto,
+        include_title_page: true,
+        include_end_page: false,
+        ..Default::default()
+    };
+    // Title 1, blank 2, chapters on 3, 5, 7 with blanks on 4 and 6; nothing after page 7.
+    assert_eq!(estimate(recto.clone(), false), (7, vec![3, 5, 7]));
+    // A recto TOC on 3 moves the chapters to 5, 7, 9.
+    assert_eq!(estimate(recto.clone(), true), (9, vec![5, 7, 9]));
+    // The end page takes the next recto after page 7 (blank 8): page 9, and the book ends there.
+    let with_end = LayoutSpec {
+        include_end_page: true,
+        ..recto.clone()
+    };
+    assert_eq!(estimate(with_end, false), (9, vec![3, 5, 7]));
+    let next_page = LayoutSpec {
+        chapter_start: ChapterStart::NextPage,
+        include_title_page: false,
+        ..recto
+    };
+    assert_eq!(estimate(next_page, false), (3, vec![1, 2, 3]));
+}
+
+/// A truncated giant-chapter preview reports the chapter's raw page estimate as its total, with
+/// no recto blank page added after it.
+#[test]
+fn truncated_chapter_preview_total_uses_raw_page_estimate() {
+    use quire_core::structure::estimate_node_raw_pages;
+
+    let make_chapter = |blocks: usize| LiteraryNode {
+        id: NodeId(1),
+        kind: NodeKind::Chapter,
+        title: "Giant".into(),
+        blocks: (0..blocks)
+            .map(|i| Block::paragraph(vec![Inline::Text(format!("Line {i} of the giant."))]))
+            .collect(),
+        children: Vec::new(),
+    };
+    let layout = LayoutSpec {
+        chapter_start: ChapterStart::Recto,
+        ..Default::default()
+    };
+    // Pick a block count past the preview budget whose raw estimate rounds up to an odd page
+    // count, where the old recto padding would have added a phantom page.
+    let (blocks, raw_pages) = (600..700)
+        .map(|n| {
+            (
+                n,
+                estimate_node_raw_pages(&make_chapter(n), &layout).ceil() as usize,
+            )
+        })
+        .find(|(_, pages)| pages % 2 == 1)
+        .expect("an odd raw page count");
+    let work = Work {
+        tree: vec![make_chapter(blocks)],
+        ..Default::default()
+    };
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    let preview = session
+        .preview_chapter(1, Some(NodeId(1)), 1, PreviewFormat::Svg)
+        .unwrap();
+    assert!(preview.truncated && preview.total_pages_estimated);
+    assert_eq!(preview.total_chapter_pages, raw_pages);
+}
+
+fn compile_trace_count(session: &quire_core::session::QuireSession) -> usize {
+    session
+        .export_trace_report()
+        .traces
+        .iter()
+        .filter(|e| e.op == "compile_book")
+        .count()
+}
+
+/// Builds a deterministic book whose single chapter ends with 1-3 trailing lines on its final
+/// page so `nudge_trailing_pages` can pull it back cleanly.
+fn build_short_trailing_work() -> Option<(Work, quire_core::session::QuireSession)> {
+    let sentence =
+        "The binder folded linen sheets into signatures and pressed every spine under oak boards. ";
+    let mut blocks: Vec<Block> = (0..18)
+        .map(|i| {
+            Block::paragraph(vec![Inline::Text(format!(
+                "Paragraph {i}: {}",
+                sentence.repeat(3)
+            ))])
+        })
+        .collect();
+    for extra in 0..25 {
+        blocks.push(Block::paragraph(vec![Inline::Text(format!(
+            "Tail {extra}: {sentence}"
+        ))]));
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Nudge Cache Test".into(),
+                authors: vec!["Binder".into()],
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: blocks.clone(),
+                children: Vec::new(),
+            }],
+            assets: AssetStore::default(),
+            ..Default::default()
+        };
+        let mut s = common::make_session(work.clone(), true)?;
+        let diag = s.compile_and_inspect(1).unwrap();
+        if diag.short_trailing_pages.len() == 1 && diag.short_trailing_pages[0].trailing_lines <= 3
+        {
+            return Some((work, s));
+        }
+    }
+    panic!("failed to construct a chapter with 1-3 trailing lines");
+}
+
+#[test]
+fn nudge_trailing_pages_dry_run_cache_reuses_compile_supports_undo_and_invalidates_on_edits() {
+    let Some((work, mut session)) = build_short_trailing_work() else {
+        return;
+    };
+    let mut uncached_session = common::make_session(work.clone(), true).unwrap();
+
+    // 1. Dry-run miss compiles and populates cache without mutating chapter_overrides.
+    session.clear_traces();
+    let dry1 = session
+        .nudge_trailing_pages(1, 1.0, 0.02, true)
+        .expect("first dry-run");
+    assert!(dry1.dry_run);
+    assert_eq!(dry1.actions.len(), 1);
+    assert!(
+        dry1.actions[0].resolved,
+        "expected trailing page to resolve under nudge: {dry1:?}"
+    );
+    assert_eq!(dry1.after_short_trailing, 0);
+    assert!(dry1.after_pages < dry1.before_pages);
+    assert_eq!(compile_trace_count(&session), 1);
+    assert!(
+        session
+            .get_volume_settings(1)
+            .unwrap()
+            .layout
+            .chapter_overrides
+            .is_empty()
+    );
+
+    // 2. Repeated dry-run with same key hits cache with 0 compiles.
+    session.clear_traces();
+    let dry2 = session
+        .nudge_trailing_pages(1, 1.0, 0.02, true)
+        .expect("second dry-run cache hit");
+    assert_eq!(compile_trace_count(&session), 0);
+    assert!(dry2.dry_run);
+    assert_eq!(dry2.before_pages, dry1.before_pages);
+    assert_eq!(dry2.after_pages, dry1.after_pages);
+    assert_eq!(dry2.actions.len(), dry1.actions.len());
+
+    // 3. Immediate apply hits cache with 0 compiles and matches direct uncached apply identically.
+    session.clear_traces();
+    let applied = session
+        .nudge_trailing_pages(1, 1.0, 0.02, false)
+        .expect("cached apply");
+    assert_eq!(
+        compile_trace_count(&session),
+        0,
+        "full-resolution cached apply must not recompile"
+    );
+    assert!(!applied.dry_run);
+    assert_eq!(applied.before_pages, dry1.before_pages);
+    assert_eq!(applied.after_pages, dry1.after_pages);
+    assert_eq!(applied.after_short_trailing, 0);
+    assert_eq!(applied.after_sheets, dry1.after_sheets);
+    assert!(session.compiled_pdf(1).is_some());
+
+    let direct = uncached_session
+        .nudge_trailing_pages(1, 1.0, 0.02, false)
+        .expect("uncached apply");
+    assert_eq!(applied.before_pages, direct.before_pages);
+    assert_eq!(applied.after_pages, direct.after_pages);
+    assert_eq!(applied.after_short_trailing, direct.after_short_trailing);
+    assert_eq!(applied.after_sheets, direct.after_sheets);
+    assert_eq!(
+        session
+            .get_volume_settings(1)
+            .unwrap()
+            .layout
+            .chapter_overrides,
+        uncached_session
+            .get_volume_settings(1)
+            .unwrap()
+            .layout
+            .chapter_overrides
+    );
+
+    // Follow-up compile_and_inspect after cached apply hits the warm compiled_cache directly.
+    session.clear_traces();
+    let fresh = session.compile_and_inspect(1).unwrap();
+    assert_eq!(fresh.total_pages, applied.after_pages);
+    assert_eq!(
+        fresh.short_trailing_pages.len(),
+        applied.after_short_trailing
+    );
+    assert_eq!(fresh.signature_plan.total_sheets, applied.after_sheets);
+    assert!(
+        session
+            .export_trace_report()
+            .traces
+            .iter()
+            .any(|e| e.op == "compile_book" && e.summary.contains("cached=true")),
+        "compile_and_inspect right after cached nudge apply should reuse compiled_cache"
+    );
+
+    // 4. Undo removes overrides cleanly and invalidates cache; redo restores overrides.
+    let undone = session.undo().expect("undo cached nudge");
+    assert_eq!(undone.reverted_action, "nudge_trailing_pages");
+    assert!(
+        session
+            .get_volume_settings(1)
+            .unwrap()
+            .layout
+            .chapter_overrides
+            .is_empty()
+    );
+    let redone = session.redo().expect("redo cached nudge");
+    assert_eq!(redone.reapplied_action, "nudge_trailing_pages");
+    assert!(
+        !session
+            .get_volume_settings(1)
+            .unwrap()
+            .layout
+            .chapter_overrides
+            .is_empty()
+    );
+    session.undo().unwrap();
+
+    // 5. Negative-zero vs positive-zero cache key normalization (no-op apply pushes no undo).
+    let undo_before_noop = session.undo_depth();
+    let zero_dry = session.nudge_trailing_pages(1, 0.0, 0.0, true).unwrap();
+    assert!(zero_dry.actions.is_empty());
+    session.clear_traces();
+    let neg_zero_dry = session.nudge_trailing_pages(1, -0.0, -0.0, true).unwrap();
+    assert_eq!(compile_trace_count(&session), 0);
+    assert!(neg_zero_dry.dry_run);
+    session.clear_traces();
+    let neg_zero_apply = session.nudge_trailing_pages(1, -0.0, -0.0, false).unwrap();
+    assert_eq!(compile_trace_count(&session), 0);
+    assert!(!neg_zero_apply.dry_run);
+    assert_eq!(session.undo_depth(), undo_before_noop);
+
+    // 6. Typography change between dry-run and apply invalidates the cache.
+    session.nudge_trailing_pages(1, 1.0, 0.02, true).unwrap();
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_size_pt: Some(11.5),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    session.clear_traces();
+    let _ = session.nudge_trailing_pages(1, 1.0, 0.02, false).unwrap();
+    assert!(
+        compile_trace_count(&session) >= 1,
+        "typography edit must invalidate nudge cache"
+    );
+
+    // 7. Text change between dry-run and apply invalidates the cache.
+    let mut text_session = common::make_session(work.clone(), true).unwrap();
+    text_session
+        .nudge_trailing_pages(1, 1.0, 0.02, true)
+        .unwrap();
+    text_session
+        .edit_block(NodeId(1), 0, "Edited opening paragraph text.".into())
+        .unwrap();
+    text_session.clear_traces();
+    let _ = text_session
+        .nudge_trailing_pages(1, 1.0, 0.02, false)
+        .unwrap();
+    assert!(
+        compile_trace_count(&text_session) >= 1,
+        "text edit must invalidate nudge cache"
+    );
+
+    // 8. Non-PDF-invalidating imposition change between dry-run and apply invalidates the cache.
+    let mut imp_session = common::make_session(work.clone(), true).unwrap();
+    let imp_dry = imp_session
+        .nudge_trailing_pages(1, 1.0, 0.02, true)
+        .unwrap();
+    imp_session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                format: Some(quire_core::model::ImpositionFormat::Octavo),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    imp_session.clear_traces();
+    let imp_apply = imp_session
+        .nudge_trailing_pages(1, 1.0, 0.02, false)
+        .unwrap();
+    assert!(
+        compile_trace_count(&imp_session) >= 1,
+        "imposition edit must invalidate nudge cache"
+    );
+    assert_ne!(
+        imp_apply.after_sheets, imp_dry.after_sheets,
+        "sheet count must reflect updated Octavo imposition rather than stale Folio cache"
+    );
+
+    // 9. LowMemory profile omits cached CompiledBook so apply runs a single compile (not 2).
+    let mut low_session = common::make_session(work, true).unwrap();
+    low_session.set_memory_profile(quire_core::typeset::MemoryProfile::LowMemory);
+    let low_dry = low_session
+        .nudge_trailing_pages(1, 1.0, 0.02, true)
+        .unwrap();
+    assert_eq!(low_dry.after_short_trailing, 0);
+    low_session.clear_traces();
+    let low_apply = low_session
+        .nudge_trailing_pages(1, 1.0, 0.02, false)
+        .unwrap();
+    assert_eq!(
+        compile_trace_count(&low_session),
+        1,
+        "LowMemory cache hit must run exactly one compile"
+    );
+    assert_eq!(low_apply.after_pages, low_dry.after_pages);
+    assert_eq!(low_apply.after_short_trailing, 0);
+    assert!(
+        !low_session
+            .get_volume_settings(1)
+            .unwrap()
+            .layout
+            .chapter_overrides
+            .is_empty()
+    );
+}
+
+#[test]
+fn preview_chapter_window_populates_structured_warnings_for_missing_glyphs() {
+    use quire_core::diagnostics::WarningCode;
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Glyph Preview".into(),
+            authors: vec!["Binder".into()],
+            language: Some("en".into()),
+            identifier: None,
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Uncovered Script".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Latin prose followed by Tibetan བོད glyphs.".into(),
+                )])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "Clean Latin".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Plain Latin text covered by the loaded font.".into(),
+                )])],
+                children: Vec::new(),
+            },
+        ],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+
+    let mut session = common::make_session(work, true).unwrap();
+
+    let missing = session
+        .preview_chapter_window(1, Some(NodeId(1)), 2, 0, false, PreviewFormat::Svg)
+        .expect("preview chapter with missing glyphs");
+    assert_eq!(
+        missing.structured_warnings.len(),
+        missing.warnings.len(),
+        "structured_warnings must stay 1:1 with warnings"
+    );
+    assert!(
+        missing
+            .structured_warnings
+            .iter()
+            .any(|w| w.code == WarningCode::MissingGlyphs && w.message.contains("U+0F56")),
+        "expected MissingGlyphs structured warning in preview, got: {:?}",
+        missing.structured_warnings
+    );
+
+    let clean = session
+        .preview_chapter_window(1, Some(NodeId(2)), 2, 0, false, PreviewFormat::Svg)
+        .expect("preview clean chapter");
+    assert!(clean.warnings.is_empty(), "{:?}", clean.warnings);
+    assert!(
+        clean.structured_warnings.is_empty(),
+        "{:?}",
+        clean.structured_warnings
+    );
+}
+
+#[test]
+fn preview_divider_page_populates_structured_warnings_for_missing_glyphs() {
+    use quire_core::diagnostics::WarningCode;
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Divider Glyph Preview".into(),
+            authors: vec!["Binder".into()],
+            language: Some("en".into()),
+            identifier: None,
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(10),
+                kind: NodeKind::Part,
+                title: "Part I: བོད་སྐད།".into(),
+                blocks: Vec::new(),
+                children: vec![LiteraryNode {
+                    id: NodeId(11),
+                    kind: NodeKind::Chapter,
+                    title: "Opening Chapter".into(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text(
+                        "Plain Latin body text.".into(),
+                    )])],
+                    children: Vec::new(),
+                }],
+            },
+            LiteraryNode {
+                id: NodeId(20),
+                kind: NodeKind::Part,
+                title: "Part II: Clean Latin".into(),
+                blocks: Vec::new(),
+                children: vec![LiteraryNode {
+                    id: NodeId(21),
+                    kind: NodeKind::Chapter,
+                    title: "Second Chapter".into(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text(
+                        "More plain Latin text.".into(),
+                    )])],
+                    children: Vec::new(),
+                }],
+            },
+        ],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+
+    let mut session = common::make_session(work, true).unwrap();
+
+    let missing_div = session
+        .preview_chapter_window(1, Some(NodeId(10)), 2, 0, false, PreviewFormat::Svg)
+        .expect("preview divider with missing glyphs");
+    assert_eq!(missing_div.node_id, NodeId(10));
+    assert_eq!(missing_div.rendered_pages, 1);
+    assert_eq!(
+        missing_div.structured_warnings.len(),
+        missing_div.warnings.len(),
+        "divider preview structured_warnings must stay 1:1 with warnings"
+    );
+    assert!(
+        missing_div
+            .structured_warnings
+            .iter()
+            .any(|w| w.code == WarningCode::MissingGlyphs && w.message.contains("U+0F56")),
+        "expected MissingGlyphs structured warning in divider preview, got: {:?}",
+        missing_div.structured_warnings
+    );
+
+    let clean_div = session
+        .preview_chapter_window(1, Some(NodeId(20)), 2, 0, false, PreviewFormat::Svg)
+        .expect("preview clean divider");
+    assert_eq!(clean_div.node_id, NodeId(20));
+    assert_eq!(clean_div.rendered_pages, 1);
+    assert!(clean_div.warnings.is_empty(), "{:?}", clean_div.warnings);
+    assert!(
+        clean_div.structured_warnings.is_empty(),
+        "{:?}",
+        clean_div.structured_warnings
+    );
+}

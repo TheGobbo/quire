@@ -1,0 +1,377 @@
+use std::collections::HashMap;
+
+use quick_xml::Reader;
+use quick_xml::events::{BytesStart, Event};
+
+use quire_core::importer::ImportError;
+use quire_core::importer::postprocess::{collapse_ws, normalize_inlines};
+use quire_core::model::Inline;
+
+use crate::budget::{ImportContentBudget, count_inline_nodes, count_inline_words};
+use crate::opf::{attr_value, local_name};
+
+use super::ruby::{RubySpanRole, RubyState, classify_ruby_span};
+use super::tags::is_html_void_tag;
+use super::{push_entity_ref, push_styled_text};
+
+pub(super) struct FootnoteDef {
+    pub(super) inlines: Vec<Inline>,
+    pub(super) inline_count: usize,
+    pub(super) word_count: usize,
+}
+
+/// Pre-scans an XHTML document for EPUB3 footnote/endnote `<aside>` definitions keyed by `id`
+/// so `epub:type="noteref"` links can resolve them cleanly into `Inline::Footnote(...)`.
+pub(super) fn collect_footnote_defs(
+    xhtml: &str,
+    content_budget: &mut ImportContentBudget,
+) -> Result<HashMap<String, FootnoteDef>, ImportError> {
+    let mut defs: HashMap<String, FootnoteDef> = HashMap::new();
+    let mut reader = Reader::from_str(xhtml);
+    reader.config_mut().check_end_names = false;
+
+    let mut active_id: Option<String> = None;
+    let mut depth: usize = 0;
+    let mut buf: Vec<Inline> = Vec::new();
+    let mut em_depth = 0usize;
+    let mut strong_depth = 0usize;
+    let mut sup_depth = 0usize;
+    let mut sub_depth = 0usize;
+    let mut skip_backlink_depth = 0usize;
+    let mut ruby = RubyState::default();
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                if active_id.is_none() {
+                    if is_footnote_container(&tag, &e)
+                        && let Some(id) = attr_value(&e, "id")
+                        && !id.is_empty()
+                    {
+                        active_id = Some(id);
+                        depth = 1;
+                        buf.clear();
+                        em_depth = 0;
+                        strong_depth = 0;
+                        sup_depth = 0;
+                        sub_depth = 0;
+                        skip_backlink_depth = 0;
+                        ruby.reset();
+                    }
+                } else {
+                    let is_void = is_html_void_tag(&tag);
+                    if !is_void {
+                        depth += 1;
+                    }
+                    if skip_backlink_depth > 0 {
+                        if !is_void {
+                            skip_backlink_depth += 1;
+                        }
+                    } else if tag == "a"
+                        && attr_value(&e, "role")
+                            .as_deref()
+                            .is_some_and(|r| r.contains("doc-backlink"))
+                    {
+                        skip_backlink_depth = 1;
+                    } else {
+                        match tag.as_str() {
+                            "ruby" => ruby.start(),
+                            "rb" if ruby.active => ruby.start_rb(content_budget)?,
+                            "rt" if ruby.active => ruby.start_rt(),
+                            "rp" if ruby.active => ruby.in_rp = true,
+                            "span" => {
+                                if !ruby.active {
+                                    if classify_ruby_span(&e, false)
+                                        == Some(RubySpanRole::Container)
+                                    {
+                                        ruby.start_span();
+                                    }
+                                } else {
+                                    let role =
+                                        classify_ruby_span(&e, true).unwrap_or(RubySpanRole::Other);
+                                    ruby.enter_span(role, content_budget)?;
+                                }
+                            }
+                            "em" | "i" => em_depth += 1,
+                            "strong" | "b" => strong_depth += 1,
+                            "sup" => sup_depth += 1,
+                            "sub" => sub_depth += 1,
+                            "br" => {
+                                content_budget.add_inlines(1)?;
+                                buf.push(Inline::LineBreak);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Ok(Event::Empty(e)) if active_id.is_some() && skip_backlink_depth == 0 => {
+                let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                if tag == "br" {
+                    content_budget.add_inlines(1)?;
+                    buf.push(Inline::LineBreak);
+                }
+            }
+            // Text nodes, CDATA sections, and entity references are all character data.
+            Ok(ev @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_)))
+                if active_id.is_some() && skip_backlink_depth == 0 =>
+            {
+                let mut decoded = String::new();
+                let txt: &str = match &ev {
+                    Event::Text(e) => e.as_ref(),
+                    Event::CData(e) => e.as_ref(),
+                    Event::GeneralRef(e) => {
+                        push_entity_ref(e.as_ref(), &mut decoded);
+                        decoded.as_str()
+                    }
+                    _ => continue,
+                };
+                if ruby.active {
+                    ruby.push_text(txt, content_budget)?;
+                } else {
+                    push_styled_text(
+                        &mut buf,
+                        txt,
+                        em_depth,
+                        strong_depth,
+                        sup_depth,
+                        sub_depth,
+                        content_budget,
+                    )?;
+                }
+            }
+            Ok(Event::End(e)) if active_id.is_some() => {
+                let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                if is_html_void_tag(&tag) {
+                    continue;
+                }
+                if skip_backlink_depth > 0 {
+                    skip_backlink_depth -= 1;
+                } else {
+                    match tag.as_str() {
+                        "rp" if ruby.active => ruby.in_rp = false,
+                        "rt" if ruby.active => ruby.end_rt(content_budget)?,
+                        "ruby" if ruby.active => {
+                            ruby.finish_into(
+                                &mut buf,
+                                em_depth,
+                                strong_depth,
+                                sup_depth,
+                                sub_depth,
+                                content_budget,
+                            )?;
+                        }
+                        "span" if !ruby.span_stack.is_empty() => {
+                            ruby.leave_span(
+                                &mut buf,
+                                em_depth,
+                                strong_depth,
+                                sup_depth,
+                                sub_depth,
+                                content_budget,
+                            )?;
+                        }
+                        "em" | "i" => em_depth = em_depth.saturating_sub(1),
+                        "strong" | "b" => strong_depth = strong_depth.saturating_sub(1),
+                        "sup" => sup_depth = sup_depth.saturating_sub(1),
+                        "sub" => sub_depth = sub_depth.saturating_sub(1),
+                        _ => {}
+                    }
+                }
+                depth = depth.saturating_sub(1);
+                if depth == 0
+                    && let Some(id) = active_id.take()
+                {
+                    let cleaned = normalize_inlines(std::mem::take(&mut buf));
+                    if !cleaned.is_empty() {
+                        let inline_count = count_inline_nodes(&cleaned);
+                        let word_count = count_inline_words(&cleaned);
+                        defs.insert(
+                            id,
+                            FootnoteDef {
+                                inlines: cleaned,
+                                inline_count,
+                                word_count,
+                            },
+                        );
+                    }
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    Ok(defs)
+}
+
+pub(super) fn is_footnote_container(tag: &str, e: &BytesStart<'_>) -> bool {
+    if !matches!(tag, "aside" | "div" | "section" | "li" | "p") {
+        return false;
+    }
+    let etype = attr_value(e, "type")
+        .or_else(|| attr_value(e, "epub:type"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let role = attr_value(e, "role")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    etype
+        .split_whitespace()
+        .any(|t| matches!(t, "footnote" | "endnote" | "rearnote" | "note"))
+        || matches!(role.as_str(), "doc-footnote" | "doc-endnote")
+}
+
+pub(super) fn is_noteref_anchor(e: &BytesStart<'_>) -> bool {
+    let etype = attr_value(e, "type")
+        .or_else(|| attr_value(e, "epub:type"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let role = attr_value(e, "role")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    etype.split_whitespace().any(|t| t == "noteref") || role == "doc-noteref"
+}
+
+/// Removes a marker at the start of a note when it repeats the label of the note reference.
+///
+/// Only a token equal to the label is removed, in one of the forms `1`, `1.`, `1:`, `1)`,
+/// `[1]`, or `(1)`. A different number, or a longer one such as the year in `1984 was`, is
+/// note content and stays. A note that holds nothing but the marker also stays.
+pub(super) fn strip_leading_note_marker(note: &mut Vec<Inline>, noteref_label: &str) {
+    let label = collapse_ws(noteref_label);
+    let core = marker_core(&label);
+    if core.is_empty() {
+        return;
+    }
+    match leading_marker(note, core) {
+        Some(MarkerCut::Prefix(len)) => {
+            if let Some(Inline::Text(text)) = note.first_mut() {
+                text.drain(..len);
+            }
+        }
+        Some(MarkerCut::Whole) => {
+            let line_breaks = note[1..]
+                .iter()
+                .take_while(|i| matches!(i, Inline::LineBreak))
+                .count();
+            note.drain(..=line_breaks);
+        }
+        None => return,
+    }
+    *note = normalize_inlines(std::mem::take(note));
+}
+
+/// The part of the first inline that is the marker.
+enum MarkerCut {
+    /// The first bytes of a leading text run.
+    Prefix(usize),
+    /// The whole first inline.
+    Whole,
+}
+
+struct MarkerMatch {
+    /// Bytes of the marker and of the whitespace after it.
+    len: usize,
+    /// The marker has brackets or closing punctuation.
+    decorated: bool,
+    /// Whitespace follows the marker.
+    spaced: bool,
+}
+
+/// A marker label without one pair of brackets and without its closing punctuation.
+fn marker_core(label: &str) -> &str {
+    let label = label.trim();
+    let label = label
+        .strip_suffix(|c: char| matches!(c, '.' | ':'))
+        .unwrap_or(label);
+    let core = if let Some(inner) = label.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+        inner
+    } else if let Some(inner) = label.strip_prefix('(').and_then(|l| l.strip_suffix(')')) {
+        inner
+    } else {
+        label.strip_suffix(')').unwrap_or(label)
+    };
+    core.trim()
+}
+
+/// Matches `core` as a complete token at the start of `text`.
+///
+/// The token ends at whitespace or at the end of `text`. A symbol such as `*` can also stand
+/// directly before a word. Any other character after the token makes it part of a longer one.
+fn match_marker(text: &str, core: &str) -> Option<MarkerMatch> {
+    let body = text.trim_start();
+    let (rest, decorated) = if let Some(inner) = body.strip_prefix('[') {
+        (inner.strip_prefix(core)?.strip_prefix(']')?, true)
+    } else if let Some(inner) = body.strip_prefix('(') {
+        (inner.strip_prefix(core)?.strip_prefix(')')?, true)
+    } else {
+        let rest = body.strip_prefix(core)?;
+        match rest.strip_prefix(')') {
+            Some(closed) => (closed, true),
+            None => (rest, false),
+        }
+    };
+    let (rest, decorated) = match rest.strip_prefix(|c: char| matches!(c, '.' | ':')) {
+        Some(punctuated) => (punctuated, true),
+        None => (rest, decorated),
+    };
+    let after = rest.trim_start();
+    let spaced = after.len() < rest.len();
+    let symbol_before_word = !decorated
+        && !core.chars().any(char::is_alphanumeric)
+        && after.starts_with(char::is_alphanumeric);
+    if !spaced && !after.is_empty() && !symbol_before_word {
+        return None;
+    }
+    Some(MarkerMatch {
+        len: text.len() - after.len(),
+        decorated,
+        spaced,
+    })
+}
+
+fn leading_marker(note: &[Inline], core: &str) -> Option<MarkerCut> {
+    let (first, rest) = note.split_first()?;
+    let next = rest.first();
+    // A bare letter or word can be the first word of the note, so it needs more evidence.
+    let is_bare_word = |m: &MarkerMatch| !m.decorated && core.chars().any(char::is_alphabetic);
+    match first {
+        Inline::Text(text) => {
+            let m = match_marker(text, core)?;
+            if is_bare_word(&m) {
+                return None;
+            }
+            if m.len < text.len() {
+                return Some(MarkerCut::Prefix(m.len));
+            }
+            // The text run is only the marker. Without whitespace or punctuation after it, the
+            // next inline can continue the token, as the superscript does in `1<sup>st</sup>`.
+            let ends_token = m.spaced || m.decorated || matches!(next, Some(Inline::LineBreak));
+            (ends_token && rest.iter().any(has_text)).then_some(MarkerCut::Whole)
+        }
+        Inline::Superscript(_) | Inline::Subscript(_) | Inline::Strong(_) | Inline::Emphasis(_) => {
+            let mut plain = String::new();
+            first.plain_text(&mut plain);
+            let m = match_marker(&plain, core)?;
+            let is_raised = matches!(first, Inline::Superscript(_) | Inline::Subscript(_));
+            // A raised number before a slash is the numerator of a fraction.
+            let is_numerator = matches!(
+                next,
+                Some(Inline::Text(t)) if t.starts_with(['/', '\u{2044}'])
+            );
+            (m.len == plain.len()
+                && (is_raised || !is_bare_word(&m))
+                && !is_numerator
+                && rest.iter().any(has_text))
+            .then_some(MarkerCut::Whole)
+        }
+        _ => None,
+    }
+}
+
+fn has_text(inline: &Inline) -> bool {
+    let mut plain = String::new();
+    inline.plain_text(&mut plain);
+    !plain.trim().is_empty()
+}

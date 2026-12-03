@@ -142,7 +142,7 @@ pub(crate) fn export_project_archive_with_stores(
         custom_fonts,
         image_overrides: &project.image_overrides,
     };
-    let manifest = serde_json::to_vec_pretty(&manifest_view)?;
+    let manifest = serde_json::to_vec(&manifest_view)?;
     if manifest.len() > MAX_ARCHIVE_ENTRY_BYTES {
         return Err(ArchiveError::SizeLimitExceeded(MAX_ARCHIVE_ENTRY_BYTES));
     }
@@ -342,6 +342,11 @@ fn read_bounded<R: Read>(
 
 /// Reversible, collision-free ZIP entry key for arbitrary `AssetId` strings.
 fn encode_asset_key(id: &AssetId) -> String {
+    if id.0.is_empty() {
+        // Every `%` in a non-empty key is followed by two uppercase hex digits, so `%empty` is
+        // strictly disjoint from every non-empty key (including `"empty"` and `"%empty"`).
+        return "%empty".to_string();
+    }
     let mut out = String::with_capacity(id.0.len() + 8);
     for b in id.0.as_bytes() {
         if b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_') {
@@ -351,9 +356,6 @@ fn encode_asset_key(id: &AssetId) -> String {
             out.push(hex_nibble(b >> 4));
             out.push(hex_nibble(b & 0x0F));
         }
-    }
-    if out.is_empty() {
-        out.push_str("empty");
     }
     out
 }
@@ -369,4 +371,74 @@ fn hex_nibble(n: u8) -> char {
 /// Backward-compatible legacy key used by earlier `.quire` archives.
 fn encode_asset_key_legacy(id: &AssetId) -> String {
     id.0.trim_start_matches('/').replace("..", "__")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::{encode_asset_key, export_project_archive, import_project_archive};
+    use crate::model::{
+        AssetId, AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work,
+        WorkMetadata,
+    };
+
+    #[test]
+    fn encode_asset_key_is_injective_for_empty_and_literal_empty_and_roundtrips_archive() {
+        let keys = [
+            "", "empty", "%empty", "%25empty", "a/b", "a%2Fb", "..", "img.png",
+        ];
+        let encoded: Vec<String> = keys
+            .iter()
+            .map(|k| encode_asset_key(&AssetId((*k).into())))
+            .collect();
+        let unique: HashSet<&str> = encoded.iter().map(String::as_str).collect();
+        assert_eq!(
+            unique.len(),
+            keys.len(),
+            "encoded asset keys must be strictly injective: {encoded:?}"
+        );
+        assert_eq!(encode_asset_key(&AssetId("empty".into())), "empty");
+
+        let mut assets = AssetStore::default();
+        let empty_bytes = b"empty-id-bytes".to_vec();
+        let literal_bytes = b"literal-empty-bytes".to_vec();
+        assets.insert("", "application/octet-stream", empty_bytes.clone());
+        assets.insert("empty", "application/octet-stream", literal_bytes.clone());
+
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Key Injectivity".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch 1".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Body.".into())])],
+                children: Vec::new(),
+            }],
+            assets,
+            ..Default::default()
+        };
+        let zip_bytes = export_project_archive(&Project::from_work(work)).unwrap();
+        let restored = import_project_archive(&zip_bytes).unwrap();
+        let restored_work = restored.work().unwrap();
+        assert_eq!(
+            restored_work
+                .assets
+                .get(&AssetId(String::new()))
+                .unwrap()
+                .bytes,
+            empty_bytes
+        );
+        assert_eq!(
+            restored_work
+                .assets
+                .get(&AssetId("empty".into()))
+                .unwrap()
+                .bytes,
+            literal_bytes
+        );
+    }
 }

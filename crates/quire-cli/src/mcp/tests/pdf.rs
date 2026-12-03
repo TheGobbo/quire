@@ -1,0 +1,204 @@
+use std::fs;
+use std::sync::Arc;
+
+use serde_json::json;
+
+use crate::files::FileStore;
+use crate::host::{HostPeer, HostServices};
+use crate::mcp::{HttpContext, McpServer};
+
+use super::encode_base64;
+
+#[test]
+fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
+    let tmp = std::env::temp_dir().join(format!("quire-mcp-pdf-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let host = Arc::new(HostServices::with_data_root(tmp.clone()));
+
+    // Reuse the calibration PDF generator as a clean 2-page real PDF input.
+    let pdf_bytes = quire_core::impose::generate_calibration_sheet_pdf(
+        &quire_core::impose::ImpositionSpec::default(),
+    )
+    .unwrap();
+    let b64 = encode_base64(&pdf_bytes);
+
+    let mut srv = McpServer::with_host(Arc::clone(&host), false);
+
+    // Fake .pdf without %PDF- magic is rejected cleanly.
+    let bad = srv.dispatch_tool(
+        "import_source",
+        &json!({ "base64_data": encode_base64(b"not a pdf"), "filename": "bad.pdf" }),
+        None,
+    );
+    assert!(bad.is_err());
+
+    // Symmetric sniffing: PDF bytes renamed .epub or .quire are rejected cleanly,
+    // and ZIP/EPUB bytes renamed .pdf or .quire are rejected cleanly.
+    let pdf_as_epub = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({ "base64_data": b64, "filename": "disguised.epub" }),
+            None,
+        )
+        .expect_err("PDF renamed .epub must fail");
+    assert!(pdf_as_epub.contains("named .epub"));
+    let pdf_as_quire = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({ "base64_data": b64, "filename": "disguised.quire" }),
+            None,
+        )
+        .expect_err("PDF renamed .quire must fail");
+    assert!(pdf_as_quire.contains("named .quire"));
+    let zip_as_pdf = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({ "base64_data": encode_base64(b"PK\x03\x04\x14\x00\x00\x00"), "filename": "disguised.pdf" }),
+            None,
+        )
+        .expect_err("ZIP/EPUB renamed .pdf must fail");
+    assert!(zip_as_pdf.contains("named .pdf"));
+
+    // Real PDF imports with source_kind = "pdf".
+    let report = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({ "base64_data": b64, "filename": "pamphlet_draft.pdf" }),
+            None,
+        )
+        .expect("import pdf via mcp");
+    assert_eq!(report["source_kind"], "pdf");
+    assert_eq!(report["capabilities"]["can_impose"], true);
+    assert_eq!(report["capabilities"]["can_typeset"], false);
+    assert_eq!(report["title"], "pamphlet draft");
+    assert_eq!(report["pdf_source"]["page_count"], 2);
+
+    // EPUB-only tools return an explicit UnsupportedForPdf structured error.
+    let typo_err = srv
+        .dispatch_tool(
+            "set_typography",
+            &json!({ "volume_id": 1, "patch": { "font_size_pt": 11.0 } }),
+            None,
+        )
+        .expect_err("set_typography must fail on PDF");
+    assert!(typo_err.contains("only available for EPUB"));
+    assert_eq!(
+        typo_err.structured.code,
+        quire_core::error::ErrorCode::UnsupportedForPdf
+    );
+
+    // Imposition + compile + bookshelf save/reopen succeed cleanly.
+    let imp = srv
+        .dispatch_tool(
+            "set_imposition",
+            &json!({ "volume_id": 1, "patch": { "page_direction": "rtl" } }),
+            None,
+        )
+        .expect("set_imposition rtl on pdf");
+    assert_eq!(imp["imposition"]["page_direction"], "rtl");
+
+    let diag = srv
+        .dispatch_tool("compile_book", &json!({ "volume_id": 1 }), None)
+        .expect("compile_book on pdf");
+    assert_eq!(diag["total_pages"], 2);
+
+    let imposed_path = tmp.join("imposed.pdf");
+    let imposed = srv
+        .dispatch_tool(
+            "impose_pdf",
+            &json!({ "volume_id": 1, "output_path": imposed_path.to_str().unwrap() }),
+            None,
+        )
+        .expect("impose_pdf on pdf");
+    assert_eq!(imposed["output_pdf_pages"], 2);
+    assert!(fs::read(&imposed_path).unwrap().starts_with(b"%PDF-"));
+
+    let saved = srv
+        .dispatch_tool("bookshelf", &json!({ "action": "save" }), None)
+        .expect("save pdf to bookshelf");
+    assert_eq!(saved["source_kind"], "pdf");
+    assert_eq!(saved["page_count"], 2);
+
+    let mut srv2 = McpServer::with_host(Arc::clone(&host), false);
+    let reopened = srv2
+        .dispatch_tool(
+            "bookshelf",
+            &json!({ "action": "open", "project_id": saved["project_id"].as_str().unwrap() }),
+            None,
+        )
+        .expect("reopen pdf from bookshelf");
+    assert_eq!(reopened["source_kind"], "pdf");
+    assert_eq!(reopened["pdf_source"]["page_count"], 2);
+
+    // P2-8: Importing a second project with the same derived title must NOT overwrite the first.
+    let mut srv3 = McpServer::with_host(Arc::clone(&host), false);
+    srv3.dispatch_tool(
+        "import_source",
+        &json!({ "base64_data": b64, "filename": "pamphlet_draft.pdf" }),
+        None,
+    )
+    .unwrap();
+    let saved2 = srv3
+        .dispatch_tool("bookshelf", &json!({ "action": "save" }), None)
+        .expect("second save with colliding title");
+    assert_ne!(saved2["project_id"], saved["project_id"]);
+    assert_eq!(saved2["project_id"], "pamphlet-draft-2");
+
+    // P2-9: Apostrophe filename rejection must never leak fragments into privacy-safe traces.
+    let bad_apostrophe = srv3.dispatch_tool(
+        "import_source",
+        &json!({
+            "base64_data": encode_base64(b"not a pdf"),
+            "filename": "O'Brien's Secret Diary.pdf"
+        }),
+        None,
+    );
+    assert!(bad_apostrophe.is_err());
+    let traces = srv3
+        .dispatch_tool("get_traces", &json!({}), None)
+        .expect("get_traces")
+        .to_string();
+    assert!(
+        !traces.contains("Brien") && !traces.contains("Diary"),
+        "trace leaked filename fragment: {traces}"
+    );
+
+    // P3-9: Unnamed base64 PDF gets "Untitled PDF" instead of "book.epub".
+    let unnamed = srv3
+        .dispatch_tool("import_source", &json!({ "base64_data": b64 }), None)
+        .expect("import unnamed base64 pdf");
+    assert_eq!(unnamed["title"], "Untitled PDF");
+
+    // P3-6: Repeated compile_book over HTTP reuses one FileStore token for PDF source bytes.
+    let store = Arc::new(FileStore::new().unwrap());
+    let http_ctx = HttpContext {
+        base_url: "http://127.0.0.1:9999".into(),
+        session_id: "quire-test".into(),
+        files: store.clone(),
+        peer: HostPeer {
+            lan_enabled: false,
+            is_loopback: true,
+        },
+    };
+    let c1 = srv3
+        .dispatch_tool("compile_book", &json!({ "volume_id": 1 }), Some(&http_ctx))
+        .expect("first http compile");
+    let c2 = srv3
+        .dispatch_tool("compile_book", &json!({ "volume_id": 1 }), Some(&http_ctx))
+        .expect("second http compile");
+    assert_eq!(
+        c1["reading_pdf_download_url"], c2["reading_pdf_download_url"],
+        "PDF compile_book must reuse cached FileStore token"
+    );
+    store.cleanup();
+
+    // P1-3: Non-ASCII base64_data must return a clean error instead of panicking on UTF-8 slice boundary.
+    let non_ascii_b64 = srv3.handle_message(
+        r#"{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"import_source","arguments":{"base64_data":"日本"}}}"#,
+        None,
+    );
+    let resp = non_ascii_b64.expect("json-rpc response");
+    assert_eq!(resp["result"]["isError"], true);
+
+    let _ = fs::remove_dir_all(&tmp);
+}

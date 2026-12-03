@@ -1,0 +1,541 @@
+use std::fs;
+use std::sync::Arc;
+
+use serde_json::json;
+
+use crate::files::FileStore;
+use crate::host::HostPeer;
+use crate::mcp::{HttpContext, McpServer};
+
+use super::temp_mcp_host;
+
+#[test]
+fn mcp_unified_toggle_exclude_and_export_test_print() {
+    use quire_core::archive::export_project_archive;
+    use quire_core::model::{
+        AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
+    };
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Unified Bus Test".into(),
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Opening paragraph for test print.".into(),
+                )])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "Chapter 2".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Second chapter body.".into(),
+                )])],
+                children: Vec::new(),
+            },
+        ],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let archive = export_project_archive(&Project::from_work(work)).unwrap();
+
+    let (tmp, host) = temp_mcp_host("unified-bus");
+    let mut srv = McpServer::with_host(host, false);
+    srv.session.load_project_archive(&archive).unwrap();
+
+    let empty_redo = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":100,"method":"tools/call","params":{"name":"redo","arguments":{}}}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(empty_redo["result"]["isError"], true);
+    assert_eq!(
+        empty_redo["result"]["_meta"]["quire_error"]["code"],
+        "nothing_to_redo"
+    );
+
+    let toggled = srv
+        .dispatch_tool("toggle_node_excluded", &json!({ "node_id": 2 }), None)
+        .expect("toggle_node_excluded");
+    assert_eq!(toggled["node_id"], 2);
+    assert_eq!(toggled["excluded"], true);
+
+    let restored = srv
+        .dispatch_tool("toggle_node_excluded", &json!({ "node_id": 2 }), None)
+        .expect("restore excluded node");
+    assert_eq!(restored["excluded"], false);
+
+    // Schema-advertised `null` values on set_typography (volume_id: null, patch: null) work cleanly.
+    let noop_typo = srv
+        .dispatch_tool(
+            "set_typography",
+            &json!({ "volume_id": null, "patch": null }),
+            None,
+        )
+        .expect("set_typography with null volume_id and patch");
+    assert_eq!(noop_typo["volume_id"], 1);
+
+    let files = Arc::new(FileStore::new().unwrap());
+    let http_ctx = HttpContext {
+        base_url: "http://127.0.0.1:7420".into(),
+        session_id: "quire-test".into(),
+        files: files.clone(),
+        peer: HostPeer {
+            lan_enabled: false,
+            is_loopback: true,
+        },
+    };
+    let tp = srv
+        .dispatch_tool(
+            "export_test_print",
+            &json!({ "volume_id": 1, "page": 1, "imposed_sheet": true }),
+            Some(&http_ctx),
+        )
+        .expect("export_test_print over HTTP");
+    assert_eq!(tp["imposed_sheet"], true);
+    assert!(tp["bytes"].as_u64().unwrap_or(0) > 100);
+    assert!(tp["download_url"].as_str().unwrap().contains("/api/files/"));
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn mcp_export_test_print_is_identical_before_and_after_compile_book() {
+    use quire_core::archive::export_project_archive;
+    use quire_core::model::{
+        AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
+    };
+
+    let chapter = |id: u32, text: &str| LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Chapter,
+        title: format!("Chapter {id}"),
+        blocks: vec![Block::paragraph(vec![Inline::Text(text.repeat(20))])],
+        children: Vec::new(),
+    };
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Cache Parity".into(),
+            ..Default::default()
+        },
+        tree: vec![
+            chapter(1, "First chapter text. "),
+            chapter(2, "Second chapter text. "),
+        ],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let archive = export_project_archive(&Project::from_work(work)).unwrap();
+    let (tmp, host) = temp_mcp_host("test-print-cache");
+    let mut srv = McpServer::with_host(host, false);
+    srv.session.load_project_archive(&archive).unwrap();
+
+    let export = |srv: &mut McpServer, tag: &str, imposed_sheet: bool| -> Vec<u8> {
+        let path = tmp.join(format!("{tag}-{imposed_sheet}.pdf"));
+        let path_str = path.to_str().unwrap();
+        srv.dispatch_tool(
+            "export_test_print",
+            &json!({ "volume_id": 1, "page": 1, "imposed_sheet": imposed_sheet, "output_path": path_str }),
+            None,
+        )
+        .expect("export_test_print over stdio");
+        fs::read(&path).unwrap()
+    };
+    let before = [
+        export(&mut srv, "before", false),
+        export(&mut srv, "before", true),
+    ];
+    srv.dispatch_tool("compile_book", &json!({ "volume_id": 1 }), None)
+        .expect("compile_book");
+    let after = [
+        export(&mut srv, "after", false),
+        export(&mut srv, "after", true),
+    ];
+    assert!(
+        before == after,
+        "export_test_print must print volume page 1 before and after compile_book"
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn mcp_replace_book_asset_and_export_book_assets_zip_roundtrip() {
+    use quire_core::model::{AssetId, AssetStore, Block, LiteraryNode, NodeId, NodeKind, Work};
+
+    // Valid 1x1 red PNG.
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8,
+        0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    const SVG_BYTES: &[u8] =
+        b"<svg xmlns='http://www.w3.org/2000/svg' width='120' height='80'><rect width='120' height='80'/></svg>";
+
+    let (tmp, host) = temp_mcp_host("replace-export-images");
+    fs::create_dir_all(&tmp).unwrap();
+    let mut srv = McpServer::with_host(host, false);
+
+    let asset_id = AssetId("OEBPS/images/plate-01.png".into());
+    let mut assets = AssetStore::default();
+    assets.insert(asset_id.0.clone(), "image/png", TINY_PNG.to_vec());
+
+    let work = Work {
+        metadata: quire_core::model::WorkMetadata {
+            title: "Gallery Test".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(7),
+            kind: NodeKind::Chapter,
+            title: "Chapter Seven".into(),
+            blocks: vec![Block::Image {
+                asset_id: asset_id.clone(),
+                alt: "Plate 1".into(),
+                caption: None,
+            }],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+    let archive =
+        quire_core::archive::export_project_archive(&quire_core::model::Project::from_work(work))
+            .expect("export test archive");
+    srv.session
+        .load_project_archive(&archive)
+        .expect("load test archive");
+
+    // inspect_images reports used_in_node_ids accurately.
+    let inspected = srv
+        .dispatch_tool("inspect_images", &json!({ "volume_id": 1 }), None)
+        .expect("inspect_images");
+    assert_eq!(inspected[0]["used_in_node_ids"], json!([7]));
+    assert_eq!(inspected[0]["mime"], "image/png");
+
+    // Replace over HTTP via upload_id with SVG payload.
+    let files = Arc::new(FileStore::new().unwrap());
+    let http_ctx = HttpContext {
+        base_url: "http://127.0.0.1:7420".into(),
+        session_id: "quire-test".into(),
+        files: files.clone(),
+        peer: HostPeer {
+            lan_enabled: false,
+            is_loopback: true,
+        },
+    };
+    let (upload_id, _) = files
+        .put(
+            &http_ctx.session_id,
+            "plate-01.svg",
+            "image/svg+xml",
+            SVG_BYTES,
+        )
+        .expect("store upload");
+    let replaced = srv
+        .dispatch_tool(
+            "replace_book_asset",
+            &json!({
+                "asset_id": asset_id.0,
+                "upload_id": upload_id,
+                "filename": "plate-01.svg"
+            }),
+            Some(&http_ctx),
+        )
+        .expect("replace_book_asset via HTTP upload_id");
+    assert_eq!(replaced["mime"], "image/svg+xml");
+    assert_eq!(replaced["severity"], "ok");
+    assert_eq!(replaced["used_in_node_ids"], json!([7]));
+
+    // Export ZIP over HTTP returns download_url with Stored ZIP containing plate-01.svg.
+    let zip_http = srv
+        .dispatch_tool("export_book_assets_zip", &json!({}), Some(&http_ctx))
+        .expect("export_book_assets_zip over HTTP");
+    let dl_url = zip_http["download_url"]
+        .as_str()
+        .expect("download_url over HTTP");
+    let dl_id = dl_url.rsplit('/').next().expect("download id");
+    let (_, zip_bytes) = files
+        .read_bytes_for_session(dl_id, &http_ctx.session_id)
+        .expect("stored zip download");
+    assert!(zip_bytes.starts_with(b"PK\x03\x04"), "valid ZIP header");
+    assert!(
+        zip_bytes
+            .windows(b"plate-01.svg".len())
+            .any(|w| w == b"plate-01.svg"),
+        "ZIP must match updated .svg extension"
+    );
+    assert!(
+        zip_bytes.windows(SVG_BYTES.len()).any(|w| w == SVG_BYTES),
+        "Stored ZIP must contain exact replaced SVG bytes"
+    );
+
+    // Export ZIP over stdio with write_path writes file to disk.
+    let disk_zip = tmp.join("all-illustrations.zip");
+    let zip_stdio = srv
+        .dispatch_tool(
+            "export_book_assets_zip",
+            &json!({ "write_path": disk_zip.to_string_lossy() }),
+            None,
+        )
+        .expect("export_book_assets_zip over stdio");
+    assert_eq!(zip_stdio["write_path"], disk_zip.to_string_lossy().as_ref());
+    assert_eq!(zip_stdio["asset_count"], 1);
+    assert_eq!(zip_stdio["bytes"], zip_bytes.len());
+    assert_eq!(fs::read(&disk_zip).unwrap(), zip_bytes);
+
+    // Replace over stdio via host path back to PNG, then verify undo/redo.
+    let png_path = tmp.join("replacement.png");
+    fs::write(&png_path, TINY_PNG).unwrap();
+    let replaced_png = srv
+        .dispatch_tool(
+            "replace_book_asset",
+            &json!({
+                "asset_id": asset_id.0,
+                "path": png_path.to_string_lossy()
+            }),
+            None,
+        )
+        .expect("replace_book_asset via stdio path");
+    assert_eq!(replaced_png["mime"], "image/png");
+    assert_eq!(replaced_png["width_px"], 1);
+
+    let undone = srv.dispatch_tool("undo", &json!({}), None).expect("undo");
+    assert_eq!(undone["reverted_action"], "replace_book_asset");
+    let after_undo = srv
+        .dispatch_tool("inspect_images", &json!({ "volume_id": 1 }), None)
+        .unwrap();
+    assert_eq!(after_undo[0]["mime"], "image/svg+xml");
+
+    let redone = srv.dispatch_tool("redo", &json!({}), None).expect("redo");
+    assert_eq!(redone["reapplied_action"], "replace_book_asset");
+    let after_redo = srv
+        .dispatch_tool("inspect_images", &json!({ "volume_id": 1 }), None)
+        .unwrap();
+    assert_eq!(after_redo[0]["mime"], "image/png");
+
+    // Unknown fields are strictly rejected on both tools.
+    assert!(
+        srv.dispatch_tool(
+            "replace_book_asset",
+            &json!({ "asset_id": asset_id.0, "base64_data": "QUFB", "bogus": true }),
+            None,
+        )
+        .is_err()
+    );
+    assert!(
+        srv.dispatch_tool("export_book_assets_zip", &json!({ "bogus": true }), None)
+            .is_err()
+    );
+
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn mcp_read_chapter_markup_edit_block_alignment_and_undo_redo_roundtrip() {
+    let (tmp, host) = temp_mcp_host("markup-align");
+    let mut srv = McpServer::with_host(host, false);
+    let work = quire_core::model::Work {
+        metadata: quire_core::model::WorkMetadata {
+            title: "Markup MCP Test".into(),
+            ..Default::default()
+        },
+        tree: vec![quire_core::model::LiteraryNode {
+            id: quire_core::model::NodeId(1),
+            kind: quire_core::model::NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![quire_core::model::Block::paragraph(vec![
+                quire_core::model::Inline::Text("Start typo ".into()),
+                quire_core::model::Inline::Emphasis(vec![quire_core::model::Inline::Text(
+                    "italic".into(),
+                )]),
+                quire_core::model::Inline::Text(" end typo.".into()),
+            ])],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let archive =
+        quire_core::archive::export_project_archive(&quire_core::model::Project::from_work(work))
+            .unwrap();
+    srv.session.load_project_archive(&archive).unwrap();
+
+    // 1. Default read_chapter omits markup and inlines for token economy.
+    let plain_ch = srv
+        .dispatch_tool("read_chapter", &json!({ "node_id": 1 }), None)
+        .expect("plain read_chapter");
+    assert_eq!(plain_ch["blocks"][0]["text"], "Start typo italic end typo.");
+    assert!(plain_ch["blocks"][0].get("markup").is_none());
+    assert!(plain_ch["blocks"][0].get("inlines").is_none());
+
+    // 2. Opt-in format='markup' + include_inlines=true returns canonical markup and AST alongside plain text.
+    let rich_ch = srv
+        .dispatch_tool(
+            "read_chapter",
+            &json!({ "node_id": 1, "format": "markup", "include_inlines": true }),
+            None,
+        )
+        .expect("rich read_chapter");
+    assert_eq!(rich_ch["blocks"][0]["text"], "Start typo italic end typo.");
+    assert_eq!(
+        rich_ch["blocks"][0]["markup"],
+        "Start typo <i>italic</i> end typo."
+    );
+    assert_eq!(rich_ch["blocks"][0]["inlines"].as_array().unwrap().len(), 3);
+
+    // 3. Multi-point plain edit around untouched <i> preserves italics with zero warnings.
+    let multi = srv
+        .dispatch_tool(
+            "edit_text",
+            &json!({
+                "action": "edit_block",
+                "node_id": 1,
+                "block_index": 0,
+                "new_text": "Start fixed italic end fixed."
+            }),
+            None,
+        )
+        .expect("multi-point plain edit");
+    assert_eq!(multi["changed"], true);
+    assert!(multi.get("warnings").is_none());
+    let after_multi = srv
+        .dispatch_tool(
+            "read_chapter",
+            &json!({ "node_id": 1, "format": "markup" }),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        after_multi["blocks"][0]["markup"],
+        "Start fixed <i>italic</i> end fixed."
+    );
+
+    // 4. Atomic markup + alignment edit.
+    let markup_edit = srv
+        .dispatch_tool(
+            "edit_text",
+            &json!({
+                "action": "edit_block",
+                "node_id": 1,
+                "block_index": 0,
+                "format": "markup",
+                "new_text": "Hello <b>bold</b> and <i>italic</i><fn>note</fn>",
+                "align": "center"
+            }),
+            None,
+        )
+        .expect("markup + align edit");
+    assert_eq!(markup_edit["changed"], true);
+    let after_markup = srv
+        .dispatch_tool(
+            "read_chapter",
+            &json!({ "node_id": 1, "format": "markup" }),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        after_markup["blocks"][0]["markup"],
+        "Hello <b>bold</b> and <i>italic</i><fn>note</fn>"
+    );
+    assert_eq!(after_markup["blocks"][0]["align"], "center");
+
+    // 5. Invalid markup fails cleanly without mutating text, align, or undo depth.
+    let bad = srv
+        .dispatch_tool(
+            "edit_text",
+            &json!({
+                "action": "edit_block",
+                "node_id": 1,
+                "block_index": 0,
+                "format": "markup",
+                "new_text": "Hello <strong>alias</strong>",
+                "align": "right"
+            }),
+            None,
+        )
+        .expect_err("non-canonical strong tag must be rejected");
+    assert!(bad.structured.message.contains("<b>"));
+    let unchanged = srv
+        .dispatch_tool(
+            "read_chapter",
+            &json!({ "node_id": 1, "format": "markup" }),
+            None,
+        )
+        .unwrap();
+    assert_eq!(unchanged["blocks"][0]["align"], "center");
+
+    // 6. Alignment-only reset to inherit + undo/redo round-trip.
+    let reset = srv
+        .dispatch_tool(
+            "edit_text",
+            &json!({
+                "action": "edit_block",
+                "node_id": 1,
+                "block_index": 0,
+                "align": "inherit"
+            }),
+            None,
+        )
+        .expect("align-only reset");
+    assert_eq!(reset["changed"], true);
+    let after_reset = srv
+        .dispatch_tool(
+            "read_chapter",
+            &json!({ "node_id": 1, "format": "markup" }),
+            None,
+        )
+        .unwrap();
+    assert!(after_reset["blocks"][0].get("align").is_none());
+
+    // Undo reset -> back to center; undo markup edit -> back to multi-point edit; redo both.
+    srv.dispatch_tool("undo", &json!({}), None).unwrap();
+    let after_undo1 = srv
+        .dispatch_tool(
+            "read_chapter",
+            &json!({ "node_id": 1, "format": "markup" }),
+            None,
+        )
+        .unwrap();
+    assert_eq!(after_undo1["blocks"][0]["align"], "center");
+
+    srv.dispatch_tool("undo", &json!({}), None).unwrap();
+    let after_undo2 = srv
+        .dispatch_tool(
+            "read_chapter",
+            &json!({ "node_id": 1, "format": "markup" }),
+            None,
+        )
+        .unwrap();
+    assert!(after_undo2["blocks"][0].get("align").is_none());
+    assert_eq!(
+        after_undo2["blocks"][0]["markup"],
+        "Start fixed <i>italic</i> end fixed."
+    );
+
+    srv.dispatch_tool("redo", &json!({}), None).unwrap();
+    srv.dispatch_tool("redo", &json!({}), None).unwrap();
+    let after_redos = srv
+        .dispatch_tool(
+            "read_chapter",
+            &json!({ "node_id": 1, "format": "markup" }),
+            None,
+        )
+        .unwrap();
+    assert!(after_redos["blocks"][0].get("align").is_none());
+    assert_eq!(
+        after_redos["blocks"][0]["markup"],
+        "Hello <b>bold</b> and <i>italic</i><fn>note</fn>"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

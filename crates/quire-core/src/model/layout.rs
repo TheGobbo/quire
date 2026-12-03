@@ -467,6 +467,9 @@ impl PageArtworkFraming {
     }
 }
 
+/// Maximum character length for edited or overridden image captions.
+pub const MAX_IMAGE_CAPTION_CHARS: usize = 500;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -695,7 +698,7 @@ impl ImageSpec {
             ));
         }
         if let Some(ref cap) = self.caption_override {
-            validate_text_field(cap, "caption_override", 500)?;
+            validate_text_field(cap, "caption_override", MAX_IMAGE_CAPTION_CHARS)?;
         }
         Ok(())
     }

@@ -1,0 +1,244 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use crate::images::{
+    FramedImageGeometry, compute_framed_geometry, image_mime_to_ext, page_artwork_frame_mm,
+    prepare_image_for_print, validate_image_intrinsic_dims,
+};
+use crate::model::{
+    AssetId, AssetStore, Block, DropCapStyle, ImagePlacement, ImageRotation, ImageSpec, LayoutSpec,
+    LiteraryNode, PageArtworkFit, PageArtworkFraming, PhysicalBook,
+};
+
+use super::inlines::escape_typst_string;
+
+/// Prepared virtual asset metadata passed into Typst markup generation.
+#[derive(Debug, Clone)]
+pub struct PreparedAsset {
+    pub vpath: String,
+    pub width_px: Option<u32>,
+    pub height_px: Option<u32>,
+    /// Intrinsic aspect dimensions (pixels for raster, viewBox units for SVG).
+    pub intrinsic_size: Option<(f64, f64)>,
+}
+
+impl PreparedAsset {
+    pub fn aspect_dims(&self) -> Option<(f64, f64)> {
+        self.intrinsic_size.or_else(|| {
+            self.width_px
+                .zip(self.height_px)
+                .map(|(w, h)| (f64::from(w), f64::from(h)))
+        })
+    }
+}
+
+pub(super) fn format_framed_image_box(vpath: &str, geom: FramedImageGeometry) -> String {
+    let escaped = escape_typst_string(vpath);
+    let img = format!(
+        "#box(width: {:.3}mm, height: {:.3}mm)[#image(\"{escaped}\", width: {:.3}mm, height: {:.3}mm, fit: \"contain\")]",
+        geom.pre_rot_w_mm, geom.pre_rot_h_mm, geom.pre_rot_w_mm, geom.pre_rot_h_mm,
+    );
+    // Rotate with `origin: top + left, reflow: false` so Typst applies a pure rotation around
+    // `(0, 0)` without measuring/clamping overflowing boxes against the clipped frame's region.
+    let (place_dx, place_dy, rotated) = match geom.rotation {
+        ImageRotation::Deg0 => (geom.dx_mm, geom.dy_mm, img),
+        ImageRotation::Deg90 => (
+            geom.dx_mm + geom.vis_w_mm,
+            geom.dy_mm,
+            format!("#rotate(90deg, origin: top + left, reflow: false)[{img}]"),
+        ),
+        ImageRotation::Deg180 => (
+            geom.dx_mm + geom.vis_w_mm,
+            geom.dy_mm + geom.vis_h_mm,
+            format!("#rotate(180deg, origin: top + left, reflow: false)[{img}]"),
+        ),
+        ImageRotation::Deg270 => (
+            geom.dx_mm,
+            geom.dy_mm + geom.vis_h_mm,
+            format!("#rotate(270deg, origin: top + left, reflow: false)[{img}]"),
+        ),
+    };
+    format!(
+        "#box(width: {:.3}mm, height: {:.3}mm, clip: true)[#place(top + left, dx: {place_dx:.3}mm, dy: {place_dy:.3}mm)[{rotated}]]",
+        geom.frame_w_mm, geom.frame_h_mm,
+    )
+}
+
+pub(super) fn format_page_art_content(
+    pa: &PreparedAsset,
+    layout: &LayoutSpec,
+    framing: &PageArtworkFraming,
+) -> (String, bool) {
+    let (frame_w, frame_h) = page_artwork_frame_mm(layout, framing.fit);
+    let bleed = framing.fit != PageArtworkFit::Margins;
+    if let Some((src_w, src_h)) = pa.aspect_dims() {
+        let geom = compute_framed_geometry(
+            src_w,
+            src_h,
+            frame_w,
+            frame_h,
+            framing.fit,
+            framing.rotation,
+            framing.zoom,
+            0.25,
+            framing.offset_x,
+            framing.offset_y,
+        );
+        (format_framed_image_box(&pa.vpath, geom), bleed)
+    } else {
+        let fit_str = match framing.fit {
+            PageArtworkFit::Cover => "cover",
+            PageArtworkFit::Contain | PageArtworkFit::Margins => "contain",
+        };
+        let escaped = escape_typst_string(&pa.vpath);
+        let img = format!("#image(\"{escaped}\", width: 100%, height: 100%, fit: \"{fit_str}\")");
+        let rotated = match framing.rotation.degrees() {
+            0 => img,
+            deg => format!("#rotate({deg}deg, reflow: true)[{img}]"),
+        };
+        (
+            format!(
+                "#box(width: {frame_w:.3}mm, height: {frame_h:.3}mm, clip: true)[#align(center + horizon)[{rotated}]]"
+            ),
+            bleed,
+        )
+    }
+}
+
+type PreparedAssetsBundle = (
+    HashMap<String, Vec<u8>>,
+    HashMap<AssetId, PreparedAsset>,
+    HashMap<AssetId, String>,
+);
+
+pub(in crate::typeset) fn prepare_virtual_assets(
+    work_assets: &AssetStore,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    layout: &LayoutSpec,
+    filter: Option<&HashSet<AssetId>>,
+) -> PreparedAssetsBundle {
+    let page_artwork: HashSet<&AssetId> = layout.page_artwork_assets().collect();
+    let mut virtual_files: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut prepared: HashMap<AssetId, PreparedAsset> = HashMap::new();
+    let mut bad_assets: HashMap<AssetId, String> = HashMap::new();
+    let mut seq = 0usize;
+
+    for store in [work_assets, extra_assets] {
+        for (id, asset) in &store.items {
+            if prepared.contains_key(id) || bad_assets.contains_key(id) {
+                continue;
+            }
+            if let Some(allowed) = filter
+                && !allowed.contains(id)
+            {
+                continue;
+            }
+            let spec = image_overrides.get(id).cloned().unwrap_or_default();
+            // Hiding a book image inline does not hide it as title, divider or end-page artwork.
+            if spec.placement == ImagePlacement::Hidden && !page_artwork.contains(id) {
+                continue;
+            }
+            let dims = match validate_image_intrinsic_dims(&asset.mime, &asset.bytes) {
+                Ok(d) => d,
+                Err(reason) => {
+                    bad_assets.insert(id.clone(), reason);
+                    continue;
+                }
+            };
+            let (mime, bytes) = prepare_image_for_print(asset, &spec);
+            let ext = image_mime_to_ext(&mime);
+            seq += 1;
+            let vpath = format!("/assets/a{seq:04}.{ext}");
+            let raster_px = dims.raster_px();
+            prepared.insert(
+                id.clone(),
+                PreparedAsset {
+                    vpath: vpath.clone(),
+                    width_px: raster_px.map(|(w, _)| w),
+                    height_px: raster_px.map(|(_, h)| h),
+                    intrinsic_size: Some(dims.aspect_dims()),
+                },
+            );
+            virtual_files.insert(vpath, bytes);
+        }
+    }
+    (virtual_files, prepared, bad_assets)
+}
+
+pub(in crate::typeset) fn collect_book_needed_assets(
+    book: &PhysicalBook,
+    nodes: &[&LiteraryNode],
+) -> HashSet<AssetId> {
+    let mut ids = HashSet::new();
+    let layout = &book.layout;
+    if layout.include_title_page
+        && let Some(ref tp) = layout.title_page_asset
+    {
+        ids.insert(tp.clone());
+    }
+    if layout.include_end_page
+        && let Some(ref ep) = layout.end_page_asset
+    {
+        ids.insert(ep.clone());
+    }
+    for asset_id in layout.divider_page_assets.values() {
+        ids.insert(asset_id.clone());
+    }
+    if let Some(ref orn) = layout.scene_break_asset {
+        ids.insert(orn.clone());
+    }
+    if let DropCapStyle::WoodcutImages {
+        assets_by_letter, ..
+    } = &layout.drop_cap
+    {
+        for id in assets_by_letter.values() {
+            ids.insert(id.clone());
+        }
+    }
+    for node in nodes {
+        if let Some(ov) = layout.chapter_overrides.get(&node.id)
+            && let Some(ref dc) = ov.drop_cap_asset
+        {
+            ids.insert(dc.clone());
+        }
+        collect_block_assets(&node.blocks, &mut ids);
+    }
+    ids
+}
+
+pub(in crate::typeset) fn collect_needed_assets(
+    node: &LiteraryNode,
+    layout: &LayoutSpec,
+) -> HashSet<AssetId> {
+    let mut ids = HashSet::new();
+    if let Some(ref orn) = layout.scene_break_asset {
+        ids.insert(orn.clone());
+    }
+    if let Some(ov) = layout.chapter_overrides.get(&node.id)
+        && let Some(ref dc) = ov.drop_cap_asset
+    {
+        ids.insert(dc.clone());
+    }
+    if let DropCapStyle::WoodcutImages {
+        assets_by_letter, ..
+    } = &layout.drop_cap
+    {
+        for id in assets_by_letter.values() {
+            ids.insert(id.clone());
+        }
+    }
+    collect_block_assets(&node.blocks, &mut ids);
+    ids
+}
+
+fn collect_block_assets(blocks: &[Block], out: &mut HashSet<AssetId>) {
+    for block in blocks {
+        match block {
+            Block::Image { asset_id, .. } => {
+                out.insert(asset_id.clone());
+            }
+            Block::BlockQuote(inner) => collect_block_assets(inner, out),
+            _ => {}
+        }
+    }
+}

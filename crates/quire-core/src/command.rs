@@ -54,7 +54,7 @@ pub fn default_one_usize() -> usize {
     1
 }
 
-fn reject_some(action_or_mode: &str, fields: &[(&str, bool)]) -> Result<(), SessionError> {
+pub fn reject_some(action_or_mode: &str, fields: &[(&str, bool)]) -> Result<(), SessionError> {
     let unexpected: Vec<&str> = fields
         .iter()
         .filter_map(|(name, is_some)| is_some.then_some(*name))

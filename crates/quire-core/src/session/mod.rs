@@ -573,6 +573,10 @@ impl QuireSession {
     }
 
     fn trim_asset_history(&mut self) {
+        self.trim_asset_history_with_limit(MAX_UNDO_ASSET_BYTES);
+    }
+
+    fn trim_asset_history_with_limit(&mut self, max_bytes: usize) {
         let snapshot_asset_bytes = |s: &ProjectSnapshot| -> usize {
             s.replaced_book_asset
                 .as_ref()
@@ -584,18 +588,19 @@ impl QuireSession {
             .chain(self.redo_stack.iter())
             .map(snapshot_asset_bytes)
             .sum();
-        // Drop the oldest binary-asset snapshots from undo_stack first while keeping at least the
-        // most recent undo entry so the latest replacement always remains undoable.
-        while total > MAX_UNDO_ASSET_BYTES {
+        // Drop the oldest contiguous prefix through each evicted binary-asset snapshot so delta
+        // chains never lose an interior transition, while keeping at least the newest undo/redo step.
+        while total > max_bytes {
             if let Some(idx) = self
                 .undo_stack
                 .iter()
                 .enumerate()
                 .take(self.undo_stack.len().saturating_sub(1))
                 .find_map(|(i, s)| (snapshot_asset_bytes(s) > 0).then_some(i))
-                && let Some(removed) = self.undo_stack.remove(idx)
             {
-                total = total.saturating_sub(snapshot_asset_bytes(&removed));
+                for removed in self.undo_stack.drain(..=idx) {
+                    total = total.saturating_sub(snapshot_asset_bytes(&removed));
+                }
                 continue;
             }
             if let Some(idx) = self
@@ -604,9 +609,10 @@ impl QuireSession {
                 .enumerate()
                 .take(self.redo_stack.len().saturating_sub(1))
                 .find_map(|(i, s)| (snapshot_asset_bytes(s) > 0).then_some(i))
-                && let Some(removed) = self.redo_stack.remove(idx)
             {
-                total = total.saturating_sub(snapshot_asset_bytes(&removed));
+                for removed in self.redo_stack.drain(..=idx) {
+                    total = total.saturating_sub(snapshot_asset_bytes(&removed));
+                }
                 continue;
             }
             break;
@@ -849,5 +855,165 @@ fn summarize_node(node: &LiteraryNode) -> NodeSummary {
         word_count: node.word_count(),
         block_count: node.blocks.len(),
         children: node.children.iter().map(summarize_node).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::archive::export_project_archive;
+    use crate::model::{Block, Inline, NodeKind, Work, WorkMetadata};
+
+    fn make_svg(size: u32) -> Vec<u8> {
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='{size}' height='{size}'><rect width='{size}' height='{size}'/></svg>"
+        )
+        .into_bytes()
+    }
+
+    fn make_session_with_asset(
+        initial_text: &str,
+        asset_id: &str,
+        asset_bytes: Vec<u8>,
+    ) -> QuireSession {
+        let mut assets = AssetStore::default();
+        assets.insert(asset_id, "image/svg+xml", asset_bytes);
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Undo History Integrity".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![
+                    Block::paragraph(vec![Inline::Text(initial_text.into())]),
+                    Block::Image {
+                        asset_id: AssetId(asset_id.into()),
+                        alt: "fig".into(),
+                        caption: None,
+                    },
+                ],
+                children: Vec::new(),
+            }],
+            assets,
+            ..Default::default()
+        };
+        let archive = export_project_archive(&Project::from_work(work)).unwrap();
+        let mut session = QuireSession::new();
+        session.load_project_archive(&archive).unwrap();
+        session
+    }
+
+    #[test]
+    fn trim_asset_history_drops_contiguous_prefix_to_preserve_delta_undo_and_redo_consistency() {
+        let fig = AssetId("OEBPS/fig1.svg".into());
+        let svg_v0 = make_svg(10);
+        let svg_v1 = make_svg(20);
+        let svg_v2 = make_svg(30);
+
+        let mut session = make_session_with_asset("text-v0", &fig.0, svg_v0.clone());
+
+        session.edit_block(NodeId(1), 0, "text-v1".into()).unwrap();
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    title: Some("Vol Title 1".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        session
+            .replace_book_asset(&fig, "image/svg+xml", svg_v1.clone())
+            .unwrap();
+        session.edit_block(NodeId(1), 0, "text-v2".into()).unwrap();
+        session
+            .replace_book_asset(&fig, "image/svg+xml", svg_v2.clone())
+            .unwrap();
+        session.edit_block(NodeId(1), 0, "text-v3".into()).unwrap();
+        assert_eq!(session.undo_stack.len(), 6);
+
+        // Trim budget to fit one asset snapshot: drains undo[0..=2] so earlier text/volume deltas
+        // cannot survive past the evicted asset delta.
+        session.trim_asset_history_with_limit(svg_v1.len());
+        assert_eq!(session.undo_stack.len(), 3);
+
+        let state = |s: &QuireSession| -> (String, String, Vec<u8>) {
+            let txt = s.read_chapter(NodeId(1), 0, 1).unwrap().blocks[0]
+                .text
+                .clone();
+            let vol_title = s.project().unwrap().volume(1).unwrap().title.clone();
+            let bytes = s.get_asset(&fig).unwrap().1.to_vec();
+            (txt, vol_title, bytes)
+        };
+
+        assert_eq!(
+            state(&session),
+            ("text-v3".into(), "Vol Title 1".into(), svg_v2.clone())
+        );
+
+        session.undo().unwrap();
+        assert_eq!(
+            state(&session),
+            ("text-v2".into(), "Vol Title 1".into(), svg_v2.clone())
+        );
+
+        session.undo().unwrap();
+        assert_eq!(
+            state(&session),
+            ("text-v2".into(), "Vol Title 1".into(), svg_v1.clone())
+        );
+
+        session.undo().unwrap();
+        assert_eq!(
+            state(&session),
+            ("text-v1".into(), "Vol Title 1".into(), svg_v1.clone())
+        );
+
+        assert!(matches!(session.undo(), Err(SessionError::NothingToUndo)));
+        assert_eq!(
+            state(&session),
+            ("text-v1".into(), "Vol Title 1".into(), svg_v1.clone())
+        );
+
+        // Symmetric redo-stack prefix trim: furthest future entries past the evicted asset delta
+        // are dropped together while keeping the next contiguous redo transitions intact.
+        let mut redo_session = make_session_with_asset("r-v0", &fig.0, svg_v0.clone());
+        redo_session
+            .replace_book_asset(&fig, "image/svg+xml", svg_v1.clone())
+            .unwrap();
+        redo_session
+            .edit_block(NodeId(1), 0, "r-v1".into())
+            .unwrap();
+        redo_session
+            .replace_book_asset(&fig, "image/svg+xml", svg_v2.clone())
+            .unwrap();
+        redo_session
+            .edit_block(NodeId(1), 0, "r-v2".into())
+            .unwrap();
+        for _ in 0..4 {
+            redo_session.undo().unwrap();
+        }
+        assert_eq!(redo_session.redo_stack.len(), 4);
+        assert_eq!(state(&redo_session).0, "r-v0");
+        assert_eq!(state(&redo_session).2, svg_v0);
+
+        redo_session.trim_asset_history_with_limit(svg_v1.len());
+        assert_eq!(redo_session.redo_stack.len(), 2);
+
+        redo_session.redo().unwrap();
+        assert_eq!(state(&redo_session).0, "r-v0");
+        assert_eq!(state(&redo_session).2, svg_v1);
+
+        redo_session.redo().unwrap();
+        assert_eq!(state(&redo_session).0, "r-v1");
+        assert_eq!(state(&redo_session).2, svg_v1);
+
+        assert!(matches!(
+            redo_session.redo(),
+            Err(SessionError::NothingToRedo)
+        ));
     }
 }

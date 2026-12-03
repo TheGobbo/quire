@@ -49,6 +49,19 @@ fn session_occupancy(entry: &SessionEntry) -> SessionOccupancy {
     }
 }
 
+/// Idle time after which a session expires. `None` while a tool call holds its lock.
+fn idle_ttl(occupancy: SessionOccupancy) -> Option<Duration> {
+    match occupancy {
+        SessionOccupancy::Busy => None,
+        SessionOccupancy::Loaded => Some(PROJECT_SESSION_TTL),
+        SessionOccupancy::Empty => Some(EMPTY_SESSION_TTL),
+    }
+}
+
+fn is_expired(entry: &SessionEntry, occupancy: SessionOccupancy, now: Instant) -> bool {
+    idle_ttl(occupancy).is_some_and(|ttl| now.saturating_duration_since(entry.last_active) >= ttl)
+}
+
 pub(super) type SharedSession = Arc<Mutex<McpServer>>;
 
 pub(super) struct SessionEntry {
@@ -225,18 +238,10 @@ impl HttpAppState {
         let mut revoked_sids = Vec::new();
         table.map.retain(|sid, entry| {
             let occ = session_occupancy(entry);
-            if occ == SessionOccupancy::Busy {
-                return true;
-            }
-            let has_project = occ == SessionOccupancy::Loaded;
-            let ttl = if has_project {
-                PROJECT_SESSION_TTL
-            } else {
-                EMPTY_SESSION_TTL
-            };
-            let keep = now.saturating_duration_since(entry.last_active) < ttl;
+            let keep = !is_expired(entry, occ, now);
             if !keep {
                 if verbose {
+                    let has_project = occ == SessionOccupancy::Loaded;
                     eprintln!("[quire session] expired sid={sid} has_project={has_project}");
                 }
                 revoked_sids.push(sid.clone());
@@ -304,10 +309,33 @@ impl HttpAppState {
     }
 
     pub(super) fn get_session(&self, sid: &str) -> Option<SharedSession> {
-        let mut table = self.sessions.lock().ok()?;
-        let entry = table.map.get_mut(sid)?;
-        entry.last_active = Instant::now();
-        Some(Arc::clone(&entry.server))
+        self.get_session_at(sid, Instant::now())
+    }
+
+    /// Looks up a live session and refreshes its idle clock. A session past its TTL is removed
+    /// here, with its upload and download tokens, so an expired id stops working on its own
+    /// instead of staying valid until another client creates a session.
+    pub(super) fn get_session_at(&self, sid: &str, now: Instant) -> Option<SharedSession> {
+        let found = {
+            let mut table = self.sessions.lock().ok()?;
+            let entry = table.map.get_mut(sid)?;
+            let occ = session_occupancy(entry);
+            if is_expired(entry, occ, now) {
+                if self.verbose {
+                    let has_project = occ == SessionOccupancy::Loaded;
+                    eprintln!("[quire session] expired sid={sid} has_project={has_project}");
+                }
+                table.map.remove(sid);
+                None
+            } else {
+                entry.last_active = now;
+                Some(Arc::clone(&entry.server))
+            }
+        };
+        if found.is_none() {
+            self.files.revoke_session(sid);
+        }
+        found
     }
 
     pub(super) fn delete_session(&self, sid: Option<&str>) -> bool {

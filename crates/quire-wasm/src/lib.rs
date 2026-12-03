@@ -3,7 +3,7 @@ use std::sync::Once;
 use wasm_bindgen::prelude::*;
 
 use quire_core::diagnostics::classify_warnings;
-use quire_core::edit::{ReplaceOptions, SampleWindow, SmartTypographyOptions};
+use quire_core::edit::{ReplaceOptions, SampleWindow, SmartTypographyOptions, TextFormat};
 use quire_core::error::{SessionError, format_error_chain};
 use quire_core::images::validate_image_bytes;
 use quire_core::importer::ImporterRegistry;
@@ -55,10 +55,12 @@ fn session_err(err: SessionError) -> JsValue {
     JsValue::from_str(&format_error_chain(&err))
 }
 
+fn parse_json<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, JsValue> {
+    serde_json::from_slice(raw.as_bytes()).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
 fn parse_scope(scope_node_ids_json: Option<String>) -> Result<Option<Vec<NodeId>>, JsValue> {
-    scope_node_ids_json
-        .map(|raw| serde_json::from_str(&raw).map_err(|e| JsValue::from_str(&e.to_string())))
-        .transpose()
+    scope_node_ids_json.as_deref().map(parse_json).transpose()
 }
 
 /// Optional JSON options; absent means every default.
@@ -66,8 +68,18 @@ fn parse_options<T: serde::de::DeserializeOwned + Default>(
     options_json: Option<String>,
 ) -> Result<T, JsValue> {
     match options_json {
-        Some(raw) => serde_json::from_str(&raw).map_err(|e| JsValue::from_str(&e.to_string())),
+        Some(raw) => parse_json(&raw),
         None => Ok(T::default()),
+    }
+}
+
+fn parse_text_format(format: Option<&str>) -> Result<TextFormat, JsValue> {
+    match format {
+        None | Some("plain") => Ok(TextFormat::Plain),
+        Some("markup") => Ok(TextFormat::Markup),
+        Some(other) => Err(session_err(SessionError::InvalidInput(format!(
+            "invalid format '{other}': expected 'plain' or 'markup'"
+        )))),
     }
 }
 
@@ -89,8 +101,14 @@ pub fn extract_fonts_from_zip(zip_bytes: &[u8]) -> Result<JsValue, JsValue> {
     Ok(result)
 }
 
-/// Stateful browser-side handle backed by the exact same `QuireSession` command bus
-/// as the local native binary and MCP server.
+/// Extracts unique display family names from raw TTF/OTF/TTC font bytes as a JSON array.
+#[wasm_bindgen]
+pub fn inspect_font_families(bytes: &[u8]) -> String {
+    serde_json::to_string(&quire_core::typeset::fonts::font_family_names(bytes))
+        .unwrap_or_else(|_| "[]".into())
+}
+
+/// Stateful browser-side handle binding `QuireSession` directly for the WASM worker.
 #[wasm_bindgen]
 pub struct WasmQuireSession {
     inner: QuireSession,
@@ -241,10 +259,8 @@ impl WasmQuireSession {
         title: &str,
         member_ids_json: &str,
     ) -> Result<u32, JsValue> {
-        let kind: NodeKind =
-            serde_json::from_str(kind_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        let member_ids: Vec<NodeId> =
-            serde_json::from_str(member_ids_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let kind: NodeKind = parse_json(kind_json)?;
+        let member_ids: Vec<NodeId> = parse_json(member_ids_json)?;
         let new_id = self
             .inner
             .group_literary(kind, title.to_string(), &member_ids)
@@ -274,20 +290,14 @@ impl WasmQuireSession {
         title: Option<String>,
         kind_json: Option<String>,
     ) -> Result<(), JsValue> {
-        let kind: Option<NodeKind> = match kind_json {
-            Some(ref raw) => {
-                Some(serde_json::from_str(raw).map_err(|e| JsValue::from_str(&e.to_string()))?)
-            }
-            None => None,
-        };
+        let kind: Option<NodeKind> = kind_json.as_deref().map(parse_json).transpose()?;
         self.inner
             .update_node(NodeId(node_id), title, kind)
             .map_err(session_err)
     }
 
     pub fn set_physical_splits(&mut self, splits_json: &str) -> Result<String, JsValue> {
-        let specs: Vec<PhysicalSplitSpec> =
-            serde_json::from_str(splits_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let specs: Vec<PhysicalSplitSpec> = parse_json(splits_json)?;
         let vols = self.inner.set_physical_splits(specs).map_err(session_err)?;
         serde_json::to_string(&vols).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -300,12 +310,7 @@ impl WasmQuireSession {
         subtitle_pattern: Option<String>,
         respect_containers: bool,
     ) -> Result<String, JsValue> {
-        let node_ids: Option<Vec<NodeId>> = match node_ids_json {
-            Some(ref raw) => {
-                Some(serde_json::from_str(raw).map_err(|e| JsValue::from_str(&e.to_string()))?)
-            }
-            None => None,
-        };
+        let node_ids: Option<Vec<NodeId>> = node_ids_json.as_deref().map(parse_json).transpose()?;
         let vols = self
             .inner
             .auto_split_volumes(
@@ -327,15 +332,7 @@ impl WasmQuireSession {
         format: Option<String>,
         include_inlines: Option<bool>,
     ) -> Result<String, JsValue> {
-        let fmt = match format.as_deref() {
-            None | Some("plain") => quire_core::edit::TextFormat::Plain,
-            Some("markup") => quire_core::edit::TextFormat::Markup,
-            Some(other) => {
-                return Err(session_err(SessionError::InvalidInput(format!(
-                    "invalid format '{other}': expected 'plain' or 'markup'"
-                ))));
-            }
-        };
+        let fmt = parse_text_format(format.as_deref())?;
         let view = self
             .inner
             .read_chapter_with(
@@ -359,15 +356,7 @@ impl WasmQuireSession {
         format: Option<String>,
         align: Option<String>,
     ) -> Result<String, JsValue> {
-        let fmt = match format.as_deref() {
-            None | Some("plain") => quire_core::edit::TextFormat::Plain,
-            Some("markup") => quire_core::edit::TextFormat::Markup,
-            Some(other) => {
-                return Err(session_err(SessionError::InvalidInput(format!(
-                    "invalid format '{other}': expected 'plain' or 'markup'"
-                ))));
-            }
-        };
+        let fmt = parse_text_format(format.as_deref())?;
         let align_patch = match align.as_deref() {
             None => None,
             Some("inherit") => Some(quire_core::edit::BlockAlignPatch::Inherit),
@@ -394,8 +383,7 @@ impl WasmQuireSession {
     }
 
     pub fn delete_blocks(&mut self, node_id: u32, indices_json: &str) -> Result<usize, JsValue> {
-        let indices: Vec<usize> =
-            serde_json::from_str(indices_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let indices: Vec<usize> = parse_json(indices_json)?;
         self.inner
             .delete_blocks(NodeId(node_id), &indices)
             .map_err(session_err)
@@ -458,8 +446,7 @@ impl WasmQuireSession {
     }
 
     pub fn configure_image(&mut self, asset_id: &str, patch_json: &str) -> Result<String, JsValue> {
-        let patch: ImageSpecPatch =
-            serde_json::from_str(patch_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let patch: ImageSpecPatch = parse_json(patch_json)?;
         let updated = self
             .inner
             .configure_image(AssetId(asset_id.to_string()), patch)
@@ -467,16 +454,20 @@ impl WasmQuireSession {
         serde_json::to_string(&updated).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    /// `volume_id` selects the volume whose layout the returned print DPI is computed against.
+    /// It is the last parameter so a JS caller may omit it: `undefined` arrives as `None`,
+    /// which uses the first volume that references the image.
     pub fn replace_book_asset(
         &mut self,
         asset_id: &str,
         mime: &str,
         bytes: Vec<u8>,
+        volume_id: Option<u32>,
     ) -> Result<String, JsValue> {
         self.last_imposed = None;
         let diag = self
             .inner
-            .replace_book_asset(&AssetId(asset_id.to_string()), mime, bytes)
+            .replace_book_asset_for_volume(&AssetId(asset_id.to_string()), mime, bytes, volume_id)
             .map_err(session_err)?;
         serde_json::to_string(&diag).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -486,8 +477,7 @@ impl WasmQuireSession {
     }
 
     pub fn set_typography(&mut self, volume_id: u32, patch_json: &str) -> Result<String, JsValue> {
-        let patch: TypographyPatch =
-            serde_json::from_str(patch_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let patch: TypographyPatch = parse_json(patch_json)?;
         let view = self
             .inner
             .set_typography(volume_id, patch)
@@ -496,8 +486,7 @@ impl WasmQuireSession {
     }
 
     pub fn set_imposition(&mut self, volume_id: u32, patch_json: &str) -> Result<String, JsValue> {
-        let patch: ImpositionPatch =
-            serde_json::from_str(patch_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let patch: ImpositionPatch = parse_json(patch_json)?;
         let view = self
             .inner
             .set_imposition(volume_id, patch)
@@ -591,10 +580,8 @@ impl WasmQuireSession {
     /// Computes live sheet geometry, marks, signature plan, feed order, and summary from Rust
     /// so the Studio UI shares a single source of truth with the PDF imposer.
     pub fn preview_imposition(&self, spec_json: &str, query_json: &str) -> Result<String, JsValue> {
-        let spec: ImpositionSpec =
-            serde_json::from_str(spec_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        let query: ImpositionPreviewQuery =
-            serde_json::from_str(query_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let spec: ImpositionSpec = parse_json(spec_json)?;
+        let query: ImpositionPreviewQuery = parse_json(query_json)?;
         let result = preview_imposition(&spec, &query).map_err(|e| JsValue::from_str(&e))?;
         serde_json::to_string(&result).map_err(|e| JsValue::from_str(&e.to_string()))
     }

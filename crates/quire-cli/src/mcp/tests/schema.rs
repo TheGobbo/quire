@@ -1,0 +1,664 @@
+use std::fs;
+use std::sync::Arc;
+
+use serde_json::{Map, Value, json};
+
+use crate::files::FileStore;
+use crate::host::HostPeer;
+use crate::mcp::schema::tool_definitions;
+use crate::mcp::{HttpContext, McpServer};
+
+use super::temp_mcp_host;
+
+fn assert_clean_mcp_schema(val: &Value, path: &str) {
+    match val {
+        Value::Object(map) => {
+            for forbidden in [
+                "$ref",
+                "$schema",
+                "definitions",
+                "const",
+                "oneOf",
+                "anyOf",
+                "patternProperties",
+            ] {
+                assert!(
+                    !map.contains_key(forbidden),
+                    "unexpected '{forbidden}' keyword in MCP schema at {path}: {val}"
+                );
+            }
+            for (k, v) in map {
+                assert_clean_mcp_schema(v, &format!("{path}.{k}"));
+            }
+        }
+        Value::Array(arr) => {
+            for (idx, item) in arr.iter().enumerate() {
+                assert_clean_mcp_schema(item, &format!("{path}[{idx}]"));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn prop_allows_null(schema: &Value) -> bool {
+    schema
+        .get("type")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| arr.iter().any(|t| t == "null"))
+}
+
+#[test]
+fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls() {
+    let (tmp, host) = temp_mcp_host("schema");
+    let mut srv = McpServer::with_host(host, false);
+    let resp = srv
+        .handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, None)
+        .expect("tools/list response");
+    let tools = resp["result"]["tools"].as_array().expect("tools array");
+    assert_eq!(tools.len(), 28, "expected 28 unified MCP tools");
+
+    let files = Arc::new(FileStore::new().unwrap());
+    let http_ctx = HttpContext {
+        base_url: "http://127.0.0.1:7420".into(),
+        session_id: "quire-test".into(),
+        files: files.clone(),
+        peer: HostPeer {
+            lan_enabled: false,
+            is_loopback: true,
+        },
+    };
+
+    for tool in tools {
+        let name = tool["name"].as_str().expect("tool name");
+        let schema = &tool["inputSchema"];
+        assert_eq!(
+            schema["type"], "object",
+            "tool '{name}' top-level inputSchema must have type=object: {schema}"
+        );
+        let props = schema["properties"]
+            .as_object()
+            .expect("tool inputSchema must have properties object");
+        assert_clean_mcp_schema(schema, name);
+
+        // Build a schema-valid payload that fills EVERY nullable optional property with `null`
+        // (as strict function-calling clients do) alongside minimal valid required fields.
+        let mut null_args = Map::new();
+        for (k, prop_schema) in props {
+            if prop_allows_null(prop_schema) {
+                null_args.insert(k.clone(), Value::Null);
+            }
+        }
+        match name {
+            "organize_literary" => {
+                null_args.insert("action".into(), json!("ungroup"));
+                null_args.insert("node_id".into(), json!(1));
+            }
+            "set_physical_splits" => {
+                null_args.insert("mode".into(), json!("auto"));
+            }
+            "toggle_node_excluded" | "read_chapter" => {
+                null_args.insert("node_id".into(), json!(1));
+            }
+            "edit_text" => {
+                null_args.insert("action".into(), json!("smart_typography"));
+            }
+            "configure_image" => {
+                null_args.insert("asset_id".into(), json!("img-1"));
+                null_args.insert("spec".into(), json!({}));
+            }
+            "replace_book_asset" => {
+                null_args.insert("asset_id".into(), json!("img-1"));
+                null_args.insert("base64_data".into(), json!("QUFB"));
+            }
+            "set_memory_profile" => {
+                null_args.insert("profile".into(), json!("balanced"));
+            }
+            "project_archive" => {
+                null_args.insert("action".into(), json!("save"));
+            }
+            "bookshelf" | "local_assets" => {
+                null_args.insert("action".into(), json!("list"));
+            }
+            "import_source" => {
+                null_args.insert("base64_data".into(), json!("QUFB"));
+            }
+            _ => {}
+        }
+
+        if let Err(err) = srv.dispatch_tool(name, &Value::Object(null_args), Some(&http_ctx)) {
+            assert!(
+                !err.structured.message.starts_with("unknown tool:"),
+                "tool '{name}' is listed in tools/list but missing from dispatch_tool"
+            );
+            assert!(
+                !err.structured.message.contains("invalid type: null")
+                    && !err.structured.message.contains("invalid argument")
+                    && !err.structured.message.contains("missing required argument")
+                    && !err.structured.message.contains("unknown argument")
+                    && !err.structured.message.contains("unexpected argument")
+                    && !err.structured.message.contains("unknown field"),
+                "tool '{name}' rejected schema-advertised null optional property: {}",
+                err.structured.message
+            );
+        }
+    }
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn mcp_schema_parity_nullable_enums_required_discriminators_and_numeric_bounds() {
+    let (tmp, host) = temp_mcp_host("schema-parity");
+    let mut srv = McpServer::with_host(host, false);
+    let tools_val = tool_definitions();
+    let tools = tools_val.as_array().expect("tools array");
+
+    // 1. Every nullable enum field across ALL 26 tools must include `null` in `enum`.
+    fn check_nullable_enums(val: &Value, path: &str, count: &mut usize) {
+        match val {
+            Value::Object(map) => {
+                let allows_null = map
+                    .get("type")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| arr.iter().any(|t| t == "null"));
+                if allows_null && let Some(Value::Array(enum_vals)) = map.get("enum") {
+                    *count += 1;
+                    assert!(
+                        enum_vals.iter().any(Value::is_null),
+                        "nullable enum at {path} omits null in enum: {val}"
+                    );
+                }
+                for (k, v) in map {
+                    check_nullable_enums(v, &format!("{path}.{k}"), count);
+                }
+            }
+            Value::Array(arr) => {
+                for (idx, item) in arr.iter().enumerate() {
+                    check_nullable_enums(item, &format!("{path}[{idx}]"), count);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut nullable_enum_count = 0;
+    let mut by_name = std::collections::HashMap::new();
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        let schema = &tool["inputSchema"];
+        check_nullable_enums(schema, name, &mut nullable_enum_count);
+        by_name.insert(name, schema);
+    }
+    assert!(
+        nullable_enum_count >= 17,
+        "expected at least 17 nullable enum fields across MCP tools, found {nullable_enum_count}"
+    );
+
+    // 2. Every multi-action tool declares its discriminator in `required` and rejects `{}`.
+    for (tool_name, discriminator) in [
+        ("project_archive", "action"),
+        ("organize_literary", "action"),
+        ("set_physical_splits", "mode"),
+        ("edit_text", "action"),
+        ("bookshelf", "action"),
+        ("local_assets", "action"),
+    ] {
+        let schema = by_name[tool_name];
+        let required = schema["required"]
+            .as_array()
+            .unwrap_or_else(|| panic!("tool '{tool_name}' missing 'required' array"));
+        assert!(
+            required.iter().any(|v| v == discriminator),
+            "tool '{tool_name}' must declare '{discriminator}' in required: {required:?}"
+        );
+
+        let err = srv
+            .dispatch_tool(tool_name, &json!({}), None)
+            .expect_err(&format!("tool '{tool_name}' with {{}} must fail"));
+        assert_eq!(
+            err.structured.code,
+            quire_core::error::ErrorCode::InvalidInput
+        );
+        assert!(
+            err.structured
+                .message
+                .contains(&format!("missing required argument '{discriminator}'")),
+            "tool '{tool_name}' expected missing '{discriminator}', got: {}",
+            err.structured.message
+        );
+    }
+
+    // 3. Exact `minimum` and `maximum` bounds matching `quire-core` runtime validation.
+    let assert_bounds = |schema: &Value, label: &str, expected_min: f64, expected_max: f64| {
+        let lo = schema
+            .get("minimum")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| panic!("{label} missing minimum: {schema}"));
+        let hi = schema
+            .get("maximum")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| panic!("{label} missing maximum: {schema}"));
+        assert!(
+            (lo - expected_min).abs() < 1e-9 && (hi - expected_max).abs() < 1e-9,
+            "{label} bounds mismatch: got ({lo}, {hi}), expected ({expected_min}, {expected_max})"
+        );
+    };
+
+    let typo_patch = &by_name["set_typography"]["properties"]["patch"]["properties"];
+    for (field, lo, hi) in [
+        ("trim_width_mm", 50.0, 500.0),
+        ("trim_height_mm", 50.0, 600.0),
+        ("margin_inner_mm", 0.0, 480.0),
+        ("margin_outer_mm", 0.0, 480.0),
+        ("margin_top_mm", 0.0, 580.0),
+        ("margin_bottom_mm", 0.0, 580.0),
+        ("font_size_pt", 4.0, 72.0),
+        ("leading_pt", 4.0, 288.0),
+        ("indent_em", 0.0, 10.0),
+        ("chapter_break_space_mm", 0.0, 100.0),
+        ("chapter_top_space_mm", 0.0, 120.0),
+        ("scene_break_height_mm", 4.0, 35.0),
+    ] {
+        assert_bounds(
+            &typo_patch[field],
+            &format!("set_typography.patch.{field}"),
+            lo,
+            hi,
+        );
+    }
+    assert_bounds(
+        &typo_patch["toc"]["properties"]["depth"],
+        "patch.toc.depth",
+        1.0,
+        3.0,
+    );
+    assert_bounds(
+        &typo_patch["drop_cap"]["properties"]["lines"],
+        "patch.drop_cap.lines",
+        2.0,
+        5.0,
+    );
+    assert_bounds(
+        &typo_patch["drop_cap"]["properties"]["gap_mm"],
+        "patch.drop_cap.gap_mm",
+        0.0,
+        20.0,
+    );
+    let ch_ov = &typo_patch["chapter_overrides"]["additionalProperties"]["properties"];
+    assert_bounds(
+        &ch_ov["leading_delta_pt"],
+        "chapter_overrides.*.leading_delta_pt",
+        -4.0,
+        4.0,
+    );
+    assert_bounds(
+        &ch_ov["tracking_em"],
+        "chapter_overrides.*.tracking_em",
+        -0.1,
+        0.2,
+    );
+
+    let img_spec = &by_name["configure_image"]["properties"]["spec"]["properties"];
+    assert_bounds(
+        &img_spec["contrast"],
+        "configure_image.spec.contrast",
+        0.1,
+        5.0,
+    );
+    assert_bounds(
+        &img_spec["brightness"],
+        "configure_image.spec.brightness",
+        -1.0,
+        1.0,
+    );
+    assert_bounds(
+        &img_spec["width_percent"],
+        "configure_image.spec.width_percent",
+        5.0,
+        100.0,
+    );
+    assert_bounds(&img_spec["zoom"], "configure_image.spec.zoom", 1.0, 3.0);
+    assert_bounds(
+        &img_spec["offset_x"],
+        "configure_image.spec.offset_x",
+        -1.0,
+        1.0,
+    );
+    assert_bounds(
+        &img_spec["offset_y"],
+        "configure_image.spec.offset_y",
+        -1.0,
+        1.0,
+    );
+
+    let tp_framing = &typo_patch["title_page_framing"]["properties"];
+    assert_bounds(
+        &tp_framing["zoom"],
+        "set_typography.patch.title_page_framing.zoom",
+        0.25,
+        3.0,
+    );
+    assert_bounds(
+        &tp_framing["offset_x"],
+        "set_typography.patch.title_page_framing.offset_x",
+        -1.0,
+        1.0,
+    );
+    assert_bounds(
+        &tp_framing["offset_y"],
+        "set_typography.patch.title_page_framing.offset_y",
+        -1.0,
+        1.0,
+    );
+
+    let imp_patch = &by_name["set_imposition"]["properties"]["patch"]["properties"];
+    for (field, lo, hi) in [
+        ("sheet_width_mm", 100.0, 1000.0),
+        ("sheet_height_mm", 100.0, 1000.0),
+        ("sheets_per_signature", 1.0, 64.0),
+        ("creep_mm", 0.0, 15.0),
+        ("back_offset_x_mm", -25.0, 25.0),
+        ("back_offset_y_mm", -25.0, 25.0),
+        ("sheet_margin_mm", 0.0, 40.0),
+        ("front_flyleaves", 0.0, 8.0),
+        ("back_flyleaves", 0.0, 8.0),
+        ("paper_caliper_mm", 0.04, 0.4),
+    ] {
+        assert_bounds(
+            &imp_patch[field],
+            &format!("set_imposition.patch.{field}"),
+            lo,
+            hi,
+        );
+    }
+    assert_eq!(imp_patch["custom_signatures"]["minItems"], 1);
+    assert_eq!(imp_patch["custom_signatures"]["maxItems"], 512);
+    assert_bounds(
+        &imp_patch["custom_signatures"]["items"],
+        "patch.custom_signatures[]",
+        1.0,
+        64.0,
+    );
+
+    let sm = &imp_patch["sewing_marks"]["properties"];
+    assert_bounds(&sm["stations"], "sewing_marks.stations", 2.0, 12.0);
+    assert_bounds(&sm["margin_mm"], "sewing_marks.margin_mm", 2.0, 60.0);
+    assert_bounds(
+        &sm["tape_width_mm"],
+        "sewing_marks.tape_width_mm",
+        0.0,
+        25.0,
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
+    use quire_core::model::{
+        ChapterOverride, ImageSpec, ImpositionSpec, LayoutSpec, NodeId, SewingMarksSpec,
+    };
+
+    let tools = tool_definitions();
+    let tool_props = |name: &str| -> &Map<String, Value> {
+        tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()["inputSchema"]["properties"]
+            .as_object()
+            .unwrap()
+    };
+    let bounds = |prop: &Value| -> (f64, f64) {
+        (
+            prop["minimum"].as_f64().expect("minimum"),
+            prop["maximum"].as_f64().expect("maximum"),
+        )
+    };
+
+    type BoundCase<T> = (&'static str, f64, fn(&mut T, f64));
+
+    // 1. TypographyPatch single-field bounds match LayoutSpec::validate() at min/max edges.
+    let typo = tool_props("set_typography")["patch"]["properties"]
+        .as_object()
+        .unwrap();
+    let layout_cases: Vec<BoundCase<LayoutSpec>> = vec![
+        ("trim_width_mm", 0.5, |l, v| {
+            l.trim_width_mm = v;
+            l.margin_inner_mm = 0.0;
+            l.margin_outer_mm = 0.0;
+        }),
+        ("trim_height_mm", 0.5, |l, v| {
+            l.trim_height_mm = v;
+            l.margin_top_mm = 0.0;
+            l.margin_bottom_mm = 0.0;
+        }),
+        ("font_size_pt", 0.5, |l, v| {
+            l.font_size_pt = v;
+            l.leading_pt = v.clamp(4.0, 72.0);
+        }),
+        ("leading_pt", 0.5, |l, v| {
+            l.font_size_pt = (v / 2.0).clamp(4.0, 72.0);
+            l.leading_pt = v;
+        }),
+        ("indent_em", 0.1, |l, v| l.indent_em = v),
+        ("chapter_break_space_mm", 0.5, |l, v| {
+            l.chapter_break_space_mm = v
+        }),
+        ("chapter_top_space_mm", 0.5, |l, v| {
+            l.chapter_top_space_mm = v
+        }),
+        ("scene_break_height_mm", 0.5, |l, v| {
+            l.scene_break_height_mm = v
+        }),
+    ];
+    for (field, eps, set) in layout_cases {
+        let (lo, hi) = bounds(&typo[field]);
+        for (label, val, want_ok) in [
+            ("min", lo, true),
+            ("max", hi, true),
+            ("below min", lo - eps, false),
+            ("above max", hi + eps, false),
+        ] {
+            let mut spec = LayoutSpec::default();
+            set(&mut spec, val);
+            assert_eq!(
+                spec.validate(None, None).is_ok(),
+                want_ok,
+                "LayoutSpec::validate() disagreed with schema for {field} at {label} ({val})"
+            );
+        }
+    }
+    // Margins: valid at min (0) and max (when trim is at its maximum) and invalid just outside.
+    for (field, set) in [
+        (
+            "margin_inner_mm",
+            (|l: &mut LayoutSpec, v| {
+                l.trim_width_mm = 500.0;
+                l.margin_outer_mm = 0.0;
+                l.margin_inner_mm = v;
+            }) as fn(&mut LayoutSpec, f64),
+        ),
+        ("margin_outer_mm", |l: &mut LayoutSpec, v| {
+            l.trim_width_mm = 500.0;
+            l.margin_inner_mm = 0.0;
+            l.margin_outer_mm = v;
+        }),
+        ("margin_top_mm", |l: &mut LayoutSpec, v| {
+            l.trim_height_mm = 600.0;
+            l.margin_bottom_mm = 0.0;
+            l.margin_top_mm = v;
+        }),
+        ("margin_bottom_mm", |l: &mut LayoutSpec, v| {
+            l.trim_height_mm = 600.0;
+            l.margin_top_mm = 0.0;
+            l.margin_bottom_mm = v;
+        }),
+    ] {
+        let (lo, hi) = bounds(&typo[field]);
+        for (val, want_ok) in [(lo, true), (hi, true), (lo - 0.5, false), (hi + 0.5, false)] {
+            let mut spec = LayoutSpec::default();
+            set(&mut spec, val);
+            assert_eq!(
+                spec.validate(None, None).is_ok(),
+                want_ok,
+                "LayoutSpec margin bound drift for {field} ({val})"
+            );
+        }
+    }
+
+    // 2. ChapterOverridePatch bounds match LayoutSpec::validate() on chapter_overrides.
+    let ov_props = typo["chapter_overrides"]["additionalProperties"]["properties"]
+        .as_object()
+        .unwrap();
+    for (field, eps, set) in [
+        (
+            "leading_delta_pt",
+            0.1,
+            (|o: &mut ChapterOverride, v| o.leading_delta_pt = v) as fn(&mut ChapterOverride, f64),
+        ),
+        ("tracking_em", 0.01, |o: &mut ChapterOverride, v| {
+            o.tracking_em = v
+        }),
+    ] {
+        let (lo, hi) = bounds(&ov_props[field]);
+        for (val, want_ok) in [(lo, true), (hi, true), (lo - eps, false), (hi + eps, false)] {
+            let mut ov = ChapterOverride::default();
+            set(&mut ov, val);
+            let mut spec = LayoutSpec::default();
+            spec.chapter_overrides.insert(NodeId(1), ov);
+            assert_eq!(
+                spec.validate(None, None).is_ok(),
+                want_ok,
+                "ChapterOverride bound drift for {field} ({val})"
+            );
+        }
+    }
+
+    // 3. ImageSpecPatch bounds match ImageSpec::validate().
+    let img = tool_props("configure_image")["spec"]["properties"]
+        .as_object()
+        .unwrap();
+    for (field, eps, set) in [
+        (
+            "contrast",
+            0.05,
+            (|s: &mut ImageSpec, v| s.contrast = v) as fn(&mut ImageSpec, f64),
+        ),
+        ("brightness", 0.05, |s: &mut ImageSpec, v| s.brightness = v),
+        ("width_percent", 0.5, |s: &mut ImageSpec, v| {
+            s.width_percent = v
+        }),
+        ("zoom", 0.05, |s: &mut ImageSpec, v| s.zoom = v),
+        ("offset_x", 0.05, |s: &mut ImageSpec, v| s.offset_x = v),
+        ("offset_y", 0.05, |s: &mut ImageSpec, v| s.offset_y = v),
+    ] {
+        let (lo, hi) = bounds(&img[field]);
+        for (val, want_ok) in [(lo, true), (hi, true), (lo - eps, false), (hi + eps, false)] {
+            let mut spec = ImageSpec::default();
+            set(&mut spec, val);
+            assert_eq!(
+                spec.validate().is_ok(),
+                want_ok,
+                "ImageSpec bound drift for {field} ({val})"
+            );
+        }
+    }
+
+    // 3b. PageArtworkFramingPatch bounds match PageArtworkFraming::validate().
+    let tp_framing = typo["title_page_framing"]["properties"]
+        .as_object()
+        .unwrap();
+    for (field, eps, set) in [
+        (
+            "zoom",
+            0.05,
+            (|f: &mut quire_core::model::PageArtworkFraming, v| f.zoom = v)
+                as fn(&mut quire_core::model::PageArtworkFraming, f64),
+        ),
+        ("offset_x", 0.05, |f, v| f.offset_x = v),
+        ("offset_y", 0.05, |f, v| f.offset_y = v),
+    ] {
+        let (lo, hi) = bounds(&tp_framing[field]);
+        for (val, want_ok) in [(lo, true), (hi, true), (lo - eps, false), (hi + eps, false)] {
+            let mut spec = LayoutSpec::default();
+            set(&mut spec.title_page_framing, val);
+            assert_eq!(
+                spec.validate(None, None).is_ok(),
+                want_ok,
+                "PageArtworkFraming bound drift for {field} ({val})"
+            );
+        }
+    }
+
+    // 4. ImpositionPatch & SewingMarksPatch bounds match ImpositionSpec::validate() / SewingMarksSpec::validate().
+    let imp = tool_props("set_imposition")["patch"]["properties"]
+        .as_object()
+        .unwrap();
+    let imp_cases: Vec<BoundCase<ImpositionSpec>> = vec![
+        ("sheet_width_mm", 1.0, |s, v| {
+            s.sheet_width_mm = v;
+            s.sheet_margin_mm = 0.0;
+        }),
+        ("sheet_height_mm", 1.0, |s, v| {
+            s.sheet_height_mm = v;
+            s.sheet_margin_mm = 0.0;
+        }),
+        ("sheets_per_signature", 1.0, |s, v| {
+            s.sheets_per_signature = v.max(0.0) as usize
+        }),
+        ("creep_mm", 0.5, |s, v| s.creep_mm = v),
+        ("back_offset_x_mm", 0.5, |s, v| s.back_offset_x_mm = v),
+        ("back_offset_y_mm", 0.5, |s, v| s.back_offset_y_mm = v),
+        ("sheet_margin_mm", 0.5, |s, v| s.sheet_margin_mm = v),
+        ("front_flyleaves", 1.0, |s, v| {
+            s.front_flyleaves = v.max(0.0) as usize
+        }),
+        ("back_flyleaves", 1.0, |s, v| {
+            s.back_flyleaves = v.max(0.0) as usize
+        }),
+    ];
+    for (field, eps, set) in imp_cases {
+        let (lo, hi) = bounds(&imp[field]);
+        for (val, want_ok) in [(lo, true), (hi, true), (lo - eps, false), (hi + eps, false)] {
+            // Skip negative cast for usize fields whose schema min is 0 (serde rejects negative).
+            if lo == 0.0 && val < 0.0 && field.contains("flyleaves") {
+                continue;
+            }
+            let mut spec = ImpositionSpec::default();
+            set(&mut spec, val);
+            assert_eq!(
+                spec.validate().is_ok(),
+                want_ok,
+                "ImpositionSpec bound drift for {field} ({val})"
+            );
+        }
+    }
+    let sew = imp["sewing_marks"]["properties"].as_object().unwrap();
+    for (field, eps, set) in [
+        (
+            "stations",
+            1.0,
+            (|s: &mut SewingMarksSpec, v| s.stations = v.max(0.0) as usize)
+                as fn(&mut SewingMarksSpec, f64),
+        ),
+        ("margin_mm", 0.5, |s: &mut SewingMarksSpec, v| {
+            s.margin_mm = v
+        }),
+        ("tape_width_mm", 0.5, |s: &mut SewingMarksSpec, v| {
+            s.tape_width_mm = v
+        }),
+    ] {
+        let (lo, hi) = bounds(&sew[field]);
+        for (val, want_ok) in [(lo, true), (hi, true), (lo - eps, false), (hi + eps, false)] {
+            let mut spec = SewingMarksSpec::default();
+            set(&mut spec, val);
+            assert_eq!(
+                spec.validate().is_ok(),
+                want_ok,
+                "SewingMarksSpec bound drift for {field} ({val})"
+            );
+        }
+    }
+}

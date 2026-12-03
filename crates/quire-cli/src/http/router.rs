@@ -16,7 +16,8 @@ use quire_core::model::{AssetId, QUIRE_VERSION};
 use quire_core::typeset::MemoryProfile;
 
 use crate::embedded_ui;
-use crate::mcp::HttpContext;
+use crate::host::{HostPeer, HostWritePolicy};
+use crate::mcp::{HttpContext, McpServer};
 
 use super::parser::{
     BODY_READ_BASE_DEADLINE, BODY_READ_MIN_BYTES_PER_SEC, HEADER_READ_DEADLINE, HeadParseError,
@@ -102,9 +103,12 @@ pub(super) fn handle_connection(
         .set_read_timeout(Some(Duration::from_secs(30)));
 
     let endpoints = &state.endpoints;
-    // Host-only controls stay available to the machine running `quire serve --lan`, but not to
-    // other devices on the LAN.
-    let can_override_compile_limit = !endpoints.lan_enabled || is_loopback_peer(peer_ip);
+    // Host-persistent writes are gated on the socket peer, not on the bind mode alone: under
+    // `--lan` the machine running the server keeps them and other LAN devices do not.
+    let peer = HostPeer {
+        lan_enabled: endpoints.lan_enabled,
+        is_loopback: is_loopback_peer(peer_ip),
+    };
 
     // Validate Host header to prevent DNS rebinding against loopback servers and malformed Host values.
     // RFC 9112 §3.2 requires Host on every HTTP/1.1 request; reject missing Host instead of bypassing validation.
@@ -241,6 +245,14 @@ pub(super) fn handle_connection(
                 cors_origin,
             );
         }
+        // An upload body can reach `MAX_FILE_BYTES`, so its session is checked before any body
+        // byte is read or buffered. `handle_upload` checks again once the body is in.
+        if (method, path) == ("POST", "/api/upload")
+            && require_session(&mut stream, head.session_id.as_deref(), state, cors_origin)?
+                .is_none()
+        {
+            return Ok(());
+        }
         if len > 0 {
             let extra_secs = (len / BODY_READ_MIN_BYTES_PER_SEC) as u64;
             let body_deadline =
@@ -319,11 +331,11 @@ pub(super) fn handle_connection(
             state,
             &base_url,
             &request_mcp_url,
-            can_override_compile_limit,
+            peer,
             cors_origin,
         ),
         ("GET" | "HEAD" | "POST" | "DELETE", "/api/theme.css") => {
-            handle_theme_css(&mut stream, method, state, &body, cors_origin)
+            handle_theme_css(&mut stream, method, state, &body, peer, cors_origin)
         }
         ("GET" | "HEAD", "/api/asset") => handle_asset(
             &mut stream,
@@ -336,14 +348,9 @@ pub(super) fn handle_connection(
         ("POST", "/api/memory-profile") => {
             handle_memory_profile(&mut stream, req_session_id, state, &body, cors_origin)
         }
-        ("POST", "/api/compile-limit") => handle_compile_limit(
-            &mut stream,
-            req_session_id,
-            state,
-            &body,
-            can_override_compile_limit,
-            cors_origin,
-        ),
+        ("POST", "/api/compile-limit") => {
+            handle_compile_limit(&mut stream, req_session_id, state, &body, peer, cors_origin)
+        }
         ("POST", "/api/structure/toggle-exclude") => {
             handle_toggle_exclude(&mut stream, req_session_id, state, &body, cors_origin)
         }
@@ -390,7 +397,7 @@ pub(super) fn handle_connection(
             &mut stream,
             req_session_id,
             base_url,
-            can_override_compile_limit,
+            peer,
             state,
             body,
             cors_origin,
@@ -454,6 +461,40 @@ fn require_session<'a>(
     Ok(Some((sid, srv)))
 }
 
+/// The one way an HTTP route reaches a session's state. Runs `f` with the session locked and
+/// isolates a panic inside it. If `f` panics (which poisons the lock for every other holder),
+/// or the lock is already poisoned, the session is removed from the table, its upload and
+/// download tokens are revoked, and the client gets a 500 (`Ok(None)`). The connection thread
+/// answers instead of dying, and a poisoned session never stays reachable.
+pub(super) fn with_session<T>(
+    stream: &mut TcpStream,
+    state: &HttpAppState,
+    sid: &str,
+    srv: &SharedSession,
+    cors_origin: Option<&str>,
+    f: impl FnOnce(&mut McpServer) -> T,
+) -> Result<Option<T>, String> {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut guard = srv.lock().ok()?;
+        Some(f(&mut guard))
+    }));
+    if let Ok(Some(value)) = outcome {
+        return Ok(Some(value));
+    }
+    state.delete_session(Some(sid));
+    if state.verbose {
+        eprintln!("[quire session] invalidated sid={sid} (panic or poisoned lock)");
+    }
+    write_json(
+        stream,
+        "500 Internal Server Error",
+        &json!({ "error": "session state invalidated; re-initialize session" }),
+        None,
+        cors_origin,
+    )?;
+    Ok(None)
+}
+
 fn handle_root(
     stream: &mut TcpStream,
     method: &str,
@@ -511,7 +552,7 @@ fn handle_info(
     state: &HttpAppState,
     base_url: &str,
     request_mcp_url: &str,
-    can_override_compile_limit: bool,
+    peer: HostPeer,
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
     let endpoints = &state.endpoints;
@@ -522,7 +563,7 @@ fn handle_info(
         "version": QUIRE_VERSION,
         "ui_embedded": embedded_ui::has_ui(),
         "can_shutdown": !endpoints.lan_enabled,
-        "can_override_compile_limit": can_override_compile_limit,
+        "can_override_compile_limit": peer.allows(HostWritePolicy::HostMachineUnderLan),
         "custom_theme_css_present": theme_store.is_present(),
         "custom_theme_css_path": (!endpoints.lan_enabled).then(|| theme_store.path().display().to_string()),
         "bind_addr": endpoints.bind_addr,
@@ -543,9 +584,24 @@ fn handle_theme_css(
     method: &str,
     state: &HttpAppState,
     body: &[u8],
+    peer: HostPeer,
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
     let theme_store = state.host.theme_css();
+    if matches!(method, "POST" | "DELETE")
+        && let Err(msg) = peer.require(
+            HostWritePolicy::DisabledUnderLan,
+            "custom theme CSS editing",
+        )
+    {
+        return write_json(
+            stream,
+            "403 Forbidden",
+            &json!({ "error": msg }),
+            None,
+            cors_origin,
+        );
+    }
     match method {
         "GET" | "HEAD" => match theme_store.read() {
             Ok(opt_bytes) => {
@@ -570,67 +626,45 @@ fn handle_theme_css(
                 cors_origin,
             ),
         },
-        "POST" => {
-            if state.endpoints.lan_enabled {
-                return write_json(
-                    stream,
-                    "403 Forbidden",
-                    &json!({ "error": "custom theme CSS editing is disabled in --lan mode" }),
-                    None,
-                    cors_origin,
-                );
-            }
-            match theme_store.write(body) {
-                Ok(()) => write_json(
-                    stream,
-                    "200 OK",
-                    &json!({
-                        "custom_theme_css_present": true,
-                        "custom_theme_css_path": theme_store.path().display().to_string(),
-                        "bytes": body.len(),
-                    }),
-                    None,
-                    cors_origin,
-                ),
-                Err(e) => write_json(
-                    stream,
-                    "400 Bad Request",
-                    &json!({ "error": e }),
-                    None,
-                    cors_origin,
-                ),
-            }
-        }
-        "DELETE" => {
-            if state.endpoints.lan_enabled {
-                return write_json(
-                    stream,
-                    "403 Forbidden",
-                    &json!({ "error": "custom theme CSS editing is disabled in --lan mode" }),
-                    None,
-                    cors_origin,
-                );
-            }
-            match theme_store.delete() {
-                Ok(removed) => write_json(
-                    stream,
-                    "200 OK",
-                    &json!({
-                        "removed": removed,
-                        "custom_theme_css_present": false,
-                    }),
-                    None,
-                    cors_origin,
-                ),
-                Err(e) => write_json(
-                    stream,
-                    "500 Internal Server Error",
-                    &json!({ "error": e }),
-                    None,
-                    cors_origin,
-                ),
-            }
-        }
+        "POST" => match theme_store.write(body) {
+            Ok(()) => write_json(
+                stream,
+                "200 OK",
+                &json!({
+                    "custom_theme_css_present": true,
+                    "custom_theme_css_path": theme_store.path().display().to_string(),
+                    "bytes": body.len(),
+                }),
+                None,
+                cors_origin,
+            ),
+            Err(e) => write_json(
+                stream,
+                "400 Bad Request",
+                &json!({ "error": e }),
+                None,
+                cors_origin,
+            ),
+        },
+        "DELETE" => match theme_store.delete() {
+            Ok(removed) => write_json(
+                stream,
+                "200 OK",
+                &json!({
+                    "removed": removed,
+                    "custom_theme_css_present": false,
+                }),
+                None,
+                cors_origin,
+            ),
+            Err(e) => write_json(
+                stream,
+                "500 Internal Server Error",
+                &json!({ "error": e }),
+                None,
+                cors_origin,
+            ),
+        },
         _ => unreachable!(),
     }
 }
@@ -671,23 +705,17 @@ fn handle_asset(
         );
     };
     let category = query_param(query, "category");
-    let asset_data = {
-        let Ok(mut guard) = srv.lock() else {
-            return write_json(
-                stream,
-                "500 Internal Server Error",
-                &json!({ "error": "session state invalidated" }),
-                None,
-                cors_origin,
-            );
-        };
-        guard.sync_library();
-        guard
+    let Some(session_asset) = with_session(stream, state, sid, &srv, cors_origin, |server| {
+        server.sync_library();
+        server
             .session
             .get_asset(&AssetId(asset_id.clone()))
             .map(|(mime, bytes)| (mime.to_string(), bytes.to_vec()))
-    }
-    .or_else(|| {
+    })?
+    else {
+        return Ok(());
+    };
+    let asset_data = session_asset.or_else(|| {
         state
             .host
             .assets()
@@ -750,20 +778,17 @@ fn handle_memory_profile(
             cors_origin,
         );
     };
-    let Ok(mut guard) = srv.lock() else {
-        return write_json(
-            stream,
-            "500 Internal Server Error",
-            &json!({ "error": "session state invalidated" }),
-            None,
-            cors_origin,
-        );
+    let Some(result) = with_session(stream, state, sid, &srv, cors_origin, |server| {
+        server
+            .session
+            .execute(CoreCommand::SetMemoryProfile(SetMemoryProfileArgs {
+                profile,
+            }))
+    })?
+    else {
+        return Ok(());
     };
-    match guard
-        .session
-        .execute(CoreCommand::SetMemoryProfile(SetMemoryProfileArgs {
-            profile,
-        })) {
+    match result {
         Ok(CoreOutput::MemoryProfileSet(report)) => {
             write_json(stream, "200 OK", &json!(report), Some(sid), cors_origin)
         }
@@ -777,14 +802,17 @@ fn handle_compile_limit(
     req_session_id: Option<&str>,
     state: &HttpAppState,
     body: &[u8],
-    can_override_compile_limit: bool,
+    peer: HostPeer,
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
-    if !can_override_compile_limit {
+    if let Err(msg) = peer.require(
+        HostWritePolicy::HostMachineUnderLan,
+        "Compile-limit override",
+    ) {
         return write_json(
             stream,
             "403 Forbidden",
-            &json!({ "error": "Compile-limit override is restricted to the host machine in --lan mode." }),
+            &json!({ "error": msg }),
             None,
             cors_origin,
         );
@@ -805,16 +833,13 @@ fn handle_compile_limit(
             );
         }
     };
-    let Ok(mut guard) = srv.lock() else {
-        return write_json(
-            stream,
-            "500 Internal Server Error",
-            &json!({ "error": "session state invalidated" }),
-            None,
-            cors_origin,
-        );
+    let Some(result) = with_session(stream, state, sid, &srv, cors_origin, |server| {
+        server.session.execute(CoreCommand::SetCompileLimit(args))
+    })?
+    else {
+        return Ok(());
     };
-    match guard.session.execute(CoreCommand::SetCompileLimit(args)) {
+    match result {
         Ok(CoreOutput::CompileLimitSet(report)) => {
             write_json(stream, "200 OK", &json!(report), Some(sid), cors_origin)
         }
@@ -844,16 +869,15 @@ fn handle_toggle_exclude(
             );
         }
     };
-    let Ok(mut guard) = srv.lock() else {
-        return write_json(
-            stream,
-            "500 Internal Server Error",
-            &json!({ "error": "session state invalidated" }),
-            None,
-            cors_origin,
-        );
+    let Some(result) = with_session(stream, state, sid, &srv, cors_origin, |server| {
+        server
+            .session
+            .execute(CoreCommand::ToggleNodeExcluded(args))
+    })?
+    else {
+        return Ok(());
     };
-    match guard.session.execute(CoreCommand::ToggleNodeExcluded(args)) {
+    match result {
         Ok(CoreOutput::ToggleExcluded(report)) => {
             write_json(stream, "200 OK", &json!(report), Some(sid), cors_origin)
         }
@@ -883,17 +907,14 @@ fn handle_test_print(
             );
         }
     };
-    let Ok(mut guard) = srv.lock() else {
-        return write_json(
-            stream,
-            "500 Internal Server Error",
-            &json!({ "error": "session state invalidated" }),
-            None,
-            cors_origin,
-        );
+    let Some(result) = with_session(stream, state, sid, &srv, cors_origin, |server| {
+        server.sync_library();
+        server.session.execute(CoreCommand::ExportTestPrint(args))
+    })?
+    else {
+        return Ok(());
     };
-    guard.sync_library();
-    match guard.session.execute(CoreCommand::ExportTestPrint(args)) {
+    match result {
         Ok(CoreOutput::TestPrintPdf { pdf_bytes }) => write_response(
             stream,
             "200 OK",
@@ -1092,7 +1113,7 @@ fn handle_mcp_post(
     stream: &mut TcpStream,
     req_session_id: Option<&str>,
     base_url: String,
-    can_override_compile_limit: bool,
+    peer: HostPeer,
     state: &HttpAppState,
     body: Vec<u8>,
     cors_origin: Option<&str>,
@@ -1218,23 +1239,13 @@ fn handle_mcp_post(
         base_url,
         session_id: active_sid.clone(),
         files: Arc::clone(&state.files),
-        can_override_compile_limit,
+        peer,
     };
-    let reply = {
-        let mut guard = match srv.lock() {
-            Ok(g) => g,
-            Err(_) => {
-                state.delete_session(Some(&active_sid));
-                return write_json(
-                    stream,
-                    "500 Internal Server Error",
-                    &json!({ "error": "session state invalidated; re-initialize session" }),
-                    None,
-                    cors_origin,
-                );
-            }
-        };
-        guard.handle_parsed_value(req_value, Some(&http_ctx))
+    let Some(reply) = with_session(stream, state, &active_sid, &srv, cors_origin, |server| {
+        server.handle_parsed_value(req_value, Some(&http_ctx))
+    })?
+    else {
+        return Ok(());
     };
     match reply {
         Some(resp) => write_json(stream, "200 OK", &resp, Some(&active_sid), cors_origin),

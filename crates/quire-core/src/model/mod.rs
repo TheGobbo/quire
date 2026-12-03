@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use imposition::parse_page_range_segments;
 pub use imposition::{
     BlankPlacement, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, MAX_CUSTOM_SIGNATURES,
     MAX_FLYLEAVES, MAX_PAGE_RANGE_PAGES, MAX_PREVIEW_LOGICAL_PAGES, MAX_SEWING_STATIONS,
@@ -16,17 +17,17 @@ pub use imposition::{
 pub(crate) use layout::deserialize_double_option;
 pub use layout::{
     ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, ImageAlignment,
-    ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, LayoutSpec, PageArtworkFit,
-    PageArtworkFraming, PageArtworkFramingPatch, PageDirection, PageNumberPosition,
+    ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, LayoutSpec, MAX_IMAGE_CAPTION_CHARS,
+    PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch, PageDirection, PageNumberPosition,
     SourceWritingMode, TextDirection, TocConfig, TocStyle, format_f64_compact, validate_text_field,
 };
-pub(crate) use work::is_cover_title;
 pub use work::{
     Asset, AssetId, AssetStore, Block, Caption, Inline, LiteraryNode, NodeId, NodeKind, TextAlign,
     Work, WorkMetadata, count_script_words, image_source_caption, is_auto_excluded_boilerplate,
     is_cjk_traditionally_vertical_language, is_rtl_language, is_short_figure_caption,
     primary_lang_subtag,
 };
+pub(crate) use work::{format_image_plain_text, is_cover_title};
 
 /// ISO CalVer display version (`YYYY.MM.DD` or `YYYY.MM.DD.N`), derived by `build.rs` from the
 /// workspace `Cargo.toml` version (`YYYY.M.D` or `YYYY.M.D+N`).

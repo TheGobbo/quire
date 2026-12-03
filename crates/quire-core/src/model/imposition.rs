@@ -128,7 +128,7 @@ pub enum ScalingMode {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum PagePositioning {
-    /// Align pages directly against their spine fold (and head-to-head fold in Quarto/Octavo).
+    /// Align pages directly against their spine fold (and head-to-head fold in Quarto/Octavo/Sextodecimo).
     #[default]
     SpineAligned,
     /// Center each page horizontally and vertically inside its cell.
@@ -623,16 +623,24 @@ pub struct SignaturePlan {
     #[serde(default)]
     pub trailing_blank_pages: usize,
     pub total_sheets: usize,
-    /// Number of folded sheets per signature (each sheet = `pages_per_sheet` pages: 4 Folio, 8 Quarto, 16 Octavo).
+    /// Number of folded sheets per signature (each sheet = `pages_per_sheet` pages: 4 Folio, 8 Quarto, 16 Octavo, 32 Sextodecimo).
     pub sheets_per_sig: Vec<usize>,
 }
 
-/// Validates syntax of a 1-based page range string such as `"1-16"` or `"1-8, 25-32, 40-"`.
-pub fn validate_page_range_syntax(raw: &str) -> Result<(), String> {
+/// One parsed 1-based page range entry (`start..=end`, where `end = None` extends to the last page).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PageRangeSegment {
+    pub(crate) start: usize,
+    pub(crate) end: Option<usize>,
+}
+
+/// Parses and validates the syntax of a 1-based page range string such as `"1-16"` or `"1-8, 25-32, 40-"`.
+pub(crate) fn parse_page_range_segments(raw: &str) -> Result<Vec<PageRangeSegment>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("page_range cannot be empty".into());
     }
+    let mut segments = Vec::new();
     for part in trimmed.split(',') {
         let tok = part.trim();
         if tok.is_empty() {
@@ -648,7 +656,9 @@ pub fn validate_page_range_syntax(raw: &str) -> Result<(), String> {
                 ));
             }
             let end_trimmed = end_s.trim();
-            if !end_trimmed.is_empty() {
+            let end = if end_trimmed.is_empty() {
+                None
+            } else {
                 let end: usize = end_trimmed.parse().map_err(|_| {
                     format!("page_range '{raw}': invalid end page '{end_s}' in '{tok}'")
                 })?;
@@ -657,7 +667,9 @@ pub fn validate_page_range_syntax(raw: &str) -> Result<(), String> {
                         "page_range '{raw}': end page {end} is smaller than start page {start}"
                     ));
                 }
-            }
+                Some(end)
+            };
+            segments.push(PageRangeSegment { start, end });
         } else {
             let single: usize = tok
                 .parse()
@@ -667,7 +679,16 @@ pub fn validate_page_range_syntax(raw: &str) -> Result<(), String> {
                     "page_range '{raw}': page numbers are 1-based (got 0)"
                 ));
             }
+            segments.push(PageRangeSegment {
+                start: single,
+                end: Some(single),
+            });
         }
     }
-    Ok(())
+    Ok(segments)
+}
+
+/// Validates syntax of a 1-based page range string such as `"1-16"` or `"1-8, 25-32, 40-"`.
+pub fn validate_page_range_syntax(raw: &str) -> Result<(), String> {
+    parse_page_range_segments(raw).map(|_| ())
 }

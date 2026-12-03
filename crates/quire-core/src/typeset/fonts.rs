@@ -325,6 +325,7 @@ impl World for QuireWorld<'_> {
     }
 
     fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
+        // Pinned date ensures deterministic, byte-reproducible PDF output across runs.
         Datetime::from_ymd(2026, 11, 25)
     }
 }
@@ -379,6 +380,101 @@ fn first_alphabetic_char(inlines: &[Inline]) -> Option<char> {
         }
     }
     None
+}
+
+fn is_ignorable_glyph_char(ch: char) -> bool {
+    ch.is_whitespace()
+        || ch.is_control()
+        || matches!(ch, '\u{00AD}' | '\u{200B}' | '\u{2060}' | '\u{FEFF}')
+}
+
+struct MissingGlyphTracker {
+    checked_chars: HashSet<char>,
+    missing_chars: Vec<char>,
+    missing_total: usize,
+}
+
+impl MissingGlyphTracker {
+    fn new(capacity: usize) -> Self {
+        Self {
+            checked_chars: HashSet::with_capacity(capacity),
+            missing_chars: Vec::new(),
+            missing_total: 0,
+        }
+    }
+
+    fn check_char(&mut self, fonts: &FontRegistry, ch: char) {
+        if self.checked_chars.insert(ch) && !fonts.has_glyph(ch) {
+            self.missing_total += 1;
+            if self.missing_chars.len() < 6 {
+                self.missing_chars.push(ch);
+            }
+        }
+    }
+
+    fn scan_str(&mut self, fonts: &FontRegistry, s: &str) {
+        for ch in s.chars() {
+            if !is_ignorable_glyph_char(ch) {
+                self.check_char(fonts, ch);
+            }
+        }
+    }
+
+    fn into_warning(self) -> Option<String> {
+        if self.missing_total == 0 {
+            return None;
+        }
+        let samples: String = self
+            .missing_chars
+            .iter()
+            .map(|c| format!("'{c}' (U+{:04X})", *c as u32))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!(
+            "{} distinct character(s) have no glyph in loaded fonts (e.g. {samples}) and may render blank/tofu; register a font covering these scripts or choose another font family",
+            self.missing_total
+        ))
+    }
+}
+
+fn push_missing_body_font_warning(
+    fonts: &FontRegistry,
+    layout: &LayoutSpec,
+    out: &mut Vec<String>,
+) -> bool {
+    let body_family = layout.font_family.trim();
+    let has_body_family = fonts.has_family(body_family);
+    if !has_body_family {
+        out.push(format!(
+            "requested font '{body_family}' is not loaded (loaded: {}); Typst fell back to another font",
+            fonts.families().join(", ")
+        ));
+    }
+    has_body_family
+}
+
+pub(super) fn collect_divider_warnings(
+    layout: &LayoutSpec,
+    container: &LiteraryNode,
+    fonts: &FontRegistry,
+    bad_assets: &HashMap<AssetId, String>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(aid) = layout.divider_page_assets.get(&container.id)
+        && let Some(reason) = bad_assets.get(aid)
+    {
+        out.push(format!(
+            "unreadable divider_page_asset '{}' ({reason}); fell back to typographic divider",
+            aid.0
+        ));
+    }
+    push_missing_body_font_warning(fonts, layout, &mut out);
+    let mut missing_glyphs = MissingGlyphTracker::new(container.title.len());
+    missing_glyphs.scan_str(fonts, &container.title);
+    if let Some(warning) = missing_glyphs.into_warning() {
+        out.push(warning);
+    }
+    out
 }
 
 pub(super) fn collect_content_warnings(
@@ -455,13 +551,7 @@ pub(super) fn collect_content_warnings(
         }
     }
     let body_family = layout.font_family.trim();
-    let has_body_family = fonts.has_family(body_family);
-    if !has_body_family {
-        out.push(format!(
-            "requested font '{body_family}' is not loaded (loaded: {}); Typst fell back to another font",
-            fonts.families().join(", ")
-        ));
-    }
+    let has_body_family = push_missing_body_font_warning(fonts, layout, &mut out);
     if let DropCapStyle::Typographic {
         font_family: Some(ref dc_font),
         ..
@@ -486,9 +576,7 @@ pub(super) fn collect_content_warnings(
         uses_scene_break: bool,
         rtl_letters: usize,
         ltr_letters: usize,
-        checked_chars: HashSet<char>,
-        missing_chars: Vec<char>,
-        missing_total: usize,
+        missing_glyphs: MissingGlyphTracker,
         warned_svgs: HashSet<AssetId>,
         warned_bad: HashSet<AssetId>,
         warned_plate_captions: HashSet<AssetId>,
@@ -498,10 +586,7 @@ pub(super) fn collect_content_warnings(
     impl ContentScan<'_> {
         fn scan_str(&mut self, s: &str, count_script: bool) {
             for ch in s.chars() {
-                if ch.is_whitespace()
-                    || ch.is_control()
-                    || matches!(ch, '\u{00AD}' | '\u{200B}' | '\u{2060}' | '\u{FEFF}')
-                {
+                if is_ignorable_glyph_char(ch) {
                     continue;
                 }
                 if count_script && ch.is_alphabetic() {
@@ -511,12 +596,7 @@ pub(super) fn collect_content_warnings(
                         self.ltr_letters += 1;
                     }
                 }
-                if self.checked_chars.insert(ch) && !self.fonts.has_glyph(ch) {
-                    self.missing_total += 1;
-                    if self.missing_chars.len() < 6 {
-                        self.missing_chars.push(ch);
-                    }
-                }
+                self.missing_glyphs.check_char(self.fonts, ch);
             }
         }
 
@@ -648,9 +728,7 @@ pub(super) fn collect_content_warnings(
         uses_scene_break: false,
         rtl_letters: 0,
         ltr_letters: 0,
-        checked_chars: HashSet::with_capacity(256),
-        missing_chars: Vec::new(),
-        missing_total: 0,
+        missing_glyphs: MissingGlyphTracker::new(256),
         warned_svgs: HashSet::new(),
         warned_bad: HashSet::new(),
         warned_plate_captions: HashSet::new(),
@@ -783,17 +861,8 @@ pub(super) fn collect_content_warnings(
             "font family '{body_family}' has no italic face loaded; italic text will render in regular style or fall back to another font"
         ));
     }
-    if scan.missing_total > 0 {
-        let samples: String = scan
-            .missing_chars
-            .iter()
-            .map(|c| format!("'{c}' (U+{:04X})", *c as u32))
-            .collect::<Vec<_>>()
-            .join(", ");
-        out.push(format!(
-            "{} distinct character(s) have no glyph in loaded fonts (e.g. {samples}) and may render blank/tofu; register a font covering these scripts via File → Fonts & Ornaments (or MCP local_assets)",
-            scan.missing_total
-        ));
+    if let Some(warning) = scan.missing_glyphs.into_warning() {
+        out.push(warning);
     }
 
     out
@@ -1009,6 +1078,23 @@ pub struct ExtractedFontFile {
 pub struct FontZipExtraction {
     pub fonts: Vec<ExtractedFontFile>,
     pub skipped_variable_count: usize,
+}
+
+/// Extracts unique display family names (for example `"Times New Roman"`) from raw
+/// TTF/OTF/TTC font bytes using Typst's font parser.
+pub fn font_family_names(bytes: &[u8]) -> Vec<String> {
+    let data = Bytes::new(bytes.to_vec());
+    let mut families = Vec::new();
+    for font in Font::iter(data) {
+        let fam = font.info().family.clone();
+        if !families
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(&fam))
+        {
+            families.push(fam);
+        }
+    }
+    families
 }
 
 /// Reports whether `bytes` begins with a ZIP local-file-header signature (`PK\x03\x04`).

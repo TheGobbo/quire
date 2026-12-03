@@ -1,0 +1,1623 @@
+use super::replace::{
+    find_match_char_ranges, replace_in_block, replace_in_string, sample_from_segments,
+};
+use super::smarten::{RuleMask, SmartPass};
+use super::*;
+use crate::model::LiteraryNode;
+
+fn exact() -> ReplaceOptions {
+    ReplaceOptions {
+        case_sensitive: true,
+        include_titles: false,
+        whole_word: false,
+        samples: SampleWindow::default(),
+    }
+}
+
+fn folded() -> ReplaceOptions {
+    ReplaceOptions {
+        case_sensitive: false,
+        ..exact()
+    }
+}
+
+#[test]
+fn smarten_fixes_quotes_measurements_elisions_and_is_idempotent() {
+    assert_eq!(
+        smarten_text("An Ordinary Person“s Daily Life -- \"hello\"..."),
+        "An Ordinary Person’s Daily Life — “hello”…"
+    );
+    assert_eq!(
+        smarten_text(r#"Cut 12" x 5' 6" board"#),
+        "Cut 12″ x 5′ 6″ board"
+    );
+    assert_eq!(
+        smarten_text("'90s rock 'n' roll, 'tis 'em"),
+        "’90s rock ’n’ roll, ’tis ’em"
+    );
+    assert_eq!(smarten_text("''But wait''"), "“But wait”");
+    assert_eq!(smarten_text("\"1999\""), "“1999”");
+    assert_eq!(
+        smarten_text("In \"1999\" we cut 12\" boards"),
+        "In “1999” we cut 12″ boards"
+    );
+    assert_eq!(
+        smarten_text("He is 5'11\" and ran 1'30\"."),
+        "He is 5′11″ and ran 1′30″."
+    );
+    assert_eq!(
+        smarten_text("key=\"val\" and ★\"star\""),
+        "key=“val” and ★“star”"
+    );
+    assert_eq!(
+        smarten_text("See https://example.com/a--b/it's...ok -- \"nice\"."),
+        "See https://example.com/a--b/it's...ok — “nice”."
+    );
+
+    // Strict idempotency on tricky / already-malformed inputs
+    for sample in [
+        "The Mysterious\"Philosopher\"",
+        "29:\"Jobs\"",
+        "\"1999\"",
+        "He is 5'11\" and ran 1'30\"",
+        "key=\"val\" and ★\"star\"",
+        "See https://example.com/a--b/it's...ok -- \"nice\".",
+        "Cut 12\" x 5' 6\" board -- '90s 'tis ''hello''...",
+        "An Ordinary Person“s Daily Life",
+    ] {
+        let once = smarten_text(sample);
+        let twice = smarten_text(&once);
+        assert_eq!(once, twice, "smarten_text not idempotent on: {sample}");
+    }
+}
+
+#[test]
+fn replace_matches_across_emphasis_and_linebreak_boundaries() {
+    let mut blk = Block::paragraph(vec![
+        Inline::Text("White Pigskin.—".into()),
+        Inline::Emphasis(vec![Inline::Text("Basle".into())]),
+        Inline::Text(", 1512.".into()),
+    ]);
+    assert_eq!(blk.plain_text(), "White Pigskin.—Basle, 1512.");
+    let n = replace_in_block(&mut blk, "—Basle, 1512", "—BASLE, 1512", &exact());
+    assert_eq!(n, 1);
+    assert_eq!(blk.plain_text(), "White Pigskin.—BASLE, 1512.");
+
+    // Double-space spanning Text(" ") + LineBreak must match just like read_chapter shows.
+    let mut lb_blk = Block::paragraph(vec![
+        Inline::Text("SERIES ".into()),
+        Inline::LineBreak,
+        Inline::Text("OF BOOKS".into()),
+    ]);
+    assert_eq!(lb_blk.plain_text(), "SERIES  OF BOOKS");
+    assert_eq!(replace_in_block(&mut lb_blk, "  ", " ", &exact()), 1);
+    assert_eq!(lb_blk.plain_text(), "SERIES OF BOOKS");
+}
+
+#[test]
+fn case_insensitive_replace_never_panics_on_length_changing_unicode() {
+    let mut tricky = "İİK hello HELLO".to_string();
+    let _ = replace_in_string(&mut tricky, "i", "X", &folded());
+    let replaced = replace_in_string(&mut tricky, "hello", "world", &folded());
+    assert_eq!(replaced, 2);
+    assert!(tricky.ends_with("world world"));
+}
+
+#[test]
+fn edit_block_preserves_ruby_on_noop_and_targeted_edits_and_warns_on_overlap() {
+    let mut work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "一".into(),
+            blocks: vec![Block::paragraph(vec![
+                Inline::Ruby {
+                    base: "吾輩".into(),
+                    annotation: "わがはい".into(),
+                },
+                Inline::Text("は".into()),
+                Inline::Ruby {
+                    base: "猫".into(),
+                    annotation: "ねこ".into(),
+                },
+                Inline::Text("である。誤字あり。".into()),
+            ])],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+
+    // 1. No-op edit returns changed = false and keeps every Inline::Ruby intact.
+    let noop =
+        edit_block_text(&mut work, NodeId(1), 0, "吾輩は猫である。誤字あり。".into()).unwrap();
+    assert!(!noop.changed);
+    assert!(noop.warnings.is_empty());
+    let Block::Paragraph {
+        content: ref inlines,
+        ..
+    } = work.tree[0].blocks[0]
+    else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(
+        inlines
+            .iter()
+            .filter(|i| matches!(i, Inline::Ruby { .. }))
+            .count(),
+        2
+    );
+
+    // 2. Fixing a typo outside the ruby spans preserves BOTH Inline::Ruby nodes!
+    let typo =
+        edit_block_text(&mut work, NodeId(1), 0, "吾輩は猫である。修正済み。".into()).unwrap();
+    assert!(typo.changed);
+    assert!(typo.warnings.is_empty());
+    assert_eq!(
+        work.tree[0].blocks[0].plain_text(),
+        "吾輩は猫である。修正済み。"
+    );
+    let Block::Paragraph {
+        content: ref inlines,
+        ..
+    } = work.tree[0].blocks[0]
+    else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(
+        inlines
+            .iter()
+            .filter(|i| matches!(i, Inline::Ruby { .. }))
+            .count(),
+        2,
+        "untouched ruby annotations must survive typo edit: {inlines:?}"
+    );
+
+    // 3. Overwriting directly across ONE ruby span keeps the OTHER ruby and emits a clear warning.
+    let overwrite =
+        edit_block_text(&mut work, NodeId(1), 0, "吾輩は犬である。修正済み。".into()).unwrap();
+    assert!(overwrite.changed);
+    assert_eq!(overwrite.warnings.len(), 1);
+    assert!(overwrite.warnings[0].contains("1 ruby/furigana"));
+    assert_eq!(
+        work.tree[0].blocks[0].plain_text(),
+        "吾輩は犬である。修正済み。"
+    );
+    let Block::Paragraph {
+        content: ref inlines,
+        ..
+    } = work.tree[0].blocks[0]
+    else {
+        panic!("expected paragraph");
+    };
+    assert!(inlines.iter().any(|i| matches!(
+        i,
+        Inline::Ruby { base, annotation } if base == "吾輩" && annotation == "わがはい"
+    )));
+}
+
+#[test]
+fn canonical_markup_round_trips_all_inline_variants_and_entities() {
+    let rich = vec![
+        Inline::Text("A & B < C > D ".into()),
+        Inline::Strong(vec![
+            Inline::Text("bold ".into()),
+            Inline::Emphasis(vec![Inline::Text("and italic".into())]),
+        ]),
+        Inline::Text(" H".into()),
+        Inline::Subscript("2".into()),
+        Inline::Text("O".into()),
+        Inline::Superscript("1".into()),
+        Inline::LineBreak,
+        Inline::Ruby {
+            base: "漢字".into(),
+            annotation: "かんじ".into(),
+        },
+        Inline::Footnote(vec![
+            Inline::Text("See ".into()),
+            Inline::Emphasis(vec![Inline::Text("note".into())]),
+            Inline::Text(" <3 & more".into()),
+        ]),
+    ];
+
+    let serialized = format_inlines_markup(&rich);
+    assert_eq!(
+        serialized,
+        "A &amp; B &lt; C > D <b>bold <i>and italic</i></b> H<sub>2</sub>O<sup>1</sup><br/><ruby>漢字<rt>かんじ</rt></ruby><fn>See <i>note</i> &lt;3 &amp; more</fn>"
+    );
+    let reparsed = parse_inlines_markup(&serialized).expect("round-trip parse");
+    assert_eq!(reparsed, rich);
+    assert_eq!(format_inlines_markup(&reparsed), serialized);
+
+    // Input ergonomics: <br>, <br />, bare &, numeric/hex entities, multi-pair <ruby>.
+    let ergonomic = parse_inlines_markup(
+        "R&D &#65; &#x42; &quot;hi&apos;<br>line2<br /><ruby>漢<rt>かん</rt>字<rt>じ</rt></ruby>",
+    )
+    .expect("ergonomic parse");
+    assert_eq!(
+        ergonomic,
+        vec![
+            Inline::Text("R&D A B \"hi'".into()),
+            Inline::LineBreak,
+            Inline::Text("line2".into()),
+            Inline::LineBreak,
+            Inline::Ruby {
+                base: "漢".into(),
+                annotation: "かん".into(),
+            },
+            Inline::Ruby {
+                base: "字".into(),
+                annotation: "じ".into(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn canonical_markup_rejects_malformed_and_non_canonical_inputs() {
+    let cases = [
+        ("<strong>hi</strong>", "use canonical '<b>...</b>'"),
+        ("<em>hi</em>", "use canonical '<i>...</i>'"),
+        ("<b class=\"x\">hi</b>", "no attributes"),
+        ("<b>unclosed", "unclosed '<b>'"),
+        ("<b><i>bad</b></i>", "mismatched closing tag"),
+        ("text</b>", "unexpected closing tag"),
+        ("a</br>b", "self-closing"),
+        ("<b/>", "only <br/>"),
+        ("<fn>outer <fn>inner</fn></fn>", "nested <fn>"),
+        ("<fn>   </fn>", "must not be empty"),
+        ("<sup><i>nested</i></sup>", "cannot contain nested tags"),
+        ("<sup></sup>", "must not be empty"),
+        ("<sub><b>nested</b></sub>", "cannot contain nested tags"),
+        ("<ruby></ruby>", "must contain base text"),
+        ("<ruby>base</ruby>", "must be followed by <rt>"),
+        ("<ruby><rt>rt</rt></ruby>", "must not be empty"),
+        ("<ruby>base<rt></rt></ruby>", "must not be empty"),
+        (
+            "<ruby>base<rt><i>x</i></rt></ruby>",
+            "cannot contain nested tags",
+        ),
+        ("<rt>orphan</rt>", "only allowed inside <ruby>"),
+        ("a < b", "unescaped '<'"),
+        ("a &nbsp; b", "unsupported entity"),
+        ("a &#0; b", "invalid Unicode scalar value"),
+        ("a &#xD800; b", "invalid Unicode scalar value"),
+        ("a\0b", "NUL"),
+    ];
+    for (input, needle) in cases {
+        let err =
+            parse_inlines_markup(input).expect_err(&format!("expected error for input: {input:?}"));
+        assert!(
+            err.contains(needle),
+            "for {input:?}, expected error containing {needle:?}, got: {err}"
+        );
+    }
+
+    // Excessive nesting depth (> 16).
+    let deep = format!("{}x{}", "<b>".repeat(17), "</b>".repeat(17));
+    assert!(parse_inlines_markup(&deep).unwrap_err().contains("depth"));
+}
+
+#[test]
+fn plain_edit_multi_hunk_preserves_intermediate_formatting_and_warns_on_straddle() {
+    let mut work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "One".into(),
+            blocks: vec![Block::paragraph(vec![
+                Inline::Text("Start typo ".into()),
+                Inline::Emphasis(vec![Inline::Text("preserved italic".into())]),
+                Inline::Text(" and ".into()),
+                Inline::Strong(vec![Inline::Text("preserved bold".into())]),
+                Inline::Text(" end typo.".into()),
+            ])],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+
+    // Two-point typo fix on opposite sides of Emphasis and Strong must preserve BOTH spans.
+    let res = edit_block_text(
+        &mut work,
+        NodeId(1),
+        0,
+        "Start fixed preserved italic and preserved bold end fixed.".into(),
+    )
+    .unwrap();
+    assert!(res.changed);
+    assert!(
+        res.warnings.is_empty(),
+        "multi-hunk edit around untouched spans must not warn: {:?}",
+        res.warnings
+    );
+    let Block::Paragraph {
+        content: ref inlines,
+        ..
+    } = work.tree[0].blocks[0]
+    else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(
+        format_inlines_markup(inlines),
+        "Start fixed <i>preserved italic</i> and <b>preserved bold</b> end fixed."
+    );
+
+    // Editing across an Emphasis boundary warns explicitly instead of silently flattening.
+    let straddle = edit_block_text(
+        &mut work,
+        NodeId(1),
+        0,
+        "Completely rewritten text and preserved bold end fixed.".into(),
+    )
+    .unwrap();
+    assert!(straddle.changed);
+    assert!(
+        straddle
+            .warnings
+            .iter()
+            .any(|w| w.contains("inline formatting span") && w.contains("format='markup'")),
+        "expected explicit formatting loss warning, got: {:?}",
+        straddle.warnings
+    );
+    // Meanwhile the untouched Strong span further right still survived!
+    let Block::Paragraph {
+        content: ref inlines,
+        ..
+    } = work.tree[0].blocks[0]
+    else {
+        panic!("expected paragraph");
+    };
+    assert!(
+        inlines.iter().any(
+            |i| matches!(i, Inline::Strong(c) if plain_text_of_inlines(c) == "preserved bold")
+        ),
+        "untouched bold span should still survive: {inlines:?}"
+    );
+}
+
+#[test]
+fn edit_block_text_with_markup_and_alignment_handles_noops_and_errors() {
+    let mut work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "One".into(),
+            blocks: vec![
+                Block::paragraph(vec![
+                    Inline::Text("Hello ".into()),
+                    Inline::Emphasis(vec![Inline::Text("world".into())]),
+                ]),
+                Block::Image {
+                    asset_id: AssetId("img1".into()),
+                    alt: "alt".into(),
+                    caption: Some("Fig. 1".into()),
+                },
+            ],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+
+    // Markup no-op returns changed = false.
+    let noop = edit_block_text_with(
+        &mut work,
+        NodeId(1),
+        0,
+        Some("Hello <i>world</i>".into()),
+        TextFormat::Markup,
+        None,
+    )
+    .unwrap();
+    assert!(!noop.changed);
+
+    // Invalid markup fails without mutating existing content or alignment.
+    let bad = edit_block_text_with(
+        &mut work,
+        NodeId(1),
+        0,
+        Some("Hello <b>unclosed".into()),
+        TextFormat::Markup,
+        Some(BlockAlignPatch::Center),
+    );
+    assert!(bad.is_err());
+    assert_eq!(work.tree[0].blocks[0].align(), None);
+
+    // Atomic markup + alignment update succeeds.
+    let ok = edit_block_text_with(
+        &mut work,
+        NodeId(1),
+        0,
+        Some("Hello <b>brave</b> <i>world</i>".into()),
+        TextFormat::Markup,
+        Some(BlockAlignPatch::Center),
+    )
+    .unwrap();
+    assert!(ok.changed);
+    assert_eq!(work.tree[0].blocks[0].align(), Some(TextAlign::Center));
+
+    // Alignment-only reset to Inherit works without touching text.
+    let reset = edit_block_text_with(
+        &mut work,
+        NodeId(1),
+        0,
+        None,
+        TextFormat::Plain,
+        Some(BlockAlignPatch::Inherit),
+    )
+    .unwrap();
+    assert!(reset.changed);
+    assert_eq!(work.tree[0].blocks[0].align(), None);
+    assert_eq!(work.tree[0].blocks[0].plain_text(), "Hello brave world");
+
+    // Image block rejects align and markup format.
+    assert!(
+        edit_block_text_with(
+            &mut work,
+            NodeId(1),
+            1,
+            None,
+            TextFormat::Plain,
+            Some(BlockAlignPatch::Center),
+        )
+        .is_err()
+    );
+    assert!(
+        edit_block_text_with(
+            &mut work,
+            NodeId(1),
+            1,
+            Some("<b>Fig. 1</b>".into()),
+            TextFormat::Markup,
+            None,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn smarten_text_for_lang_handles_greek_polish_hebrew_japanese_twixt_and_dot_leaders() {
+    // Greek / Arabic / French / Russian use guillemets.
+    assert_eq!(
+        smarten_text_for_lang("Είπε \"καλημέρα\" σήμερα.", Some("el")),
+        "Είπε «καλημέρα» σήμερα."
+    );
+    assert_eq!(
+        smarten_text_for_lang("قال \"مرحبا\" اليوم.", Some("ar")),
+        "قال «مرحبا» اليوم."
+    );
+    // Polish uses „…”; German uses „…“.
+    assert_eq!(
+        smarten_text_for_lang("Powiedział \"cześć\".", Some("pl")),
+        "Powiedział „cześć”."
+    );
+    assert_eq!(
+        smarten_text_for_lang("Er sagte \"Hallo\".", Some("de")),
+        "Er sagte „Hallo“."
+    );
+    // Hebrew acronyms get gershayim (U+05F4) and abbreviations get geresh (U+05F3).
+    assert_eq!(
+        smarten_text_for_lang("צה\"ל ור' יוסף אמרו \"שלום\".", Some("he")),
+        "צה\u{05F4}ל ור\u{05F3} יוסף אמרו “שלום”."
+    );
+    // Japanese CJK opening boundaries curl opening single quotes properly.
+    assert_eq!(
+        smarten_text_for_lang("「'き'」、'x' ... --", Some("ja")),
+        "「‘き’」、‘x’ … —"
+    );
+    // Leading elision `'twixt` gets right apostrophe.
+    assert_eq!(
+        smarten_text("many a slip 'twixt the cup and the lip"),
+        "many a slip ’twixt the cup and the lip"
+    );
+    // 8-dot Arabic poem separator is NOT turned into mixed `……..`, while exact `...` -> `…`.
+    assert_eq!(
+        smarten_text_for_lang("رسا ........ وناد ...", Some("ar")),
+        "رسا ........ وناد …"
+    );
+
+    // Strict idempotency across all language variants.
+    for (lang, sample) in [
+        (Some("el"), "Είπε \"καλημέρα\"..."),
+        (Some("ar"), "قال \"مرحبا\" ........ وناد ..."),
+        (Some("pl"), "Powiedział \"cześć\" -- 'twixt"),
+        (Some("de"), "Er sagte \"Hallo\"..."),
+        (Some("he"), "צה\"ל ור' יוסף אמרו \"שלום\""),
+        (Some("ja"), "「'き'」、'x' ... --"),
+    ] {
+        let once = smarten_text_for_lang(sample, lang);
+        let twice = smarten_text_for_lang(&once, lang);
+        assert_eq!(once, twice, "not idempotent for lang={lang:?}: {sample}");
+    }
+}
+
+fn smarten_with(input: &str, lang: Option<&str>, rules: &[SmartRule]) -> String {
+    let mut out = String::new();
+    SmartPass::new(lang, RuleMask::from_rules(Some(rules))).smarten(input, &mut out);
+    out
+}
+
+/// Prose covering every rule interaction, including touching quotes (`"'`, `'"`, `'''`, `""`),
+/// nested quotes (`"'hello'"`, `'"hello"'`, `'''hello'''`), and quotes touching URLs across
+/// languages: every way of splitting the rules into passes must land on the all-rules result.
+const PROSE: &[(Option<&str>, &str)] = &[
+    (None, "An Ordinary Person“s Daily Life -- \"hello\"..."),
+    (None, "An Ordinary Person\"s Daily Life -- Person''s"),
+    (
+        None,
+        "Cut 12\" x 5' 6\" board -- '90s rock 'n' roll, 'tis 'em",
+    ),
+    (None, "''But wait,'' he said..."),
+    (
+        None,
+        "In \"1999\" we cut 12\" boards; he is 5'11\" and ran 1'30\".",
+    ),
+    (None, "\"He is 5'11\"\" and 5''' and 12\"' and 5'\"hello\""),
+    (None, "She said -- \"it's 'fine' ...\"  really,   truly."),
+    (None, "See https://example.com/a--b/it's...ok -- \"nice\"."),
+    (None, "She got all \"A\"s and Person\"s book arrived."),
+    (Some("de"), "Sie bekam nur \"A\"s und Person\"s Buch."),
+    (None, "\"'hello'\""),
+    (None, "'\"hello\"'"),
+    (None, "'''hello'''"),
+    (None, "\"hello'\""),
+    (None, "'hello\"'"),
+    (None, "'''"),
+    (None, "\"\""),
+    (None, "\"'"),
+    (None, "'\""),
+    (None, "'''''"),
+    (None, "\"'90s\" and '\"hello --\"' and '\"...\"'"),
+    (None, "\"https://example.com\""),
+    (None, "'https://example.com'"),
+    (None, "\"'https://example.com'\""),
+    (None, "'\"https://example.com\"'"),
+    (None, "'''https://example.com'''"),
+    (None, "See \"https://example.com/a--b/it's...ok\"."),
+    (None, "See 'https://example.com/a--b/it's...ok'."),
+    (None, "https://example.com\" said"),
+    (
+        None,
+        "https://example.com/2024\" and \"https://example.com/\"",
+    ),
+    (None, "See https://example.com...\"hello\"."),
+    (
+        Some("en"),
+        "\"'hello'\" '\"hello\"' '''hello''' \"https://example.com\"",
+    ),
+    (Some("de"), "Er sagte \"Hallo\" -- und 'ja' ... 5' 6\""),
+    (
+        Some("de"),
+        "\"'Hallo'\" '\"Hallo\"' '''Hallo''' \"https://example.com\"",
+    ),
+    (Some("fr"), "Il a dit \"bonjour\"... -- c'est 'bien'"),
+    (
+        Some("fr"),
+        "\"'bonjour'\" '\"bonjour\"' '''bonjour''' \"https://example.com\"",
+    ),
+    (Some("pl"), "Powiedział \"cześć\" -- 'twixt..."),
+    (
+        Some("pl"),
+        "\"'cześć'\" '\"cześć\"' '''cześć''' \"https://example.com\"",
+    ),
+    (Some("he"), "צה\"ל ור' יוסף אמרו \"שלום\" -- 12\""),
+    (
+        Some("he"),
+        "\"'שלום'\" '\"שלום\"' ר'\" ר\"' \"'ר'\" \"https://example.com\"",
+    ),
+    (Some("ja"), "「'き'」、'x' ... --"),
+    (
+        Some("ja"),
+        "\"'き'\" '\"き\"' '''き''' \"https://example.com\"",
+    ),
+];
+
+#[test]
+fn smarten_handles_touching_quotes_and_quotes_touching_urls() {
+    assert_eq!(smarten_text("\"'hello'\""), "“‘hello’”");
+    assert_eq!(smarten_text("'\"hello\"'"), "‘“hello”’");
+    assert_eq!(smarten_text("'''hello'''"), "“‘hello”’");
+    assert_eq!(smarten_text("\"hello'\""), "“hello’”");
+    assert_eq!(smarten_text("'hello\"'"), "‘hello”’");
+    assert_eq!(smarten_text("'''"), "“‘");
+    assert_eq!(smarten_text("\"\""), "“”");
+    assert_eq!(smarten_text("\"'"), "“‘");
+    assert_eq!(smarten_text("'\""), "‘”");
+    assert_eq!(smarten_text("\"'90s\""), "“’90s”");
+    assert_eq!(smarten_text("'\"hello --\"'"), "‘“hello —”’");
+    assert_eq!(
+        smarten_text("\"https://example.com\""),
+        "“https://example.com”"
+    );
+    assert_eq!(
+        smarten_text("'https://example.com'"),
+        "‘https://example.com’"
+    );
+    assert_eq!(
+        smarten_text("See \"https://example.com/a--b/it's...ok\"."),
+        "See “https://example.com/a--b/it's...ok”."
+    );
+    assert_eq!(
+        smarten_text("https://example.com\" said"),
+        "https://example.com” said"
+    );
+    assert_eq!(
+        smarten_text("\"https://example.com/\""),
+        "“https://example.com/”"
+    );
+    assert_eq!(
+        smarten_text_for_lang("'\"Hallo\"'", Some("de")),
+        "‘„Hallo“’"
+    );
+    assert_eq!(
+        smarten_text_for_lang("\"'bonjour'\" \"https://example.com\"", Some("fr")),
+        "«‘bonjour’» «https://example.com»"
+    );
+    assert_eq!(smarten_text("She got all \"A\"s"), "She got all “A”s");
+    assert_eq!(
+        smarten_text("Person\"s hat and Person“s coat"),
+        "Person’s hat and Person’s coat"
+    );
+    assert_eq!(
+        smarten_text_for_lang("Sie bekam nur \"A\"s", Some("de")),
+        "Sie bekam nur „A“s"
+    );
+    assert_eq!(
+        smarten_text_for_lang("\"'cześć'\"", Some("pl")),
+        "„‘cześć’”"
+    );
+}
+
+#[test]
+fn smart_rule_subsets_commute_on_combinatorial_touching_patterns() {
+    let all = SmartRule::ALL;
+    let tokens = [
+        "\"",
+        "'",
+        "''",
+        "'''",
+        "“",
+        "”",
+        "‘",
+        "’",
+        "«",
+        "»",
+        "„",
+        "--",
+        "...",
+        " ",
+        "  ",
+        "a",
+        "s",
+        "n'",
+        "5",
+        "5'",
+        "11\"",
+        "90s",
+        "ר",
+        "ה",
+        "https://x.co",
+        "https://x.co/",
+        "https://x.co/1",
+        "www.x.co",
+        ".",
+        ")",
+    ];
+    // Deterministic PRNG over 3- to 5-token concatenations to catch cross-rule edge cases.
+    let mut seed: u64 = 0x5EED_CAFE_1234_5678;
+    let mut next_u64 = || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        seed
+    };
+    let langs = [None, Some("de"), Some("fr"), Some("pl"), Some("he")];
+    let mut samples = Vec::with_capacity(600);
+    for _ in 0..400 {
+        let count = 3 + (next_u64() as usize % 3);
+        let mut s = String::new();
+        for _ in 0..count {
+            s.push_str(tokens[next_u64() as usize % tokens.len()]);
+        }
+        samples.push(s);
+    }
+    // Plus all 2-token pairs of the most quote-dense tokens.
+    let dense = [
+        "\"",
+        "'",
+        "''",
+        "'''",
+        "“",
+        "”",
+        "5",
+        "a",
+        "s",
+        "ר",
+        "https://x.co",
+        "--",
+        "...",
+    ];
+    for &a in &dense {
+        for &b in &dense {
+            samples.push(format!("{a}{b}"));
+        }
+    }
+    for lang in langs {
+        for sample in &samples {
+            let full = smarten_text_for_lang(sample, lang);
+            assert_eq!(
+                smarten_text_for_lang(&full, lang),
+                full,
+                "not idempotent for lang={lang:?} sample={sample:?} -> {full:?}"
+            );
+            // Check single-rule chains (forward & reverse) and complement 2-pass splits.
+            for order in [all.to_vec(), all.iter().rev().copied().collect()] {
+                let mut text = sample.clone();
+                for rule in order {
+                    let once = smarten_with(&text, lang, &[rule]);
+                    assert_eq!(
+                        smarten_with(&once, lang, &[rule]),
+                        once,
+                        "{rule:?} not idempotent on {sample:?} ({lang:?}) -> {once:?}"
+                    );
+                    text = once;
+                }
+                assert_eq!(text, full, "rule-by-rule != full on {sample:?} ({lang:?})");
+            }
+            for mask in [
+                SmartRule::DoubleQuotes.bit(),
+                SmartRule::SingleQuotes.bit(),
+                SmartRule::Primes.bit(),
+                SmartRule::Hebrew.bit(),
+                SmartRule::DoubleQuotes.bit() | SmartRule::SingleQuotes.bit(),
+            ] {
+                let a: Vec<SmartRule> = all.into_iter().filter(|r| mask & r.bit() != 0).collect();
+                let b: Vec<SmartRule> = all.into_iter().filter(|r| mask & r.bit() == 0).collect();
+                let ab = smarten_with(&smarten_with(sample, lang, &a), lang, &b);
+                let ba = smarten_with(&smarten_with(sample, lang, &b), lang, &a);
+                assert_eq!(
+                    ab, full,
+                    "{a:?} then {b:?} != full on {sample:?} ({lang:?})"
+                );
+                assert_eq!(
+                    ba, full,
+                    "{b:?} then {a:?} != full on {sample:?} ({lang:?})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn smart_rule_subsets_are_idempotent_and_compose_to_the_all_rules_result() {
+    let all = SmartRule::ALL;
+    for &(lang, sample) in PROSE {
+        let full = smarten_text_for_lang(sample, lang);
+        assert_eq!(
+            smarten_with(sample, lang, &all),
+            full,
+            "explicit all != default"
+        );
+
+        // One rule at a time, forwards and backwards.
+        for order in [all.to_vec(), all.iter().rev().copied().collect()] {
+            let mut text = sample.to_string();
+            for rule in order {
+                let once = smarten_with(&text, lang, &[rule]);
+                assert_eq!(
+                    smarten_with(&once, lang, &[rule]),
+                    once,
+                    "{rule:?} not idempotent on {sample:?} ({lang:?})"
+                );
+                text = once;
+            }
+            assert_eq!(
+                text, full,
+                "rule-by-rule != all rules on {sample:?} ({lang:?})"
+            );
+        }
+
+        // Every two-pass split of the rules, in both orders.
+        for mask in 1u8..0x7f {
+            let a: Vec<SmartRule> = all.into_iter().filter(|r| mask & r.bit() != 0).collect();
+            let b: Vec<SmartRule> = all.into_iter().filter(|r| mask & r.bit() == 0).collect();
+            for (first, second) in [(&a, &b), (&b, &a)] {
+                let once = smarten_with(sample, lang, first);
+                assert_eq!(
+                    smarten_with(&once, lang, first),
+                    once,
+                    "{first:?} not idempotent"
+                );
+                assert_eq!(
+                    smarten_with(&once, lang, second),
+                    full,
+                    "{first:?} then {second:?} != all rules on {sample:?} ({lang:?})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_disabled_rule_keeps_its_source_text_but_not_its_decisions() {
+    // Quotes off: the mark after 1999 is still read as the closing quote, so it stays `"`.
+    assert_eq!(
+        smarten_with("In \"1999\" we cut 12\" boards", None, &[SmartRule::Primes]),
+        "In \"1999\" we cut 12″ boards"
+    );
+    // Dashes off: the quote after `--` still opens, as it does after `—`.
+    assert_eq!(
+        smarten_with("--'hello'", None, &[SmartRule::SingleQuotes]),
+        "--‘hello’"
+    );
+    // `''` with double quotes off but primes on: `5''` still becomes a prime.
+    assert_eq!(smarten_with("5''", None, &[SmartRule::Primes]), "5″");
+    assert_eq!(smarten_with("a  b -- c", None, &[]), "a  b -- c");
+}
+
+#[test]
+fn whole_word_matching_respects_word_edges_and_unicode() {
+    let ranges = |s: &str, f: &str, cs: bool| find_match_char_ranges(s, f, cs, true);
+    assert_eq!(
+        ranges("cat catalog bobcat cat.", "cat", true),
+        vec![(0, 3), (19, 22)]
+    );
+    assert_eq!(
+        ranges("Café café cafés", "CAFÉ", false),
+        vec![(0, 4), (5, 9)]
+    );
+    // A needle edge that is not a word character needs no boundary on that side.
+    assert_eq!(ranges("a--b", "--", true), vec![(1, 3)]);
+    assert_eq!(ranges("xcat cat", "cat", true), vec![(5, 8)]);
+    let mut s = "the theme of the day".to_string();
+    let opts = ReplaceOptions {
+        whole_word: true,
+        ..exact()
+    };
+    assert_eq!(replace_in_string(&mut s, "the", "a", &opts), 2);
+    assert_eq!(s, "a theme of a day");
+}
+
+#[test]
+fn samples_show_every_change_in_word_aligned_context() {
+    let long = "word ".repeat(40);
+    let text = format!("{long}\"first\" {long}-- last {long}");
+    let mut pass = SmartPass::new(None, RuleMask::ALL);
+    pass.write = false;
+    pass.begin(true);
+    let mut leaf = text.clone();
+    let n = pass.leaf(&mut leaf);
+    assert_eq!(leaf, text, "a dry pass must not write");
+    assert_eq!(n, 3);
+    let (rules, segs) = pass.finish();
+    assert_eq!(rules, vec![SmartRule::Dashes, SmartRule::DoubleQuotes]);
+    let sample = sample_from_segments(NodeId(1), Some(0), n, rules, segs.unwrap());
+    assert!(sample.before.starts_with("… word"), "{}", sample.before);
+    assert!(sample.before.ends_with("word …"), "{}", sample.before);
+    assert!(sample.after.contains("“first”") && sample.after.contains("— last"));
+    assert_eq!(
+        sample.segments.iter().filter(|s| s.after.is_some()).count(),
+        3
+    );
+    assert!(sample.before.chars().count() < text.chars().count() / 2);
+}
+
+#[test]
+fn smart_typography_curls_quotes_across_inline_span_boundaries() {
+    let mut work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Ch 1".into(),
+            blocks: vec![Block::paragraph(
+                parse_inlines_markup(
+                    r#"He said "<i>hello</i>" and '<i>bye</i>'. "<b>Bold</b> world""#,
+                )
+                .unwrap(),
+            )],
+            children: vec![],
+        }],
+        ..Work::default()
+    };
+    let res =
+        apply_smart_typography(&mut work, None, false, &SmartTypographyOptions::default()).unwrap();
+    assert_eq!(res.substitutions, 6);
+    let Block::Paragraph { ref content, .. } = work.tree[0].blocks[0] else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(
+        format_inlines_markup(content),
+        "He said “<i>hello</i>” and ‘<i>bye</i>’. “<b>Bold</b> world”"
+    );
+}
+
+#[test]
+fn find_and_replace_does_not_bridge_embedded_footnotes_and_markup_entities_scale() {
+    // 1. Find & Replace must never match prose bridged across an embedded footnote.
+    let mut work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Ch 1".into(),
+            blocks: vec![Block::paragraph(
+                parse_inlines_markup("Alpha<fn>note</fn> beta.").unwrap(),
+            )],
+            children: vec![],
+        }],
+        ..Work::default()
+    };
+    let res = replace_text(&mut work, None, "Alpha beta", "REPL", &exact(), false).unwrap();
+    assert_eq!(res.replacements, 0);
+
+    // 2. Entity parser handles >16-byte entity candidates consistently.
+    assert!(parse_inlines_markup("&#9999999999999999;").is_err());
+    assert!(parse_inlines_markup("&verylongunsupportedentityname;").is_err());
+    let decoded = parse_inlines_markup("&#x00000000000000041;").unwrap();
+    assert_eq!(format_inlines_markup(&decoded), "A");
+    let bare = parse_inlines_markup("A & B; stays literal").unwrap();
+    assert_eq!(format_inlines_markup(&bare), "A &amp; B; stays literal");
+}
+
+#[test]
+fn qa_regressions_markup_normalization_splicer_smarten_and_read_chapter_markup() {
+    // 1. Nested same-kind emphasis/strong collapses, adjacent identical spans merge, and <BR/> gives canonical hint.
+    let nested_em = parse_inlines_markup("<i><i>nested</i></i>").unwrap();
+    assert_eq!(
+        nested_em,
+        vec![Inline::Emphasis(vec![Inline::Text("nested".into())])]
+    );
+    assert_eq!(format_inlines_markup(&nested_em), "<i>nested</i>");
+
+    let nested_strong = parse_inlines_markup("<b><b>bold</b></b><b> tail</b>").unwrap();
+    assert_eq!(
+        nested_strong,
+        vec![Inline::Strong(vec![Inline::Text("bold tail".into())])]
+    );
+    assert_eq!(format_inlines_markup(&nested_strong), "<b>bold tail</b>");
+
+    let adj_em = parse_inlines_markup("<i>a</i><i>b</i>").unwrap();
+    assert_eq!(format_inlines_markup(&adj_em), "<i>ab</i>");
+
+    let br_err = parse_inlines_markup("line1<BR/>line2").unwrap_err();
+    assert!(
+        br_err.contains("use canonical '<br/>'"),
+        "expected canonical <br/> hint, got: {br_err}"
+    );
+
+    // 2. Symmetric 512 KiB size cap applies to plain edits and image caption edits.
+    let mut cap_work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Cap".into(),
+            blocks: vec![
+                Block::paragraph(vec![Inline::Text("short".into())]),
+                Block::Image {
+                    asset_id: AssetId("img1".into()),
+                    alt: "alt".into(),
+                    caption: Some("cap".into()),
+                },
+            ],
+            children: vec![],
+        }],
+        ..Work::default()
+    };
+    let huge = "a".repeat(512 * 1024 + 1);
+    assert!(edit_block_text(&mut cap_work, NodeId(1), 0, huge.clone()).is_err());
+    assert!(edit_block_text(&mut cap_work, NodeId(1), 1, huge).is_err());
+
+    // 3. Plain edit inside footnote brackets preserves Inline::Footnote, and word-extending suffix
+    //    at trailing edge of <b>/<i> stays styled while trailing punctuation stays outside.
+    let mut splice_work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Splice".into(),
+            blocks: vec![
+                Block::paragraph(parse_inlines_markup("three<fn>note A</fn> four").unwrap()),
+                Block::paragraph(
+                    parse_inlines_markup("three<fn>see <b>bold</b></fn> four").unwrap(),
+                ),
+                Block::paragraph(parse_inlines_markup("The <b>quick</b> fox").unwrap()),
+            ],
+            children: vec![],
+        }],
+        ..Work::default()
+    };
+    assert_eq!(
+        splice_work.tree[0].blocks[0].plain_text(),
+        "three [note A] four"
+    );
+    let fn_edit = edit_block_text(
+        &mut splice_work,
+        NodeId(1),
+        0,
+        "three [note AA] four".into(),
+    )
+    .unwrap();
+    assert!(fn_edit.changed);
+    assert!(
+        fn_edit.warnings.is_empty(),
+        "in-place footnote edit must not warn: {:?}",
+        fn_edit.warnings
+    );
+    let Block::Paragraph { ref content, .. } = splice_work.tree[0].blocks[0] else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(format_inlines_markup(content), "three<fn>note AA</fn> four");
+
+    let styled_fn = edit_block_text(
+        &mut splice_work,
+        NodeId(1),
+        1,
+        "three [see bolder] four".into(),
+    )
+    .unwrap();
+    assert!(styled_fn.changed);
+    assert!(styled_fn.warnings.is_empty());
+    let Block::Paragraph { ref content, .. } = splice_work.tree[0].blocks[1] else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(
+        format_inlines_markup(content),
+        "three<fn>see <b>bolder</b></fn> four"
+    );
+
+    let word_ext =
+        edit_block_text(&mut splice_work, NodeId(1), 2, "The quickly fox".into()).unwrap();
+    assert!(word_ext.changed);
+    assert!(word_ext.warnings.is_empty());
+    let Block::Paragraph { ref content, .. } = splice_work.tree[0].blocks[2] else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(format_inlines_markup(content), "The <b>quickly</b> fox");
+
+    let punct = edit_block_text(&mut splice_work, NodeId(1), 2, "The quickly! fox".into()).unwrap();
+    assert!(punct.changed);
+    let Block::Paragraph { ref content, .. } = splice_work.tree[0].blocks[2] else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(format_inlines_markup(content), "The <b>quickly</b>! fox");
+
+    // Word-extending insertion followed by a space keeps the trailing space outside `<b>`.
+    let mut glued_work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Glued".into(),
+            blocks: vec![Block::paragraph(
+                parse_inlines_markup("<b>quick</b>fox").unwrap(),
+            )],
+            children: vec![],
+        }],
+        ..Work::default()
+    };
+    let split_res = edit_block_text(&mut glued_work, NodeId(1), 0, "quickly fox".into()).unwrap();
+    assert!(split_res.changed);
+    assert!(split_res.warnings.is_empty());
+    let Block::Paragraph { ref content, .. } = glued_work.tree[0].blocks[0] else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(format_inlines_markup(content), "<b>quickly</b> fox");
+
+    // 4. Smart Typography after a footnote opens quotes cleanly instead of closing them.
+    let mut smart_work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Smart".into(),
+            blocks: vec![Block::paragraph(
+                parse_inlines_markup(r#""B"<fn>"C"</fn>"D""#).unwrap(),
+            )],
+            children: vec![],
+        }],
+        ..Work::default()
+    };
+    let smart_res = apply_smart_typography(
+        &mut smart_work,
+        None,
+        false,
+        &SmartTypographyOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(smart_res.substitutions, 6);
+    let Block::Paragraph { ref content, .. } = smart_work.tree[0].blocks[0] else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(format_inlines_markup(content), "“B”<fn>“C”</fn>“D”");
+
+    // 5. read_chapter(format=Markup, include_inlines=false) populates blockquote children + list/table markup.
+    let read_work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Markup Read".into(),
+            blocks: vec![
+                Block::BlockQuote(vec![Block::aligned_paragraph(
+                    parse_inlines_markup("<i>Epigraph</i>").unwrap(),
+                    Some(TextAlign::Right),
+                )]),
+                Block::List {
+                    ordered: false,
+                    items: vec![parse_inlines_markup("Item <b>one</b>").unwrap()],
+                },
+                Block::Table {
+                    headers: vec![parse_inlines_markup("<i>Head</i>").unwrap()],
+                    rows: vec![vec![parse_inlines_markup("<b>Cell</b>").unwrap()]],
+                },
+            ],
+            children: vec![],
+        }],
+        ..Work::default()
+    };
+    let view = read_chapter_with(
+        &read_work,
+        &BTreeMap::new(),
+        NodeId(1),
+        0,
+        20,
+        ReadChapterOptions {
+            format: TextFormat::Markup,
+            include_inlines: false,
+        },
+    )
+    .unwrap();
+    let q_children = view.blocks[0]
+        .children
+        .as_ref()
+        .expect("blockquote children in markup mode");
+    assert_eq!(q_children[0].markup.as_deref(), Some("<i>Epigraph</i>"));
+    assert_eq!(q_children[0].align, Some(TextAlign::Right));
+    assert!(q_children[0].inlines.is_none());
+    assert_eq!(
+        view.blocks[1].list_items_markup.as_deref(),
+        Some(&["Item <b>one</b>".to_string()][..])
+    );
+    assert_eq!(
+        view.blocks[2].table_headers_markup.as_deref(),
+        Some(&["<i>Head</i>".to_string()][..])
+    );
+    assert_eq!(
+        view.blocks[2].table_rows_markup.as_deref(),
+        Some(&[vec!["<b>Cell</b>".to_string()]][..])
+    );
+}
+
+#[test]
+fn smarten_balances_paired_quotes_around_short_words_and_tags_while_fixing_ocr_contractions() {
+    // Plain-text paired quotes glued to letters stay balanced while genuine OCR contractions convert.
+    assert_eq!(smarten_text(r#"x"s""#), "x“s”");
+    assert_eq!(
+        smarten_text(r#"x"t" and x"re" and x"ve" and x"ll""#),
+        "x“t” and x“re” and x“ve” and x“ll”"
+    );
+    assert_eq!(
+        smarten_text(r#"it"s a book"s cover, don"t stop"#),
+        "it’s a book’s cover, don’t stop"
+    );
+    assert_eq!(
+        smarten_text(r#"Person"s "hat" and Person“s coat"#),
+        "Person’s “hat” and Person’s coat"
+    );
+    assert_eq!(smarten_text_for_lang(r#"x"s""#, Some("de")), "x„s“");
+    assert_eq!(smarten_text_for_lang(r#"x"s""#, Some("fr")), "x«s»");
+    assert_eq!(smarten_text_for_lang(r#"x"s""#, Some("pl")), "x„s”");
+
+    // Inline tag boundaries: x"s", x<sup>"s"</sup>, <i>x</i>"s", E=mc<sup>"2"</sup> stay balanced.
+    let cases = [
+        (r#"x"s""#, "x“s”", true),
+        (r#"x<sup>"s"</sup>"#, "x<sup>“s”</sup>", true),
+        (r#"<i>x</i>"s""#, "<i>x</i>“s”", true),
+        (r#"E=mc<sup>"2"</sup>"#, "E=mc<sup>“2”</sup>", true),
+        (r#"<i>it</i>"s and don"t"#, "<i>it</i>’s and don’t", false),
+    ];
+    let mut work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Quotes".into(),
+            blocks: cases
+                .iter()
+                .map(|(src, _, _)| Block::paragraph(parse_inlines_markup(src).unwrap()))
+                .collect(),
+            children: Vec::new(),
+        }],
+        ..Work::default()
+    };
+
+    apply_smart_typography(&mut work, None, false, &SmartTypographyOptions::default()).unwrap();
+    for (idx, (_, expected, expect_balanced_pair)) in cases.iter().enumerate() {
+        let Block::Paragraph { ref content, .. } = work.tree[0].blocks[idx] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(format_inlines_markup(content), *expected);
+        if *expect_balanced_pair {
+            let plain = work.tree[0].blocks[idx].plain_text();
+            assert_eq!(plain.matches('“').count(), 1, "unbalanced open in {plain}");
+            assert_eq!(plain.matches('”').count(), 1, "unbalanced close in {plain}");
+            assert!(!plain.contains('’'), "unexpected apostrophe in {plain}");
+            assert!(!plain.contains('″'), "unexpected prime in {plain}");
+        }
+    }
+
+    // Strict idempotency on the smartened work.
+    let second =
+        apply_smart_typography(&mut work, None, false, &SmartTypographyOptions::default()).unwrap();
+    assert_eq!(second.substitutions, 0);
+
+    // Subset commutativity across DoubleQuotes, SingleQuotes, and Primes.
+    for lang in [None, Some("de"), Some("fr"), Some("pl")] {
+        for sample in [r#"x"s""#, r#"E=mc"2""#, r#"it"s"#, r#"book"s"#, r#"don"t"#] {
+            let full = smarten_text_for_lang(sample, lang);
+            assert_eq!(smarten_text_for_lang(&full, lang), full);
+            let dq_then_sq = smarten_with(
+                &smarten_with(sample, lang, &[SmartRule::DoubleQuotes]),
+                lang,
+                &[SmartRule::SingleQuotes, SmartRule::Primes],
+            );
+            let sq_then_dq = smarten_with(
+                &smarten_with(sample, lang, &[SmartRule::SingleQuotes, SmartRule::Primes]),
+                lang,
+                &[SmartRule::DoubleQuotes],
+            );
+            assert_eq!(dq_then_sq, full, "dq->sq mismatch on {sample} ({lang:?})");
+            assert_eq!(sq_then_dq, full, "sq->dq mismatch on {sample} ({lang:?})");
+        }
+    }
+}
+
+#[test]
+fn edit_block_enforces_image_caption_length_parity_and_preserves_long_imported_captions() {
+    use crate::archive::export_project_archive;
+    use crate::error::SessionError;
+    use crate::model::{MAX_IMAGE_CAPTION_CHARS, Project};
+    use crate::session::QuireSession;
+
+    let long_imported = "c".repeat(MAX_IMAGE_CAPTION_CHARS + 100);
+    let work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Captions".into(),
+            blocks: vec![Block::Image {
+                asset_id: AssetId("img1".into()),
+                alt: "alt".into(),
+                caption: Some(long_imported.clone()),
+            }],
+            children: Vec::new(),
+        }],
+        ..Work::default()
+    };
+
+    // Already-imported captions longer than MAX_IMAGE_CAPTION_CHARS remain valid until edited.
+    let project = Project::from_work(work);
+    assert!(project.validate().is_ok());
+    let archive = export_project_archive(&project).unwrap();
+    let mut session = QuireSession::new();
+    session.load_project_archive(&archive).unwrap();
+    assert_eq!(
+        session.read_chapter(NodeId(1), 0, 1).unwrap().blocks[0]
+            .caption
+            .as_deref(),
+        Some(long_imported.as_str())
+    );
+
+    // Editing to 501 ASCII or multi-byte characters fails with InvalidInput and leaves caption intact.
+    let over_ascii = "a".repeat(MAX_IMAGE_CAPTION_CHARS + 1);
+    let err = session
+        .edit_block(NodeId(1), 0, over_ascii)
+        .expect_err("501-char caption edit must be rejected");
+    assert!(
+        matches!(err, SessionError::InvalidInput(ref msg) if msg.contains("500")),
+        "expected InvalidInput mentioning 500-char limit, got: {err:?}"
+    );
+    let over_unicode = "é".repeat(MAX_IMAGE_CAPTION_CHARS + 1);
+    assert!(matches!(
+        session.edit_block(NodeId(1), 0, over_unicode),
+        Err(SessionError::InvalidInput(_))
+    ));
+    assert_eq!(
+        session.read_chapter(NodeId(1), 0, 1).unwrap().blocks[0]
+            .caption
+            .as_deref(),
+        Some(long_imported.as_str())
+    );
+
+    // Editing to exactly 500 characters succeeds and matches ImageSpec::validate's limit.
+    let exact_500 = "é".repeat(MAX_IMAGE_CAPTION_CHARS);
+    let ok = session
+        .edit_block(NodeId(1), 0, exact_500.clone())
+        .expect("500-char caption edit must succeed");
+    assert!(ok.changed);
+    assert_eq!(
+        session.read_chapter(NodeId(1), 0, 1).unwrap().blocks[0]
+            .caption
+            .as_deref(),
+        Some(exact_500.as_str())
+    );
+    assert!(
+        ImageSpec {
+            caption_override: Some(exact_500),
+            ..Default::default()
+        }
+        .validate()
+        .is_ok()
+    );
+    assert!(
+        ImageSpec {
+            caption_override: Some("a".repeat(MAX_IMAGE_CAPTION_CHARS + 1)),
+            ..Default::default()
+        }
+        .validate()
+        .is_err()
+    );
+}
+
+#[test]
+fn smart_typography_preserves_space_after_footnotes_and_handles_quotes_cleanly() {
+    let cases = [
+        // Legitimate single word space after </fn> must never be dropped.
+        (
+            "Word<fn>First note.</fn> and next word.",
+            "Word<fn>First note.</fn> and next word.",
+            0usize,
+        ),
+        // Double space after </fn> still collapses to exactly one space.
+        (
+            "Word<fn>Note.</fn>  and next",
+            "Word<fn>Note.</fn> and next",
+            1usize,
+        ),
+        // Opening quote immediately after </fn> still opens cleanly.
+        (
+            r#"Word<fn>Note.</fn>"Hello""#,
+            "Word<fn>Note.</fn>“Hello”",
+            2usize,
+        ),
+        (
+            "Word<fn>Note.</fn>'Hello'",
+            "Word<fn>Note.</fn>‘Hello’",
+            2usize,
+        ),
+        // Quotes opened before <fn> and closed right after </fn> close cleanly.
+        (r#""Hello<fn>note</fn>""#, "“Hello<fn>note</fn>”", 2usize),
+        ("'Hello<fn>note</fn>'", "‘Hello<fn>note</fn>’", 2usize),
+        // Smartening inside and after a footnote preserves the separating space.
+        (
+            r#"Word<fn>Note -- "hi"...</fn> and "next" -- done."#,
+            "Word<fn>Note — “hi”…</fn> and “next” — done.",
+            7usize,
+        ),
+        // Existing <br/> behavior stays intact (stray space after line break collapses, quotes open).
+        (
+            r#"Line one<br/>"Hello"<br/> Line two"#,
+            "Line one<br/>“Hello”<br/>Line two",
+            3usize,
+        ),
+    ];
+
+    let mut work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Footnotes".into(),
+            blocks: cases
+                .iter()
+                .map(|(src, _, _)| Block::paragraph(parse_inlines_markup(src).unwrap()))
+                .collect(),
+            children: Vec::new(),
+        }],
+        ..Work::default()
+    };
+
+    let report =
+        apply_smart_typography(&mut work, None, false, &SmartTypographyOptions::default()).unwrap();
+    let expected_subs: usize = cases.iter().map(|(_, _, n)| *n).sum();
+    assert_eq!(report.substitutions, expected_subs);
+
+    for (idx, (src, expected, _)) in cases.iter().enumerate() {
+        let Block::Paragraph { ref content, .. } = work.tree[0].blocks[idx] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(
+            format_inlines_markup(content),
+            *expected,
+            "mismatch on footnote case: {src}"
+        );
+    }
+
+    // Strict idempotency on the smartened work.
+    let second =
+        apply_smart_typography(&mut work, None, false, &SmartTypographyOptions::default()).unwrap();
+    assert_eq!(second.substitutions, 0);
+}
+
+#[test]
+fn smart_typography_closes_digit_ended_single_quotes_and_keeps_4digit_years_quoted() {
+    // Plain-text single-quoted spans ending in digits, 2-digit numbers, and 4-digit years close
+    // with `’`, not `′`.
+    assert_eq!(smarten_text("'42'"), "‘42’");
+    assert_eq!(smarten_text("He answered '42'."), "He answered ‘42’.");
+    assert_eq!(smarten_text("'05'"), "‘05’");
+    assert_eq!(smarten_text("'1984'"), "‘1984’");
+    assert_eq!(smarten_text("'Chapter 2'"), "‘Chapter 2’");
+    assert_eq!(
+        smarten_text("Read '1984' and 'Chapter 2' before '2024'."),
+        "Read ‘1984’ and ‘Chapter 2’ before ‘2024’."
+    );
+    // 2-digit year/decade elisions still emit leading right apostrophe `’`.
+    assert_eq!(
+        smarten_text("the '90s and '05 and '68"),
+        "the ’90s and ’05 and ’68"
+    );
+    assert_eq!(
+        smarten_text("Class of '05's reunion"),
+        "Class of ’05’s reunion"
+    );
+    assert_eq!(smarten_text("'90S rock"), "’90S rock");
+    assert_eq!(smarten_text("'90sec'"), "‘90sec’");
+    // Measurements and compound heights still emit primes, even inside single quotes.
+    assert_eq!(smarten_text(r#"5'10""#), "5′10″");
+    assert_eq!(
+        smarten_text(r#"Cut 5' board and 5'10" beam."#),
+        "Cut 5′ board and 5′10″ beam."
+    );
+    assert_eq!(
+        smarten_text(r#"He said 'He is 5'10"'."#),
+        "He said ‘He is 5′10″’."
+    );
+    // Names with internal apostrophes and trailing plural possessive stay apostrophes.
+    assert_eq!(
+        smarten_text("the O'Connors' house and O'Brien's book"),
+        "the O’Connors’ house and O’Brien’s book"
+    );
+
+    // Markup cases including `E=mc<sup>'2'</sup>`, outer quotes across `<sup>`, and unquoted suffixes.
+    let markup_cases = [
+        (r#"E=mc<sup>'2'</sup>"#, "E=mc<sup>‘2’</sup>"),
+        (
+            r#"He said 'E=mc<sup>2</sup>'"#,
+            "He said ‘E=mc<sup>2</sup>’",
+        ),
+        (
+            r#"He said "E=mc<sup>'2'</sup>""#,
+            "He said “E=mc<sup>‘2’</sup>”",
+        ),
+        (
+            r#"foo<sup>'s</sup> and 5<sup>'</sup>"#,
+            "foo<sup>’s</sup> and 5<sup>′</sup>",
+        ),
+    ];
+    let mut work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Single Quotes".into(),
+            blocks: markup_cases
+                .iter()
+                .map(|(src, _)| Block::paragraph(parse_inlines_markup(src).unwrap()))
+                .collect(),
+            children: Vec::new(),
+        }],
+        ..Work::default()
+    };
+    apply_smart_typography(&mut work, None, false, &SmartTypographyOptions::default()).unwrap();
+    for (idx, (src, expected)) in markup_cases.iter().enumerate() {
+        let Block::Paragraph { ref content, .. } = work.tree[0].blocks[idx] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(
+            format_inlines_markup(content),
+            *expected,
+            "mismatch on markup case: {src}"
+        );
+    }
+
+    // Strict idempotency and SingleQuotes/Primes subset commutativity.
+    let second =
+        apply_smart_typography(&mut work, None, false, &SmartTypographyOptions::default()).unwrap();
+    assert_eq!(second.substitutions, 0);
+
+    for sample in [
+        "'1984'",
+        "'Chapter 2'",
+        "the '90s and '05 and '68",
+        r#"5'10""#,
+        r#"He said 'He is 5'10"'."#,
+        "the O'Connors' house",
+    ] {
+        let full = smarten_text(sample);
+        assert_eq!(smarten_text(&full), full, "not idempotent on {sample}");
+        let sq_then_pr = smarten_with(
+            &smarten_with(sample, None, &[SmartRule::SingleQuotes]),
+            None,
+            &[SmartRule::Primes, SmartRule::DoubleQuotes],
+        );
+        let pr_then_sq = smarten_with(
+            &smarten_with(sample, None, &[SmartRule::Primes, SmartRule::DoubleQuotes]),
+            None,
+            &[SmartRule::SingleQuotes],
+        );
+        assert_eq!(sq_then_pr, full, "sq->pr mismatch on {sample}");
+        assert_eq!(pr_then_sq, full, "pr->sq mismatch on {sample}");
+    }
+}
+
+#[test]
+fn read_chapter_keeps_image_text_in_sync_with_caption_override() {
+    let img_with_alt = AssetId("fig-map".into());
+    let img_no_alt = AssetId("fig-plain".into());
+    let work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Figures".into(),
+            blocks: vec![
+                Block::Image {
+                    asset_id: img_with_alt.clone(),
+                    alt: "Harbor map".into(),
+                    caption: Some("Original source caption".into()),
+                },
+                Block::Image {
+                    asset_id: img_no_alt.clone(),
+                    alt: String::new(),
+                    caption: Some("Source caption".into()),
+                },
+            ],
+            children: Vec::new(),
+        }],
+        ..Work::default()
+    };
+
+    // 1. Without overrides, text and caption reflect the source caption.
+    let base = read_chapter(&work, &BTreeMap::new(), NodeId(1), 0, 10).unwrap();
+    assert_eq!(
+        base.blocks[0].caption.as_deref(),
+        Some("Original source caption")
+    );
+    assert_eq!(
+        base.blocks[0].text,
+        "[Image: fig-map] — Original source caption"
+    );
+    assert_eq!(base.blocks[1].caption.as_deref(), Some("Source caption"));
+    assert_eq!(base.blocks[1].text, "[Image: fig-plain] — Source caption");
+
+    // 2. Custom caption_override updates BOTH caption and text.
+    let mut overrides = BTreeMap::new();
+    overrides.insert(
+        img_with_alt.clone(),
+        ImageSpec {
+            caption_override: Some("  Custom engraved plate  ".into()),
+            ..Default::default()
+        },
+    );
+    let custom = read_chapter(&work, &overrides, NodeId(1), 0, 10).unwrap();
+    assert_eq!(
+        custom.blocks[0].caption.as_deref(),
+        Some("Custom engraved plate")
+    );
+    assert_eq!(
+        custom.blocks[0].text,
+        "[Image: fig-map] — Custom engraved plate"
+    );
+
+    // 3. Hiding the caption with `""` clears caption and omits the caption suffix from text.
+    overrides.insert(
+        img_with_alt,
+        ImageSpec {
+            caption_override: Some(String::new()),
+            ..Default::default()
+        },
+    );
+    overrides.insert(
+        img_no_alt,
+        ImageSpec {
+            caption_override: Some(String::new()),
+            ..Default::default()
+        },
+    );
+    let hidden = read_chapter(&work, &overrides, NodeId(1), 0, 10).unwrap();
+    assert_eq!(hidden.blocks[0].caption, None);
+    assert_eq!(hidden.blocks[0].text, "[Image: fig-map] (alt: Harbor map)");
+    assert_eq!(hidden.blocks[1].caption, None);
+    assert_eq!(hidden.blocks[1].text, "[Image: fig-plain]");
+}

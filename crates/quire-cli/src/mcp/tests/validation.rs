@@ -1,0 +1,598 @@
+use std::fs;
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+
+use crate::files::FileStore;
+use crate::host::HostPeer;
+use crate::mcp::io::slug_download_name;
+use crate::mcp::validate::sanitize_serde_error;
+use crate::mcp::{HttpContext, McpServer, McpToolError};
+
+use super::temp_mcp_host;
+
+#[test]
+fn mcp_strict_arg_validation_batch_rejection_and_http_path_guards() {
+    let (tmp, host) = temp_mcp_host("strict-args");
+    let mut srv = McpServer::with_host(host, false);
+
+    // JSON-RPC batch arrays return explicit -32600 error rather than silent None.
+    let batch = srv
+        .handle_message(r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#, None)
+        .expect("batch must return error response");
+    assert_eq!(batch["error"]["code"], -32600);
+
+    // Wrong type on top-level volume_id ("1" or -1) is strictly rejected with invalid_input code.
+    let bad_type = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_volume_settings","arguments":{"volume_id":"1"}}}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(bad_type["result"]["isError"], true);
+    let bad_type_msg = bad_type["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        bad_type_msg.contains("volume_id") && bad_type_msg.contains("expected integer"),
+        "expected field-qualified type error, got: {bad_type_msg}"
+    );
+    assert_eq!(
+        bad_type["result"]["_meta"]["quire_error"]["code"],
+        "invalid_input"
+    );
+
+    let neg_id = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_volume_settings","arguments":{"volume_id":-1}}}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(neg_id["result"]["isError"], true);
+
+    // Unknown top-level argument is strictly rejected with invalid_input code.
+    let unknown = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"inspect_structure","arguments":{"bogus_flag":true}}}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(unknown["result"]["isError"], true);
+    assert!(
+        unknown["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("bogus_flag")
+    );
+    assert_eq!(
+        unknown["result"]["_meta"]["quire_error"]["code"],
+        "invalid_input"
+    );
+
+    // Over HTTP, host filesystem paths are refused BEFORE doing any work.
+    let files = Arc::new(FileStore::new().unwrap());
+    let http_ctx = HttpContext {
+        base_url: "http://127.0.0.1:7420".into(),
+        session_id: "quire-test".into(),
+        files,
+        peer: HostPeer {
+            lan_enabled: false,
+            is_loopback: true,
+        },
+    };
+    let import_path = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"import_source","arguments":{"path":"/etc/passwd"}}}"#,
+            Some(&http_ctx),
+        )
+        .unwrap();
+    assert_eq!(import_path["result"]["isError"], true);
+    assert!(
+        import_path["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("disabled over HTTP")
+    );
+
+    let compile_path = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"compile_book","arguments":{"write_raw_pdf_path":"/tmp/x.pdf"}}}"#,
+            Some(&http_ctx),
+        )
+        .unwrap();
+    assert_eq!(compile_path["result"]["isError"], true);
+    assert!(
+        compile_path["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("disabled over HTTP")
+    );
+
+    let replace_img_path = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":601,"method":"tools/call","params":{"name":"replace_book_asset","arguments":{"asset_id":"OEBPS/fig-1.png","path":"/etc/passwd"}}}"#,
+            Some(&http_ctx),
+        )
+        .unwrap();
+    assert_eq!(replace_img_path["result"]["isError"], true);
+    assert!(
+        replace_img_path["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("disabled over HTTP")
+    );
+
+    let export_zip_path = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":602,"method":"tools/call","params":{"name":"export_book_assets_zip","arguments":{"write_path":"/tmp/out.zip"}}}"#,
+            Some(&http_ctx),
+        )
+        .unwrap();
+    assert_eq!(export_zip_path["result"]["isError"], true);
+    assert!(
+        export_zip_path["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("disabled over HTTP")
+    );
+
+    // Explicit `null` on non-nullable defaulted args (like `dry_run: null`) is strictly rejected.
+    let null_bool = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"nudge_trailing_pages","arguments":{"volume_id":1,"dry_run":null}}}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(null_bool["result"]["isError"], true);
+    assert!(
+        null_bool["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("boolean")
+    );
+
+    // `redo` returns a clean structured tool error when no project is loaded.
+    let empty_redo = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"redo","arguments":{}}}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(empty_redo["result"]["isError"], true);
+    assert_eq!(
+        empty_redo["result"]["_meta"]["quire_error"]["code"],
+        "no_project"
+    );
+
+    // `bookshelf` tool is registered and validates unknown actions cleanly.
+    let bad_shelf = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"bookshelf","arguments":{"action":"purge"}}}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(bad_shelf["result"]["isError"], true);
+
+    // volume_id 0 is rejected as < 1 with structured error code `invalid_input`.
+    let vol0 = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"get_volume_settings","arguments":{"volume_id":0}}}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(vol0["result"]["isError"], true);
+    let vol0_msg = vol0["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        vol0_msg.contains("volume_id") && vol0_msg.contains("at least 1"),
+        "expected field-qualified range error, got: {vol0_msg}"
+    );
+    assert_eq!(
+        vol0["result"]["_meta"]["quire_error"]["code"],
+        "invalid_input"
+    );
+
+    let empty_b64 = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"import_source","arguments":{"base64_data":""}}}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(empty_b64["result"]["isError"], true);
+    assert!(
+        empty_b64["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("base64_data must not be empty")
+    );
+
+    let data_uri_b64 = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"import_source","arguments":{"base64_data":"data:application/epub+zip;base64,UEs="}}}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(data_uri_b64["result"]["isError"], true);
+    assert!(
+        data_uri_b64["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("URI prefix")
+    );
+
+    // Slug helper produces clean lowercase ASCII download filenames.
+    assert_eq!(
+        slug_download_name("Lord of the Mysteries: Vol. 1!", "imposed-a4.pdf"),
+        "lord-of-the-mysteries-vol-1-imposed-a4.pdf"
+    );
+
+    // A1c-2-01: Missing or non-object `params` on `tools/call` returns JSON-RPC -32602.
+    let bad_params = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":[]}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(bad_params["error"]["code"], -32602);
+    let missing_params = srv
+        .handle_message(r#"{"jsonrpc":"2.0","id":14,"method":"tools/call"}"#, None)
+        .unwrap();
+    assert_eq!(missing_params["error"]["code"], -32602);
+
+    // A1c-1-02: `set_physical_splits` requires explicit `mode`, and `mode: "explicit"` with `node_ids` returns a clear hint.
+    let missing_mode = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"set_physical_splits","arguments":{"node_ids":[1,2]}}}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(missing_mode["result"]["isError"], true);
+    let missing_mode_msg = missing_mode["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        missing_mode_msg.contains("missing required argument 'mode'"),
+        "expected missing required mode error, got: {missing_mode_msg}"
+    );
+
+    let split_hint = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":150,"method":"tools/call","params":{"name":"set_physical_splits","arguments":{"mode":"explicit","node_ids":[1,2]}}}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(split_hint["result"]["isError"], true);
+    assert!(
+        split_hint["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("mode: 'auto'")
+    );
+
+    // A1c-1-01: `local_assets register_font` accepts optional `category: "fonts"` (and rejects wrong category).
+    let bad_cat = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"local_assets","arguments":{"action":"register_font","category":"ornaments","base64_data":"AAAA"}}}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(bad_cat["result"]["isError"], true);
+    assert!(
+        bad_cat["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("category must be 'fonts'")
+    );
+
+    // Unified `set_memory_profile` and `set_compile_limit` enforce host-only guard in LAN mode.
+    let mem = srv
+        .dispatch_tool(
+            "set_memory_profile",
+            &json!({ "profile": "low_memory" }),
+            None,
+        )
+        .expect("set_memory_profile");
+    assert_eq!(mem["profile"], "low_memory");
+
+    let lim = srv
+        .dispatch_tool(
+            "set_compile_limit",
+            &json!({ "max_pages": 1200 }),
+            Some(&http_ctx),
+        )
+        .expect("host set_compile_limit");
+    assert_eq!(lim["max_pages"], 1200);
+
+    let lan_ctx = HttpContext {
+        base_url: "http://192.168.1.10:7420".into(),
+        session_id: http_ctx.session_id.clone(),
+        files: Arc::clone(&http_ctx.files),
+        peer: HostPeer {
+            lan_enabled: true,
+            is_loopback: false,
+        },
+    };
+    let lan_err = srv
+        .dispatch_tool(
+            "set_compile_limit",
+            &json!({ "max_pages": 0 }),
+            Some(&lan_ctx),
+        )
+        .expect_err("remote LAN set_compile_limit must be refused");
+    assert!(lan_err.contains("restricted to the host machine"));
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn mcp_rejects_positional_arrays_and_reports_clean_field_path_errors() {
+    let (tmp, host) = temp_mcp_host("error-hygiene");
+    let mut srv = McpServer::with_host(host, false);
+
+    let assert_clean_error = |err: &McpToolError, must_contain: &[&str]| {
+        assert_eq!(
+            err.structured.code,
+            quire_core::error::ErrorCode::InvalidInput,
+            "expected invalid_input code, got: {err:?}"
+        );
+        let msg = &err.structured.message;
+        for pat in must_contain {
+            assert!(
+                msg.contains(pat),
+                "expected error to contain {pat:?}, got: {msg}"
+            );
+        }
+        for forbidden in [
+            "usize",
+            "u32",
+            "u8",
+            "f64",
+            "expected struct",
+            "elements",
+            "00000000000000000000",
+        ] {
+            assert!(
+                !msg.contains(forbidden),
+                "error leaked Rust/serde internal {forbidden:?}: {msg}"
+            );
+        }
+        assert!(
+            msg.len() <= 140,
+            "error message unexpectedly long ({} bytes): {msg}",
+            msg.len()
+        );
+    };
+
+    // 1. Positional JSON arrays are strictly rejected for ALL object patch/config structs.
+    let array_cases: &[(&str, Value, &str)] = &[
+        (
+            "configure_image",
+            json!({ "asset_id": "img-1", "spec": ["inline", true, 1.0, 0.0, 85.0, true, null] }),
+            "spec",
+        ),
+        (
+            "set_typography",
+            json!({ "volume_id": 1, "patch": [148.0, 210.0] }),
+            "patch",
+        ),
+        (
+            "set_imposition",
+            json!({ "volume_id": 1, "patch": [297.0, 210.0] }),
+            "patch",
+        ),
+        (
+            "set_typography",
+            json!({ "volume_id": 1, "patch": { "toc": [true, "Contents", "classic", 1] } }),
+            "patch.toc",
+        ),
+        (
+            "set_typography",
+            json!({ "volume_id": 1, "patch": { "drop_cap": ["none"] } }),
+            "patch.drop_cap",
+        ),
+        (
+            "set_typography",
+            json!({ "volume_id": 1, "patch": { "chapter_overrides": { "1": [0.0, 0.0, null] } } }),
+            "patch.chapter_overrides.1",
+        ),
+        (
+            "set_imposition",
+            json!({ "volume_id": 1, "patch": { "sewing_marks": ["none", 5, 15.0, 0.0, "crosshair"] } }),
+            "patch.sewing_marks",
+        ),
+        (
+            "edit_text",
+            json!({ "action": "smart_typography", "samples": [null, 0, 20] }),
+            "samples",
+        ),
+        (
+            "set_physical_splits",
+            json!({ "mode": "explicit", "splits": [["Book 1", null, null, [1], null, null]] }),
+            "splits[0]",
+        ),
+        (
+            "set_physical_splits",
+            json!({ "mode": "explicit", "splits": [{ "title": "Book 1", "node_ids": [1], "toc": [true, "Contents", "classic", 1] }] }),
+            "splits[0].toc",
+        ),
+    ];
+    for (tool, args, expected_path) in array_cases {
+        let err = srv.dispatch_tool(tool, args, None).expect_err(&format!(
+            "{tool} must reject positional array at {expected_path}"
+        ));
+        assert_clean_error(&err, &[expected_path, "expected object", "got array"]);
+    }
+
+    // Non-object top-level arguments are rejected cleanly.
+    let top_arr = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":200,"method":"tools/call","params":{"name":"get_volume_settings","arguments":[1]}}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(top_arr["result"]["isError"], true);
+    assert_eq!(
+        top_arr["result"]["content"][0]["text"],
+        "arguments must be a JSON object"
+    );
+
+    // 2. Type, shape, missing, unknown, enum, and extreme-float errors carry exact field paths.
+    let err = srv
+        .dispatch_tool("get_volume_settings", &json!({ "volume_id": 1.5 }), None)
+        .unwrap_err();
+    assert_clean_error(&err, &["volume_id", "expected integer", "1.5"]);
+
+    let err = srv
+        .dispatch_tool("set_physical_splits", &json!({ "splits": [] }), None)
+        .unwrap_err();
+    assert_clean_error(&err, &["missing required argument 'mode'"]);
+
+    let err = srv
+        .dispatch_tool(
+            "set_physical_splits",
+            &json!({ "mode": "explicit", "splits": [{ "title": 42, "node_ids": [1] }] }),
+            None,
+        )
+        .unwrap_err();
+    assert_clean_error(&err, &["splits[0].title", "expected string", "got integer"]);
+
+    let err = srv
+        .dispatch_tool(
+            "set_physical_splits",
+            &json!({ "mode": "explicit", "splits": [{ "title": "Book 1" }] }),
+            None,
+        )
+        .unwrap_err();
+    assert_clean_error(&err, &["missing required argument 'splits[0].node_ids'"]);
+
+    let err = srv
+        .dispatch_tool(
+            "set_typography",
+            &json!({ "patch": { "trim_width_mm": 1e308 } }),
+            None,
+        )
+        .unwrap_err();
+    assert_clean_error(&err, &["patch.trim_width_mm", "50", "500", "1e308"]);
+
+    let err = srv
+        .dispatch_tool(
+            "configure_image",
+            &json!({ "asset_id": "img-1", "spec": { "width_percent": 1e308 } }),
+            None,
+        )
+        .unwrap_err();
+    assert_clean_error(&err, &["spec.width_percent", "5", "100", "1e308"]);
+
+    let err = srv
+        .dispatch_tool(
+            "set_typography",
+            &json!({ "patch": { "trim_width_mm": "wide" } }),
+            None,
+        )
+        .unwrap_err();
+    assert_clean_error(
+        &err,
+        &["patch.trim_width_mm", "expected number", "got string"],
+    );
+
+    let err = srv
+        .dispatch_tool(
+            "set_typography",
+            &json!({ "patch": { "bogus": true } }),
+            None,
+        )
+        .unwrap_err();
+    assert_clean_error(&err, &["unknown argument 'patch.bogus'"]);
+
+    let err = srv
+        .dispatch_tool("bookshelf", &json!({ "action": "purge" }), None)
+        .unwrap_err();
+    assert_clean_error(
+        &err,
+        &[
+            "action",
+            "\"list\"",
+            "\"save\"",
+            "\"open\"",
+            "\"delete\"",
+            "\"purge\"",
+        ],
+    );
+
+    // Tagged union (`DropCapStyle`) variant-specific validation preserves paths.
+    let err = srv
+        .dispatch_tool(
+            "set_typography",
+            &json!({ "patch": { "drop_cap": {} } }),
+            None,
+        )
+        .unwrap_err();
+    assert_clean_error(&err, &["missing required argument 'patch.drop_cap.mode'"]);
+
+    let err = srv
+        .dispatch_tool(
+            "set_typography",
+            &json!({ "patch": { "drop_cap": { "mode": "none", "lines": 3 } } }),
+            None,
+        )
+        .unwrap_err();
+    assert_clean_error(&err, &["unknown argument 'patch.drop_cap.lines'"]);
+
+    let err = srv
+        .dispatch_tool(
+            "set_typography",
+            &json!({ "patch": { "drop_cap": { "mode": "woodcut_images" } } }),
+            None,
+        )
+        .unwrap_err();
+    assert_clean_error(
+        &err,
+        &["missing required argument 'patch.drop_cap.assets_by_letter'"],
+    );
+
+    let err = srv
+        .dispatch_tool(
+            "set_typography",
+            &json!({ "patch": { "drop_cap": { "mode": "woodcut_images", "assets_by_letter": { "AB": "init-a" } } } }),
+            None,
+        )
+        .unwrap_err();
+    assert_clean_error(
+        &err,
+        &["patch.drop_cap.assets_by_letter.AB", "single character"],
+    );
+
+    // Invalid `NodeId` map key and overflowing u32 integer report clean paths without Rust types.
+    let err = srv
+        .dispatch_tool(
+            "set_typography",
+            &json!({ "patch": { "chapter_overrides": { "not_an_id": { "leading_delta_pt": -0.2 } } } }),
+            None,
+        )
+        .unwrap_err();
+    assert_clean_error(
+        &err,
+        &["patch.chapter_overrides.not_an_id", "non-negative integer"],
+    );
+
+    let err = srv
+        .dispatch_tool(
+            "get_volume_settings",
+            &json!({ "volume_id": 5_000_000_000_u64 }),
+            None,
+        )
+        .unwrap_err();
+    assert_clean_error(&err, &["volume_id", "5000000000"]);
+
+    // Fallback sanitizer defense-in-depth strips raw serde internals and 300-digit floats.
+    let huge = format!("{:.1}", 1e308_f64);
+    let sanitized = sanitize_serde_error(&format!(
+        "invalid type: floating point {huge}, expected struct ImageSpecPatch with 7 elements or usize or internally tagged enum DropCapStyle or newtype struct NodeId"
+    ));
+    assert!(sanitized.contains("1e308"), "got: {sanitized}");
+    assert!(sanitized.contains("expected object"), "got: {sanitized}");
+    assert!(sanitized.contains("integer"), "got: {sanitized}");
+    assert!(!sanitized.contains("ImageSpecPatch"), "got: {sanitized}");
+    assert!(!sanitized.contains("DropCapStyle"), "got: {sanitized}");
+    assert!(!sanitized.contains("NodeId"), "got: {sanitized}");
+    assert!(!sanitized.contains("usize"), "got: {sanitized}");
+    assert!(!sanitized.contains("000000000000"), "got: {sanitized}");
+
+    let _ = fs::remove_dir_all(&tmp);
+}

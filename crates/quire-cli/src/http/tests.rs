@@ -17,11 +17,11 @@ use crate::host::HostServices;
 use super::parser::{
     HEADER_READ_DEADLINE, LAN_HEADER_READ_DEADLINE, percent_decode, prefers_json_over_html,
 };
-use super::router::{handle_connection, header_read_deadline_for_peer};
+use super::router::{handle_connection, header_read_deadline_for_peer, with_session};
 use super::security::is_loopback_peer;
 use super::session_table::{
     CreateSessionError, HttpAppState, IDLE_LOADED_EVICT_AFTER, MAX_ACTIVE_SESSIONS,
-    MAX_CONNS_PER_LAN_IP, MAX_LAN_CONNS, MAX_LOOPBACK_CONNS,
+    MAX_CONNS_PER_LAN_IP, MAX_LAN_CONNS, MAX_LOOPBACK_CONNS, SharedSession,
 };
 use super::{ServerEndpoints, dispatch_accepted_connection};
 
@@ -1486,6 +1486,374 @@ fn upload_and_download_tokens_are_session_scoped_and_revoked_on_delete_mcp() {
         ),
     );
     assert!(get_b.starts_with("HTTP/1.1 200 OK"), "{get_b}");
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+fn one_chapter_archive() -> Vec<u8> {
+    export_project_archive(&Project::from_work(Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Ch 1".into(),
+            blocks: Vec::new(),
+            children: Vec::new(),
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    }))
+    .unwrap()
+}
+
+/// Poisons a session lock the way a panicking thread holding it would. `resume_unwind` skips
+/// the panic hook, so the test log stays clean.
+fn poison_session(srv: &SharedSession) {
+    let srv = Arc::clone(srv);
+    let _ = std::thread::spawn(move || {
+        let _guard = srv.lock().unwrap();
+        std::panic::resume_unwind(Box::new("poisoned by test"));
+    })
+    .join();
+}
+
+#[test]
+fn session_wrapper_drops_panicked_and_poisoned_sessions_on_every_route() {
+    const INVALIDATED: &str = "session state invalidated; re-initialize session";
+    let (tmp_root, host) = temp_host("with-session");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(false),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+
+    // 1. A panic inside the wrapper is answered with a 500 on the same connection. The session
+    //    and its tokens are gone, and the lock is poisoned for any request still holding it.
+    let (sid, srv) = state.create_session().unwrap();
+    let (token, stored) = state
+        .files
+        .put(&sid, "a.bin", "application/octet-stream", b"x")
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut server_side, _) = listener.accept().unwrap();
+    let outcome = with_session(
+        &mut server_side,
+        &state,
+        &sid,
+        &srv,
+        None,
+        |_server| -> u32 { std::panic::resume_unwind(Box::new("handler panic")) },
+    );
+    assert!(matches!(outcome, Ok(None)), "{outcome:?}");
+    drop(server_side);
+    let mut resp = String::new();
+    client.read_to_string(&mut resp).unwrap();
+    assert!(
+        resp.starts_with("HTTP/1.1 500 Internal Server Error"),
+        "{resp}"
+    );
+    assert!(resp.contains(INVALIDATED), "{resp}");
+    assert!(state.get_session(&sid).is_none());
+    assert!(state.files.get_for_session(&token, &sid).is_none());
+    assert!(!stored.path.exists(), "tokens are revoked with the session");
+    assert!(
+        srv.lock().is_err(),
+        "the panic must poison the session lock"
+    );
+
+    // A closure that returns normally yields its value and keeps the session.
+    let (ok_sid, ok_srv) = state.create_session().unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut server_side, _) = listener.accept().unwrap();
+    let outcome = with_session(&mut server_side, &state, &ok_sid, &ok_srv, None, |server| {
+        server.session.has_project()
+    });
+    assert_eq!(outcome, Ok(Some(false)));
+    drop(server_side);
+    let mut silent = String::new();
+    client.read_to_string(&mut silent).unwrap();
+    assert!(silent.is_empty(), "a successful call writes nothing itself");
+    assert!(state.get_session(&ok_sid).is_some());
+
+    // 2. Every route that touches a session applies the same policy to a poisoned lock.
+    let routes = [
+        ("POST", "/api/test-print", "{}"),
+        ("POST", "/api/structure/toggle-exclude", r#"{"node_id":1}"#),
+        ("POST", "/api/compile-limit", r#"{"max_pages":1200}"#),
+        ("POST", "/api/memory-profile", r#"{"profile":"balanced"}"#),
+        ("GET", "/api/asset?id=missing", ""),
+        (
+            "POST",
+            "/mcp",
+            r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        ),
+    ];
+    for (method, target, body) in routes {
+        let (sid, srv) = state.create_session().unwrap();
+        let (token, stored) = state
+            .files
+            .put(&sid, "a.bin", "application/octet-stream", b"x")
+            .unwrap();
+        poison_session(&srv);
+        let length = if method == "POST" {
+            format!("Content-Length: {}\r\n", body.len())
+        } else {
+            String::new()
+        };
+        let request = format!(
+            "{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n{length}\r\n{body}"
+        );
+
+        let resp = send_raw_http(&state, &request);
+        assert!(
+            resp.starts_with("HTTP/1.1 500 Internal Server Error"),
+            "{method} {target}: {resp}"
+        );
+        assert!(resp.contains(INVALIDATED), "{method} {target}: {resp}");
+        assert!(
+            state.get_session(&sid).is_none(),
+            "{method} {target} must remove the poisoned session"
+        );
+        assert!(
+            state.files.get_for_session(&token, &sid).is_none() && !stored.path.exists(),
+            "{method} {target} must revoke the session's tokens"
+        );
+
+        // The id no longer resolves, so a retry is told to start over.
+        let retry = send_raw_http(&state, &request);
+        assert!(
+            retry.starts_with("HTTP/1.1 404 Not Found"),
+            "{method} {target} retry: {retry}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn lan_devices_cannot_write_host_state_through_mcp_but_the_host_machine_can() {
+    let (tmp_root, host) = temp_host("lan-host-writes");
+    let lan_state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(true),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            Arc::clone(&host),
+        )
+        .unwrap(),
+    );
+    let remote_peer: IpAddr = "192.168.1.42".parse().unwrap();
+    let (sid, srv) = lan_state.create_session().unwrap();
+    srv.lock()
+        .unwrap()
+        .session
+        .load_project_archive(&one_chapter_archive())
+        .unwrap();
+
+    let call = |remote: bool, name: &str, args: serde_json::Value| -> serde_json::Value {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": args }
+        })
+        .to_string();
+        let (peer, host_hdr) = if remote {
+            (Some(remote_peer), "192.168.1.10:7420")
+        } else {
+            (None, "127.0.0.1:7420")
+        };
+        let resp = send_raw_http_from(
+            &lan_state,
+            peer,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: {host_hdr}\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        let rpc: serde_json::Value =
+            serde_json::from_str(resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        rpc["result"].clone()
+    };
+    let assert_refused = |result: &serde_json::Value, action: &str| {
+        assert_eq!(result["isError"], true, "{action}: {result}");
+        let structured = &result["_meta"]["quire_error"];
+        assert_eq!(structured["code"], "invalid_input", "{action}: {result}");
+        assert_eq!(
+            structured["message"],
+            format!("{action} is restricted to the host machine in --lan mode."),
+            "{action}: {result}"
+        );
+    };
+    let save = serde_json::json!({ "action": "save", "project_id": "lan-book" });
+    let delete = serde_json::json!({ "action": "delete", "project_id": "lan-book" });
+    let limit = serde_json::json!({ "max_pages": 900 });
+
+    // Another device on the LAN: writes are refused and nothing reaches the host disk.
+    assert_refused(&call(true, "bookshelf", save.clone()), "bookshelf save");
+    assert_refused(
+        &call(true, "set_compile_limit", limit.clone()),
+        "Compile-limit override",
+    );
+    assert!(host.bookshelf().list().is_empty());
+    let listed = call(true, "bookshelf", serde_json::json!({ "action": "list" }));
+    assert_eq!(listed["isError"], false, "reads stay allowed: {listed}");
+
+    // The host machine on the same `--lan` server: the same writes succeed.
+    let saved = call(false, "bookshelf", save);
+    assert_eq!(saved["isError"], false, "{saved}");
+    let limited = call(false, "set_compile_limit", limit);
+    assert_eq!(limited["isError"], false, "{limited}");
+    assert_eq!(host.bookshelf().list().len(), 1);
+
+    // The LAN device can open what the host saved, but cannot delete it.
+    let opened = call(
+        true,
+        "bookshelf",
+        serde_json::json!({ "action": "open", "project_id": "lan-book" }),
+    );
+    assert_eq!(opened["isError"], false, "{opened}");
+    assert_refused(&call(true, "bookshelf", delete.clone()), "bookshelf delete");
+    assert_eq!(host.bookshelf().list().len(), 1);
+    let deleted = call(false, "bookshelf", delete);
+    assert_eq!(deleted["isError"], false, "{deleted}");
+    assert!(host.bookshelf().list().is_empty());
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn upload_rejects_a_missing_or_unknown_session_before_reading_the_body() {
+    let (tmp_root, host) = temp_host("upload-precheck");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(false),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+
+    // Each request declares a 50 MiB body and sends none of it. A server that buffered the
+    // body before checking the session would sit in its 30 s body read and answer 408.
+    let started = Instant::now();
+    let no_sid = send_raw_http(
+        &state,
+        "POST /api/upload?filename=big.epub HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 52428800\r\n\r\n",
+    );
+    assert!(no_sid.starts_with("HTTP/1.1 400 Bad Request"), "{no_sid}");
+    assert!(no_sid.contains("missing Mcp-Session-Id header"), "{no_sid}");
+
+    let unknown_sid = send_raw_http(
+        &state,
+        "POST /api/upload?filename=big.epub HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: quire-missing\r\nContent-Length: 52428800\r\n\r\n",
+    );
+    assert!(
+        unknown_sid.starts_with("HTTP/1.1 404 Not Found"),
+        "{unknown_sid}"
+    );
+    assert!(
+        unknown_sid.contains("unknown or expired Mcp-Session-Id"),
+        "{unknown_sid}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the session check must not wait for body bytes (took {:?})",
+        started.elapsed()
+    );
+
+    // The size cap still answers first for a body no session could send.
+    let oversized = send_raw_http(
+        &state,
+        "POST /api/upload?filename=big.epub HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 999999999\r\n\r\n",
+    );
+    assert!(
+        oversized.starts_with("HTTP/1.1 413 Payload Too Large"),
+        "{oversized}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn get_session_expires_idle_sessions_past_their_ttl() {
+    let (tmp_root, host) = temp_host("session-ttl");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(false),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+    let t0 = Instant::now();
+    let minutes = |m: u64| Duration::from_secs(m * 60);
+
+    // An empty session lives 15 idle minutes. Each lookup restarts the clock.
+    let (empty_sid, _) = state.create_session_at(t0).unwrap();
+    let (token, stored) = state
+        .files
+        .put(&empty_sid, "a.bin", "application/octet-stream", b"x")
+        .unwrap();
+    assert!(state.get_session_at(&empty_sid, t0 + minutes(14)).is_some());
+    assert!(state.get_session_at(&empty_sid, t0 + minutes(28)).is_some());
+    assert!(
+        state.get_session_at(&empty_sid, t0 + minutes(43)).is_none(),
+        "15 idle minutes must expire an empty session on lookup"
+    );
+    assert_eq!(state.session_count(), 0, "the expired entry is removed");
+    assert!(state.files.get_for_session(&token, &empty_sid).is_none());
+    assert!(!stored.path.exists(), "expiry revokes the session's tokens");
+    let after_expiry = send_raw_http(
+        &state,
+        &format!(
+            "GET /api/asset?id=x HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {empty_sid}\r\n\r\n"
+        ),
+    );
+    assert!(
+        after_expiry.starts_with("HTTP/1.1 404 Not Found"),
+        "{after_expiry}"
+    );
+
+    // A session with a loaded project lives 8 idle hours.
+    let (loaded_sid, loaded_srv) = state.create_session_at(t0).unwrap();
+    loaded_srv
+        .lock()
+        .unwrap()
+        .session
+        .load_project_archive(&one_chapter_archive())
+        .unwrap();
+    assert!(
+        state
+            .get_session_at(&loaded_sid, t0 + minutes(16))
+            .is_some()
+    );
+    let last_use = t0 + minutes(16) + minutes(8 * 60) - Duration::from_secs(1);
+    assert!(state.get_session_at(&loaded_sid, last_use).is_some());
+    assert!(
+        state
+            .get_session_at(&loaded_sid, last_use + minutes(8 * 60))
+            .is_none(),
+        "8 idle hours must expire a loaded session on lookup"
+    );
+
+    // A session whose lock a running call holds does not expire under that call.
+    let (busy_sid, busy_srv) = state.create_session_at(t0).unwrap();
+    let running_call = busy_srv.lock().unwrap();
+    assert!(state.get_session_at(&busy_sid, t0 + minutes(60)).is_some());
+    drop(running_call);
+    assert!(
+        state
+            .get_session_at(&busy_sid, t0 + minutes(60) + minutes(15))
+            .is_none()
+    );
 
     let _ = fs::remove_dir_all(&tmp_root);
 }

@@ -341,15 +341,7 @@ impl Block {
                 alt,
                 caption,
             } => {
-                buf.push_str(&format!("[Image: {}]", asset_id.0));
-                if let Some(c) = caption {
-                    buf.push_str(" — ");
-                    buf.push_str(c);
-                } else if !alt.is_empty() {
-                    buf.push_str(" (alt: ");
-                    buf.push_str(alt);
-                    buf.push(')');
-                }
+                buf.push_str(&format_image_plain_text(asset_id, caption.as_deref(), alt));
             }
         }
         buf
@@ -656,6 +648,23 @@ pub fn is_auto_excluded_boilerplate(node: &LiteraryNode) -> bool {
         return true;
     }
     false
+}
+
+pub(crate) fn format_image_plain_text(
+    asset_id: &AssetId,
+    caption: Option<&str>,
+    alt: &str,
+) -> String {
+    let mut buf = format!("[Image: {}]", asset_id.0);
+    if let Some(c) = caption {
+        buf.push_str(" — ");
+        buf.push_str(c);
+    } else if !alt.is_empty() {
+        buf.push_str(" (alt: ");
+        buf.push_str(alt);
+        buf.push(')');
+    }
+    buf
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

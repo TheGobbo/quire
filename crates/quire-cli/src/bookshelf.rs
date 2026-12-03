@@ -153,6 +153,39 @@ fn commit_bookshelf_save(
     project_id: Option<&str>,
     label: Option<&str>,
 ) -> Result<BookshelfEntry, String> {
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    commit_bookshelf_save_at(
+        root,
+        source_kind,
+        page_count,
+        title,
+        authors,
+        volume_count,
+        total_words,
+        archive_bytes,
+        project_id,
+        label,
+        now_unix,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_bookshelf_save_at(
+    root: &Path,
+    source_kind: SourceKind,
+    page_count: Option<usize>,
+    title: String,
+    authors: Vec<String>,
+    volume_count: usize,
+    total_words: usize,
+    archive_bytes: &[u8],
+    project_id: Option<&str>,
+    label: Option<&str>,
+    now_unix: u64,
+) -> Result<BookshelfEntry, String> {
     let pid = match project_id {
         Some(raw) => raw.to_string(),
         None => unique_bookshelf_slug(root, &slugify_id(&title)),
@@ -162,15 +195,6 @@ fn commit_bookshelf_save(
     let cp_dir = proj_dir.join("checkpoints");
     fs::create_dir_all(&cp_dir).map_err(|e| format!("create bookshelf dir: {e}"))?;
 
-    let now_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-
-    // Preserve the previous saved archive as a rolling checkpoint before overwriting `current.quire`,
-    // skipping redundant auto checkpoints when saving identical bytes twice in a row.
-    // Whenever the user supplies an explicit checkpoint tag (initial save or re-save of unchanged
-    // bytes), persist that tagged checkpoint atomically so it is always visible and restorable.
     let current_path = proj_dir.join("current.quire");
     let existing_bytes = match fs::read(&current_path) {
         Ok(bytes) => Some(bytes),
@@ -181,40 +205,37 @@ fn commit_bookshelf_save(
             ));
         }
     };
-    let existed = existing_bytes.is_some();
     let unchanged = existing_bytes.as_deref() == Some(archive_bytes);
-    let explicit_tag = label.map(slugify_id).filter(|s| !s.is_empty());
+    let explicit_tag = label.and_then(sanitize_checkpoint_tag);
+    let mut wrote_checkpoint = false;
+
+    // Before overwriting `current.quire`, preserve any unsnapshotted prior revision in a rolling
+    // `auto` checkpoint so untagged saves before a tagged or subsequent save are never lost.
     if let Some(prev_bytes) = existing_bytes.as_deref()
         && !unchanged
+        && !latest_checkpoint_matches(&cp_dir, prev_bytes, None)
     {
-        let cp_tag = explicit_tag.as_deref().unwrap_or("auto");
-        let cp_name = unique_checkpoint_name(&cp_dir, now_unix, cp_tag);
-        let cp_path = cp_dir.join(&cp_name);
-        atomic_write(&cp_path, prev_bytes)?;
-        prune_old_checkpoints(&cp_dir, MAX_CHECKPOINTS);
+        let cp_name = unique_checkpoint_name(&cp_dir, now_unix, "auto");
+        atomic_write(&cp_dir.join(&cp_name), prev_bytes)?;
+        wrote_checkpoint = true;
     }
 
     if !unchanged {
         atomic_write(&current_path, archive_bytes)?;
     }
 
-    if (!existed || unchanged)
-        && let Some(cp_tag) = explicit_tag.as_deref()
+    // A tagged save always snapshots the bytes being saved right now under that tag, avoiding
+    // duplicate back-to-back writes when the latest checkpoint already holds the same bytes and tag.
+    if let Some(cp_tag) = explicit_tag.as_deref()
+        && !latest_checkpoint_matches(&cp_dir, archive_bytes, Some(cp_tag))
     {
-        // Avoid pushing out older history when an agent or user repeats the exact same tagged save.
-        let duplicate_latest = unchanged
-            && list_checkpoints(&cp_dir).first().is_some_and(|latest| {
-                checkpoint_has_tag(latest, cp_tag)
-                    && fs::read(cp_dir.join(latest))
-                        .map(|b| b.as_slice() == archive_bytes)
-                        .unwrap_or(false)
-            });
-        if !duplicate_latest {
-            let cp_name = unique_checkpoint_name(&cp_dir, now_unix, cp_tag);
-            let cp_path = cp_dir.join(&cp_name);
-            atomic_write(&cp_path, archive_bytes)?;
-            prune_old_checkpoints(&cp_dir, MAX_CHECKPOINTS);
-        }
+        let cp_name = unique_checkpoint_name(&cp_dir, now_unix, cp_tag);
+        atomic_write(&cp_dir.join(&cp_name), archive_bytes)?;
+        wrote_checkpoint = true;
+    }
+
+    if wrote_checkpoint {
+        prune_old_checkpoints(&cp_dir, MAX_CHECKPOINTS);
     }
 
     let checkpoints = list_checkpoints(&cp_dir);
@@ -288,37 +309,116 @@ fn unique_bookshelf_slug(root: &Path, base: &str) -> String {
     format!("project-{seq}")
 }
 
-fn checkpoint_has_tag(name: &str, tag: &str) -> bool {
-    let Some(stem) = name
-        .strip_prefix("cp-")
-        .and_then(|s| s.strip_suffix(".quire"))
-    else {
-        return false;
-    };
-    let Some((_, rest)) = stem.split_once('-') else {
-        return false;
-    };
-    rest == tag
-        || rest
-            .strip_prefix(tag)
-            .and_then(|s| s.strip_prefix('-'))
-            .is_some_and(|suffix| suffix == "latest" || suffix.chars().all(|c| c.is_ascii_digit()))
+enum ParsedCheckpoint<'a> {
+    /// Current format: `cp-{unix_sec}-{seq:04}-{tag}.quire`.
+    Sequenced {
+        unix_sec: u64,
+        seq: u32,
+        tag: &'a str,
+    },
+    /// Legacy format: `cp-{unix_sec}-{tag}[-N|-latest].quire`.
+    Legacy {
+        unix_sec: u64,
+        seq: u32,
+        rest: &'a str,
+    },
 }
 
-fn unique_checkpoint_name(cp_dir: &Path, unix_sec: u64, tag: &str) -> String {
-    let base = format!("cp-{unix_sec}-{tag}.quire");
-    if !cp_dir.join(&base).exists() {
-        return base;
+fn parse_checkpoint_name(name: &str) -> Option<ParsedCheckpoint<'_>> {
+    let stem = name
+        .strip_prefix("cp-")
+        .and_then(|s| s.strip_suffix(".quire"))?;
+    let (sec, rest) = stem.split_once('-')?;
+    let unix_sec = sec.parse::<u64>().ok()?;
+    if rest.is_empty() {
+        return None;
     }
-    for n in 2..=999u32 {
-        let cand = format!("cp-{unix_sec}-{tag}-{n}.quire");
-        if !cp_dir.join(&cand).exists() {
-            return cand;
+    if let Some((seq_str, tag)) = rest.split_once('-')
+        && !seq_str.is_empty()
+        && seq_str.bytes().all(|b| b.is_ascii_digit())
+        && !tag.is_empty()
+    {
+        let seq = seq_str.parse::<u32>().unwrap_or(u32::MAX);
+        return Some(ParsedCheckpoint::Sequenced { unix_sec, seq, tag });
+    }
+    let seq = match rest.rsplit_once('-') {
+        Some((_, "latest")) => u32::MAX,
+        Some((_, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
+            n.parse::<u32>().unwrap_or(u32::MAX)
+        }
+        _ => 1,
+    };
+    Some(ParsedCheckpoint::Legacy {
+        unix_sec,
+        seq,
+        rest,
+    })
+}
+
+fn checkpoint_has_tag(name: &str, tag: &str) -> bool {
+    match parse_checkpoint_name(name) {
+        Some(ParsedCheckpoint::Sequenced { tag: actual, .. }) => actual == tag,
+        Some(ParsedCheckpoint::Legacy { rest, .. }) => {
+            rest == tag
+                || rest
+                    .strip_prefix(tag)
+                    .and_then(|s| s.strip_prefix('-'))
+                    .is_some_and(|suffix| {
+                        suffix == "latest"
+                            || (!suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+                    })
+        }
+        None => false,
+    }
+}
+
+/// Allocates `cp-{unix_sec}-{seq:04}-{tag}.quire` with `seq = max_existing_seq + 1` across all
+/// checkpoints for `unix_sec` regardless of tag, so pruning older sequences never causes a new
+/// checkpoint to reuse a low sequence number and immediately get pruned as oldest.
+fn unique_checkpoint_name(cp_dir: &Path, unix_sec: u64, tag: &str) -> String {
+    let mut max_seq = 0u32;
+    if let Ok(entries) = fs::read_dir(cp_dir) {
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(String::from) else {
+                continue;
+            };
+            if !name.ends_with(".quire") {
+                continue;
+            }
+            let (sec, seq) = checkpoint_age_key(&name);
+            if sec == unix_sec {
+                max_seq = max_seq.max(seq);
+            }
         }
     }
-    format!("cp-{unix_sec}-{tag}-latest.quire")
+    let next_seq = max_seq.saturating_add(1);
+    let candidate = format!("cp-{unix_sec}-{next_seq:04}-{tag}.quire");
+    if !cp_dir.join(&candidate).exists() {
+        return candidate;
+    }
+    // Only reachable if a legacy `-latest` checkpoint saturated `max_seq` at `u32::MAX`.
+    for n in 2..=999u32 {
+        let fallback = format!("cp-{unix_sec}-{next_seq:04}-{tag}-{n}.quire");
+        if !cp_dir.join(&fallback).exists() {
+            return fallback;
+        }
+    }
+    candidate
 }
 
+/// Age key of a checkpoint filename: `(unix_sec, seq)`, larger is newer. Current filenames carry
+/// an unambiguous monotonic sequence before the tag (`cp-{unix_sec}-{seq:04}-{tag}.quire`);
+/// legacy filenames (`cp-{unix_sec}-{tag}[-N|-latest].quire`) fall back to their trailing suffix.
+/// A name Quire did not write gets the oldest key.
+fn checkpoint_age_key(name: &str) -> (u64, u32) {
+    match parse_checkpoint_name(name) {
+        Some(ParsedCheckpoint::Sequenced { unix_sec, seq, .. })
+        | Some(ParsedCheckpoint::Legacy { unix_sec, seq, .. }) => (unix_sec, seq),
+        None => (0, 0),
+    }
+}
+
+/// Lists checkpoint filenames newest first.
 fn list_checkpoints(cp_dir: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(cp_dir) else {
         return Vec::new();
@@ -328,11 +428,15 @@ fn list_checkpoints(cp_dir: &Path) -> Vec<String> {
         .filter_map(|e| e.file_name().to_str().map(String::from))
         .filter(|n| n.ends_with(".quire"))
         .collect();
-    names.sort();
-    names.reverse();
+    names.sort_by(|a, b| {
+        checkpoint_age_key(b)
+            .cmp(&checkpoint_age_key(a))
+            .then_with(|| b.cmp(a))
+    });
     names
 }
 
+/// Deletes the oldest checkpoints beyond the `keep` newest.
 fn prune_old_checkpoints(cp_dir: &Path, keep: usize) {
     let mut names = list_checkpoints(cp_dir);
     if names.len() <= keep {
@@ -341,6 +445,15 @@ fn prune_old_checkpoints(cp_dir: &Path, keep: usize) {
     for old in names.drain(keep..) {
         let _ = fs::remove_file(cp_dir.join(old));
     }
+}
+
+fn latest_checkpoint_matches(cp_dir: &Path, bytes: &[u8], expected_tag: Option<&str>) -> bool {
+    list_checkpoints(cp_dir).first().is_some_and(|latest| {
+        expected_tag.is_none_or(|tag| checkpoint_has_tag(latest, tag))
+            && fs::read(cp_dir.join(latest))
+                .map(|b| b.as_slice() == bytes)
+                .unwrap_or(false)
+    })
 }
 
 fn validate_slug_id(id: &str, field: &str) -> Result<(), String> {
@@ -372,7 +485,7 @@ fn validate_checkpoint_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn slugify_id(raw: &str) -> String {
+fn slugify_ascii(raw: &str, max_len: usize) -> String {
     let mut out = String::new();
     let mut prev_dash = false;
     for ch in raw.chars() {
@@ -383,15 +496,32 @@ fn slugify_id(raw: &str) -> String {
             out.push('-');
             prev_dash = true;
         }
-        if out.len() >= 48 {
+        if out.len() >= max_len {
             break;
         }
     }
-    let clean = out.trim_matches('-');
+    out.trim_matches('-').to_string()
+}
+
+fn slugify_id(raw: &str) -> String {
+    let clean = slugify_ascii(raw, 48);
     if clean.is_empty() {
         "untitled-book".to_string()
     } else {
-        clean.to_string()
+        clean
+    }
+}
+
+fn sanitize_checkpoint_tag(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let clean = slugify_ascii(trimmed, 48);
+    if clean.is_empty() {
+        Some("tagged".to_string())
+    } else {
+        Some(clean)
     }
 }
 
@@ -446,20 +576,31 @@ mod tests {
             "identical re-save must not spawn redundant checkpoints"
         );
 
-        // Edit text and save a second revision -> previous state becomes a checkpoint.
+        // Edit text and save a tagged second revision -> prior unsnapshotted state is preserved
+        // as an `auto` checkpoint and the new revised state is snapshotted under `after-edit`.
         s1.edit_block(NodeId(1), 0, "Revised craft copy.".into())
             .unwrap();
         let second = store
             .save(&mut s1, Some("lotm-bind"), Some("after-edit"))
             .unwrap();
-        assert_eq!(second.checkpoints.len(), 1);
+        assert_eq!(second.checkpoints.len(), 2);
+        assert!(
+            checkpoint_has_tag(&second.checkpoints[0], "after-edit"),
+            "newest checkpoint must carry the explicit tag: {:?}",
+            second.checkpoints
+        );
+        assert!(
+            checkpoint_has_tag(&second.checkpoints[1], "auto"),
+            "prior untagged save must be preserved under auto: {:?}",
+            second.checkpoints
+        );
 
         // Explicitly tagging an unchanged project still records a named checkpoint,
         // and repeating the exact same tag on unchanged bytes does not flood history.
         let tagged_same = store
             .save(&mut s1, Some("lotm-bind"), Some("pre-print"))
             .unwrap();
-        assert_eq!(tagged_same.checkpoints.len(), 2);
+        assert_eq!(tagged_same.checkpoints.len(), 3);
         assert!(
             tagged_same
                 .checkpoints
@@ -473,7 +614,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             tagged_repeat.checkpoints.len(),
-            2,
+            3,
             "repeating the exact same tag on unchanged bytes must not push out older checkpoints"
         );
 
@@ -489,18 +630,481 @@ mod tests {
             "Revised craft copy."
         );
 
-        // Fresh session can also roll back to the saved checkpoint.
+        // Restoring `after-edit` restores the revised state that was tagged, while restoring
+        // `auto` rolls back to the original untagged save.
         let mut s3 = QuireSession::new();
         store
             .open(&mut s3, "lotm-bind", Some(&second.checkpoints[0]))
             .unwrap();
         assert_eq!(
             s3.read_chapter(NodeId(1), 0, 5).unwrap().blocks[0].text,
+            "Revised craft copy."
+        );
+        let mut s4 = QuireSession::new();
+        store
+            .open(&mut s4, "lotm-bind", Some(&second.checkpoints[1]))
+            .unwrap();
+        assert_eq!(
+            s4.read_chapter(NodeId(1), 0, 5).unwrap().blocks[0].text,
             "Original text before edit."
         );
 
         assert!(store.delete("lotm-bind").unwrap());
         assert!(store.list().is_empty());
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn same_second_checkpoints_order_and_prune_by_sequence_not_by_filename() {
+        let tmp = std::env::temp_dir().join(format!(
+            "quire-bookshelf-same-second-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let proj_dir = tmp.join("book");
+        let cp_dir = proj_dir.join("checkpoints");
+        fs::create_dir_all(&cp_dir).unwrap();
+
+        // Twelve checkpoints in one second, written oldest first. Each holds its own index.
+        let sec = 1_700_000_000u64;
+        let mut written = Vec::new();
+        for i in 1..=12u8 {
+            let name = unique_checkpoint_name(&cp_dir, sec, "pre-print");
+            fs::write(cp_dir.join(&name), [i]).unwrap();
+            written.push(name);
+        }
+        assert_eq!(written[0], format!("cp-{sec}-0001-pre-print.quire"));
+        assert_eq!(written[1], format!("cp-{sec}-0002-pre-print.quire"));
+        assert_eq!(written[11], format!("cp-{sec}-0012-pre-print.quire"));
+
+        // Newest first is the exact reverse of the write order.
+        let newest_first: Vec<String> = written.iter().rev().cloned().collect();
+        assert_eq!(list_checkpoints(&cp_dir), newest_first);
+
+        // An earlier second sorts older and a later second newer, whatever the suffix or format.
+        fs::write(cp_dir.join(format!("cp-{}-auto-999.quire", sec - 1)), [0]).unwrap();
+        fs::write(cp_dir.join(format!("cp-{}-0001-auto.quire", sec + 1)), [13]).unwrap();
+        let listed = list_checkpoints(&cp_dir);
+        assert_eq!(
+            listed.first().unwrap(),
+            &format!("cp-{}-0001-auto.quire", sec + 1)
+        );
+        assert_eq!(
+            listed.last().unwrap(),
+            &format!("cp-{}-auto-999.quire", sec - 1)
+        );
+        fs::remove_file(cp_dir.join(format!("cp-{}-auto-999.quire", sec - 1))).unwrap();
+        fs::remove_file(cp_dir.join(format!("cp-{}-0001-auto.quire", sec + 1))).unwrap();
+
+        // A repeated tagged save of unchanged bytes compares against the true latest
+        // checkpoint (`0012`), so it adds nothing and prunes nothing.
+        let latest_bytes = [12u8];
+        fs::write(proj_dir.join("current.quire"), latest_bytes).unwrap();
+        let entry = commit_bookshelf_save_at(
+            &tmp,
+            SourceKind::default(),
+            None,
+            "Book".into(),
+            Vec::new(),
+            1,
+            0,
+            &latest_bytes,
+            Some("book"),
+            Some("pre-print"),
+            sec,
+        )
+        .unwrap();
+        assert_eq!(entry.checkpoints, newest_first);
+
+        // Pruning to eight drops the four oldest (`0001`..`0004`).
+        prune_old_checkpoints(&cp_dir, MAX_CHECKPOINTS);
+        assert_eq!(list_checkpoints(&cp_dir), newest_first[..MAX_CHECKPOINTS]);
+        for dropped in &written[..4] {
+            assert!(!cp_dir.join(dropped).exists(), "{dropped} should be pruned");
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn rapid_same_second_saves_past_max_checkpoints_retain_exact_eight_newest() {
+        let tmp = std::env::temp_dir().join(format!(
+            "quire-bookshelf-rapid-unlabeled-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let sec = 1_700_000_000u64;
+
+        // Initial save (`REV_0`) followed by 11 rapid unlabeled saves (`REV_1`..`REV_11`) in the
+        // exact same Unix second -> 11 checkpoints created, rolling window of MAX_CHECKPOINTS (8).
+        let mut last_entry = None;
+        for rev in 0..=11usize {
+            let payload = format!("REV_{rev}");
+            last_entry = Some(
+                commit_bookshelf_save_at(
+                    &tmp,
+                    SourceKind::default(),
+                    None,
+                    "Rapid Book".into(),
+                    Vec::new(),
+                    1,
+                    rev,
+                    payload.as_bytes(),
+                    Some("rapid-book"),
+                    None,
+                    sec,
+                )
+                .unwrap(),
+            );
+        }
+        let entry = last_entry.unwrap();
+        assert_eq!(entry.checkpoints.len(), MAX_CHECKPOINTS);
+
+        // Current archive holds REV_11; retained checkpoints newest-first hold REV_10 down to REV_3.
+        let current = read_bookshelf_archive_in(&tmp, "rapid-book", None).unwrap();
+        assert_eq!(current, b"REV_11");
+
+        let restored: Vec<String> = entry
+            .checkpoints
+            .iter()
+            .map(|cp| {
+                String::from_utf8(read_bookshelf_archive_in(&tmp, "rapid-book", Some(cp)).unwrap())
+                    .unwrap()
+            })
+            .collect();
+        let expected: Vec<String> = (3..=10).rev().map(|r| format!("REV_{r}")).collect();
+        assert_eq!(
+            restored, expected,
+            "rapid same-second saves past MAX_CHECKPOINTS must retain REV_10..=REV_3: {:?}",
+            entry.checkpoints
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mixed_labeled_same_second_saves_preserve_chronological_order_and_prune_oldest() {
+        let tmp = std::env::temp_dir().join(format!(
+            "quire-bookshelf-mixed-labels-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let sec = 1_700_000_000u64;
+
+        // 9 labeled saves in one second: `draft-9` (cp 0001 with V1), `draft-9` (cp 0002 with V2),
+        // `zebra` (cp 0003 with V3), and 6 `final` saves (cp 0004..0009 with V4..V9).
+        // `draft-9` must NOT outrank later saves or survive pruning, and each tag holds its own state.
+        let sequence = [
+            ("V1", "draft-9"),
+            ("V2", "draft-9"),
+            ("V3", "zebra"),
+            ("V4", "final"),
+            ("V5", "final"),
+            ("V6", "final"),
+            ("V7", "final"),
+            ("V8", "final"),
+            ("V9", "final"),
+        ];
+        let mut last_entry = None;
+        for (payload, label) in sequence {
+            last_entry = Some(
+                commit_bookshelf_save_at(
+                    &tmp,
+                    SourceKind::default(),
+                    None,
+                    "Labeled Book".into(),
+                    Vec::new(),
+                    1,
+                    10,
+                    payload.as_bytes(),
+                    Some("labeled-book"),
+                    Some(label),
+                    sec,
+                )
+                .unwrap(),
+            );
+        }
+        let entry = last_entry.unwrap();
+        let expected_names = vec![
+            format!("cp-{sec}-0009-final.quire"),
+            format!("cp-{sec}-0008-final.quire"),
+            format!("cp-{sec}-0007-final.quire"),
+            format!("cp-{sec}-0006-final.quire"),
+            format!("cp-{sec}-0005-final.quire"),
+            format!("cp-{sec}-0004-final.quire"),
+            format!("cp-{sec}-0003-zebra.quire"),
+            format!("cp-{sec}-0002-draft-9.quire"),
+        ];
+        assert_eq!(entry.checkpoints, expected_names);
+
+        let restored: Vec<String> = entry
+            .checkpoints
+            .iter()
+            .map(|cp| {
+                String::from_utf8(
+                    read_bookshelf_archive_in(&tmp, "labeled-book", Some(cp)).unwrap(),
+                )
+                .unwrap()
+            })
+            .collect();
+        assert_eq!(restored, ["V9", "V8", "V7", "V6", "V5", "V4", "V3", "V2"]);
+        assert!(
+            !tmp.join("labeled-book")
+                .join("checkpoints")
+                .join(format!("cp-{sec}-0001-draft-9.quire"))
+                .exists(),
+            "oldest checkpoint 0001-draft-9 must be pruned first"
+        );
+
+        // One more save (`V10`, `final`) prunes `0002-draft-9` next, keeping `0010-final`..`0003-zebra`.
+        let next = commit_bookshelf_save_at(
+            &tmp,
+            SourceKind::default(),
+            None,
+            "Labeled Book".into(),
+            Vec::new(),
+            1,
+            10,
+            b"V10",
+            Some("labeled-book"),
+            Some("final"),
+            sec,
+        )
+        .unwrap();
+        assert_eq!(
+            next.checkpoints.first().unwrap(),
+            &format!("cp-{sec}-0010-final.quire")
+        );
+        assert_eq!(
+            next.checkpoints.last().unwrap(),
+            &format!("cp-{sec}-0003-zebra.quire")
+        );
+        assert_eq!(
+            read_bookshelf_archive_in(&tmp, "labeled-book", Some(&next.checkpoints[0])).unwrap(),
+            b"V10"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn tagged_checkpoint_restores_tagged_state_and_preserves_prior_untagged_save() {
+        use quire_core::session::TypographyPatch;
+
+        let tmp = std::env::temp_dir().join(format!(
+            "quire-bookshelf-tagged-restore-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let store = BookshelfStore::new(tmp.clone());
+
+        // 1. Save untagged at font 10pt -> current = 10pt, no checkpoints yet.
+        let mut session = sample_session();
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    font_size_pt: Some(10.0),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let s1 = store.save(&mut session, Some("qa-book"), None).unwrap();
+        assert!(s1.checkpoints.is_empty());
+
+        // 2. Set font 12pt and save with tag "before-nudge" -> backs up 10pt as `auto` and
+        //    snapshots 12pt under `before-nudge`.
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    font_size_pt: Some(12.0),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let s2 = store
+            .save(&mut session, Some("qa-book"), Some("before-nudge"))
+            .unwrap();
+        assert_eq!(s2.checkpoints.len(), 2);
+        assert!(checkpoint_has_tag(&s2.checkpoints[0], "before-nudge"));
+        assert!(checkpoint_has_tag(&s2.checkpoints[1], "auto"));
+
+        // 3. Set font 14pt and save untagged -> 12pt is already the latest checkpoint
+        //    (`before-nudge`), so no duplicate `auto` copy is created and current = 14pt.
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    font_size_pt: Some(14.0),
+                    leading_pt: Some(18.0),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let s3 = store.save(&mut session, Some("qa-book"), None).unwrap();
+        assert_eq!(s3.checkpoints, s2.checkpoints);
+
+        // 4. Restoring `before-nudge` opens 12pt, restoring `auto` opens 10pt, and opening
+        //    current opens 14pt.
+        let mut restored_tag = QuireSession::new();
+        store
+            .open(&mut restored_tag, "qa-book", Some(&s3.checkpoints[0]))
+            .unwrap();
+        assert!(
+            (restored_tag
+                .get_volume_settings(1)
+                .unwrap()
+                .layout
+                .font_size_pt
+                - 12.0)
+                .abs()
+                < 1e-6,
+            "restoring `before-nudge` must reopen the 12pt state that was tagged"
+        );
+
+        let mut restored_auto = QuireSession::new();
+        store
+            .open(&mut restored_auto, "qa-book", Some(&s3.checkpoints[1]))
+            .unwrap();
+        assert!(
+            (restored_auto
+                .get_volume_settings(1)
+                .unwrap()
+                .layout
+                .font_size_pt
+                - 10.0)
+                .abs()
+                < 1e-6,
+            "prior untagged 10pt save must remain restorable via `auto` checkpoint"
+        );
+
+        let mut restored_current = QuireSession::new();
+        store.open(&mut restored_current, "qa-book", None).unwrap();
+        assert!(
+            (restored_current
+                .get_volume_settings(1)
+                .unwrap()
+                .layout
+                .font_size_pt
+                - 14.0)
+                .abs()
+                < 1e-6
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn checkpoint_tag_sanitization_handles_whitespace_and_non_ascii() {
+        assert_eq!(sanitize_checkpoint_tag(""), None);
+        assert_eq!(sanitize_checkpoint_tag("   \t\n  "), None);
+        assert_eq!(
+            sanitize_checkpoint_tag("  Before Nudge! "),
+            Some("before-nudge".to_string())
+        );
+        assert_eq!(
+            sanitize_checkpoint_tag("日本語"),
+            Some("tagged".to_string())
+        );
+        assert_eq!(sanitize_checkpoint_tag("!!!"), Some("tagged".to_string()));
+        assert_eq!(sanitize_checkpoint_tag(&"a".repeat(80)).unwrap().len(), 48);
+
+        let tmp = std::env::temp_dir().join(format!(
+            "quire-bookshelf-tag-sanitize-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let sec = 1_700_000_000u64;
+
+        // Whitespace-only label on initial save is treated as unlabeled (no `untitled-book` tag).
+        let e1 = commit_bookshelf_save_at(
+            &tmp,
+            SourceKind::default(),
+            None,
+            "Tag Book".into(),
+            Vec::new(),
+            1,
+            10,
+            b"V1",
+            Some("tag-book"),
+            Some("   "),
+            sec,
+        )
+        .unwrap();
+        assert!(e1.checkpoints.is_empty());
+
+        // Whitespace-only label on changed save creates a rolling `auto` backup, never `untitled-book`.
+        let e2 = commit_bookshelf_save_at(
+            &tmp,
+            SourceKind::default(),
+            None,
+            "Tag Book".into(),
+            Vec::new(),
+            1,
+            10,
+            b"V2",
+            Some("tag-book"),
+            Some(" \t "),
+            sec,
+        )
+        .unwrap();
+        assert_eq!(e2.checkpoints, vec![format!("cp-{sec}-0001-auto.quire")]);
+
+        // Non-ASCII label falls back to `tagged`, never `untitled-book`.
+        let e3 = commit_bookshelf_save_at(
+            &tmp,
+            SourceKind::default(),
+            None,
+            "Tag Book".into(),
+            Vec::new(),
+            1,
+            10,
+            b"V3",
+            Some("tag-book"),
+            Some("日本語"),
+            sec,
+        )
+        .unwrap();
+        assert_eq!(
+            e3.checkpoints,
+            vec![
+                format!("cp-{sec}-0003-tagged.quire"),
+                format!("cp-{sec}-0002-auto.quire"),
+                format!("cp-{sec}-0001-auto.quire"),
+            ]
+        );
+        assert_eq!(
+            read_bookshelf_archive_in(&tmp, "tag-book", Some(&e3.checkpoints[0])).unwrap(),
+            b"V3"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn checkpoint_age_key_reads_second_and_sequence() {
+        // New unambiguous sequenced format: `cp-{unix_sec}-{seq:04}-{tag}.quire`.
+        assert_eq!(checkpoint_age_key("cp-100-0001-auto.quire"), (100, 1));
+        assert_eq!(checkpoint_age_key("cp-100-0002-draft-9.quire"), (100, 2));
+        assert_eq!(
+            checkpoint_age_key("cp-100-0012-draft-latest.quire"),
+            (100, 12)
+        );
+        assert_eq!(checkpoint_age_key("cp-100-10000-2.quire"), (100, 10_000));
+        assert!(checkpoint_has_tag("cp-100-0002-draft-9.quire", "draft-9"));
+        assert!(!checkpoint_has_tag("cp-100-0002-draft-9.quire", "draft"));
+
+        // Backwards-compatible legacy format: `cp-{unix_sec}-{tag}[-N|-latest].quire`.
+        assert_eq!(checkpoint_age_key("cp-100-auto.quire"), (100, 1));
+        assert_eq!(checkpoint_age_key("cp-100-auto-2.quire"), (100, 2));
+        assert_eq!(checkpoint_age_key("cp-100-pre-print-10.quire"), (100, 10));
+        assert_eq!(
+            checkpoint_age_key("cp-100-auto-latest.quire"),
+            (100, u32::MAX)
+        );
+        assert!(checkpoint_has_tag("cp-100-pre-print-10.quire", "pre-print"));
+        assert_eq!(checkpoint_age_key("notes.quire"), (0, 0));
+        assert_eq!(checkpoint_age_key("cp-abc-auto.quire"), (0, 0));
     }
 }
