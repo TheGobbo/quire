@@ -385,6 +385,10 @@ describe('quire-core mirror parity', () => {
     expect(workerSrc).toContain('// mirrors crates/quire-cli/src/host.rs::validate_safe_path_segment');
     expect(workerSrc).toContain('UTF8_ENCODER.encode(trimmed).byteLength > 80');
     expect(workerSrc).toContain("trimmed.includes('.')");
+    const extErr =
+      "asset_id for initials/ornaments/pages should be an identifier without a file extension (e.g. 'fleuron', not 'fleuron.png')";
+    expect(assetsRust).toContain(extErr);
+    expect(workerSrc).toContain(extErr);
     expect(hostRust).toContain('base.eq_ignore_ascii_case("CON")');
     expect(hostRust).toContain('base.eq_ignore_ascii_case("NUL")');
     expect(hostRust).toContain("'\\u{00B9}' | '\\u{00B2}' | '\\u{00B3}'");

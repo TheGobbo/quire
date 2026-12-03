@@ -202,7 +202,7 @@ function validateBrowserAssetId(assetId: string): void {
   if (trimmed.includes('.')) {
     // mirrors crates/quire-cli/src/assets/mod.rs
     throw new QuireError(
-      "asset_id for initials/ornaments/pages should be an identifier without a file extension (e.g. 'A' or 'fleuron-1')",
+      "asset_id for initials/ornaments/pages should be an identifier without a file extension (e.g. 'fleuron', not 'fleuron.png')",
       'invalid_input',
     );
   }
