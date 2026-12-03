@@ -683,28 +683,21 @@ enum TocAnchor<'a> {
 }
 
 /// A leaf node with its ancestor containers, outermost first (`Work::ancestor_containers`).
-type NodeWithTrail<'a> = (&'a LiteraryNode, Vec<(NodeId, String)>);
+type NodeWithTrail<'a> = (&'a LiteraryNode, &'a [(NodeId, &'a str)]);
 
-/// The volume's leaf nodes in reading order with their ancestor container trails, from one walk
-/// of the tree (calling `Work::ancestor_containers` per node is quadratic on large books).
-fn volume_nodes_with_trails<'a>(work: &'a Work, expanded: &[NodeId]) -> Vec<NodeWithTrail<'a>> {
-    fn walk<'a>(
-        nodes: &'a [LiteraryNode],
-        path: &mut Vec<(NodeId, String)>,
-        out: &mut HashMap<NodeId, NodeWithTrail<'a>>,
-    ) {
-        for node in nodes {
-            out.entry(node.id).or_insert_with(|| (node, path.clone()));
-            path.push((node.id, node.title.clone()));
-            walk(&node.children, path, out);
-            path.pop();
-        }
-    }
-    let mut by_id = HashMap::new();
-    walk(&work.tree, &mut Vec::new(), &mut by_id);
+/// Collects a volume's leaf nodes with their pre-indexed ancestor trails in `O(|expanded|)`.
+fn volume_nodes_with_index<'a>(
+    expanded: &[NodeId],
+    node_map: &HashMap<NodeId, &'a LiteraryNode>,
+    ancestors_map: &'a HashMap<NodeId, Vec<(NodeId, &'a str)>>,
+) -> Vec<NodeWithTrail<'a>> {
     expanded
         .iter()
-        .filter_map(|id| by_id.get(id).cloned())
+        .filter_map(|id| {
+            let node = *node_map.get(id)?;
+            let trail = ancestors_map.get(id).map(Vec::as_slice).unwrap_or(&[]);
+            Some((node, trail))
+        })
         .collect()
 }
 
@@ -747,7 +740,7 @@ fn walk_toc_anchors<'a>(
         }
     };
 
-    let mut active: &[(NodeId, String)] = &[];
+    let mut active: &[(NodeId, &str)] = &[];
     for (idx, (node, trail)) in nodes.iter().enumerate() {
         let ancestors = &trail[..trail.len().min(max_container_depth)];
         let common = active
@@ -831,19 +824,31 @@ pub fn estimate_volume_pagination(
     scale: f64,
     continued_containers: &BTreeSet<NodeId>,
 ) -> VolumePaginationEstimate {
+    let node_map = work.node_map();
+    let ancestors_map = work.ancestor_containers_map();
+    estimate_volume_pagination_indexed(vol, scale, continued_containers, &node_map, &ancestors_map)
+}
+
+fn estimate_volume_pagination_indexed<'a>(
+    vol: &PhysicalBook,
+    scale: f64,
+    continued_containers: &BTreeSet<NodeId>,
+    node_map: &HashMap<NodeId, &'a LiteraryNode>,
+    ancestors_map: &'a HashMap<NodeId, Vec<(NodeId, &'a str)>>,
+) -> VolumePaginationEstimate {
     let layout = &vol.layout;
-    let expanded = work
-        .expand_node_ids(&vol.node_ids)
+    let expanded = Work::expand_node_ids_with_map(&vol.node_ids, node_map)
         .unwrap_or_else(|_| vol.node_ids.clone());
-    let nodes = volume_nodes_with_trails(work, &expanded);
+    let nodes = volume_nodes_with_index(&expanded, node_map, ancestors_map);
 
     let mut words = 0usize;
     let mut containers: Vec<String> = Vec::new();
+    let mut seen_containers: HashSet<&str> = HashSet::new();
     for (node, trail) in &nodes {
         words = words.saturating_add(node.word_count());
-        for (_, title) in trail {
-            if !containers.contains(title) {
-                containers.push(title.clone());
+        for (_, title) in *trail {
+            if seen_containers.insert(*title) {
+                containers.push((*title).to_string());
             }
         }
     }
@@ -924,10 +929,11 @@ pub fn build_compiled_toc_preview(
     diagnostics: &BookDiagnostics,
     continued_containers: &BTreeSet<NodeId>,
 ) -> Vec<TocPreviewEntry> {
-    let expanded = work
-        .expand_node_ids(&vol.node_ids)
+    let node_map = work.node_map();
+    let ancestors_map = work.ancestor_containers_map();
+    let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
         .unwrap_or_else(|_| vol.node_ids.clone());
-    let nodes = volume_nodes_with_trails(work, &expanded);
+    let nodes = volume_nodes_with_index(&expanded, &node_map, &ancestors_map);
     let divider_pages: HashMap<NodeId, usize> = diagnostics
         .special_pages
         .iter()
@@ -992,15 +998,21 @@ pub fn auto_split_physical_books(
     let usable_target = (target - front_pages).max(16.0);
 
     // Group into contiguous segments if `respect_containers` is requested.
+    let node_map = work.node_map();
+    let ancestors_map = work.ancestor_containers_map();
     type SplitSegment = (Option<String>, Vec<(NodeId, f64)>);
     let mut segments: Vec<SplitSegment> = Vec::new();
     for &id in &expanded {
-        let node = work
-            .find_node(id)
+        let node = node_map
+            .get(&id)
+            .copied()
             .ok_or_else(|| format!("unknown node_id {}", id.0))?;
         let p = estimate_node_pages(node, &layout) * scale;
         let container_key = if respect_containers {
-            work.ancestor_titles(id).into_iter().next()
+            ancestors_map
+                .get(&id)
+                .and_then(|trail| trail.first())
+                .map(|(_, title)| (*title).to_string())
         } else {
             None
         };
@@ -1079,7 +1091,9 @@ pub fn auto_split_physical_books(
             let vol_label = seg_container
                 .or_else(|| {
                     ids.first()
-                        .and_then(|&id| work.ancestor_titles(id).into_iter().next())
+                        .and_then(|id| ancestors_map.get(id))
+                        .and_then(|trail| trail.first())
+                        .map(|(_, title)| (*title).to_string())
                 })
                 .unwrap_or_default();
             let subtitle = sub_pat
@@ -1160,57 +1174,68 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                 }
             })
             .collect(),
-        crate::model::ProjectSource::Literary(work) => project
-            .volumes
-            .iter()
-            .map(|vol| {
-                let VolumePaginationEstimate {
-                    words,
-                    estimated_pages: est_pages,
-                    containers,
-                    expanded_ids: expanded,
-                    ..
-                } = estimate_volume_pagination(
-                    work,
-                    vol,
-                    scale,
-                    &project.containers_continued_in(vol.id),
-                );
-                let est_sig_plan = plan_signatures_for_document(est_pages, &vol.imposition);
-                let spine_mm =
-                    estimate_spine_thickness_mm(est_sig_plan.padded_pages, vol.paper_caliper_mm);
-                let mut warnings = Vec::new();
-                if spine_mm > 40.0 {
-                    warnings.push(format!(
-                        "estimated spine thickness ({spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; consider splitting into smaller physical volumes"
-                    ));
-                }
-                let chapter_count = expanded
-                    .iter()
-                    .filter(|&&id| {
-                        work.find_node(id)
-                            .is_some_and(|n| n.kind == NodeKind::Chapter)
-                    })
-                    .count();
-                VolumeEstimate {
-                    volume_id: vol.id,
-                    title: vol.title.clone(),
-                    subtitle: vol.subtitle.clone(),
-                    author_line: vol.author_line.clone(),
-                    chapter_count,
-                    node_count: expanded.len(),
-                    word_count: words,
-                    first_node: expanded.first().copied(),
-                    last_node: expanded.last().copied(),
-                    node_ids: expanded,
-                    literary_containers: containers,
-                    estimated_pages: est_pages,
-                    estimated_spine_mm: spine_mm,
-                    estimated_signature_plan: est_sig_plan,
-                    warnings,
-                }
-            })
-            .collect(),
+        crate::model::ProjectSource::Literary(work) => {
+            let node_map = work.node_map();
+            let ancestors_map = work.ancestor_containers_map();
+            let continued_all = project.containers_continued_all_with_map(work, &node_map);
+            let empty_continued = BTreeSet::new();
+            project
+                .volumes
+                .iter()
+                .map(|vol| {
+                    let continued = continued_all.get(&vol.id).unwrap_or(&empty_continued);
+                    let VolumePaginationEstimate {
+                        words,
+                        estimated_pages: est_pages,
+                        containers,
+                        expanded_ids: expanded,
+                        ..
+                    } = estimate_volume_pagination_indexed(
+                        vol,
+                        scale,
+                        continued,
+                        &node_map,
+                        &ancestors_map,
+                    );
+                    let est_sig_plan = plan_signatures_for_document(est_pages, &vol.imposition);
+                    let spine_mm = estimate_spine_thickness_mm(
+                        est_sig_plan.padded_pages,
+                        vol.paper_caliper_mm,
+                    );
+                    let mut warnings = Vec::new();
+                    if spine_mm > 40.0 {
+                        warnings.push(format!(
+                            "estimated spine thickness ({spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; consider splitting into smaller physical volumes"
+                        ));
+                    }
+                    let chapter_count = expanded
+                        .iter()
+                        .filter(|id| {
+                            node_map
+                                .get(id)
+                                .is_some_and(|n| n.kind == NodeKind::Chapter)
+                        })
+                        .count();
+                    VolumeEstimate {
+                        volume_id: vol.id,
+                        title: vol.title.clone(),
+                        subtitle: vol.subtitle.clone(),
+                        author_line: vol.author_line.clone(),
+                        chapter_count,
+                        node_count: expanded.len(),
+                        word_count: words,
+                        first_node: expanded.first().copied(),
+                        last_node: expanded.last().copied(),
+                        node_ids: expanded,
+                        literary_containers: containers,
+                        estimated_pages: est_pages,
+                        estimated_spine_mm: spine_mm,
+                        estimated_signature_plan: est_sig_plan,
+                        warnings,
+                    }
+                })
+                .collect()
+        }
     }
 }
 

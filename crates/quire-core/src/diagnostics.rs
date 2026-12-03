@@ -128,6 +128,10 @@ pub fn classify_warning(raw: &str) -> StructuredWarning {
         && low.contains("appears to contain static page numbers from the source edition")
     {
         WarningCode::StaticIndexPages
+    } else if low.starts_with("requested font '") && low.contains("is not loaded") {
+        // User-supplied font names can contain arbitrary words (e.g. "Scaled Down Sans" or
+        // "trim_marks is enabled"); match the fixed prefix before substring rules.
+        WarningCode::General
     } else if low.starts_with("source pdf appears damaged") {
         WarningCode::SourcePdfDamaged
     } else if low.starts_with("source pdf contains mixed page sizes") {
@@ -1108,5 +1112,15 @@ mod tests {
             "page_range selects 2 duplicate page(s), which will print more than once",
         );
         assert_eq!(range_dups.code, WarningCode::PageRangeApplied);
+
+        let font_scaled = classify_warning(
+            "requested font 'Scaled Down Sans' is not loaded (loaded: Liberation Serif); Typst fell back to another font",
+        );
+        assert_eq!(font_scaled.code, WarningCode::General);
+
+        let font_trim = classify_warning(
+            "requested font 'trim_marks is enabled' is not loaded (loaded: Liberation Serif); Typst fell back to another font",
+        );
+        assert_eq!(font_trim.code, WarningCode::General);
     }
 }

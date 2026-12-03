@@ -469,67 +469,31 @@ fn latest_checkpoint_matches(cp_dir: &Path, bytes: &[u8], expected_tag: Option<&
 }
 
 fn validate_slug_id(id: &str, field: &str) -> Result<(), HostOpError> {
-    let trimmed = id.trim();
-    if trimmed.is_empty()
-        || trimmed != id
-        || trimmed.len() > 80
-        || trimmed.starts_with('-')
-        || !trimmed
+    if !crate::host::validate_safe_path_segment(id, 80, false)
+        || !id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     {
         return Err(HostOpError::invalid_input(format!(
-            "{field} must be 1..=80 ASCII letters, digits, '-' or '_' (not starting with '-')"
+            "{field} must be 1..=80 ASCII letters, digits, '-' or '_' (not starting with '-' or using a reserved OS device name)"
         )));
     }
     Ok(())
 }
 
 fn validate_checkpoint_name(name: &str) -> Result<(), HostOpError> {
-    let single_normal = {
-        let mut comps = Path::new(name).components();
-        matches!(
-            (comps.next(), comps.next()),
-            (Some(std::path::Component::Normal(_)), None)
-        )
-    };
-    if name.is_empty()
-        || name.starts_with('.')
-        || name.contains("..")
-        || name.contains('/')
-        || name.contains('\\')
-        || name.contains(':')
-        || name.chars().any(|c| c.is_control())
-        || !single_normal
-        || !name.ends_with(".quire")
-    {
+    if !crate::host::validate_safe_path_segment(name, 200, false) || !name.ends_with(".quire") {
         return Err(HostOpError::invalid_input("invalid checkpoint filename"));
     }
     Ok(())
 }
 
-fn slugify_ascii(raw: &str, max_len: usize) -> String {
-    let mut out = String::new();
-    let mut prev_dash = false;
-    for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
-        if out.len() >= max_len {
-            break;
-        }
-    }
-    out.trim_matches('-').to_string()
-}
-
 fn slugify_id(raw: &str) -> String {
-    let clean = slugify_ascii(raw, 48);
+    let clean = quire_core::slugify_ascii(raw, 48);
     if clean.is_empty() {
         "untitled-book".to_string()
+    } else if crate::host::is_windows_reserved_name(&clean) {
+        format!("{clean}-book")
     } else {
         clean
     }
@@ -540,7 +504,7 @@ fn sanitize_checkpoint_tag(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let clean = slugify_ascii(trimmed, 48);
+    let clean = quire_core::slugify_ascii(trimmed, 48);
     if clean.is_empty() {
         Some("tagged".to_string())
     } else {
@@ -1141,10 +1105,29 @@ mod tests {
             ".hidden.quire",
             "../escape.quire",
             "bad\nname.quire",
+            "CON.quire",
+            "nul.quire",
+            "COM1.quire",
+            "lpt9.quire",
+            "bad*name.quire",
+            "bad<name>.quire",
+            "bad|name.quire",
+            "bad\"name.quire",
+            "bad?name.quire",
         ] {
             assert!(
                 validate_checkpoint_name(bad).is_err(),
                 "expected validate_checkpoint_name to reject {bad:?}"
+            );
+        }
+        for bad_slug in ["con", "CON", "nul", "aux", "prn", "com1", "LPT9"] {
+            assert!(
+                validate_slug_id(bad_slug, "project_id").is_err(),
+                "expected validate_slug_id to reject reserved Windows device name {bad_slug:?}"
+            );
+            assert!(
+                validate_slug_id(&slugify_id(bad_slug), "project_id").is_ok(),
+                "slugify_id must produce a valid non-reserved slug for {bad_slug:?}"
             );
         }
     }

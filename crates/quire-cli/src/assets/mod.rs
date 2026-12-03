@@ -17,7 +17,9 @@ use quire_core::session::QuireSession;
 use quire_core::typeset::{FontRegistry, extract_fonts_from_zip, font_family_names, is_zip_bytes};
 
 use crate::files::sanitize_filename;
-use crate::host::{HostOpError, atomic_write, is_regular_non_symlink_file};
+use crate::host::{
+    HostOpError, atomic_write, is_regular_non_symlink_file, validate_safe_path_segment,
+};
 
 pub use self::system_fonts::shared_system_fonts;
 
@@ -907,28 +909,9 @@ fn find_asset_file_by_id(dir: &Path, asset_id: &str) -> Option<PathBuf> {
 }
 
 fn validate_asset_id(asset_id: &str) -> Result<(), HostOpError> {
-    let trimmed = asset_id.trim();
-    let single_normal = {
-        let mut comps = Path::new(trimmed).components();
-        matches!(
-            (comps.next(), comps.next()),
-            (Some(std::path::Component::Normal(_)), None)
-        )
-    };
-    if trimmed.is_empty()
-        || trimmed != asset_id
-        || trimmed.len() > 80
-        || trimmed.starts_with('-')
-        || trimmed.starts_with('.')
-        || trimmed.contains("..")
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains(':')
-        || trimmed.chars().any(|c| c.is_control())
-        || !single_normal
-    {
+    if !validate_safe_path_segment(asset_id, 80, false) {
         return Err(HostOpError::invalid_input(
-            "asset_id must be 1..=80 characters without leading '-' or '.', spaces at ends, path separators, ':', '..', or control characters",
+            "asset_id must be 1..=80 characters without leading '-' or '.', trailing '.', spaces at ends, Windows-illegal or reserved filename characters, path separators, '..', or control characters",
         ));
     }
     Ok(())

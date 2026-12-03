@@ -707,13 +707,13 @@ pub fn compile_document_with_options(
         return Err(TypesetError::NoFonts);
     }
 
-    let expanded_ids = work
-        .expand_node_ids(&book.node_ids)
+    let node_map = work.node_map();
+    let expanded_ids = crate::model::Work::expand_node_ids_with_map(&book.node_ids, &node_map)
         .unwrap_or_else(|_| book.node_ids.clone());
-    let mut titles_by_id: HashMap<NodeId, String> = HashMap::new();
+    let mut titles_by_id: HashMap<NodeId, String> = HashMap::with_capacity(expanded_ids.len());
     let mut nodes: Vec<&LiteraryNode> = Vec::with_capacity(expanded_ids.len());
     for id in expanded_ids {
-        if let Some(node) = work.find_node(id) {
+        if let Some(&node) = node_map.get(&id) {
             titles_by_id.insert(id, node.title.clone());
             nodes.push(node);
         }

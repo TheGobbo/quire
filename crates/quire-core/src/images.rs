@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Cursor;
 use std::sync::OnceLock;
 
@@ -1122,11 +1122,15 @@ pub fn inspect_layout_artwork(
     }
 
     if !layout.divider_page_assets.is_empty() {
+        let ancestors_map = work.ancestor_containers_map();
         let mut dividers: Vec<NodeId> = Vec::new();
+        let mut seen_dividers: HashSet<NodeId> = HashSet::new();
         for node in nodes {
-            for (cid, _) in work.ancestor_containers(node.id).into_iter().take(2) {
-                if !continued_containers.contains(&cid) && !dividers.contains(&cid) {
-                    dividers.push(cid);
+            if let Some(ancestors) = ancestors_map.get(&node.id) {
+                for &(cid, _) in ancestors.iter().take(2) {
+                    if !continued_containers.contains(&cid) && seen_dividers.insert(cid) {
+                        dividers.push(cid);
+                    }
                 }
             }
         }

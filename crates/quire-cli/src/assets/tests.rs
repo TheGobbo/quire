@@ -383,12 +383,35 @@ fn validate_asset_id_rejects_windows_drive_and_ads_colons_and_remove_preserves_e
         "orn:stream",
         "../escape",
         "bad\x00id",
+        "CON",
+        "con.png",
+        "nul",
+        "PRN",
+        "AUX.svg",
+        "COM1",
+        "lpt9.ttf",
+        "foo*bar",
+        "a<b",
+        "a>b",
+        "a\"b",
+        "a|b",
+        "a?b",
+        "trailing.",
     ] {
         assert!(
             validate_asset_id(bad).is_err(),
             "expected validate_asset_id to reject {bad:?}"
         );
     }
+
+    // Font uploads with Windows reserved stems are safely prefixed or rejected.
+    let font_bytes = BUNDLED_LIBERATION_SERIF[0];
+    let safe_con = normalize_font_filename("CON.ttf", font_bytes).expect("CON.ttf sanitized");
+    assert_eq!(safe_con, "file_CON.ttf");
+    assert!(
+        normalize_font_filename("-CON.ttf", font_bytes).is_err(),
+        "leading-dash reserved stem must not produce bare CON.ttf"
+    );
 
     let tmp = std::env::temp_dir().join(format!("quire-assets-embed-guard-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);

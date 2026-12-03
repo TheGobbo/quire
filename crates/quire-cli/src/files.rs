@@ -382,18 +382,24 @@ pub fn sanitize_filename(raw: &str) -> String {
     if trimmed.is_empty() {
         return "file.bin".to_string();
     }
-    if trimmed.len() <= MAX_SAFE_FILENAME_LEN {
-        return trimmed.to_string();
+    let mut safe = if crate::host::is_windows_reserved_name(trimmed) {
+        format!("file_{trimmed}")
+    } else {
+        trimmed.to_string()
+    };
+    if safe.len() <= MAX_SAFE_FILENAME_LEN {
+        return safe;
     }
-    if let Some((stem, ext)) = trimmed.rsplit_once('.')
+    if let Some((stem, ext)) = safe.rsplit_once('.')
         && !ext.is_empty()
         && ext.len() <= 16
     {
         let max_stem = MAX_SAFE_FILENAME_LEN.saturating_sub(ext.len() + 1).max(1);
         let short_stem: String = stem.chars().take(max_stem).collect();
-        return format!("{short_stem}.{ext}");
+        safe = format!("{short_stem}.{ext}");
+        return safe;
     }
-    trimmed.chars().take(MAX_SAFE_FILENAME_LEN).collect()
+    safe.chars().take(MAX_SAFE_FILENAME_LEN).collect()
 }
 
 #[cfg(test)]
@@ -621,5 +627,15 @@ mod tests {
                 .is_some()
         );
         count_store.cleanup();
+    }
+
+    #[test]
+    fn sanitize_filename_guards_windows_reserved_device_names() {
+        assert_eq!(sanitize_filename("CON"), "file_CON");
+        assert_eq!(sanitize_filename("nul.pdf"), "file_nul.pdf");
+        assert_eq!(sanitize_filename("COM1.ttf"), "file_COM1.ttf");
+        assert_eq!(sanitize_filename("LPT9.epub"), "file_LPT9.epub");
+        assert_eq!(sanitize_filename("aux.tar.gz"), "file_aux.tar.gz");
+        assert_eq!(sanitize_filename("normal-book.epub"), "normal-book.epub");
     }
 }

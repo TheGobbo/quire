@@ -72,10 +72,11 @@ pub(super) fn generate_typst_source_with_options(
     // Determine whether this book spans literary containers (Volume / Part / Book).
     // When containers exist, they print as divider pages at heading level 1..depth,
     // and each chapter prints at its own `ancestor_depth + 1` so uneven nesting stays accurate.
-    let max_container_depth = if emit_dividers {
+    let ancestors_map = emit_dividers.then(|| work.ancestor_containers_map());
+    let max_container_depth = if let Some(ref map) = ancestors_map {
         nodes
             .iter()
-            .map(|n| work.ancestor_titles(n.id).len())
+            .map(|n| map.get(&n.id).map_or(0, Vec::len))
             .max()
             .unwrap_or(0)
             .min(2)
@@ -356,17 +357,16 @@ pub(super) fn generate_typst_source_with_options(
         out.push_str("#metadata(true) <quire-toc-end>\n");
     }
 
-    let mut active_ancestors: Vec<(NodeId, String)> = Vec::new();
+    let mut active_ancestors: &[(NodeId, &str)] = &[];
     let mut emitted_any_body = l.include_title_page || book.toc.enabled;
 
     for (idx, node) in nodes.iter().enumerate() {
-        let ancestors: Vec<(NodeId, String)> = if emit_dividers {
-            work.ancestor_containers(node.id)
-                .into_iter()
-                .take(max_container_depth)
-                .collect()
+        let ancestors: &[(NodeId, &str)] = if let Some(ref map) = ancestors_map {
+            map.get(&node.id)
+                .map(|v| &v[..v.len().min(max_container_depth)])
+                .unwrap_or(&[])
         } else {
-            Vec::new()
+            &[]
         };
 
         // Emit half-title divider pages whenever we enter a new literary Volume / Part / Book.

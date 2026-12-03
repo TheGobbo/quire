@@ -161,7 +161,12 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<DropCapToken
                         }
                         if let Some(first) = chars.next() {
                             if first.is_alphabetic() {
-                                *initial = Some(first.to_ascii_uppercase());
+                                let mut up = first.to_uppercase();
+                                let cased = match (up.next(), up.next()) {
+                                    (Some(single), None) => single,
+                                    _ => first,
+                                };
+                                *initial = Some(cased);
                                 while chars.peek().is_some_and(|c| c.is_whitespace()) {
                                     chars.next();
                                 }
@@ -293,4 +298,24 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<DropCapToken
         tokens.pop();
     }
     initial.map(|ch| (ch, tokens))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_drop_cap_uppercases_non_ascii_initials_and_preserves_multi_char_casing() {
+        let (ch, _) = extract_drop_cap_tokens(&[Inline::Text("éclair across the hills".into())])
+            .expect("accented initial extracted");
+        assert_eq!(ch, 'É');
+
+        let (ch_de, _) =
+            extract_drop_cap_tokens(&[Inline::Text("über den Wolken".into())]).expect("umlaut");
+        assert_eq!(ch_de, 'Ü');
+
+        // Multi-char uppercase (ß -> SS) keeps original single scalar safely.
+        let (ch_sz, _) = extract_drop_cap_tokens(&[Inline::Text("ßeta".into())]).expect("sharp s");
+        assert_eq!(ch_sz, 'ß');
+    }
 }

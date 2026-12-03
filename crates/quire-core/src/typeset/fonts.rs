@@ -752,11 +752,14 @@ pub(super) fn collect_content_warnings(
         scan.scan_str(&book.toc.title, false);
     }
     if emit_dividers {
+        let ancestors_map = work.ancestor_containers_map();
         let mut seen_dividers = HashSet::new();
         for node in nodes {
-            for anc in work.ancestor_titles(node.id).into_iter().take(2) {
-                if seen_dividers.insert(anc.clone()) {
-                    scan.scan_str(&anc, false);
+            if let Some(ancestors) = ancestors_map.get(&node.id) {
+                for &(_, anc) in ancestors.iter().take(2) {
+                    if seen_dividers.insert(anc) {
+                        scan.scan_str(anc, false);
+                    }
                 }
             }
         }

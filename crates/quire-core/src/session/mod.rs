@@ -3,7 +3,7 @@ pub mod import_export;
 pub mod layout_ops;
 pub mod patches;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use typst::Library;
 use typst::utils::LazyHash;
@@ -12,7 +12,8 @@ use crate::error::SessionError;
 use crate::images::{sanitize_mime_type, validate_image_bytes};
 use crate::impose::{ImpositionSpec, SourceRotation};
 use crate::model::{
-    Asset, AssetId, AssetStore, ImageSpec, LiteraryNode, NodeId, PhysicalBook, Project,
+    Asset, AssetId, AssetStore, Block, ImageSpec, Inline, LiteraryNode, NodeId, PhysicalBook,
+    Project,
 };
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::{CompiledBook, FontRegistry, MemoryProfile, evict_typst_cache, new_library};
@@ -28,6 +29,9 @@ const MAX_UNDO_DEPTH: usize = 30;
 /// Cap binary image bytes retained across undo + redo stacks (128 MiB) so repeated
 /// large illustration replacements cannot exhaust Browser WASM memory.
 const MAX_UNDO_ASSET_BYTES: usize = 128 * 1024 * 1024;
+/// Cap cloned literary-tree text bytes retained across undo + redo stacks (64 MiB) so repeated
+/// whole-book find/replace or smart-typography passes cannot grow unboundedly in WASM RAM.
+const MAX_UNDO_TEXT_BYTES: usize = 64 * 1024 * 1024;
 
 /// Delta-compressed literary tree delta so non-text edits (typography, imposition, splits,
 /// image overrides, nudges) clone zero bytes of book text and single-chapter edits clone only
@@ -401,10 +405,11 @@ impl QuireSession {
 
     /// Each volume's containers continued from an earlier volume, keyed by volume id.
     fn continuation_snapshot(project: &Project) -> Vec<(u32, BTreeSet<NodeId>)> {
+        let mut all = project.containers_continued_all();
         project
             .volumes
             .iter()
-            .map(|v| (v.id, project.containers_continued_in(v.id)))
+            .map(|v| (v.id, all.remove(&v.id).unwrap_or_default()))
             .collect()
     }
 
@@ -414,10 +419,12 @@ impl QuireSession {
             let Some(project) = self.project.as_ref() else {
                 return;
             };
+            let after = project.containers_continued_all();
+            let empty = BTreeSet::new();
             before
                 .iter()
                 .filter_map(|(vid, continued)| {
-                    (project.containers_continued_in(*vid) != *continued).then_some(*vid)
+                    (after.get(vid).unwrap_or(&empty) != continued).then_some(*vid)
                 })
                 .collect()
         };
@@ -572,6 +579,47 @@ impl QuireSession {
         })
     }
 
+    /// Captures a `Nodes` delta when `scope` targets a strict subset of pure leaf nodes (no
+    /// children), falling back to `capture_full_snapshot` for whole-book or container scopes.
+    fn capture_scoped_text_snapshot(
+        &self,
+        action: impl Into<String>,
+        scope: Option<&[NodeId]>,
+    ) -> Option<ProjectSnapshot> {
+        let p = self.project.as_ref()?;
+        if let Some(work) = p.work()
+            && let Some(ids) = scope
+            && let Ok(expanded) = work.expand_node_ids(ids)
+        {
+            let node_map = work.node_map();
+            let mut seen = HashSet::with_capacity(expanded.len());
+            let mut saved = Vec::with_capacity(expanded.len());
+            let mut all_leaves = true;
+            for id in expanded {
+                if !seen.insert(id) {
+                    continue;
+                }
+                match node_map.get(&id).copied() {
+                    Some(node) if node.children.is_empty() => saved.push((id, node.clone())),
+                    _ => {
+                        all_leaves = false;
+                        break;
+                    }
+                }
+            }
+            if all_leaves && saved.len() < node_map.len() {
+                return Some(ProjectSnapshot {
+                    action: action.into(),
+                    tree: TreeSnapshot::Nodes(saved),
+                    volumes: p.volumes.clone(),
+                    image_overrides: p.image_overrides.clone(),
+                    replaced_book_asset: None,
+                });
+            }
+        }
+        self.capture_full_snapshot(action)
+    }
+
     fn capture_full_snapshot(&self, action: impl Into<String>) -> Option<ProjectSnapshot> {
         let p = self.project.as_ref()?;
         let tree = match p.work() {
@@ -593,37 +641,49 @@ impl QuireSession {
         }
         self.undo_stack.push_back(snap);
         self.redo_stack.clear();
-        self.trim_asset_history();
+        self.trim_history_budgets();
     }
 
-    fn trim_asset_history(&mut self) {
+    fn trim_history_budgets(&mut self) {
         self.trim_asset_history_with_limit(MAX_UNDO_ASSET_BYTES);
+        self.trim_text_history_with_limit(MAX_UNDO_TEXT_BYTES);
     }
 
     fn trim_asset_history_with_limit(&mut self, max_bytes: usize) {
-        let snapshot_asset_bytes = |s: &ProjectSnapshot| -> usize {
+        self.trim_budget_with_limit(max_bytes, |s| {
             s.replaced_book_asset
                 .as_ref()
                 .map_or(0, |(_, a)| a.bytes.len())
-        };
+        });
+    }
+
+    fn trim_text_history_with_limit(&mut self, max_bytes: usize) {
+        self.trim_budget_with_limit(max_bytes, |s| estimate_tree_snapshot_bytes(&s.tree));
+    }
+
+    fn trim_budget_with_limit(
+        &mut self,
+        max_bytes: usize,
+        measure: impl Fn(&ProjectSnapshot) -> usize,
+    ) {
         let mut total: usize = self
             .undo_stack
             .iter()
             .chain(self.redo_stack.iter())
-            .map(snapshot_asset_bytes)
+            .map(&measure)
             .sum();
-        // Drop the oldest contiguous prefix through each evicted binary-asset snapshot so delta
-        // chains never lose an interior transition, while keeping at least the newest undo/redo step.
+        // Drop the oldest contiguous prefix through each evicted heavy snapshot so delta chains
+        // never lose an interior transition, while keeping at least the newest undo/redo step.
         while total > max_bytes {
             if let Some(idx) = self
                 .undo_stack
                 .iter()
                 .enumerate()
                 .take(self.undo_stack.len().saturating_sub(1))
-                .find_map(|(i, s)| (snapshot_asset_bytes(s) > 0).then_some(i))
+                .find_map(|(i, s)| (measure(s) > 0).then_some(i))
             {
                 for removed in self.undo_stack.drain(..=idx) {
-                    total = total.saturating_sub(snapshot_asset_bytes(&removed));
+                    total = total.saturating_sub(measure(&removed));
                 }
                 continue;
             }
@@ -632,10 +692,10 @@ impl QuireSession {
                 .iter()
                 .enumerate()
                 .take(self.redo_stack.len().saturating_sub(1))
-                .find_map(|(i, s)| (snapshot_asset_bytes(s) > 0).then_some(i))
+                .find_map(|(i, s)| (measure(s) > 0).then_some(i))
             {
                 for removed in self.redo_stack.drain(..=idx) {
-                    total = total.saturating_sub(snapshot_asset_bytes(&removed));
+                    total = total.saturating_sub(measure(&removed));
                 }
                 continue;
             }
@@ -654,11 +714,35 @@ impl QuireSession {
             TreeSnapshot::Nodes(saved_nodes) => {
                 let mut inv = Vec::with_capacity(saved_nodes.len());
                 if let Some(work) = project.work_mut() {
-                    for (nid, saved_node) in saved_nodes {
-                        if let Some(slot) = work.find_node_mut(nid) {
-                            let prev = std::mem::replace(slot, saved_node);
-                            inv.push((nid, prev));
+                    if saved_nodes.len() <= 1 {
+                        for (nid, saved_node) in saved_nodes {
+                            if let Some(slot) = work.find_node_mut(nid) {
+                                let prev = std::mem::replace(slot, saved_node);
+                                inv.push((nid, prev));
+                            }
                         }
+                    } else {
+                        let mut pending: HashMap<NodeId, LiteraryNode> =
+                            saved_nodes.into_iter().collect();
+                        fn swap_walk(
+                            nodes: &mut [LiteraryNode],
+                            pending: &mut HashMap<NodeId, LiteraryNode>,
+                            inv: &mut Vec<(NodeId, LiteraryNode)>,
+                        ) {
+                            for node in nodes {
+                                if pending.is_empty() {
+                                    return;
+                                }
+                                if let Some(saved_node) = pending.remove(&node.id) {
+                                    let nid = node.id;
+                                    let prev = std::mem::replace(node, saved_node);
+                                    inv.push((nid, prev));
+                                } else if !node.children.is_empty() {
+                                    swap_walk(&mut node.children, pending, inv);
+                                }
+                            }
+                        }
+                        swap_walk(&mut work.tree, &mut pending, &mut inv);
                     }
                 }
                 TreeSnapshot::Nodes(inv)
@@ -712,7 +796,7 @@ impl QuireSession {
                 self.redo_stack.pop_front();
             }
             self.redo_stack.push_back(redo_snap);
-            self.trim_asset_history();
+            self.trim_history_budgets();
             Ok(UndoReport {
                 reverted_action: action,
                 remaining_undo_depth: self.undo_stack.len(),
@@ -743,7 +827,7 @@ impl QuireSession {
                 self.undo_stack.pop_front();
             }
             self.undo_stack.push_back(undo_snap);
-            self.trim_asset_history();
+            self.trim_history_budgets();
             Ok(RedoReport {
                 reapplied_action: action,
                 undo_depth: self.undo_stack.len(),
@@ -807,26 +891,80 @@ fn engine_imposition(spec: &ImpositionSpec, is_pdf: bool) -> ImpositionSpec {
     spec
 }
 
-fn ascii_slug(raw: &str) -> String {
-    let mut out = String::new();
-    let mut prev_dash = false;
-    for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
+fn estimate_inline_bytes(inline: &Inline) -> usize {
+    let base = std::mem::size_of::<Inline>();
+    match inline {
+        Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => base + s.len(),
+        Inline::Ruby {
+            base: b,
+            annotation,
+        } => base + b.len() + annotation.len(),
+        Inline::Emphasis(children) | Inline::Strong(children) | Inline::Footnote(children) => {
+            base + children.iter().map(estimate_inline_bytes).sum::<usize>()
         }
-        if out.len() >= 40 {
-            break;
-        }
+        Inline::LineBreak => base,
     }
-    let trimmed = out.trim_end_matches('-').to_string();
-    if trimmed.is_empty() {
+}
+
+fn estimate_block_bytes(block: &Block) -> usize {
+    let base = std::mem::size_of::<Block>();
+    match block {
+        Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+            base + content.iter().map(estimate_inline_bytes).sum::<usize>()
+        }
+        Block::SceneBreak => base,
+        Block::BlockQuote(children) => {
+            base + children.iter().map(estimate_block_bytes).sum::<usize>()
+        }
+        Block::List { items, .. } => {
+            base + items
+                .iter()
+                .flat_map(|item| item.iter())
+                .map(estimate_inline_bytes)
+                .sum::<usize>()
+        }
+        Block::Table { headers, rows } => {
+            base + headers
+                .iter()
+                .flat_map(|cell| cell.iter())
+                .map(estimate_inline_bytes)
+                .sum::<usize>()
+                + rows
+                    .iter()
+                    .flat_map(|row| row.iter())
+                    .flat_map(|cell| cell.iter())
+                    .map(estimate_inline_bytes)
+                    .sum::<usize>()
+        }
+        Block::Image {
+            asset_id,
+            alt,
+            caption,
+        } => base + asset_id.0.len() + alt.len() + caption.as_ref().map_or(0, String::len),
+    }
+}
+
+fn estimate_node_bytes(node: &LiteraryNode) -> usize {
+    std::mem::size_of::<LiteraryNode>()
+        + node.title.len()
+        + node.blocks.iter().map(estimate_block_bytes).sum::<usize>()
+        + node.children.iter().map(estimate_node_bytes).sum::<usize>()
+}
+
+fn estimate_tree_snapshot_bytes(tree: &TreeSnapshot) -> usize {
+    match tree {
+        TreeSnapshot::Unchanged => 0,
+        TreeSnapshot::Nodes(nodes) => nodes.iter().map(|(_, n)| estimate_node_bytes(n)).sum(),
+        TreeSnapshot::Full(nodes) => nodes.iter().map(estimate_node_bytes).sum(),
+    }
+}
+
+fn ascii_slug(raw: &str) -> String {
+    let slug = crate::slugify_ascii(raw, 40);
+    if slug.is_empty() {
         "quire".to_string()
     } else {
-        trimmed
+        slug
     }
 }
 
@@ -1135,5 +1273,140 @@ mod tests {
         assert!(session.ensure_custom_asset("orn-2", injected_svg_mime, svg));
         let (ensured_mime, _) = session.get_asset(&AssetId("orn-2".into())).unwrap();
         assert_eq!(ensured_mime, "image/svg+xml");
+    }
+
+    #[test]
+    fn scoped_replace_uses_node_delta_and_text_history_respects_byte_budget() {
+        let mut tree = Vec::new();
+        for i in 1..=10u32 {
+            tree.push(LiteraryNode {
+                id: NodeId(i),
+                kind: NodeKind::Chapter,
+                title: format!("Chapter {i}"),
+                blocks: vec![Block::paragraph(vec![Inline::Text(format!(
+                    "alpha token in chapter {i} {}",
+                    "x".repeat(400)
+                ))])],
+                children: Vec::new(),
+            });
+        }
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Multi".into(),
+                ..Default::default()
+            },
+            tree,
+            ..Default::default()
+        };
+        let mut session = QuireSession::new();
+        session.replace_project(Project::from_work(work), AssetStore::default());
+
+        // Single-chapter replace captures a lightweight Nodes delta (1 node), not Full (10 nodes).
+        let r = session
+            .replace_text(Some(&[NodeId(1)]), "alpha", "beta", false, false, true)
+            .expect("scoped replace");
+        assert_eq!(r.replacements, 1);
+        assert!(matches!(
+            session.undo_stack.back().map(|s| &s.tree),
+            Some(TreeSnapshot::Nodes(nodes)) if nodes.len() == 1 && nodes[0].0 == NodeId(1)
+        ));
+
+        // Undo + redo round-trip restores chapter 1 accurately.
+        session.undo().expect("undo scoped replace");
+        assert!(
+            session.project().unwrap().work().unwrap().tree[0].blocks[0]
+                .plain_text()
+                .contains("alpha")
+        );
+        session.redo().expect("redo scoped replace");
+        assert!(
+            session.project().unwrap().work().unwrap().tree[0].blocks[0]
+                .plain_text()
+                .contains("beta")
+        );
+
+        // Whole-book replace captures Full snapshots, and trimming enforces a byte budget while
+        // preserving at least the newest undo step.
+        for step in 0..5u32 {
+            let from = if step == 0 {
+                "token".to_string()
+            } else {
+                format!("tok{}", step - 1)
+            };
+            let _ = session
+                .replace_text(None, &from, &format!("tok{step}"), false, false, true)
+                .expect("whole-book replace");
+        }
+        let before = session.undo_stack.len();
+        assert!(before >= 4);
+        session.trim_text_history_with_limit(5_000);
+        assert!(session.undo_stack.len() < before);
+        assert!(!session.undo_stack.is_empty());
+    }
+
+    #[test]
+    fn three_thousand_chapter_tree_operations_scale_linearly_and_match_continuations() {
+        use crate::structure::{auto_split_physical_books, summarize_volumes};
+
+        let mut tree = Vec::with_capacity(30);
+        let mut next_id = 1u32;
+        let mut all_leaves = Vec::with_capacity(3000);
+        for v in 1..=30u32 {
+            let vol_id = NodeId(next_id);
+            next_id += 1;
+            let mut chapters = Vec::with_capacity(100);
+            for c in 1..=100u32 {
+                let cid = NodeId(next_id);
+                next_id += 1;
+                all_leaves.push(cid);
+                chapters.push(LiteraryNode {
+                    id: cid,
+                    kind: NodeKind::Chapter,
+                    title: format!("Vol {v} Ch {c}"),
+                    blocks: vec![Block::paragraph(vec![Inline::Text(
+                        "The quick brown fox jumps over the lazy dog.".into(),
+                    )])],
+                    children: Vec::new(),
+                });
+            }
+            tree.push(LiteraryNode {
+                id: vol_id,
+                kind: NodeKind::Volume,
+                title: format!("Volume {v}"),
+                blocks: Vec::new(),
+                children: chapters,
+            });
+        }
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Chronicle 3000".into(),
+                ..Default::default()
+            },
+            tree,
+            ..Default::default()
+        };
+        let mut project = Project::from_work(work);
+
+        // Split into physical volumes spanning container boundaries to exercise continuations.
+        let estimates =
+            auto_split_physical_books(&mut project, &all_leaves, 120, None, None, None, false)
+                .expect("auto_split on 3000 chapters");
+        assert!(!estimates.is_empty());
+
+        let summary = summarize_volumes(&project);
+        assert_eq!(summary.len(), estimates.len());
+        let total_chapters: usize = summary.iter().map(|v| v.chapter_count).sum();
+        assert_eq!(total_chapters, 3000);
+
+        // Exact equivalence: batch `containers_continued_all` matches single-volume `containers_continued_in`.
+        let all_cont = project.containers_continued_all();
+        for vol in &project.volumes {
+            assert_eq!(
+                all_cont.get(&vol.id).cloned().unwrap_or_default(),
+                project.containers_continued_in(vol.id),
+                "continued containers mismatch for volume {}",
+                vol.id
+            );
+        }
     }
 }

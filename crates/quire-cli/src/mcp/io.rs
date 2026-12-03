@@ -215,21 +215,7 @@ pub(super) fn guess_image_mime_from_filename(filename: &str) -> Option<&'static 
 }
 
 pub(super) fn slug_download_name(title: &str, suffix: &str) -> String {
-    let mut stem = String::new();
-    let mut prev_dash = false;
-    for ch in title.chars() {
-        if ch.is_ascii_alphanumeric() {
-            stem.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !stem.is_empty() {
-            stem.push('-');
-            prev_dash = true;
-        }
-        if stem.len() >= 48 {
-            break;
-        }
-    }
-    let clean = stem.trim_matches('-');
+    let clean = quire_core::slugify_ascii(title, 48);
     if clean.is_empty() {
         format!("quire-{suffix}")
     } else {

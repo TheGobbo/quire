@@ -2,7 +2,7 @@ pub mod imposition;
 pub mod layout;
 pub mod work;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -695,13 +695,105 @@ impl Project {
             .collect()
     }
 
-    fn included_leaf_set(&self, work: &Work) -> HashSet<NodeId> {
+    fn included_leaf_set_with_map(
+        &self,
+        node_map: &HashMap<NodeId, &LiteraryNode>,
+    ) -> HashSet<NodeId> {
         self.volumes
             .iter()
             .flat_map(|v| {
-                work.expand_node_ids(&v.node_ids)
+                Work::expand_node_ids_with_map(&v.node_ids, node_map)
                     .unwrap_or_else(|_| v.node_ids.clone())
             })
+            .collect()
+    }
+
+    fn included_leaf_set(&self, work: &Work) -> HashSet<NodeId> {
+        let node_map = work.node_map();
+        self.included_leaf_set_with_map(&node_map)
+    }
+
+    /// Computes [`Self::containers_continued_in`] for every physical volume in one `O(N)` tree
+    /// pass, keyed by `PhysicalBook.id`.
+    pub fn containers_continued_all(&self) -> HashMap<u32, BTreeSet<NodeId>> {
+        let Some(work) = self.work() else {
+            return HashMap::new();
+        };
+        let node_map = work.node_map();
+        self.containers_continued_all_with_map(work, &node_map)
+    }
+
+    pub(crate) fn containers_continued_all_with_map(
+        &self,
+        work: &Work,
+        node_map: &HashMap<NodeId, &LiteraryNode>,
+    ) -> HashMap<u32, BTreeSet<NodeId>> {
+        let mut in_books: Vec<HashSet<NodeId>> = Vec::with_capacity(self.volumes.len());
+        let mut leaf_to_volumes: HashMap<NodeId, Vec<usize>> = HashMap::new();
+        for (vol_idx, vol) in self.volumes.iter().enumerate() {
+            let expanded = Work::expand_node_ids_with_map(&vol.node_ids, node_map)
+                .unwrap_or_else(|_| vol.node_ids.clone());
+            let mut set = HashSet::with_capacity(expanded.len());
+            for id in expanded {
+                if set.insert(id) {
+                    leaf_to_volumes.entry(id).or_default().push(vol_idx);
+                }
+            }
+            in_books.push(set);
+        }
+
+        let mut continued_by_idx: Vec<BTreeSet<NodeId>> = vec![BTreeSet::new(); self.volumes.len()];
+        let mut first_leaf: HashMap<NodeId, NodeId> = HashMap::new();
+
+        fn walk(
+            nodes: &[LiteraryNode],
+            leaf_to_volumes: &HashMap<NodeId, Vec<usize>>,
+            in_books: &[HashSet<NodeId>],
+            path: &mut Vec<NodeId>,
+            first_leaf: &mut HashMap<NodeId, NodeId>,
+            continued_by_idx: &mut [BTreeSet<NodeId>],
+        ) {
+            for node in nodes {
+                let is_leaf = !node.blocks.is_empty() || node.children.is_empty();
+                if is_leaf && let Some(vol_indices) = leaf_to_volumes.get(&node.id) {
+                    let owner = (!node.children.is_empty()).then_some(node.id);
+                    for &container in path.iter().chain(owner.iter()) {
+                        let first = *first_leaf.entry(container).or_insert(node.id);
+                        for &vol_idx in vol_indices {
+                            if !in_books[vol_idx].contains(&first) {
+                                continued_by_idx[vol_idx].insert(container);
+                            }
+                        }
+                    }
+                }
+                if !node.children.is_empty() {
+                    path.push(node.id);
+                    walk(
+                        &node.children,
+                        leaf_to_volumes,
+                        in_books,
+                        path,
+                        first_leaf,
+                        continued_by_idx,
+                    );
+                    path.pop();
+                }
+            }
+        }
+
+        walk(
+            &work.tree,
+            &leaf_to_volumes,
+            &in_books,
+            &mut Vec::new(),
+            &mut first_leaf,
+            &mut continued_by_idx,
+        );
+
+        self.volumes
+            .iter()
+            .zip(continued_by_idx)
+            .map(|(vol, set)| (vol.id, set))
             .collect()
     }
 
@@ -730,9 +822,11 @@ impl Project {
                         }
                     }
                 }
-                path.push(node.id);
-                walk(&node.children, included, in_book, path, first_leaf, touched);
-                path.pop();
+                if !node.children.is_empty() {
+                    path.push(node.id);
+                    walk(&node.children, included, in_book, path, first_leaf, touched);
+                    path.pop();
+                }
             }
         }
 
@@ -742,12 +836,12 @@ impl Project {
         let Some(book) = self.volume(volume_id) else {
             return BTreeSet::new();
         };
-        let in_book: HashSet<NodeId> = work
-            .expand_node_ids(&book.node_ids)
+        let node_map = work.node_map();
+        let in_book: HashSet<NodeId> = Work::expand_node_ids_with_map(&book.node_ids, &node_map)
             .unwrap_or_else(|_| book.node_ids.clone())
             .into_iter()
             .collect();
-        let included = self.included_leaf_set(work);
+        let included = self.included_leaf_set_with_map(&node_map);
         let mut first_leaf = BTreeMap::new();
         let mut touched = BTreeSet::new();
         walk(

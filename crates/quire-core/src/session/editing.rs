@@ -827,7 +827,7 @@ impl QuireSession {
                 });
             }
             if !dry_run {
-                snap = self.capture_full_snapshot("replace_text");
+                snap = self.capture_scoped_text_snapshot("replace_text", scope);
             }
             let project = self.project_mut()?;
             let work = project
@@ -876,7 +876,7 @@ impl QuireSession {
         let res = (|| {
             self.require_editable_work("apply_smart_typography")?;
             if !dry_run {
-                snap = self.capture_full_snapshot("apply_smart_typography");
+                snap = self.capture_scoped_text_snapshot("apply_smart_typography", scope);
             }
             let project = self.project_mut()?;
             let work = project

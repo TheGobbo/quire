@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -455,9 +455,26 @@ impl Work {
             .collect()
     }
 
-    /// Expands a list of `NodeId`s (which may include `Volume`/`Part`/`Book` containers)
-    /// into their constituent leaf reading-order nodes, rejecting unknown IDs.
-    pub fn expand_node_ids(&self, ids: &[NodeId]) -> Result<Vec<NodeId>, String> {
+    /// Builds a flat `NodeId -> &LiteraryNode` lookup index in a single `O(N)` pass.
+    pub fn node_map(&self) -> HashMap<NodeId, &LiteraryNode> {
+        fn walk<'a>(nodes: &'a [LiteraryNode], out: &mut HashMap<NodeId, &'a LiteraryNode>) {
+            for node in nodes {
+                out.entry(node.id).or_insert(node);
+                if !node.children.is_empty() {
+                    walk(&node.children, out);
+                }
+            }
+        }
+        let mut out = HashMap::new();
+        walk(&self.tree, &mut out);
+        out
+    }
+
+    /// Expands a list of `NodeId`s using a prebuilt `node_map` in `O(|expanded|)` time.
+    pub fn expand_node_ids_with_map(
+        ids: &[NodeId],
+        node_map: &HashMap<NodeId, &LiteraryNode>,
+    ) -> Result<Vec<NodeId>, String> {
         fn collect_leaves(node: &LiteraryNode, out: &mut Vec<NodeId>) {
             if !node.blocks.is_empty() || node.children.is_empty() {
                 out.push(node.id);
@@ -468,12 +485,39 @@ impl Work {
         }
         let mut expanded = Vec::with_capacity(ids.len());
         for &id in ids {
-            let node = self
-                .find_node(id)
+            let node = node_map
+                .get(&id)
+                .copied()
                 .ok_or_else(|| format!("unknown node_id {}", id.0))?;
             collect_leaves(node, &mut expanded);
         }
         Ok(expanded)
+    }
+
+    /// Expands a list of `NodeId`s (which may include `Volume`/`Part`/`Book` containers)
+    /// into their constituent leaf reading-order nodes, rejecting unknown IDs.
+    pub fn expand_node_ids(&self, ids: &[NodeId]) -> Result<Vec<NodeId>, String> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        if ids.len() == 1 {
+            fn collect_leaves(node: &LiteraryNode, out: &mut Vec<NodeId>) {
+                if !node.blocks.is_empty() || node.children.is_empty() {
+                    out.push(node.id);
+                }
+                for child in &node.children {
+                    collect_leaves(child, out);
+                }
+            }
+            let node = self
+                .find_node(ids[0])
+                .ok_or_else(|| format!("unknown node_id {}", ids[0].0))?;
+            let mut expanded = Vec::new();
+            collect_leaves(node, &mut expanded);
+            return Ok(expanded);
+        }
+        let node_map = self.node_map();
+        Self::expand_node_ids_with_map(ids, &node_map)
     }
 
     /// Returns the default reading-order node IDs for a newly imported work:
@@ -534,17 +578,41 @@ impl Work {
                 if node.id == target {
                     return true;
                 }
-                path.push((node.id, node.title.clone()));
-                if walk(&node.children, target, path) {
-                    return true;
+                if !node.children.is_empty() {
+                    path.push((node.id, node.title.clone()));
+                    if walk(&node.children, target, path) {
+                        return true;
+                    }
+                    path.pop();
                 }
-                path.pop();
             }
             false
         }
         let mut path = Vec::new();
         walk(&self.tree, target, &mut path);
         path
+    }
+
+    /// Builds a single-pass `O(N)` map from every `NodeId` to its ancestor container trail
+    /// `(NodeId, &str)` (outermost first) without cloning titles.
+    pub fn ancestor_containers_map(&self) -> HashMap<NodeId, Vec<(NodeId, &str)>> {
+        fn walk<'a>(
+            nodes: &'a [LiteraryNode],
+            path: &mut Vec<(NodeId, &'a str)>,
+            out: &mut HashMap<NodeId, Vec<(NodeId, &'a str)>>,
+        ) {
+            for node in nodes {
+                out.entry(node.id).or_insert_with(|| path.clone());
+                if !node.children.is_empty() {
+                    path.push((node.id, node.title.as_str()));
+                    walk(&node.children, path, out);
+                    path.pop();
+                }
+            }
+        }
+        let mut out = HashMap::new();
+        walk(&self.tree, &mut Vec::new(), &mut out);
+        out
     }
 
     /// Returns the literary ancestor trail (e.g. `["Volume 1: Clown"]`) for a node.

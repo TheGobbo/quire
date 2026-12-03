@@ -185,6 +185,76 @@ impl HostPeer {
     }
 }
 
+/// Returns `true` when `segment`'s base stem (before the first `.`) is a Windows DOS reserved
+/// device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`..`COM9`, `LPT0`..`LPT9`, `CONIN$`, `CONOUT$`).
+/// Windows treats these as device handles regardless of case, trailing spaces, or extensions.
+pub(crate) fn is_windows_reserved_name(segment: &str) -> bool {
+    let base = segment
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ');
+    if base.is_empty() {
+        return false;
+    }
+    if base.eq_ignore_ascii_case("CON")
+        || base.eq_ignore_ascii_case("PRN")
+        || base.eq_ignore_ascii_case("AUX")
+        || base.eq_ignore_ascii_case("NUL")
+        || base.eq_ignore_ascii_case("CONIN$")
+        || base.eq_ignore_ascii_case("CONOUT$")
+    {
+        return true;
+    }
+    if base.len() == 4 {
+        let prefix = &base[..3];
+        let last = base.as_bytes()[3];
+        if (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
+            && last.is_ascii_digit()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` when `segment` contains a character forbidden in POSIX or Windows filenames,
+/// including `<`, `>`, `"`, `/`, `\`, `|`, `?`, `*`, `:`, or any Unicode control character.
+pub(crate) fn has_windows_illegal_filename_char(segment: &str) -> bool {
+    segment.chars().any(|c| {
+        matches!(c, '<' | '>' | '"' | '/' | '\\' | '|' | '?' | '*' | ':') || c.is_control()
+    })
+}
+
+/// Shared cross-OS path-segment validator for single directory/file components on POSIX and Windows.
+/// Rejects empty names, leading/trailing whitespace, leading/trailing dots, leading `-` (unless
+/// `allow_leading_dash`), `..`, path separators, Windows-illegal characters, control characters,
+/// multi-component paths, and Windows DOS reserved device names.
+pub(crate) fn validate_safe_path_segment(
+    segment: &str,
+    max_len: usize,
+    allow_leading_dash: bool,
+) -> bool {
+    let trimmed = segment.trim();
+    if trimmed.is_empty()
+        || trimmed != segment
+        || trimmed.len() > max_len
+        || (!allow_leading_dash && trimmed.starts_with('-'))
+        || trimmed.starts_with('.')
+        || trimmed.ends_with('.')
+        || trimmed.contains("..")
+        || has_windows_illegal_filename_char(trimmed)
+        || is_windows_reserved_name(trimmed)
+    {
+        return false;
+    }
+    let mut comps = Path::new(trimmed).components();
+    matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
+}
+
 /// Returns `true` only for regular files (explicitly rejecting symlinks so Quire never follows
 /// symlinks outside its data directory).
 pub(crate) fn is_regular_non_symlink_file(path: &Path) -> bool {
