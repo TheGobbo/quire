@@ -526,6 +526,34 @@ export function buildShortTrailingEpub(): Buffer {
 }
 
 /**
+ * Builds a valid standalone TTF derived from bundled LiberationSerif-Regular.ttf with its family
+ * name patched in-place to a distinct 16-ASCII-character family (default `"Quire Test Serif"`),
+ * so dual-runtime E2E tests can upload a font under an unrelated filename (e.g. `mystery-font.ttf`)
+ * and verify core-parsed family detection offline.
+ */
+export function buildRenamedTestFontTtf(familyName = 'Quire Test Serif'): Buffer {
+  const from = 'Liberation Serif';
+  if (familyName.length !== from.length || /[^\x20-\x7e]/.test(familyName)) {
+    throw new Error(`familyName must be exactly ${from.length} printable ASCII characters`);
+  }
+  const fixtureDir = dirname(fileURLToPath(import.meta.url));
+  const buf = Buffer.from(
+    readFileSync(resolve(fixtureDir, '../public/fonts/LiberationSerif-Regular.ttf')),
+  );
+  const fromAscii = Buffer.from(from, 'ascii');
+  const toAscii = Buffer.from(familyName, 'ascii');
+  for (let pos = buf.indexOf(fromAscii); pos !== -1; pos = buf.indexOf(fromAscii, pos + toAscii.length)) {
+    toAscii.copy(buf, pos);
+  }
+  const fromU16 = Buffer.from(from, 'utf16le').swap16();
+  const toU16 = Buffer.from(familyName, 'utf16le').swap16();
+  for (let pos = buf.indexOf(fromU16); pos !== -1; pos = buf.indexOf(fromU16, pos + toU16.length)) {
+    toU16.copy(buf, pos);
+  }
+  return buf;
+}
+
+/**
  * Builds a Google-Fonts-style `.zip` containing static `.ttf` files under `static/`,
  * license metadata, and macOS `__MACOSX/` clutter for dual-runtime font archive tests.
  */

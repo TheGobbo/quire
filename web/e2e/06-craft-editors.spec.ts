@@ -1,5 +1,6 @@
 import { expect, test } from './test';
 import {
+  buildRenamedTestFontTtf,
   buildSampleEpub,
   buildSampleFontZip,
   buildSamplePng,
@@ -351,8 +352,56 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await assetsDialog.getByRole('button', { name: 'Close' }).click();
     await expect(assetsDialog).toBeHidden();
 
-    // 2. Vertically resizable Craft Inspector via drag handle
+    // 1b. Mismatched-filename font overwrite drops replaced family & removal triggers in-use confirm on BOTH WASM and Local Native
     await importEpubFromWelcome(page, 'inspector-resize.epub', SAMPLE_EPUB, 'The Bindery Chronicles');
+    const mysteryName = `mystery-${Date.now().toString(36)}.ttf`;
+    await page.getByTestId('ribbon-tab-file').click();
+    await page.getByTestId('ribbon-manage-assets').click();
+    await expect(assetsDialog).toBeVisible();
+    await page.getByTestId('assets-font-file').setInputFiles({
+      name: mysteryName,
+      mimeType: 'font/ttf',
+      buffer: buildRenamedTestFontTtf('Quire Book Serif'),
+    });
+    await expect(assetsDialog).toContainText(mysteryName, { timeout: 15_000 });
+    await expect(assetsDialog).toContainText('Quire Book Serif');
+
+    // Overwrite exact same filename with a different family -> old family must disappear immediately without reload
+    await page.getByTestId('assets-font-file').setInputFiles({
+      name: mysteryName,
+      mimeType: 'font/ttf',
+      buffer: buildRenamedTestFontTtf('Quire Test Serif'),
+    });
+    await expect(page.getByTestId('assets-overwrite-confirm')).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId('confirm-assets-overwrite').click();
+    await expect(page.getByTestId('assets-overwrite-confirm')).toBeHidden();
+    await expect(assetsDialog).toContainText('Quire Test Serif', { timeout: 15_000 });
+    await expect(assetsDialog).not.toContainText('Quire Book Serif');
+    await assetsDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(assetsDialog).toBeHidden();
+
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('select-font-family').click();
+    await expect(page.getByRole('option', { name: 'Quire Book Serif' })).toHaveCount(0);
+    await page.getByRole('option', { name: 'Quire Test Serif' }).click();
+    await expect(page.getByTestId('select-font-family')).toContainText('Quire Test Serif');
+
+    await page.getByTestId('ribbon-tab-file').click();
+    await page.getByTestId('ribbon-manage-assets').click();
+    await expect(assetsDialog).toBeVisible();
+    await page.getByRole('button', { name: `Remove font ${mysteryName}` }).click();
+    const inUseConfirm = page.getByTestId('assets-remove-inuse-confirm');
+    await expect(inUseConfirm).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId('confirm-remove-inuse-asset').click();
+    await expect(inUseConfirm).toBeHidden();
+    await expect(assetsDialog).not.toContainText(mysteryName);
+    await assetsDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(assetsDialog).toBeHidden();
+
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await expect(page.getByTestId('select-font-family')).toContainText('Liberation Serif');
+
+    // 2. Vertically resizable Craft Inspector via drag handle
     await page.getByTestId('status-inspector-toggle').click();
     const inspector = page.getByTestId('craft-inspector');
     await expect(inspector).toBeVisible();

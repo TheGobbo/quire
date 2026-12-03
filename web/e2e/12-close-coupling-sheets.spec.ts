@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { importEpubFromWelcome, openStudio } from './helpers';
+import { expectStill, importEpubFromWelcome, openStudio, settleEdit } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({ title: 'The Close Book Test', chapters: 4, paragraphsPerChapter: 10 });
 
@@ -85,8 +85,9 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     // Sheets shows the impose card first; changing a setting there does not impose behind it.
     const card = page.getByTestId('imposed-empty-stage');
     await expect(card).toBeVisible();
-    await page.getByTestId('switch-collation-marks').click();
-    await page.waitForTimeout(800);
+    await settleEdit(page, 'The Close Book Test', () =>
+      page.getByTestId('switch-collation-marks').click(),
+    );
     await expect(card).toBeVisible();
     await expect(page.getByTestId('imposed-sheet-stage')).toHaveCount(0);
     await expect(studio).not.toHaveAttribute('data-quire-compile-state', 'imposing');
@@ -409,25 +410,29 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     // A real export ticks the step and the tour moves on by itself.
     await page.getByTestId('ribbon-tab-file').click();
     // Let the card finish gliding to the File tab's Save button before the step completes.
-    let lastBox = '';
-    await expect
-      .poll(async () => {
-        const box = JSON.stringify(await tour.boundingBox());
-        const still = box === lastBox;
-        lastBox = box;
-        return still;
-      })
-      .toBe(true);
+    await expectStill(tour);
     const download = page.waitForEvent('download');
     await page.getByTestId('ribbon-export-archive').click();
     // The completed step holds still with its tick before the tour moves on.
     await expect(tour).toHaveAttribute('data-celebrating', 'true');
     await expect(page.getByTestId('tour-done-badge')).toBeVisible();
-    const held = await tour.boundingBox();
-    await page.waitForTimeout(250);
-    if ((await tour.getAttribute('data-celebrating')) === 'true') {
-      expect(await tour.boundingBox()).toEqual(held);
-    }
+    const heldStill = await tour.evaluate(
+      (card) =>
+        new Promise<boolean>((resolve) => {
+          const boxOf = () => {
+            const r = card.getBoundingClientRect();
+            return [r.x, r.y, r.width, r.height].join(',');
+          };
+          const held = boxOf();
+          const sample = () => {
+            if ((card as HTMLElement).dataset.celebrating !== 'true') resolve(true);
+            else if (boxOf() !== held) resolve(false);
+            else requestAnimationFrame(sample);
+          };
+          sample();
+        }),
+    );
+    expect(heldStill).toBe(true);
     const archive = await readFile((await (await download).path())!);
     expect(archive.byteLength).toBeGreaterThan(200);
     await expect(tour).toHaveAttribute('data-quire-tour-step', '10', { timeout: 10_000 });

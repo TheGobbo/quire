@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
+import { expectStill } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub();
 
@@ -35,6 +36,68 @@ async function expectTourInViewport(page: Page, context: string) {
   expect(bounds!.top, `${context}: top edge inside viewport`).toBeGreaterThanOrEqual(-0.5);
   expect(bounds!.right, `${context}: right edge inside viewport`).toBeLessThanOrEqual(bounds!.vw + 0.5);
   expect(bounds!.bottom, `${context}: bottom edge inside viewport`).toBeLessThanOrEqual(bounds!.vh + 0.5);
+}
+
+/**
+ * Test ids of the navigation controls and manuscript column that the tour card overlaps. Each
+ * element counts by the part of it that its scroll containers leave on screen.
+ */
+async function tourCardOverlaps(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const card = document.querySelector('[data-testid="tour-bar"]')?.getBoundingClientRect();
+    if (!card) return ['tour-bar is missing'];
+    const shownRect = (el: HTMLElement) => {
+      let { left, top, right, bottom } = el.getBoundingClientRect();
+      for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+        const style = getComputedStyle(parent);
+        if (!/auto|scroll|hidden|clip/.test(`${style.overflowX} ${style.overflowY}`)) continue;
+        const clip = parent.getBoundingClientRect();
+        left = Math.max(left, clip.left);
+        top = Math.max(top, clip.top);
+        right = Math.min(right, clip.right);
+        bottom = Math.min(bottom, clip.bottom);
+      }
+      return right > left && bottom > top ? { left, top, right, bottom } : null;
+    };
+    const guarded = document.querySelectorAll<HTMLElement>(
+      [
+        '[data-testid="left-tab-physical"]',
+        '[data-testid="left-tab-literary"]',
+        '[data-testid^="toggle-exclude-"]',
+        '[data-testid="manuscript-column"]',
+      ].join(', '),
+    );
+    return [...guarded]
+      .filter((el) => {
+        const r = el.checkVisibility() ? shownRect(el) : null;
+        return (
+          r !== null &&
+          r.left < card.right &&
+          r.right > card.left &&
+          r.top < card.bottom &&
+          r.bottom > card.top
+        );
+      })
+      .map((el) => el.dataset.testid ?? el.tagName);
+  });
+}
+
+/** The settled tour card covers no control, dialog chrome, navigation tab, or manuscript text. */
+async function expectTourCardClear(page: Page, context: string) {
+  await expectStill(page.getByTestId('tour-bar'));
+  await expectTourInViewport(page, context);
+  const audit = await page.evaluate(() =>
+    (
+      window as unknown as {
+        __quireAgent: {
+          auditLayout: () => { overlayOverlaps: unknown[]; occludedControls: unknown[] };
+        };
+      }
+    ).__quireAgent.auditLayout(),
+  );
+  expect(audit.occludedControls, `${context}: occluded controls`).toEqual([]);
+  expect(audit.overlayOverlaps, `${context}: overlay overlaps`).toEqual([]);
+  expect(await tourCardOverlaps(page), `${context}: tour card overlaps`).toEqual([]);
 }
 
 async function bootStudio(page: Page) {
@@ -192,7 +255,10 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await page.getByTestId('tour-prev').click();
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '2');
     await expect(page.getByTestId('tour-beacon')).toBeVisible();
-    await page.waitForTimeout(1000);
+    // A bounce starts as a celebration of the already-finished step; a settled card without one
+    // stays on Step 2.
+    await expectStill(page.getByTestId('tour-bar'));
+    await expect(page.getByTestId('tour-bar')).not.toHaveAttribute('data-celebrating', 'true');
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '2');
     await page.getByTestId('tour-next').click();
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '3');
@@ -237,7 +303,7 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await renameTitle.fill((await renameTitle.inputValue()).replace(/\s*\(draft\)/i, ''));
     await page.getByTestId('confirm-rename-node').click();
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-celebrating', 'true');
-    await page.waitForTimeout(450);
+    await expectStill(page.getByTestId('tour-bar'));
     await expectTourInViewport(page, 'step 3 celebration after rename dialog');
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '4', {
       timeout: 5_000,
@@ -272,7 +338,7 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     );
     await page.getByTestId('images-dialog').getByRole('button', { name: 'Close' }).click();
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-celebrating', 'true');
-    await page.waitForTimeout(450);
+    await expectStill(page.getByTestId('tour-bar'));
     await expectTourInViewport(page, 'step 5 celebration after Images dialog');
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '6', {
       timeout: 5_000,
@@ -324,7 +390,7 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     await sigMap.getByRole('button', { name: 'Close' }).last().click();
     await expect(sigMap).toBeHidden();
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-celebrating', 'true');
-    await page.waitForTimeout(450);
+    await expectStill(page.getByTestId('tour-bar'));
     await expectTourInViewport(page, 'step 6 celebration after Signatures Map');
     // Closing the map completes the step and the tour moves on by itself to the views (Step 7).
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '7', {
@@ -442,6 +508,85 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     expect(burstAudit.runtimeErrors).toEqual([]);
     await expect(burst).toBeHidden({ timeout: 4_500 });
   });
+
+  for (const viewport of [
+    { width: 1366, height: 768 },
+    { width: 1024, height: 768 },
+  ]) {
+    test(`tour Step 2 card stays off the navigation pane and the manuscript at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      await openTutorialBook(page, viewport);
+      const tour = page.getByTestId('tour-bar');
+      await page.getByTestId('btn-next-spread').click();
+      await expect(tour).toHaveAttribute('data-quire-tour-step', '2', { timeout: 5_000 });
+
+      // Text view: the card points at the paragraph to fix.
+      await page.getByTestId('view-mode-edit').click();
+      await expect(page.getByTestId('text-edit-view')).toBeVisible();
+      const firstBlock = page.locator('[data-testid^="block-editor-"]').first();
+      await expect(firstBlock).toHaveValue(/REMOVE ME/);
+      await expectTourCardClear(page, 'step 2 on the paragraph to fix');
+
+      // While the fix is unsaved, the card points at the block's Save button.
+      await firstBlock.fill((await firstBlock.inputValue()).replace('REMOVE ME ', ''));
+      await expectTourCardClear(page, 'step 2 on the Save button');
+
+      // After the save, the card points at Smart Typography in the ribbon.
+      await page.locator('[data-testid^="save-block-"]').first().click();
+      await expect(page.locator('[data-testid^="block-prose-"]').first()).not.toContainText(
+        /REMOVE ME/,
+      );
+      await expect(tour).toHaveAttribute('data-quire-tour-step', '2');
+      await expectTourCardClear(page, 'step 2 on Smart Typography');
+    });
+  }
+
+  for (const viewport of [
+    { width: 1366, height: 768 },
+    { width: 1024, height: 768 },
+    { width: 900, height: 700 },
+    { width: 760, height: 700 },
+  ]) {
+    test(`tour Step 8 card stays off the Impose button, the navigation pane and the ribbon in an un-imposed Sheets view at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      await openTutorialBook(page, viewport);
+      const tour = page.getByTestId('tour-bar');
+      for (let step = 2; step <= 8; step++) {
+        await page.getByTestId('tour-next').click();
+        await expect(tour).toHaveAttribute('data-quire-tour-step', String(step));
+      }
+      await page.getByTestId('view-mode-imposed').click();
+      await expect(page.getByTestId('btn-impose-from-canvas')).toBeVisible();
+      await expectStill(tour);
+      await expectTourInViewport(page, 'step 8 over an un-imposed Sheets view');
+
+      // Shared area, in square pixels, of the card and each region it must leave free.
+      const covered = await page.evaluate(() => {
+        const card = document.querySelector('[data-testid="tour-bar"]')!.getBoundingClientRect();
+        const area = (selector: string) => {
+          let total = 0;
+          for (const el of document.querySelectorAll(selector)) {
+            const r = el.getBoundingClientRect();
+            total +=
+              Math.max(0, Math.min(card.right, r.right) - Math.max(card.left, r.left)) *
+              Math.max(0, Math.min(card.bottom, r.bottom) - Math.max(card.top, r.top));
+          }
+          return total;
+        };
+        return {
+          emptyCard: area('[data-q-empty-card]'),
+          imposeButton: area('[data-testid="btn-impose-from-canvas"]'),
+          leftPane: area('[data-testid="left-pane"]'),
+          ribbon: area('[data-testid^="ribbon-panel-"]'),
+        };
+      });
+      expect(covered).toEqual({ emptyCard: 0, imposeButton: 0, leftPane: 0, ribbon: 0 });
+      // The button the card stepped off still takes a real click.
+      await page.getByTestId('btn-impose-from-canvas').click({ trial: true });
+    });
+  }
 
   test('Guided Tour skips finish confetti when prefers-reduced-motion is enabled', async ({
     page,

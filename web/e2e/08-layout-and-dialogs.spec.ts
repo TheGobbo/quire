@@ -1,6 +1,12 @@
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
-import { expectShellPinned, importEpubFromWelcome, openStudio, readDownloadBuffer } from './helpers';
+import {
+  expectShellPinned,
+  importEpubFromWelcome,
+  openStudio,
+  readDownloadBuffer,
+  settleEdit,
+} from './helpers';
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
 const SAMPLE_EPUB = buildSampleEpub({ title: 'Dialog Exit Rules', chapters: 4, paragraphsPerChapter: 6 });
@@ -70,14 +76,44 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     const diffCards = smartPanel.locator('[data-testid^="diff-card-"]');
     await expect(diffCards.first()).toBeVisible({ timeout: 20_000 });
     const cardCount = await diffCards.count();
-    await diffCards.nth(Math.min(cardCount - 1, 8)).click();
-    await page.waitForTimeout(300);
+    const jumpCard = diffCards.nth(Math.min(cardCount - 1, 8));
+    const [, jumpNode, jumpBlock] = /^diff-card-(\d+)-(\w+)$/.exec(
+      (await jumpCard.getAttribute('data-testid'))!,
+    )!;
+    await jumpCard.click();
+    // The jump is over once Text view shows the target paragraph.
+    await expect(studio).toHaveAttribute('data-quire-canvas-view', 'edit');
+    if (jumpBlock !== 'title') {
+      await expect(page.getByTestId(`block-card-${jumpNode}-${jumpBlock}`)).toBeInViewport();
+    }
     await expectShellPinned(page);
 
     // 3. Leaving Edit auto-closes Smart Typography right panel cleanly
     await page.getByTestId('ribbon-tab-typeset').click();
     await expect(smartPanel).toHaveCount(0);
     await page.getByTestId('status-inspector-toggle').click();
+
+    // 4. Pressing Escape with Settings open over Find & Replace closes only Settings.
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-find-replace').click();
+    const findPanel = page.getByTestId('find-replace-dialog');
+    await expect(findPanel).toBeVisible();
+    await page.getByTestId('btn-settings').click();
+    const settingsDialog = page.getByTestId('settings-dialog');
+    await expect(settingsDialog).toBeVisible();
+    // Dismissing a toast while a clean modal is open must not close the modal via outside-press.
+    await page.getByTestId('settings-copy-report').click();
+    const toastStack = page.getByTestId('toast-stack');
+    await expect(toastStack).toBeVisible();
+    await toastStack.getByRole('button', { name: 'Dismiss notification' }).first().click();
+    await expect(toastStack).toBeHidden();
+    await expect(settingsDialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(settingsDialog).toBeHidden();
+    await expect(findPanel).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(findPanel).toHaveCount(0);
+
     await expect(studio).toHaveAttribute('data-quire-runtime', /browser_wasm|local_native/);
   });
 
@@ -155,9 +191,9 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     await page.getByTestId('ribbon-auto-split').click();
     await page.getByTestId('auto-split-target-pages').fill('80');
     await page.getByTestId('confirm-auto-split').click();
-    await expect(page.getByTestId('auto-split-dialog')).toBeHidden();
-    // The dialog closes before the split runs; the split ends by resetting compiled output, so
-    // wait for it to finish before compiling.
+    // The dialog closes once the split succeeds; the split ends by resetting compiled output,
+    // so wait for it to finish before compiling.
+    await expect(page.getByTestId('auto-split-dialog')).toBeHidden({ timeout: 30_000 });
     await expect(studio).toHaveAttribute('data-quire-last-toast', /Auto-split into/, {
       timeout: 30_000,
     });
@@ -174,9 +210,9 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     await expect(studio).toHaveAttribute('data-quire-canvas-view', 'spread');
     await expect(page.getByTestId('imposed-sheet-stage')).toHaveCount(0);
 
-    await page.getByTestId('switch-justify').click();
-    await expect(studio).toHaveAttribute('data-quire-compile-state', 'idle');
-    await page.waitForTimeout(350);
+    await settleEdit(page, 'The Grand Bindery Chronicle', () =>
+      page.getByTestId('switch-justify').click(),
+    );
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'idle');
     await expect(studio).toHaveAttribute('data-quire-canvas-view', 'spread');
     await expect(page.getByTestId('imposed-sheet-stage')).toHaveCount(0);
@@ -224,10 +260,50 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     const confirmDialog = page.getByTestId('replace-book-confirm');
     await expect(confirmDialog).toBeVisible();
 
+    const dispatchWindowDrop = async (fileName: string) => {
+      const pdfB64 = SMALL_PDF.toString('base64');
+      await page.evaluate(
+        ({ b64, name }) => {
+          const raw = atob(b64);
+          const bytes = new Uint8Array(raw.length);
+          for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+          const dt = new DataTransfer();
+          dt.items.add(new File([bytes], name, { type: 'application/pdf' }));
+          window.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, cancelable: true }));
+          window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, cancelable: true }));
+        },
+        { b64: pdfB64, name: fileName },
+      );
+      await page.evaluate(
+        () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+      );
+    };
+
+    // Window file drop over Replace confirmation must not morph, stack, or replace the book.
+    await dispatchWindowDrop('dropped-over-replace.pdf');
+    await expect(confirmDialog).toHaveCount(1);
+    await expect(confirmDialog).toBeVisible();
+    await expect(confirmDialog).toContainText('replacement.pdf');
+    await expect(confirmDialog).not.toContainText('dropped-over-replace.pdf');
+    await expect(page.getByTestId('project-title')).toHaveText('The Grand Bindery Chronicle');
+
     // Red path A: Cancel keeps current project untouched
     await confirmDialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(confirmDialog).toBeHidden();
     await expect(page.getByTestId('project-title')).toHaveText('The Grand Bindery Chronicle');
+
+    // Window file drop over Close confirmation must not morph it into Replace or replace the book.
+    await page.getByTestId('ribbon-close-book').click();
+    await expect(confirmDialog).toBeVisible();
+    await expect(page.getByTestId('confirm-close-book')).toBeVisible();
+    await dispatchWindowDrop('dropped-over-close.pdf');
+    await expect(confirmDialog).toHaveCount(1);
+    await expect(page.getByTestId('confirm-close-book')).toBeVisible();
+    await expect(page.getByTestId('confirm-replace-book')).toHaveCount(0);
+    await expect(confirmDialog).not.toContainText('dropped-over-close.pdf');
+    await expect(page.getByTestId('project-title')).toHaveText('The Grand Bindery Chronicle');
+    await confirmDialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(confirmDialog).toBeHidden();
 
     // Red path B: Re-trigger replace -> "Save .quire First" downloads valid archive, then confirm replaces cleanly
     await page.getByTestId('ribbon-input-pdf').setInputFiles({
@@ -642,6 +718,52 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(splitTitle).not.toHaveValue('Draft Book');
     await splits.getByRole('button', { name: 'Cancel' }).click();
     await expect(splits).toBeHidden();
+  });
+
+  test('Enter in the title field saves Rename Node and Group Nodes, and does nothing while the form cannot save', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 860 });
+    await importEpubFromWelcome(page, 'enter.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
+    await page.getByTestId('ribbon-tab-structure').click();
+    const tree = page.getByTestId('literary-tree');
+
+    // Rename Node: Enter on an unchanged or an empty title keeps the dialog open and saves nothing.
+    await page.getByTestId('ribbon-rename-node').click();
+    const rename = page.getByTestId('rename-node-dialog');
+    const renameTitle = page.getByTestId('rename-node-title');
+    await expect(rename).toBeVisible();
+    const originalTitle = await renameTitle.inputValue();
+    await renameTitle.press('Enter');
+    await expect(page.getByTestId('confirm-rename-node')).toBeDisabled();
+    await expect(rename).toBeVisible();
+    await renameTitle.fill('   ');
+    await renameTitle.press('Enter');
+    await expect(page.getByTestId('confirm-rename-node')).toBeDisabled();
+    await expect(rename).toBeVisible();
+    await expect(tree).toContainText(originalTitle);
+    // Enter on a new title saves it and closes the dialog.
+    await renameTitle.fill('Saved With Enter');
+    await renameTitle.press('Enter');
+    await expect(rename).toBeHidden();
+    await expect(tree).toContainText('Saved With Enter');
+    await expect(tree).not.toContainText(originalTitle);
+
+    // Group Nodes: Enter on an empty title keeps the dialog open; with a title it applies.
+    await page.getByTestId('ribbon-group-nodes').click();
+    const group = page.getByTestId('group-nodes-dialog');
+    await expect(group).toBeVisible();
+    await page.locator('[data-testid^="group-member-"]').nth(2).click();
+    await page.getByTestId('btn-fill-group-range').click();
+    const groupTitle = page.getByTestId('group-title-input');
+    await groupTitle.fill('');
+    await groupTitle.press('Enter');
+    await expect(page.getByTestId('confirm-group-nodes')).toBeDisabled();
+    await expect(group).toBeVisible();
+    await groupTitle.fill('Part By Enter');
+    await groupTitle.press('Enter');
+    await expect(group).toBeHidden();
+    await expect(tree).toContainText('Part By Enter');
   });
 
   test('Custom Pages opened from Book Options returns there; opened from the canvas it returns to the canvas', async ({

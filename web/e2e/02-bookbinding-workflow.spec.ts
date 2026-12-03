@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
+import { waitForDraftSaved } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub();
 
@@ -201,7 +202,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
       await page.locator('[data-testid^="welcome-shelf-open-"]').first().click();
       await expect(page.getByTestId('project-title')).toHaveText('The Bindery Chronicles');
     } else {
-      await page.waitForTimeout(1800);
+      await waitForDraftSaved(page, 'The Bindery Chronicles');
       await page.reload();
       await expect(page.getByTestId('draft-recovery-banner')).toBeVisible();
       await page.getByTestId('btn-restore-draft').click();

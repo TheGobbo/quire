@@ -81,10 +81,15 @@ test.describe('Pass 3 — Bindery Marks, Test Print, Signatures Map Dialog & Bat
     await page.getByTestId('select-sewing-style').click();
     await page.getByRole('option', { name: /Micro-dot/i }).click();
 
-    // Live schematic preview renders SVG with updated marks; Reset Defaults clears unapplied drafts too
+    // Live schematic preview renders SVG with updated marks; Reset Defaults clears unapplied drafts
+    // without colliding keys or duplicating either draft field.
     await expect(page.getByTestId('impose-options-preview').locator('svg').first()).toBeVisible();
+    await page.getByTestId('input-custom-signatures').fill('999-bad');
     await page.getByTestId('input-page-range').fill('999-bad');
     await page.getByTestId('impose-options-reset').click();
+    await expect(page.getByTestId('input-custom-signatures')).toHaveCount(1);
+    await expect(page.getByTestId('input-page-range')).toHaveCount(1);
+    await expect(page.getByTestId('input-custom-signatures')).toHaveValue('');
     await expect(page.getByTestId('input-page-range')).toHaveValue('');
     await impDialog.getByRole('button', { name: 'Close' }).click();
   });

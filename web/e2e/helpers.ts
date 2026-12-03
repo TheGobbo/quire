@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { type Download, expect, type Page } from '@playwright/test';
+import { type Download, expect, type Locator, type Page } from '@playwright/test';
 import { extractZipEntries } from './fixtures';
 
 export async function openStudio(
@@ -90,4 +90,74 @@ export function expectValidSignaturesZip(buf: Buffer, expectedCount: number) {
     expectValidPdfBuffer(entry.data, 200);
   }
   return entries;
+}
+
+/** Waits until `locator` has stopped moving: two polls in a row read the same box. */
+export async function expectStill(locator: Locator) {
+  let lastBox = '';
+  await expect
+    .poll(async () => {
+      const box = JSON.stringify(await locator.boundingBox());
+      const still = box === lastBox;
+      lastBox = box;
+      return still;
+    })
+    .toBe(true);
+}
+
+/** The draft snapshot kept in IndexedDB (both runtimes keep it in the browser), or null. */
+async function readDraftMeta(page: Page): Promise<{ title: string; savedAtUnix: number } | null> {
+  return page.evaluate(async () => {
+    const DB_NAME = 'quire-browser-drafts';
+    // Opening a database that does not exist yet would create it at version 1 and block the
+    // app's own upgrade, so look before opening.
+    const known = await indexedDB.databases();
+    if (!known.some((db) => db.name === DB_NAME)) return null;
+    return new Promise<{ title: string; savedAtUnix: number } | null>((resolve) => {
+      const open = indexedDB.open(DB_NAME);
+      open.onerror = () => resolve(null);
+      open.onsuccess = () => {
+        const db = open.result;
+        const done = (meta: { title: string; savedAtUnix: number } | null) => {
+          db.close();
+          resolve(meta);
+        };
+        if (!db.objectStoreNames.contains('draft_meta')) return done(null);
+        const get = db.transaction('draft_meta', 'readonly').objectStore('draft_meta').get('active-project');
+        get.onerror = () => done(null);
+        get.onsuccess = () => {
+          const meta = get.result as { title: string; savedAtUnix: number } | undefined;
+          done(meta ? { title: meta.title, savedAtUnix: meta.savedAtUnix } : null);
+        };
+      };
+    });
+  });
+}
+
+/**
+ * Waits until the debounced draft snapshot of the book titled `title` is stored, so a reload
+ * that follows finds a draft to recover. `sinceUnix` rejects a snapshot older than that second.
+ */
+export async function waitForDraftSaved(page: Page, title: string, sinceUnix = 0) {
+  await expect
+    .poll(
+      async () => {
+        const meta = await readDraftMeta(page);
+        return meta !== null && meta.title === title && meta.savedAtUnix >= sinceUnix;
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+}
+
+/**
+ * Runs `edit`, then waits for the draft snapshot that the edit schedules. The store writes it
+ * about 1.4 s after the engine confirms the edit, behind any work the edit queued, so the
+ * caller can then assert that the edit started nothing else (no compile, no impose).
+ */
+export async function settleEdit(page: Page, title: string, edit: () => Promise<void>) {
+  const startedUnix = await page.evaluate(() => Math.floor(Date.now() / 1000));
+  await edit();
+  // The snapshot lands more than one second after the edit, so an older one never matches.
+  await waitForDraftSaved(page, title, startedUnix + 1);
 }

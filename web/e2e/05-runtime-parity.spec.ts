@@ -1,5 +1,6 @@
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
+import { waitForDraftSaved } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({
   title: 'Parity Verification Book',
@@ -33,7 +34,8 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     const widthInput = page.getByTestId('input-trim-width');
     await widthInput.fill('180');
     await widthInput.press('Enter');
-    await page.waitForTimeout(300);
+    // Impose waits for the pending trim patch, so the committed field is all the test needs.
+    await expect(widthInput).toHaveValue('180');
 
     // Impose and assert BOTH runtimes show the Scale badge and warning banner (never silent shrink).
     await page.getByTestId('ribbon-tab-impose').click();
@@ -99,7 +101,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     });
     await expect(page.getByTestId('project-title')).toHaveText('Parity Verification Book');
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible();
-    await page.waitForTimeout(1700);
+    await waitForDraftSaved(page, 'Parity Verification Book');
 
     await page.reload();
     // Unsaved draft recovery works in BOTH Browser Mode and Local Native Mode!
