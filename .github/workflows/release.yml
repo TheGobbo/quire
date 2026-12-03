@@ -10,20 +10,15 @@ permissions:
   contents: read
 
 jobs:
-  build-ui:
+  check-tag:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 10
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
       - name: Resolve and verify release version
         id: meta
         shell: bash
@@ -35,6 +30,24 @@ jobs:
             exit 1
           fi
           echo "version=$CALVER_VER" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: check-tag
+    uses: ./.github/workflows/ci.yml
+
+  build-ui:
+    needs: check-tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
       - name: Build frontend assets for native embedding
         working-directory: web
         run: |
@@ -61,7 +74,7 @@ jobs:
           path: web/dist
 
   build-native:
-    needs: build-ui
+    needs: [check-tag, verify, build-ui]
     strategy:
       fail-fast: false
       # Single source of truth for release targets. Each leg declares its archive filename in
@@ -83,7 +96,7 @@ jobs:
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     env:
-      QUIRE_VER: ${{ needs.build-ui.outputs.version }}
+      QUIRE_VER: ${{ needs.check-tag.outputs.version }}
       QUIRE_KEY: ${{ matrix.key }}
     steps:
       - uses: actions/checkout@v7

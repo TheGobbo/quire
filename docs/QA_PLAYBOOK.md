@@ -123,7 +123,7 @@ Run it with `WEB=$WEB QA=$QA node $QA/harness.mjs "$NATIVE_URL" dark pt-BR 1024 
 imports use the `input-import-pdf` test id instead and never render `preview-svg-page-1`: wait
 for `getCraftTelemetry().compileState === 'ready'` or the Sheets canvas.
 
-An import shows a toast for about 5 seconds. Wait it out or dismiss it before you audit a
+An import shows a toast for about 4.5 seconds. Wait it out or dismiss it before you audit a
 dialog footer.
 
 One error is known and not a finding: the `404` for `/api/info` in Browser WASM (the runtime
@@ -397,14 +397,15 @@ For stdio, pipe one JSON-RPC message per line into `"$REPO/target/debug/quire" m
    peers without starving loopback clients.
 5. **Auth and LAN.** Restart with `--token <random>` and check `/mcp`, `/api/*`, and the
    Studio without a token, with a wrong one, and with the right one. Over HTTP, host file paths
-   (`path`, `write_raw_pdf_path`) must be refused. `--lan` adds two kinds of guard. Mode gates
-   depend on `lan_enabled` alone: `POST` and `DELETE /api/theme.css` and `POST /api/shutdown`
-   are refused for every client, `127.0.0.1` included. Peer-IP gates depend on the TCP peer: the
-   compile page limit override (`set_compile_limit`, `POST /api/compile-limit`) is refused for
-   LAN peers and allowed from loopback, and `GET /api/info` reports it as
-   `can_override_compile_limit`. Test the peer-IP gates through the machine's LAN IP, not
-   `127.0.0.1`, on a server started with `--lan --token <random>`. Stop a `--lan` server as
-   soon as the probe ends.
+   (`path`, `write_raw_pdf_path`) must be refused. `--lan` serves plain HTTP (no TLS) and adds
+   two kinds of guard. Mode gates depend on `lan_enabled` alone: `POST` and `DELETE
+   /api/theme.css` and `POST /api/shutdown` are refused for every client, `127.0.0.1` included.
+   Peer-IP gates depend on the TCP peer (refused for LAN peers, allowed from loopback): the
+   compile page limit override (`set_compile_limit`, `POST /api/compile-limit`, reported in
+   `GET /api/info` as `can_override_compile_limit`), Bookshelf writes (`bookshelf` `save` and
+   `delete`), and Local Assets writes (`local_assets` `register_font`, `register_asset`, and
+   `remove`). Test the peer-IP gates through the machine's LAN IP, not `127.0.0.1`, on a server
+   started with `--lan --token <random>`. Stop a `--lan` server as soon as the probe ends.
 6. **Undo/redo walks.** From a fresh import, apply 20 to 50 random mutating calls, saving
    `inspect_structure` and `get_volume_settings` after each. Undo all of them and compare with
    the start, then redo all and compare with the end. Interleave failed calls: a call that

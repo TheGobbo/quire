@@ -72,10 +72,13 @@ check-rust: ## Run Rust fmt check, clippy (-D warnings), tests, TS contract chec
 	cargo test -p quire-core --features ts-rs --test ts_bindings
 	cargo check --target wasm32-unknown-unknown -p quire-wasm
 
-check-web: web/node_modules ## Run TypeScript typecheck, Vitest unit tests, and ESLint
+web/src/wasm-pkg/quire_wasm.d.ts:
+	QUIRE_WASM_PROFILE=dev QUIRE_WASM_SKIP_OPT=1 node web/scripts/build-wasm.mjs
+
+check-web: web/node_modules web/src/wasm-pkg/quire_wasm.d.ts ## Run TypeScript typecheck, Vitest unit tests, and ESLint (bootstraps dev WASM bindings if missing)
 	cd web && pnpm typecheck && pnpm test:unit && pnpm lint
 
-check: check-rust check-web ## Run all Rust and Web checks (CI also builds web/dist and gates the release WASM size)
+check: check-rust check-web ## Run all Rust and Web checks (bootstraps dev WASM bindings if missing; CI also builds web/dist and gates the release WASM size)
 
 e2e: wasm front ## Rebuild WASM + Studio UI + debug binary, then run the dual-runtime Playwright E2E suite
 	cargo build -p quire-cli

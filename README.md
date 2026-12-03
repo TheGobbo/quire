@@ -37,7 +37,7 @@ To contribute, read [CONTRIBUTING.md](.github/CONTRIBUTING.md). Coding and QA ag
 |---|---|---|
 | Rust stable + `wasm32-unknown-unknown` | `rustup target add wasm32-unknown-unknown` | |
 | `wasm-bindgen-cli` | `cargo install wasm-bindgen-cli --version <version> --locked` | Must match the `wasm-bindgen` version in `Cargo.lock`. `make wasm` prints the exact command when the CLI is missing. |
-| `binaryen` (`wasm-opt`) | Your package manager, or a [Binaryen release](https://github.com/WebAssembly/binaryen/releases) | Optional for local builds, required by CI and the Pages deploy. Without it `make wasm` skips the size pass, and the size budget still applies. |
+| `binaryen` (`wasm-opt`) | Your package manager, or a [Binaryen release](https://github.com/WebAssembly/binaryen/releases) | Required by CI, release tags, and Pages deploys, and required to stay safely under the `24.50 MiB` release WASM size budget. Without it `make wasm` skips `wasm-opt -Oz --converge` (unoptimized release WASM is ~`24.07 MiB`, near the ceiling, while `wasm-opt` shrinks it to ~`21.9 MiB`), and the size budget still applies. |
 | Node.js 22+ | [nodejs.org](https://nodejs.org/) | |
 | pnpm 10+ | [pnpm.io](https://pnpm.io/installation) | |
 
@@ -72,6 +72,8 @@ cargo check --target wasm32-unknown-unknown -p quire-wasm
 
 ### Studio Web UI (`make check-web`)
 
+`make check-web` bootstraps dev WASM bindings automatically if `web/src/wasm-pkg` is missing. To run the steps manually:
+
 ```bash
 cd web
 pnpm install --frozen-lockfile
@@ -85,9 +87,11 @@ pnpm typecheck && pnpm test:unit && pnpm lint
 make e2e   # make wasm + make front + cargo build -p quire-cli, then pnpm test:e2e in web/
 ```
 
-PR CI runs the Rust and Web checks, builds `web/dist`, and gates the release WASM size when
-`crates/`, `Cargo.toml`, `Cargo.lock`, or `web/scripts/build-wasm.mjs` change. It does not run
-the E2E suite: run `make e2e` locally.
+CI runs the Rust and Web checks and builds `web/dist` on pull requests, pushes to `main`, and
+tagged releases (before native binaries are built or published). It gates the release WASM size
+on every push to `main` and release tag, and on pull requests when `crates/`, `Cargo.toml`,
+`Cargo.lock`, `web/scripts/build-wasm.mjs`, or `.github/workflows/ci.yml` change. CI does not
+run the E2E suite: run `make e2e` locally.
 
 ### Optional Local Dev Accelerator (`blaze`)
 
@@ -118,7 +122,12 @@ quire calibrate --out calibration-a4.pdf --flip short
 quire stress path/to/book.epub --chapters 1..20 --out-dir ./out
 ```
 
-`--lan` does not require a token. Without `--token`, every device on your network can use the server with no authentication, and Quire prints a warning at startup. In `--lan` mode the server refuses custom theme CSS edits and HTTP shutdown for every client, and it keeps the compile page limit override for requests from the host machine. Host file paths are never accepted over HTTP.
+`--lan` serves plain HTTP (no TLS) and does not require a token. Use `--lan` only on trusted local networks, and pass `--token` (or `QUIRE_TOKEN`) on shared networks; without `--token`, every device on your network can use the server with no authentication, and Quire prints a warning at startup. In `--lan` mode, the server enforces two layers of host write protection:
+
+- **Disabled for every client (including `127.0.0.1`):** custom `theme.css` writes (`POST` and `DELETE /api/theme.css`) and server shutdown (`POST /api/shutdown`).
+- **Restricted to the host machine (loopback TCP peer only):** compile page limit overrides (`set_compile_limit`, `POST /api/compile-limit`), Bookshelf writes (`bookshelf` `save` and `delete`), and Local Assets writes (`local_assets` `register_font`, `register_asset`, and `remove`).
+
+Host file paths are never accepted over HTTP.
 
 Set `QUIRE_LOG=debug` (or pass `--verbose`) to mirror privacy-safe structured trace events to `stderr`, or call the `get_traces` MCP tool for a zero-book-text diagnostic bundle.
 
