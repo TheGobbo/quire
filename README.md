@@ -10,6 +10,7 @@ Quire was inspired by how cumbersome and varied existing EPUB-to-imposition work
 - [Four Keys Book Arts](https://www.youtube.com/watch?v=Aump7R8eVyk): EPUB bookbinding tutorial
 - [Bitter Melon Bindery](https://www.youtube.com/watch?v=Pd3rSTje5Cs): EPUB bookbinding tutorial
 - [MatthewsBindery](https://www.youtube.com/watch?v=sx-k85GNWa8): EPUB bookbinding tutorial
+- [Das Bookbinding](https://youtu.be/EGuED0m51lc): Imposition tutorial
 
 ## About
 
