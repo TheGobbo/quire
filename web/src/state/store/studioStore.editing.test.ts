@@ -583,7 +583,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     handle.dispose();
   });
 
-  it('preserves unsaved textDrafts in unrelated chapters when undoing and redoing chapter-scoped edits', async () => {
+  it('preserves sibling-block and other-chapter drafts on undo/redo and refuses to drop conflicting drafts', async () => {
     let undoDepth = 0;
     let redoDepth = 0;
     const client = createMockClient({
@@ -591,6 +591,10 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
         undoDepth += 1;
         redoDepth = 0;
         return { changed: true, warnings: [] };
+      }),
+      deleteBlock: vi.fn(async () => {
+        undoDepth += 1;
+        redoDepth = 0;
       }),
       inspectStructure: vi.fn(async () => makeEpubReport({ undo_depth: undoDepth, redo_depth: redoDepth })),
       undo: vi.fn(async () => {
@@ -623,25 +627,55 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     await store.getState().connectClient();
     await store.getState().importEpub(makeFile('undo-drafts.epub', [0x50, 0x4b, 0x03, 0x04]));
 
+    // Undoing edit_block on 1:0 preserves unsaved drafts on sibling block 1:1 AND unrelated chapter 2:0.
     await store.getState().editBlock(1, 0, 'Edited ch 1');
-    store.getState().setTextDraft('1:1', 'Ch 1 draft');
+    store.getState().setTextDraft('1:1', 'Ch 1 sibling block draft');
     store.getState().setTextDraft('2:0', 'Unrelated ch 2 draft');
 
     await store.getState().undo();
-    expect(store.getState().textDrafts['1:1']).toBeUndefined();
+    expect(client.undo).toHaveBeenCalledTimes(1);
+    expect(store.getState().textDrafts['1:1']).toEqual({
+      value: 'Ch 1 sibling block draft',
+      format: 'plain',
+    });
     expect(store.getState().textDrafts['2:0']).toEqual({
       value: 'Unrelated ch 2 draft',
       format: 'plain',
     });
     expect(store.getState().hasUnsavedChanges).toBe(true);
 
-    store.getState().setTextDraft('1:0', 'Another ch 1 draft');
+    // Drafting on the exact conflicting block 1:0 blocks Redo without calling client.redo() or losing the draft.
+    store.getState().setTextDraft('1:0', 'Conflicting ch 1 block 0 draft');
     await store.getState().redo();
-    expect(store.getState().textDrafts['1:0']).toBeUndefined();
+    expect(client.redo).not.toHaveBeenCalled();
+    expect(store.getState().textDrafts['1:0']).toEqual({
+      value: 'Conflicting ch 1 block 0 draft',
+      format: 'plain',
+    });
+    expect(store.getState().toasts.at(-1)?.tone).toBe('warn');
+
+    // Clearing the conflicting draft lets Redo proceed while still preserving 1:1 and 2:0.
+    store.getState().setTextDraft('1:0', null);
+    await store.getState().redo();
+    expect(client.redo).toHaveBeenCalledTimes(1);
+    expect(store.getState().textDrafts['1:1']).toEqual({
+      value: 'Ch 1 sibling block draft',
+      format: 'plain',
+    });
     expect(store.getState().textDrafts['2:0']).toEqual({
       value: 'Unrelated ch 2 draft',
       format: 'plain',
     });
+
+    // An index-shifting delete_block in chapter 1 blocks Undo while chapter 1 has an open draft.
+    await store.getState().deleteBlock(1, 0);
+    await store.getState().undo();
+    expect(client.undo).toHaveBeenCalledTimes(1);
+    expect(store.getState().textDrafts['1:0']).toEqual({
+      value: 'Ch 1 sibling block draft',
+      format: 'plain',
+    });
+    expect(store.getState().toasts.at(-1)?.tone).toBe('warn');
 
     handle.dispose();
   });

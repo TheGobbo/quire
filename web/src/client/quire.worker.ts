@@ -166,9 +166,11 @@ const CRAFT_CATEGORIES = ['initials', 'ornaments', 'pages'] as const;
 const libraryCraftIds = new Set<string>();
 
 // mirrors crates/quire-cli/src/host.rs::is_windows_reserved_name
-const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9]|lpt[0-9])$/i;
+const WINDOWS_RESERVED_NAME_RE =
+  /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9\u00B9\u00B2\u00B3])$/i;
+const UTF8_ENCODER = new TextEncoder();
 
-// mirrors crates/quire-cli/src/host.rs::validate_safe_path_segment
+// mirrors crates/quire-cli/src/host.rs::validate_safe_path_segment + crates/quire-cli/src/assets/mod.rs
 function validateBrowserAssetId(assetId: string): void {
   const trimmed = assetId.trim();
   const baseStem = trimmed.split('.')[0]?.replace(/ +$/, '') ?? '';
@@ -183,7 +185,7 @@ function validateBrowserAssetId(assetId: string): void {
   if (
     trimmed.length === 0 ||
     trimmed !== assetId ||
-    trimmed.length > 80 ||
+    UTF8_ENCODER.encode(trimmed).byteLength > 80 ||
     trimmed.startsWith('-') ||
     trimmed.startsWith('.') ||
     trimmed.endsWith('.') ||
@@ -194,6 +196,13 @@ function validateBrowserAssetId(assetId: string): void {
   ) {
     throw new QuireError(
       "asset_id must be 1..=80 characters without leading '-' or '.', trailing '.', spaces at ends, Windows-illegal or reserved filename characters, path separators, '..', or control characters",
+      'invalid_input',
+    );
+  }
+  if (trimmed.includes('.')) {
+    // mirrors crates/quire-cli/src/assets/mod.rs
+    throw new QuireError(
+      "asset_id for initials/ornaments/pages should be an identifier without a file extension (e.g. 'A' or 'fleuron-1')",
       'invalid_input',
     );
   }
@@ -757,11 +766,10 @@ async function handleCall(
     case 'removeLocalAsset': {
       const [category, assetId] = args as ['initials' | 'ornaments' | 'pages', string];
       const removedLocal = registeredCustomAssets[category].delete(assetId);
-      const removedSession =
-        s.has_project() && !s.is_pdf() && libraryCraftIds.delete(assetId)
-          ? s.remove_custom_asset(assetId)
-          : false;
-      return { value: removedLocal || removedSession };
+      if (removedLocal && s.has_project() && !s.is_pdf() && libraryCraftIds.delete(assetId)) {
+        s.remove_custom_asset(assetId);
+      }
+      return { value: removedLocal };
     }
     case 'listLocalAssets': {
       const sessionCustomIds: string[] = s.has_project() ? JSON.parse(s.custom_asset_ids()) : [];

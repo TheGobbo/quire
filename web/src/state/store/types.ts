@@ -89,6 +89,8 @@ export interface HistoryScopeEntry {
   action: string;
   /** Affected chapter node IDs, or `null` when scope is whole-book or unknown. */
   nodeIds: readonly number[] | null;
+  /** Exact `${nodeId}:${blockIndex}` keys when the edit affects specific blocks without shifting indices. */
+  blockKeys?: readonly string[];
 }
 
 export interface TextDraft {

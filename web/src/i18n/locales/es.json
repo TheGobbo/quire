@@ -1033,6 +1033,8 @@
   "toast.smartTypographyNone": "Tipografía inteligente no encontró cambios",
   "toast.undid": "Deshecho: {action}",
   "toast.redid": "Rehecho: {action}",
+  "toast.undoBlockedByDrafts": "Guarda o descarta los borradores de texto sin guardar antes de deshacer esta edición",
+  "toast.redoBlockedByDrafts": "Guarda o descarta los borradores de texto sin guardar antes de rehacer esta edición",
   "toast.action.set_typography": "ajuste de tipografía",
   "toast.action.set_imposition": "ajuste de imposición",
   "toast.action.nudge_trailing_pages": "ajuste de páginas finales",

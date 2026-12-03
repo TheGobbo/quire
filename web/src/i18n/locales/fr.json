@@ -1033,6 +1033,8 @@
   "toast.smartTypographyNone": "La typographie fine n'a trouvé aucune modification",
   "toast.undid": "Annulé : {action}",
   "toast.redid": "Rétabli : {action}",
+  "toast.undoBlockedByDrafts": "Enregistrez ou ignorez les brouillons de texte non enregistrés avant d'annuler cette modification",
+  "toast.redoBlockedByDrafts": "Enregistrez ou ignorez les brouillons de texte non enregistrés avant de rétablir cette modification",
   "toast.action.set_typography": "réglages de typographie",
   "toast.action.set_imposition": "réglages d'imposition",
   "toast.action.nudge_trailing_pages": "ajustement des fins de page",

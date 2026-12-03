@@ -1033,6 +1033,8 @@
   "toast.smartTypographyNone": "A tipografia inteligente não encontrou alterações",
   "toast.undid": "Desfeito: {action}",
   "toast.redid": "Refeito: {action}",
+  "toast.undoBlockedByDrafts": "Salve ou descarte os rascunhos de texto pendentes antes de desfazer esta edição",
+  "toast.redoBlockedByDrafts": "Salve ou descarte os rascunhos de texto pendentes antes de refazer esta edição",
   "toast.action.set_typography": "ajuste de tipografia",
   "toast.action.set_imposition": "ajuste de imposição",
   "toast.action.nudge_trailing_pages": "ajuste de páginas finais",

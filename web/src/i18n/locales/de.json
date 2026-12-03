@@ -1033,6 +1033,8 @@
   "toast.smartTypographyNone": "Feintypografie fand keine Änderungen",
   "toast.undid": "Rückgängig: {action}",
   "toast.redid": "Wiederholt: {action}",
+  "toast.undoBlockedByDrafts": "Speichere oder verwirf ungespeicherte Textentwürfe, bevor du diese Bearbeitung rückgängig machst",
+  "toast.redoBlockedByDrafts": "Speichere oder verwirf ungespeicherte Textentwürfe, bevor du diese Bearbeitung wiederholst",
   "toast.action.set_typography": "Satz-Anpassung",
   "toast.action.set_imposition": "Ausschieß-Anpassung",
   "toast.action.nudge_trailing_pages": "Schlussseiten-Korrektur",

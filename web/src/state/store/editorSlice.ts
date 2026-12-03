@@ -166,6 +166,30 @@ export function createEditorSlice(
   const matchesHistoryAction = (recorded: string, actual: string): boolean =>
     recorded === actual || (recorded === 'edit_block' && actual === 'edit_block_align');
 
+  const hasConflictingTextDrafts = (direction: 'undo' | 'redo'): boolean => {
+    const draftKeys = Object.keys(get().textDrafts);
+    if (draftKeys.length === 0) return false;
+    const struct = get().structure;
+    const expectedDepth =
+      direction === 'undo' ? (struct?.undo_depth ?? 0) : (struct?.redo_depth ?? 0);
+    if (expectedDepth <= 0) return false;
+    const stack = direction === 'undo' ? rt.undoScopes : rt.redoScopes;
+    const top = stack[stack.length - 1];
+    // If local scope tracking is behind the engine (e.g. an external MCP edit), refuse
+    // conservatively rather than risking silent loss of unsaved drafts.
+    if (!top || stack.length < expectedDepth) return true;
+    if (!TEXT_MUTATING_HISTORY_ACTIONS.has(top.action)) return false;
+    if (top.blockKeys !== undefined) {
+      return top.blockKeys.some((key) => key in get().textDrafts);
+    }
+    if (top.nodeIds === null) return true;
+    const affected = new Set(top.nodeIds);
+    return draftKeys.some((key) => {
+      const parsed = parseDraftKey(key);
+      return parsed !== null && affected.has(parsed.nodeId);
+    });
+  };
+
   const runHistoryStep = (direction: 'undo' | 'redo'): Promise<void> => {
     // Serialize Ctrl+Z / Ctrl+Y: a press made while a step is in flight runs once that step
     // settles, so a quick Undo-then-Redo is never dropped. Presses from an earlier book are skipped.
@@ -177,6 +201,15 @@ export function createEditorSlice(
       // against the pre-undo state.
       await h.waitForPendingPatches();
       if (queuedGen !== get().projectGen) return;
+      if (hasConflictingTextDrafts(direction)) {
+        h.pushToast(
+          'warn',
+          deps.i18n.t(
+            direction === 'undo' ? 'toast.undoBlockedByDrafts' : 'toast.redoBlockedByDrafts',
+          ),
+        );
+        return;
+      }
       if (rt.imposeTimer !== null) {
         globalThis.clearTimeout(rt.imposeTimer);
         rt.imposeTimer = null;
@@ -194,6 +227,7 @@ export function createEditorSlice(
       const done = await h.runAction(async (client) => {
         let actionName: string;
         let affectedNodeIds: readonly number[] | null = null;
+        let affectedBlockKeys: readonly string[] | undefined;
         if (direction === 'undo') {
           const report = await client.undo();
           if (gen !== get().projectGen) return;
@@ -205,10 +239,13 @@ export function createEditorSlice(
             matchesHistoryAction(top.action, actionName)
           ) {
             rt.undoScopes.pop();
-            const synced = { action: actionName, nodeIds: top.nodeIds };
+            const synced = top.blockKeys
+              ? { action: actionName, nodeIds: top.nodeIds, blockKeys: top.blockKeys }
+              : { action: actionName, nodeIds: top.nodeIds };
             rt.redoScopes.push(synced);
             if (rt.redoScopes.length > ENGINE_MAX_UNDO_DEPTH) rt.redoScopes.shift();
             affectedNodeIds = synced.nodeIds;
+            affectedBlockKeys = synced.blockKeys;
           } else {
             // Engine history diverged from local scope tracking (e.g. external MCP edit).
             rt.undoScopes.length = 0;
@@ -225,19 +262,21 @@ export function createEditorSlice(
             matchesHistoryAction(top.action, actionName)
           ) {
             rt.redoScopes.pop();
-            const synced = { action: actionName, nodeIds: top.nodeIds };
+            const synced = top.blockKeys
+              ? { action: actionName, nodeIds: top.nodeIds, blockKeys: top.blockKeys }
+              : { action: actionName, nodeIds: top.nodeIds };
             rt.undoScopes.push(synced);
             if (rt.undoScopes.length > ENGINE_MAX_UNDO_DEPTH) rt.undoScopes.shift();
             affectedNodeIds = synced.nodeIds;
+            affectedBlockKeys = synced.blockKeys;
           } else {
             rt.undoScopes.length = 0;
             rt.redoScopes.length = 0;
           }
         }
-        // Only drop open text drafts in chapters mutated by the undone/redone action so
-        // unsaved drafts in unrelated chapters survive; fall back to clearing all drafts
-        // when the affected chapter scope is unknown (e.g. external MCP mutations).
-        if (TEXT_MUTATING_HISTORY_ACTIONS.has(actionName)) {
+        // Only drop open text drafts when block indices or unknown-scope text changed; single-block
+        // `edit_block` history preserves drafts on every sibling block in the same chapter.
+        if (TEXT_MUTATING_HISTORY_ACTIONS.has(actionName) && affectedBlockKeys === undefined) {
           if (affectedNodeIds !== null) {
             h.clearTextDrafts(affectedNodeIds);
           } else {
@@ -921,6 +960,7 @@ export function createEditorSlice(
         h.recordUndoScope(
           opts.newText !== undefined ? 'edit_block' : 'edit_block_align',
           opts.newText !== undefined ? [nodeId] : [],
+          opts.newText !== undefined ? [draftKey] : undefined,
         );
         if (isStillViewingNode()) {
           const loadedCount =

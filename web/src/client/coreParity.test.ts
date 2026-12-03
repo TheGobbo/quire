@@ -326,9 +326,10 @@ describe('quire-core mirror parity', () => {
     expect(imposeDefault).toContain('mark_line_style: MarkLineStyle::Solid');
   });
 
-  it('keeps release.yml WASM stubs aligned with every quire.worker.ts import', () => {
+  it('keeps release.yml WASM stubs aligned with every quire.worker.ts import and signature', () => {
     const workerSrc = readRust('web/src/client/quire.worker.ts');
     const releaseYml = readRust('.github/workflows/release.yml');
+    const realDts = readRust('web/src/wasm-pkg/quire_wasm.d.ts');
 
     const importMatch = /import\s+\w+\s*,\s*\{([\s\S]*?)\}\s+from\s+['"]\.\.\/wasm-pkg\/quire_wasm\.js['"]/.exec(
       workerSrc,
@@ -353,6 +354,24 @@ describe('quire-core mirror parity', () => {
       const exportRe = new RegExp(`export\\s+(?:function|class|const)\\s+${sym}\\b`);
       expect(jsStubMatch![1], `quire_wasm.js stub missing export ${sym}`).toMatch(exportRe);
       expect(dtsStubMatch![1], `quire_wasm.d.ts stub missing export ${sym}`).toMatch(exportRe);
+
+      // Verify function return types in release.yml's .d.ts stub match the real wasm-bindgen output.
+      const realFn = new RegExp(`export\\s+function\\s+${sym}\\s*\\([^)]*\\)\\s*:\\s*([^;]+);`).exec(
+        realDts,
+      );
+      if (realFn) {
+        const stubFn = new RegExp(
+          `export\\s+function\\s+${sym}\\s*\\([^)]*\\)\\s*:\\s*([^;]+);`,
+        ).exec(dtsStubMatch![1]);
+        expect(stubFn, `quire_wasm.d.ts stub missing typed signature for ${sym}`).not.toBeNull();
+        const realRet = realFn[1].trim();
+        const stubRet = stubFn![1].trim();
+        if (realRet === 'any') {
+          expect(['any', 'unknown']).toContain(stubRet);
+        } else {
+          expect(stubRet, `return type drift for ${sym} in release.yml`).toBe(realRet);
+        }
+      }
     }
   });
 
@@ -362,10 +381,13 @@ describe('quire-core mirror parity', () => {
     const assetsRust = readRust('crates/quire-cli/src/assets/mod.rs');
 
     expect(assetsRust).toContain('validate_safe_path_segment(asset_id, 80, false)');
+    expect(assetsRust).toContain("asset_id.contains('.')");
     expect(workerSrc).toContain('// mirrors crates/quire-cli/src/host.rs::validate_safe_path_segment');
-    expect(workerSrc).toContain('trimmed.length > 80');
+    expect(workerSrc).toContain('UTF8_ENCODER.encode(trimmed).byteLength > 80');
+    expect(workerSrc).toContain("trimmed.includes('.')");
     expect(hostRust).toContain('base.eq_ignore_ascii_case("CON")');
     expect(hostRust).toContain('base.eq_ignore_ascii_case("NUL")');
-    expect(workerSrc).toContain('con|prn|aux|nul|conin\\$|conout\\$|com[0-9]|lpt[0-9]');
+    expect(hostRust).toContain("'\\u{00B9}' | '\\u{00B2}' | '\\u{00B3}'");
+    expect(workerSrc).toContain('con|prn|aux|nul|conin\\$|conout\\$|(?:com|lpt)[0-9\\u00B9\\u00B2\\u00B3]');
   });
 });

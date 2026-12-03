@@ -329,7 +329,15 @@ export function QNumberInput({
             commitTyped(e.currentTarget.value);
           }}
           onKeyDownCapture={(e) => {
-            if (e.key === 'End' && max !== undefined && !disabled && !e.nativeEvent.isComposing) {
+            if (
+              e.key === 'End' &&
+              !e.ctrlKey &&
+              !e.metaKey &&
+              !e.altKey &&
+              max !== undefined &&
+              !disabled &&
+              !e.nativeEvent.isComposing
+            ) {
               // Reach exact `max` on ARIA spinbutton End instead of snapping down to the step grid.
               e.preventDefault();
               e.stopPropagation();
@@ -340,6 +348,11 @@ export function QNumberInput({
                 handledTypedCommitRef.current = false;
               });
               onPendingChange?.(false);
+              // Always sync the visible input text back to formatted `max` even when `value === max`
+              // so uncommitted typed text cannot survive until blur and overwrite `max`.
+              e.currentTarget.value = new Intl.NumberFormat(currentLocale(), numberFormat).format(
+                max,
+              );
               if (max !== value) onChange(max);
             }
           }}

@@ -248,6 +248,12 @@
   width: 100%;
 }
 
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--q-ink-muted);
+  opacity: 1;
+}
+
 .input:disabled,
 .textarea:disabled {
   opacity: var(--q-disabled-opacity);

@@ -1033,6 +1033,8 @@
   "toast.smartTypographyNone": "Smart typography found no changes",
   "toast.undid": "Undid {action}",
   "toast.redid": "Redid {action}",
+  "toast.undoBlockedByDrafts": "Save or discard unsaved text drafts before undoing this edit",
+  "toast.redoBlockedByDrafts": "Save or discard unsaved text drafts before redoing this edit",
   "toast.action.set_typography": "typography update",
   "toast.action.set_imposition": "imposition update",
   "toast.action.nudge_trailing_pages": "trailing-page nudge",

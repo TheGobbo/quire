@@ -54,7 +54,11 @@ export interface RuntimeHelpers {
   markUnsaved: () => void;
   markSaved: (revAtSave: number, undoDepthAtSave: number) => void;
   syncHistoryDirty: (currentUndoDepth: number) => void;
-  recordUndoScope: (action: string, nodeIds: readonly number[] | null) => void;
+  recordUndoScope: (
+    action: string,
+    nodeIds: readonly number[] | null,
+    blockKeys?: readonly string[],
+  ) => void;
   clearTextDrafts: (nodeIds?: readonly number[]) => void;
   remapChapterTextDrafts: (
     nodeId: number,
@@ -250,8 +254,12 @@ export function createRuntimeHelpers(
     }
   };
 
-  const recordUndoScope = (action: string, nodeIds: readonly number[] | null) => {
-    rt.undoScopes.push({ action, nodeIds });
+  const recordUndoScope = (
+    action: string,
+    nodeIds: readonly number[] | null,
+    blockKeys?: readonly string[],
+  ) => {
+    rt.undoScopes.push(blockKeys ? { action, nodeIds, blockKeys } : { action, nodeIds });
     if (rt.undoScopes.length > ENGINE_MAX_UNDO_DEPTH) {
       rt.undoScopes.shift();
     }
