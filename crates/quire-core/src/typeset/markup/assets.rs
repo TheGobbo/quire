@@ -117,7 +117,7 @@ pub(in crate::typeset) fn prepare_virtual_assets(
     layout: &LayoutSpec,
     filter: Option<&HashSet<AssetId>>,
 ) -> PreparedAssetsBundle {
-    let page_artwork: HashSet<&AssetId> = layout.page_artwork_assets().collect();
+    let layout_artwork: HashSet<&AssetId> = layout.layout_artwork_assets().into_iter().collect();
     let mut virtual_files: HashMap<String, Vec<u8>> = HashMap::new();
     let mut prepared: HashMap<AssetId, PreparedAsset> = HashMap::new();
     let mut bad_assets: HashMap<AssetId, String> = HashMap::new();
@@ -134,8 +134,8 @@ pub(in crate::typeset) fn prepare_virtual_assets(
                 continue;
             }
             let spec = image_overrides.get(id).cloned().unwrap_or_default();
-            // Hiding a book image inline does not hide it as title, divider or end-page artwork.
-            if spec.placement == ImagePlacement::Hidden && !page_artwork.contains(id) {
+            // Hiding a book image inline does not hide it as layout chrome (page art, ornaments, drop caps).
+            if spec.placement == ImagePlacement::Hidden && !layout_artwork.contains(id) {
                 continue;
             }
             let dims = match validate_image_intrinsic_dims(&asset.mime, &asset.bytes) {

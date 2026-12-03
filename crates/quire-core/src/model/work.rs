@@ -615,14 +615,6 @@ impl Work {
         out
     }
 
-    /// Returns the literary ancestor trail (e.g. `["Volume 1: Clown"]`) for a node.
-    pub fn ancestor_titles(&self, target: NodeId) -> Vec<String> {
-        self.ancestor_containers(target)
-            .into_iter()
-            .map(|(_, title)| title)
-            .collect()
-    }
-
     pub fn max_node_id(&self) -> u32 {
         fn walk(nodes: &[LiteraryNode]) -> u32 {
             nodes

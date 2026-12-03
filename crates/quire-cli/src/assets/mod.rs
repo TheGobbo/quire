@@ -684,9 +684,6 @@ impl AssetLibrary {
             }
             Ok((true, new_rev))
         } else {
-            if library_craft_ids.remove(name_or_id) {
-                let _ = session.remove_custom_asset(&AssetId(name_or_id.to_string()));
-            }
             Ok((false, st.craft_rev))
         }
     }

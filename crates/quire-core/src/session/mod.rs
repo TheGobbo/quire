@@ -1345,7 +1345,7 @@ mod tests {
     }
 
     #[test]
-    fn three_thousand_chapter_tree_operations_scale_linearly_and_match_continuations() {
+    fn three_thousand_chapter_tree_operations_complete_and_match_continuations() {
         use crate::structure::{auto_split_physical_books, summarize_volumes};
 
         let mut tree = Vec::with_capacity(30);
@@ -1408,5 +1408,43 @@ mod tests {
                 vol.id
             );
         }
+    }
+
+    #[test]
+    fn export_test_print_supports_sextodecimo_single_chapter() {
+        let mut session =
+            make_session_with_asset("Hello Sextodecimo test print.", "fig", make_svg(32));
+        let font_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web/public/fonts/LiberationSerif-Regular.ttf");
+        session.add_user_font_bytes(
+            "LiberationSerif-Regular.ttf",
+            std::fs::read(&font_path).expect("read bundled LiberationSerif"),
+        );
+        session
+            .set_imposition(
+                1,
+                ImpositionPatch {
+                    format: Some(crate::model::ImpositionFormat::Sextodecimo),
+                    ..Default::default()
+                },
+            )
+            .expect("set Sextodecimo format");
+        let pdf = session
+            .export_test_print_pdf(1, Some(NodeId(1)), 1, true)
+            .expect("Sextodecimo single-chapter imposed test print must succeed (32-page window)");
+        assert!(pdf.starts_with(b"%PDF-"));
+        // External preview_chapter_window still enforces the 1..=20 cap.
+        assert!(
+            session
+                .preview_chapter_window(
+                    1,
+                    Some(NodeId(1)),
+                    32,
+                    0,
+                    false,
+                    crate::typeset::PreviewFormat::Svg,
+                )
+                .is_err()
+        );
     }
 }

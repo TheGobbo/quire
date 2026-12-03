@@ -10,6 +10,8 @@ use quire_core::importer::ImportError;
 pub(crate) const MAX_EPUB_ENTRY_BYTES: usize = 64 * 1024 * 1024;
 /// Aggregate decompressed byte budget across an entire EPUB (256 MiB).
 pub(crate) const MAX_EPUB_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+/// Maximum number of ZIP central-directory entries accepted in a single EPUB archive.
+pub(crate) const MAX_EPUB_ZIP_ENTRIES: usize = 20_000;
 
 pub(crate) struct ZipBudget {
     pub(crate) remaining_total: usize,
@@ -33,7 +35,14 @@ impl ZipIndex {
     pub(crate) fn build<R: Read + std::io::Seek>(
         archive: &ZipArchive<R>,
         warnings: &mut Vec<String>,
-    ) -> Self {
+    ) -> Result<Self, ImportError> {
+        if archive.len() > MAX_EPUB_ZIP_ENTRIES {
+            return Err(ImportError::InvalidStructure(format!(
+                "EPUB archive contains {} ZIP entries (maximum {}); split or simplify the source file first",
+                archive.len(),
+                MAX_EPUB_ZIP_ENTRIES
+            )));
+        }
         let mut exact = HashSet::with_capacity(archive.len());
         let mut by_nfc = HashMap::with_capacity(archive.len());
         let mut warned_dups: HashSet<String> = HashSet::new();
@@ -50,7 +59,7 @@ impl ZipIndex {
             }
             by_nfc.insert(norm_nfc, owned);
         }
-        Self { exact, by_nfc }
+        Ok(Self { exact, by_nfc })
     }
 
     pub(crate) fn resolve<'a>(&'a self, normalized_path: &'a str) -> Option<&'a str> {
@@ -242,5 +251,31 @@ pub(crate) fn guess_mime(path: &str) -> &'static str {
         "image/webp"
     } else {
         "application/octet-stream"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn zip_index_rejects_archives_exceeding_entry_budget() {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for i in 0..=MAX_EPUB_ZIP_ENTRIES {
+                zw.start_file(format!("e/{i}"), opts).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        let archive = ZipArchive::new(Cursor::new(buf.into_inner())).unwrap();
+        let mut warnings = Vec::new();
+        let err = ZipIndex::build(&archive, &mut warnings)
+            .err()
+            .expect("archive past MAX_EPUB_ZIP_ENTRIES must fail");
+        assert!(matches!(err, ImportError::InvalidStructure(msg) if msg.contains("ZIP entries")));
     }
 }

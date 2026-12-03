@@ -205,12 +205,13 @@ impl QuireSession {
                 )
             }
             ProjectSource::Literary(work) => {
-                let expanded = work
-                    .expand_node_ids(&vol.node_ids)
-                    .unwrap_or_else(|_| vol.node_ids.clone());
+                let node_map = work.node_map();
+                let expanded =
+                    crate::model::Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
+                        .unwrap_or_else(|_| vol.node_ids.clone());
                 let nodes: Vec<_> = expanded
                     .iter()
-                    .filter_map(|&id| work.find_node(id))
+                    .filter_map(|id| node_map.get(id).copied())
                     .collect();
                 let chapter_count = nodes.iter().filter(|n| n.kind == NodeKind::Chapter).count();
                 let continued = project.containers_continued_in(volume_id);
@@ -916,12 +917,12 @@ impl QuireSession {
         let Some(work) = project.work() else {
             return Ok(Vec::new());
         };
-        let expanded = work
-            .expand_node_ids(&vol.node_ids)
+        let node_map = work.node_map();
+        let expanded = crate::model::Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
             .unwrap_or_else(|_| vol.node_ids.clone());
         let mut source_captions = BTreeMap::new();
         for nid in expanded {
-            if let Some(node) = work.find_node(nid) {
+            if let Some(&node) = node_map.get(&nid) {
                 collect_source_captions(&node.blocks, &mut source_captions);
             }
         }

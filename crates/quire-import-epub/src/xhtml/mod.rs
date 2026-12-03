@@ -192,7 +192,7 @@ mod tests {
         }
         let mut archive = ZipArchive::new(Cursor::new(buf.into_inner())).unwrap();
         let mut warnings = Vec::new();
-        let zip_index = ZipIndex::build(&archive, &mut warnings);
+        let zip_index = ZipIndex::build(&archive, &mut warnings).unwrap();
         let xhtml = format!(
             r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body>{body}</body></html>"#
         );

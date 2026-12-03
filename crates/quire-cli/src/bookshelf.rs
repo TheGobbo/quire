@@ -1120,10 +1120,22 @@ mod tests {
                 "expected validate_checkpoint_name to reject {bad:?}"
             );
         }
-        for bad_slug in ["con", "CON", "nul", "aux", "prn", "com1", "LPT9"] {
+        for bad_slug in [
+            "con",
+            "CON",
+            "nul",
+            "aux",
+            "prn",
+            "com1",
+            "LPT9",
+            "COM\u{00B9}",
+            "Noé",
+            "éé",
+            "🎉",
+        ] {
             assert!(
                 validate_slug_id(bad_slug, "project_id").is_err(),
-                "expected validate_slug_id to reject reserved Windows device name {bad_slug:?}"
+                "expected validate_slug_id to reject {bad_slug:?} without panicking"
             );
             assert!(
                 validate_slug_id(&slugify_id(bad_slug), "project_id").is_ok(),

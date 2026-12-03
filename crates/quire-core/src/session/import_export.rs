@@ -572,13 +572,14 @@ impl QuireSession {
             } else {
                 (page_1based, 1)
             };
-            let preview = self.preview_chapter_window(
+            let preview = self.preview_chapter_window_capped(
                 volume_id,
                 node_id,
                 sample_count,
                 start_page.saturating_sub(1),
                 true,
                 PreviewFormat::Pdf,
+                32,
             )?;
             if page_1based > preview.total_chapter_pages {
                 return Err(SessionError::InvalidInput(format!(

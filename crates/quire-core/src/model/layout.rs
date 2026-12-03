@@ -837,6 +837,29 @@ impl LayoutSpec {
             .chain(self.divider_page_assets.values())
     }
 
+    /// All assets assigned to layout chrome roles (full-page artwork, scene-break ornaments,
+    /// woodcut drop-cap sets, and per-chapter drop-cap overrides). Hiding a book image inline must
+    /// never suppress its use in any of these layout roles.
+    pub fn layout_artwork_assets(&self) -> Vec<&AssetId> {
+        let mut ids: Vec<&AssetId> = self.page_artwork_assets().collect();
+        if let Some(ref sb) = self.scene_break_asset {
+            ids.push(sb);
+        }
+        if let DropCapStyle::WoodcutImages {
+            ref assets_by_letter,
+            ..
+        } = self.drop_cap
+        {
+            ids.extend(assets_by_letter.values());
+        }
+        for ov in self.chapter_overrides.values() {
+            if let Some(ref dc) = ov.drop_cap_asset {
+                ids.push(dc);
+            }
+        }
+        ids
+    }
+
     pub fn validate(
         &self,
         work_assets: Option<&AssetStore>,

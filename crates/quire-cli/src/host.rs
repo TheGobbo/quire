@@ -186,8 +186,9 @@ impl HostPeer {
 }
 
 /// Returns `true` when `segment`'s base stem (before the first `.`) is a Windows DOS reserved
-/// device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`..`COM9`, `LPT0`..`LPT9`, `CONIN$`, `CONOUT$`).
-/// Windows treats these as device handles regardless of case, trailing spaces, or extensions.
+/// device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`..`COM9`, `LPT0`..`LPT9`, `COM¹`..`COM³`,
+/// `LPT¹`..`LPT³`, `CONIN$`, `CONOUT$`). Windows treats these as device handles regardless of
+/// case, trailing spaces, or extensions.
 pub(crate) fn is_windows_reserved_name(segment: &str) -> bool {
     let base = segment
         .split('.')
@@ -206,11 +207,23 @@ pub(crate) fn is_windows_reserved_name(segment: &str) -> bool {
     {
         return true;
     }
-    if base.len() == 4 {
-        let prefix = &base[..3];
-        let last = base.as_bytes()[3];
-        if (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
-            && last.is_ascii_digit()
+    // Iterate by `char` (never byte slicing) so 4-byte UTF-8 stems like "Noé" or "🎉" never panic.
+    let mut chars = base.chars();
+    if let (Some(c0), Some(c1), Some(c2), Some(c3), None) = (
+        chars.next(),
+        chars.next(),
+        chars.next(),
+        chars.next(),
+        chars.next(),
+    ) {
+        let is_com = c0.eq_ignore_ascii_case(&'c')
+            && c1.eq_ignore_ascii_case(&'o')
+            && c2.eq_ignore_ascii_case(&'m');
+        let is_lpt = c0.eq_ignore_ascii_case(&'l')
+            && c1.eq_ignore_ascii_case(&'p')
+            && c2.eq_ignore_ascii_case(&'t');
+        if (is_com || is_lpt)
+            && (c3.is_ascii_digit() || matches!(c3, '\u{00B9}' | '\u{00B2}' | '\u{00B3}'))
         {
             return true;
         }

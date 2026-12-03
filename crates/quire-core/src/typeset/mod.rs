@@ -41,6 +41,10 @@ pub const MAX_ACTUAL_COMPILE_PAGES: usize = 2_200;
 const LOW_MEMORY_MAX_ACTUAL_COMPILE_PAGES: usize = 750;
 const MAX_PREVIEW_WORDS: usize = 25_000;
 const MAX_PREVIEW_BLOCKS: usize = 500;
+/// Character and estimated-page ceilings for single-shot chapter preview so a tiny crafted EPUB
+/// with giant whitespace-free words cannot bypass `MAX_PREVIEW_WORDS` and exhaust RAM/CPU.
+const MAX_PREVIEW_CHARS: usize = 200_000;
+const MAX_PREVIEW_EST_PAGES: f64 = 150.0;
 
 /// User-configurable memory vs. speed profile for typesetting and layout caching.
 ///
@@ -247,15 +251,19 @@ pub fn preview_chapter_window(
         paper_caliper_mm: book.paper_caliper_mm,
     };
 
-    // Guard against giant monolithic single-chapter EPUBs (e.g. a 2.7M-word XHTML) so
-    // `preview_chapter` never OOMs, while preserving exact stable page counts for normal
-    // chapters (up to MAX_PREVIEW_BLOCKS / MAX_PREVIEW_WORDS) and sliding forward cleanly
-    // when a giant chapter is browsed past its opening blocks.
-    let target_pages_clamped = max_pages.clamp(1, 20);
+    // Guard against giant monolithic single-chapter EPUBs (e.g. a 2.7M-word XHTML or a paragraph
+    // packed with 10,000-character words) so `preview_chapter` never OOMs, while preserving exact
+    // stable page counts for normal chapters and sliding forward cleanly when browsed past opening
+    // blocks. Up to 32 pages are permitted internally so Sextodecimo (16-up) test prints can build
+    // a full 32-page sheet window.
+    let target_pages_clamped = max_pages.clamp(1, 32);
     let end_target = page_offset.saturating_add(target_pages_clamped);
     let est_full_pages = crate::structure::estimate_node_raw_pages(node, &preview_book.layout);
-    let exceeds_single_shot_budget =
-        node.blocks.len() > MAX_PREVIEW_BLOCKS || node.word_count() > MAX_PREVIEW_WORDS;
+    let chapter_chars: usize = node.blocks.iter().map(block_text_bytes).sum();
+    let exceeds_single_shot_budget = node.blocks.len() > MAX_PREVIEW_BLOCKS
+        || node.word_count() > MAX_PREVIEW_WORDS
+        || chapter_chars > MAX_PREVIEW_CHARS
+        || est_full_pages > MAX_PREVIEW_EST_PAGES;
     let (sliced_node_owned, was_truncated, approx_page_base, stable_total_est) =
         if exceeds_single_shot_budget {
             let body_h_pt = ((preview_book.layout.trim_height_mm
@@ -295,25 +303,40 @@ pub fn preview_chapter_window(
             } else {
                 (skipped_lines / lines_per_page).floor() as usize
             };
-            let window_line_budget =
-                ((end_target.saturating_sub(page_base)) as f64 + 6.0) * lines_per_page;
+            let window_pages = end_target.saturating_sub(page_base);
+            let window_line_budget = (window_pages as f64 + 6.0) * lines_per_page;
+            let window_char_budget = window_pages
+                .saturating_add(6)
+                .saturating_mul(4_000)
+                .clamp(16_000, MAX_PREVIEW_CHARS);
 
             let mut kept_blocks = Vec::new();
             let mut acc_lines = 0.0f64;
             let mut acc_words = 0usize;
+            let mut acc_chars = 0usize;
+            let mut clipped_block = false;
             for blk in &node.blocks[start_idx..] {
+                let blk_chars = block_text_bytes(blk);
                 if !kept_blocks.is_empty()
                     && (kept_blocks.len() >= MAX_PREVIEW_BLOCKS
                         || acc_words >= MAX_PREVIEW_WORDS
+                        || acc_chars.saturating_add(blk_chars) > window_char_budget
                         || (kept_blocks.len() >= 12 && acc_lines >= window_line_budget))
                 {
                     break;
                 }
+                if blk_chars > window_char_budget {
+                    let remaining = window_char_budget.saturating_sub(acc_chars).max(4_096);
+                    kept_blocks.push(truncate_block_for_preview(blk, remaining));
+                    clipped_block = true;
+                    break;
+                }
                 acc_lines += crate::structure::estimate_block_lines(blk, &preview_book.layout);
                 acc_words = acc_words.saturating_add(blk.word_count());
+                acc_chars = acc_chars.saturating_add(blk_chars);
                 kept_blocks.push(blk.clone());
             }
-            let truncated = start_idx > 0 || kept_blocks.len() < node.blocks.len();
+            let truncated = clipped_block || start_idx > 0 || kept_blocks.len() < node.blocks.len();
             let stable_est = (est_full_pages.ceil() as usize).max(1);
             (
                 Some(LiteraryNode {
@@ -801,6 +824,56 @@ pub fn compile_document_with_options(
     Ok((document, diagnostics, warnings))
 }
 
+fn block_text_bytes(block: &crate::model::Block) -> usize {
+    fn inlines_bytes(inlines: &[crate::model::Inline]) -> usize {
+        inlines
+            .iter()
+            .map(|i| match i {
+                crate::model::Inline::Text(s)
+                | crate::model::Inline::Superscript(s)
+                | crate::model::Inline::Subscript(s) => s.len(),
+                crate::model::Inline::Ruby { base, annotation } => base.len() + annotation.len(),
+                crate::model::Inline::Emphasis(c)
+                | crate::model::Inline::Strong(c)
+                | crate::model::Inline::Footnote(c) => inlines_bytes(c),
+                crate::model::Inline::LineBreak => 1,
+            })
+            .sum()
+    }
+    match block {
+        crate::model::Block::Paragraph { content, .. }
+        | crate::model::Block::Heading { content, .. } => inlines_bytes(content),
+        crate::model::Block::SceneBreak => 0,
+        crate::model::Block::BlockQuote(children) => children.iter().map(block_text_bytes).sum(),
+        crate::model::Block::List { items, .. } => items.iter().map(|i| inlines_bytes(i)).sum(),
+        crate::model::Block::Table { headers, rows } => {
+            headers.iter().map(|h| inlines_bytes(h)).sum::<usize>()
+                + rows
+                    .iter()
+                    .flat_map(|r| r.iter())
+                    .map(|c| inlines_bytes(c))
+                    .sum::<usize>()
+        }
+        crate::model::Block::Image { alt, caption, .. } => {
+            alt.len() + caption.as_ref().map_or(0, String::len)
+        }
+    }
+}
+
+fn truncate_block_for_preview(
+    block: &crate::model::Block,
+    max_bytes: usize,
+) -> crate::model::Block {
+    let raw = block.plain_text();
+    let end = raw
+        .char_indices()
+        .take_while(|(idx, ch)| idx + ch.len_utf8() <= max_bytes)
+        .map(|(idx, ch)| idx + ch.len_utf8())
+        .last()
+        .unwrap_or(0);
+    crate::model::Block::paragraph(vec![crate::model::Inline::Text(raw[..end].to_string())])
+}
+
 #[cfg(test)]
 mod tests {
     use super::fonts::{build_font_list_expr, collect_cjk_ext_b_chars};
@@ -1020,9 +1093,31 @@ mod tests {
             placement: crate::model::ImagePlacement::Hidden,
             ..Default::default()
         };
-        let overrides = BTreeMap::from([(plate.clone(), hidden.clone()), (other.clone(), hidden)]);
+        let mut overrides = BTreeMap::from([
+            (plate.clone(), hidden.clone()),
+            (other.clone(), hidden.clone()),
+        ]);
         let mut book = crate::model::Project::from_work(work.clone()).volumes[0].clone();
+        let ornament = work.assets.insert("orn", "image/svg+xml", svg.to_vec());
+        let woodcut = work.assets.insert("wc-o", "image/svg+xml", svg.to_vec());
+        let override_dc = work.assets.insert("ch-dc", "image/svg+xml", svg.to_vec());
+        overrides.insert(ornament.clone(), hidden.clone());
+        overrides.insert(woodcut.clone(), hidden.clone());
+        overrides.insert(override_dc.clone(), hidden);
         book.layout.title_page_asset = Some(plate.clone());
+        book.layout.scene_break_asset = Some(ornament.clone());
+        book.layout.drop_cap = crate::model::DropCapStyle::WoodcutImages {
+            assets_by_letter: BTreeMap::from([('O', woodcut.clone())]),
+            lines: 3,
+            gap_mm: 2.0,
+        };
+        book.layout.chapter_overrides.insert(
+            NodeId(1),
+            crate::model::ChapterOverride {
+                drop_cap_asset: Some(override_dc.clone()),
+                ..Default::default()
+            },
+        );
 
         let nodes: Vec<&LiteraryNode> = work.tree.iter().collect();
         let needed = collect_book_needed_assets(&book, &nodes);
@@ -1034,6 +1129,9 @@ mod tests {
             Some(&needed),
         );
         assert!(prepared.contains_key(&plate));
+        assert!(prepared.contains_key(&ornament));
+        assert!(prepared.contains_key(&woodcut));
+        assert!(prepared.contains_key(&override_dc));
         assert!(!prepared.contains_key(&other));
 
         let src = generate_typst_source(&work, &book, &nodes, &prepared, &overrides);
@@ -1045,6 +1143,56 @@ mod tests {
             src.matches(prepared[&plate].vpath.as_str()).count(),
             1,
             "the hidden inline copy must stay hidden:\n{src}"
+        );
+    }
+
+    #[test]
+    fn preview_chapter_truncates_giant_single_block_within_char_budget() {
+        let mut fonts = FontRegistry::new();
+        fonts.add_font_bytes(load_bundled_test_font("LiberationSerif-Regular.ttf"));
+        // 1,000 words of 10,000 ASCII chars each (10 MB in 1 block) must truncate cleanly
+        // rather than handing 10 MB to Typst.
+        let giant_word = "a".repeat(10_000);
+        let giant_para = vec![giant_word; 1_000].join(" ");
+        let work = Work {
+            metadata: crate::model::WorkMetadata {
+                title: "Giant Block".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: crate::model::NodeKind::Chapter,
+                title: "Ch 1".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(giant_para)])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let project = crate::model::Project::from_work(work.clone());
+        let library = new_library();
+        let preview = preview_chapter_window(
+            &work,
+            &project.volumes[0],
+            &work.tree[0],
+            &fonts,
+            &library,
+            &AssetStore::default(),
+            &BTreeMap::new(),
+            1,
+            0,
+            PreviewFormat::Svg,
+            MemoryProfile::Balanced,
+        )
+        .expect("giant single-block preview must succeed within budget");
+        assert_eq!(preview.rendered_pages, 1);
+        assert!(preview.total_pages_estimated);
+        assert!(
+            preview
+                .warnings
+                .iter()
+                .any(|w| w.contains("exceeded preview budget")),
+            "expected truncation warning, got: {:?}",
+            preview.warnings
         );
     }
 

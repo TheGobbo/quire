@@ -390,6 +390,8 @@ fn validate_asset_id_rejects_windows_drive_and_ads_colons_and_remove_preserves_e
         "AUX.svg",
         "COM1",
         "lpt9.ttf",
+        "COM\u{00B9}",
+        "lpt\u{00B3}.svg",
         "foo*bar",
         "a<b",
         "a>b",
@@ -401,6 +403,14 @@ fn validate_asset_id_rejects_windows_drive_and_ads_colons_and_remove_preserves_e
         assert!(
             validate_asset_id(bad).is_err(),
             "expected validate_asset_id to reject {bad:?}"
+        );
+    }
+
+    // 4-byte UTF-8 stems where byte index 3 falls inside a multi-byte char must never panic.
+    for valid_utf8 in ["Noé", "éé", "üö", "a中", "🎉"] {
+        assert!(
+            validate_asset_id(valid_utf8).is_ok(),
+            "expected validate_asset_id to accept non-reserved UTF-8 {valid_utf8:?}"
         );
     }
 
@@ -431,6 +441,27 @@ fn validate_asset_id_rejects_windows_drive_and_ads_colons_and_remove_preserves_e
     assert!(
         s.get_asset(&AssetId("embedded-orn".to_string())).is_some(),
         "removing a missing local library ID must never delete a same-ID archive-embedded asset"
+    );
+
+    // Wrong-category removal must return false and leave the live session asset intact.
+    let orn_svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"></svg>"#.to_vec();
+    lib.install_craft_asset_bytes(
+        &mut s,
+        &mut library_ids,
+        "ornaments",
+        "fleuron",
+        "f.svg",
+        orn_svg,
+        false,
+    )
+    .unwrap();
+    let (wrong_cat_removed, _) = lib
+        .remove_asset(&mut s, &mut library_ids, "initials", "fleuron")
+        .unwrap();
+    assert!(!wrong_cat_removed);
+    assert!(
+        s.get_asset(&AssetId("fleuron".to_string())).is_some(),
+        "wrong-category remove must not strip live session asset from another category"
     );
     let _ = fs::remove_dir_all(&tmp);
 }

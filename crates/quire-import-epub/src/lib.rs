@@ -45,7 +45,7 @@ impl Importer for EpubImporter {
         let mut archive = ZipArchive::new(Cursor::new(bytes))
             .map_err(|e| ImportError::InvalidArchive(e.to_string()))?;
         let mut import_warnings: Vec<String> = Vec::new();
-        let zip_index = ZipIndex::build(&archive, &mut import_warnings);
+        let zip_index = ZipIndex::build(&archive, &mut import_warnings)?;
         let mut budget = ZipBudget::new();
         let mut content_budget = ImportContentBudget::new();
 

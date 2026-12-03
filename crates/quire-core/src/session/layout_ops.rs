@@ -1025,12 +1025,34 @@ impl QuireSession {
         allow_unassigned: bool,
         format: PreviewFormat,
     ) -> Result<ChapterPreview, SessionError> {
+        self.preview_chapter_window_capped(
+            volume_id,
+            node_id,
+            max_pages,
+            page_offset,
+            allow_unassigned,
+            format,
+            20,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn preview_chapter_window_capped(
+        &mut self,
+        volume_id: u32,
+        node_id: Option<NodeId>,
+        max_pages: usize,
+        page_offset: usize,
+        allow_unassigned: bool,
+        format: PreviewFormat,
+        max_allowed_pages: usize,
+    ) -> Result<ChapterPreview, SessionError> {
         let sw = Stopwatch::start();
         let res = (|| {
             self.require_editable_work("preview_chapter")?;
-            if !(1..=20).contains(&max_pages) {
+            if !(1..=max_allowed_pages).contains(&max_pages) {
                 return Err(SessionError::InvalidInput(format!(
-                    "max_pages must be between 1 and 20 (got {max_pages})"
+                    "max_pages must be between 1 and {max_allowed_pages} (got {max_pages})"
                 )));
             }
             let project = self.project()?;
