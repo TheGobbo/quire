@@ -162,6 +162,10 @@ export function createUiSlice(
       if (tab !== 'typeset' && state.bookOptionsOpen) {
         get().setBookOptionsOpen(false);
       }
+      // Close Impose Options cleanly (flushing any deferred preview or re-impose) when leaving Impose.
+      if (tab !== 'impose' && state.imposeOptionsOpen) {
+        get().setImposeOptionsOpen(false);
+      }
 
       const prevCanvasView = state.canvasView;
       let nextCanvasView = prevCanvasView;

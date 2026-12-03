@@ -53,6 +53,8 @@ const PAPER_EDGE = 'var(--q-page-edge)';
 const PAPER_DEEP = 'var(--q-paper-shade)';
 const PAPER_SHADE = 'var(--q-paper-shade-deep)';
 const PAPER_INK = 'var(--q-paper-ink)';
+/** Contact and cast shadows on the bench, drawn at low opacity. */
+const SHADOW = 'var(--q-paper-ink)';
 const THREAD = 'var(--q-accent-fill)';
 const BENCH_INK = 'var(--q-ink-primary)';
 const BENCH_INK_2 = 'var(--q-ink-secondary)';
@@ -371,7 +373,7 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
         d={footprint}
         transform="translate(1.6 2.6)"
         fill="none"
-        stroke="#000"
+        stroke={SHADOW}
         strokeOpacity={0.13}
         strokeWidth={5 * scale}
         strokeLinecap="round"
@@ -674,7 +676,7 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
         <path
           key={`cast-${i}`}
           d={`M ${through([project(to, 0, 0), project(to, V, 0), project(to + 9, V + 3, 0), project(to + 9, 3, 0)])} Z`}
-          fill="#000"
+          fill={SHADOW}
           fillOpacity={0.1}
         />,
       );
@@ -696,7 +698,7 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
         d={`M ${through(tailArc)}`}
         transform="translate(1.2 2.4)"
         fill="none"
-        stroke="#000"
+        stroke={SHADOW}
         strokeOpacity={0.13}
         strokeWidth={4}
         strokeLinecap="round"

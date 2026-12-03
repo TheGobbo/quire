@@ -115,6 +115,11 @@ export interface QDialogProps {
   wide?: boolean;
   size?: QDialogSize;
   testId?: string;
+  /**
+   * Marks a confirmation: it asks before a destructive or replacing action. Window file drops
+   * return early while one is open (`data-q-confirm`), so a dropped book never acts behind it.
+   */
+  confirm?: boolean;
   /** A render function gets `requestClose` so footer Close/Cancel buttons share every exit's rules. */
   footer?: React.ReactNode | ((actions: QDialogActions) => React.ReactNode);
   dirtyGuard?: QDialogDirtyGuard;
@@ -130,6 +135,7 @@ export function QDialog({
   wide = false,
   size,
   testId,
+  confirm = false,
   footer,
   dirtyGuard,
   children,
@@ -258,6 +264,7 @@ export function QDialog({
         ref={setContent}
         data-testid={testId}
         data-q-slot="dialog"
+        data-q-confirm={confirm ? 'true' : undefined}
         className={`${styles.dialogContent} ${sizeClass}`}
       >
         <div className={styles.dialogHeader}>
@@ -290,6 +297,7 @@ export function QDialog({
                 role="alert"
                 className={styles.dialogDirtyGuard}
                 data-testid="dialog-dirty-guard"
+                data-q-confirm="true"
               >
                 <span className={styles.dialogDirtyGuardText}>{dirtyGuard.message}</span>
                 <span className={styles.dialogDirtyGuardActions}>
@@ -332,9 +340,23 @@ export function QLightbox({
   children,
 }: QLightboxProps) {
   return (
-    <Dialog open={open} onOpenChange={(next) => onOpenChange(next)}>
+    <Dialog
+      open={open}
+      persistentElements={PERSISTENT_OVERLAY_SELECTORS}
+      onOpenChange={(next, details) => {
+        if (!next && details.reason === 'outside-press' && isEventInPersistentOverlay(details.event)) {
+          details.cancel();
+          return;
+        }
+        onOpenChange(next);
+      }}
+    >
       <DialogBackdrop className={styles.lightboxBackdrop} />
-      <DialogContent data-testid={testId} className={styles.lightboxContent}>
+      <DialogContent
+        data-testid={testId}
+        data-q-slot="lightbox"
+        className={styles.lightboxContent}
+      >
         <div className={styles.lightboxBar}>
           <DialogTitle className={styles.lightboxTitle}>{title}</DialogTitle>
           {toolbar}
@@ -356,6 +378,37 @@ export function QLightbox({
       </DialogContent>
     </Dialog>
   );
+}
+
+const MODAL_DIALOG_QUERY = '[role="dialog"], [role="alertdialog"]';
+
+/**
+ * Key presses that began while a modal dialog was open. A dialog's own Escape handler unmounts it
+ * before a later window listener runs for the same press, so the DOM alone would tell that
+ * listener no dialog is open.
+ */
+const modalOpenAtKeydown = new WeakSet<KeyboardEvent>();
+
+if (typeof window !== 'undefined') {
+  // Window capture runs before every other listener for the press. This module loads before any
+  // component mounts, so the listener also precedes the capture listeners components add.
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (document.querySelector(MODAL_DIALOG_QUERY) !== null) modalOpenAtKeydown.add(event);
+    },
+    true,
+  );
+}
+
+/**
+ * True while a modal dialog is open. Window-level `keydown` listeners return early on it, so a
+ * shortcut never acts on the shell behind the dialog. A `keydown` listener passes its event: the
+ * press that closes a dialog still counts as made in that dialog.
+ */
+export function modalDialogOpen(event?: KeyboardEvent): boolean {
+  if (event !== undefined && modalOpenAtKeydown.has(event)) return true;
+  return document.querySelector(MODAL_DIALOG_QUERY) !== null;
 }
 
 /**

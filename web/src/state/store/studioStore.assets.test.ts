@@ -1,0 +1,436 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { ChapterView, VolumeSettingsView } from '@/client/types';
+import { createStudioStore } from './createStudioStore';
+import {
+  BASE_SIGNATURE_PLAN,
+  makeTestImageDiagnostic,
+  makeTestVolumeSettings,
+} from './testFixtures';
+import { createMockClient, makeEpubReport, makeFile } from './testHarness';
+
+describe('createStudioStore (assets, fonts & images)', () => {
+  it('refreshes artwork DPI after a craft asset changes and drops a compile the core invalidated', async () => {
+    const lowTitle = makeTestImageDiagnostic({
+      role: 'title_page',
+      asset_id: 'page-lowres',
+      placement: 'full_page_plate',
+      severity: 'critical',
+      effective_dpi: 16.5,
+    });
+    let settings: VolumeSettingsView = makeTestVolumeSettings();
+    const mockClient = createMockClient({
+      getVolumeSettings: vi.fn(async () => settings),
+      removeLocalAsset: vi.fn(async () => true),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    const compiledDiagnostics = {
+      total_pages: 8,
+      blank_verso_pages: [],
+      estimated_spine_mm: 1.2,
+      signature_plan: BASE_SIGNATURE_PLAN,
+      chapters: [],
+      short_trailing_pages: [],
+      widows_and_orphans: [],
+      image_warnings: [],
+      warnings: [],
+      structured_warnings: [],
+    };
+
+    // First upload of a new asset ID reports Registered (not Replaced), and invalidates the compile.
+    store.setState({ diagnostics: compiledDiagnostics, compileState: 'ready' });
+    settings = { ...makeTestVolumeSettings(), artwork_diagnostics: [lowTitle] };
+    expect(
+      await store.getState().registerCraftAsset('pages', 'page-lowres', makeFile('p.png', [1])),
+    ).toBe(true);
+    expect(store.getState().volumeSettings?.artwork_diagnostics).toEqual([lowTitle]);
+    expect(store.getState().diagnostics).toBeNull();
+    expect(store.getState().compileState).toBe('idle');
+    expect(store.getState().toasts.at(-1)?.message).toContain('Registered');
+
+    // Failed registerCraftAsset and configureImage return false instead of swallowing errors.
+    vi.mocked(mockClient.registerCraftAsset).mockRejectedValueOnce(new Error('invalid PNG'));
+    expect(
+      await store.getState().registerCraftAsset('pages', 'page-bad', makeFile('bad.png', [0])),
+    ).toBe(false);
+    expect(await store.getState().configureImage('fig-1', { width_percent: 80 })).toBe(true);
+    vi.mocked(mockClient.configureImage).mockRejectedValueOnce(new Error('image not found'));
+    expect(await store.getState().configureImage('missing', { width_percent: 80 })).toBe(false);
+
+    // Re-uploading an already-registered asset ID reports Replaced.
+    store.setState({
+      localAssets: {
+        fonts: [],
+        loaded_font_families: [],
+        initials: [],
+        ornaments: [],
+        pages: ['page-lowres'],
+      },
+    });
+    await store.getState().registerCraftAsset('pages', 'page-lowres', makeFile('p2.png', [2]));
+    expect(store.getState().toasts.at(-1)?.message).toContain('Replaced');
+
+    // Before a compile, export preflight counts the artwork warning.
+    store.getState().requestExportPdf('reading');
+    expect(store.getState().exportPreflight).toEqual({ kind: 'reading' });
+    store.setState({ exportPreflight: null });
+
+    // A compile the core kept stays in place.
+    store.setState({ diagnostics: compiledDiagnostics, compileState: 'ready' });
+    settings = { ...makeTestVolumeSettings(), compiled_signature_plan: BASE_SIGNATURE_PLAN };
+    await store.getState().removeLocalAsset('pages', 'page-lowres');
+    expect(store.getState().volumeSettings?.artwork_diagnostics).toBeUndefined();
+    expect(store.getState().diagnostics).toBe(compiledDiagnostics);
+    expect(store.getState().compileState).toBe('ready');
+
+    handle.dispose();
+  });
+
+  it('registers ZIP font bundles, returns conflicts without error toasts, and summarizes replaced families', async () => {
+    const installedFonts: string[] = [];
+    const loadedFamilies = ['Liberation Serif'];
+    const tSpy = vi.fn((key: string, params?: Record<string, string | number>) =>
+      params ? `${key}:${JSON.stringify(params)}` : key,
+    );
+    const tpSpy = vi.fn(
+      (baseKey: string, count: number, params?: Record<string, string | number>) =>
+        `${baseKey}[${count}]:${JSON.stringify(params ?? {})}`,
+    );
+
+    const mockClient = createMockClient({
+      listLocalAssets: vi.fn(async () => ({
+        fonts: [...installedFonts],
+        initials: [],
+        ornaments: [],
+        pages: [],
+        loaded_font_families: [...loadedFamilies],
+      })),
+      registerUserFont: vi.fn(async (_filename: string, _bytes: Uint8Array, overwrite = true) => {
+        const extracted = ['EBGaramond-Regular.ttf', 'EBGaramond-Italic.ttf'];
+        if (!overwrite && installedFonts.some((f) => extracted.includes(f))) {
+          throw new Error(
+            'fonts (EBGaramond-Regular.ttf, EBGaramond-Italic.ttf) already exist in local library; pass overwrite: true or remove them first',
+          );
+        }
+        for (const name of extracted) {
+          if (!installedFonts.includes(name)) installedFonts.push(name);
+        }
+        if (!loadedFamilies.includes('EB Garamond')) loadedFamilies.push('EB Garamond');
+        return {
+          families: [...loadedFamilies],
+          filenames: extracted,
+          skippedVariableCount: 1,
+        };
+      }),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+      i18n: { t: tSpy as never, tp: tpSpy },
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // Initial ZIP upload registers all extracted fonts and summarizes the newly added family.
+    const zipFile = makeFile('EB_Garamond.zip', [0x50, 0x4b, 0x03, 0x04]);
+    const added = await store.getState().registerUserFont(zipFile, false);
+    expect(added).toEqual({
+      status: 'ok',
+      result: {
+        families: ['Liberation Serif', 'EB Garamond'],
+        filenames: ['EBGaramond-Regular.ttf', 'EBGaramond-Italic.ttf'],
+        skippedVariableCount: 1,
+      },
+    });
+    expect(tpSpy).toHaveBeenLastCalledWith('toast.fontsAdded', 2, {
+      count: 2,
+      families: 'EB Garamond',
+    });
+    expect(store.getState().localAssets?.fonts).toEqual([
+      'EBGaramond-Regular.ttf',
+      'EBGaramond-Italic.ttf',
+    ]);
+
+    // Re-uploading without overwrite returns a conflict cleanly without logging a problem or danger toast.
+    const toastsBefore = store.getState().toasts.length;
+    const conflict = await store.getState().registerUserFont(zipFile, false);
+    expect(conflict?.status).toBe('conflict');
+    expect(store.getState().lastError).toBeNull();
+    expect(store.getState().problemLog).toEqual([]);
+    expect(store.getState().toasts.length).toBe(toastsBefore);
+
+    // Re-uploading with overwrite succeeds and still names the matching family in the replace toast.
+    const replaced = await store.getState().registerUserFont(zipFile, true);
+    expect(replaced?.status).toBe('ok');
+    expect(tpSpy).toHaveBeenLastCalledWith('toast.fontsReplaced', 2, {
+      count: 2,
+      families: 'EB Garamond',
+    });
+
+    // Non-conflict errors still flow through reportProblem.
+    vi.mocked(mockClient.registerUserFont).mockRejectedValueOnce(
+      new Error('No valid TTF/OTF/TTC font faces found in ZIP archive'),
+    );
+    const failed = await store.getState().registerUserFont(makeFile('empty.zip', [0x50, 0x4b]), false);
+    expect(failed).toBeNull();
+    expect(store.getState().lastError).toBe('No valid TTF/OTF/TTC font faces found in ZIP archive');
+    expect(store.getState().problemLog.length).toBe(1);
+
+    handle.dispose();
+  });
+
+  it('replaceBookAsset updates images, bumps assetVersion across replace/undo/redo, and downloads single or ZIP', async () => {
+    const lowImg = makeTestImageDiagnostic({
+      asset_id: 'OEBPS/images/fig-1.jpeg',
+      mime: 'image/jpeg',
+      width_px: 80,
+      height_px: 60,
+      effective_dpi: 60,
+      severity: 'critical',
+      used_in_node_ids: [2],
+    });
+    const highImg = makeTestImageDiagnostic({
+      asset_id: 'OEBPS/images/fig-1.jpeg',
+      mime: 'image/png',
+      width_px: 1200,
+      height_px: 900,
+      effective_dpi: 300,
+      severity: 'ok',
+      used_in_node_ids: [2],
+    });
+    let currentImg = lowImg;
+    const triggerDownload = vi.fn();
+    const mockClient = createMockClient({
+      inspectImages: vi.fn(async () => [currentImg]),
+      replaceBookAsset: vi.fn(async () => {
+        currentImg = highImg;
+        return highImg;
+      }),
+      getAssetBytes: vi.fn(async () => ({
+        mime: currentImg.mime,
+        bytes: new Uint8Array([137, 80, 78, 71]),
+      })),
+      exportBookAssetsZip: vi.fn(async () => new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1])),
+      undo: vi.fn(async () => ({
+        reverted_action: 'replace_book_asset',
+        remaining_undo_depth: 0,
+        redo_depth: 1,
+      })),
+      redo: vi.fn(async () => ({
+        reapplied_action: 'replace_book_asset',
+        undo_depth: 1,
+        remaining_redo_depth: 0,
+      })),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload,
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().compileActiveVolume();
+    expect(store.getState().compileState).toBe('ready');
+
+    store.getState().setImagesModalOpen(true, 'OEBPS/images/fig-1.jpeg');
+    const verBefore = store.getState().assetVersion;
+    const previewCallsBefore = vi.mocked(mockClient.previewChapterSvg).mock.calls.length;
+
+    const replacementFile = new File([new Uint8Array([137, 80, 78, 71])], 'upscaled.png', {
+      type: 'image/png',
+    });
+    await store.getState().replaceBookAsset('OEBPS/images/fig-1.jpeg', replacementFile);
+
+    expect(mockClient.replaceBookAsset).toHaveBeenCalledWith(
+      'OEBPS/images/fig-1.jpeg',
+      'upscaled.png',
+      new Uint8Array([137, 80, 78, 71]),
+      'image/png',
+    );
+    expect(store.getState().assetVersion).toBe(verBefore + 1);
+    expect(store.getState().images[0].severity).toBe('ok');
+    expect(store.getState().images[0].mime).toBe('image/png');
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+    expect(store.getState().compileState).toBe('idle');
+    // Preview refresh is deferred while the modal stays open.
+    expect(vi.mocked(mockClient.previewChapterSvg).mock.calls.length).toBe(previewCallsBefore);
+
+    // Download single illustration uses canonical MIME extension (.png after replacement).
+    await store.getState().downloadBookAsset('OEBPS/images/fig-1.jpeg');
+    expect(triggerDownload).toHaveBeenLastCalledWith(
+      new Uint8Array([137, 80, 78, 71]),
+      'fig-1.png',
+      'image/png',
+    );
+
+    // Download all illustrations bundles into <slug>-illustrations.zip.
+    await store.getState().downloadAllBookAssetsZip();
+    expect(triggerDownload).toHaveBeenLastCalledWith(
+      new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1]),
+      'bindery-test-book-illustrations.zip',
+      'application/zip',
+    );
+
+    // Closing the modal flushes the deferred quick preview on a microtask.
+    store.getState().setImagesModalOpen(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(vi.mocked(mockClient.previewChapterSvg).mock.calls.length).toBe(previewCallsBefore + 1);
+
+    // Undo and Redo each bump assetVersion so mounted blob URLs refresh immediately.
+    const verBeforeUndo = store.getState().assetVersion;
+    currentImg = lowImg;
+    await store.getState().undo();
+    expect(store.getState().assetVersion).toBe(verBeforeUndo + 1);
+    expect(store.getState().images[0].severity).toBe('critical');
+    expect(store.getState().lastToast).toBe('Undid illustration replacement');
+
+    currentImg = highImg;
+    await store.getState().redo();
+    expect(store.getState().assetVersion).toBe(verBeforeUndo + 2);
+    expect(store.getState().images[0].severity).toBe('ok');
+    expect(store.getState().lastToast).toBe('Redid illustration replacement');
+
+    // Non-image undo does not unnecessarily bump assetVersion and refetch every thumbnail.
+    vi.mocked(mockClient.undo).mockResolvedValueOnce({
+      reverted_action: 'edit_block',
+      remaining_undo_depth: 0,
+      redo_depth: 1,
+    });
+    const verBeforeTextUndo = store.getState().assetVersion;
+    await store.getState().undo();
+    expect(store.getState().assetVersion).toBe(verBeforeTextUndo);
+    expect(store.getState().lastToast).toBe('Undid text edit');
+
+    handle.dispose();
+  });
+
+  it('showImageInView navigates to image blocks past offset 80 in Text view and switches volume in Spread view', async () => {
+    const multiVolReport = makeEpubReport({
+      volumes: [
+        {
+          volume_id: 1,
+          title: 'Book 1',
+          chapter_count: 1,
+          node_count: 1,
+          word_count: 1000,
+          estimated_pages: 4,
+          estimated_spine_mm: 0.6,
+          literary_containers: [],
+          estimated_signature_plan: BASE_SIGNATURE_PLAN,
+          first_node: 1,
+          last_node: 1,
+          node_ids: [1],
+        },
+        {
+          volume_id: 2,
+          title: 'Book 2',
+          chapter_count: 1,
+          node_count: 1,
+          word_count: 1000,
+          estimated_pages: 4,
+          estimated_spine_mm: 0.6,
+          literary_containers: [],
+          estimated_signature_plan: BASE_SIGNATURE_PLAN,
+          first_node: 2,
+          last_node: 2,
+          node_ids: [2],
+        },
+      ],
+    });
+    const imgInVol2 = makeTestImageDiagnostic({
+      asset_id: 'OEBPS/images/late-fig.png',
+      used_in_node_ids: [2],
+    });
+    const readChapter = vi.fn(async (nodeId: number, offset = 0, limit = 80): Promise<ChapterView> => {
+      if (nodeId === 2) {
+        const total = 95;
+        const end = Math.min(total, offset + limit);
+        const blocks = [];
+        for (let i = offset; i < end; i += 1) {
+          if (i === 85) {
+            blocks.push({
+              index: i,
+              kind: 'image',
+              text: '[image]',
+              asset_id: 'OEBPS/images/late-fig.png',
+            });
+          } else {
+            blocks.push({ index: i, kind: 'paragraph', text: `Paragraph ${i}` });
+          }
+        }
+        return {
+          node_id: 2,
+          kind: 'chapter',
+          title: 'Chapter 2',
+          word_count: 1000,
+          total_blocks: total,
+          blocks,
+        };
+      }
+      return {
+        node_id: nodeId,
+        kind: 'chapter',
+        title: `Chapter ${nodeId}`,
+        word_count: 500,
+        total_blocks: 1,
+        blocks: [{ index: 0, kind: 'paragraph', text: 'Opening.' }],
+      };
+    });
+
+    const mockClient = createMockClient({
+      importEpub: vi.fn(async () => multiVolReport),
+      inspectStructure: vi.fn(async () => multiVolReport),
+      inspectImages: vi.fn(async () => [imgInVol2]),
+      readChapter,
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // Show in Text switches to Volume 2, scans past the first 80-block page, and focuses block 85.
+    store.getState().setImagesModalOpen(true, 'OEBPS/images/late-fig.png');
+    await store.getState().showImageInView('OEBPS/images/late-fig.png', 'edit');
+    expect(store.getState().imagesModalOpen).toBe(false);
+    expect(store.getState().activeVolumeId).toBe(2);
+    expect(store.getState().canvasView).toBe('edit');
+    expect(store.getState().selectedNodeId).toBe(2);
+    expect(store.getState().activeChapter?.blocks.length).toBe(95);
+    expect(store.getState().focusedBlock).toMatchObject({
+      nodeId: 2,
+      blockIndex: 85,
+      scrolled: false,
+    });
+
+    // Show in Spread also switches back from Volume 1 to Volume 2 where node 2 lives.
+    await store.getState().selectVolume(1);
+    expect(store.getState().activeVolumeId).toBe(1);
+    store.getState().setImagesModalOpen(true, 'OEBPS/images/late-fig.png');
+    await store.getState().showImageInView('OEBPS/images/late-fig.png', 'spread');
+    expect(store.getState().imagesModalOpen).toBe(false);
+    expect(store.getState().activeVolumeId).toBe(2);
+    expect(store.getState().canvasView).toBe('spread');
+    expect(store.getState().selectedNodeId).toBe(2);
+
+    handle.dispose();
+  });
+});

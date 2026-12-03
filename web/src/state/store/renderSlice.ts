@@ -12,6 +12,18 @@ import type {
   StudioRuntime,
 } from './types';
 
+function resolveCompiledSpineMm(
+  compiledSpineMm: number | null | undefined,
+  diagnosticsSpineMm: number | undefined,
+  paddedPages: number,
+  caliperMm: number,
+): number {
+  if (compiledSpineMm != null) return compiledSpineMm;
+  if (diagnosticsSpineMm !== undefined) return diagnosticsSpineMm;
+  // mirrors crates/quire-core/src/structure.rs:estimate_spine_thickness_mm
+  return Math.round(Math.ceil(paddedPages / 2) * caliperMm * 10) / 10;
+}
+
 export type RenderSliceActions = Pick<
   StudioActions,
   | 'loadPreviewWindow'
@@ -145,8 +157,12 @@ export function createRenderSlice(
                 ? {
                     ...s.diagnostics,
                     signature_plan: imposed.plan,
-                    estimated_spine_mm:
-                      Math.round((imposed.plan.padded_pages / 2) * caliperMm * 10) / 10,
+                    estimated_spine_mm: resolveCompiledSpineMm(
+                      s.volumeSettings?.compiled_spine_mm,
+                      s.diagnostics.estimated_spine_mm,
+                      imposed.plan.padded_pages,
+                      caliperMm,
+                    ),
                   }
                 : s.diagnostics,
             compileState: 'ready',
@@ -315,12 +331,12 @@ export function createRenderSlice(
                 ? {
                     ...s.diagnostics,
                     signature_plan: imposed.plan,
-                    estimated_spine_mm:
-                      Math.round(
-                        (imposed.plan.padded_pages / 2) *
-                          (settings?.paper_caliper_mm ?? 0.105) *
-                          10,
-                      ) / 10,
+                    estimated_spine_mm: resolveCompiledSpineMm(
+                      s.volumeSettings?.compiled_spine_mm,
+                      s.diagnostics.estimated_spine_mm,
+                      imposed.plan.padded_pages,
+                      settings?.paper_caliper_mm ?? 0.105,
+                    ),
                   }
                 : s.diagnostics,
             compileState: 'ready',
@@ -448,7 +464,25 @@ export function createRenderSlice(
       const gen = get().projectGen;
       const volId = get().activeVolumeId;
       // Compiled bytes in state are cleared on every settings change, so non-null bytes are current.
+      // In low_memory mode, compiledPdfBytes is dropped while viewing sheets even though the
+      // engine still holds the compiled PDF; fetch it directly before falling back to a recompile.
       let bytes = get().compiledPdfBytes;
+      if (!bytes && get().diagnostics) {
+        const client = get().client;
+        if (client?.getCompiledPdf) {
+          try {
+            const fetched = await client.getCompiledPdf(volId);
+            if (!h.isStillActive(gen, volId)) return;
+            bytes = fetched;
+            if (get().memoryProfile !== 'low_memory') {
+              set({ compiledPdfBytes: fetched });
+            }
+          } catch {
+            // Engine cache may have been evicted; fall back to a fresh compile below.
+            if (!h.isStillActive(gen, volId)) return;
+          }
+        }
+      }
       if (!bytes) {
         set({ compileState: 'compiling' });
         const compiled = await h.runAction(

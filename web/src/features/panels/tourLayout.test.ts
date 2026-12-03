@@ -76,6 +76,400 @@ describe('tourLayout', () => {
     expect(layout.card.left + 344).toBeLessThanOrEqual(blockCard.left - TOUR_GAP);
   });
 
+  describe('keep-clear regions', () => {
+    const CARD_H = 236;
+    const RIBBON_BOTTOM = 128;
+    const STATUS_TOP = 740;
+    const PANE_W = 260;
+    const HANDLE_W = 4;
+    const COLUMN_MAX = 760;
+    /** Shared area of two boxes, in square pixels. */
+    const overlap = (card: RectLike, r: RectLike) =>
+      Math.max(0, Math.min(card.right, r.right) - Math.max(card.left, r.left)) *
+      Math.max(0, Math.min(card.bottom, r.bottom) - Math.max(card.top, r.top));
+
+    /** The docked navigation pane and the centered manuscript column at a desktop width. */
+    function shell(vp: ViewportSize, paneOpen = true) {
+      const canvasLeft = paneOpen ? PANE_W + HANDLE_W : 0;
+      const columnW = Math.min(COLUMN_MAX, vp.width - canvasLeft - 24);
+      const columnLeft = canvasLeft + (vp.width - canvasLeft - columnW) / 2;
+      const column = rect(columnLeft, RIBBON_BOTTOM + 16, columnW, STATUS_TOP - RIBBON_BOTTOM - 16);
+      const pane = rect(0, RIBBON_BOTTOM, PANE_W, STATUS_TOP - RIBBON_BOTTOM);
+      return {
+        column,
+        keepClear: paneOpen ? [pane, column] : [column],
+        block: rect(column.left + 11, 220, column.width - 22, 180),
+        saveBtn: rect(column.right - 190, 372, 64, 24),
+        smartBtn: rect(96, 52, 88, 64),
+      };
+    }
+
+    for (const vp of [
+      { width: 1366, height: 768 },
+      { width: 1024, height: 768 },
+    ]) {
+      for (const paneOpen of [true, false]) {
+        const where = `${vp.width}x${vp.height}, pane ${paneOpen ? 'open' : 'closed'}`;
+
+        it(`turns into the banner instead of covering the pane or the manuscript at ${where}`, () => {
+          const s = shell(vp, paneOpen);
+          for (const target of [s.block, s.saveBtn, s.smartBtn]) {
+            const free = computeLayout(target, TOUR_CARD_WIDTH, CARD_H, null, null, vp, RIBBON_BOTTOM);
+            expect(free.placement).not.toBe('banner');
+            const layout = computeLayout(
+              target,
+              TOUR_CARD_WIDTH,
+              CARD_H,
+              null,
+              null,
+              vp,
+              RIBBON_BOTTOM,
+              s.keepClear,
+            );
+            expect(layout.placement).toBe('banner');
+            expect(layout.card).toEqual({ top: 0, left: 0 });
+            expect(layout.docked).toBe(false);
+            expect(layout.ring).toEqual(free.ring);
+          }
+        });
+
+        it(`holds the banner after it pushes the shell down at ${where}`, () => {
+          const s = shell(vp, paneOpen);
+          const push = 52;
+          const down = (r: RectLike) => rect(r.left, r.top + push, r.width, r.height - push);
+          const moved = (r: RectLike) => rect(r.left, r.top + push, r.width, r.height);
+          for (const target of [s.block, s.saveBtn, s.smartBtn]) {
+            const layout = computeLayout(
+              moved(target),
+              TOUR_CARD_WIDTH,
+              CARD_H,
+              null,
+              null,
+              vp,
+              RIBBON_BOTTOM + push,
+              s.keepClear.map(down),
+            );
+            expect(layout.placement).toBe('banner');
+          }
+        });
+      }
+    }
+
+    // Steps 2, 5, 7, 8, 9 and 10 ring a control in the top bar, the ribbon, or the status bar
+    // (see tourSteps.test.ts) while the user works in the pane or the manuscript.
+    const stepTargets = (vp: ViewportSize, inspectorTop: number): Array<[string, RectLike]> => [
+      ['step 2, Smart Typography', rect(96, 52, 88, 64)],
+      ['step 5, Images', rect(300, 52, 72, 64)],
+      ['step 5, Edit tab', rect(280, 6, 56, 30)],
+      ['step 7, Text view', rect(vp.width - 420, 6, 64, 28)],
+      ['step 8, Craft Inspector toggle', rect(vp.width - 160, STATUS_TOP + 4, 140, 20)],
+      ['step 8, Craft Inspector close', rect(vp.width - 40, inspectorTop + 6, 24, 24)],
+      ['step 9, Save', rect(96, 52, 88, 64)],
+      ['step 9, File tab', rect(224, 6, 48, 30)],
+      ['step 10, Quick Find', rect(vp.width - 230, 6, 90, 28)],
+    ];
+
+    for (const vp of [
+      { width: 1366, height: 768 },
+      { width: 1024, height: 768 },
+    ]) {
+      for (const view of ['text', 'spread'] as const) {
+        for (const inspectorOpen of [false, true]) {
+          const where = `${vp.width}x${vp.height}, ${view} view, inspector ${inspectorOpen ? 'open' : 'closed'}`;
+
+          it(`covers no pane or manuscript control and no ribbon on steps 2, 5, 7, 8, 9, 10 at ${where}`, () => {
+            // An open Craft Inspector takes the lower part of the shell from the pane and the canvas.
+            const shellBottom = inspectorOpen ? 480 : STATUS_TOP;
+            const s = shell(vp);
+            const pane = rect(0, RIBBON_BOTTOM, PANE_W, shellBottom - RIBBON_BOTTOM);
+            const column = rect(s.column.left, s.column.top, s.column.width, shellBottom - s.column.top);
+            const paneControls = [
+              rect(8, RIBBON_BOTTOM + 8, 120, 28), // left-tab-literary
+              rect(132, RIBBON_BOTTOM + 8, 120, 28), // left-tab-physical
+              rect(228, 300, 24, 24), // toggle-exclude-*
+              rect(228, shellBottom - 40, 24, 24),
+            ];
+            const textControls = [
+              rect(column.right - 150, column.top + 8, 140, 28), // btn-toggle-markup-mode
+              rect(column.right - 110, 232, 28, 24), // edit-block-*
+              rect(column.right - 76, 232, 28, 24), // keep-with-next-*
+              rect(column.right - 42, 232, 28, 24), // delete-block-*
+              rect(column.left + 20, shellBottom - 60, 120, 28), // open-image-block-*
+            ];
+            const keepClear = view === 'text' ? [pane, column] : [pane];
+            const guarded = [
+              rect(0, 0, vp.width, RIBBON_BOTTOM),
+              ...paneControls,
+              ...(view === 'text' ? textControls : []),
+            ];
+
+            for (const [name, target] of stepTargets(vp, shellBottom)) {
+              const layout = computeLayout(
+                target,
+                TOUR_CARD_WIDTH,
+                CARD_H,
+                null,
+                null,
+                vp,
+                RIBBON_BOTTOM,
+                keepClear,
+              );
+              // The banner pushes the whole shell down and sits above it.
+              if (layout.placement === 'banner') continue;
+              const card = rect(layout.card.left, layout.card.top, TOUR_CARD_WIDTH, CARD_H);
+              const covered = guarded.filter(
+                (r) =>
+                  card.left < r.right && card.right > r.left && card.top < r.bottom && card.bottom > r.top,
+              );
+              expect(covered, `${name} at ${where}`).toEqual([]);
+            }
+          });
+        }
+      }
+    }
+
+    describe('canvas pill under a status bar step', () => {
+      const vp = { width: 1024, height: 768 };
+      const CARD = 224;
+      const pane = rect(0, RIBBON_BOTTOM, PANE_W, STATUS_TOP - RIBBON_BOTTOM);
+      const ribbon = rect(0, 0, vp.width, RIBBON_BOTTOM);
+      // The pill is centered in the canvas, 10px above the status bar.
+      const pill = rect(434, STATUS_TOP - 42, 420, 32);
+      const toggle = rect(vp.width - 160, STATUS_TOP + 3, 140, 20);
+
+      it('sits above the pill on Step 8 at 1024x768 and covers no pill, pane or ribbon area', () => {
+        const free = computeLayout(toggle, TOUR_CARD_WIDTH, CARD, null, null, vp, RIBBON_BOTTOM, [pane]);
+        expect(free.placement).toBe('above');
+        expect(overlap(rect(free.card.left, free.card.top, TOUR_CARD_WIDTH, CARD), pill)).toBeGreaterThan(0);
+
+        const layout = computeLayout(
+          toggle,
+          TOUR_CARD_WIDTH,
+          CARD,
+          null,
+          null,
+          vp,
+          RIBBON_BOTTOM,
+          [pane, pill],
+        );
+        expect(layout.placement).toBe('above');
+        expect(layout.ring).toEqual(free.ring);
+        expect(layout.arrow).toBe(free.arrow);
+        expect(layout.card.left).toBe(free.card.left);
+        expect(layout.card.top).toBe(pill.top - TOUR_GAP - CARD);
+        const card = rect(layout.card.left, layout.card.top, TOUR_CARD_WIDTH, CARD);
+        for (const region of [pill, pane, ribbon]) expect(overlap(card, region)).toBe(0);
+      });
+
+      it('becomes the banner when no room is left between the ribbon and the pill', () => {
+        const tall = pill.top - TOUR_GAP - RIBBON_BOTTOM - TOUR_GAP + 1;
+        const layout = computeLayout(
+          toggle,
+          TOUR_CARD_WIDTH,
+          tall,
+          null,
+          null,
+          vp,
+          RIBBON_BOTTOM,
+          [pane, pill],
+        );
+        expect(layout.placement).toBe('banner');
+        // The banner lowers the ribbon and leaves the pill and the status bar in place.
+        const pushed = computeLayout(
+          toggle,
+          TOUR_CARD_WIDTH,
+          tall,
+          null,
+          null,
+          vp,
+          RIBBON_BOTTOM + 52,
+          [rect(pane.left, pane.top + 52, pane.width, pane.height - 52), pill],
+        );
+        expect(pushed.placement).toBe('banner');
+      });
+
+      it('lifts a corner card with no target above the pill', () => {
+        const free = computeLayout(null, TOUR_CARD_WIDTH, CARD, null, null, vp, RIBBON_BOTTOM, [pane]);
+        expect(free.placement).toBe('corner');
+        expect(overlap(rect(free.card.left, free.card.top, TOUR_CARD_WIDTH, CARD), pill)).toBeGreaterThan(0);
+        const layout = computeLayout(null, TOUR_CARD_WIDTH, CARD, null, null, vp, RIBBON_BOTTOM, [
+          pane,
+          pill,
+        ]);
+        expect(layout.placement).toBe('corner');
+        expect(layout.card).toEqual({ top: pill.top - TOUR_GAP - CARD, left: free.card.left });
+      });
+
+      it('leaves a card that already clears the pill where it is', () => {
+        const narrowPill = rect(434, STATUS_TOP - 42, 200, 32);
+        const layout = computeLayout(
+          toggle,
+          TOUR_CARD_WIDTH,
+          CARD,
+          null,
+          null,
+          vp,
+          RIBBON_BOTTOM,
+          [pane, narrowPill],
+        );
+        expect(layout.card.top).toBe(toggle.top - TOUR_GAP - CARD);
+      });
+    });
+
+    describe('Impose button of an un-imposed Sheets view under Step 8', () => {
+      const CARD = 224;
+      // Boxes measured in the Studio with the tutorial book on Step 8, Sheets view, not imposed.
+      // The Impose button is centered in the canvas and the Craft Inspector toggle ends the
+      // status bar, so the card above the toggle reaches the button once the canvas narrows.
+      const shells = [
+        {
+          vp: { width: 1366, height: 768 },
+          ribbonBottom: 126,
+          pane: rect(0, 127, 260, 615),
+          imposeBtn: rect(738, 501, 152, 34),
+          toggle: rect(1236, 743, 124, 26),
+          floats: true,
+        },
+        {
+          vp: { width: 1024, height: 768 },
+          ribbonBottom: 126,
+          pane: rect(0, 127, 260, 615),
+          imposeBtn: rect(567, 501, 152, 34),
+          toggle: rect(894, 743, 124, 26),
+          floats: false,
+        },
+        {
+          vp: { width: 900, height: 700 },
+          ribbonBottom: 157,
+          pane: rect(0, 158, 260, 516),
+          imposeBtn: rect(505, 483, 152, 34),
+          toggle: rect(770, 675, 124, 26),
+          floats: false,
+        },
+        {
+          vp: { width: 760, height: 700 },
+          ribbonBottom: 157,
+          pane: rect(0, 158, 260, 516),
+          imposeBtn: rect(435, 483, 152, 34),
+          toggle: rect(630, 675, 124, 26),
+          floats: false,
+        },
+      ];
+
+      for (const { vp, ribbonBottom, pane, imposeBtn, toggle, floats } of shells) {
+        const where = `${vp.width}x${vp.height}`;
+        const ribbon = rect(0, 0, vp.width, ribbonBottom);
+        const place = (cardH: number, keepClear: RectLike[]) =>
+          computeLayout(toggle, TOUR_CARD_WIDTH, cardH, null, null, vp, ribbonBottom, keepClear);
+
+        it(`covers no Impose button, pane or ribbon area at ${where}`, () => {
+          const free = place(CARD, [pane]);
+          expect(free.placement).toBe('above');
+          const freeCard = rect(free.card.left, free.card.top, TOUR_CARD_WIDTH, CARD);
+          // Without the button in the list the card covers it at every width but the widest.
+          if (floats) expect(overlap(freeCard, imposeBtn)).toBe(0);
+          else expect(overlap(freeCard, imposeBtn)).toBeGreaterThan(0);
+
+          const layout = place(CARD, [pane, imposeBtn]);
+          expect(layout.placement).toBe('above');
+          expect(layout.ring).toEqual(free.ring);
+          expect(layout.arrow).toBe(free.arrow);
+          expect(layout.card.left).toBe(free.card.left);
+          expect(layout.card.top).toBe(floats ? free.card.top : imposeBtn.top - TOUR_GAP - CARD);
+          const card = rect(layout.card.left, layout.card.top, TOUR_CARD_WIDTH, CARD);
+          for (const region of [imposeBtn, pane, ribbon]) expect(overlap(card, region)).toBe(0);
+          expect(card.top).toBeGreaterThanOrEqual(ribbonBottom + TOUR_GAP);
+          expect(card.right).toBeLessThanOrEqual(vp.width - TOUR_MARGIN);
+        });
+
+        it(`is the banner or clear of the Impose button, pane and ribbon at any card height at ${where}`, () => {
+          for (let cardH = 120; cardH <= 480; cardH += 12) {
+            const layout = place(cardH, [pane, imposeBtn]);
+            if (layout.placement === 'banner') {
+              expect(layout.card).toEqual({ top: 0, left: 0 });
+              continue;
+            }
+            const card = rect(layout.card.left, layout.card.top, TOUR_CARD_WIDTH, cardH);
+            for (const region of [imposeBtn, pane, ribbon]) {
+              expect(overlap(card, region), `card height ${cardH}`).toBe(0);
+            }
+          }
+        });
+
+        if (floats) continue;
+
+        it(`becomes the banner when no room is left between the ribbon and the Impose button at ${where}`, () => {
+          const tall = imposeBtn.top - TOUR_GAP - ribbonBottom - TOUR_GAP + 1;
+          expect(place(tall - 1, [pane, imposeBtn]).placement).toBe('above');
+          expect(place(tall, [pane, imposeBtn]).placement).toBe('banner');
+          // The banner lowers the ribbon by its height and the centered button by half of it,
+          // so the room between them only shrinks and the banner holds.
+          const push = 52;
+          const pushed = computeLayout(
+            toggle,
+            TOUR_CARD_WIDTH,
+            tall,
+            null,
+            null,
+            vp,
+            ribbonBottom + push,
+            [
+              rect(pane.left, pane.top + push, pane.width, pane.height - push),
+              rect(imposeBtn.left, imposeBtn.top + push / 2, imposeBtn.width, imposeBtn.height),
+            ],
+          );
+          expect(pushed.placement).toBe('banner');
+        });
+      }
+    });
+
+    it('still floats over the Spread canvas when the card clears the navigation pane', () => {
+      const vp = { width: 1366, height: 768 };
+      const pane = rect(0, RIBBON_BOTTOM, PANE_W, STATUS_TOP - RIBBON_BOTTOM);
+      const quickFind = rect(vp.width - 230, 6, 90, 28);
+      const layout = computeLayout(quickFind, TOUR_CARD_WIDTH, CARD_H, null, null, vp, RIBBON_BOTTOM, [pane]);
+      expect(layout.placement).toBe('below');
+      expect(layout.card.left).toBeGreaterThanOrEqual(PANE_W);
+      expect(layout.card.top).toBeGreaterThanOrEqual(RIBBON_BOTTOM + TOUR_GAP);
+    });
+
+    it('keeps the floating card in the canvas margin when it clears both regions', () => {
+      const vp = { width: 1920, height: 1080 };
+      const s = shell(vp);
+      const layout = computeLayout(
+        s.block,
+        TOUR_CARD_WIDTH,
+        CARD_H,
+        null,
+        null,
+        vp,
+        RIBBON_BOTTOM,
+        s.keepClear,
+      );
+      expect(layout.placement).toBe('left');
+      expect(layout.card.left).toBeGreaterThanOrEqual(PANE_W);
+      expect(layout.card.left + TOUR_CARD_WIDTH).toBeLessThanOrEqual(s.column.left);
+    });
+
+    it('ignores keep-clear regions while docked to a dialog', () => {
+      const vp = { width: 1366, height: 768 };
+      const s = shell(vp);
+      const dialogRect = rect(383, 180, 600, 400);
+      const layout = computeLayout(
+        null,
+        TOUR_DOCKED_WIDTH,
+        CARD_H,
+        { rect: dialogRect, anchor: rect(880, 530, 80, 32) },
+        null,
+        vp,
+        RIBBON_BOTTOM,
+        s.keepClear,
+      );
+      expect(layout.docked).toBe(true);
+      expect(layout.placement).toBe('right');
+    });
+  });
+
   describe('docking to large dialogs', () => {
     const CARD_H = 190;
     // Mirrors `.dialogContent` and its size classes in `ui.module.css`, with an optional lane.

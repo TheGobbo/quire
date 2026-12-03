@@ -197,6 +197,11 @@ export interface LocalAssetListing {
   ornaments: string[];
   pages: string[];
   loaded_font_families: string[];
+  /**
+   * Family names the core parsed from each file in `fonts`, keyed by filename. A file is absent
+   * when its families are unknown (a host that predates the field).
+   */
+  font_families?: Record<string, string[]>;
 }
 
 export interface FontRegisterResult {
@@ -300,6 +305,7 @@ export interface QuireClient {
   setMemoryProfile?(profile: MemoryProfile): Promise<void>;
   setMaxCompilePagesOverride?(maxPages: number | null): Promise<void>;
   onFatalReset?(listener: (rawError: string) => void): () => void;
+  onSessionLost?(listener: (rawError: string) => void): () => void;
 
   setTypography(volumeId: number, patch: TypographyPatch): Promise<VolumeSettingsView>;
   setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView>;

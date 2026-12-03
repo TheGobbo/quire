@@ -38,7 +38,7 @@ export interface DialogBounds {
 
 export const TOUR_GAP = 14;
 export const TOUR_MARGIN = 14;
-export const TOUR_RING_PAD = 4;
+const TOUR_RING_PAD = 4;
 /** Floating card width; matches `.tourCard` in `GuidedTour.module.css`. */
 export const TOUR_CARD_WIDTH = 344;
 /** Card width while docked to a dialog; matches `.tourCard[data-docked='true']`. */
@@ -66,7 +66,7 @@ export function tourCardWidth(docked: boolean, viewport: ViewportSize): number {
 }
 
 /** Clamps a card's top-left corner so its full box stays inside the viewport with margin. */
-export function clampCardBox(
+function clampCardBox(
   card: { top: number; left: number },
   cardW: number,
   cardH: number,
@@ -202,9 +202,31 @@ export function dockToDialog(
   return docked(0, 0, 'banner', 0);
 }
 
+/** True when a card box at `card` shares area with any of the `keepClear` regions. */
+function coversAny(
+  card: { top: number; left: number },
+  cardW: number,
+  cardH: number,
+  keepClear: readonly RectLike[],
+): boolean {
+  return keepClear.some(
+    (r) =>
+      card.left < r.right &&
+      card.left + cardW > r.left &&
+      card.top < r.bottom &&
+      card.top + cardH > r.top,
+  );
+}
+
 /**
  * Places the callout beside the highlighted control while staying off dialogs, side rails,
  * open ribbon panels, and the central canvas.
+ *
+ * `keepClear` lists the regions that stay off limits (see `TOUR_KEEP_CLEAR`). When the floating
+ * position would cover one, the card first moves clear of it (see `shiftFloatingClear`) and
+ * otherwise becomes the top banner, which pushes the shell down and covers nothing. The banner's
+ * own push cannot flip the decision back: the pane and the manuscript span the shell's full
+ * height, and the push only lowers the ribbon, which leaves less room to move the card up.
  */
 export function computeLayout(
   target: RectLike | null,
@@ -214,6 +236,7 @@ export function computeLayout(
   rightPanelRect: RectLike | null,
   viewport: ViewportSize,
   ribbonPanelBottom: number | null = null,
+  keepClear: readonly RectLike[] = [],
 ): TourLayout {
   if (prefersBannerTour(viewport)) {
     const ringTarget = dialog ? dialog.anchor : target;
@@ -228,6 +251,112 @@ export function computeLayout(
 
   if (dialog) return dockToDialog(dialog, cardW, cardH, viewport);
 
+  const floating = floatingLayout(target, cardW, cardH, rightPanelRect, viewport, ribbonPanelBottom);
+  if (coversAny(floating.card, cardW, cardH, keepClear)) {
+    const shifted = shiftFloatingClear(
+      floating,
+      target,
+      cardW,
+      cardH,
+      rightPanelRect,
+      viewport,
+      ribbonPanelBottom,
+      keepClear,
+    );
+    if (shifted) return shifted;
+    return { ring: floating.ring, card: { top: 0, left: 0 }, placement: 'banner', arrow: 0, docked: false };
+  }
+  return floating;
+}
+
+/**
+ * Moves a floating card off the keep-clear regions it overlaps, or returns null when no clear
+ * position exists and the caller falls back to the top banner.
+ *
+ * A card anchored at the bottom (above a status bar control, or in the corner) that overlaps a
+ * control in the canvas, such as the canvas pill or the Impose button of an un-imposed Sheets
+ * view, moves up to sit above that control while it stays below the ribbon. Otherwise a card that
+ * overlaps a left-edge region (the navigation pane while ringing a left-side ribbon button in
+ * Spread or Sheets view) slides right past it.
+ */
+function shiftFloatingClear(
+  floating: TourLayout,
+  target: RectLike | null,
+  cardW: number,
+  cardH: number,
+  rightPanelRect: RectLike | null,
+  viewport: ViewportSize,
+  ribbonPanelBottom: number | null,
+  keepClear: readonly RectLike[],
+): TourLayout | null {
+  if (
+    floating.placement !== 'below' &&
+    floating.placement !== 'above' &&
+    floating.placement !== 'corner'
+  ) {
+    return null;
+  }
+
+  if (floating.placement === 'above' || floating.placement === 'corner') {
+    const { left } = floating.card;
+    let nextTop = floating.card.top;
+    for (const r of keepClear) {
+      const overlapsHorizontally = left < r.right && left + cardW > r.left;
+      const overlapsVertically = nextTop < r.bottom && nextTop + cardH > r.top;
+      if (overlapsHorizontally && overlapsVertically) {
+        nextTop = Math.min(nextTop, Math.round(r.top - TOUR_GAP - cardH));
+      }
+    }
+    const minTop = Math.max(TOUR_MARGIN, (ribbonPanelBottom ?? 0) + TOUR_GAP);
+    const lifted = { top: nextTop, left };
+    if (
+      nextTop !== floating.card.top &&
+      nextTop >= minTop &&
+      !coversAny(lifted, cardW, cardH, keepClear)
+    ) {
+      return { ...floating, card: lifted };
+    }
+  }
+
+  const { width: vw } = viewport;
+  const marginX = Math.min(TOUR_MARGIN, Math.max(0, Math.floor((vw - cardW) / 2)));
+  const sidePanelRect =
+    rightPanelRect && rightPanelRect.left >= cardW + TOUR_GAP + TOUR_MARGIN ? rightPanelRect : null;
+  const maxRight = sidePanelRect
+    ? Math.min(vw - marginX, Math.max(cardW + marginX * 2, sidePanelRect.left - TOUR_GAP))
+    : vw - marginX;
+
+  let nextLeft = floating.card.left;
+  for (const r of keepClear) {
+    const overlapsVertically = floating.card.top < r.bottom && floating.card.top + cardH > r.top;
+    const overlapsHorizontally = nextLeft < r.right && nextLeft + cardW > r.left;
+    if (overlapsVertically && overlapsHorizontally) {
+      nextLeft = Math.max(nextLeft, Math.round(r.right + TOUR_GAP));
+    }
+  }
+  if (nextLeft === floating.card.left || nextLeft + cardW > maxRight) return null;
+  const nextCard = { top: floating.card.top, left: nextLeft };
+  if (coversAny(nextCard, cardW, cardH, keepClear)) return null;
+  const arrow =
+    target && (floating.placement === 'below' || floating.placement === 'above')
+      ? Math.round(
+          Math.min(
+            Math.max(20, target.left + target.width / 2 - nextLeft),
+            Math.max(20, cardW - 20),
+          ),
+        )
+      : floating.arrow;
+  return { ...floating, card: nextCard, arrow };
+}
+
+function floatingLayout(
+  target: RectLike | null,
+  cardW: number,
+  cardH: number,
+  rightPanelRect: RectLike | null,
+  viewport: ViewportSize,
+  ribbonPanelBottom: number | null,
+): TourLayout {
   const { width: vw, height: vh } = viewport;
   const marginX = Math.min(TOUR_MARGIN, Math.max(0, Math.floor((vw - cardW) / 2)));
   // Only treat rightPanelRect as a side column when a floating card actually fits to its left;

@@ -1,0 +1,284 @@
+import { describe, expect, it, vi } from 'vitest';
+import { makeTestVolumeSettings } from '@/state/store/testFixtures';
+import { isSessionExpiredError, LocalHttpQuireClient } from './httpClient';
+
+function jsonResponse(
+  body: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json', ...extraHeaders },
+  });
+}
+
+function makeClient() {
+  return new LocalHttpQuireClient('http://127.0.0.1:7420', {
+    mode: 'local_native',
+    version: '2026.11.25',
+    local_mcp_url: 'http://127.0.0.1:7420/mcp',
+  });
+}
+
+describe('LocalHttpQuireClient', () => {
+  it('detects 404 session-expired errors via isSessionExpiredError', () => {
+    expect(isSessionExpiredError(404, 'Unknown or expired Mcp-Session-Id')).toBe(true);
+    expect(isSessionExpiredError(404, '{"error":"session expired"}')).toBe(true);
+    expect(isSessionExpiredError(404, 'Asset not found')).toBe(false);
+    expect(isSessionExpiredError(500, 'session expired')).toBe(false);
+  });
+
+  it('avoids copying full ArrayBuffer uploads while still copying subarray slices', async () => {
+    const uploadedBodies: BodyInit[] = [];
+    let sidCounter = 1;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/mcp')) {
+        if (init?.method === 'DELETE') {
+          return new Response(null, { status: 204 });
+        }
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id: number; method: string };
+        if (req.method === 'initialize') {
+          return jsonResponse(
+            { jsonrpc: '2.0', id: req.id, result: {} },
+            200,
+            { 'Mcp-Session-Id': `sid-${sidCounter++}` },
+          );
+        }
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: { content: [{ type: 'text', text: '{"title":"Test"}' }] },
+        });
+      }
+      if (url.includes('/api/upload')) {
+        uploadedBodies.push(init?.body as BodyInit);
+        return jsonResponse({ upload_id: 'up-1' });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      await client.init();
+
+      const fullBytes = new Uint8Array([1, 2, 3, 4]);
+      await client.importEpub('full.epub', fullBytes);
+      expect(uploadedBodies[0]).toBe(fullBytes.buffer);
+
+      const backing = new Uint8Array([9, 10, 11, 12, 13]);
+      const slice = backing.subarray(1, 4);
+      await client.importEpub('slice.epub', slice);
+      expect(uploadedBodies[1]).toBeInstanceOf(Uint8Array);
+      expect(Array.from(uploadedBodies[1] as Uint8Array)).toEqual([10, 11, 12]);
+      expect((uploadedBodies[1] as Uint8Array).buffer).not.toBe(backing.buffer);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('waits for session init on getAssetBytes and previewImposition, and handles 404 session expiry cleanly', async () => {
+    let releaseInit!: () => void;
+    let initCalls = 0;
+    let assetCalls = 0;
+    const callOrder: string[] = [];
+    const previewRes = {
+      sheet: {
+        sheet_w: 297,
+        sheet_h: 210,
+        cols: 2,
+        rows: 1,
+        margin: 5,
+        cells: [],
+        rotate_180: false,
+        off_x: 0,
+        off_y: 0,
+        vertical_folds: [],
+        horizontal_folds: [],
+        marks: {
+          fold: [],
+          trim: [],
+          spine_bounds: [],
+          collation: [],
+          sewing_lines: [],
+          sewing_dots: [],
+        },
+      },
+      plan: {
+        logical_pages: 4,
+        padded_pages: 4,
+        blank_pages: 0,
+        front_flyleaf_pages: 0,
+        back_flyleaf_pages: 0,
+        leading_blank_pages: 0,
+        trailing_blank_pages: 0,
+        sheets_per_sig: [1],
+        total_sheets: 1,
+        pages_per_sheet: 4,
+      },
+      feed_order: [],
+      summary: makeTestVolumeSettings().imposition_summary,
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/mcp') && init?.method === 'POST') {
+        const req = JSON.parse(String(init.body ?? '{}')) as { id: number; method: string };
+        if (req.method === 'initialize') {
+          initCalls += 1;
+          callOrder.push(`init:${initCalls}`);
+          if (initCalls === 1) {
+            await new Promise<void>((resolve) => {
+              releaseInit = resolve;
+            });
+          }
+          return jsonResponse(
+            { jsonrpc: '2.0', id: req.id, result: {} },
+            200,
+            { 'Mcp-Session-Id': `sid-${initCalls}` },
+          );
+        }
+      }
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes('/api/impose/preview')) {
+        callOrder.push('preview');
+        return jsonResponse(previewRes);
+      }
+      if (url.includes('/api/asset')) {
+        assetCalls += 1;
+        callOrder.push(`asset:${assetCalls}`);
+        // First library-category asset call simulates expired session -> should re-init and retry.
+        if (assetCalls === 1) {
+          return new Response('Unknown or expired Mcp-Session-Id', { status: 404 });
+        }
+        if (assetCalls === 2) {
+          return new Response(new Uint8Array([7, 8]), {
+            status: 200,
+            headers: { 'Content-Type': 'image/png' },
+          });
+        }
+        // Third call (book illustration, no category) hits expired session -> unrecoverable.
+        return new Response('Unknown or expired Mcp-Session-Id', { status: 404 });
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      const onSessionLost = vi.fn();
+      client.onSessionLost(onSessionLost);
+
+      const initP = client.init();
+      const previewP = client.previewImposition(makeTestVolumeSettings().imposition, {});
+      const assetP = client.getAssetBytes('fleuron', 'ornaments');
+
+      // Neither previewImposition nor getAssetBytes should fire before init resolves.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(callOrder).toEqual(['init:1']);
+
+      releaseInit();
+      const [, , craftAsset] = await Promise.all([initP, previewP, assetP]);
+      expect(Array.from(craftAsset.bytes)).toEqual([7, 8]);
+      expect(onSessionLost).not.toHaveBeenCalled();
+
+      // Book illustration asset (no library category) cannot be recovered on a fresh empty session.
+      await expect(client.getAssetBytes('fig-1')).rejects.toThrow(/session expired/i);
+      expect(onSessionLost).toHaveBeenCalledTimes(1);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('notifies onSessionLost once on unrecoverable tool expiry and retries stateless tools cleanly', async () => {
+    let initCalls = 0;
+    let listCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      const req = JSON.parse(String(init?.body ?? '{}')) as {
+        id: number;
+        method: string;
+        params?: { name?: string };
+      };
+      if (req.method === 'initialize') {
+        initCalls += 1;
+        return jsonResponse(
+          { jsonrpc: '2.0', id: req.id, result: {} },
+          200,
+          { 'Mcp-Session-Id': `sid-${initCalls}` },
+        );
+      }
+      if (req.params?.name === 'local_assets') {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return new Response('Unknown or expired Mcp-Session-Id', { status: 404 });
+        }
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify(
+                  listCalls === 2
+                    ? {
+                        library: { fonts: [], initials: [], ornaments: [], pages: [] },
+                        loaded_font_families: [],
+                      }
+                    : {
+                        library: {
+                          fonts: ['times.ttf'],
+                          font_families: { 'times.ttf': ['Times New Roman'] },
+                          initials: [],
+                          ornaments: [],
+                          pages: [],
+                        },
+                        loaded_font_families: ['Times New Roman'],
+                      },
+                ),
+              },
+            ],
+          },
+        });
+      }
+      // Project-scoped tool hits expired session.
+      return new Response('Unknown or expired Mcp-Session-Id', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      const onSessionLost = vi.fn();
+      client.onSessionLost(onSessionLost);
+      await client.init();
+
+      // Stateless tool recovers cleanly without firing onSessionLost.
+      const assets = await client.listLocalAssets();
+      expect(assets.fonts).toEqual([]);
+      // A host that predates `font_families` reads as no parsed families.
+      expect(assets.font_families).toEqual({});
+      expect(onSessionLost).not.toHaveBeenCalled();
+      const listed = await client.listLocalAssets();
+      expect(listed.fonts).toEqual(['times.ttf']);
+      expect(listed.font_families).toEqual({ 'times.ttf': ['Times New Roman'] });
+
+      // Project-scoped tool fires onSessionLost and rejects.
+      await expect(client.inspectStructure()).rejects.toThrow(/session expired/i);
+      expect(onSessionLost).toHaveBeenCalledTimes(1);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

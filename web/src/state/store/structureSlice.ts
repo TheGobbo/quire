@@ -42,37 +42,43 @@ export function createStructureSlice(
       titlePrefix?: string;
       subtitlePattern?: string;
       respectContainers: boolean;
-    }) => {
+    }): Promise<boolean> => {
       // One backend call, one undo slot: the literary tree is never regrouped from here.
-      await h.runAction(
+      const ok = await h.runAction(
         async (client) => {
           const gen = get().projectGen;
           const vols = await client.autoSplitVolumes(opts);
-          if (gen !== get().projectGen) return;
+          if (gen !== get().projectGen) return false;
+          h.recordUndoScope('auto_split_volumes', []);
           const refreshed = await internals.refreshStructureAndSettings(vols[0]?.volume_id ?? 1);
-          if (!refreshed) return;
+          if (!refreshed) return false;
           await internals.invalidateCompiled(true, refreshed.volumeId, refreshed.selectedNodeId);
           h.pushToast('ok', deps.i18n.tp('toast.autoSplit', vols.length));
+          return true;
         },
         deps.i18n.t('busy.autoSplit'),
         'structural',
       );
+      return ok === true;
     },
 
-    setPhysicalSplits: async (specs: PhysicalSplitSpec[]) => {
-      await h.runAction(
+    setPhysicalSplits: async (specs: PhysicalSplitSpec[]): Promise<boolean> => {
+      const ok = await h.runAction(
         async (client) => {
           const gen = get().projectGen;
           const vols = await client.setPhysicalSplits(specs);
-          if (gen !== get().projectGen) return;
+          if (gen !== get().projectGen) return false;
+          h.recordUndoScope('set_physical_splits', []);
           const refreshed = await internals.refreshStructureAndSettings(vols[0]?.volume_id ?? 1);
-          if (!refreshed) return;
+          if (!refreshed) return false;
           await internals.invalidateCompiled(true, refreshed.volumeId, refreshed.selectedNodeId);
           h.pushToast('ok', deps.i18n.tp('toast.booksUpdated', vols.length));
+          return true;
         },
         deps.i18n.t('busy.splits'),
         'structural',
       );
+      return ok === true;
     },
 
     splitVolumeAtNode: async (nodeId: number): Promise<boolean> => {
@@ -125,6 +131,7 @@ export function createStructureSlice(
           );
           await client.setPhysicalSplits(specs);
           if (gen !== get().projectGen) return false;
+          h.recordUndoScope('set_physical_splits', []);
           // Keep the reader on the same book: volumes after the split shift up by one.
           const activeIdx = cur.volumes.findIndex((v) => v.volume_id === get().activeVolumeId);
           const nextVol = activeIdx > volIdx ? activeIdx + 2 : Math.max(activeIdx, 0) + 1;
@@ -168,6 +175,7 @@ export function createStructureSlice(
           const gen = get().projectGen;
           await client.setPhysicalSplits(kept.map((k) => k.spec));
           if (gen !== get().projectGen) return;
+          h.recordUndoScope('set_physical_splits', []);
           const keptActive = kept.findIndex((k) => k.fromIdx >= activeIdx);
           const nextVol = (keptActive >= 0 ? keptActive : kept.length - 1) + 1;
           const refreshed = await internals.refreshStructureAndSettings(nextVol);
@@ -192,7 +200,10 @@ export function createStructureSlice(
       try {
         await h.runAction(
           async (client) => {
+            const gen = get().projectGen;
             const excluded = await client.toggleNodeExcluded(nodeId);
+            if (gen !== get().projectGen) return;
+            h.recordUndoScope('toggle_node_excluded', []);
             const refreshed = await internals.refreshStructureAndSettings(get().activeVolumeId);
             if (!refreshed) return;
             await internals.invalidateCompiled(
@@ -219,24 +230,31 @@ export function createStructureSlice(
       kind: Extract<NodeKind, 'part' | 'volume' | 'book'>,
       title: string,
       memberIds: number[],
-    ) => {
-      await h.withStructuralLock(() =>
+    ): Promise<boolean> => {
+      const ok = await h.withStructuralLock(() =>
         h.runAction(async (client) => {
+          const gen = get().projectGen;
           const createdId = await client.organizeLiteraryGroup(kind, title, memberIds);
-          await internals.refreshStructureAndSettings();
+          if (gen !== get().projectGen) return false;
+          h.recordUndoScope('group_literary', [createdId]);
+          const refreshed = await internals.refreshStructureAndSettings();
+          if (!refreshed || gen !== get().projectGen) return false;
           set({
             selectedNodeId: createdId,
             lastGroupedNode: { id: createdId, token: Date.now() },
           });
           await internals.invalidateCompiled(false);
           h.pushToast('ok', deps.i18n.tp('toast.groupedNodes', memberIds.length, { title }));
+          return true;
         }),
       );
+      return ok === true;
     },
 
     ungroupLiterary: async (containerId: number) => {
       await h.withStructuralLock(() =>
         h.runAction(async (client) => {
+          const gen = get().projectGen;
           // Resolve where the selection lands before the container disappears from the tree.
           const before = get().structure;
           const container = before ? findNodeSummary(before.tree, containerId) : null;
@@ -244,6 +262,8 @@ export function createStructureSlice(
             container?.children[0]?.id ??
             (before ? firstLeafIdOf(before.tree, containerId) : null);
           await client.ungroupLiterary(containerId);
+          if (gen !== get().projectGen) return;
+          h.recordUndoScope('ungroup_literary', [containerId]);
           if (get().selectedNodeId === containerId) {
             set({ selectedNodeId: fallbackId });
           }
@@ -255,13 +275,16 @@ export function createStructureSlice(
       );
     },
 
-    updateNode: async (nodeId: number, title?: string, kind?: NodeKind) => {
-      await h.withStructuralLock(() =>
+    updateNode: async (nodeId: number, title?: string, kind?: NodeKind): Promise<boolean> => {
+      const ok = await h.withStructuralLock(() =>
         h.runAction(async (client) => {
+          const gen = get().projectGen;
           await client.updateNode(nodeId, title, kind);
+          if (gen !== get().projectGen) return false;
+          h.recordUndoScope('update_node', []);
           set((s) => ({ renamedNodeCount: s.renamedNodeCount + 1 }));
           const refreshed = await internals.refreshStructureAndSettings();
-          if (!refreshed) return;
+          if (!refreshed || gen !== get().projectGen) return false;
           // Text view shows a leaf chapter; re-read it only when that is what was renamed.
           const node = findNodeSummary(refreshed.report.tree, nodeId);
           const isLeaf = Boolean(node && (node.block_count > 0 || node.children.length === 0));
@@ -272,12 +295,15 @@ export function createStructureSlice(
                 ? Math.max(80, prevLoaded.blocks.length)
                 : 80;
             const ch = await readChapterBlocks(client, nodeId, needed);
+            if (gen !== get().projectGen) return false;
             if (get().selectedNodeId === nodeId) set({ activeChapter: ch });
           }
           await internals.invalidateCompiled(true, refreshed.volumeId, nodeId);
           h.pushToast('ok', deps.i18n.t('toast.updatedNode'));
+          return true;
         }),
       );
+      return ok === true;
     },
   };
 }

@@ -1,0 +1,370 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { VolumeSettingsView } from '@/client/types';
+import { createStudioStore } from './createStudioStore';
+import { applyOptimisticTypography } from './helpers';
+import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
+import { createMockClient, makeFile } from './testHarness';
+
+describe('createStudioStore (layout, compile & dialog handoffs)', () => {
+  it('applies optimistic typography immediately, coalesces queued patches, and rolls back on error', async () => {
+    let resolveFirst!: (val: VolumeSettingsView) => void;
+    let callCount = 0;
+    const base = makeTestVolumeSettings();
+
+    const mockClient = createMockClient({
+      setTypography: vi.fn((_volId, patch) => {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Promise<VolumeSettingsView>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return Promise.resolve(applyOptimisticTypography(base, { font_size_pt: 12, ...patch }));
+      }),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // Fire 3 rapid updates while the first RPC is still in flight.
+    const p1 = store.getState().updateTypography({ font_size_pt: 12 }, false);
+    const p2 = store.getState().updateTypography({ leading_pt: 16 }, false);
+    const p3 = store.getState().updateTypography({ indent_em: 2.0 }, false);
+
+    // UI reflects all 3 optimistic patches immediately.
+    expect(store.getState().volumeSettings?.layout.font_size_pt).toBe(12);
+    expect(store.getState().volumeSettings?.layout.leading_pt).toBe(16);
+    expect(store.getState().volumeSettings?.layout.indent_em).toBe(2.0);
+
+    resolveFirst(applyOptimisticTypography(base, { font_size_pt: 12 }));
+    const results = await Promise.all([p1, p2, p3]);
+    expect(results).toEqual([true, true, true]);
+    // Patches 2 and 3 coalesced into a single second RPC call!
+    expect(callCount).toBe(2);
+
+    // Roll back to engine truth when setTypography rejects and resolve false.
+    const truth = applyOptimisticTypography(base, { font_size_pt: 12, leading_pt: 16, indent_em: 2.0 });
+    vi.mocked(mockClient.setTypography).mockRejectedValueOnce(new Error('invalid font size'));
+    vi.mocked(mockClient.getVolumeSettings).mockResolvedValueOnce(truth);
+
+    const failedOk = await store.getState().updateTypography({ font_size_pt: 99 }, false);
+    expect(failedOk).toBe(false);
+    expect(store.getState().volumeSettings?.layout.font_size_pt).toBe(12);
+    expect(store.getState().lastError).toBe('invalid font size');
+
+    // updateImposition also returns true on success and false on error.
+    expect(await store.getState().updateImposition({ creep_mm: 0.4 })).toBe(true);
+    vi.mocked(mockClient.setImposition).mockRejectedValueOnce(new Error('invalid creep'));
+    expect(await store.getState().updateImposition({ creep_mm: 99 })).toBe(false);
+
+    handle.dispose();
+  });
+
+  it('preserves pending typography and imposition patches queued for a new projectGen mid-flush', async () => {
+    let releaseFirstTypo!: (val: VolumeSettingsView) => void;
+    const base = makeTestVolumeSettings();
+    let typoCalls = 0;
+
+    const mockClient = createMockClient({
+      setTypography: vi.fn((_volId, patch) => {
+        typoCalls += 1;
+        if (typoCalls === 1) {
+          return new Promise<VolumeSettingsView>((resolve) => {
+            releaseFirstTypo = resolve;
+          });
+        }
+        return Promise.resolve(applyOptimisticTypography(base, patch));
+      }),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book-a.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // Start a typography flush in projectGen A.
+    const stalePromise = store.getState().updateTypography({ font_size_pt: 13 }, false);
+    expect(typoCalls).toBe(1);
+
+    // Load a new book (bumps projectGen to B) while Book A's setTypography RPC is still in flight.
+    await store.getState().importEpub(makeFile('book-b.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // Queue a patch belonging to Book B before Book A's in-flight RPC settles.
+    const freshPromise = store.getState().updateTypography({ font_size_pt: 14 }, false);
+
+    // Release Book A's stale RPC: Book A resolves false, and Book B's queued patch still flushes and resolves true.
+    releaseFirstTypo(applyOptimisticTypography(base, { font_size_pt: 13 }));
+    const [staleOk, freshOk] = await Promise.all([stalePromise, freshPromise]);
+    expect(staleOk).toBe(false);
+    expect(freshOk).toBe(true);
+    expect(typoCalls).toBe(2);
+    expect(store.getState().volumeSettings?.layout.font_size_pt).toBe(14);
+
+    handle.dispose();
+  });
+
+  it('closes Impose Options when leaving the Impose ribbon tab', async () => {
+    const mockClient = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    store.getState().setRibbonTab('impose');
+    store.getState().setImposeOptionsOpen(true);
+    expect(store.getState().imposeOptionsOpen).toBe(true);
+
+    store.getState().setRibbonTab('typeset');
+    expect(store.getState().imposeOptionsOpen).toBe(false);
+
+    handle.dispose();
+  });
+
+  it('uses getCompiledPdf in low_memory downloadReadingPdf without wiping imposedOutput and prefers core spine thickness', async () => {
+    const readingPdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31]);
+    const getCompiledPdf = vi.fn(async () => readingPdf);
+    const triggerDownload = vi.fn();
+    const mockClient = createMockClient({
+      getCompiledPdf,
+      getVolumeSettings: vi.fn(async () => ({
+        ...makeTestVolumeSettings(),
+        compiled_signature_plan: BASE_SIGNATURE_PLAN,
+        compiled_spine_mm: 7.4,
+      })),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload,
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('lowmem.epub', [0x50, 0x4b, 0x03, 0x04]));
+    store.getState().setMemoryProfile('low_memory');
+
+    await store.getState().imposeActiveVolume(false);
+    // low_memory releases reading bytes while keeping diagnostics and imposedOutput,
+    // and diagnostics.estimated_spine_mm uses core's compiled_spine_mm (7.4 mm).
+    expect(store.getState().compiledPdfBytes).toBeNull();
+    expect(store.getState().imposedOutput).not.toBeNull();
+    expect(store.getState().diagnostics?.estimated_spine_mm).toBe(7.4);
+
+    vi.mocked(mockClient.compileBook).mockClear();
+    await store.getState().downloadReadingPdf();
+    expect(getCompiledPdf).toHaveBeenCalledWith(1);
+    expect(mockClient.compileBook).not.toHaveBeenCalled();
+    expect(store.getState().imposedOutput).not.toBeNull();
+    expect(triggerDownload).toHaveBeenCalledWith(
+      readingPdf,
+      'sample-book-vol1-reading.pdf',
+      'application/pdf',
+    );
+
+    // If the engine cache was evicted (getCompiledPdf throws), downloadReadingPdf falls back to compileBook.
+    getCompiledPdf.mockRejectedValueOnce(new Error('not compiled'));
+    await store.getState().downloadReadingPdf();
+    expect(mockClient.compileBook).toHaveBeenCalledTimes(1);
+
+    handle.dispose();
+  });
+
+  it('returns Page Design to Book Options and defers the preview refresh until Book Options closes', async () => {
+    const mockClient = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const preview = vi.mocked(mockClient.previewChapterSvg);
+
+    // Custom Pages from Book Options: the edit defers, closing Page Design reopens Book Options.
+    store.getState().setBookOptionsOpen(true);
+    store.getState().setBookOptionsOpen(false);
+    store.getState().setPageDesignTarget({ kind: 'title_page', returnToBookOptions: true });
+    preview.mockClear();
+    await store.getState().updateTypography({ font_size_pt: 12 });
+    store.getState().setPageDesignTarget(null);
+    expect(store.getState().bookOptionsOpen).toBe(true);
+    expect(preview).not.toHaveBeenCalled();
+    store.getState().setBookOptionsOpen(false);
+    await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
+
+    // Page Design opened from the canvas closes straight back to it and flushes the refresh.
+    store.getState().setPageDesignTarget({ kind: 'end_page' });
+    preview.mockClear();
+    await store.getState().updateTypography({ font_size_pt: 13 });
+    expect(preview).not.toHaveBeenCalled();
+    store.getState().setPageDesignTarget(null);
+    expect(store.getState().bookOptionsOpen).toBe(false);
+    await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
+
+    handle.dispose();
+  });
+
+  it('returns Assets to Book Options when opened from it and defers preview refresh until closed', async () => {
+    const mockClient = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const preview = vi.mocked(mockClient.previewChapterSvg);
+
+    // Opened from Book Options: typography edits defer, closing Assets reopens Book Options.
+    store.getState().setBookOptionsOpen(true);
+    store.getState().setBookOptionsOpen(false);
+    store.getState().setAssetsOpen(true, { returnToBookOptions: true });
+    expect(store.getState().assetsOpen).toBe(true);
+    expect(store.getState().assetsReturnToBookOptions).toBe(true);
+    preview.mockClear();
+    await store.getState().updateTypography({ scene_break_asset: 'fleuron' });
+    expect(preview).not.toHaveBeenCalled();
+
+    store.getState().setAssetsOpen(false);
+    expect(store.getState().assetsOpen).toBe(false);
+    expect(store.getState().assetsReturnToBookOptions).toBe(false);
+    expect(store.getState().bookOptionsOpen).toBe(true);
+    expect(preview).not.toHaveBeenCalled();
+
+    store.getState().setBookOptionsOpen(false);
+    await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
+
+    // Opened directly: closing Assets returns straight to the canvas and flushes the refresh.
+    store.getState().setAssetsOpen(true);
+    expect(store.getState().assetsReturnToBookOptions).toBe(false);
+    preview.mockClear();
+    await store.getState().updateTypography({ scene_break_asset: null });
+    expect(preview).not.toHaveBeenCalled();
+
+    store.getState().setAssetsOpen(false);
+    expect(store.getState().bookOptionsOpen).toBe(false);
+    await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
+
+    // Closing the project clears any pending return-to-Book-Options flag.
+    store.getState().setAssetsOpen(true, { returnToBookOptions: true });
+    await store.getState().closeProject();
+    expect(store.getState().assetsOpen).toBe(false);
+    expect(store.getState().assetsReturnToBookOptions).toBe(false);
+
+    handle.dispose();
+  });
+
+  it('refreshes volumeSettings after compileBook so toc_preview switches from estimated to exact', async () => {
+    const estEntry = {
+      node_id: 1,
+      title: 'Chapter 1',
+      level: 1,
+      page: 5,
+      is_divider: false,
+      exact: false,
+    };
+    const exactEntry = { ...estEntry, exact: true };
+    let settings: VolumeSettingsView = {
+      ...makeTestVolumeSettings(),
+      toc_preview: [estEntry],
+    };
+    const mockClient = createMockClient({
+      getVolumeSettings: vi.fn(async () => settings),
+      compileBook: vi.fn(async () => {
+        settings = {
+          ...makeTestVolumeSettings(),
+          compiled_signature_plan: BASE_SIGNATURE_PLAN,
+          toc_preview: [exactEntry],
+        };
+        return {
+          diagnostics: {
+            total_pages: 8,
+            blank_verso_pages: [],
+            estimated_spine_mm: 1.2,
+            signature_plan: BASE_SIGNATURE_PLAN,
+            chapters: [],
+            short_trailing_pages: [],
+            widows_and_orphans: [],
+            image_warnings: [],
+            warnings: [],
+            structured_warnings: [],
+          },
+          pdfBytes: new Uint8Array([37, 80, 68, 70]),
+        };
+      }),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    expect(store.getState().volumeSettings?.toc_preview).toEqual([estEntry]);
+
+    await store.getState().compileActiveVolume();
+    expect(store.getState().volumeSettings?.toc_preview).toEqual([exactEntry]);
+    expect(store.getState().volumeSettings?.compiled_signature_plan).toEqual(BASE_SIGNATURE_PLAN);
+
+    handle.dispose();
+  });
+
+  it('reopens Impose Options after closing Signatures Map when opened via handoff, unless dismissed directly', async () => {
+    const mockClient = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('sigs.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    store.getState().setImposeOptionsOpen(true);
+    store.getState().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
+    store.getState().setImposeOptionsOpen(false);
+    expect(store.getState().signaturesDialogOpen).toBe(true);
+    expect(store.getState().imposeOptionsOpen).toBe(false);
+
+    // Normal close returns to Impose Options.
+    store.getState().setSignaturesDialogOpen(false);
+    expect(store.getState().signaturesDialogOpen).toBe(false);
+    expect(store.getState().imposeOptionsOpen).toBe(true);
+
+    // Explicit opt-out (e.g. View Sheet jump) closes Signatures Map without reopening Impose Options.
+    store.getState().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
+    store.getState().setImposeOptionsOpen(false);
+    store.getState().setSignaturesDialogOpen(false, { returnToImposeOptions: false });
+    expect(store.getState().signaturesDialogOpen).toBe(false);
+    expect(store.getState().imposeOptionsOpen).toBe(false);
+
+    handle.dispose();
+  });
+});

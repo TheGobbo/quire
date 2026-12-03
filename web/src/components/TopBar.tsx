@@ -15,7 +15,7 @@ import { useEffect, useState } from 'react';
 import { landingHrefFor, useI18n } from '@/i18n';
 import { type CanvasViewMode, useStudioShallow } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
-import { QButton, QDialog, QSegmentedControl } from '@/ui';
+import { modalDialogOpen, QButton, QDialog, QSegmentedControl } from '@/ui';
 import styles from './studio.module.css';
 
 /**
@@ -64,6 +64,11 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
       if (!(e.ctrlKey || e.metaKey)) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      // An open dialog or a rich-text field owns its own undo: leave the book's history alone.
+      if (modalDialogOpen(e)) return;
+      if (document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable) {
+        return;
+      }
       const key = e.key.toLowerCase();
       if (key === 'z' && !e.shiftKey) {
         if (undoDepth > 0) {
@@ -88,7 +93,7 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
           variant="ghost"
           size="xs"
           className={styles.brandButton}
-          ariaLabel={`${t('app.name')}: ${t('topbar.closeBookHome')}`}
+          ariaLabel={t('common.colonPair', { a: t('app.name'), b: t('topbar.closeBookHome') })}
           title={t('topbar.closeBookHome')}
           testId="btn-close-book-home"
           onClick={requestCloseProject}
@@ -124,7 +129,7 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
             variant="ghost"
             size="xs"
             className={styles.brandButton}
-            ariaLabel={`${t('app.name')}: ${bareHome.label}`}
+            ariaLabel={t('common.colonPair', { a: t('app.name'), b: bareHome.label })}
             title={bareHome.label}
             testId="bare-brand-home"
             href={bareHome.href}
@@ -334,8 +339,8 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
         open={quitOpen}
         onOpenChange={setQuitOpen}
         title={t('topbar.quitConfirmTitle')}
-        description={t('topbar.quitConfirmBody')}
         testId="quit-confirm-dialog"
+        confirm
         footer={
           <>
             <QButton variant="secondary" onClick={() => setQuitOpen(false)}>
@@ -355,9 +360,7 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
           </>
         }
       >
-        <p style={{ margin: 0, fontSize: 'var(--q-text-sm)', color: 'var(--q-ink-secondary)' }}>
-          {t('topbar.quitConfirmBody')}
-        </p>
+        <p className={styles.preflightLead}>{t('topbar.quitConfirmBody')}</p>
       </QDialog>
     </>
   );

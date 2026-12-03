@@ -1,7 +1,7 @@
 import { TriangleAlert } from '@/ui/icons';
 import { humanizeWarningText } from '@/client/humanizeError';
 import { useI18n } from '@/i18n';
-import { type InspectorTabId, useStudio } from '@/state/studioStore';
+import { type InspectorTabId, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QDialog } from '@/ui';
 import styles from '@/components/studio.module.css';
 import {
@@ -30,7 +30,20 @@ export function ExportPreflightDialog() {
     cancelExportPreflight,
     setInspectorTab,
     setInspectorOpen,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    exportPreflight: s.exportPreflight,
+    structure: s.structure,
+    activeVolumeId: s.activeVolumeId,
+    volumeSettings: s.volumeSettings,
+    diagnostics: s.diagnostics,
+    imposedOutput: s.imposedOutput,
+    images: s.images,
+    isPdfProject: s.isPdfProject,
+    confirmExportPreflight: s.confirmExportPreflight,
+    cancelExportPreflight: s.cancelExportPreflight,
+    setInspectorTab: s.setInspectorTab,
+    setInspectorOpen: s.setInspectorOpen,
+  }));
 
   if (!exportPreflight) return null;
 
@@ -70,7 +83,7 @@ export function ExportPreflightDialog() {
         : severity;
     const name = img.asset_id.split('/').pop() ?? img.asset_id;
     const role = imageRoleLabel(img.role, t);
-    summaryItems.push(role ? `${role} (${name}): ${dpi}` : `${name}: ${dpi}`);
+    summaryItems.push(t('common.colonPair', { a: role ? `${role} (${name})` : name, b: dpi }));
   }
   for (const s of shortItems) {
     summaryItems.push(tp('preflight.shortItem', s.trailing_lines, { title: s.title, page: s.page }));
@@ -101,6 +114,7 @@ export function ExportPreflightDialog() {
       title={t('preflight.title')}
       size="md"
       testId="export-preflight-dialog"
+      confirm
       footer={
         <>
           <QButton

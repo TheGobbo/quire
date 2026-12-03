@@ -209,6 +209,7 @@ export function ImposePreview(props: ImposePreviewProps) {
                 spineFoldLayers={effectiveSummary?.spine_fold_layers ?? 1}
                 maxSheets={maxSheets}
                 caliperMm={props.caliperMm}
+                suggestedCreepMm={effectiveSummary?.suggested_creep_mm ?? null}
                 showGuides={props.showGuides}
               />
             )}
@@ -479,6 +480,7 @@ function DuplexCreepFigure({
   spineFoldLayers,
   maxSheets,
   caliperMm,
+  suggestedCreepMm,
   showGuides,
 }: {
   imp: ImpositionSpec;
@@ -488,6 +490,7 @@ function DuplexCreepFigure({
   spineFoldLayers: number;
   maxSheets: number;
   caliperMm: number;
+  suggestedCreepMm: number | null;
   showGuides: boolean;
 }) {
   const { t } = useI18n();
@@ -508,6 +511,7 @@ function DuplexCreepFigure({
         spineFoldLayers={spineFoldLayers}
         maxSheets={maxSheets}
         caliperMm={caliperMm}
+        suggestedCreepMm={suggestedCreepMm}
         showGuides={showGuides}
         y={168}
       />
@@ -757,6 +761,7 @@ function CreepPanel({
   spineFoldLayers,
   maxSheets,
   caliperMm,
+  suggestedCreepMm,
   showGuides,
   y,
 }: {
@@ -764,6 +769,8 @@ function CreepPanel({
   spineFoldLayers: number;
   maxSheets: number;
   caliperMm: number;
+  /** The core's fore-edge drift for the largest signature; `null` until a summary arrives. */
+  suggestedCreepMm: number | null;
   showGuides: boolean;
   y: number;
 }) {
@@ -830,7 +837,9 @@ function CreepPanel({
           total: formatNumber(creep, 2, 2),
           step: formatNumber(step, 3, 3),
         })
-      : t('impose.preview.creepNone', { drift: fmt(caliper * (bifolia - 1)) });
+      : suggestedCreepMm !== null
+        ? t('impose.preview.creepNone', { drift: fmt(suggestedCreepMm) })
+        : null;
 
   return (
     <g

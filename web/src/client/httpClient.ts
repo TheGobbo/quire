@@ -57,6 +57,12 @@ interface RawApiInfo {
   lan_mcp_url?: string | null;
 }
 
+const SESSION_EXPIRED_MESSAGE = 'Local Quire session expired or server restarted';
+
+export function isSessionExpiredError(status: number, bodyText: string): boolean {
+  return status === 404 && /session/i.test(bodyText);
+}
+
 const STATELESS_RECOVERABLE_TOOLS = new Set([
   'import_source',
   'bookshelf',
@@ -66,6 +72,7 @@ const STATELESS_RECOVERABLE_TOOLS = new Set([
 ]);
 
 function isRecoverableTool(name: string, args: Record<string, unknown>): boolean {
+  if (name === 'bookshelf' && args.action === 'save') return false;
   if (STATELESS_RECOVERABLE_TOOLS.has(name)) return true;
   if (name === 'project_archive' && args.action === 'load') return true;
   return false;
@@ -91,6 +98,8 @@ export class LocalHttpQuireClient implements QuireClient {
   private memoryProfile: MemoryProfile = 'balanced';
   private maxCompilePagesOverride: number | null = null;
   private compiledPdfUrls = new Map<number, string>();
+  private sessionLostListeners = new Set<(rawError: string) => void>();
+  private lastNotifiedExpiredSid: string | null | undefined = undefined;
   private rpcSeq = 1;
   private readonly baseUrl: string;
   private readonly authToken?: string;
@@ -102,6 +111,27 @@ export class LocalHttpQuireClient implements QuireClient {
     this.authToken = authToken;
     this.hasInitialInfo = initialInfo !== undefined;
     this.info = this.mapRuntimeInfo(initialInfo);
+  }
+
+  onSessionLost(listener: (rawError: string) => void): () => void {
+    this.sessionLostListeners.add(listener);
+    return () => {
+      this.sessionLostListeners.delete(listener);
+    };
+  }
+
+  private notifySessionLost(expiredSid: string | null, reason: string): void {
+    if (expiredSid !== null && this.lastNotifiedExpiredSid === expiredSid) {
+      return;
+    }
+    this.lastNotifiedExpiredSid = expiredSid;
+    for (const listener of this.sessionLostListeners) {
+      try {
+        listener(reason);
+      } catch {
+        // Never allow a UI listener failure to break HTTP client recovery.
+      }
+    }
   }
 
   getAuthToken(): string | undefined {
@@ -196,7 +226,7 @@ export class LocalHttpQuireClient implements QuireClient {
     });
     if (!resp.ok) {
       const raw = await resp.text().catch(() => resp.statusText);
-      if (resp.status === 404 && /session/i.test(raw) && allowRetry) {
+      if (isSessionExpiredError(resp.status, raw) && allowRetry) {
         await this.initializeSession(sentSid);
         return this.applyCompileLimit(maxPages, false);
       }
@@ -224,7 +254,7 @@ export class LocalHttpQuireClient implements QuireClient {
     });
     if (!resp.ok) {
       const msg = await resp.text().catch(() => resp.statusText);
-      if (resp.status === 404 && /session/i.test(msg) && allowRetry) {
+      if (isSessionExpiredError(resp.status, msg) && allowRetry) {
         await this.initializeSession(sentSid);
         return this.applyMemoryProfile(profile, false);
       }
@@ -256,6 +286,7 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async dispose(): Promise<void> {
     this.compiledPdfUrls.clear();
+    this.sessionLostListeners.clear();
     if (!this.sessionId) return;
     const sid = this.sessionId;
     this.sessionId = null;
@@ -293,7 +324,7 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');
-      if (resp.status === 404 && /session/i.test(errText) && method !== 'initialize') {
+      if (isSessionExpiredError(resp.status, errText) && method !== 'initialize') {
         return { sessionExpired: true, expiredSessionId: sentSid };
       }
       const detail = extractHttpErrorMessage(errText, resp.statusText);
@@ -360,15 +391,18 @@ export class LocalHttpQuireClient implements QuireClient {
   private async callTool<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
     let outcome = await this.rpc('tools/call', { name, arguments: args });
     if (outcome.sessionExpired) {
+      const expiredSid = outcome.expiredSessionId;
       // Re-establish a clean MCP session immediately so this tab never stays wedged on HTTP 404.
-      await this.initializeSession(outcome.expiredSessionId);
+      await this.initializeSession(expiredSid);
       if (isRecoverableTool(name, args)) {
         outcome = await this.rpc('tools/call', { name, arguments: args });
         if (outcome.sessionExpired) {
-          throw new Error('Local Quire session expired or server restarted');
+          this.notifySessionLost(outcome.expiredSessionId, SESSION_EXPIRED_MESSAGE);
+          throw new Error(SESSION_EXPIRED_MESSAGE);
         }
       } else {
-        throw new Error('Local Quire session expired or server restarted');
+        this.notifySessionLost(expiredSid, SESSION_EXPIRED_MESSAGE);
+        throw new Error(SESSION_EXPIRED_MESSAGE);
       }
     }
     const resp = outcome.response;
@@ -389,7 +423,12 @@ export class LocalHttpQuireClient implements QuireClient {
     const sentSid = this.sessionId;
     const safeName = filename.replace(/[\r\n]+/g, ' ').trim() || 'upload.bin';
     const q = encodeURIComponent(safeName);
-    const body = new Uint8Array(bytes);
+    const body: BodyInit =
+      bytes.buffer instanceof ArrayBuffer &&
+      bytes.byteOffset === 0 &&
+      bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer
+        : new Uint8Array(bytes);
     const resp = await fetch(`${this.baseUrl}/api/upload?filename=${q}`, {
       method: 'POST',
       headers: this.headers({
@@ -399,7 +438,7 @@ export class LocalHttpQuireClient implements QuireClient {
     });
     if (!resp.ok) {
       const raw = await resp.text().catch(() => resp.statusText);
-      if (resp.status === 404 && /session/i.test(raw) && allowRetry) {
+      if (isSessionExpiredError(resp.status, raw) && allowRetry) {
         await this.initializeSession(sentSid);
         return this.uploadFile(filename, bytes, false);
       }
@@ -412,9 +451,16 @@ export class LocalHttpQuireClient implements QuireClient {
 
   private async fetchBinary(url: string): Promise<Uint8Array> {
     await this.waitForSessionReady();
+    const sentSid = this.sessionId;
     const target = url.startsWith('http') ? url : `${this.baseUrl}${url}`;
     const resp = await fetch(target, { headers: this.headers() });
     if (!resp.ok) {
+      const raw = await resp.text().catch(() => '');
+      if (isSessionExpiredError(resp.status, raw)) {
+        await this.initializeSession(sentSid);
+        this.notifySessionLost(sentSid, SESSION_EXPIRED_MESSAGE);
+        throw new Error(SESSION_EXPIRED_MESSAGE);
+      }
       throw new Error(`Download failed (${resp.status})`);
     }
     return new Uint8Array(await resp.arrayBuffer());
@@ -611,10 +657,13 @@ export class LocalHttpQuireClient implements QuireClient {
     return this.fetchBinary(res.download_url);
   }
 
-  async getAssetBytes(
+  private async fetchAssetBytes(
     assetId: string,
-    category?: 'initials' | 'ornaments' | 'pages',
+    category: 'initials' | 'ornaments' | 'pages' | undefined,
+    allowRetry: boolean,
   ): Promise<AssetBinary> {
+    await this.waitForSessionReady();
+    const sentSid = this.sessionId;
     const catQuery = category ? `&category=${encodeURIComponent(category)}` : '';
     const resp = await fetch(
       `${this.baseUrl}/api/asset?id=${encodeURIComponent(assetId)}${catQuery}`,
@@ -624,10 +673,26 @@ export class LocalHttpQuireClient implements QuireClient {
       },
     );
     if (!resp.ok) {
+      const raw = await resp.text().catch(() => '');
+      if (isSessionExpiredError(resp.status, raw)) {
+        await this.initializeSession(sentSid);
+        if (category !== undefined && allowRetry) {
+          return this.fetchAssetBytes(assetId, category, false);
+        }
+        this.notifySessionLost(sentSid, SESSION_EXPIRED_MESSAGE);
+        throw new Error(SESSION_EXPIRED_MESSAGE);
+      }
       throw new Error(`Asset '${assetId}' unavailable (${resp.status})`);
     }
     const mime = resp.headers.get('Content-Type') ?? 'application/octet-stream';
     return { mime, bytes: new Uint8Array(await resp.arrayBuffer()) };
+  }
+
+  async getAssetBytes(
+    assetId: string,
+    category?: 'initials' | 'ornaments' | 'pages',
+  ): Promise<AssetBinary> {
+    return this.fetchAssetBytes(assetId, category, true);
   }
 
   async setTypography(volumeId: number, patch: TypographyPatch): Promise<VolumeSettingsView> {
@@ -642,6 +707,7 @@ export class LocalHttpQuireClient implements QuireClient {
     spec: ImpositionSpec,
     query: ImpositionPreviewQuery,
   ): Promise<ImpositionPreviewResult> {
+    await this.waitForSessionReady();
     const resp = await fetch(`${this.baseUrl}/api/impose/preview`, {
       method: 'POST',
       headers: this.headers({ 'Content-Type': 'application/json' }),
@@ -772,9 +838,10 @@ export class LocalHttpQuireClient implements QuireClient {
       body: JSON.stringify({ node_id: nodeId }),
     });
     const text = await resp.text();
-    if (resp.status === 404 && /session/i.test(text)) {
+    if (isSessionExpiredError(resp.status, text)) {
       await this.initializeSession(sentSid);
-      throw new Error('Local Quire session expired or server restarted');
+      this.notifySessionLost(sentSid, SESSION_EXPIRED_MESSAGE);
+      throw new Error(SESSION_EXPIRED_MESSAGE);
     }
     let payload: { excluded?: boolean; error?: string } = {};
     try {
@@ -807,9 +874,10 @@ export class LocalHttpQuireClient implements QuireClient {
     });
     if (!resp.ok) {
       const raw = await resp.text().catch(() => resp.statusText);
-      if (resp.status === 404 && /session/i.test(raw)) {
+      if (isSessionExpiredError(resp.status, raw)) {
         await this.initializeSession(sentSid);
-        throw new Error('Local Quire session expired or server restarted');
+        this.notifySessionLost(sentSid, SESSION_EXPIRED_MESSAGE);
+        throw new Error(SESSION_EXPIRED_MESSAGE);
       }
       throw new Error(extractHttpErrorMessage(raw, `Test print failed (${resp.status})`));
     }
@@ -882,7 +950,13 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async listLocalAssets(): Promise<LocalAssetListing> {
     const res = await this.callTool<{
-      library: { fonts: string[]; initials: string[]; ornaments: string[]; pages?: string[] };
+      library: {
+        fonts: string[];
+        font_families?: Record<string, string[]>;
+        initials: string[];
+        ornaments: string[];
+        pages?: string[];
+      };
       loaded_font_families: string[];
     }>('local_assets', { action: 'list' });
     return {
@@ -891,6 +965,7 @@ export class LocalHttpQuireClient implements QuireClient {
       ornaments: res.library.ornaments ?? [],
       pages: res.library.pages ?? [],
       loaded_font_families: res.loaded_font_families ?? [],
+      font_families: res.library.font_families ?? {},
     };
   }
 

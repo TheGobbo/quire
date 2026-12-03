@@ -10,6 +10,31 @@ import {
 } from './helpers';
 import type { BusyKind, StoreGet, StoreSet, StudioDeps, StudioRuntime } from './types';
 
+/**
+ * Remaps a `${nodeId}:${blockIndex}` draft or error key after blocks in `nodeId` are deleted.
+ * Keys in other chapters pass through unchanged; deleted block indices return `null`.
+ */
+export function remapDeletedBlockKey(
+  key: string,
+  nodeId: number,
+  sortedDeleted: readonly number[],
+  deletedSet: ReadonlySet<number>,
+): string | null {
+  const prefix = `${nodeId}:`;
+  if (!key.startsWith(prefix)) return key;
+  const rest = key.slice(prefix.length);
+  if (!/^\d+$/.test(rest)) return null;
+  const idx = Number(rest);
+  if (!Number.isInteger(idx) || idx < 0) return null;
+  if (deletedSet.has(idx)) return null;
+  let shift = 0;
+  for (const d of sortedDeleted) {
+    if (d < idx) shift += 1;
+    else break;
+  }
+  return `${nodeId}:${idx - shift}`;
+}
+
 export interface RuntimeHelpers {
   withBusy: <T>(label: string, fn: () => Promise<T>, kind?: BusyKind) => Promise<T>;
   withStructuralLock: <T>(fn: () => Promise<T>) => Promise<T>;
@@ -29,7 +54,8 @@ export interface RuntimeHelpers {
   markUnsaved: () => void;
   markSaved: (revAtSave: number, undoDepthAtSave: number) => void;
   syncHistoryDirty: (currentUndoDepth: number) => void;
-  clearTextDrafts: () => void;
+  recordUndoScope: (action: string, nodeIds: readonly number[] | null) => void;
+  clearTextDrafts: (nodeIds?: readonly number[]) => void;
   remapChapterTextDrafts: (
     nodeId: number,
     deletedIndices: number[],
@@ -37,6 +63,7 @@ export interface RuntimeHelpers {
   ) => void;
   scheduleDraftSnapshot: (title: string, assetBytes?: number) => void;
   waitForPendingPatches: () => Promise<void>;
+  clearPendingPatches: () => void;
   withQueuedOptimistic: (volId: number, base: VolumeSettingsView) => VolumeSettingsView;
   isStillActive: (gen: number, volId: number) => boolean;
   clearTimers: () => void;
@@ -103,14 +130,33 @@ export function createRuntimeHelpers(
     action?: ToastNotice['action'],
   ) => {
     const id = rt.toastSeq++;
+    const removedIds: number[] = [];
     // Stack up to 3 distinct concurrent notices, collapsing identical active toasts.
     set((s) => {
-      const deduped = s.toasts.filter((item) => !(item.tone === tone && item.message === message));
+      const deduped: ToastNotice[] = [];
+      for (const item of s.toasts) {
+        if (item.tone === tone && item.message === message) {
+          removedIds.push(item.id);
+        } else {
+          deduped.push(item);
+        }
+      }
+      const overflow = Math.max(0, deduped.length - 2);
+      for (let i = 0; i < overflow; i += 1) {
+        removedIds.push(deduped[i].id);
+      }
       return {
         lastToast: message,
         toasts: [...deduped.slice(-2), { id, tone, message, action }],
       };
     });
+    for (const oldId of removedIds) {
+      const prevTimer = rt.toastTimers.get(oldId);
+      if (prevTimer !== undefined) {
+        globalThis.clearTimeout(prevTimer);
+        rt.toastTimers.delete(oldId);
+      }
+    }
     if (!rt.disposed) {
       const timer = globalThis.setTimeout(
         () => {
@@ -203,10 +249,48 @@ export function createRuntimeHelpers(
     }
   };
 
-  // Drop drafts and selection whenever block indices can shift globally (e.g. undo/redo/close).
-  const clearTextDrafts = () => {
-    const dirty = rt.editRevision !== rt.savedRevision;
-    set({ textDrafts: {}, textBlockErrors: {}, textSelection: null, hasUnsavedChanges: dirty });
+  const recordUndoScope = (action: string, nodeIds: readonly number[] | null) => {
+    rt.undoScopes.push({ action, nodeIds });
+    if (rt.undoScopes.length > ENGINE_MAX_UNDO_DEPTH) {
+      rt.undoScopes.shift();
+    }
+    rt.redoScopes.length = 0;
+  };
+
+  // Drop drafts and selection globally, or scoped to specific chapter node IDs.
+  const clearTextDrafts = (nodeIds?: readonly number[]) => {
+    if (!nodeIds) {
+      const dirty = rt.editRevision !== rt.savedRevision;
+      set({ textDrafts: {}, textBlockErrors: {}, textSelection: null, hasUnsavedChanges: dirty });
+      return;
+    }
+    if (nodeIds.length === 0) return;
+    const targetSet = new Set(nodeIds);
+    const matchesTarget = (key: string): boolean => {
+      const sep = key.indexOf(':');
+      if (sep <= 0) return false;
+      const parsed = Number(key.slice(0, sep));
+      return Number.isInteger(parsed) && targetSet.has(parsed);
+    };
+    set((s) => {
+      const nextDrafts: typeof s.textDrafts = {};
+      for (const [k, v] of Object.entries(s.textDrafts)) {
+        if (!matchesTarget(k)) nextDrafts[k] = v;
+      }
+      const nextErrors: typeof s.textBlockErrors = {};
+      for (const [k, v] of Object.entries(s.textBlockErrors)) {
+        if (!matchesTarget(k)) nextErrors[k] = v;
+      }
+      const nextSel =
+        s.textSelection && targetSet.has(s.textSelection.nodeId) ? null : s.textSelection;
+      const dirty = rt.editRevision !== rt.savedRevision || Object.keys(nextDrafts).length > 0;
+      return {
+        textDrafts: nextDrafts,
+        textBlockErrors: nextErrors,
+        textSelection: nextSel,
+        hasUnsavedChanges: dirty,
+      };
+    });
   };
 
   // Drop drafts/errors on deleted indices and shift surviving same-chapter drafts down so
@@ -218,30 +302,17 @@ export function createRuntimeHelpers(
     deletedIndices: number[],
     nextChapter?: ChapterView,
   ) => {
-    const prefix = `${nodeId}:`;
     const deletedSet = new Set(deletedIndices);
     const sortedDeleted = Array.from(deletedSet).sort((a, b) => a - b);
-    const remapKey = (key: string): string | null => {
-      if (!key.startsWith(prefix)) return key;
-      const idx = Number(key.slice(prefix.length));
-      if (!Number.isInteger(idx) || idx < 0) return null;
-      if (deletedSet.has(idx)) return null;
-      let shift = 0;
-      for (const d of sortedDeleted) {
-        if (d < idx) shift += 1;
-        else break;
-      }
-      return `${nodeId}:${idx - shift}`;
-    };
     set((s) => {
       const nextDrafts: typeof s.textDrafts = {};
       for (const [k, v] of Object.entries(s.textDrafts)) {
-        const mapped = remapKey(k);
+        const mapped = remapDeletedBlockKey(k, nodeId, sortedDeleted, deletedSet);
         if (mapped !== null) nextDrafts[mapped] = v;
       }
       const nextErrors: typeof s.textBlockErrors = {};
       for (const [k, v] of Object.entries(s.textBlockErrors)) {
-        const mapped = remapKey(k);
+        const mapped = remapDeletedBlockKey(k, nodeId, sortedDeleted, deletedSet);
         if (mapped !== null) nextErrors[mapped] = v;
       }
       const nextSel = s.textSelection?.nodeId === nodeId ? null : s.textSelection;
@@ -267,11 +338,17 @@ export function createRuntimeHelpers(
     if (rt.draftTimer !== null) {
       globalThis.clearTimeout(rt.draftTimer);
     }
+    const scheduledGen = get().projectGen;
     const delayMs = get().memoryProfile === 'low_memory' ? 5000 : 1400;
     rt.draftTimer = globalThis.setTimeout(async () => {
       rt.draftTimer = null;
-      if (rt.draftInFlight || rt.disposed) return;
+      if (rt.disposed || scheduledGen !== get().projectGen) return;
+      if (rt.draftInFlight) {
+        rt.draftPendingReschedule = { gen: scheduledGen, title, assetBytes };
+        return;
+      }
       rt.draftInFlight = true;
+      rt.draftPendingReschedule = null;
       const gen = get().projectGen;
       try {
         const bytes = await client.exportProjectArchive();
@@ -282,6 +359,15 @@ export function createRuntimeHelpers(
         // Best-effort draft save (fatal WASM OOMs still surface via onFatalReset).
       } finally {
         rt.draftInFlight = false;
+        const takePending = () => {
+          const p = rt.draftPendingReschedule;
+          rt.draftPendingReschedule = null;
+          return p;
+        };
+        const pending = takePending();
+        if (pending && !rt.disposed && pending.gen === get().projectGen) {
+          scheduleDraftSnapshot(pending.title, pending.assetBytes);
+        }
       }
     }, delayMs);
   };
@@ -303,12 +389,24 @@ export function createRuntimeHelpers(
     }
   };
 
+  const clearPendingPatches = () => {
+    for (const entry of rt.typoPendingByVol.values()) {
+      for (const resolve of entry.resolvers) resolve(false);
+    }
+    rt.typoPendingByVol.clear();
+    for (const entry of rt.impPendingByVol.values()) {
+      for (const resolve of entry.resolvers) resolve(false);
+    }
+    rt.impPendingByVol.clear();
+  };
+
   const withQueuedOptimistic = (volId: number, base: VolumeSettingsView): VolumeSettingsView => {
+    const gen = get().projectGen;
     let shown = base;
     const typo = rt.typoPendingByVol.get(volId);
-    if (typo) shown = applyOptimisticTypography(shown, typo.patch);
+    if (typo && typo.gen === gen) shown = applyOptimisticTypography(shown, typo.patch);
     const imp = rt.impPendingByVol.get(volId);
-    if (imp) shown = applyOptimisticImposition(shown, imp.patch);
+    if (imp && imp.gen === gen) shown = applyOptimisticImposition(shown, imp.patch);
     return shown;
   };
 
@@ -320,6 +418,7 @@ export function createRuntimeHelpers(
       globalThis.clearTimeout(rt.draftTimer);
       rt.draftTimer = null;
     }
+    rt.draftPendingReschedule = null;
     if (rt.imposeTimer !== null) {
       globalThis.clearTimeout(rt.imposeTimer);
       rt.imposeTimer = null;
@@ -349,10 +448,12 @@ export function createRuntimeHelpers(
     markUnsaved,
     markSaved,
     syncHistoryDirty,
+    recordUndoScope,
     clearTextDrafts,
     remapChapterTextDrafts,
     scheduleDraftSnapshot,
     waitForPendingPatches,
+    clearPendingPatches,
     withQueuedOptimistic,
     isStillActive,
     clearTimers,

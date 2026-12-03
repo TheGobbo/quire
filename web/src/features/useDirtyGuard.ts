@@ -17,6 +17,51 @@ export function useDirtyState(initial = false): readonly [boolean, (next: boolea
   return [dirty, setDirty, isDirty] as const;
 }
 
+/**
+ * State with a synchronous `read`, for a handler that commits a focused number input and then
+ * submits in the same turn: `read` returns the committed value before React re-renders.
+ */
+export function useLiveState<T>(initial: T): readonly [T, (next: T) => void, () => T] {
+  const [value, setValue] = useState(initial);
+  const valueRef = useRef(initial);
+  const set = useCallback((next: T) => {
+    valueRef.current = next;
+    setValue(next);
+  }, []);
+  const read = useCallback(() => valueRef.current, []);
+  return [value, set, read] as const;
+}
+
+/**
+ * Draft values for a guarded form dialog, compared with the values it opened on. `update` and
+ * `reset` write the state and a ref in the same call, so `isDirty` and `read` are right the
+ * moment an input changes, before React re-renders. `differs` must keep its identity across
+ * renders (declare it at module scope).
+ */
+export function useDirtyForm<T>(start: T, differs: (values: T, initial: T) => boolean) {
+  const [form, setForm] = useState({ initial: start, values: start });
+  const formRef = useRef(form);
+  const [dirty, setDirty, isDirty] = useDirtyState();
+  const commit = useCallback(
+    (next: { initial: T; values: T }) => {
+      formRef.current = next;
+      setForm(next);
+      setDirty(differs(next.values, next.initial));
+    },
+    [differs, setDirty],
+  );
+  const update = useCallback(
+    (change: (prev: T) => T) =>
+      commit({ initial: formRef.current.initial, values: change(formRef.current.values) }),
+    [commit],
+  );
+  /** Starts over on `next`: the dialog reopened, or the user discarded the draft. */
+  const reset = useCallback((next: T) => commit({ initial: next, values: next }), [commit]);
+  /** The values as of the last `update`, for a handler that edits and submits in one turn. */
+  const read = useCallback(() => formRef.current.values, []);
+  return { values: form.values, initial: form.initial, update, reset, read, dirty, isDirty };
+}
+
 /** The `QDialog` unsaved-changes guard with Quire's shared copy. */
 export function useDirtyGuard(
   dirty: boolean,

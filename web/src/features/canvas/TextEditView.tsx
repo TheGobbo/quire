@@ -13,13 +13,15 @@ import {
 } from '@/ui/icons';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { humanizeMarkupError } from '@/client/humanizeError';
-import type { BlockAlignPatch, ReadableBlock, TextAlign, TextFormat } from '@/client/types';
+import type { BlockAlignPatch, TextFormat } from '@/client/types';
 import { type MessageKey, useI18n } from '@/i18n';
+import { remapDeletedBlockKey } from '@/state/store/runtimeHelpers';
 import { findNodeSummary } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QButton, QCheckbox, QTextarea, scrollElementIntoContainer } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import { InlineRuns } from './InlineRuns';
+import { alignAttr, headingClass, ReadOnlyBlockContent } from './ReadOnlyBlockContent';
 import styles from './TextEditView.module.css';
 
 const EDITABLE_KINDS = new Set(['paragraph', 'heading']);
@@ -64,136 +66,6 @@ function withStrong(template: string, slot: string, strong: string) {
       <strong>{strong}</strong>
       {after}
     </>
-  );
-}
-
-function alignAttr(align?: TextAlign | null): 'left' | 'center' | 'right' | 'inherit' {
-  return align ?? 'inherit';
-}
-
-function headingClass(level?: number | null): string {
-  const clamped = Math.min(6, Math.max(1, level ?? 2));
-  if (clamped <= 2) return styles.msHeadingMajor;
-  if (clamped === 3) return styles.msHeadingSub;
-  return styles.msHeadingMinor;
-}
-
-function ReadOnlyBlockContent({
-  block,
-  bookDir,
-  sceneBreakGlyph,
-  footnoteLabel,
-}: {
-  block: ReadableBlock;
-  bookDir: 'ltr' | 'rtl';
-  sceneBreakGlyph: string;
-  footnoteLabel: string;
-}) {
-  if (block.kind === 'scene_break') {
-    return (
-      <div className={styles.msSceneBreak} aria-label={block.text}>
-        {sceneBreakGlyph || block.text}
-      </div>
-    );
-  }
-  if (block.kind === 'blockquote') {
-    if (block.children && block.children.length > 0) {
-      return (
-        <blockquote className={styles.msBlockQuote} dir={bookDir}>
-          {block.children.map((child) => (
-            <div
-              key={child.index}
-              className={
-                child.kind === 'heading'
-                  ? `${styles.msQuoteItem} ${headingClass(child.heading_level)}`
-                  : styles.msQuoteItem
-              }
-              data-align={alignAttr(child.align)}
-            >
-              {child.kind === 'paragraph' || child.kind === 'heading' ? (
-                <InlineRuns
-                  inlines={child.inlines}
-                  fallbackText={child.text}
-                  footnoteLabel={footnoteLabel}
-                />
-              ) : (
-                <ReadOnlyBlockContent
-                  block={child}
-                  bookDir={bookDir}
-                  sceneBreakGlyph={sceneBreakGlyph}
-                  footnoteLabel={footnoteLabel}
-                />
-              )}
-            </div>
-          ))}
-        </blockquote>
-      );
-    }
-    return (
-      <blockquote className={styles.msBlockQuote} dir={bookDir}>
-        <div className={styles.blockTextReadonly}>{block.text}</div>
-      </blockquote>
-    );
-  }
-  if (block.kind === 'ordered_list' || block.kind === 'unordered_list') {
-    if (block.list_items && block.list_items.length > 0) {
-      const ListTag = block.kind === 'ordered_list' ? 'ol' : 'ul';
-      return (
-        <ListTag className={styles.msList} dir={bookDir}>
-          {block.list_items.map((item, idx) => (
-            <li key={idx}>
-              <InlineRuns inlines={item} fallbackText="" footnoteLabel={footnoteLabel} />
-            </li>
-          ))}
-        </ListTag>
-      );
-    }
-    return (
-      <div className={styles.blockTextReadonly} dir={bookDir}>
-        {block.text}
-      </div>
-    );
-  }
-  if (block.kind === 'table') {
-    const hasHeaders = Boolean(block.table_headers && block.table_headers.length > 0);
-    const hasRows = Boolean(block.table_rows && block.table_rows.length > 0);
-    if (hasHeaders || hasRows) {
-      return (
-        <div className={styles.msTableWrap} dir={bookDir}>
-          <table className={styles.msTable}>
-            {hasHeaders && (
-              <thead>
-                <tr>
-                  {block.table_headers!.map((cell, ci) => (
-                    <th key={ci}>
-                      <InlineRuns inlines={cell} fallbackText="" footnoteLabel={footnoteLabel} />
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-            )}
-            {hasRows && (
-              <tbody>
-                {block.table_rows!.map((row, ri) => (
-                  <tr key={ri}>
-                    {row.map((cell, ci) => (
-                      <td key={ci}>
-                        <InlineRuns inlines={cell} fallbackText="" footnoteLabel={footnoteLabel} />
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            )}
-          </table>
-        </div>
-      );
-    }
-  }
-  return (
-    <div className={styles.blockTextReadonly} dir={bookDir}>
-      {block.text}
-    </div>
   );
 }
 
@@ -290,20 +162,10 @@ export function TextEditView() {
   } | null>(null);
 
   const applyDeleteRemap = useCallback((deletedNodeId: number, deletedIndices: number[]) => {
-    const prefix = `${deletedNodeId}:`;
     const deletedSet = new Set(deletedIndices);
     const sortedDeleted = Array.from(deletedSet).sort((a, b) => a - b);
-    const remapKey = (key: string): string | null => {
-      if (!key.startsWith(prefix)) return key;
-      const idx = Number(key.slice(prefix.length));
-      if (!Number.isInteger(idx) || idx < 0 || deletedSet.has(idx)) return null;
-      let shift = 0;
-      for (const d of sortedDeleted) {
-        if (d < idx) shift += 1;
-        else break;
-      }
-      return `${deletedNodeId}:${idx - shift}`;
-    };
+    const remapKey = (key: string) =>
+      remapDeletedBlockKey(key, deletedNodeId, sortedDeleted, deletedSet);
     setActiveBlockKey((cur) => (cur ? remapKey(cur) : null));
     setBlockFormatOverrides((prev) => {
       const next: Record<string, TextFormat> = {};
@@ -528,7 +390,7 @@ export function TextEditView() {
         }
       }}
     >
-      <div className={styles.editorContainer}>
+      <div className={styles.editorContainer} data-testid="manuscript-column">
         {selectedContainer && (
           <div className={`${studioStyles.banner} ${studioStyles.inlineBanner}`} style={{ marginBottom: 10 }}>
             <span>{withStrong(t('edit.dividerBanner'), 'title', selectedContainer.title)}</span>
@@ -1000,7 +862,7 @@ export function TextEditView() {
                               size="xs"
                               icon={<Check size={13} />}
                               ariaLabel={t('edit.saveBlockAria', { index: block.index })}
-                              title={`${t('edit.saveBlock')} (Ctrl+S)`}
+                              title={t('edit.saveBlockTip')}
                               testId={`save-block-${activeChapter.node_id}-${block.index}`}
                               onClick={commitDraft}
                             >

@@ -71,13 +71,13 @@ export function StatusBar() {
   const flyleafCount = plan
     ? ((plan.front_flyleaf_pages ?? 0) + (plan.back_flyleaf_pages ?? 0)) / 2
     : 0;
-  // Same formula the store uses after an impose, from the optimistic caliper, so the estimate
-  // follows the paper caliper at once without a re-impose.
-  const caliper = volumeSettings?.paper_caliper_mm;
+  // The core computes the spine: for the compiled plan at the current caliper once the book is
+  // compiled, and as an estimate before that. The bar never recomputes it.
   const spineMm =
-    plan && caliper !== undefined
-      ? Math.round((plan.padded_pages / 2) * caliper * 10) / 10
-      : (diagnostics?.estimated_spine_mm ?? activeEstimate?.estimated_spine_mm ?? null);
+    volumeSettings?.compiled_spine_mm ??
+    diagnostics?.estimated_spine_mm ??
+    activeEstimate?.estimated_spine_mm ??
+    null;
   // Before a compile, pages, signatures, sheets, blanks, and spine come from the core estimate.
   const isEstimated = !isPdfProject && !diagnostics;
   const estimateTip = isEstimated ? t('status.estimatedTip') : undefined;

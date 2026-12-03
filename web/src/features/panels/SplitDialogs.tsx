@@ -2,9 +2,9 @@ import { ChevronRight, Trash2 } from '@/ui/icons';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PhysicalSplitSpec, StructureReport } from '@/client/types';
 import { collectLeafNodes, type LeafNodeEntry } from '@/state/structureTree';
-import { useDirtyGuard } from '@/features/useDirtyGuard';
+import { useDirtyForm, useDirtyGuard } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
-import { useStudio } from '@/state/studioStore';
+import { useStudioShallow } from '@/state/studioStore';
 import {
   flushFocusedNumberInput,
   QBadge,
@@ -25,7 +25,11 @@ const DEFAULT_TARGET_PAGES = 260;
  * (oversize volumes). Mounted once at the Studio root and driven by `studioStore`.
  */
 export function SplitDialogs() {
-  const { structure, autoSplitRequest, explicitSplitsOpen } = useStudio();
+  const { structure, autoSplitRequest, explicitSplitsOpen } = useStudioShallow((s) => ({
+    structure: s.structure,
+    autoSplitRequest: s.autoSplitRequest,
+    explicitSplitsOpen: s.explicitSplitsOpen,
+  }));
   if (!structure) return null;
   return (
     <>
@@ -42,6 +46,25 @@ export function SplitDialogs() {
   );
 }
 
+interface AutoSplitForm {
+  targetPages: number;
+  /** A page count is still being typed in the number input. */
+  targetPagesPending: boolean;
+  titlePrefix: string;
+  subtitlePattern: string;
+  respectContainers: boolean;
+}
+
+function autoSplitDiffers(values: AutoSplitForm, initial: AutoSplitForm): boolean {
+  return (
+    values.targetPagesPending ||
+    values.targetPages !== initial.targetPages ||
+    values.titlePrefix !== initial.titlePrefix ||
+    values.subtitlePattern !== initial.subtitlePattern ||
+    values.respectContainers !== initial.respectContainers
+  );
+}
+
 function AutoSplitDialog({
   structure,
   suggestedPages,
@@ -50,27 +73,21 @@ function AutoSplitDialog({
   suggestedPages?: number;
 }) {
   const { t } = useI18n();
-  const { autoSplitVolumes, closeAutoSplit } = useStudio();
-  const [initial] = useState(() => ({
+  const { autoSplitVolumes, closeAutoSplit } = useStudioShallow((s) => ({
+    autoSplitVolumes: s.autoSplitVolumes,
+    closeAutoSplit: s.closeAutoSplit,
+  }));
+  const [start] = useState<AutoSplitForm>(() => ({
     targetPages: Math.min(1200, Math.max(24, Math.round(suggestedPages ?? DEFAULT_TARGET_PAGES))),
+    targetPagesPending: false,
     titlePrefix: structure.title,
     subtitlePattern: t('structure.subtitlePatternDefault'),
     respectContainers: false,
   }));
-  const [targetPages, setTargetPages] = useState(initial.targetPages);
-  // Apply reads this after committing a focused, still-typed page count in the same handler.
-  const committedTargetPages = useRef(initial.targetPages);
-  const [targetPagesPending, setTargetPagesPending] = useState(false);
-  const [titlePrefix, setTitlePrefix] = useState(initial.titlePrefix);
-  const [subtitlePattern, setSubtitlePattern] = useState(initial.subtitlePattern);
-  const [respectContainers, setRespectContainers] = useState(initial.respectContainers);
-  const dirtyGuard = useDirtyGuard(
-    targetPagesPending ||
-      targetPages !== initial.targetPages ||
-      titlePrefix !== initial.titlePrefix ||
-      subtitlePattern !== initial.subtitlePattern ||
-      respectContainers !== initial.respectContainers,
-  );
+  const form = useDirtyForm(start, autoSplitDiffers);
+  const { values, update } = form;
+  const dirtyGuard = useDirtyGuard(form.dirty, undefined, form.isDirty);
+  const [applying, setApplying] = useState(false);
 
   return (
     <QDialog
@@ -83,65 +100,74 @@ function AutoSplitDialog({
       testId="auto-split-dialog"
       dirtyGuard={dirtyGuard}
       footer={({ requestClose }) => (
-        <>
+        <div className={styles.formRow} style={{ justifyContent: 'flex-end', gap: 8, width: '100%' }}>
           <QButton variant="secondary" onClick={requestClose}>
             {t('common.cancel')}
           </QButton>
           <QButton
             variant="primary"
+            busy={applying}
             testId="confirm-auto-split"
             onClick={async () => {
+              if (applying) return;
+              // A page count still being typed commits here, so read the form after the flush.
               flushFocusedNumberInput(document.querySelector('[data-testid="auto-split-dialog"]'));
-              closeAutoSplit();
-              await autoSplitVolumes({
-                targetPages: committedTargetPages.current,
-                titlePrefix: titlePrefix.trim() || undefined,
-                subtitlePattern: subtitlePattern.trim() || undefined,
-                respectContainers,
-              });
+              const draft = form.read();
+              setApplying(true);
+              let ok = false;
+              try {
+                ok = await autoSplitVolumes({
+                  targetPages: draft.targetPages,
+                  titlePrefix: draft.titlePrefix.trim() || undefined,
+                  subtitlePattern: draft.subtitlePattern.trim() || undefined,
+                  respectContainers: draft.respectContainers,
+                });
+              } finally {
+                if (ok) closeAutoSplit();
+                else setApplying(false);
+              }
             }}
           >
             {t('common.apply')}
           </QButton>
-        </>
+        </div>
       )}
     >
       <div className={styles.formGrid}>
         <QNumberInput
           label={t('structure.targetPages')}
-          value={targetPages}
+          value={values.targetPages}
           min={24}
           max={1200}
           step={16}
           integer
           unit={t('unit.pages')}
           testId="auto-split-target-pages"
-          onChange={(next) => {
-            committedTargetPages.current = next;
-            setTargetPages(next);
-          }}
-          onPendingChange={setTargetPagesPending}
+          onChange={(targetPages) => update((prev) => ({ ...prev, targetPages }))}
+          onPendingChange={(targetPagesPending) =>
+            update((prev) => ({ ...prev, targetPagesPending }))
+          }
         />
         <QInput
           label={t('structure.subtitlePattern')}
-          value={subtitlePattern}
+          value={values.subtitlePattern}
           placeholder={t('structure.subtitlePatternDefault')}
           testId="auto-split-subtitle-pattern"
-          onChange={setSubtitlePattern}
+          onChange={(subtitlePattern) => update((prev) => ({ ...prev, subtitlePattern }))}
         />
       </div>
       <QInput
         label={t('structure.titlePrefix')}
-        value={titlePrefix}
+        value={values.titlePrefix}
         testId="auto-split-title-prefix"
-        onChange={setTitlePrefix}
+        onChange={(titlePrefix) => update((prev) => ({ ...prev, titlePrefix }))}
       />
       <QCheckbox
         label={t('structure.respectContainers')}
         title={t('structure.respectContainersHint')}
-        checked={respectContainers}
+        checked={values.respectContainers}
         testId="auto-split-respect-containers"
-        onChange={setRespectContainers}
+        onChange={(respectContainers) => update((prev) => ({ ...prev, respectContainers }))}
       />
     </QDialog>
   );
@@ -153,7 +179,10 @@ function AutoSplitDialog({
  */
 function ExplicitSplitsLoading() {
   const { t } = useI18n();
-  const { loadAllTreeNodes, setExplicitSplitsOpen } = useStudio();
+  const { loadAllTreeNodes, setExplicitSplitsOpen } = useStudioShallow((s) => ({
+    loadAllTreeNodes: s.loadAllTreeNodes,
+    setExplicitSplitsOpen: s.setExplicitSplitsOpen,
+  }));
   useEffect(() => {
     let live = true;
     void loadAllTreeNodes().then((report) => {
@@ -216,6 +245,21 @@ function draftsFromStructure(structure: StructureReport): DraftSplit[] {
   });
 }
 
+function draftSplitsDiffer(drafts: DraftSplit[], initial: DraftSplit[]): boolean {
+  return (
+    drafts.length !== initial.length ||
+    drafts.some((split, i) => {
+      const was = initial[i];
+      return (
+        split.title !== was.title ||
+        split.subtitle !== was.subtitle ||
+        split.author_line !== was.author_line ||
+        split.nodeIds.join(',') !== was.nodeIds.join(',')
+      );
+    })
+  );
+}
+
 /** First reason the drafted books cannot be applied, or `null`. */
 function splitsValidationError(
   draftSplits: DraftSplit[],
@@ -259,22 +303,17 @@ type SplitPatch = Partial<Pick<DraftSplit, 'title' | 'subtitle' | 'author_line'>
  */
 function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
   const { t } = useI18n();
-  const { activeVolumeId, setPhysicalSplits, setExplicitSplitsOpen } = useStudio();
+  const { activeVolumeId, setPhysicalSplits, setExplicitSplitsOpen } = useStudioShallow((s) => ({
+    activeVolumeId: s.activeVolumeId,
+    setPhysicalSplits: s.setPhysicalSplits,
+    setExplicitSplitsOpen: s.setExplicitSplitsOpen,
+  }));
   const nextKeyRef = useRef(structure.volumes.length + 1);
   const [initialDrafts] = useState(() => draftsFromStructure(structure));
-  const [draftSplits, setDraftSplits] = useState<DraftSplit[]>(initialDrafts);
-  const dirtyGuard = useDirtyGuard(
-    draftSplits.length !== initialDrafts.length ||
-      draftSplits.some((split, i) => {
-        const was = initialDrafts[i];
-        return (
-          split.title !== was.title ||
-          split.subtitle !== was.subtitle ||
-          split.author_line !== was.author_line ||
-          split.nodeIds.join(',') !== was.nodeIds.join(',')
-        );
-      }),
-  );
+  const form = useDirtyForm(initialDrafts, draftSplitsDiffer);
+  const { values: draftSplits, update: setDraftSplits } = form;
+  const dirtyGuard = useDirtyGuard(form.dirty, undefined, form.isDirty);
+  const [applying, setApplying] = useState(false);
   // Open the active book's card first so the binder keeps context when editing splits.
   const [expandedKey, setExpandedKey] = useState<number | null>(() => {
     const activeIdx = structure.volumes.findIndex((v) => v.volume_id === activeVolumeId);
@@ -333,28 +372,28 @@ function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
           return split;
         }),
       ),
-    [sortIds],
+    [setDraftSplits, sortIds],
   );
   const patchSplit = useCallback(
     (volIdx: number, patch: SplitPatch) =>
       setDraftSplits((prev) => prev.map((x, i) => (i === volIdx ? { ...x, ...patch } : x))),
-    [],
+    [setDraftSplits],
   );
   const addNodes = useCallback(
     (volIdx: number, ids: number[]) =>
       setDraftSplits((prev) =>
         prev.map((x, i) => (i === volIdx ? { ...x, nodeIds: sortIds([...x.nodeIds, ...ids]) } : x)),
       ),
-    [sortIds],
+    [setDraftSplits, sortIds],
   );
   const clearSplit = useCallback(
     (volIdx: number) =>
       setDraftSplits((prev) => prev.map((x, i) => (i === volIdx ? { ...x, nodeIds: [] } : x))),
-    [],
+    [setDraftSplits],
   );
   const removeSplit = useCallback(
     (volIdx: number) => setDraftSplits((prev) => prev.filter((_, i) => i !== volIdx)),
-    [],
+    [setDraftSplits],
   );
   const toggleExpanded = useCallback(
     (key: number) => setExpandedKey((prev) => (prev === key ? null : key)),
@@ -372,7 +411,7 @@ function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
       testId="explicit-splits-dialog"
       dirtyGuard={dirtyGuard}
       footer={({ requestClose }) => (
-        <>
+        <div className={styles.dialogFooterSpread}>
           <QButton
             variant="secondary"
             testId="btn-add-split-volume"
@@ -394,32 +433,40 @@ function ExplicitSplitsDialog({ structure }: { structure: StructureReport }) {
           >
             {t('structure.addVolume')}
           </QButton>
-          <QButton variant="secondary" onClick={requestClose}>
-            {t('common.cancel')}
-          </QButton>
-          <QButton
-            variant="primary"
-            disabled={Boolean(validationError)}
-            testId="confirm-explicit-splits"
-            onClick={async () => {
-              if (validationError) return;
-              const specs: PhysicalSplitSpec[] = draftSplits
-                .map((s) => ({
-                  title: s.title.trim() || structure.title || t('structure.untitledVolume'),
-                  subtitle: s.subtitle.trim() || undefined,
-                  author_line: s.author_line.trim() || undefined,
-                  node_ids: sortIds(s.nodeIds),
-                }))
-                .filter((s) => s.node_ids.length > 0);
-              if (specs.length > 0) {
-                close();
-                await setPhysicalSplits(specs);
-              }
-            }}
-          >
-            {t('common.apply')}
-          </QButton>
-        </>
+          <div className={styles.formRow} style={{ marginInlineStart: 'auto', gap: 8 }}>
+            <QButton variant="secondary" onClick={requestClose}>
+              {t('common.cancel')}
+            </QButton>
+            <QButton
+              variant="primary"
+              disabled={Boolean(validationError)}
+              busy={applying}
+              testId="confirm-explicit-splits"
+              onClick={async () => {
+                if (validationError || applying) return;
+                const specs: PhysicalSplitSpec[] = draftSplits
+                  .map((s) => ({
+                    title: s.title.trim() || structure.title || t('structure.untitledVolume'),
+                    subtitle: s.subtitle.trim() || undefined,
+                    author_line: s.author_line.trim() || undefined,
+                    node_ids: sortIds(s.nodeIds),
+                  }))
+                  .filter((s) => s.node_ids.length > 0);
+                if (specs.length === 0) return;
+                setApplying(true);
+                let ok = false;
+                try {
+                  ok = await setPhysicalSplits(specs);
+                } finally {
+                  if (ok) close();
+                  else setApplying(false);
+                }
+              }}
+            >
+              {t('common.apply')}
+            </QButton>
+          </div>
+        </div>
       )}
     >
       {validationError && (

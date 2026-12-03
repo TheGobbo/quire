@@ -1,11 +1,16 @@
 import { Check, DropCap, ExternalLink, Fleuron, Trash2, Type, Upload } from '@/ui/icons';
 import { useEffect, useRef, useState } from 'react';
+import {
+  DEFAULT_FONT_FAMILY,
+  removesLastFontFace,
+  summarizeRegisteredFamilies,
+} from '@/client/fontSummary';
 import type { ImageDiagnostic, ImageRole } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
-import { useDirtyGuard } from '@/features/useDirtyGuard';
-import { useStudio } from '@/state/studioStore';
+import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
+import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput, QNumberInput, QSelect, QSeparator } from '@/ui';
 import localStyles from './AssetsDialog.module.css';
 import { dpiSeverityLabel, imageWarningHint, inferInitialLetter } from './inspectorWarnings';
@@ -63,31 +68,6 @@ function isZipFilename(name: string): boolean {
   return name.toLowerCase().endsWith('.zip');
 }
 
-function normalizeFontToken(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
-}
-
-function summarizeRegisteredFamilies(
-  prevFamilies: ReadonlySet<string>,
-  nextFamilies: readonly string[],
-  filenames: readonly string[],
-  fallbackName: string,
-): string {
-  const added = nextFamilies.filter((fam) => !prevFamilies.has(fam));
-  let chosen = added;
-  if (chosen.length === 0 && nextFamilies.length > 0) {
-    const fileTokens = filenames.map((name) => normalizeFontToken(name.replace(/\.[^.]+$/, '')));
-    chosen = nextFamilies.filter((fam) => {
-      const famToken = normalizeFontToken(fam);
-      return famToken.length > 0 && fileTokens.some((ft) => ft.includes(famToken));
-    });
-  }
-  if (chosen.length === 0) {
-    return fallbackName;
-  }
-  return chosen.length > 3 ? `${chosen.slice(0, 3).join(', ')}…` : chosen.join(', ');
-}
-
 interface InitialUploadItem {
   assetId: string;
   letter: string;
@@ -112,8 +92,10 @@ type PendingOverwrite =
       fresh: InitialUploadItem[];
     };
 
+type GuardedAssetCategory = 'fonts' | 'initials' | 'ornaments';
+
 interface PendingRemoveInUse {
-  category: 'initials' | 'ornaments';
+  category: GuardedAssetCategory;
   assetId: string;
   usages: string[];
 }
@@ -159,14 +141,34 @@ export function AssetsDialog() {
     removeLocalAsset,
     updateTypography,
     pushToast,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    runtime: s.runtime,
+    client: s.client,
+    structure: s.structure,
+    volumeSettings: s.volumeSettings,
+    assetsOpen: s.assetsOpen,
+    setAssetsOpen: s.setAssetsOpen,
+    localAssets: s.localAssets,
+    refreshAssets: s.refreshAssets,
+    registerUserFont: s.registerUserFont,
+    registerCraftAsset: s.registerCraftAsset,
+    registerCraftAssetsBatch: s.registerCraftAssetsBatch,
+    removeLocalAsset: s.removeLocalAsset,
+    updateTypography: s.updateTypography,
+    pushToast: s.pushToast,
+  }));
 
   const fontInputRef = useRef<HTMLInputElement | null>(null);
   const ornamentInputRef = useRef<HTMLInputElement | null>(null);
   const initialInputRef = useRef<HTMLInputElement | null>(null);
   const bulkInitialsInputRef = useRef<HTMLInputElement | null>(null);
-  const [ornamentId, setOrnamentId] = useState('');
-  const dirtyGuard = useDirtyGuard(ornamentId.trim().length > 0, () => setOrnamentId(''));
+  const [ornamentId, setOrnamentIdText] = useState('');
+  const [ornamentIdDirty, setOrnamentIdDirty, isOrnamentIdDirty] = useDirtyState();
+  const setOrnamentId = (next: string) => {
+    setOrnamentIdText(next);
+    setOrnamentIdDirty(next.trim().length > 0);
+  };
+  const dirtyGuard = useDirtyGuard(ornamentIdDirty, () => setOrnamentId(''), isOrnamentIdDirty);
   const [initialLetter, setInitialLetter] = useState('A');
   const [thumbRev, setThumbRev] = useState(0);
   const [pendingOverwrite, setPendingOverwrite] = useState<PendingOverwrite | null>(null);
@@ -188,10 +190,33 @@ export function AssetsDialog() {
   const initials = localAssets?.initials ?? [];
   const ornaments = localAssets?.ornaments ?? [];
 
-  const findAssetUsages = (category: 'initials' | 'ornaments', assetId: string): string[] => {
+  /** True when removing font file `file` leaves the book without a face of `family`. */
+  const fontRemovalUnsets = (file: string, family: string | null | undefined): boolean =>
+    family
+      ? removesLastFontFace(
+          file,
+          family,
+          fonts,
+          localAssets?.loaded_font_families ?? [],
+          localAssets?.font_families,
+        )
+      : false;
+
+  const findAssetUsages = (category: GuardedAssetCategory, assetId: string): string[] => {
     const layout = volumeSettings?.layout;
     if (!layout) return [];
     const uses: string[] = [];
+    if (category === 'fonts') {
+      if (fontRemovalUnsets(assetId, layout.font_family)) {
+        uses.push(t('assets.usageBodyFont'));
+      }
+      if (
+        layout.drop_cap.mode === 'typographic' &&
+        fontRemovalUnsets(assetId, layout.drop_cap.font_family)
+      ) {
+        uses.push(t('assets.usageDropCapFont'));
+      }
+    }
     if (category === 'ornaments' && layout.scene_break_asset === assetId) {
       uses.push(t('assets.usageSceneBreak'));
     }
@@ -214,7 +239,7 @@ export function AssetsDialog() {
     return uses;
   };
 
-  const requestRemoveAsset = (category: 'initials' | 'ornaments', assetId: string) => {
+  const requestRemoveAsset = (category: GuardedAssetCategory, assetId: string) => {
     const usages = findAssetUsages(category, assetId);
     if (usages.length > 0) {
       setPendingRemoveInUse({ category, assetId, usages });
@@ -230,6 +255,17 @@ export function AssetsDialog() {
     const layout = volumeSettings?.layout;
     if (layout) {
       const patch: Parameters<typeof updateTypography>[0] = {};
+      if (target.category === 'fonts') {
+        if (fontRemovalUnsets(target.assetId, layout.font_family)) {
+          patch.font_family = DEFAULT_FONT_FAMILY;
+        }
+        if (
+          layout.drop_cap.mode === 'typographic' &&
+          fontRemovalUnsets(target.assetId, layout.drop_cap.font_family)
+        ) {
+          patch.drop_cap = { ...layout.drop_cap, font_family: null };
+        }
+      }
       if (target.category === 'ornaments' && layout.scene_break_asset === target.assetId) {
         patch.scene_break_asset = null;
       }
@@ -461,6 +497,14 @@ export function AssetsDialog() {
     await commitFontFiles(fontFiles, false, zipFiles);
   };
 
+  // The typed name is the user's draft: it clears only once the ornament is saved under it.
+  const registerOrnament = async (assetId: string, file: File, overwrite: boolean) => {
+    const ok = await registerCraftAsset('ornaments', assetId, file, overwrite);
+    if (!ok) return;
+    setThumbRev((n) => n + 1);
+    setOrnamentId('');
+  };
+
   const handleOrnamentFile = (file: File) => {
     const cleanId =
       ornamentId.trim() ||
@@ -473,10 +517,7 @@ export function AssetsDialog() {
       setPendingOverwrite({ kind: 'ornament', assetId: cleanId, file });
       return;
     }
-    void registerCraftAsset('ornaments', cleanId, file, false).then(() =>
-      setThumbRev((n) => n + 1),
-    );
-    setOrnamentId('');
+    void registerOrnament(cleanId, file, false);
   };
 
   const handleSingleInitialFile = (file: File) => {
@@ -625,7 +666,8 @@ export function AssetsDialog() {
                       size="xs"
                       icon={<Trash2 size={12} />}
                       ariaLabel={t('assets.removeFontAria', { name: f })}
-                      onClick={() => void removeLocalAsset('fonts', f)}
+                      testId={`remove-font-${f}`}
+                      onClick={() => requestRemoveAsset('fonts', f)}
                     >
                       {t('common.remove')}
                     </QButton>
@@ -704,7 +746,7 @@ export function AssetsDialog() {
                             min={4}
                             max={35}
                             step={1}
-                            unit="mm"
+                            unit={t('unit.mm')}
                             width={46}
                             testId={`assets-ornament-height-${id}`}
                             onChange={(scene_break_height_mm) =>
@@ -858,6 +900,7 @@ export function AssetsDialog() {
         title={t('assets.removeInUseTitle')}
         size="sm"
         testId="assets-remove-inuse-confirm"
+        confirm
         footer={
           pendingRemoveInUse && (
             <>
@@ -895,6 +938,7 @@ export function AssetsDialog() {
         title={t('assets.overwriteTitle')}
         size="sm"
         testId="assets-overwrite-confirm"
+        confirm
         footer={
           pendingOverwrite && (
             <>
@@ -934,10 +978,7 @@ export function AssetsDialog() {
                   } else if (target.kind === 'fontsBulk') {
                     void commitFontFiles(target.files, true, target.remainingZips);
                   } else if (target.kind === 'ornament') {
-                    void registerCraftAsset('ornaments', target.assetId, target.file, true).then(
-                      () => setThumbRev((n) => n + 1),
-                    );
-                    setOrnamentId('');
+                    void registerOrnament(target.assetId, target.file, true);
                   } else {
                     void commitInitialsUpload(target.items, true);
                   }

@@ -168,6 +168,12 @@ function pluralRules(locale: string): Intl.PluralRules {
  * CLDR plural category for `count`, with one correction: CLDR puts 0 in `one` for Portuguese,
  * which reads as "0 folha". Brazilian usage is "0 folhas", so 0 maps to `other` there.
  */
+/** The locale's page reference around joined page runs: `p. 5`, `pp. 2–4, 7`, `S. 5`. */
+export function pageRefFormatter(t: Translate): (runs: string, plural: boolean) => string {
+  return (runs, plural) =>
+    plural ? t('canvas.pageRange', { pages: runs }) : t('canvas.pageNum', { page: runs });
+}
+
 export function pluralCategory(locale: string, count: number): Intl.LDMLPluralRule {
   if (count === 0 && /^pt(?:-|$)/i.test(locale)) return 'other';
   return pluralRules(locale).select(count);

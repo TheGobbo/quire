@@ -1,6 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { composite, contrastRatio, groupContrastIssues, intersection, parseCssColor } from './layoutAudit';
+import {
+  composite,
+  contrastRatio,
+  groupContrastIssues,
+  intersection,
+  parseCssColor,
+  topModalLayer,
+} from './layoutAudit';
 
 const tokensCss = readFileSync(new URL('../styles/tokens.css', import.meta.url), 'utf8');
 
@@ -200,6 +207,16 @@ describe('finding helpers', () => {
       { ...base, required: 3, ratio: 2.4, count: 1 },
       { ...base, testId: 'top-bar', ratio: 3.1, count: 1 },
     ]);
+  });
+
+  it('scopes occlusion to the last visible modal layer, so a lightbox hides the dialog behind it', () => {
+    const dialog = { slot: 'dialog', visible: true };
+    const lightbox = { slot: 'lightbox', visible: true };
+    const isShown = (layer: { visible: boolean }) => layer.visible;
+    expect(topModalLayer([dialog, lightbox], isShown)).toBe(lightbox);
+    expect(topModalLayer([dialog, { ...lightbox, visible: false }], isShown)).toBe(dialog);
+    expect(topModalLayer([dialog], isShown)).toBe(dialog);
+    expect(topModalLayer([], isShown)).toBeUndefined();
   });
 
   it('measures box intersections and ignores boxes that only touch', () => {

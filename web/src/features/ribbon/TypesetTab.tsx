@@ -1,5 +1,6 @@
 import { Play, SlidersHorizontal } from '@/ui/icons';
 import { useState } from 'react';
+import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
@@ -52,7 +53,7 @@ export function TypesetTab() {
     new Set([
       ...(loadedStructureFonts ?? []),
       ...(loadedAssetFonts ?? []),
-      layout?.font_family ?? 'Liberation Serif',
+      layout?.font_family ?? DEFAULT_FONT_FAMILY,
     ]),
   ).sort();
 
@@ -194,7 +195,7 @@ export function TypesetTab() {
               compact
               ariaLabel={t('typeset.fontFamily')}
               title={t('tip.fontFamily')}
-              value={layout?.font_family ?? 'Liberation Serif'}
+              value={layout?.font_family ?? DEFAULT_FONT_FAMILY}
               disabled={disabled}
               testId="select-font-family"
               minWidth={134}
@@ -209,7 +210,7 @@ export function TypesetTab() {
                 min={6}
                 max={24}
                 step={0.5}
-                unit="pt"
+                unit={t('unit.pt')}
                 disabled={disabled}
                 testId="input-font-size"
                 onChange={(font_size_pt) => {
@@ -249,7 +250,7 @@ export function TypesetTab() {
                 min={0}
                 max={5}
                 step={0.2}
-                unit="em"
+                unit={t('unit.em')}
                 disabled={disabled}
                 testId="input-indent"
                 onChange={(indent_em) => void updateTypography({ indent_em })}

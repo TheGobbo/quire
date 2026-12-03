@@ -133,8 +133,13 @@ describe('spreadMath', () => {
     expect(resolveSelectedPages('6-3', 10)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 
     expect(formatPageRuns([])).toBe('');
-    expect(formatPageRuns([5])).toBe('p. 5');
-    expect(formatPageRuns([2, 3, 4, 7, 9, 10])).toBe('pp. 2–4, 7, 9–10');
+    expect(formatPageRuns([5])).toBe('5');
+    expect(formatPageRuns([2, 3, 4, 7, 9, 10])).toBe('2–4, 7, 9–10');
+    const ref = (runs: string, plural: boolean) => (plural ? `pp. ${runs}` : `p. ${runs}`);
+    expect(formatPageRuns([], ref)).toBe('');
+    expect(formatPageRuns([5], ref)).toBe('p. 5');
+    expect(formatPageRuns([5, 6], ref)).toBe('pp. 5–6');
+    expect(formatPageRuns([2, 3, 4, 7, 9, 10], ref)).toBe('pp. 2–4, 7, 9–10');
   });
 
   it('computes single-page spread geometry and 1-page stepping in LTR and RTL', () => {

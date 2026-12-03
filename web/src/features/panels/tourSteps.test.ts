@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { TUTORIAL_STEP_COUNT } from '@/state/studioStore';
 import {
   DIALOG_BODIES,
+  keepClearForStep,
   NO_DOM_FLAGS,
   resolveStep,
   STEP,
   type StepFlags,
+  TOUR_KEEP_CLEAR,
   TOUR_STEP_TITLES,
   type TourStudioSlice,
 } from './tourSteps';
@@ -59,6 +61,37 @@ describe('tourSteps', () => {
     expect(Object.keys(STEP)).toHaveLength(TUTORIAL_STEP_COUNT);
     expect(TOUR_STEP_TITLES).toHaveLength(TUTORIAL_STEP_COUNT);
     expect(Object.values(STEP)).toEqual(Array.from({ length: TUTORIAL_STEP_COUNT }, (_, i) => i));
+  });
+
+  it('keeps the navigation pane clear on Step 1 and the pane, manuscript, canvas pill and Impose empty card clear on Steps 2-10', () => {
+    expect(TOUR_KEEP_CLEAR).toEqual([
+      '[data-testid="left-pane"]',
+      '[data-testid="manuscript-column"]',
+      '[data-q-canvas-pill]',
+      '[data-q-empty-card]',
+    ]);
+    expect(keepClearForStep(STEP.turnPage)).toEqual(['[data-testid="left-pane"]']);
+    for (let i = 1; i < TUTORIAL_STEP_COUNT; i += 1) {
+      expect(keepClearForStep(i)).toEqual(TOUR_KEEP_CLEAR);
+    }
+  });
+
+  it('rings the controls that tourLayout.test.ts places the card for on steps 2, 5, 7, 8, 9 and 10', () => {
+    const rings: Array<[number, Partial<TourStudioSlice>, Partial<StepFlags>, string]> = [
+      [STEP.editText, { canvasView: 'edit', ribbonTab: 'edit' }, { markerRemoved: true }, 'ribbon-smart-typography'],
+      [STEP.images, { ribbonTab: 'edit' }, {}, 'ribbon-open-images'],
+      [STEP.images, {}, {}, 'ribbon-tab-edit'],
+      [STEP.views, {}, {}, 'view-mode-edit'],
+      [STEP.statusAndHealth, {}, {}, 'status-inspector-toggle'],
+      [STEP.statusAndHealth, { inspectorOpen: true }, {}, 'craft-inspector-close'],
+      [STEP.save, { ribbonTab: 'file' }, {}, 'ribbon-export-archive'],
+      [STEP.save, {}, {}, 'ribbon-tab-file'],
+      [STEP.quickFind, {}, {}, 'btn-command-palette'],
+    ];
+    for (const [index, patch, flags, testId] of rings) {
+      const step = resolveStep(index, studio(patch), { ...FLAGS, ...flags });
+      expect(step.selectors[0]).toBe(`[data-testid="${testId}"]`);
+    }
   });
 
   it('walks the impose step through Impose Sheets, Impose Options, then the Signatures Map', () => {

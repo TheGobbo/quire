@@ -2,6 +2,7 @@
 import initWasm, {
   WasmQuireSession,
   extract_fonts_from_zip,
+  inspect_font_families,
   quire_version,
 } from '../wasm-pkg/quire_wasm.js';
 import type { ReplaceTextOptions, SmartTypographyOptions } from './types';
@@ -109,14 +110,28 @@ function scopeJson(ids: number[] | undefined): string | undefined {
   return ids && ids.length > 0 ? JSON.stringify(ids) : undefined;
 }
 let cachedDefaultFonts: Uint8Array[] = [];
-const registeredUserFontNames = new Set<string>();
+/**
+ * Registered user font files by filename, each with the family names the core parsed from its
+ * bytes, or null when they could not be read. `listLocalAssets` reports both from this one map.
+ */
+const registeredUserFonts = new Map<string, string[] | null>();
 
 function findRegisteredFontName(filename: string): string | undefined {
   const lower = filename.toLowerCase();
-  for (const existing of registeredUserFontNames) {
+  for (const existing of registeredUserFonts.keys()) {
     if (existing.toLowerCase() === lower) return existing;
   }
   return undefined;
+}
+
+/** Family names the core parses from font bytes, or null if parsing fails. */
+function parseFontFamilies(bytes: Uint8Array): string[] | null {
+  try {
+    const parsed: unknown = JSON.parse(inspect_font_families(bytes));
+    return Array.isArray(parsed) ? parsed.filter((f): f is string => typeof f === 'string') : null;
+  } catch {
+    return null;
+  }
 }
 
 function isZipUpload(filename: string, bytes: Uint8Array): boolean {
@@ -168,14 +183,14 @@ function rebuildWorkerFonts(
   userFonts: Array<{ id: string; bytes: Uint8Array }>,
 ): void {
   s.clear_fonts();
-  registeredUserFontNames.clear();
+  registeredUserFonts.clear();
   for (const buf of cachedDefaultFonts) {
     s.add_font_bytes(buf);
   }
   for (const font of userFonts) {
     const faces = s.add_user_font_bytes(font.id, font.bytes);
     if (faces > 0) {
-      registeredUserFontNames.add(font.id);
+      registeredUserFonts.set(font.id, parseFontFamilies(font.bytes));
     }
   }
 }
@@ -223,7 +238,7 @@ async function handleCall(
           if (item.category === 'fonts') {
             const faces = s.add_user_font_bytes(item.id, item.bytes);
             if (faces > 0) {
-              registeredUserFontNames.add(item.id);
+              registeredUserFonts.set(item.id, parseFontFamilies(item.bytes));
             }
           } else {
             s.validate_image_asset(item.mime, item.bytes);
@@ -572,6 +587,7 @@ async function handleCall(
         }
         const added: Array<{ filename: string; bytes: Uint8Array }> = [];
         const replacedNames: string[] = [];
+        let overwroteExisting = false;
         for (const item of rawFonts) {
           const rawBytes =
             item.bytes instanceof Uint8Array ? item.bytes : new Uint8Array(item.bytes);
@@ -580,11 +596,14 @@ async function handleCall(
           const faces = s.add_user_font_bytes(item.filename, owned);
           if (faces > 0) {
             const existing = findRegisteredFontName(item.filename);
-            if (existing && existing !== item.filename) {
-              registeredUserFontNames.delete(existing);
-              replacedNames.push(existing);
+            if (existing) {
+              overwroteExisting = true;
+              if (existing !== item.filename) {
+                registeredUserFonts.delete(existing);
+                replacedNames.push(existing);
+              }
             }
-            registeredUserFontNames.add(item.filename);
+            registeredUserFonts.set(item.filename, parseFontFamilies(owned));
             added.push({ filename: item.filename, bytes: owned });
           }
         }
@@ -598,6 +617,7 @@ async function handleCall(
             skippedVariableCount,
             extracted: added,
             replacedNames,
+            overwroteExisting,
           },
           transfer: added.map((f) => f.bytes.buffer),
         };
@@ -614,24 +634,26 @@ async function handleCall(
         throw new Error('No valid TTF/OTF/TTC font faces found in file');
       }
       const replacedNames: string[] = [];
+      const overwroteExisting = existing !== undefined;
       if (existing && existing !== filename) {
-        registeredUserFontNames.delete(existing);
+        registeredUserFonts.delete(existing);
         replacedNames.push(existing);
       }
-      registeredUserFontNames.add(filename);
+      registeredUserFonts.set(filename, parseFontFamilies(bytes));
       return {
         value: {
           families: JSON.parse(s.font_families()) as string[],
           filenames: [filename],
           skippedVariableCount: 0,
           replacedNames,
+          overwroteExisting,
         },
       };
     }
     case 'rebuildUserFonts': {
       const [remainingFonts] = args as [Array<{ id: string; bytes: Uint8Array }>];
       rebuildWorkerFonts(s, remainingFonts);
-      return { value: true };
+      return { value: JSON.parse(s.font_families()) as string[] };
     }
     case 'registerCraftAsset': {
       const [category, assetId, mime, bytes, overwrite = true] = args as [
@@ -655,10 +677,7 @@ async function handleCall(
       return { value: undefined };
     }
     case 'removeLocalAsset': {
-      const [category, assetId] = args as ['fonts' | 'initials' | 'ornaments' | 'pages', string];
-      if (category === 'fonts') {
-        return { value: registeredUserFontNames.delete(assetId) };
-      }
+      const [category, assetId] = args as ['initials' | 'ornaments' | 'pages', string];
       const removedLocal = registeredCustomAssets[category].delete(assetId);
       const removedSession = s.has_project() ? s.remove_custom_asset(assetId) : false;
       return { value: removedLocal || removedSession };
@@ -678,13 +697,18 @@ async function handleCall(
           ornaments.add(cid);
         }
       }
+      const fontFamilies: Record<string, string[]> = {};
+      for (const [filename, families] of registeredUserFonts) {
+        if (families) fontFamilies[filename] = families;
+      }
       return {
         value: {
-          fonts: Array.from(registeredUserFontNames).sort(),
+          fonts: Array.from(registeredUserFonts.keys()).sort(),
           initials: Array.from(initials).sort(),
           ornaments: Array.from(ornaments).sort(),
           pages: Array.from(pages).sort(),
           loaded_font_families: JSON.parse(s.font_families()),
+          font_families: fontFamilies,
         },
       };
     }

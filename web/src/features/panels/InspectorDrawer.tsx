@@ -1,15 +1,15 @@
-import { Eraser, FoldVertical, Image as ImageIcon, Play, SlidersHorizontal, Trash2, X } from '@/ui/icons';
+import { Eraser, Play, SlidersHorizontal, Trash2, X } from '@/ui/icons';
 import { useEffect, useMemo, useState } from 'react';
-import type { ImageDiagnostic, NudgeReport } from '@/client/types';
+import type { NudgeReport } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
+import { useLiveState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
-import { collectLeafNodes, findNodeSummary } from '@/state/structureTree';
+import { collectLeafNodes } from '@/state/structureTree';
 import { type InspectorTabId, useStudioShallow } from '@/state/studioStore';
 import {
   QBadge,
   QButton,
-  QNumberInput,
   QSelect,
   QTabs,
   QTabsList,
@@ -20,13 +20,15 @@ import { ChapterOverrideEditor } from './ChapterOverrideEditor';
 import {
   activeImageWarnings,
   collectEngineWarnings,
-  dpiSeverityLabel,
   extractOpeningLetter,
-  imageRoleLabel,
-  imageWarningHint,
   type InspectorWarning,
-  warningActionsFor,
 } from './inspectorWarnings';
+import {
+  type NudgeBusyMode,
+  type OverrideSeed,
+  TrailingPagesSection,
+} from './TrailingPagesSection';
+import { ImageWarningsSection, WarningsSection } from './WarningsAndImagesSection';
 
 interface NudgeEntry {
   projectKey: string;
@@ -39,7 +41,7 @@ interface NudgeEntry {
 }
 
 export function InspectorDrawer() {
-  const { t, tp, formatNumber } = useI18n();
+  const { t, formatNumber } = useI18n();
   const {
     client,
     inspectorOpen,
@@ -64,16 +66,8 @@ export function InspectorDrawer() {
     jumpToBlock,
     setActiveSpreadPage,
     switchCanvasView,
-    setImagesModalOpen,
-    setPageDesignTarget,
-    setImposeOptionsOpen,
-    setAssetsOpen,
-    setRibbonTab,
-    pulseSpotlight,
     nudgeTrailingPages,
     updateTypography,
-    openAutoSplit,
-    toggleNodeExcluded,
     loadAllTreeNodes,
   } = useStudioShallow((s) => ({
     client: s.client,
@@ -99,16 +93,8 @@ export function InspectorDrawer() {
     jumpToBlock: s.jumpToBlock,
     setActiveSpreadPage: s.setActiveSpreadPage,
     switchCanvasView: s.switchCanvasView,
-    setImagesModalOpen: s.setImagesModalOpen,
-    setPageDesignTarget: s.setPageDesignTarget,
-    setImposeOptionsOpen: s.setImposeOptionsOpen,
-    setAssetsOpen: s.setAssetsOpen,
-    setRibbonTab: s.setRibbonTab,
-    pulseSpotlight: s.pulseSpotlight,
     nudgeTrailingPages: s.nudgeTrailingPages,
     updateTypography: s.updateTypography,
-    openAutoSplit: s.openAutoSplit,
-    toggleNodeExcluded: s.toggleNodeExcluded,
     loadAllTreeNodes: s.loadAllTreeNodes,
   }));
   const oversizeInfo = useOversizeInfo();
@@ -121,14 +107,14 @@ export function InspectorDrawer() {
     if (needsFullTree) void loadAllTreeNodes();
   }, [needsFullTree, loadAllTreeNodes]);
 
-  const [maxLeadingDelta, setMaxLeadingDelta] = useState(0.35);
-  const [maxTrackingEm, setMaxTrackingEm] = useState(0.01);
+  const [maxLeadingDelta, setMaxLeadingDelta, readMaxLeadingDelta] = useLiveState(0.35);
+  const [maxTrackingEm, setMaxTrackingEm, readMaxTrackingEm] = useLiveState(0.01);
   const [nudgeEntry, setNudgeEntry] = useState<NudgeEntry | null>(null);
-  const [nudgeBusyMode, setNudgeBusyMode] = useState<'preview' | 'apply' | 'apply-previewed' | null>(null);
+  const [nudgeBusyMode, setNudgeBusyMode] = useState<NudgeBusyMode>(null);
   const [pickedOverride, setPickedOverride] = useState<{
     forSelected: number | null;
     nodeId: number;
-    seed?: { leading_delta_pt: number; tracking_em: number };
+    seed?: OverrideSeed;
   } | null>(null);
   const [openingLetterCache, setOpeningLetterCache] = useState<Record<string, string | null>>({});
 
@@ -230,35 +216,9 @@ export function InspectorDrawer() {
     isPdfProject,
     activeVolNodeIds,
   );
-  const openImageWarning = (img: ImageDiagnostic) => {
-    switch (img.role) {
-      case 'title_page':
-      case 'end_page':
-        setPageDesignTarget({ kind: img.role });
-        return;
-      case 'divider_page':
-        if (img.node_id != null) {
-          setPageDesignTarget({
-            kind: 'divider_page',
-            nodeId: img.node_id,
-            title: findNodeSummary(structure?.tree ?? [], img.node_id)?.title ?? '',
-          });
-        }
-        return;
-      case 'scene_break':
-        setAssetsOpen(true);
-        return;
-      case 'drop_cap':
-        if (img.node_id != null) {
-          setPickedOverride({ forSelected: selectedNodeId, nodeId: img.node_id });
-          setInspectorTab('overrides');
-        } else {
-          setAssetsOpen(true);
-        }
-        return;
-      default:
-        setImagesModalOpen(true, img.asset_id);
-    }
+  const tuneChapter = (nodeId: number, seed?: OverrideSeed) => {
+    setPickedOverride({ forSelected: selectedNodeId, nodeId, seed });
+    setInspectorTab('overrides');
   };
   const extraWarnings: InspectorWarning[] = [
     ...(oversizeInfo
@@ -368,13 +328,15 @@ export function InspectorDrawer() {
   const nudgeBusy = nudgeBusyMode !== null;
   const handleNudge = async (
     dryRun: boolean,
-    mode: 'preview' | 'apply' | 'apply-previewed' = dryRun ? 'preview' : 'apply',
+    mode: Exclude<NudgeBusyMode, null> = dryRun ? 'preview' : 'apply',
   ) => {
+    // Read the limits live: the Trailing tab commits a limit still being typed in the same turn.
+    const limits = { maxLeadingDelta: readMaxLeadingDelta(), maxTrackingEm: readMaxTrackingEm() };
     setNudgeBusyMode(mode);
     try {
       const report = await nudgeTrailingPages({
-        maxLeadingDeltaPt: maxLeadingDelta,
-        maxTrackingEm,
+        maxLeadingDeltaPt: limits.maxLeadingDelta,
+        maxTrackingEm: limits.maxTrackingEm,
         dryRun,
       });
       setNudgeEntry(
@@ -384,8 +346,7 @@ export function InspectorDrawer() {
               layoutSpecSig,
               shortTrailingSig,
               overrideSig,
-              maxLeadingDelta,
-              maxTrackingEm,
+              ...limits,
               report,
             }
           : null,
@@ -417,16 +378,9 @@ export function InspectorDrawer() {
       ? pickedOverride.seed
       : undefined;
 
-  const nudgeResolvedCount = nudgePreview
-    ? nudgePreview.actions.filter((a) => a.resolved).length
-    : 0;
-  const nudgeWarnings = nudgePreview?.warnings ?? [];
-
   const isCompiling = compileState === 'compiling';
   const effectiveInspectorTab: InspectorTabId = canTypeset ? inspectorTab : 'warnings';
   const canNudge = Boolean(structure) && shortTrailing.length > 0 && !nudgeBusy && !isCompiling;
-  const showDirectPreviewApply = Boolean(nudgePreview?.dry_run && nudgeResolvedCount > 0);
-  const dryRunZeroResolved = Boolean(nudgePreview?.dry_run && nudgeResolvedCount === 0);
 
   return (
     <section
@@ -474,240 +428,22 @@ export function InspectorDrawer() {
         </div>
 
         <QTabsPanel value="trailing" className={styles.inspectorBody}>
-          <div className={styles.formRow}>
-            <QNumberInput
-              label={t('inspector.maxLeading')}
-              value={maxLeadingDelta}
-              min={0.05}
-              max={3.0}
-              step={0.05}
-              onChange={setMaxLeadingDelta}
-            />
-            <QNumberInput
-              label={t('inspector.maxTracking')}
-              value={maxTrackingEm}
-              min={0}
-              max={0.05}
-              step={0.005}
-              onChange={setMaxTrackingEm}
-            />
-            <QButton
-              variant="secondary"
-              size="xs"
-              busy={nudgeBusyMode === 'preview'}
-              disabled={!canNudge}
-              title={t('inspector.nudgePreviewTip')}
-              icon={<FoldVertical size={13} />}
-              testId="inspector-nudge-preview"
-              onClick={() => void handleNudge(true)}
-            >
-              {t('inspector.nudgePreview')}
-            </QButton>
-            {!showDirectPreviewApply && (
-              <QButton
-                variant={dryRunZeroResolved ? 'secondary' : 'primary'}
-                size="xs"
-                busy={nudgeBusyMode === 'apply'}
-                disabled={!canNudge || dryRunZeroResolved}
-                title={t('inspector.nudgeApplyTip')}
-                testId="inspector-nudge-apply"
-                onClick={() => void handleNudge(false)}
-              >
-                {t('inspector.nudgeApply')}
-              </QButton>
-            )}
-            {overrideCount > 0 && (
-              <QButton
-                variant="ghost"
-                size="xs"
-                disabled={isCompiling || nudgeBusy}
-                icon={<Eraser size={13} />}
-                testId="inspector-clear-overrides"
-                onClick={() => void applyOverridePatch({ clear_chapter_overrides: true })}
-              >
-                {t('inspector.clearOverrides')} ({overrideCount})
-              </QButton>
-            )}
-          </div>
-
-          {nudgePreview && (
-            <div className={styles.nudgeCard} data-testid="nudge-preview-summary">
-              <div className={styles.nudgeCardHeader}>
-                <span>
-                  <strong>
-                    {nudgePreview.dry_run
-                      ? t('inspector.nudgeDryRun')
-                      : t('inspector.nudgeApplied')}
-                  </strong>{' '}
-                  {t('inspector.nudgeSummary', {
-                    beforePages: nudgePreview.before_pages,
-                    afterPages: nudgePreview.after_pages,
-                    beforeShort: nudgePreview.before_short_trailing,
-                    afterShort: nudgePreview.after_short_trailing,
-                    beforeSheets: nudgePreview.before_sheets,
-                    afterSheets: nudgePreview.after_sheets,
-                  })}
-                </span>
-                <div className={styles.nudgeCardActions}>
-                  <QBadge tone={nudgeResolvedCount > 0 ? 'ok' : 'neutral'}>
-                    {t('inspector.nudgeResolved', { count: nudgeResolvedCount })}
-                  </QBadge>
-                  {nudgePreview.dry_run && nudgeResolvedCount > 0 && (
-                    <QButton
-                      variant="primary"
-                      size="xs"
-                      busy={nudgeBusyMode === 'apply-previewed'}
-                      disabled={!canNudge}
-                      testId="inspector-nudge-apply-previewed"
-                      onClick={() => void handleNudge(false, 'apply-previewed')}
-                    >
-                      {t('inspector.nudgeApplyPreviewed', { count: nudgeResolvedCount })}
-                    </QButton>
-                  )}
-                </div>
-              </div>
-
-              {nudgePreview.dry_run && nudgeResolvedCount === 0 && nudgeWarnings.length === 0 && (
-                <div className={styles.nudgeNote} data-testid="nudge-no-resolved-hint">
-                  {t('inspector.nudgeNoResolved')}
-                </div>
-              )}
-
-              {nudgeWarnings.length > 0 && (
-                <div className={styles.nudgeWarnings} data-testid="nudge-preview-warnings">
-                  {nudgeWarnings.map((warn, idx) => (
-                    <div key={idx}>{warn}</div>
-                  ))}
-                </div>
-              )}
-
-              {nudgePreview.actions.length > 0 && (
-                <div className={styles.nudgeActionList} data-testid="nudge-action-list">
-                  {nudgePreview.actions.map((act) => {
-                    const deltas: string[] = [];
-                    if (Math.abs(act.leading_delta_pt) > 1e-6) {
-                      const sign = act.leading_delta_pt > 0 ? '+' : '';
-                      deltas.push(
-                        t('inspector.overrideLeadingVal', {
-                          delta: `${sign}${formatNumber(act.leading_delta_pt, 2, 2)}`,
-                        }),
-                      );
-                    }
-                    if (Math.abs(act.tracking_em) > 1e-6) {
-                      const sign = act.tracking_em > 0 ? '+' : '';
-                      deltas.push(
-                        t('inspector.overrideTrackingVal', {
-                          delta: `${sign}${formatNumber(act.tracking_em, 3, 3)}`,
-                        }),
-                      );
-                    }
-                    return (
-                      <div
-                        key={act.node_id}
-                        className={styles.nudgeActionRow}
-                        data-testid={`nudge-action-${act.node_id}`}
-                      >
-                        <span className={styles.nudgeActionMain}>
-                          <QBadge tone={act.resolved ? 'ok' : 'neutral'}>
-                            {act.resolved
-                              ? t('inspector.nudgeActionResolved')
-                              : t('inspector.nudgeActionUnresolved')}
-                          </QBadge>
-                          <strong>{act.title}</strong>
-                          {deltas.length > 0 && (
-                            <span className={styles.nudgeActionDeltas}>
-                              · {deltas.join(' · ')}
-                            </span>
-                          )}
-                        </span>
-                        <QButton
-                          variant="ghost"
-                          size="xs"
-                          icon={<SlidersHorizontal size={12} />}
-                          testId={`nudge-action-tune-${act.node_id}`}
-                          onClick={() => {
-                            setPickedOverride({
-                              forSelected: selectedNodeId,
-                              nodeId: act.node_id,
-                              seed: {
-                                leading_delta_pt: act.leading_delta_pt,
-                                tracking_em: act.tracking_em,
-                              },
-                            });
-                            setInspectorTab('overrides');
-                          }}
-                        >
-                          {t('inspector.overrideTune')}
-                        </QButton>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {!isCompiled ? (
-            <div className={styles.diagRow}>
-              <span style={{ color: 'var(--q-ink-muted)' }}>{t('inspector.notCompiled')}</span>
-              <QButton
-                variant="secondary"
-                size="xs"
-                icon={<Play size={12} />}
-                onClick={() => void compileActiveVolume()}
-              >
-                {t('typeset.compileBook')}
-              </QButton>
-            </div>
-          ) : shortTrailing.length === 0 ? (
-            <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
-              {t('inspector.noTrailing')}
-            </div>
-          ) : (
-            shortTrailing.map((item) => (
-              <div key={`${item.node_id}-${item.page}`} className={styles.diagRow}>
-                <span>
-                  <strong>{item.title}</strong>:{' '}
-                  {tp('inspector.trailingLines', item.trailing_lines, {
-                    lines: item.trailing_lines,
-                    page: item.page,
-                  })}{' '}
-                  {t('inspector.trailingFill', { pct: formatNumber(item.trailing_fill_ratio * 100, 0) })}
-                </span>
-                <div className={styles.ribbonRow}>
-                  <QButton
-                    variant="ghost"
-                    size="xs"
-                    icon={<SlidersHorizontal size={12} />}
-                    testId={`trailing-tune-${item.node_id}`}
-                    onClick={() => {
-                      setPickedOverride({ forSelected: selectedNodeId, nodeId: item.node_id });
-                      setInspectorTab('overrides');
-                    }}
-                  >
-                    {t('inspector.overrideTune')}
-                  </QButton>
-                  <QButton
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => {
-                      setActiveSpreadPage(item.page);
-                      switchCanvasView('spread');
-                    }}
-                  >
-                    {t('canvas.pageNum', { page: item.page })}
-                  </QButton>
-                  <QButton
-                    variant="secondary"
-                    size="xs"
-                    onClick={() => void selectNode(item.node_id, true)}
-                  >
-                    {t('inspector.editText')}
-                  </QButton>
-                </div>
-              </div>
-            ))
-          )}
+          <TrailingPagesSection
+            shortTrailing={shortTrailing}
+            isCompiled={isCompiled}
+            isCompiling={isCompiling}
+            overrideCount={overrideCount}
+            maxLeadingDelta={maxLeadingDelta}
+            maxTrackingEm={maxTrackingEm}
+            nudgeBusyMode={nudgeBusyMode}
+            nudgePreview={nudgePreview}
+            canNudge={canNudge}
+            onMaxLeadingDeltaChange={setMaxLeadingDelta}
+            onMaxTrackingEmChange={setMaxTrackingEm}
+            onNudge={(dryRun, mode) => void handleNudge(dryRun, mode)}
+            onClearOverrides={() => void applyOverridePatch({ clear_chapter_overrides: true })}
+            onTuneChapter={tuneChapter}
+          />
         </QTabsPanel>
 
         <QTabsPanel value="widows" className={styles.inspectorBody}>
@@ -776,13 +512,7 @@ export function InspectorDrawer() {
                         size="xs"
                         icon={<SlidersHorizontal size={12} />}
                         testId={`widow-tune-${idx}`}
-                        onClick={() => {
-                          setPickedOverride({
-                            forSelected: selectedNodeId,
-                            nodeId: chapterMatch.node_id,
-                          });
-                          setInspectorTab('overrides');
-                        }}
+                        onClick={() => tuneChapter(chapterMatch.node_id)}
                       >
                         {t('inspector.overrideTune')}
                       </QButton>
@@ -816,49 +546,7 @@ export function InspectorDrawer() {
         </QTabsPanel>
 
         <QTabsPanel value="images" className={styles.inspectorBody}>
-          <div className={styles.ribbonRow}>
-            <QButton
-              variant="secondary"
-              size="xs"
-              icon={<ImageIcon size={13} />}
-              onClick={() => setImagesModalOpen(true)}
-            >
-              {t('images.openGallery')}
-            </QButton>
-          </div>
-          {imageWarnings.length === 0 ? (
-            <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
-              {t('inspector.noImageWarnings')}
-            </div>
-          ) : (
-            imageWarnings.map((img) => {
-              const roleLabel = imageRoleLabel(img.role, t);
-              const hint = imageWarningHint(img, t);
-              const severityLabel = dpiSeverityLabel(img.severity, t);
-              const badgeText =
-                img.effective_dpi != null
-                  ? `${t('images.dpiValue', { dpi: Math.floor(img.effective_dpi) })} · ${severityLabel}`
-                  : severityLabel;
-              return (
-                <div
-                  key={`${img.role}:${img.node_id ?? ''}:${img.asset_id}`}
-                  className={styles.diagRow}
-                >
-                  <span>
-                    <QBadge tone={img.severity === 'critical' ? 'danger' : 'warn'}>
-                      {badgeText}
-                    </QBadge>{' '}
-                    {roleLabel && <QBadge tone="neutral">{roleLabel}</QBadge>}{' '}
-                    <strong>{img.asset_id}</strong>{' '}
-                    {hint ? `· ${hint}` : ''}
-                  </span>
-                  <QButton variant="ghost" size="xs" onClick={() => openImageWarning(img)}>
-                    {t('common.open')}
-                  </QButton>
-                </div>
-              );
-            })
-          )}
+          <ImageWarningsSection imageWarnings={imageWarnings} onTuneChapter={tuneChapter} />
         </QTabsPanel>
 
         <QTabsPanel value="overrides" className={styles.inspectorBody}>
@@ -996,95 +684,11 @@ export function InspectorDrawer() {
         </QTabsPanel>
 
         <QTabsPanel value="warnings" className={styles.inspectorBody}>
-          {allWarnings.length === 0 ? (
-            imageWarnings.length > 0 && canTypeset ? (
-              <div className={styles.diagRow}>
-                <span style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
-                  {tp('inspector.noLayoutWarningsWithImages', imageWarnings.length)}
-                </span>
-                <QButton
-                  variant="secondary"
-                  size="xs"
-                  testId="inspector-goto-images"
-                  onClick={() => setInspectorTab('images')}
-                >
-                  {t('inspector.gotoImages')}
-                </QButton>
-              </div>
-            ) : (
-              <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
-                {t('inspector.noWarnings')}
-              </div>
-            )
-          ) : (
-            allWarnings.map((warn, idx) => {
-              const parsed = warningActionsFor(warn, t);
-              const isOversizeWarn = warn.uiKind === 'oversize';
-              const isExcludedWarn = warn.uiKind === 'excluded' && selectedNodeId !== null;
-              const visibleActions = canTypeset
-                ? parsed.actions
-                : parsed.actions.filter(
-                    (act) => act.tab !== 'typeset' && act.tab !== 'edit' && act.tab !== 'structure',
-                  );
-              return (
-                <div key={idx} className={styles.diagRow}>
-                  <span>{parsed.text}</span>
-                  {(visibleActions.length > 0 || isOversizeWarn || isExcludedWarn) && (
-                    <div className={styles.ribbonRow}>
-                      {isOversizeWarn && (
-                        <QButton
-                          variant="secondary"
-                          size="xs"
-                          onClick={() => openAutoSplit()}
-                        >
-                          {t('structure.autoSplit')}
-                        </QButton>
-                      )}
-                      {isExcludedWarn && selectedNodeId !== null && (
-                        <QButton
-                          variant="secondary"
-                          size="xs"
-                          onClick={() => void toggleNodeExcluded(selectedNodeId)}
-                        >
-                          {t('canvas.reincludeChapter')}
-                        </QButton>
-                      )}
-                      {visibleActions.map((act) => (
-                        <QButton
-                          key={act.label}
-                          variant="secondary"
-                          size="xs"
-                          onClick={() => {
-                            setRibbonTab(act.tab);
-                            if (act.openAssets) {
-                              setAssetsOpen(true);
-                              window.setTimeout(
-                                () => pulseSpotlight(act.selector, act.beaconLabel),
-                                120,
-                              );
-                            } else if (act.openImposeOptions) {
-                              setImposeOptionsOpen(true);
-                              window.setTimeout(
-                                () => pulseSpotlight(act.selector, act.beaconLabel),
-                                120,
-                              );
-                            } else {
-                              window.setTimeout(
-                                () => pulseSpotlight(act.selector, act.beaconLabel),
-                                60,
-                              );
-                            }
-                          }}
-                        >
-                          {act.label}
-                        </QButton>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })
-          )}
+          <WarningsSection
+            warnings={allWarnings}
+            imageWarningCount={imageWarnings.length}
+            canTypeset={canTypeset}
+          />
         </QTabsPanel>
       </QTabs>
     </section>

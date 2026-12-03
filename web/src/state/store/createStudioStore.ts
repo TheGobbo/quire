@@ -95,6 +95,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     problemSeq: initialProblems.reduce((max, p) => Math.max(max, p.id), 0) + 1,
     draftTimer: null,
     draftInFlight: false,
+    draftPendingReschedule: null,
     imposeTimer: null,
     imposeSeq: 0,
     previewReqSeq: 0,
@@ -124,23 +125,30 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     pendingReplace: null,
     lastProblem: null,
     togglingExclude: new Set(),
+    loadingMoreBlocks: new Set(),
+    undoScopes: [],
+    redoScopes: [],
     pendingPreviewRefresh: false,
     pendingReimpose: false,
     editRevision: 0,
     savedRevision: 0,
     savedUndoDepth: 0,
+    savedBookshelfProjectId: null,
     structuralBusyStack: [],
     previewBusyStack: [],
     unlabeledStructuralCount: 0,
     fatalUnsub: null,
+    sessionLostUnsub: null,
     disposed: false,
   };
 
   let clearTimersFn: () => void = () => {};
+  let clearPendingPatchesFn: () => void = () => {};
 
   const store = createStore<StudioStore>()((set, get) => {
     const h = createRuntimeHelpers(set, get, rt, deps);
     clearTimersFn = h.clearTimers;
+    clearPendingPatchesFn = h.clearPendingPatches;
 
     // Cross-slice internal calls populated synchronously before any action can run.
     const internals = {} as StoreInternals;
@@ -290,8 +298,11 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     dispose: () => {
       rt.disposed = true;
       clearTimersFn();
+      clearPendingPatchesFn();
       rt.fatalUnsub?.();
       rt.fatalUnsub = null;
+      rt.sessionLostUnsub?.();
+      rt.sessionLostUnsub = null;
       const client = store.getState().client;
       if (client) {
         store.setState({ client: null });

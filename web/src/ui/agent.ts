@@ -30,7 +30,7 @@ export interface CraftTelemetrySnapshot {
  * Global UI SDK agent bridge.
  * MUST be initialized before React renders so it registers every mounted Q* component.
  */
-export const quireAgent = createAgent();
+const quireAgent = createAgent();
 
 let unregisterWebMcp: (() => void) | null = null;
 

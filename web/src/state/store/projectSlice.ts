@@ -1,4 +1,5 @@
 import { NativeAuthRequiredError } from '@/client/factory';
+import { summarizeRegisteredFamilies } from '@/client/fontSummary';
 import { LocalHttpQuireClient } from '@/client/httpClient';
 import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
 import type { FontRegisterResult, QuireClient, StructureReport } from '@/client/types';
@@ -21,34 +22,10 @@ import type {
   StudioActions,
   StudioDeps,
   StudioRuntime,
+  StudioStore,
 } from './types';
 
 const FONT_CONFLICT_RE = /already exists? in local library/i;
-
-function normalizeFontToken(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
-}
-
-function summarizeRegisteredFamilies(
-  prevFamilies: ReadonlySet<string>,
-  nextFamilies: readonly string[],
-  filenames: readonly string[],
-  fallbackName: string,
-): string {
-  const added = nextFamilies.filter((fam) => !prevFamilies.has(fam));
-  let chosen = added;
-  if (chosen.length === 0 && nextFamilies.length > 0) {
-    const fileTokens = filenames.map((name) => normalizeFontToken(name.replace(/\.[^.]+$/, '')));
-    chosen = nextFamilies.filter((fam) => {
-      const famToken = normalizeFontToken(fam);
-      return famToken.length > 0 && fileTokens.some((ft) => ft.includes(famToken));
-    });
-  }
-  if (chosen.length === 0) {
-    return fallbackName;
-  }
-  return chosen.length > 3 ? `${chosen.slice(0, 3).join(', ')}…` : chosen.join(', ');
-}
 
 export type ProjectSliceActions = Pick<
   StudioActions,
@@ -96,11 +73,15 @@ export function createProjectSlice(
   syncAfterProjectLoad: StoreInternals['syncAfterProjectLoad'];
   refreshStructureAndSettings: StoreInternals['refreshStructureAndSettings'];
 } {
-  const resetWorkspaceState = (nextCompileState: CompileState) => {
+  const resetRuntimeForProjectTransition = (opts: {
+    bumpImportSeq: boolean;
+    savedUndoDepth: number;
+  }) => {
     if (rt.draftTimer !== null) {
       globalThis.clearTimeout(rt.draftTimer);
       rt.draftTimer = null;
     }
+    rt.draftPendingReschedule = null;
     if (rt.previewDebounceTimer !== null) {
       globalThis.clearTimeout(rt.previewDebounceTimer);
       rt.previewDebounceTimer = null;
@@ -110,18 +91,22 @@ export function createProjectSlice(
       rt.imposeTimer = null;
     }
     get().clearSpotlight();
-    rt.typoPendingByVol.clear();
-    rt.impPendingByVol.clear();
+    h.clearPendingPatches();
     rt.previewFollowUp = null;
     rt.pendingPreviewRefresh = false;
     rt.pendingReimpose = false;
     rt.compiledByVol.clear();
+    rt.loadingMoreBlocks.clear();
+    rt.undoScopes.length = 0;
+    rt.redoScopes.length = 0;
 
     rt.imposeSeq += 1;
     rt.previewReqSeq += 1;
     rt.selectVolumeSeq += 1;
     rt.selectNodeSeq += 1;
-    rt.importSeq += 1;
+    if (opts.bumpImportSeq) {
+      rt.importSeq += 1;
+    }
     rt.spreadNavSeq = 0;
     rt.lastSyncedSpreadSeq = 0;
     rt.textNavSeq = 0;
@@ -130,61 +115,76 @@ export function createProjectSlice(
     rt.textReadingBlockByNode.clear();
 
     rt.savedRevision = rt.editRevision;
-    rt.savedUndoDepth = 0;
+    rt.savedUndoDepth = opts.savedUndoDepth;
+    rt.savedBookshelfProjectId = null;
+  };
 
+  const closeProjectDialogsPatch = (): Partial<StudioStore> => ({
+    signaturesDialogOpen: false,
+    signaturesReturnToImposeOptions: false,
+    pageDesignTarget: null,
+    inspectorOpen: false,
+    imposeOptionsOpen: false,
+    bookOptionsOpen: false,
+    imagesModalOpen: false,
+    assetsOpen: false,
+    assetsReturnToBookOptions: false,
+    bookshelfOpen: false,
+    commandPaletteOpen: false,
+    autoSplitRequest: null,
+    explicitSplitsOpen: false,
+    exportPreflight: null,
+    rightToolPanel: null,
+    tutorialConfirmOpen: false,
+  });
+
+  const projectResetBasePatch = (
+    s: StudioStore,
+    report: StructureReport | null,
+  ): Partial<StudioStore> => ({
+    assetVersion: s.assetVersion + 1,
+    ...closeProjectDialogsPatch(),
+    selectedImageAssetId: null,
+    tourStep: null,
+    dismissedOversize: null,
+    dryRunSummary: null,
+    exportedArchiveCount: 0,
+    smartTypographyCount: 0,
+    sawBookOptions: false,
+    sawImposeOptions: false,
+    sawCommandPaletteSearch: false,
+    renamedNodeCount: 0,
+    lastGroupedNode: null,
+    focusedBlock: null,
+    pendingTextScrollBlock: null,
+    textScrollTops: {},
+    textSelection: null,
+    ...structureSlicePatch(report),
+    activeChapter: null,
+    images: [],
+    diagnostics: null,
+    compiledPdfBytes: null,
+    imposedOutput: null,
+    chapterPreview: null,
+    lastError: null,
+    activeSpreadPage: 1,
+    activeSheetIndex: 0,
+    textDrafts: {},
+    textBlockErrors: {},
+    hasUnsavedChanges: false,
+  });
+
+  const resetWorkspaceState = (nextCompileState: CompileState) => {
+    resetRuntimeForProjectTransition({ bumpImportSeq: true, savedUndoDepth: 0 });
     set((s) => ({
+      ...projectResetBasePatch(s, null),
       projectGen: s.projectGen + 1,
-      assetVersion: s.assetVersion + 1,
-      signaturesDialogOpen: false,
-      signaturesReturnToImposeOptions: false,
-      pageDesignTarget: null,
-      inspectorOpen: false,
-      imposeOptionsOpen: false,
-      bookOptionsOpen: false,
-      imagesModalOpen: false,
-      assetsOpen: false,
-      assetsReturnToBookOptions: false,
-      bookshelfOpen: false,
-      commandPaletteOpen: false,
-      autoSplitRequest: null,
-      explicitSplitsOpen: false,
-      exportPreflight: null,
-      rightToolPanel: null,
-      selectedImageAssetId: null,
-      tutorialConfirmOpen: false,
-      tourStep: null,
-      dismissedOversize: null,
-      dryRunSummary: null,
-      exportedArchiveCount: 0,
-      smartTypographyCount: 0,
-      sawBookOptions: false,
-      sawImposeOptions: false,
-      sawCommandPaletteSearch: false,
-      renamedNodeCount: 0,
-      lastGroupedNode: null,
-      focusedBlock: null,
-      pendingTextScrollBlock: null,
-      textScrollTops: {},
-      textSelection: null,
-      ...structureSlicePatch(null),
       treeLimit: 200,
       activeVolumeId: 1,
       volumeSettings: null,
       selectedNodeId: null,
-      activeChapter: null,
-      images: [],
-      diagnostics: null,
-      compiledPdfBytes: null,
-      imposedOutput: null,
-      chapterPreview: null,
       compileState: nextCompileState,
-      lastError: null,
-      activeSpreadPage: 1,
       previewSpreadPage: 1,
-      activeSheetIndex: 0,
-      textDrafts: {},
-      textBlockErrors: {},
-      hasUnsavedChanges: false,
       ribbonTab: 'file',
       canvasView: 'spread',
     }));
@@ -198,37 +198,8 @@ export function createProjectSlice(
     if (!client) return false;
     const isPdf = report.source_kind === 'pdf';
     const nextGen = get().projectGen + 1;
-    rt.imposeSeq += 1;
-    rt.previewReqSeq += 1;
-    rt.selectVolumeSeq += 1;
-    rt.selectNodeSeq += 1;
-    rt.spreadNavSeq = 0;
-    rt.lastSyncedSpreadSeq = 0;
-    rt.textNavSeq = 0;
-    rt.lastSyncedTextSeq = 0;
-    rt.lastNavSource = null;
-    rt.textReadingBlockByNode.clear();
-    if (rt.draftTimer !== null) {
-      globalThis.clearTimeout(rt.draftTimer);
-      rt.draftTimer = null;
-    }
-    if (rt.previewDebounceTimer !== null) {
-      globalThis.clearTimeout(rt.previewDebounceTimer);
-      rt.previewDebounceTimer = null;
-    }
-    if (rt.imposeTimer !== null) {
-      globalThis.clearTimeout(rt.imposeTimer);
-      rt.imposeTimer = null;
-    }
-    get().clearSpotlight();
-    rt.typoPendingByVol.clear();
-    rt.impPendingByVol.clear();
-    rt.previewFollowUp = null;
-    rt.pendingPreviewRefresh = false;
-    rt.pendingReimpose = false;
-    rt.compiledByVol.clear();
-    rt.savedRevision = rt.editRevision;
-    rt.savedUndoDepth = report.undo_depth;
+    // Do not bump rt.importSeq here: syncAfterProjectLoad runs inside enqueueImport's own turn.
+    resetRuntimeForProjectTransition({ bumpImportSeq: false, savedUndoDepth: report.undo_depth });
 
     const volId =
       report.volumes.find((v) => v.volume_id === preferredVolId)?.volume_id ??
@@ -240,56 +211,12 @@ export function createProjectSlice(
       : (report.volumes[0]?.first_node ?? findFirstLeafNodeId(report.tree));
 
     set((s) => ({
+      ...projectResetBasePatch(s, report),
       projectGen: nextGen,
-      assetVersion: s.assetVersion + 1,
-      ...structureSlicePatch(report),
       activeVolumeId: volId,
-      diagnostics: null,
-      compiledPdfBytes: null,
-      imposedOutput: null,
-      chapterPreview: null,
-      smartTypographyCount: 0,
-      sawBookOptions: false,
-      sawImposeOptions: false,
-      sawCommandPaletteSearch: false,
-      renamedNodeCount: 0,
-      exportedArchiveCount: 0,
-      tourStep: null,
-      tutorialConfirmOpen: false,
-      signaturesDialogOpen: false,
-      signaturesReturnToImposeOptions: false,
-      pageDesignTarget: null,
-      inspectorOpen: false,
-      inspectorTab: isPdf ? 'warnings' : get().inspectorTab,
-      bookOptionsOpen: false,
-      imposeOptionsOpen: false,
-      imagesModalOpen: false,
-      dismissedOversize: null,
-      dryRunSummary: null,
-      assetsOpen: false,
-      assetsReturnToBookOptions: false,
-      focusedBlock: null,
-      pendingTextScrollBlock: null,
-      textScrollTops: {},
-      textSelection: null,
-      textDrafts: {},
-      textBlockErrors: {},
-      hasUnsavedChanges: false,
-      autoSplitRequest: null,
-      explicitSplitsOpen: false,
-      exportPreflight: null,
-      commandPaletteOpen: false,
-      bookshelfOpen: false,
-      rightToolPanel: null,
-      selectedImageAssetId: null,
+      inspectorTab: isPdf ? 'warnings' : s.inspectorTab,
       compileState: isPdf ? 'imposing' : 'idle',
-      lastError: null,
-      activeSpreadPage: 1,
-      activeSheetIndex: 0,
       selectedNodeId: firstNode,
-      activeChapter: null,
-      lastGroupedNode: null,
-      images: [],
       ribbonTab: isPdf ? 'impose' : 'typeset',
       canvasView: isPdf ? 'imposed' : 'spread',
     }));
@@ -461,6 +388,19 @@ export function createProjectSlice(
     });
   };
 
+  const handleSessionLost = (rawError: string) => {
+    const hadProject = get().structure !== null;
+    if (hadProject) {
+      resetWorkspaceState('error');
+    }
+    h.reportProblem(rawError, 'Local Native server');
+    if (hadProject && get().client?.info.capabilities.draftRecovery) {
+      void deps.draftStore.loadDraftMeta(false).then((draft) => {
+        if (draft && !rt.disposed) set({ recoveredDraft: draft });
+      });
+    }
+  };
+
   const enqueueImport = (fn: (isLatest: () => boolean) => Promise<boolean>): Promise<boolean> => {
     const mySeq = ++rt.importSeq;
     const run = async (): Promise<boolean> => {
@@ -587,6 +527,8 @@ export function createProjectSlice(
         }
         rt.fatalUnsub?.();
         rt.fatalUnsub = client.onFatalReset?.(handleFatalWorkerReset) ?? null;
+        rt.sessionLostUnsub?.();
+        rt.sessionLostUnsub = client.onSessionLost?.(handleSessionLost) ?? null;
         set({
           initError: null,
           client,
@@ -731,6 +673,8 @@ export function createProjectSlice(
           const fname = slugFile(get().structure?.title ?? 'project', 'project.quire');
           deps.triggerDownload(bytes, fname, 'application/octet-stream');
           set((s) => ({ exportedArchiveCount: s.exportedArchiveCount + 1 }));
+          // The downloaded file is at least as new as any shelf copy, so that copy can go.
+          rt.savedBookshelfProjectId = null;
           h.markSaved(revAtStart, depthAtStart);
           h.pushToast('ok', deps.i18n.t('toast.exportedArchive', { filename: fname }));
         },
@@ -1073,9 +1017,9 @@ export function createProjectSlice(
       assetId: string,
       file: File,
       overwrite = true,
-    ) => {
+    ): Promise<boolean> => {
       const gen = get().projectGen;
-      await h.runAction(async (client) => {
+      const ok = await h.runAction(async (client) => {
         const existed = Boolean(get().localAssets?.[category]?.includes(assetId));
         const bytes = new Uint8Array(await file.arrayBuffer());
         await client.registerCraftAsset(category, assetId, file.name, bytes, overwrite);
@@ -1090,7 +1034,9 @@ export function createProjectSlice(
             id: assetId,
           }),
         );
+        return true;
       });
+      return ok === true;
     },
 
     registerCraftAssetsBatch: async (
@@ -1162,6 +1108,14 @@ export function createProjectSlice(
           localAssets: assets,
           assetVersion: category === 'fonts' ? s.assetVersion : s.assetVersion + 1,
         }));
+        // The structure report lists the loaded families too: refresh it so a removed family
+        // leaves the font pickers.
+        if (category === 'fonts' && get().structure && gen === get().projectGen) {
+          const updated = await client.inspectStructure(0, get().treeLimit);
+          if (gen === get().projectGen) {
+            set(structureSlicePatch(updated));
+          }
+        }
         await refreshVolumeAfterAssetChange(client, gen);
         h.pushToast('neutral', deps.i18n.t('toast.assetRemoved', { id: assetId }));
       });
@@ -1176,8 +1130,8 @@ export function createProjectSlice(
 
     saveToBookshelf: async (projectId?: string, label?: string) => {
       await h.waitForPendingPatches();
-      await h.runAction(async (client) => {
-        if (!client.saveToBookshelf) return;
+      const saved = await h.runAction(async (client) => {
+        if (!client.saveToBookshelf) return false;
         const revAtStart = rt.editRevision;
         const depthAtStart = get().structure?.undo_depth ?? 0;
         const entry = await client.saveToBookshelf(projectId, label);
@@ -1186,11 +1140,15 @@ export function createProjectSlice(
           globalThis.clearTimeout(rt.draftTimer);
           rt.draftTimer = null;
         }
+        rt.draftPendingReschedule = null;
         await deps.draftStore.clearDraft();
         set({ bookshelf: shelf, recoveredDraft: null });
+        rt.savedBookshelfProjectId = entry.project_id;
         h.markSaved(revAtStart, depthAtStart);
         h.pushToast('ok', deps.i18n.t('toast.shelfSaved', { title: entry.title }));
+        return true;
       });
+      return saved === true;
     },
 
     openFromBookshelf: async (projectId: string, checkpoint?: string) => {
@@ -1204,6 +1162,7 @@ export function createProjectSlice(
               if (!isLatest()) return false;
               set({ treeLimit: 200 });
               if (!(await syncAfterProjectLoad(report, 1)) || !isLatest()) return false;
+              rt.savedBookshelfProjectId = projectId;
               set({ bookshelfOpen: false });
               h.pushToast('ok', deps.i18n.t('toast.shelfOpened', { title: report.title }));
               return true;
@@ -1217,43 +1176,32 @@ export function createProjectSlice(
     },
 
     deleteFromBookshelf: async (projectId: string) => {
-      await h.runAction(async (client) => {
-        if (!client.deleteFromBookshelf) return;
+      const deleted = await h.runAction(async (client) => {
+        if (!client.deleteFromBookshelf) return false;
+        const title = get().bookshelf.find((b) => b.project_id === projectId)?.title ?? projectId;
         await client.deleteFromBookshelf(projectId);
+        const open = get().structure;
+        if (rt.savedBookshelfProjectId === projectId && open) {
+          // The shelf copy was the open book's only save, so the book is unsaved again. No edit
+          // revision or undo depth matches a deleted save.
+          rt.savedBookshelfProjectId = null;
+          rt.savedRevision = -1;
+          rt.savedUndoDepth = null;
+          h.syncDirtyFlag(true);
+          h.scheduleDraftSnapshot(open.title, open.asset_bytes);
+        }
         set({ bookshelf: await client.listBookshelf!() });
-        h.pushToast('neutral', deps.i18n.t('toast.shelfDeleted', { id: projectId }));
+        h.pushToast('neutral', deps.i18n.t('toast.shelfDeleted', { title }));
+        return true;
       });
+      return deleted === true;
     },
 
     startTutorial: async () => {
-      // Cancel any in-flight compile/auto-impose and switch off Sheets view BEFORE importing so
-      // ImposedSheetView cannot trigger a competing auto-impose while the tutorial book loads.
-      rt.imposeSeq += 1;
-      if (rt.imposeTimer !== null) {
-        globalThis.clearTimeout(rt.imposeTimer);
-        rt.imposeTimer = null;
-      }
-      rt.pendingPreviewRefresh = false;
-      rt.pendingReimpose = false;
-      set((s) => ({
-        projectGen: s.projectGen + 1,
-        tutorialConfirmOpen: false,
-        inspectorOpen: false,
-        bookOptionsOpen: false,
-        imposeOptionsOpen: false,
-        signaturesDialogOpen: false,
-        signaturesReturnToImposeOptions: false,
-        imagesModalOpen: false,
-        assetsOpen: false,
-        assetsReturnToBookOptions: false,
+      set({
+        ...closeProjectDialogsPatch(),
         settingsOpen: false,
-        bookshelfOpen: false,
-        commandPaletteOpen: false,
-        rightToolPanel: null,
-      }));
-      // switchCanvasView also leaves the Impose tab, so a failed tutorial download cannot strand
-      // the ribbon on Impose over a Spread canvas.
-      get().switchCanvasView('spread', { syncPosition: false });
+      });
       // One busy span covers download + import so the canvas card does not blink between them.
       await h.withBusy(
         deps.i18n.t('busy.tutorial'),
@@ -1269,6 +1217,23 @@ export function createProjectSlice(
             );
             return;
           }
+          // Only cancel in-flight work and bump projectGen once the tutorial bytes are ready
+          // to import, so a failed download leaves the currently open book intact.
+          rt.imposeSeq += 1;
+          if (rt.imposeTimer !== null) {
+            globalThis.clearTimeout(rt.imposeTimer);
+            rt.imposeTimer = null;
+          }
+          rt.pendingPreviewRefresh = false;
+          rt.pendingReimpose = false;
+          set((s) => ({
+            ...closeProjectDialogsPatch(),
+            settingsOpen: false,
+            projectGen: s.projectGen + 1,
+          }));
+          // switchCanvasView also leaves the Impose tab before import so ImposedSheetView
+          // cannot trigger a competing auto-impose while the tutorial book loads.
+          get().switchCanvasView('spread', { syncPosition: false });
           if (await importEpubDirect(file)) {
             set((s) => ({
               canvasView: 'spread',

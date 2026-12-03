@@ -24,7 +24,7 @@ import styles from './SettingsDialog.module.css';
 
 type McpProviderId = 'codex' | 'antigravity' | 'claude' | 'json';
 
-export const STARTER_THEME_CSS = `/* Quire Custom Theme Starter
+const STARTER_THEME_CSS = `/* Quire Custom Theme Starter
  * Override Studio design tokens for light (:root) or dark (:root[data-theme='dark']).
  * Hover, subtle tint, and focus tokens derive automatically in OKLCH from --q-accent
  * (and --q-accent-fill in dark mode).
@@ -115,6 +115,22 @@ export function SettingsDialog() {
     | { kind: 'error'; message: string }
   >({ kind: 'idle' });
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+  // One timer owns the copied tick: a repeat copy restarts it, and unmount cancels it.
+  const flashCopied = (key: string) => {
+    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    setCopiedKey(key);
+    copiedTimerRef.current = window.setTimeout(() => {
+      copiedTimerRef.current = null;
+      setCopiedKey(null);
+    }, 1800);
+  };
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    },
+    [],
+  );
 
   const isNative = runtime?.mode === 'local_native';
   const canEditThemeCss = Boolean(isNative && runtime?.capabilities.canShutdown);
@@ -184,9 +200,8 @@ export function SettingsDialog() {
   const copyText = async (key: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
+      flashCopied(key);
       pushToast('ok', t('common.copied'));
-      window.setTimeout(() => setCopiedKey(null), 1800);
     } catch {
       pushToast('warn', t('settings.clipboardUnavailable'));
     }
@@ -246,9 +261,8 @@ export function SettingsDialog() {
     const report = await makeReport();
     try {
       await navigator.clipboard.writeText(report);
-      setCopiedKey('report');
+      flashCopied('report');
       pushToast('ok', t('settings.reportCopied'));
-      window.setTimeout(() => setCopiedKey(null), 1800);
     } catch {
       pushToast('warn', t('settings.clipboardUnavailable'));
     }
@@ -325,7 +339,7 @@ export function SettingsDialog() {
       wide
       testId="settings-dialog"
       footer={
-        <QButton variant="secondary" size="sm" onClick={() => setSettingsOpen(false)}>
+        <QButton variant="primary" size="sm" onClick={() => setSettingsOpen(false)}>
           {t('common.close')}
         </QButton>
       }

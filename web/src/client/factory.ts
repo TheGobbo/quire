@@ -3,7 +3,7 @@ import type { BootProgress, QuireClient, RuntimeInfo } from './types';
 import { APP_VERSION } from './version';
 import { WasmWorkerQuireClient } from './wasmClient';
 
-export const AUTH_TOKEN_STORAGE_KEY = 'quire.authToken';
+const AUTH_TOKEN_STORAGE_KEY = 'quire.authToken';
 
 export class NativeAuthRequiredError extends Error {
   readonly invalidToken: boolean;
@@ -28,7 +28,7 @@ interface ProbeInfo {
   lan_mcp_url?: string | null;
 }
 
-export function readStoredAuthToken(): string | undefined {
+function readStoredAuthToken(): string | undefined {
   try {
     const raw = window.sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
     return raw && raw.trim().length > 0 ? raw.trim() : undefined;
@@ -37,7 +37,7 @@ export function readStoredAuthToken(): string | undefined {
   }
 }
 
-export function writeStoredAuthToken(token: string | null): void {
+function writeStoredAuthToken(token: string | null): void {
   try {
     if (token && token.trim().length > 0) {
       window.sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token.trim());

@@ -1,15 +1,16 @@
 import { Download, Package } from '@/ui/icons';
 import { useCallback, useMemo, useState } from 'react';
 import type { BlankPlacement, ImpositionFormat, SignaturePlan } from '@/client/types';
-import { useI18n } from '@/i18n';
-import { useStudio } from '@/state/studioStore';
+import { pageRefFormatter, useI18n } from '@/i18n';
+import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QNumberInput, QScrollCue, QSelect, QSwitch, useVerticalScrollEdges } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './SignaturesMapDialog.module.css';
+import { buildSignatureRuns, type SignatureSlot } from '@/features/canvas/signatureRuns';
 import {
   decodeOutputSide,
   encodeOutputSide,
-  formatPageRuns,
+  type PageRefFormatter,
   resolveSelectedPages,
 } from '@/features/canvas/spreadMath';
 
@@ -35,6 +36,7 @@ interface SlotLabels {
   blank: string;
   blanksOnly: string;
   page: (page: number) => string;
+  pageRef: PageRefFormatter;
 }
 
 const FORMAT_BADGE_KEY = {
@@ -55,59 +57,28 @@ export function signatureOfSheet(plan: SignaturePlan | null | undefined, sheetNu
   return 0;
 }
 
-function buildSigRows(plan: SignaturePlan, labels: SlotLabels, sourcePages?: number[]): SigRow[] {
-  const pps = plan.pages_per_sheet ?? 4;
-  const frontFly = plan.front_flyleaf_pages ?? 0;
-  const leadBlank = plan.leading_blank_pages ?? 0;
-  const contentStart = frontFly + leadBlank;
-  const contentEnd = contentStart + plan.logical_pages;
-  const backFlyStart = plan.padded_pages - (plan.back_flyleaf_pages ?? 0);
-
-  const labelForLogical = (oneBasedPos: number): number =>
-    sourcePages && oneBasedPos >= 1 && oneBasedPos <= sourcePages.length
-      ? sourcePages[oneBasedPos - 1]
-      : oneBasedPos;
-
-  const classify = (globalIdx: number): SigSlot => {
-    if (globalIdx < frontFly) return { kind: 'flyleaf', tip: labels.frontFlyleaf };
-    if (globalIdx >= backFlyStart) return { kind: 'flyleaf', tip: labels.backFlyleaf };
-    if (globalIdx >= contentStart && globalIdx < contentEnd) {
-      return { kind: 'text', tip: labels.page(labelForLogical(globalIdx - contentStart + 1)) };
-    }
-    return { kind: 'blank', tip: labels.blank };
-  };
-
-  const rows: SigRow[] = [];
-  let sheetOffset = 0;
-  let pageOffset = 0;
-  for (let i = 0; i < plan.sheets_per_sig.length; i++) {
-    const sheets = plan.sheets_per_sig[i];
-    const sigPages = sheets * pps;
-    const half = sigPages / 2;
-    const leftSlots: SigSlot[] = [];
-    const rightSlots: SigSlot[] = [];
-    const sigSourcePages: number[] = [];
-    for (let p = 0; p < sigPages; p++) {
-      const globalIdx = pageOffset + p;
-      const slot = classify(globalIdx);
-      if (slot.kind === 'text') {
-        sigSourcePages.push(labelForLogical(globalIdx - contentStart + 1));
-      }
-      if (p < half) leftSlots.push(slot);
-      else rightSlots.push(slot);
-    }
-    rows.push({
-      sig: i + 1,
-      sheets,
-      firstSheet: sheetOffset,
-      pageLabel: sigSourcePages.length > 0 ? formatPageRuns(sigSourcePages) : labels.blanksOnly,
-      leftSlots,
-      rightSlots,
-    });
-    sheetOffset += sheets;
-    pageOffset += sigPages;
+function formatSlot(slot: SignatureSlot, labels: SlotLabels): SigSlot {
+  if (slot.kind === 'front_flyleaf') return { kind: 'flyleaf', tip: labels.frontFlyleaf };
+  if (slot.kind === 'back_flyleaf') return { kind: 'flyleaf', tip: labels.backFlyleaf };
+  if (slot.kind === 'text' && slot.sourcePage !== null) {
+    return { kind: 'text', tip: labels.page(slot.sourcePage) };
   }
-  return rows;
+  return { kind: 'blank', tip: labels.blank };
+}
+
+function buildSigRows(plan: SignaturePlan, labels: SlotLabels, sourcePages?: number[]): SigRow[] {
+  return buildSignatureRuns(plan, {
+    sourcePages,
+    emptyLabel: labels.blanksOnly,
+    pageRef: labels.pageRef,
+  }).map((run) => ({
+    sig: run.sig,
+    sheets: run.sheets,
+    firstSheet: run.firstSheet,
+    pageLabel: run.rangeLabel,
+    leftSlots: run.leftSlots.map((slot) => formatSlot(slot, labels)),
+    rightSlots: run.rightSlots.map((slot) => formatSlot(slot, labels)),
+  }));
 }
 
 function slotClass(kind: SlotKind): string {
@@ -151,7 +122,25 @@ export function SignaturesMapDialog() {
     updateImposition,
     signaturesDialogOpen,
     setSignaturesDialogOpen,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    structure: s.structure,
+    isPdfProject: s.isPdfProject,
+    activeVolumeId: s.activeVolumeId,
+    volumeSettings: s.volumeSettings,
+    imposedOutput: s.imposedOutput,
+    diagnostics: s.diagnostics,
+    compileState: s.compileState,
+    canvasView: s.canvasView,
+    activeSheetIndex: s.activeSheetIndex,
+    setActiveSheetIndex: s.setActiveSheetIndex,
+    switchCanvasView: s.switchCanvasView,
+    imposeActiveVolume: s.imposeActiveVolume,
+    downloadSignaturePdf: s.downloadSignaturePdf,
+    downloadAllSignaturesZip: s.downloadAllSignaturesZip,
+    updateImposition: s.updateImposition,
+    signaturesDialogOpen: s.signaturesDialogOpen,
+    setSignaturesDialogOpen: s.setSignaturesDialogOpen,
+  }));
   const [zipExporting, setZipExporting] = useState(false);
   const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
   const { canScrollBottom: hasMoreSigs } = useVerticalScrollEdges(listEl);
@@ -180,6 +169,7 @@ export function SignaturesMapDialog() {
       blank: t('sig.slotBlank'),
       blanksOnly: t('sig.rowBlanksOnly'),
       page: (page) => t('sig.slotPage', { page }),
+      pageRef: pageRefFormatter(t),
     }),
     [t],
   );
@@ -381,7 +371,7 @@ export function SignaturesMapDialog() {
           )}
         </div>
 
-        <div className={styles.sigDialogListWrap}>
+        <div className={styles.sigDialogListWrap} data-agent-watch="">
         <div ref={setListEl} className={styles.sigDialogList} role="list" aria-label={t('sig.mapLabel')}>
           {sigRows.map((row) => (
             <div

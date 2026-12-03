@@ -68,6 +68,8 @@ export function QToastStack({
           key={toast.id}
           role={toast.tone === 'danger' ? 'alert' : 'status'}
           data-testid={`toast-${toast.tone}`}
+          // Marked on each toast (not the stack) so clicks keep modals open and layoutAudit keeps its TOAST_QUERY check.
+          data-q-persistent-overlay=""
           className={`${styles.toastItem} ${toast.tone !== 'neutral' ? styles[`toast-${toast.tone}`] : ''}`}
         >
           <span>{toast.message}</span>

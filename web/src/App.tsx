@@ -31,6 +31,7 @@ import { ThemeProvider } from '@/theme/ThemeProvider';
 import {
   createSplitController,
   HoverTipLayer,
+  modalDialogOpen,
   QButton,
   QDialog,
   QInput,
@@ -46,14 +47,19 @@ import { BookOpen, X } from '@/ui/icons';
 
 function MissingGlyphBanner() {
   const { t } = useI18n();
-  const { diagnostics, canTypeset, setAssetsOpen } = useStudioShallow((s) => ({
+  const { diagnostics, chapterPreview, canTypeset, setAssetsOpen } = useStudioShallow((s) => ({
     diagnostics: s.diagnostics,
+    chapterPreview: s.chapterPreview,
     canTypeset: s.capabilities.can_typeset,
     setAssetsOpen: s.setAssetsOpen,
   }));
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   if (!canTypeset) return null;
-  const glyphWarnings = (diagnostics?.structured_warnings ?? [])
+  // A full compile reports for the whole book and has the last word, even with no warnings.
+  // Before one, the Quick Preview reports for its chapter.
+  const sourceWarnings =
+    (diagnostics ? diagnostics.structured_warnings : chapterPreview?.structured_warnings) ?? [];
+  const glyphWarnings = sourceWarnings
     .filter((w) => w.code === 'missing_glyphs')
     .map((w) => w.message);
   if (glyphWarnings.length === 0) return null;
@@ -109,6 +115,7 @@ function ReplaceBookConfirmDialog() {
       title={closing ? t('close.confirmTitle') : t('replace.confirmTitle')}
       size="sm"
       testId="replace-book-confirm"
+      confirm
       footer={
         <>
           <QButton variant="secondary" size="sm" disabled={saving} onClick={cancelPendingReplace}>
@@ -287,6 +294,8 @@ function StudioOverlays() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        // The shortcut still closes the palette; it never opens it over another dialog.
+        if (!commandPaletteOpen && modalDialogOpen(e)) return;
         setCommandPaletteOpen(!commandPaletteOpen);
       }
     };
@@ -434,7 +443,7 @@ function StudioShell() {
     if (!isMobileDrawer || !leftPaneOpen || !hasStructure) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      if (modalDialogOpen(e)) return;
       e.preventDefault();
       setLeftPaneOpen(false);
     };
@@ -444,10 +453,15 @@ function StudioShell() {
 
   // Global drag-and-drop for .epub / .pdf / .quire anywhere on the Studio window
   useEffect(() => {
+    const windowDropBlocked = (): boolean =>
+      document.querySelector(
+        '[role="alertdialog"], [data-q-confirm="true"], [data-testid="assets-dialog"], [data-testid="images-dialog"], [data-testid="page-design-dialog"]',
+      ) !== null;
     const onDragOver = (e: DragEvent) => {
       if (e.dataTransfer?.types?.includes('Files')) {
+        // Always claim the drag so the browser never navigates to the file.
         e.preventDefault();
-        setWindowDragOver(true);
+        if (!windowDropBlocked()) setWindowDragOver(true);
       }
     };
     const onDragLeave = (e: DragEvent) => {
@@ -458,6 +472,8 @@ function StudioShell() {
     const onDrop = (e: DragEvent) => {
       e.preventDefault();
       setWindowDragOver(false);
+      // Do not replace the book behind a confirmation alert or an asset/artwork upload dialog.
+      if (windowDropBlocked()) return;
       const file = e.dataTransfer?.files?.[0];
       if (!file) return;
       void importDroppedFile(file);

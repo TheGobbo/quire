@@ -55,6 +55,19 @@ export function parseOversizeError(raw: string): OversizeDetails | null {
   };
 }
 
+/** A byte limit in whole KB below 1 MiB, else in MB with at most one decimal. */
+function formatByteLimit(bytes: number, t: Translate): string {
+  const mib = bytes / (1024 * 1024);
+  if (mib >= 1) {
+    return t('common.sizeMb', {
+      size: mib.toLocaleString(undefined, { maximumFractionDigits: 1 }),
+    });
+  }
+  return t('bookshelf.sizeKb', {
+    size: Math.max(1, Math.round(bytes / 1024)).toLocaleString(),
+  });
+}
+
 /** Drops engine hints such as `; run set_physical_splits (...) first` and localizes snake_case field names. */
 function stripToolHints(raw: string, t: Translate): string {
   return raw
@@ -245,6 +258,8 @@ export function humanizeError(raw: string, t: Translate): HumanError {
   if (/not a valid PDF document|failed to parse source PDF/i.test(raw)) {
     return generic(t('errors.pdfInvalid'));
   }
+  m = /request body exceeds (\d+) byte limit/i.exec(raw);
+  if (m) return generic(t('errors.requestTooLarge', { size: formatByteLimit(Number(m[1]), t) }));
   if (/empty upload body|0 bytes/i.test(raw)) return generic(t('errors.emptyFile'));
   if (/named \.quire|cannot be imported as a source book/i.test(raw)) {
     return generic(t('errors.quireAsSource'));
@@ -259,6 +274,13 @@ export function humanizeError(raw: string, t: Translate): HumanError {
   }
   if (/image file exceeds maximum size/i.test(raw)) {
     return generic(t('errors.imageTooLarge'));
+  }
+  m =
+    /(?:caption_override|(?:\bimage\s+)?caption)(?:['"]:)?\s+exceeds maximum length of (\d+) characters \(got (\d+)\)/i.exec(
+      raw,
+    );
+  if (m) {
+    return generic(t('err.captionTooLong', { max: m[1], got: m[2] }));
   }
   if (
     /failed to decode raster image|raster image has zero width or height|invalid SVG image|SVG asset is not valid|SVG asset is missing|unsupported (?:raster )?image (?:format|MIME type)/i.test(

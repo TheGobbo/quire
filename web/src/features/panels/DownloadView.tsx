@@ -10,7 +10,7 @@ import {
 } from '@/client/version';
 import studioStyles from '@/components/studio.module.css';
 import { landingHrefFor, type MessageKey, useI18n } from '@/i18n';
-import { useStudio } from '@/state/studioStore';
+import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QSegmentedControl } from '@/ui';
 import styles from './DownloadView.module.css';
 
@@ -101,10 +101,17 @@ export function DownloadView() {
     runtime,
     detectedRuntimeMode,
     setRoute,
-    latestRelease: manifest,
+    manifest,
     setLatestRelease,
     downloadOpenedFromStudio,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    runtime: s.runtime,
+    detectedRuntimeMode: s.detectedRuntimeMode,
+    setRoute: s.setRoute,
+    manifest: s.latestRelease,
+    setLatestRelease: s.setLatestRelease,
+    downloadOpenedFromStudio: s.downloadOpenedFromStudio,
+  }));
 
   const [manifestFailed, setManifestFailed] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -404,7 +411,7 @@ export function DownloadView() {
                     <>
                       <code className={styles.cardFilename}>{asset.filename}</code>
                       <div className={styles.cardChecksum}>
-                        <strong>{t('download.checksum')}:</strong>{' '}
+                        <strong>{t('common.colonLabel', { a: t('download.checksum') })}</strong>{' '}
                         {asset.sha256 ? asset.sha256 : t('download.checksumPending')}
                       </div>
                       <div className={styles.cardAction}>

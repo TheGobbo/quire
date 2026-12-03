@@ -7,7 +7,7 @@ import {
   findNodeSummary,
   findParentId,
 } from '@/state/structureTree';
-import { useDirtyGuard } from '@/features/useDirtyGuard';
+import { useDirtyForm, useDirtyGuard } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import {
@@ -47,6 +47,50 @@ function useInFlight() {
   return [pending, run] as const;
 }
 
+type GroupKind = 'part' | 'volume' | 'book';
+
+interface GroupForm {
+  kind: GroupKind;
+  title: string;
+  parentId: number | null;
+  selectedIds: number[];
+}
+
+const EMPTY_GROUP_FORM: GroupForm = { kind: 'volume', title: '', parentId: null, selectedIds: [] };
+
+function groupFormDiffers(values: GroupForm, initial: GroupForm): boolean {
+  return (
+    values.title.trim() !== initial.title.trim() ||
+    values.kind !== initial.kind ||
+    values.parentId !== initial.parentId ||
+    values.selectedIds.length !== initial.selectedIds.length ||
+    initial.selectedIds.some((id) => !values.selectedIds.includes(id))
+  );
+}
+
+interface RenameForm {
+  title: string;
+  kind: NodeKind;
+  included: boolean;
+  /** A container has no print inclusion of its own, so `included` does not count for it. */
+  container: boolean;
+}
+
+const EMPTY_RENAME_FORM: RenameForm = {
+  title: '',
+  kind: 'chapter',
+  included: true,
+  container: false,
+};
+
+function renameFormDiffers(values: RenameForm, initial: RenameForm): boolean {
+  return (
+    values.title.trim() !== initial.title.trim() ||
+    values.kind !== initial.kind ||
+    (!values.container && values.included !== initial.included)
+  );
+}
+
 /** One member row in the Group Nodes picker: a 28px (or 40px coarse) row plus its 2px gap. */
 const GROUP_ROW_HEIGHT = 30;
 const COARSE_GROUP_ROW_HEIGHT = 42;
@@ -83,26 +127,18 @@ export function StructureTab() {
   }));
 
   const [groupOpen, setGroupOpen] = useState(false);
-  const [groupKind, setGroupKind] = useState<'part' | 'volume' | 'book'>('volume');
-  const [groupTitle, setGroupTitle] = useState('');
-  const [groupParentId, setGroupParentId] = useState<number | null>(null);
-  const [groupSelectedIds, setGroupSelectedIds] = useState<number[]>([]);
-  const [groupInitial, setGroupInitial] = useState<{
-    kind: 'part' | 'volume' | 'book';
-    title: string;
-    parentId: number | null;
-    selectedIds: number[];
-  } | null>(null);
+  const group = useDirtyForm(EMPTY_GROUP_FORM, groupFormDiffers);
+  const {
+    kind: groupKind,
+    title: groupTitle,
+    parentId: groupParentId,
+    selectedIds: groupSelectedIds,
+  } = group.values;
+  const updateGroup = group.update;
 
   const [renameOpen, setRenameOpen] = useState(false);
-  const [renameTitle, setRenameTitle] = useState('');
-  const [renameKind, setRenameKind] = useState<NodeKind>('chapter');
-  const [renameIncluded, setRenameIncluded] = useState(true);
-  const [renameInitial, setRenameInitial] = useState<{
-    title: string;
-    kind: NodeKind;
-    included: boolean;
-  } | null>(null);
+  const rename = useDirtyForm(EMPTY_RENAME_FORM, renameFormDiffers);
+  const { title: renameTitle, kind: renameKind, included: renameIncluded } = rename.values;
 
   const [splitPending, runSplit] = useInFlight();
   const [groupPending, runGroup] = useInFlight();
@@ -142,29 +178,20 @@ export function StructureTab() {
   }, [activeSiblingGroup, groupSelectedIds]);
 
   const groupSelectedSet = useMemo(() => new Set(groupSelectedIds), [groupSelectedIds]);
-  const groupGuard = useDirtyGuard(
-    groupInitial !== null &&
-      (groupTitle.trim() !== groupInitial.title.trim() ||
-        groupKind !== groupInitial.kind ||
-        groupParentId !== groupInitial.parentId ||
-        groupSelectedSet.size !== groupInitial.selectedIds.length ||
-        groupInitial.selectedIds.some((id) => !groupSelectedSet.has(id))),
-    // Kind is the one field opening the dialog does not reset.
-    () => {
-      if (groupInitial) setGroupKind(groupInitial.kind);
-    },
-  );
+  // Opening the dialog keeps the kind last used, so a discard restores the kind it opened on.
+  const groupGuard = useDirtyGuard(group.dirty, () => group.reset(group.initial), group.isDirty);
   const groupFirstSelectedIndex = Math.max(0, groupSelectionInfo.minPos);
   const toggleGroupMember = useCallback(
     (id: number, checked: boolean) =>
-      setGroupSelectedIds((prev) =>
-        checked
-          ? prev.includes(id)
-            ? prev
-            : [...prev, id]
-          : prev.filter((x) => x !== id),
-      ),
-    [],
+      updateGroup((prev) => ({
+        ...prev,
+        selectedIds: checked
+          ? prev.selectedIds.includes(id)
+            ? prev.selectedIds
+            : [...prev.selectedIds, id]
+          : prev.selectedIds.filter((x) => x !== id),
+      })),
+    [updateGroup],
   );
 
   const isSelectedContainer = Boolean(selectedNode && selectedNode.children.length > 0);
@@ -181,27 +208,48 @@ export function StructureTab() {
 
   const openRenameModal = () => {
     if (!selectedNode) return;
-    setRenameTitle(selectedNode.title);
-    setRenameKind(selectedNode.kind);
     const assigned = new Set<number>();
     for (const v of structure?.volumes ?? []) {
       for (const nid of v.node_ids ?? []) assigned.add(nid);
     }
-    const currentlyIncluded = assigned.size === 0 || assigned.has(selectedNode.id);
-    setRenameIncluded(currentlyIncluded);
-    setRenameInitial({
+    rename.reset({
       title: selectedNode.title,
       kind: selectedNode.kind,
-      included: currentlyIncluded,
+      included: assigned.size === 0 || assigned.has(selectedNode.id),
+      container: isSelectedContainer,
     });
     setRenameOpen(true);
   };
-  const renameGuard = useDirtyGuard(
-    renameInitial !== null &&
-      (renameTitle.trim() !== renameInitial.title.trim() ||
-        renameKind !== renameInitial.kind ||
-        (!isSelectedContainer && renameIncluded !== renameInitial.included)),
-  );
+  const renameGuard = useDirtyGuard(rename.dirty, undefined, rename.isDirty);
+
+  // The Apply and Save buttons and Enter in each title field share these, so a key press obeys
+  // the same guards as the button it stands for.
+  const submitGroup = () =>
+    runGroup(async () => {
+      if (!groupSelectionInfo.isContiguous || !groupTitle.trim()) return;
+      const ok = await organizeGroup(groupKind, groupTitle.trim(), groupSelectionInfo.orderedIds);
+      if (ok) setGroupOpen(false);
+    });
+  const submitRename = () =>
+    runRename(async () => {
+      const title = renameTitle.trim();
+      if (selectedNodeId === null || !title || !rename.dirty) return;
+      const was = rename.initial;
+      const titleChanged = title !== was.title.trim();
+      const kindChanged = renameKind !== was.kind;
+      if (titleChanged || kindChanged) {
+        const ok = await updateNode(
+          selectedNodeId,
+          titleChanged ? title : undefined,
+          kindChanged ? renameKind : undefined,
+        );
+        if (!ok) return;
+      }
+      if (!was.container && renameIncluded !== was.included) {
+        await toggleNodeExcluded(selectedNodeId);
+      }
+      setRenameOpen(false);
+    });
 
   // Mirrors the store's splitVolumeAtNode: a container splits at its first printed chapter, and
   // a chapter that already opens its book has nothing to split.
@@ -303,13 +351,12 @@ export function StructureTab() {
             disabled={!hasProject || structuralBusy}
             testId="ribbon-group-nodes"
             onClick={() => {
-              const title = 'Volume 1';
-              const parentId = structure ? findParentId(structure.tree, selectedNodeId) : null;
-              const selectedIds = selectedNodeId !== null ? [selectedNodeId] : [];
-              setGroupTitle(title);
-              setGroupParentId(parentId);
-              setGroupSelectedIds(selectedIds);
-              setGroupInitial({ kind: groupKind, title, parentId, selectedIds });
+              group.reset({
+                kind: groupKind,
+                title: t('structure.groupTitleDefault'),
+                parentId: structure ? findParentId(structure.tree, selectedNodeId) : null,
+                selectedIds: selectedNodeId !== null ? [selectedNodeId] : [],
+              });
               setGroupOpen(true);
             }}
           >
@@ -358,14 +405,7 @@ export function StructureTab() {
               disabled={!groupTitle.trim() || !groupSelectionInfo.isContiguous}
               busy={groupPending}
               testId="confirm-group-nodes"
-              onClick={() =>
-                runGroup(async () => {
-                  if (groupSelectionInfo.isContiguous && groupTitle.trim()) {
-                    await organizeGroup(groupKind, groupTitle.trim(), groupSelectionInfo.orderedIds);
-                    setGroupOpen(false);
-                  }
-                })
-              }
+              onClick={submitGroup}
             >
               {t('common.apply')}
             </QButton>
@@ -373,11 +413,11 @@ export function StructureTab() {
         )}
       >
         <div className={styles.formGrid}>
-          <QSelect<'part' | 'volume' | 'book'>
+          <QSelect<GroupKind>
             label={t('structure.nodeKind')}
             value={groupKind}
             testId="group-kind-select"
-            onChange={setGroupKind}
+            onChange={(kind) => updateGroup((prev) => ({ ...prev, kind }))}
             options={[
               { value: 'volume', label: t('structure.kind.volume') },
               { value: 'part', label: t('structure.kind.part') },
@@ -388,7 +428,8 @@ export function StructureTab() {
             label={t('structure.nodeTitle')}
             value={groupTitle}
             testId="group-title-input"
-            onChange={setGroupTitle}
+            onChange={(title) => updateGroup((prev) => ({ ...prev, title }))}
+            onEnter={() => void submitGroup()}
           />
         </div>
 
@@ -401,10 +442,13 @@ export function StructureTab() {
               value: g.parentId === null ? 'root' : String(g.parentId),
               label: `${g.label} (${g.children.length})`,
             }))}
-            onChange={(val) => {
-              setGroupParentId(val === 'root' ? null : Number(val));
-              setGroupSelectedIds([]);
-            }}
+            onChange={(val) =>
+              updateGroup((prev) => ({
+                ...prev,
+                parentId: val === 'root' ? null : Number(val),
+                selectedIds: [],
+              }))
+            }
           />
         )}
 
@@ -423,7 +467,9 @@ export function StructureTab() {
                 variant="secondary"
                 size="xs"
                 testId="btn-fill-group-range"
-                onClick={() => setGroupSelectedIds(groupSelectionInfo.rangeIds)}
+                onClick={() =>
+                  updateGroup((prev) => ({ ...prev, selectedIds: groupSelectionInfo.rangeIds }))
+                }
               >
                 {t('structure.groupFillRange')}
               </QButton>
@@ -463,22 +509,10 @@ export function StructureTab() {
             </QButton>
             <QButton
               variant="primary"
+              disabled={!renameTitle.trim() || !rename.dirty}
               busy={renamePending}
               testId="confirm-rename-node"
-              onClick={() =>
-                runRename(async () => {
-                  if (selectedNodeId === null) return;
-                  await updateNode(selectedNodeId, renameTitle.trim() || undefined, renameKind);
-                  if (
-                    !isSelectedContainer &&
-                    renameInitial !== null &&
-                    renameIncluded !== renameInitial.included
-                  ) {
-                    await toggleNodeExcluded(selectedNodeId);
-                  }
-                  setRenameOpen(false);
-                })
-              }
+              onClick={submitRename}
             >
               {t('common.save')}
             </QButton>
@@ -489,13 +523,14 @@ export function StructureTab() {
           label={t('structure.nodeTitle')}
           value={renameTitle}
           testId="rename-node-title"
-          onChange={setRenameTitle}
+          onChange={(title) => rename.update((prev) => ({ ...prev, title }))}
+          onEnter={() => void submitRename()}
         />
         <QSelect<NodeKind>
           label={t('structure.nodeKind')}
           value={renameKind}
           testId="rename-node-kind"
-          onChange={setRenameKind}
+          onChange={(kind) => rename.update((prev) => ({ ...prev, kind }))}
           options={[
             { value: 'front_matter', label: t('structure.kind.front_matter') },
             { value: 'part', label: t('structure.kind.part') },
@@ -510,7 +545,7 @@ export function StructureTab() {
             label={t('structure.includeInPrint')}
             checked={renameIncluded}
             testId="rename-node-include"
-            onChange={setRenameIncluded}
+            onChange={(included) => rename.update((prev) => ({ ...prev, included }))}
           />
         )}
       </QDialog>

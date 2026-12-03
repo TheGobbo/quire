@@ -16,19 +16,21 @@ import type {
   SewingMarksMode,
   SourceRotation,
 } from '@/client/types';
-import { type I18nContextValue, useI18n } from '@/i18n';
-import { useStudio } from '@/state/studioStore';
-import { useDirtyGuard, useDirtyState, useReportDirty } from '@/features/useDirtyGuard';
-import { QButton, QDialog, QInput, QNumberInput, QScrollCue, QSelect, QSwitch, useRevealScroll, useVerticalScrollEdges } from '@/ui';
+import { useI18n } from '@/i18n';
+import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
+import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
+import { QButton, QDialog, QNumberInput, QScrollCue, QSelect, QSwitch, useRevealScroll, useVerticalScrollEdges } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './OptionsDialog.module.css';
 import {
   CALIPER_MAX_MM,
   CALIPER_MIN_MM,
   caliperFromStack,
+  DEFAULT_PAPER_CALIPER_MM,
   DEFAULT_STACK_SHEETS,
   stackHeightForCaliper,
 } from './caliperStack';
+import { CustomSigsField, PageRangeField } from './ImposeDraftFields';
 import {
   ImposePreview,
   type ImposePreviewSheet,
@@ -37,243 +39,7 @@ import {
 } from './ImposePreview';
 import { useImpositionPreview } from './useImpositionPreview';
 
-type Translate = I18nContextValue['t'];
-
-function parseCustomSigDraft(
-  raw: string,
-  t: Translate,
-): { list: number[] | null; error: string | null } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { list: null, error: null };
-  const parts = trimmed.split(/[\s,]+/).filter(Boolean);
-  const out: number[] = [];
-  for (const p of parts) {
-    if (!/^\d+$/.test(p)) {
-      return { list: null, error: t('impose.customSigsError.invalid', { value: p }) };
-    }
-    const n = Number(p);
-    if (n < 1 || n > 64) {
-      return { list: null, error: t('impose.customSigsError.outOfRange', { n }) };
-    }
-    out.push(n);
-  }
-  return { list: out.length > 0 ? out : null, error: null };
-}
-
-function validatePageRangeDraft(
-  raw: string,
-  maxPages: number | null,
-  t: Translate,
-): { normalized: string | null; error: string | null } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { normalized: null, error: null };
-
-  const segments = trimmed.split(',');
-  for (const rawSeg of segments) {
-    const seg = rawSeg.trim();
-    if (!seg) {
-      return { normalized: null, error: t('impose.pageRangeError.empty') };
-    }
-    if (seg.includes('-')) {
-      const bounds = seg.split('-');
-      if (bounds.length !== 2) {
-        return { normalized: null, error: t('impose.pageRangeError.invalidRange', { seg }) };
-      }
-      const startStr = bounds[0].trim();
-      const endStr = bounds[1].trim();
-      if (!/^\d+$/.test(startStr)) {
-        return { normalized: null, error: t('impose.pageRangeError.invalidStart', { seg }) };
-      }
-      const start = Number(startStr);
-      if (start < 1) {
-        return { normalized: null, error: t('impose.pageRangeError.startAtOne') };
-      }
-      if (endStr === '') {
-        if (maxPages !== null && start > maxPages) {
-          return {
-            normalized: null,
-            error: t('impose.pageRangeError.exceeds', { page: start, total: maxPages }),
-          };
-        }
-        continue;
-      }
-      if (!/^\d+$/.test(endStr)) {
-        return { normalized: null, error: t('impose.pageRangeError.invalidEnd', { seg }) };
-      }
-      const end = Number(endStr);
-      if (end < start) {
-        return { normalized: null, error: t('impose.pageRangeError.reversed', { seg }) };
-      }
-      if (maxPages !== null && end > maxPages) {
-        return {
-          normalized: null,
-          error: t('impose.pageRangeError.exceeds', { page: end, total: maxPages }),
-        };
-      }
-    } else {
-      if (!/^\d+$/.test(seg)) {
-        return { normalized: null, error: t('impose.pageRangeError.invalidPage', { seg }) };
-      }
-      const n = Number(seg);
-      if (n < 1) {
-        return { normalized: null, error: t('impose.pageRangeError.startAtOne') };
-      }
-      if (maxPages !== null && n > maxPages) {
-        return {
-          normalized: null,
-          error: t('impose.pageRangeError.exceeds', { page: n, total: maxPages }),
-        };
-      }
-    }
-  }
-  return { normalized: trimmed, error: null };
-}
-
 type Patch = (patch: ImpositionPatch) => void;
-
-function CustomSigsField({
-  savedValue,
-  onPatch,
-  onDirtyChange,
-}: {
-  savedValue: number[] | null | undefined;
-  onPatch: Patch;
-  onDirtyChange: (dirty: boolean) => void;
-}) {
-  const { t } = useI18n();
-  const savedText = (savedValue?.join(', ') ?? '').trim();
-  const [draft, setDraft] = useState(savedValue?.join(', ') ?? '');
-  const parsed = parseCustomSigDraft(draft, t);
-  const isDirtyFor = (next: string) => next.trim() !== savedText;
-  useReportDirty(isDirtyFor(draft), onDirtyChange);
-
-  return (
-    <div className={styles.optField}>
-      <label className={studioStyles.optLabel}>{t('impose.customSigs')}</label>
-      <div className={studioStyles.ribbonRow}>
-        <QInput
-          value={draft}
-          placeholder={t('impose.customSigsPlaceholder')}
-          title={t('impose.customSigsHint')}
-          ariaLabel={t('impose.customSigs')}
-          testId="input-custom-signatures"
-          onChange={(next) => {
-            setDraft(next);
-            onDirtyChange(isDirtyFor(next));
-          }}
-        />
-        <QButton
-          variant="secondary"
-          size="xs"
-          disabled={Boolean(parsed.error)}
-          testId="btn-apply-custom-sigs"
-          onClick={() => {
-            onDirtyChange(false);
-            onPatch({ custom_signatures: parsed.list });
-          }}
-        >
-          {t('common.apply')}
-        </QButton>
-        {savedValue && savedValue.length > 0 && (
-          <QButton
-            variant="ghost"
-            size="xs"
-            testId="btn-clear-custom-sigs"
-            onClick={() => {
-              setDraft('');
-              onDirtyChange(false);
-              onPatch({ custom_signatures: null });
-            }}
-          >
-            {t('common.reset')}
-          </QButton>
-        )}
-      </div>
-      {parsed.error && (
-        <span
-          className={`${studioStyles.optHint} ${studioStyles.optHintError}`}
-          role="alert"
-          data-testid="custom-sigs-error"
-        >
-          {parsed.error}
-        </span>
-      )}
-    </div>
-  );
-}
-
-function PageRangeField({
-  savedValue,
-  compiledTotalPages,
-  onPatch,
-  onDirtyChange,
-}: {
-  savedValue: string | null | undefined;
-  compiledTotalPages: number | null;
-  onPatch: Patch;
-  onDirtyChange: (dirty: boolean) => void;
-}) {
-  const { t } = useI18n();
-  const savedText = (savedValue ?? '').trim();
-  const [draft, setDraft] = useState(savedValue ?? '');
-  const parsed = validatePageRangeDraft(draft, compiledTotalPages, t);
-  const isDirtyFor = (next: string) => next.trim() !== savedText;
-  useReportDirty(isDirtyFor(draft), onDirtyChange);
-
-  return (
-    <div className={styles.optField}>
-      <label className={studioStyles.optLabel}>{t('impose.pageRange')}</label>
-      <div className={studioStyles.ribbonRow}>
-        <QInput
-          value={draft}
-          placeholder={t('impose.pageRangePlaceholder')}
-          title={t('impose.pageRangeHint')}
-          ariaLabel={t('impose.pageRange')}
-          testId="input-page-range"
-          onChange={(next) => {
-            setDraft(next);
-            onDirtyChange(isDirtyFor(next));
-          }}
-        />
-        <QButton
-          variant="secondary"
-          size="xs"
-          disabled={Boolean(parsed.error)}
-          testId="btn-apply-page-range"
-          onClick={() => {
-            onDirtyChange(false);
-            onPatch({ page_range: parsed.normalized });
-          }}
-        >
-          {t('common.apply')}
-        </QButton>
-        {savedValue && (
-          <QButton
-            variant="ghost"
-            size="xs"
-            testId="btn-clear-page-range"
-            onClick={() => {
-              setDraft('');
-              onDirtyChange(false);
-              onPatch({ page_range: null });
-            }}
-          >
-            {t('common.reset')}
-          </QButton>
-        )}
-      </div>
-      {parsed.error && (
-        <span
-          className={`${studioStyles.optHint} ${studioStyles.optHintError}`}
-          role="alert"
-          data-testid="page-range-error"
-        >
-          {parsed.error}
-        </span>
-      )}
-    </div>
-  );
-}
 
 type SigPresetId = 'standard' | 'booklet' | 'perfect' | 'custom';
 
@@ -301,6 +67,10 @@ interface BodyProps {
   onPageRangeDirtyChange: (dirty: boolean) => void;
   onOpenSignaturesMap: () => void;
   onPatch: Patch;
+  /** Applies a draft field's patch; resolves `true` once the engine accepted it. */
+  onApplyDraft: (patch: ImpositionPatch) => Promise<boolean>;
+  /** Runs `action` at once, or after the user agrees to discard unsaved draft fields. */
+  guardDrafts: (action: () => void) => void;
 }
 
 function ImposeOptionsBody({
@@ -318,10 +88,14 @@ function ImposeOptionsBody({
   onPageRangeDirtyChange,
   onOpenSignaturesMap,
   onPatch,
+  onApplyDraft,
+  guardDrafts,
 }: BodyProps) {
   const { t, formatNumber } = useI18n();
-  const { showPrintGuides, setShowPrintGuides } = useStudio();
-  const [customResetNonce, setCustomResetNonce] = useState(0);
+  const showPrintGuides = useStudioSelector((s) => s.showPrintGuides);
+  const setShowPrintGuides = useStudioSelector((s) => s.setShowPrintGuides);
+  // Bumped when a preset replaces the gatherings: both draft fields remount on their saved text.
+  const [draftResetNonce, setDraftResetNonce] = useState(0);
   const [stackOpen, setStackOpen] = useState(false);
   const [stackSheets, setStackSheets] = useState(DEFAULT_STACK_SHEETS);
   const [stackMm, setStackMm] = useState(() =>
@@ -425,18 +199,20 @@ function ImposeOptionsBody({
         : t('impose.gatheringModeFixed');
 
   const applyPreset = (preset: SigPresetId) => {
-    focus('signatures');
-    const base = { custom_signatures: null };
-    if (preset === 'standard') {
-      setCustomResetNonce((n) => n + 1);
-      onPatch({ ...base, sheets_per_signature: 4 });
-    } else if (preset === 'booklet' && !bookletDisabled) {
-      setCustomResetNonce((n) => n + 1);
-      onPatch({ ...base, sheets_per_signature: Math.min(64, Math.max(1, totalSheets)) });
-    } else if (preset === 'perfect') {
-      setCustomResetNonce((n) => n + 1);
-      onPatch({ ...base, sheets_per_signature: 1 });
-    }
+    const sheetsPerSignature =
+      preset === 'standard'
+        ? 4
+        : preset === 'booklet' && !bookletDisabled
+          ? Math.min(64, Math.max(1, totalSheets))
+          : preset === 'perfect'
+            ? 1
+            : null;
+    if (sheetsPerSignature === null) return;
+    guardDrafts(() => {
+      focus('signatures');
+      setDraftResetNonce((n) => n + 1);
+      onPatch({ custom_signatures: null, sheets_per_signature: sheetsPerSignature });
+    });
   };
 
   return (
@@ -498,22 +274,22 @@ function ImposeOptionsBody({
               }}
             />
             <CustomSigsField
-              key={`${imp.custom_signatures?.join(',') ?? ''}:${customResetNonce}:${resetNonce}`}
+              key={`custom-sigs:${imp.custom_signatures?.join(',') ?? ''}:${draftResetNonce}:${resetNonce}`}
               savedValue={imp.custom_signatures}
               onDirtyChange={onCustomSigsDirtyChange}
               onPatch={(patch) => {
                 focus('signatures');
-                onPatch(patch);
+                return onApplyDraft(patch);
               }}
             />
             <PageRangeField
-              key={`${imp.page_range ?? ''}:${resetNonce}`}
+              key={`page-range:${imp.page_range ?? ''}:${draftResetNonce}:${resetNonce}`}
               savedValue={imp.page_range}
               compiledTotalPages={compiledTotalPages}
               onDirtyChange={onPageRangeDirtyChange}
               onPatch={(patch) => {
                 focus('signatures');
-                onPatch(patch);
+                return onApplyDraft(patch);
               }}
             />
           </div>
@@ -561,7 +337,7 @@ function ImposeOptionsBody({
               min={0}
               max={40}
               step={0.5}
-              unit="mm"
+              unit={t('unit.mm')}
               testId="input-sheet-margin"
               onChange={(sheet_margin_mm) => {
                 focus('sheet');
@@ -680,7 +456,7 @@ function ImposeOptionsBody({
               min={-25}
               max={25}
               step={0.25}
-              unit="mm"
+              unit={t('unit.mm')}
               testId="input-offset-x"
               onChange={(back_offset_x_mm) => {
                 focus('duplex', 'back');
@@ -695,7 +471,7 @@ function ImposeOptionsBody({
               min={-25}
               max={25}
               step={0.25}
-              unit="mm"
+              unit={t('unit.mm')}
               testId="input-offset-y"
               onChange={(back_offset_y_mm) => {
                 focus('duplex', 'back');
@@ -710,7 +486,7 @@ function ImposeOptionsBody({
               min={0}
               max={15}
               step={0.05}
-              unit="mm"
+              unit={t('unit.mm')}
               testId="input-creep-mm"
               onChange={(creep_mm) => {
                 focus('duplex', undefined, 'inner');
@@ -725,7 +501,7 @@ function ImposeOptionsBody({
               min={CALIPER_MIN_MM}
               max={CALIPER_MAX_MM}
               step={0.005}
-              unit="mm"
+              unit={t('unit.mm')}
               testId="input-caliper"
               onChange={(paper_caliper_mm) => {
                 focus('duplex');
@@ -776,7 +552,7 @@ function ImposeOptionsBody({
                   min={0.5}
                   max={2000}
                   step={0.5}
-                  unit="mm"
+                  unit={t('unit.mm')}
                   testId="input-caliper-stack-mm"
                   onChange={setStackMm}
                 />
@@ -863,7 +639,7 @@ function ImposeOptionsBody({
               data-testid="trim-marks-suppressed-note"
               data-q-tip={t('impose.trimSuppressed', {
                 gap: formatNumber(trimClearanceMm, 1, 1),
-                min: trimMinMarginMm,
+                min: formatNumber(trimMinMarginMm, 1, 1),
               })}
             >
               {t('impose.trimSuppressedShort')}
@@ -965,7 +741,7 @@ function ImposeOptionsBody({
                 min={2}
                 max={60}
                 step={1}
-                unit="mm"
+                unit={t('unit.mm')}
                 testId="input-sewing-margin"
                 onChange={(margin_mm) => {
                   focusSewing(sewing.mode);
@@ -980,7 +756,7 @@ function ImposeOptionsBody({
                 min={0}
                 max={25}
                 step={0.5}
-                unit="mm"
+                unit={t('unit.mm')}
                 testId="input-sewing-tape"
                 onChange={(tape_width_mm) => {
                   focusSewing(sewing.mode);
@@ -1016,9 +792,9 @@ function ImposeOptionsBody({
 }
 
 /**
- * Settings the footer's Reset Defaults restores (the `ImpositionSpec::default` values). Only the
- * values this dialog shows: sheet size, format and fold/trim/collation marks live on the Impose
- * ribbon and keep their values.
+ * Settings the footer's Reset Defaults restores (the `ImpositionSpec::default` values and the
+ * default paper caliper). Only the values this dialog shows: sheet size, format and
+ * fold/trim/collation marks live on the Impose ribbon and keep their values.
  */
 const IMPOSE_DIALOG_DEFAULTS: ImpositionPatch = {
   sheets_per_signature: 4,
@@ -1031,6 +807,7 @@ const IMPOSE_DIALOG_DEFAULTS: ImpositionPatch = {
   back_offset_x_mm: 0,
   back_offset_y_mm: 0,
   creep_mm: 0,
+  paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
   scaling_mode: 'original',
   page_positioning: 'spine_aligned',
   sheet_margin_mm: 0,
@@ -1053,7 +830,17 @@ export function ImposeOptionsDialog() {
     setImposeOptionsOpen,
     setSignaturesDialogOpen,
     updateImposition,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    structure: s.structure,
+    activeVolumeId: s.activeVolumeId,
+    volumeSettings: s.volumeSettings,
+    diagnostics: s.diagnostics,
+    imposedOutput: s.imposedOutput,
+    imposeOptionsOpen: s.imposeOptionsOpen,
+    setImposeOptionsOpen: s.setImposeOptionsOpen,
+    setSignaturesDialogOpen: s.setSignaturesDialogOpen,
+    updateImposition: s.updateImposition,
+  }));
   const [resetNonce, setResetNonce] = useState(0);
   const [customSigsDirty, setCustomSigsDirty, isCustomSigsDirty] = useDirtyState();
   const [pageRangeDirty, setPageRangeDirty, isPageRangeDirty] = useDirtyState();
@@ -1135,7 +922,7 @@ export function ImposeOptionsDialog() {
             logicalPages={logicalPages}
             sourcePage={sourcePage}
             uprightSource={!pdf}
-            caliperMm={volumeSettings?.paper_caliper_mm ?? 0.105}
+            caliperMm={volumeSettings?.paper_caliper_mm ?? DEFAULT_PAPER_CALIPER_MM}
             compiledTotalPages={diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? null}
             planWarnings={volumeSettings?.warnings ?? []}
             resetNonce={resetNonce}
@@ -1148,6 +935,8 @@ export function ImposeOptionsDialog() {
               })
             }
             onPatch={(patch) => void updateImposition(patch)}
+            onApplyDraft={updateImposition}
+            guardDrafts={requestGuard}
           />
         )
       }

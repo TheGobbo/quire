@@ -69,23 +69,34 @@ export function createLayoutSlice(
       patch: TypographyPatch,
       autoPreview = true,
       opts?: { recompileIfCompiled?: boolean },
-    ) => {
+    ): Promise<boolean> => {
+      const callGen = get().projectGen;
       const targetVolId = get().activeVolumeId;
       const shownBefore = get().volumeSettings;
       const wantsRecompile = Boolean(
         opts?.recompileIfCompiled &&
           (get().diagnostics !== null || get().compileState === 'compiling'),
       );
+      let resolveResult!: (ok: boolean) => void;
+      const resultPromise = new Promise<boolean>((resolve) => {
+        resolveResult = resolve;
+      });
       const queued = rt.typoPendingByVol.get(targetVolId);
+      if (queued && queued.gen !== callGen) {
+        for (const resolve of queued.resolvers) resolve(false);
+      }
+      const activeQueued = queued && queued.gen === callGen ? queued : undefined;
       rt.typoPendingByVol.set(targetVolId, {
-        patch: queued ? mergeTypographyPatch(queued.patch, patch) : patch,
-        autoPreview: (queued?.autoPreview ?? false) || autoPreview,
-        recompile: (queued?.recompile ?? false) || wantsRecompile,
-        snapshot: queued
-          ? queued.snapshot
+        gen: callGen,
+        patch: activeQueued ? mergeTypographyPatch(activeQueued.patch, patch) : patch,
+        autoPreview: (activeQueued?.autoPreview ?? false) || autoPreview,
+        recompile: (activeQueued?.recompile ?? false) || wantsRecompile,
+        snapshot: activeQueued
+          ? activeQueued.snapshot
           : shownBefore?.volume_id === targetVolId
             ? shownBefore
             : null,
+        resolvers: activeQueued ? [...activeQueued.resolvers, resolveResult] : [resolveResult],
       });
 
       // 1. Immediate optimistic UI update so rapid toggles & steppers never lag or snap back.
@@ -100,137 +111,159 @@ export function createLayoutSlice(
 
       // 2. Single-flight engine queue: whoever is already flushing picks this patch up.
       if (rt.typoInFlight) {
-        return new Promise<void>((resolve) => {
-          rt.typoWaiters.push(resolve);
-        });
+        return resultPromise;
       }
 
       rt.typoInFlight = true;
-      const startGen = get().projectGen;
+      let lastConfirmedGen = callGen;
       const confirmed = new Map<number, VolumeSettingsView>();
       try {
         while (rt.typoPendingByVol.size > 0) {
-          if (get().projectGen !== startGen) {
-            rt.typoPendingByVol.clear();
-            break;
-          }
           const [volId, entry] = rt.typoPendingByVol.entries().next().value as [
             number,
             PendingTypography,
           ];
           rt.typoPendingByVol.delete(volId);
 
+          const entryGen = entry.gen;
+          if (get().projectGen !== entryGen) {
+            // Discard stale entries without clearing pending patches queued for the new generation.
+            for (const resolve of entry.resolvers) resolve(false);
+            continue;
+          }
+          if (entryGen !== lastConfirmedGen) {
+            confirmed.clear();
+            lastConfirmedGen = entryGen;
+          }
+
           let typographyCommitted = false;
-          const ok = await h.runAction(async (client) => {
-            const updated = await client.setTypography(volId, entry.patch);
-            if (get().projectGen !== startGen) return true;
-            const prior = confirmed.get(volId) ?? entry.snapshot;
-            confirmed.set(volId, updated);
+          let succeeded = false;
+          try {
+            const ok = await h.runAction(async (client) => {
+              const updated = await client.setTypography(volId, entry.patch);
+              if (get().projectGen !== entryGen) return false;
+              const prior = confirmed.get(volId) ?? entry.snapshot;
+              confirmed.set(volId, updated);
 
-            if (get().activeVolumeId === volId) {
-              set({ volumeSettings: h.withQueuedOptimistic(volId, updated) });
-            }
-            // The engine pushes no undo step for a no-op patch, so neither do we.
-            if (prior && !typographyStateDiffers(prior, updated)) {
-              if (entry.recompile && get().activeVolumeId === volId && !rt.typoPendingByVol.has(volId)) {
-                set({ compileState: get().diagnostics ? 'ready' : 'idle' });
+              if (get().activeVolumeId === volId) {
+                set({ volumeSettings: h.withQueuedOptimistic(volId, updated) });
               }
-              return true;
-            }
-            typographyCommitted = true;
-
-            const curStruct = get().structure;
-            const needsInspect =
-              !prior ||
-              typographyNeedsStructureInspect(entry.patch) ||
-              (curStruct?.undo_depth ?? 0) === 0;
-            if (needsInspect) {
-              const report = await client.inspectStructure(0, get().treeLimit);
-              if (get().projectGen !== startGen) return true;
-              set(structureSlicePatch(report));
-              h.scheduleDraftSnapshot(report.title, report.asset_bytes);
-            } else if (curStruct) {
-              set({
-                structure: {
-                  ...curStruct,
-                  undo_depth: Math.min(ENGINE_MAX_UNDO_DEPTH, curStruct.undo_depth + 1),
-                  redo_depth: 0,
-                },
-              });
-              h.scheduleDraftSnapshot(curStruct.title, curStruct.asset_bytes);
-            }
-            h.markUnsaved();
-            rt.compiledByVol.delete(volId);
-
-            // Compiled output and the preview on screen belong to the active volume only.
-            if (get().activeVolumeId !== volId) return true;
-            if (entry.recompile) {
-              // More patches queued for this volume will recompile once after they flush.
-              if (rt.typoPendingByVol.has(volId)) {
-                set({ compileState: 'compiling' });
+              // The engine pushes no undo step for a no-op patch, so neither do we.
+              if (prior && !typographyStateDiffers(prior, updated)) {
+                if (
+                  entry.recompile &&
+                  get().activeVolumeId === volId &&
+                  rt.typoPendingByVol.get(volId)?.gen !== entryGen
+                ) {
+                  set({ compileState: get().diagnostics ? 'ready' : 'idle' });
+                }
                 return true;
               }
-              set({ compileState: 'compiling' });
-              const out = await client.compileBook(volId);
-              if (get().projectGen !== startGen || get().activeVolumeId !== volId) return true;
-              const nextPage = Math.max(
-                1,
-                Math.min(get().activeSpreadPage, Math.max(1, out.diagnostics.total_pages)),
-              );
-              const compiledSettings = await client.getVolumeSettings(volId);
-              if (get().projectGen !== startGen || get().activeVolumeId !== volId) return true;
-              cacheCompiledVolume(
-                rt.compiledByVol,
-                volId,
-                {
+              typographyCommitted = true;
+              h.recordUndoScope('set_typography', []);
+
+              const curStruct = get().structure;
+              const needsInspect =
+                !prior ||
+                typographyNeedsStructureInspect(entry.patch) ||
+                (curStruct?.undo_depth ?? 0) === 0;
+              if (needsInspect) {
+                const report = await client.inspectStructure(0, get().treeLimit);
+                if (get().projectGen !== entryGen) return false;
+                set(structureSlicePatch(report));
+                h.scheduleDraftSnapshot(report.title, report.asset_bytes);
+              } else if (curStruct) {
+                set({
+                  structure: {
+                    ...curStruct,
+                    undo_depth: Math.min(ENGINE_MAX_UNDO_DEPTH, curStruct.undo_depth + 1),
+                    redo_depth: 0,
+                  },
+                });
+                h.scheduleDraftSnapshot(curStruct.title, curStruct.asset_bytes);
+              }
+              h.markUnsaved();
+              rt.compiledByVol.delete(volId);
+
+              // Compiled output and the preview on screen belong to the active volume only.
+              if (get().activeVolumeId !== volId) return true;
+              if (entry.recompile) {
+                // More patches queued for this volume will recompile once after they flush.
+                if (rt.typoPendingByVol.get(volId)?.gen === entryGen) {
+                  set({ compileState: 'compiling' });
+                  return true;
+                }
+                set({ compileState: 'compiling' });
+                const out = await client.compileBook(volId);
+                if (get().projectGen !== entryGen) return false;
+                if (get().activeVolumeId !== volId) return true;
+                const nextPage = Math.max(
+                  1,
+                  Math.min(get().activeSpreadPage, Math.max(1, out.diagnostics.total_pages)),
+                );
+                const compiledSettings = await client.getVolumeSettings(volId);
+                if (get().projectGen !== entryGen) return false;
+                if (get().activeVolumeId !== volId) return true;
+                cacheCompiledVolume(
+                  rt.compiledByVol,
+                  volId,
+                  {
+                    diagnostics: out.diagnostics,
+                    compiledPdfBytes: out.pdfBytes,
+                    activeSpreadPage: nextPage,
+                  },
+                  get().memoryProfile,
+                  get().isPdfProject,
+                );
+                set({
                   diagnostics: out.diagnostics,
                   compiledPdfBytes: out.pdfBytes,
-                  activeSpreadPage: nextPage,
-                },
-                get().memoryProfile,
-                get().isPdfProject,
-              );
-              set({
-                diagnostics: out.diagnostics,
-                compiledPdfBytes: out.pdfBytes,
-                imposedOutput: null,
-                compileState: 'ready',
-                activeSpreadPage: nextPage,
-                volumeSettings: h.withQueuedOptimistic(volId, compiledSettings),
-              });
-              return true;
-            }
-            set({
-              compileState: 'idle',
-              diagnostics: null,
-              compiledPdfBytes: null,
-              imposedOutput: null,
-            });
-
-            const state = get();
-            if (state.bookOptionsOpen || state.pageDesignTarget !== null || state.assetsOpen) {
-              // Keep the background canvas calm while editing inside Book Options, Page Design, or Assets; flush once on close.
-              rt.pendingPreviewRefresh = true;
-            } else if (entry.autoPreview && !rt.typoPendingByVol.has(volId)) {
-              internals.scheduleQuickPreview(volId, state.selectedNodeId, 140);
-            }
-            return true;
-          });
-          if (ok === null) {
-            await rollbackVolumeSettings(volId, entry.snapshot, startGen);
-            if (entry.recompile && get().projectGen === startGen && get().activeVolumeId === volId) {
-              if (typographyCommitted) {
-                rt.compiledByVol.delete(volId);
-                set({
-                  diagnostics: null,
-                  compiledPdfBytes: null,
                   imposedOutput: null,
-                  compileState: 'error',
+                  compileState: 'ready',
+                  activeSpreadPage: nextPage,
+                  volumeSettings: h.withQueuedOptimistic(volId, compiledSettings),
                 });
-              } else {
-                set({ compileState: get().diagnostics ? 'ready' : 'error' });
+                return true;
+              }
+              set({
+                compileState: 'idle',
+                diagnostics: null,
+                compiledPdfBytes: null,
+                imposedOutput: null,
+              });
+
+              const state = get();
+              if (state.bookOptionsOpen || state.pageDesignTarget !== null || state.assetsOpen) {
+                // Keep the background canvas calm while editing inside Book Options, Page Design, or Assets; flush once on close.
+                rt.pendingPreviewRefresh = true;
+              } else if (entry.autoPreview && rt.typoPendingByVol.get(volId)?.gen !== entryGen) {
+                internals.scheduleQuickPreview(volId, state.selectedNodeId, 140);
+              }
+              return true;
+            });
+            if (ok === null) {
+              await rollbackVolumeSettings(volId, entry.snapshot, entryGen);
+              if (
+                entry.recompile &&
+                get().projectGen === entryGen &&
+                get().activeVolumeId === volId
+              ) {
+                if (typographyCommitted) {
+                  rt.compiledByVol.delete(volId);
+                  set({
+                    diagnostics: null,
+                    compiledPdfBytes: null,
+                    imposedOutput: null,
+                    compileState: 'error',
+                  });
+                } else {
+                  set({ compileState: get().diagnostics ? 'ready' : 'error' });
+                }
               }
             }
+            succeeded = ok === true;
+          } finally {
+            for (const resolve of entry.resolvers) resolve(succeeded);
           }
         }
       } finally {
@@ -238,19 +271,31 @@ export function createLayoutSlice(
         const waiters = rt.typoWaiters.splice(0);
         for (const w of waiters) w();
       }
+      return resultPromise;
     },
 
-    updateImposition: async (patch: ImpositionPatch) => {
+    updateImposition: async (patch: ImpositionPatch): Promise<boolean> => {
+      const callGen = get().projectGen;
       const targetVolId = get().activeVolumeId;
       const shownBefore = get().volumeSettings;
+      let resolveResult!: (ok: boolean) => void;
+      const resultPromise = new Promise<boolean>((resolve) => {
+        resolveResult = resolve;
+      });
       const queued = rt.impPendingByVol.get(targetVolId);
+      if (queued && queued.gen !== callGen) {
+        for (const resolve of queued.resolvers) resolve(false);
+      }
+      const activeQueued = queued && queued.gen === callGen ? queued : undefined;
       rt.impPendingByVol.set(targetVolId, {
-        patch: queued ? mergeImpositionPatch(queued.patch, patch) : patch,
-        snapshot: queued
-          ? queued.snapshot
+        gen: callGen,
+        patch: activeQueued ? mergeImpositionPatch(activeQueued.patch, patch) : patch,
+        snapshot: activeQueued
+          ? activeQueued.snapshot
           : shownBefore?.volume_id === targetVolId
             ? shownBefore
             : null,
+        resolvers: activeQueued ? [...activeQueued.resolvers, resolveResult] : [resolveResult],
       });
 
       // 1. Immediate optimistic UI state so switches & steppers feel instant.
@@ -260,108 +305,120 @@ export function createLayoutSlice(
 
       // 2. Single-flight engine queue.
       if (rt.impInFlight) {
-        return new Promise<void>((resolve) => {
-          rt.impWaiters.push(resolve);
-        });
+        return resultPromise;
       }
 
       rt.impInFlight = true;
-      const startGen = get().projectGen;
+      let lastConfirmedGen = callGen;
       const confirmed = new Map<number, VolumeSettingsView>();
       try {
         while (rt.impPendingByVol.size > 0) {
-          if (get().projectGen !== startGen) {
-            rt.impPendingByVol.clear();
-            break;
-          }
           const [volId, entry] = rt.impPendingByVol.entries().next().value as [
             number,
             PendingImposition,
           ];
           rt.impPendingByVol.delete(volId);
+
+          const entryGen = entry.gen;
+          if (get().projectGen !== entryGen) {
+            // Discard stale entries without clearing pending patches queued for the new generation.
+            for (const resolve of entry.resolvers) resolve(false);
+            continue;
+          }
+          if (entryGen !== lastConfirmedGen) {
+            confirmed.clear();
+            lastConfirmedGen = entryGen;
+          }
           const nextPatch = entry.patch;
 
-          const ok = await h.runAction(async (client) => {
-            const updated = await client.setImposition(volId, nextPatch);
-            if (get().projectGen !== startGen) return true;
-            const prior = confirmed.get(volId) ?? entry.snapshot;
-            confirmed.set(volId, updated);
+          let succeeded = false;
+          try {
+            const ok = await h.runAction(async (client) => {
+              const updated = await client.setImposition(volId, nextPatch);
+              if (get().projectGen !== entryGen) return false;
+              const prior = confirmed.get(volId) ?? entry.snapshot;
+              confirmed.set(volId, updated);
 
-            if (get().activeVolumeId === volId) {
-              set({ volumeSettings: h.withQueuedOptimistic(volId, updated) });
-            }
-            if (prior && !impositionStateDiffers(prior, updated)) return true;
+              if (get().activeVolumeId === volId) {
+                set({ volumeSettings: h.withQueuedOptimistic(volId, updated) });
+              }
+              if (prior && !impositionStateDiffers(prior, updated)) return true;
+              h.recordUndoScope('set_imposition', []);
 
-            const report = await client.inspectStructure(0, get().treeLimit);
-            if (get().projectGen !== startGen) return true;
-            set(structureSlicePatch(report));
-            h.markUnsaved();
-            h.scheduleDraftSnapshot(report.title, report.asset_bytes);
+              const report = await client.inspectStructure(0, get().treeLimit);
+              if (get().projectGen !== entryGen) return false;
+              set(structureSlicePatch(report));
+              h.markUnsaved();
+              h.scheduleDraftSnapshot(report.title, report.asset_bytes);
 
-            if (get().activeVolumeId !== volId) {
+              if (get().activeVolumeId !== volId) {
+                rt.compiledByVol.delete(volId);
+                return true;
+              }
               rt.compiledByVol.delete(volId);
-              return true;
-            }
-            rt.compiledByVol.delete(volId);
-            const state = get();
-            const modalDeferred = state.imposeOptionsOpen || state.signaturesDialogOpen;
+              const state = get();
+              const modalDeferred = state.imposeOptionsOpen || state.signaturesDialogOpen;
 
-            if (nextPatch.page_direction !== undefined && state.capabilities.can_preview_chapter) {
+              if (
+                nextPatch.page_direction !== undefined &&
+                state.capabilities.can_preview_chapter
+              ) {
+                if (modalDeferred) {
+                  rt.pendingPreviewRefresh = true;
+                  await internals.invalidateCompiled(false, volId, state.selectedNodeId);
+                } else {
+                  await internals.invalidateCompiled(true, volId, state.selectedNodeId);
+                }
+                return get().projectGen === entryGen;
+              }
+
+              // Keep diagnostics signature_plan synced so the Signatures Map, preview and Status Bar
+              // update live without a background re-impose. The engine replans the compiled book
+              // from its real page count; the word-count estimate is never a stand-in for it.
+              // Its warnings come along so page-range / custom-signature warnings never go stale.
+              const compiledPlan = updated.compiled_signature_plan;
+              if (compiledPlan) {
+                const compiledSpine = updated.compiled_spine_mm;
+                const compiledWarnings = updated.compiled_warnings;
+                const compiledStructuredWarnings = updated.compiled_structured_warnings;
+                set((s) => ({
+                  diagnostics: s.diagnostics
+                    ? {
+                        ...s.diagnostics,
+                        signature_plan: compiledPlan,
+                        estimated_spine_mm: compiledSpine ?? s.diagnostics.estimated_spine_mm,
+                        warnings: compiledWarnings ?? s.diagnostics.warnings,
+                        structured_warnings:
+                          compiledStructuredWarnings ?? s.diagnostics.structured_warnings,
+                      }
+                    : s.diagnostics,
+                }));
+              }
+
+              // Paper caliper only moves the spine estimate; the imposed sheets stay valid.
+              if (isCaliperOnlyPatch(nextPatch)) return true;
+
+              // Re-impose only sheets that exist; before the first explicit impose the Sheets view
+              // keeps showing its "Impose onto printer sheets" card.
+              if (get().imposedOutput === null) return true;
+
               if (modalDeferred) {
-                rt.pendingPreviewRefresh = true;
-                await internals.invalidateCompiled(false, volId, state.selectedNodeId);
-              } else {
-                await internals.invalidateCompiled(true, volId, state.selectedNodeId);
+                // Keep the background sheet calm while tweaking options in Impose Options or Signatures Map; re-impose once on close.
+                rt.pendingReimpose = true;
+                return true;
+              }
+
+              if (rt.impPendingByVol.get(volId)?.gen !== entryGen) {
+                internals.scheduleAutoImpose(volId, updated.paper_caliper_mm, 160);
               }
               return true;
+            });
+            if (ok === null) {
+              await rollbackVolumeSettings(volId, entry.snapshot, entryGen);
             }
-
-            // Keep diagnostics signature_plan synced so the Signatures Map, preview and Status Bar
-            // update live without a background re-impose. The engine replans the compiled book
-            // from its real page count; the word-count estimate is never a stand-in for it.
-            // Its warnings come along so page-range / custom-signature warnings never go stale.
-            const compiledPlan = updated.compiled_signature_plan;
-            if (compiledPlan) {
-              const compiledSpine = updated.compiled_spine_mm;
-              const compiledWarnings = updated.compiled_warnings;
-              const compiledStructuredWarnings = updated.compiled_structured_warnings;
-              set((s) => ({
-                diagnostics: s.diagnostics
-                  ? {
-                      ...s.diagnostics,
-                      signature_plan: compiledPlan,
-                      estimated_spine_mm: compiledSpine ?? s.diagnostics.estimated_spine_mm,
-                      warnings: compiledWarnings ?? s.diagnostics.warnings,
-                      structured_warnings:
-                        compiledStructuredWarnings ?? s.diagnostics.structured_warnings,
-                    }
-                  : s.diagnostics,
-              }));
-            }
-
-            // Paper caliper only moves the spine estimate; the imposed sheets stay valid.
-            if (isCaliperOnlyPatch(nextPatch)) return true;
-
-            // Re-impose only sheets that exist; before the first explicit impose the Sheets view
-            // keeps showing its "Impose onto printer sheets" card.
-            if (get().imposedOutput === null) {
-              set({ imposedOutput: null });
-              return true;
-            }
-
-            if (modalDeferred) {
-              // Keep the background sheet calm while tweaking options in Impose Options or Signatures Map; re-impose once on close.
-              rt.pendingReimpose = true;
-              return true;
-            }
-
-            if (!rt.impPendingByVol.has(volId)) {
-              internals.scheduleAutoImpose(volId, updated.paper_caliper_mm, 160);
-            }
-            return true;
-          });
-          if (ok === null) {
-            await rollbackVolumeSettings(volId, entry.snapshot, startGen);
+            succeeded = ok === true;
+          } finally {
+            for (const resolve of entry.resolvers) resolve(succeeded);
           }
         }
       } finally {
@@ -369,6 +426,7 @@ export function createLayoutSlice(
         const waiters = rt.impWaiters.splice(0);
         for (const w of waiters) w();
       }
+      return resultPromise;
     },
 
     nudgeTrailingPages: async (opts: {
@@ -393,6 +451,9 @@ export function createLayoutSlice(
             const settings = await client.getVolumeSettings(volId);
             const struct = await client.inspectStructure(0, get().treeLimit);
             if (gen !== get().projectGen) return report;
+            if (report.actions.some((a) => a.resolved)) {
+              h.recordUndoScope('nudge_trailing_pages', []);
+            }
             set(structureSlicePatch(struct));
             h.markUnsaved();
             h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);

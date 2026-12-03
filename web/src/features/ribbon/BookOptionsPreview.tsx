@@ -15,6 +15,9 @@ import { matchesMedia, QBadge, QButton, QSegmentedControl, useMediaQuery } from 
 
 export type BookPreviewTab = 'chapter' | 'body' | 'toc';
 
+/** The preview's body face: the app's serif stack, the closest stand-in for the book font. */
+const SERIF = 'var(--q-font-serif)';
+
 const TOC_STYLE_SHORT_KEYS: Record<string, MessageKey> = {
   classic: 'bookOpt.tocStyleShortClassic',
   clean: 'bookOpt.tocStyleShortClean',
@@ -148,7 +151,7 @@ export function BookOptionsPreview({
           textAnchor="middle"
           fontSize={9.5}
           fill={ACCENT}
-          fontFamily="Georgia, serif"
+          fontFamily={SERIF}
         >
           ✦ {truncateEllipsis(layout.scene_break_asset, 14)} ✦
         </text>
@@ -161,7 +164,7 @@ export function BookOptionsPreview({
         textAnchor="middle"
         fontSize={12}
         fill={ACCENT}
-        fontFamily="Georgia, serif"
+        fontFamily={SERIF}
       >
         {layout.scene_break_glyph.trim() || '* * *'}
       </text>
@@ -211,8 +214,8 @@ export function BookOptionsPreview({
         : Math.round(Math.max(2, Math.min(20, layout.drop_cap.gap_mm * 2.5)));
     const dcFont =
       layout.drop_cap.mode === 'typographic' && layout.drop_cap.font_family
-        ? `"${layout.drop_cap.font_family}", Georgia, serif`
-        : 'Georgia, serif';
+        ? `"${layout.drop_cap.font_family}", ${SERIF}`
+        : SERIF;
 
     return (
       <g key={`${side}-${pageNum}`}>
@@ -234,7 +237,7 @@ export function BookOptionsPreview({
             fontSize={12}
             fill={INK_FAINT}
             fontStyle="italic"
-            fontFamily="Georgia, serif"
+            fontFamily={SERIF}
           >
             {t('bookOpt.previewBlankVerso')}
           </text>
@@ -249,7 +252,7 @@ export function BookOptionsPreview({
                   fontSize={8.2}
                   fontStyle="italic"
                   fill={INK_SUB}
-                  fontFamily="Georgia, serif"
+                  fontFamily={SERIF}
                 >
                   {isEven ? authorHeader : chapterHeader}
                 </text>
@@ -264,7 +267,7 @@ export function BookOptionsPreview({
               fontSize={10}
               fontWeight={600}
               fill={INK}
-              fontFamily="Georgia, serif"
+              fontFamily={SERIF}
             >
               {folio}
             </text>
@@ -285,7 +288,7 @@ export function BookOptionsPreview({
                   fontSize={14}
                   fontWeight={700}
                   fill={INK}
-                  fontFamily="Georgia, serif"
+                  fontFamily={SERIF}
                 >
                   {chapterHeading}
                 </text>
@@ -319,7 +322,7 @@ export function BookOptionsPreview({
                           fontSize={dcLines * 6}
                           fontWeight={700}
                           fill={ACCENT}
-                          fontFamily="Georgia, serif"
+                          fontFamily={SERIF}
                         >
                           O
                         </text>
@@ -504,7 +507,7 @@ export function BookOptionsPreview({
                   fontSize={11.5}
                   fontWeight={700}
                   fill={INK}
-                  fontFamily="Georgia, serif"
+                  fontFamily={SERIF}
                 >
                   {line}
                 </text>
@@ -524,7 +527,7 @@ export function BookOptionsPreview({
                 fontSize={9}
                 fill={INK_SUB}
                 fontStyle="italic"
-                fontFamily="Georgia, serif"
+                fontFamily={SERIF}
               >
                 {t('bookOpt.previewTitlePage')}
               </text>
@@ -538,7 +541,7 @@ export function BookOptionsPreview({
             fontSize={10.5}
             fill={INK_FAINT}
             fontStyle="italic"
-            fontFamily="Georgia, serif"
+            fontFamily={SERIF}
           >
             {t('bookOpt.previewTitleOff')}
           </text>
@@ -561,7 +564,7 @@ export function BookOptionsPreview({
           fontSize={13}
           fontWeight={700}
           fill={INK}
-          fontFamily="Georgia, serif"
+          fontFamily={SERIF}
         >
           {truncateEllipsis(tocHeading, 22)}
         </text>
@@ -575,7 +578,7 @@ export function BookOptionsPreview({
             fontSize={11}
             fill={INK_FAINT}
             fontStyle="italic"
-            fontFamily="Georgia, serif"
+            fontFamily={SERIF}
           >
             {t('bookOpt.previewTocOff')}
           </text>
@@ -604,7 +607,7 @@ export function BookOptionsPreview({
                   fontSize={fontSize}
                   fontWeight={isPart ? 700 : 400}
                   fill={isPart ? INK : INK_SUB}
-                  fontFamily="Georgia, serif"
+                  fontFamily={SERIF}
                 >
                   {label}
                 </text>
@@ -626,7 +629,7 @@ export function BookOptionsPreview({
                   fontSize={fontSize}
                   fontWeight={600}
                   fill={ACCENT}
-                  fontFamily="Georgia, serif"
+                  fontFamily={SERIF}
                 >
                   {entry.page}
                 </text>
@@ -788,7 +791,7 @@ export function BookOptionsPreview({
             {layout.drop_cap.mode === 'woodcut_images'
               ? t('bookOpt.chipWoodcut')
               : t('bookOpt.chipDropCap')}{' '}
-            · {layout.drop_cap.lines}L
+            · {t('bookOpt.chipDropCapLines', { lines: layout.drop_cap.lines })}
           </QBadge>
         )}
       </div>

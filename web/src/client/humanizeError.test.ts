@@ -359,6 +359,59 @@ describe('humanizeError', () => {
       expect(out, code).not.toContain('Width %');
     }
   });
+
+  it('localizes 500-char image caption length errors cleanly across all locales', () => {
+    const samples = [
+      'caption_override exceeds maximum length of 500 characters (got 600)',
+      'Caption_override exceeds maximum length of 500 characters (got 600)',
+      'image caption exceeds maximum length of 500 characters (got 600)',
+      'caption exceeds maximum length of 500 characters (got 600)',
+      "invalid argument 'patch.caption_override': exceeds maximum length of 500 characters (got 600)",
+    ];
+    for (const raw of samples) {
+      const resEn = humanizeError(raw, en.t);
+      expect(resEn.localized).toBe(true);
+      expect(resEn.message).toBe('Image caption cannot exceed 500 characters (600 entered).');
+      expect(resEn.message).not.toContain('caption_override');
+
+      const resPt = humanizeError(raw, pt.t);
+      expect(resPt.localized).toBe(true);
+      expect(resPt.message).toBe('A legenda da imagem não pode exceder 500 caracteres (600 digitados).');
+
+      for (const { code, tr } of NON_ENGLISH) {
+        const res = humanizeError(raw, tr.t);
+        expect(res.localized, code).toBe(true);
+        expect(res.message, code).toBe(tr.t('err.captionTooLong', { max: '500', got: '600' }));
+        expect(res.message, code).not.toContain('caption_override');
+        expect(res.message, code).not.toContain('exceeds maximum length');
+        expectCleanTranslated(code, res.message);
+      }
+    }
+  });
+
+  it('localizes the request body size limit in KB or MB without leaking the byte count', () => {
+    const cases: Array<[string, string, Record<string, string>]> = [
+      ['Request body exceeds 262144 byte limit', '256', { en: '256 KB', fr: '256 Ko' }],
+      ['HTTP 413: request body exceeds 134217728 byte limit', '128', { en: '128 MB', fr: '128 Mo' }],
+      ['request body exceeds 1572864 byte limit', (1.5).toLocaleString(), {}],
+    ];
+    for (const [raw, amount, units] of cases) {
+      for (const { code, tr } of [{ code: 'en', tr: en }, ...NON_ENGLISH]) {
+        const res = humanizeError(raw, tr.t);
+        expect(res.localized, code).toBe(true);
+        expect(res.raw, code).toBe(raw);
+        expect(res.message, code).toContain(amount);
+        if (units[code]) {
+          expect(res.message, code).toBe(tr.t('errors.requestTooLarge', { size: units[code] }));
+        }
+        expect(res.message, code).not.toMatch(/byte limit|request body|\d{6,}/i);
+        expectCleanTranslated(code, res.message);
+      }
+    }
+    expect(humanizeError('request body exceeds 262144 byte limit', en.t).message).toBe(
+      'This file is too large to send. The limit is 256 KB.',
+    );
+  });
 });
 
 describe('formatSmartTypographyToast', () => {

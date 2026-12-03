@@ -4,7 +4,7 @@ import type {
   ImpositionPreviewResult,
   ImpositionSpec,
 } from '@/client/types';
-import { useStudio } from '@/state/studioStore';
+import { useStudioSelector } from '@/state/studioStore';
 
 export interface ImpositionPreviewState {
   preview: ImpositionPreviewResult | null;
@@ -30,7 +30,7 @@ export function useImpositionPreview(
   query: ImpositionPreviewQuery,
   enabled = true,
 ): ImpositionPreviewState {
-  const { client } = useStudio();
+  const client = useStudioSelector((s) => s.client);
   const [state, setState] = useState<InternalState>({ key: null, preview: null, error: null });
   const seqRef = useRef(0);
 

@@ -65,17 +65,29 @@ export type RegisterFontOutcome =
   | { status: 'conflict'; message: string };
 
 export interface PendingTypography {
+  gen: number;
   patch: TypographyPatch;
   autoPreview: boolean;
   /** Keep a compiled book compiled in place instead of dropping back to Quick Preview. */
   recompile?: boolean;
   /** Settings shown before this queue entry's first optimistic apply (rollback fallback). */
   snapshot: VolumeSettingsView | null;
+  /** Resolvers for callers whose patches were merged into this pending entry. */
+  resolvers: Array<(ok: boolean) => void>;
 }
 
 export interface PendingImposition {
+  gen: number;
   patch: ImpositionPatch;
   snapshot: VolumeSettingsView | null;
+  /** Resolvers for callers whose patches were merged into this pending entry. */
+  resolvers: Array<(ok: boolean) => void>;
+}
+
+export interface HistoryScopeEntry {
+  action: string;
+  /** Affected chapter node IDs, or `null` when scope is whole-book or unknown. */
+  nodeIds: readonly number[] | null;
 }
 
 export interface TextDraft {
@@ -328,8 +340,8 @@ export interface StudioActions {
     patch: TypographyPatch,
     autoPreview?: boolean,
     opts?: { recompileIfCompiled?: boolean },
-  ) => Promise<void>;
-  updateImposition: (patch: ImpositionPatch) => Promise<void>;
+  ) => Promise<boolean>;
+  updateImposition: (patch: ImpositionPatch) => Promise<boolean>;
   compileActiveVolume: (opts?: { preservePage?: boolean }) => Promise<BookDiagnostics | null>;
   imposeActiveVolume: (download?: boolean) => Promise<ImposedOutput | null>;
   downloadSignaturePdf: (signatureIndex: number) => Promise<void>;
@@ -356,8 +368,8 @@ export interface StudioActions {
     titlePrefix?: string;
     subtitlePattern?: string;
     respectContainers: boolean;
-  }) => Promise<void>;
-  setPhysicalSplits: (specs: PhysicalSplitSpec[]) => Promise<void>;
+  }) => Promise<boolean>;
+  setPhysicalSplits: (specs: PhysicalSplitSpec[]) => Promise<boolean>;
   /**
    * Splits only the physical book that contains `nodeId` in two, starting the second at that
    * chapter (a container resolves to its first leaf). Other books, chapters beyond the tree
@@ -368,11 +380,11 @@ export interface StudioActions {
     kind: Extract<NodeKind, 'part' | 'volume' | 'book'>,
     title: string,
     memberIds: number[],
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   ungroupLiterary: (containerId: number) => Promise<void>;
-  updateNode: (nodeId: number, title?: string, kind?: NodeKind) => Promise<void>;
+  updateNode: (nodeId: number, title?: string, kind?: NodeKind) => Promise<boolean>;
 
-  configureImage: (assetId: string, patch: ImageSpecPatch) => Promise<void>;
+  configureImage: (assetId: string, patch: ImageSpecPatch) => Promise<boolean>;
   replaceBookAsset: (assetId: string, file: File) => Promise<ImageDiagnostic | null>;
   downloadBookAsset: (assetId: string) => Promise<void>;
   downloadAllBookAssetsZip: () => Promise<void>;
@@ -398,7 +410,7 @@ export interface StudioActions {
     assetId: string,
     file: File,
     overwrite?: boolean,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   registerCraftAssetsBatch: (
     category: 'initials' | 'ornaments' | 'pages',
     items: Array<{ assetId: string; file: File }>,
@@ -412,9 +424,9 @@ export interface StudioActions {
   deleteCustomThemeCss: () => Promise<boolean>;
 
   refreshBookshelf: () => Promise<void>;
-  saveToBookshelf: (projectId?: string, label?: string) => Promise<void>;
+  saveToBookshelf: (projectId?: string, label?: string) => Promise<boolean>;
   openFromBookshelf: (projectId: string, checkpoint?: string) => Promise<void>;
-  deleteFromBookshelf: (projectId: string) => Promise<void>;
+  deleteFromBookshelf: (projectId: string) => Promise<boolean>;
 
   getTraces: (clear?: boolean) => Promise<unknown>;
   shutdownLocalServer: () => Promise<void>;
@@ -478,6 +490,7 @@ export interface StudioRuntime {
   problemSeq: number;
   draftTimer: ReturnType<typeof setTimeout> | null;
   draftInFlight: boolean;
+  draftPendingReschedule: { gen: number; title: string; assetBytes?: number } | null;
   imposeTimer: ReturnType<typeof setTimeout> | null;
   imposeSeq: number;
   previewReqSeq: number;
@@ -507,15 +520,25 @@ export interface StudioRuntime {
   pendingReplace: (() => Promise<void>) | null;
   lastProblem: { raw: string; at: number } | null;
   togglingExclude: Set<number>;
+  loadingMoreBlocks: Set<string>;
+  undoScopes: HistoryScopeEntry[];
+  redoScopes: HistoryScopeEntry[];
   pendingPreviewRefresh: boolean;
   pendingReimpose: boolean;
   editRevision: number;
   savedRevision: number;
   savedUndoDepth: number | null;
+  /**
+   * Bookshelf entry that holds the open book's latest save, or null when the book was never
+   * saved to the shelf or a later `.quire` export holds it. Deleting this entry makes the open
+   * book unsaved again.
+   */
+  savedBookshelfProjectId: string | null;
   structuralBusyStack: string[];
   previewBusyStack: string[];
   unlabeledStructuralCount: number;
   fatalUnsub: (() => void) | null;
+  sessionLostUnsub: (() => void) | null;
   disposed: boolean;
 }
 

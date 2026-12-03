@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { foldSearch } from '@/features/panels/CommandPalette';
 import { formatHistoryAction, HISTORY_ACTION_KEYS } from '@/state/store/editorSlice';
@@ -23,8 +26,37 @@ const studioModules = import.meta.glob<JsonModule>('./locales/*.json', { eager: 
 const landingModules = import.meta.glob<JsonModule>('./landing/*.json', { eager: true });
 
 const PLURAL_CATEGORIES = ['zero', 'one', 'two', 'few', 'many', 'other'] as const;
+const PLURAL_SUFFIX_RE = /\.(?:zero|one|two|few|many|other)$/;
 const PLACEHOLDER_RE = /\{([a-zA-Z0-9_]+)\}/g;
 const LANDING_SEO_ANCHORS = ['Bookbinder-JS', 'bookbinding js', 'bookbind js'];
+const SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SKIP_DIRS = new Set([
+  path.join(SRC_DIR, 'wasm-pkg'),
+  path.join(SRC_DIR, 'i18n', 'locales'),
+  path.join(SRC_DIR, 'i18n', 'landing'),
+]);
+const KEY_LITERAL_RE =
+  /'([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+)'|"([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+)"|`([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+)`/g;
+const DYNAMIC_KEY_TEMPLATE_RE =
+  /`([a-z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_-]+)*\.)\$\{[^}\n]+\}((?:\.[a-zA-Z0-9_-]+)*)`/g;
+
+function walkProductionSources(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (SKIP_DIRS.has(full)) continue;
+      out.push(...walkProductionSources(full));
+    } else if (
+      entry.isFile() &&
+      /\.(?:ts|tsx)$/.test(entry.name) &&
+      !/\.(?:test|spec)\.(?:ts|tsx)$/.test(entry.name)
+    ) {
+      out.push(full);
+    }
+  }
+  return out;
+}
 
 function codeOf(path: string): string {
   return path.replace(/^.*\//, '').replace(/\.json$/, '');
@@ -119,6 +151,43 @@ describe('en.json', () => {
       expect(en, `${base}.other`).toHaveProperty([`${base}.other`]);
     }
   });
+
+  it('references every key in web/src/ (no unused catalog entries)', () => {
+    const files = walkProductionSources(SRC_DIR);
+    expect(files.length).toBeGreaterThan(0);
+
+    const literals = new Set<string>();
+    const templates: Array<{ prefix: string; suffix: string }> = [];
+    for (const file of files) {
+      const content = readFileSync(file, 'utf8');
+      for (const m of content.matchAll(KEY_LITERAL_RE)) {
+        literals.add(m[1] ?? m[2] ?? m[3]);
+      }
+      for (const m of content.matchAll(DYNAMIC_KEY_TEMPLATE_RE)) {
+        templates.push({ prefix: m[1], suffix: m[2] });
+      }
+    }
+
+    const matchesTemplate = (candidate: string) =>
+      templates.some(
+        ({ prefix, suffix }) =>
+          candidate.startsWith(prefix) &&
+          candidate.endsWith(suffix) &&
+          candidate.length > prefix.length + suffix.length,
+      );
+
+    const unused: string[] = [];
+    for (const key of Object.keys(en)) {
+      const base = PLURAL_SUFFIX_RE.test(key) ? key.replace(PLURAL_SUFFIX_RE, '') : null;
+      const used =
+        literals.has(key) ||
+        (base !== null && literals.has(base)) ||
+        matchesTemplate(key) ||
+        (base !== null && matchesTemplate(base));
+      if (!used) unused.push(key);
+    }
+    expect(unused, 'Unused keys in web/src/i18n/locales/en.json').toEqual([]);
+  });
 });
 
 describe('translated Studio catalogs', () => {
@@ -181,6 +250,48 @@ describe('landing catalogs', () => {
         .filter(([, value]) => / [;:?!]/.test(value))
         .map(([key]) => key);
       expect(bad, `${source}: plain space before ; : ? !`).toEqual([]);
+    }
+  });
+});
+
+describe('copy guardrails in web/src/', () => {
+  // A `unit` prop written as a literal: `unit="mm"`, `unit='pt'`, `unit={'em'}`.
+  const HARDCODED_UNIT_RE = /\bunit=(?:["']|\{\s*["'`])(?:mm|pt|em)\b/;
+  // The Smart Typography panel shows what its dash rule produces; that em-dash is the feature.
+  const SMART_DASH_EXAMPLE = "dashes: '-- → —'";
+
+  const sources = walkProductionSources(SRC_DIR).map((file) => ({
+    file: path.relative(SRC_DIR, file),
+    lines: readFileSync(file, 'utf8').split('\n'),
+  }));
+  const offending = (isOffence: (line: string) => boolean) =>
+    sources.flatMap(({ file, lines }) =>
+      lines.flatMap((line, i) => (isOffence(line) ? [`${file}:${i + 1}`] : [])),
+    );
+
+  it('reads every unit label from the catalog, never from a literal `unit` prop', () => {
+    expect(sources.length).toBeGreaterThan(0);
+    expect(offending((line) => HARDCODED_UNIT_RE.test(line))).toEqual([]);
+  });
+
+  it('holds no em-dash in source outside the Smart Typography example', () => {
+    expect(
+      offending((line) => line.includes('—') && !line.includes(SMART_DASH_EXAMPLE)),
+    ).toEqual([]);
+  });
+
+  it('holds no em-dash in any catalog', () => {
+    const catalogs = [
+      ...[...studio.entries()].map(([code, raw]) => [`locales/${code}.json`, flatten(raw)] as const),
+      ...[...catalogsByCode(landingModules).entries()].map(
+        ([code, raw]) => [`landing/${code}.json`, flatten(raw)] as const,
+      ),
+    ];
+    for (const [name, catalog] of catalogs) {
+      const bad = Object.entries(catalog)
+        .filter(([, value]) => typeof value === 'string' && value.includes('—'))
+        .map(([key]) => key);
+      expect(bad, `${name}: em-dash in copy`).toEqual([]);
     }
   });
 });

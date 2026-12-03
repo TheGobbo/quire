@@ -78,6 +78,8 @@ const OVERLAY_QUERY = `${PERSISTENT_OVERLAY_QUERY}, [data-testid="hover-tooltip"
 const OCCLUSION_QUERY = 'button, [role="button"], [role="tab"]';
 const FOOTER_CONTROL_QUERY = 'button, a, input, select, [role="button"]';
 const MODAL_QUERY = '[data-q-slot="dialog"]';
+/** Every modal layer in document order: dialogs, and the media lightbox that opens above one. */
+const MODAL_LAYER_QUERY = `${MODAL_QUERY}, [data-q-slot="lightbox"]`;
 const PANEL_QUERY = '[data-testid="find-replace-dialog"], [data-testid="smart-typography-dialog"]';
 const BAR_CONTROL_QUERY = 'button, [role="button"], [role="tab"], input, select';
 const BAR_AREAS = [
@@ -469,6 +471,18 @@ function belowFoldControls(roots: HTMLElement[]): LayoutMeasurements['belowFoldC
   return found;
 }
 
+/**
+ * The modal layer a pointer can reach: the last visible one in document order. A lightbox mounts
+ * after the dialog it opens from, so that dialog's controls are out of reach by design and do not
+ * count as occluded.
+ */
+export function topModalLayer<T>(
+  layers: readonly T[],
+  isShown: (layer: T) => boolean,
+): T | undefined {
+  return layers.filter(isShown).at(-1);
+}
+
 /** Layout facts about the current page, read from the DOM in one pass and without side effects. */
 export function measureLayout(): LayoutMeasurements {
   const root = document.documentElement;
@@ -563,7 +577,11 @@ export function measureLayout(): LayoutMeasurements {
   }
 
   const occludedControls: LayoutMeasurements['occludedControls'] = [];
-  for (const el of (topDialog ?? document).querySelectorAll<HTMLElement>(OCCLUSION_QUERY)) {
+  const topLayer = topModalLayer(
+    [...document.querySelectorAll<HTMLElement>(MODAL_LAYER_QUERY)],
+    shown,
+  );
+  for (const el of (topLayer ?? document).querySelectorAll<HTMLElement>(OCCLUSION_QUERY)) {
     if (!shown(el) || el.matches(DISABLED_QUERY)) continue;
     const r = el.getBoundingClientRect();
     const cx = r.left + r.width / 2;

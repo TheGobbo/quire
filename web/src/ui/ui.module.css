@@ -930,6 +930,10 @@
      so the top row's outward switch focus ring never clips against overflow-y: hidden. */
   margin-block-start: -4px;
   padding-block-start: 4px;
+  /* The same at the bottom, with .toolbar's 3px: descenders in the group labels (g, p, q, y) fall
+     below their 14px line box and would clip against overflow-y: hidden. */
+  margin-block-end: -3px;
+  padding-block-end: 3px;
   overflow-x: auto;
   overflow-y: hidden;
   scroll-padding-inline: 24px;
@@ -1319,8 +1323,10 @@
   box-shadow: var(--q-shadow-sm);
 }
 
+/* Wraps so a three-button footer keeps every action on screen at phone widths. */
 .dialogFooter {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;

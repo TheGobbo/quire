@@ -1,7 +1,7 @@
 import { Split, TriangleAlert, X } from '@/ui/icons';
 import { MEMORY_PROFILE_LIMITS, parseOversizeError } from '@/client/humanizeError';
 import { useI18n } from '@/i18n';
-import { useStudio } from '@/state/studioStore';
+import { useStudioShallow } from '@/state/studioStore';
 import { QButton } from '@/ui';
 import styles from '@/components/studio.module.css';
 
@@ -20,8 +20,19 @@ export interface OversizeInfo {
 
 /** Size check for the active physical volume against the single-compile limits. */
 export function useOversizeInfo(): OversizeInfo | null {
-  const { structure, activeVolumeId, lastError, memoryProfile, maxCompilePagesOverride } =
-    useStudio();
+  const {
+    structure,
+    activeVolumeId,
+    lastError,
+    memoryProfile,
+    maxCompilePagesOverride,
+  } = useStudioShallow((s) => ({
+    structure: s.structure,
+    activeVolumeId: s.activeVolumeId,
+    lastError: s.lastError,
+    memoryProfile: s.memoryProfile,
+    maxCompilePagesOverride: s.maxCompilePagesOverride,
+  }));
   if (structure?.source_kind === 'pdf') return null;
   if (maxCompilePagesOverride === 0) return null;
   const vol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
@@ -62,7 +73,11 @@ export interface SourceTurnSuggestion {
  * Rust engine in `volumeSettings.imposition_summary.source_turn_suggestion`.
  */
 export function useSourceTurnSuggestion(): SourceTurnSuggestion | null {
-  const { structure, activeVolumeId, volumeSettings } = useStudio();
+  const { structure, activeVolumeId, volumeSettings } = useStudioShallow((s) => ({
+    structure: s.structure,
+    activeVolumeId: s.activeVolumeId,
+    volumeSettings: s.volumeSettings,
+  }));
   const pdf = structure?.source_kind === 'pdf' ? structure.pdf_source : null;
   const imp = volumeSettings?.imposition;
   const suggestion = volumeSettings?.imposition_summary?.source_turn_suggestion;
@@ -77,8 +92,19 @@ export function useSourceTurnSuggestion(): SourceTurnSuggestion | null {
 /** One-line offer to turn an imported PDF's pages 90° so they print larger. */
 function SourceTurnGuidance() {
   const { t } = useI18n();
-  const { updateImposition, dismissedOversize, setDismissedOversize, canvasView, imposedOutput } =
-    useStudio();
+  const {
+    updateImposition,
+    dismissedOversize,
+    setDismissedOversize,
+    canvasView,
+    imposedOutput,
+  } = useStudioShallow((s) => ({
+    updateImposition: s.updateImposition,
+    dismissedOversize: s.dismissedOversize,
+    setDismissedOversize: s.setDismissedOversize,
+    canvasView: s.canvasView,
+    imposedOutput: s.imposedOutput,
+  }));
   const turn = useSourceTurnSuggestion();
   // Once sheets are imposed, ImposedSheetView folds this offer into its scale-down banner;
   // before the first impose (empty impose card), keep offering the turn here.
@@ -126,7 +152,15 @@ export function OversizeGuidance() {
     setSettingsOpen,
     dismissedOversize,
     setDismissedOversize,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    structure: s.structure,
+    activeVolumeId: s.activeVolumeId,
+    openAutoSplit: s.openAutoSplit,
+    setExplicitSplitsOpen: s.setExplicitSplitsOpen,
+    setSettingsOpen: s.setSettingsOpen,
+    dismissedOversize: s.dismissedOversize,
+    setDismissedOversize: s.setDismissedOversize,
+  }));
   const info = useOversizeInfo();
   // A PDF is never too thick to compile (`useOversizeInfo` skips it); its guidance is the page turn.
   if (structure?.source_kind === 'pdf') return <SourceTurnGuidance />;

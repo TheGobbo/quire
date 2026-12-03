@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   applyDragDeltaToOffsets,
@@ -6,6 +9,7 @@ import {
   plateFrameHeightMm,
   rectoMarginRectPx,
   stepRotation,
+  imageTonePreview,
 } from './artworkFraming';
 
 describe('artworkFraming', () => {
@@ -137,5 +141,48 @@ describe('artworkFraming', () => {
     const hCover = plateFrameHeightMm(a6, 'cover', longCap);
     expect(hCover).toBeLessThan(95);
     expect(hCover).toBeGreaterThanOrEqual(148 * 0.45 - 0.1);
+  });
+
+  it('previews raster tone with CSS filters and marks contrast or brightness as approximate', () => {
+    const png = { mime: 'image/png', grayscale: false, contrast: 1, brightness: 0 };
+    expect(imageTonePreview(png)).toEqual({ filter: 'none', approximate: false });
+    expect(imageTonePreview({ ...png, grayscale: true })).toEqual({
+      filter: 'grayscale(1)',
+      approximate: false,
+    });
+    expect(imageTonePreview({ ...png, contrast: 1.2 })).toEqual({
+      filter: 'contrast(1.2) brightness(1)',
+      approximate: true,
+    });
+    expect(imageTonePreview({ ...png, grayscale: true, brightness: -0.25 })).toEqual({
+      filter: 'grayscale(1) contrast(1) brightness(0.75)',
+      approximate: true,
+    });
+    expect(imageTonePreview({ ...png, contrast: 1.0005, brightness: 0.0005 }).approximate).toBe(false);
+  });
+
+  it('leaves SVG previews unfiltered, as the core prints them untouched', () => {
+    for (const mime of ['image/svg+xml', 'IMAGE/SVG+XML']) {
+      expect(imageTonePreview({ mime, grayscale: true, contrast: 2, brightness: 0.4 })).toEqual({
+        filter: 'none',
+        approximate: false,
+      });
+    }
+
+    // Parity with the rule this mirrors: the core skips SVG and uses the same thresholds.
+    const rust = readFileSync(
+      path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        '../../../../crates/quire-core/src/images.rs',
+      ),
+      'utf8',
+    );
+    const prepare = rust.slice(rust.indexOf('pub fn prepare_image_for_print'));
+    expect(prepare).toContain(
+      'spec.grayscale || (spec.contrast - 1.0).abs() > 1e-3 || spec.brightness.abs() > 1e-3',
+    );
+    expect(prepare).toContain(
+      'if !needs_processing || asset.mime.eq_ignore_ascii_case("image/svg+xml") {',
+    );
   });
 });

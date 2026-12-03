@@ -1,9 +1,10 @@
 import { Eraser } from '@/ui/icons';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ChapterOverride } from '@/client/types';
 import styles from '@/components/studio.module.css';
+import { useLiveState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
-import { QBadge, QButton, QNumberInput, QSelect } from '@/ui';
+import { flushFocusedNumberInput, QBadge, QButton, QNumberInput, QSelect } from '@/ui';
 import { inferInitialLetter } from './inspectorWarnings';
 
 export function ChapterOverrideEditor({
@@ -26,10 +27,13 @@ export function ChapterOverrideEditor({
   onClear: () => Promise<void>;
 }) {
   const { t } = useI18n();
-  const [leadingDelta, setLeadingDelta] = useState(
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [leadingDelta, setLeadingDelta, readLeadingDelta] = useLiveState(
     seed?.leading_delta_pt ?? saved?.leading_delta_pt ?? 0,
   );
-  const [trackingEm, setTrackingEm] = useState(seed?.tracking_em ?? saved?.tracking_em ?? 0);
+  const [trackingEm, setTrackingEm, readTrackingEm] = useLiveState(
+    seed?.tracking_em ?? saved?.tracking_em ?? 0,
+  );
   const [dropCapAsset, setDropCapAsset] = useState(saved?.drop_cap_asset ?? '');
   const [busy, setBusy] = useState(false);
 
@@ -62,18 +66,22 @@ export function ChapterOverrideEditor({
     trackingEm <= -0.1 + 1e-6 ||
     trackingEm >= 0.2 - 1e-6;
 
-  const isDefault =
-    Math.abs(leadingDelta) < 1e-6 && Math.abs(trackingEm) < 1e-6 && !dropCapAsset.trim();
-
   const handleApply = async () => {
+    // A value still being typed commits on blur; commit it now and read it back, so Apply never
+    // saves the number from before the edit.
+    flushFocusedNumberInput(rowRef.current);
+    const leading = readLeadingDelta();
+    const tracking = readTrackingEm();
+    const isDefault =
+      Math.abs(leading) < 1e-6 && Math.abs(tracking) < 1e-6 && !dropCapAsset.trim();
     setBusy(true);
     try {
       await onSave(
         isDefault
           ? null
           : {
-              leading_delta_pt: leadingDelta,
-              tracking_em: trackingEm,
+              leading_delta_pt: leading,
+              tracking_em: tracking,
               drop_cap_asset: dropCapAsset.trim() || null,
             },
       );
@@ -95,14 +103,14 @@ export function ChapterOverrideEditor({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-      <div className={styles.overrideFormRow} data-testid={`override-editor-${nodeId}`}>
+      <div ref={rowRef} className={styles.overrideFormRow} data-testid={`override-editor-${nodeId}`}>
         <QNumberInput
           label={t('inspector.overrideLeading')}
           value={leadingDelta}
           min={-4}
           max={4}
           step={0.05}
-          unit="pt"
+          unit={t('unit.pt')}
           width={54}
           testId="override-leading-delta"
           onChange={setLeadingDelta}
@@ -113,7 +121,7 @@ export function ChapterOverrideEditor({
           min={-0.1}
           max={0.2}
           step={0.005}
-          unit="em"
+          unit={t('unit.em')}
           width={58}
           testId="override-tracking-em"
           onChange={setTrackingEm}

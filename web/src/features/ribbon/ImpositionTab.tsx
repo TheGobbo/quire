@@ -2,7 +2,7 @@ import { Download, Layers, Play, RotateSheet, Ruler, SlidersHorizontal } from '@
 import { useRef, useState } from 'react';
 import type { ImpositionFormat } from '@/client/types';
 import { useI18n } from '@/i18n';
-import { useStudio } from '@/state/studioStore';
+import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QNumberInput, QSelect, QSwitch, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 import styles from '@/components/studio.module.css';
 import { ImposeOptionsDialog } from './ImposeOptionsDialog';
@@ -27,13 +27,25 @@ export function ImpositionTab() {
     volumeSettings,
     compileState,
     busyLabel,
+    imposeOptionsOpen,
     setImposeOptionsOpen,
     setSignaturesDialogOpen,
     updateImposition,
     imposeActiveVolume,
     requestExportPdf,
     downloadCalibrationSheet,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    volumeSettings: s.volumeSettings,
+    compileState: s.compileState,
+    busyLabel: s.busyLabel,
+    imposeOptionsOpen: s.imposeOptionsOpen,
+    setImposeOptionsOpen: s.setImposeOptionsOpen,
+    setSignaturesDialogOpen: s.setSignaturesDialogOpen,
+    updateImposition: s.updateImposition,
+    imposeActiveVolume: s.imposeActiveVolume,
+    requestExportPdf: s.requestExportPdf,
+    downloadCalibrationSheet: s.downloadCalibrationSheet,
+  }));
   const [customSheetForced, setCustomSheetForced] = useState(false);
   const pendingDimsRef = useRef<{ w: number; h: number } | null>(null);
   const rotateGenRef = useRef(0);
@@ -60,7 +72,8 @@ export function ImpositionTab() {
   const sheetOptions = [
     ...SHEET_PRESETS.map((p) => {
       const { w, h } = oriented(p);
-      return { value: p.id as string, label: `${p.name} (${Math.round(w)} × ${Math.round(h)} mm)` };
+      const size = t('pane.pdfSize', { w: Math.round(w), h: Math.round(h) });
+      return { value: p.id as string, label: `${p.name} (${size})` };
     }),
     { value: 'custom', label: t('common.customMm') },
   ];
@@ -272,7 +285,7 @@ export function ImpositionTab() {
         </QToolbarGroup>
       </QToolbar>
 
-      <ImposeOptionsDialog />
+      {imposeOptionsOpen && <ImposeOptionsDialog />}
     </>
   );
 }

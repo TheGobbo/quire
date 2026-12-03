@@ -88,11 +88,13 @@ const FATAL_WASM_ERROR_RE =
 export class WasmWorkerQuireClient implements QuireClient {
   private worker: Worker | null = null;
   private initPromise: Promise<RuntimeInfo> | null = null;
+  private initialized = false;
   private memoryProfile: MemoryProfile = 'balanced';
   private maxCompilePagesOverride: number | null = null;
   private seq = 1;
   private pending = new Map<number, PendingCall>();
   private fatalListeners = new Set<(rawError: string) => void>();
+  private loadedUserFonts = new Map<string, Uint8Array>();
   private onBootProgress?: (progress: BootProgress) => void;
 
   constructor(onBootProgress?: (progress: BootProgress) => void) {
@@ -125,6 +127,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     this.worker?.terminate();
     this.worker = null;
     this.initPromise = null;
+    this.initialized = false;
     for (const entry of this.pending.values()) {
       entry.reject(reason);
     }
@@ -199,24 +202,50 @@ export class WasmWorkerQuireClient implements QuireClient {
       if (this.maxCompilePagesOverride !== null) {
         await this.rawCall('setMaxCompilePagesOverride', [this.maxCompilePagesOverride]);
       }
-      const saved = await loadBrowserAssets();
-      if (saved.length > 0) {
-        // Transfer IndexedDB buffers directly without making an extra JS copy.
-        const items = saved.map((a) => ({
+      const saved = await loadBrowserAssets().catch(() => []);
+      const items: Array<{
+        category: 'fonts' | 'initials' | 'ornaments' | 'pages';
+        id: string;
+        mime: string;
+        bytes: Uint8Array;
+      }> = [];
+      const hydratedFontIds = new Set<string>();
+      for (const a of saved) {
+        if (a.category === 'fonts') {
+          // Keep an owned in-memory copy before transferring the IndexedDB buffer to the worker.
+          this.loadedUserFonts.set(a.id, new Uint8Array(a.bytes));
+          hydratedFontIds.add(a.id);
+        }
+        items.push({
           category: a.category,
           id: a.id,
           mime: a.mime,
           bytes: a.bytes,
-        }));
+        });
+      }
+      for (const [id, fontBytes] of this.loadedUserFonts.entries()) {
+        if (hydratedFontIds.has(id)) continue;
+        items.push({
+          category: 'fonts',
+          id,
+          mime: mimeForFont(id),
+          bytes: new Uint8Array(fontBytes),
+        });
+      }
+      if (items.length > 0) {
         await this.rawCall(
           'hydrateBrowserAssets',
           [items],
           items.map((c) => c.bytes.buffer),
         );
       }
+      this.initialized = true;
       return this.info;
     })().catch((err) => {
       this.initPromise = null;
+      this.initialized = false;
+      this.worker?.terminate();
+      this.worker = null;
       throw err;
     });
     return this.initPromise;
@@ -226,6 +255,8 @@ export class WasmWorkerQuireClient implements QuireClient {
     this.worker?.terminate();
     this.worker = null;
     this.initPromise = null;
+    this.initialized = false;
+    this.loadedUserFonts.clear();
     const err = new Error('WASM worker disposed');
     for (const entry of this.pending.values()) {
       entry.reject(err);
@@ -261,9 +292,11 @@ export class WasmWorkerQuireClient implements QuireClient {
     args: unknown[] = [],
     transfer: Transferable[] = [],
   ): Promise<T> {
-    // If an earlier OOM / trap terminated the worker, respawn cleanly before the next action.
-    if (!this.worker) {
+    // Wait for an in-flight init or respawn cleanly after an earlier OOM / trap.
+    if (!this.worker || !this.initialized) {
       await this.init();
+    } else if (this.initPromise) {
+      await this.initPromise;
     }
     return this.rawCall<T>(method, args, transfer);
   }
@@ -491,23 +524,62 @@ export class WasmWorkerQuireClient implements QuireClient {
       FontRegisterResult & {
         extracted?: Array<{ filename: string; bytes: Uint8Array }>;
         replacedNames?: string[];
+        overwroteExisting?: boolean;
       }
     >('registerUserFont', [filename, copy, overwrite], [copy.buffer]);
     for (const oldName of res.replacedNames ?? []) {
+      this.loadedUserFonts.delete(oldName);
       await deleteBrowserAsset('fonts', oldName);
     }
     if (res.extracted && res.extracted.length > 0) {
       for (const item of res.extracted) {
+        this.loadedUserFonts.set(item.filename, new Uint8Array(item.bytes));
         await saveBrowserAsset('fonts', item.filename, mimeForFont(item.filename), item.bytes);
       }
     } else {
+      this.loadedUserFonts.set(filename, new Uint8Array(bytes));
       await saveBrowserAsset('fonts', filename, mimeForFont(filename), bytes);
     }
+    let families = res.families;
+    if (res.overwroteExisting || (res.replacedNames?.length ?? 0) > 0) {
+      const rebuilt = await this.rebuildWorkerFonts();
+      if (rebuilt) families = rebuilt;
+    }
     return {
-      families: res.families,
+      families,
       filenames: res.filenames,
       skippedVariableCount: res.skippedVariableCount,
     };
+  }
+
+  private async rebuildWorkerFonts(excludeLower?: string): Promise<string[] | null> {
+    const merged = new Map<string, Uint8Array>();
+    try {
+      for (const a of await loadBrowserAssets()) {
+        if (
+          a.category === 'fonts' &&
+          (!excludeLower || a.id.toLowerCase() !== excludeLower)
+        ) {
+          merged.set(a.id, a.bytes);
+        }
+      }
+    } catch {
+      // IndexedDB unavailable or evicted: preserve surviving in-memory fonts.
+    }
+    for (const [id, fontBytes] of this.loadedUserFonts.entries()) {
+      // Copy buffers before transferring to the worker so in-memory copies stay intact.
+      merged.set(id, new Uint8Array(fontBytes));
+    }
+    const remaining = Array.from(merged.entries()).map(([id, bytes]) => ({
+      id,
+      bytes,
+    }));
+    const res = await this.call<unknown>(
+      'rebuildUserFonts',
+      [remaining],
+      remaining.map((f) => f.bytes.buffer),
+    );
+    return Array.isArray(res) ? res.filter((f): f is string => typeof f === 'string') : null;
   }
 
   async registerCraftAsset(
@@ -536,15 +608,18 @@ export class WasmWorkerQuireClient implements QuireClient {
     assetId: string,
   ): Promise<boolean> {
     if (category === 'fonts') {
-      await deleteBrowserAsset(category, assetId);
-      const remaining = (await loadBrowserAssets())
-        .filter((a) => a.category === 'fonts')
-        .map((a) => ({ id: a.id, bytes: a.bytes }));
-      await this.call(
-        'rebuildUserFonts',
-        [remaining],
-        remaining.map((f) => f.bytes.buffer),
-      );
+      const lowerTarget = assetId.toLowerCase();
+      for (const existingKey of Array.from(this.loadedUserFonts.keys())) {
+        if (existingKey === assetId || existingKey.toLowerCase() === lowerTarget) {
+          this.loadedUserFonts.delete(existingKey);
+        }
+      }
+      try {
+        await deleteBrowserAsset(category, assetId);
+      } catch {
+        // Best-effort IndexedDB cleanup; in-memory font tracking stays authoritative.
+      }
+      await this.rebuildWorkerFonts(lowerTarget);
       return true;
     }
     const removed = await this.call<boolean>('removeLocalAsset', [category, assetId]);

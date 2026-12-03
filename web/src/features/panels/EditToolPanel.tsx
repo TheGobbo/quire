@@ -8,8 +8,8 @@ import type {
   TypographyCleanReport,
 } from '@/client/types';
 import { useI18n } from '@/i18n';
-import { useStudio } from '@/state/studioStore';
-import { QBadge, QButton, QCheckbox, QInput } from '@/ui';
+import { useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
+import { modalDialogOpen, QBadge, QButton, QCheckbox, QInput } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './EditToolPanel.module.css';
 import {
@@ -46,7 +46,10 @@ const RULE_EXAMPLES: Record<SmartRule, string> = {
  * Keyed by active book identity so inputs and previews reset cleanly across books.
  */
 export function EditToolPanel() {
-  const { rightToolPanel, structure } = useStudio();
+  const { rightToolPanel, structure } = useStudioShallow((s) => ({
+    rightToolPanel: s.rightToolPanel,
+    structure: s.structure,
+  }));
   if (!rightToolPanel || !structure) return null;
   const bookKey = `${structure.title}:${structure.total_nodes}`;
   return rightToolPanel === 'smart' ? (
@@ -57,8 +60,25 @@ export function EditToolPanel() {
 }
 
 /** Shared panel state: the apply guard, open chapter groups, Escape to close. */
-function usePanelShell() {
-  const { setRightToolPanel, selectedNodeId } = useStudio();
+function usePanelShell(panel: 'smart' | 'find') {
+  const store = useStudioStoreApi();
+  const { setRightToolPanel, selectedNodeId } = useStudioShallow((s) => ({
+    setRightToolPanel: s.setRightToolPanel,
+    selectedNodeId: s.selectedNodeId,
+  }));
+  // An apply outlives the panel that started it. Its completion acts on the dock only while this
+  // same panel is still the one shown: not after a switch to the sibling panel or another book.
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const stillShown = useCallback(
+    () => mountedRef.current && store.getState().rightToolPanel === panel,
+    [store, panel],
+  );
   // A real (non-dry-run) apply is in flight. The ref blocks a second click that lands before
   // React re-renders the disabled button; the state drives the disabled look.
   const [applying, setApplying] = useState(false);
@@ -90,17 +110,17 @@ function usePanelShell() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setRightToolPanel(null);
+      if (e.key === 'Escape' && !modalDialogOpen(e)) setRightToolPanel(null);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [setRightToolPanel]);
 
-  return { applying, runApply, openNodes, toggleNode };
+  return { applying, runApply, stillShown, openNodes, toggleNode };
 }
 
 function PanelHeader({ icon, title, closeLabel }: { icon: ReactNode; title: string; closeLabel: string }) {
-  const { setRightToolPanel } = useStudio();
+  const setRightToolPanel = useStudioSelector((s) => s.setRightToolPanel);
   return (
     <div className={styles.rightPanelHeader}>
       <div className={studioStyles.ribbonRow}>
@@ -160,9 +180,16 @@ function SmartTypographyPanel() {
     selectedNodeId,
     textDrafts,
     applySmartTypography,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    setRightToolPanel: s.setRightToolPanel,
+    structure: s.structure,
+    volumeSettings: s.volumeSettings,
+    selectedNodeId: s.selectedNodeId,
+    textDrafts: s.textDrafts,
+    applySmartTypography: s.applySmartTypography,
+  }));
   const textDraftCount = Object.keys(textDrafts).length;
-  const { applying, runApply, openNodes, toggleNode } = usePanelShell();
+  const { applying, runApply, stillShown, openNodes, toggleNode } = usePanelShell('smart');
 
   const [scopeCurrent, setScopeCurrent] = useState(false);
   const [disabledRules, setDisabledRules] = useState<readonly SmartRule[]>([]);
@@ -235,16 +262,26 @@ function SmartTypographyPanel() {
     (r) => disabledRules.includes(r) || (counts[r] ?? 0) > 0,
   );
   const bookDir = volumeSettings?.layout.text_direction ?? 'ltr';
+  // The scan runs after the options change. Until it lands, the counts on screen describe the
+  // previous options, so Apply stays off: what gets applied is what the panel shows.
+  const scannedRules = scan?.query.rules ?? SMART_RULES;
+  const scanCurrent =
+    scan !== null &&
+    (scan.query.scopeNodeIds?.[0] ?? null) === scopeNode &&
+    scannedRules.length === SMART_RULES.length - disabledRules.length &&
+    disabledRules.every((r) => !scannedRules.includes(r));
 
   // A chapter apply keeps the panel open on fresh counts, so the next chapter is one click away.
-  const applyTo = (scopeNodeIds: number[] | undefined, closeAfter: boolean) =>
+  const applyTo = (scopeNodeIds: number[] | undefined, closeAfter: boolean) => {
+    if (!scan || !scanCurrent) return;
     void runApply(() =>
-      applySmartTypography({ scopeNodeIds, rules: scan?.query.rules, dryRun: false }),
+      applySmartTypography({ scopeNodeIds, rules: scan.query.rules, dryRun: false }),
     ).then((ran) => {
-      if (!ran) return;
+      if (!ran || !stillShown()) return;
       if (closeAfter) setRightToolPanel(null);
       else setRescan((n) => n + 1);
     });
+  };
 
   return (
     <aside
@@ -255,7 +292,7 @@ function SmartTypographyPanel() {
       <PanelHeader
         icon={<Quote size={15} aria-hidden="true" />}
         title={t('edit.smartTypography')}
-        closeLabel={`${t('common.close')}: ${t('edit.smartTypography')}`}
+        closeLabel={t('common.colonPair', { a: t('common.close'), b: t('edit.smartTypography') })}
       />
 
       <div className={styles.rightPanelControls}>
@@ -305,7 +342,7 @@ function SmartTypographyPanel() {
           changes={changes}
         />
         {textDraftCount > 0 && (
-          <div className={studioStyles.hint} role="note" data-testid="edit-panel-drafts-note">
+          <div className={studioStyles.optHint} role="note" data-testid="edit-panel-drafts-note">
             {tp('edit.unsavedDraftsExcluded', textDraftCount)}
           </div>
         )}
@@ -318,7 +355,7 @@ function SmartTypographyPanel() {
           onToggle={toggleNode}
           loadPage={loadPage}
           onApply={(nodeId) => applyTo([nodeId], false)}
-          applying={applying}
+          applying={applying || !scanCurrent}
           dir={bookDir}
         />
       </div>
@@ -334,7 +371,7 @@ function SmartTypographyPanel() {
         <QButton
           variant="primary"
           size="sm"
-          disabled={changes === 0 || applying}
+          disabled={changes === 0 || applying || !scanCurrent}
           title={changes === 0 ? t('edit.noChanges') : undefined}
           testId="btn-smart-apply"
           onClick={() => applyTo(scan?.query.scopeNodeIds, scan?.query.scopeNodeIds === undefined)}
@@ -360,9 +397,16 @@ function FindReplacePanel() {
     selectedNodeId,
     textDrafts,
     replaceText,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    setRightToolPanel: s.setRightToolPanel,
+    structure: s.structure,
+    volumeSettings: s.volumeSettings,
+    selectedNodeId: s.selectedNodeId,
+    textDrafts: s.textDrafts,
+    replaceText: s.replaceText,
+  }));
   const textDraftCount = Object.keys(textDrafts).length;
-  const { applying, runApply, openNodes, toggleNode } = usePanelShell();
+  const { applying, runApply, stillShown, openNodes, toggleNode } = usePanelShell('find');
 
   const [findStr, setFindStr] = useState('');
   const [replaceStr, setReplaceStr] = useState('');
@@ -424,10 +468,21 @@ function FindReplacePanel() {
   const rows: GroupRow[] = (report?.by_node ?? []).map((n) => ({ nodeId: n.node_id, title: n.title, count: n.count }));
   const bookDir = volumeSettings?.layout.text_direction ?? 'ltr';
 
+  // The dry run trails the fields by its debounce. Until it lands, the counts on screen describe
+  // the previous query, so Replace stays off: what gets replaced is what the panel shows.
+  const scanCurrent =
+    scan !== null &&
+    scan.query.find === findStr &&
+    scan.query.replace === replaceStr &&
+    scan.query.caseSensitive === caseSensitive &&
+    scan.query.wholeWord === wholeWord &&
+    scan.query.includeTitles === includeTitles &&
+    (scan.query.scopeNodeIds?.[0] ?? null) === scopeNode;
+
   const applyTo = (scopeNodeIds: number[] | undefined, closeAfter: boolean) => {
-    if (!scan) return;
+    if (!scan || !scanCurrent) return;
     void runApply(() => replaceText({ ...scan.query, scopeNodeIds, dryRun: false })).then((ran) => {
-      if (!ran) return;
+      if (!ran || !stillShown()) return;
       if (closeAfter) setRightToolPanel(null);
       else setRescan((n) => n + 1);
     });
@@ -442,7 +497,7 @@ function FindReplacePanel() {
       <PanelHeader
         icon={<Replace size={15} aria-hidden="true" />}
         title={t('edit.findReplace')}
-        closeLabel={`${t('common.close')}: ${t('edit.findReplace')}`}
+        closeLabel={t('common.colonPair', { a: t('common.close'), b: t('edit.findReplace') })}
       />
 
       <div className={styles.rightPanelControls}>
@@ -485,7 +540,7 @@ function FindReplacePanel() {
           />
         </div>
         {textDraftCount > 0 && (
-          <div className={studioStyles.hint} role="note" data-testid="edit-panel-drafts-note">
+          <div className={studioStyles.optHint} role="note" data-testid="edit-panel-drafts-note">
             {tp('edit.unsavedDraftsExcluded', textDraftCount)}
           </div>
         )}
@@ -499,7 +554,7 @@ function FindReplacePanel() {
             onToggle={toggleNode}
             loadPage={loadPage}
             onApply={(nodeId) => applyTo([nodeId], false)}
-            applying={applying}
+            applying={applying || !scanCurrent}
             dir={bookDir}
           />
         )}
@@ -512,7 +567,7 @@ function FindReplacePanel() {
         <QButton
           variant="primary"
           size="sm"
-          disabled={!findStr || changes === 0 || applying}
+          disabled={!findStr || changes === 0 || applying || !scanCurrent}
           title={findStr && changes === 0 ? t('edit.noChanges') : undefined}
           testId="btn-replace-apply"
           onClick={() => applyTo(scan?.query.scopeNodeIds, scan?.query.scopeNodeIds === undefined)}

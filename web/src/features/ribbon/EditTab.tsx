@@ -1,11 +1,23 @@
 import { Image as ImageIcon, Quote, Replace } from '@/ui/icons';
 import { useI18n } from '@/i18n';
-import { useStudio } from '@/state/studioStore';
+import { useStudioShallow } from '@/state/studioStore';
 import { QBadgedIcon, QButton, QToolbar, QToolbarGroup } from '@/ui';
 
 export function EditTab() {
   const { t, tp } = useI18n();
-  const { structure, images, rightToolPanel, setRightToolPanel, setImagesModalOpen } = useStudio();
+  const {
+    structure,
+    images,
+    rightToolPanel,
+    setRightToolPanel,
+    setImagesModalOpen,
+  } = useStudioShallow((s) => ({
+    structure: s.structure,
+    images: s.images,
+    rightToolPanel: s.rightToolPanel,
+    setRightToolPanel: s.setRightToolPanel,
+    setImagesModalOpen: s.setImagesModalOpen,
+  }));
 
   const hasProject = Boolean(structure);
   const lowDpiCount = images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden').length;

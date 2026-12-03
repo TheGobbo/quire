@@ -44,19 +44,7 @@ export const EMPTY_CAPABILITIES: ProjectCapabilities = {
 };
 
 export function deriveCapabilities(report: StructureReport | null): ProjectCapabilities {
-  if (!report) return EMPTY_CAPABILITIES;
-  if (report.capabilities) return report.capabilities;
-  const isPdf = report.source_kind === 'pdf';
-  return {
-    can_edit_structure: !isPdf,
-    can_edit_text: !isPdf,
-    can_typeset: !isPdf,
-    can_impose: true,
-    can_configure_images: !isPdf,
-    can_split_volumes: !isPdf,
-    can_preview_chapter: !isPdf,
-    can_nudge_trailing_pages: !isPdf,
-  };
+  return report ? report.capabilities : EMPTY_CAPABILITIES;
 }
 
 /** Keeps `structure`, `isPdfProject`, and `capabilities` strictly in lockstep on every write. */
@@ -713,7 +701,7 @@ export function isCaliperOnlyPatch(patch: ImpositionPatch): boolean {
   return keys.length > 0 && keys.every((k) => k === 'paper_caliper_mm');
 }
 
-export const MAX_CACHED_COMPILED_VOLS = 4;
+const MAX_CACHED_COMPILED_VOLS = 4;
 
 /**
  * Stores a volume's compiled diagnostics and PDF in a small LRU cache so switching volumes

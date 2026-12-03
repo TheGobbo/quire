@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { humanizeWarningText } from '@/client/humanizeError';
 import { signatureOfSheet } from '@/features/panels/SignaturesMapDialog';
 import { useI18n } from '@/i18n';
-import { useStudio } from '@/state/studioStore';
+import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QSegmentedControl } from '@/ui';
 import styles from '@/components/studio.module.css';
 import {
@@ -49,7 +49,26 @@ export function ImposedSheetView() {
     projectGen,
     pulseSpotlight,
     updateImposition,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    structure: s.structure,
+    isPdfProject: s.isPdfProject,
+    ribbonTab: s.ribbonTab,
+    volumeSettings: s.volumeSettings,
+    imposedOutput: s.imposedOutput,
+    diagnostics: s.diagnostics,
+    compileState: s.compileState,
+    activeSheetIndex: s.activeSheetIndex,
+    setActiveSheetIndex: s.setActiveSheetIndex,
+    imposeActiveVolume: s.imposeActiveVolume,
+    setRibbonTab: s.setRibbonTab,
+    imposeOptionsOpen: s.imposeOptionsOpen,
+    setImposeOptionsOpen: s.setImposeOptionsOpen,
+    signaturesDialogOpen: s.signaturesDialogOpen,
+    showPrintGuides: s.showPrintGuides,
+    projectGen: s.projectGen,
+    pulseSpotlight: s.pulseSpotlight,
+    updateImposition: s.updateImposition,
+  }));
   const oversize = useOversizeInfo() !== null;
   // A PDF whose pages would print larger turned 90°: this view's scale banner carries the action.
   const turn = useSourceTurnSuggestion();
@@ -120,7 +139,7 @@ export function ImposedSheetView() {
   if (pdfError) {
     return (
       <div className={styles.canvasStage} data-testid="imposed-pdf-error">
-        <div className={styles.emptyCard}>
+        <div className={styles.emptyCard} data-q-empty-card="">
           <h2 className={styles.emptyCardTitle}>{t('canvas.pdfViewerFailed')}</h2>
           <p className={styles.emptyCardBody}>{pdfError}</p>
         </div>
@@ -131,7 +150,7 @@ export function ImposedSheetView() {
   if (!doc || numPages === 0) {
     return (
       <div className={styles.canvasStage} data-testid="imposed-empty-stage">
-        <div className={styles.emptyCard}>
+        <div className={styles.emptyCard} data-q-empty-card="">
           <span className={styles.emptyCardIcon}>
             <Layers aria-hidden="true" />
           </span>
@@ -219,14 +238,18 @@ export function ImposedSheetView() {
                     () =>
                       pulseSpotlight(
                         '[data-testid="select-scaling-mode"]',
-                        'Adjust scaling or sheet size',
+                        t('inspector.beaconScalingMode'),
                       ),
                     120,
                   );
                 } else {
                   setRibbonTab('typeset');
                   window.setTimeout(
-                    () => pulseSpotlight('[data-testid="select-trim-preset"]', 'Adjust trim size'),
+                    () =>
+                      pulseSpotlight(
+                        '[data-testid="select-trim-preset"]',
+                        t('inspector.beaconAdjustTrim'),
+                      ),
                     60,
                   );
                 }

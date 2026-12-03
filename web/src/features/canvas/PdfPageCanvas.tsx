@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy, PDFWorker } from 'pdfjs-dist';
 import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
-import { useStudio } from '@/state/studioStore';
+import { useStudioSelector } from '@/state/studioStore';
 
 let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
 let sharedPdfWorker: PDFWorker | null = null;
@@ -25,7 +25,7 @@ async function loadPdfJs() {
 }
 
 export function usePdfDocument(pdfBytes: Uint8Array | null) {
-  const { memoryProfile } = useStudio();
+  const memoryProfile = useStudioSelector((s) => s.memoryProfile);
   const maxImageSize = memoryProfile === 'low_memory' ? 4_000_000 : 16_000_000;
   const [loaded, setLoaded] = useState<{
     source: Uint8Array;
@@ -107,7 +107,7 @@ export function PdfPageCanvas({
   maxHeight?: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const { memoryProfile } = useStudio();
+  const memoryProfile = useStudioSelector((s) => s.memoryProfile);
   const maxDpr = MEMORY_PROFILE_LIMITS[memoryProfile].maxCanvasDpr;
   const maxPixels = memoryProfile === 'low_memory' ? 4_000_000 : 16_000_000;
   const contain = Boolean(maxWidth && maxHeight);

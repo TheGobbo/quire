@@ -47,6 +47,7 @@ import {
   needsDialogRightLane,
   type Placement,
   prefersBannerTour,
+  type RectLike,
   ringAround,
   sameLayout,
   TOUR_RIGHT_LANE,
@@ -60,6 +61,7 @@ import {
   type DomFlags,
   firstChapterId,
   focusStepContext,
+  keepClearForStep,
   NO_DOM_FLAGS,
   resolveStep,
   sameFlags,
@@ -119,6 +121,20 @@ function findVisibleTarget(
     }
   }
   return null;
+}
+
+/** Visible boxes of the regions the floating card never covers for the given tour step. */
+function keepClearRects(stepIndex: number): RectLike[] {
+  const rects: RectLike[] = [];
+  for (const sel of keepClearForStep(stepIndex)) {
+    for (const el of document.querySelectorAll(sel)) {
+      const raw = el.getBoundingClientRect();
+      if (raw.width <= 0 || raw.height <= 0) continue;
+      const clipped = clipRectToScrollAncestors(el, raw);
+      if (clipped) rects.push(clipped);
+    }
+  }
+  return rects;
 }
 
 function openRightPanelRect(): DOMRect | null {
@@ -291,6 +307,7 @@ function useTourLayout(
                   openRightPanelRect(),
                   viewport,
                   openRibbonPanelBottom(),
+                  keepClearRects(stepIndex),
                 );
             if (!sameLayout(last, restored)) {
               last = restored;
@@ -435,6 +452,7 @@ function useTourLayout(
         rightPanelRect,
         viewport,
         openRibbonPanelBottom(),
+        keepClearRects(stepIndex),
       );
       if (!next.docked) {
         preDialogLayoutRef.current = { stepIndex, layout: next, viewport };
@@ -972,6 +990,7 @@ export function TutorialConfirmDialog(): ReactNode {
       title={t('tour.confirmTitle')}
       size="sm"
       testId="tutorial-confirm-dialog"
+      confirm
       footer={
         <>
           <QButton variant="secondary" onClick={() => setTutorialConfirmOpen(false)}>

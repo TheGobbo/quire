@@ -1,7 +1,7 @@
 import { ArrowLeft, BookMarked, FileText, FolderOpen, GraduationCap, Upload } from '@/ui/icons';
 import { useRef, useState } from 'react';
 import { landingHrefFor, useI18n } from '@/i18n';
-import { TUTORIAL_BOOK_COVER_URL, useStudio } from '@/state/studioStore';
+import { TUTORIAL_BOOK_COVER_URL, useStudioShallow } from '@/state/studioStore';
 import { TOUR_STEP_TITLES } from '@/features/panels/GuidedTour';
 import { QButton } from '@/ui';
 import styles from '@/components/studio.module.css';
@@ -20,7 +20,19 @@ export function WelcomeDropzone() {
     setBookshelfOpen,
     requestTutorial,
     busyLabel,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    runtime: s.runtime,
+    recoveredDraft: s.recoveredDraft,
+    bookshelf: s.bookshelf,
+    importDroppedFile: s.importDroppedFile,
+    loadArchive: s.loadArchive,
+    restoreDraft: s.restoreDraft,
+    discardDraft: s.discardDraft,
+    openFromBookshelf: s.openFromBookshelf,
+    setBookshelfOpen: s.setBookshelfOpen,
+    requestTutorial: s.requestTutorial,
+    busyLabel: s.busyLabel,
+  }));
   const [dragging, setDragging] = useState(false);
   const epubInputRef = useRef<HTMLInputElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);

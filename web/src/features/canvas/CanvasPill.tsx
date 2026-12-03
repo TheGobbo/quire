@@ -1,7 +1,7 @@
 import { Maximize, MoveHorizontal, Ruler, ZoomIn, ZoomOut } from '@/ui/icons';
 import { type ReactNode, useRef } from 'react';
 import { useI18n } from '@/i18n';
-import { useStudio } from '@/state/studioStore';
+import { useStudioShallow } from '@/state/studioStore';
 import { QButton, useHorizontalScrollEdges } from '@/ui';
 import styles from '@/components/studio.module.css';
 import { type FitZoomState, PX_PER_PT } from './canvasHooks';
@@ -9,6 +9,7 @@ import { type FitZoomState, PX_PER_PT } from './canvasHooks';
 /**
  * Floating control pill at the bottom centre of the canvas: the only page / zoom controls of the
  * Spread and Sheets views. `attrs` carries the telemetry `data-quire-*` attributes.
+ * `data-q-canvas-pill` marks it for the guided tour (`TOUR_KEEP_CLEAR`).
  */
 export function CanvasPill({
   testId,
@@ -30,6 +31,7 @@ export function CanvasPill({
       role="group"
       aria-label={ariaLabel}
       data-testid={testId}
+      data-q-canvas-pill=""
       data-scroll-start={canScrollStart ? '' : undefined}
       data-scroll-end={canScrollEnd ? '' : undefined}
       {...attrs}
@@ -49,7 +51,10 @@ export function PillDivider() {
  */
 export function GuidesToggle() {
   const { t } = useI18n();
-  const { showPrintGuides, setShowPrintGuides } = useStudio();
+  const { showPrintGuides, setShowPrintGuides } = useStudioShallow((s) => ({
+    showPrintGuides: s.showPrintGuides,
+    setShowPrintGuides: s.setShowPrintGuides,
+  }));
   return (
     <QButton
       variant="ghost"
@@ -98,7 +103,7 @@ export function ZoomControls({
         onClick={() => zoomState.zoomOut(relative)}
       />
       <span className={styles.zoomReadout} data-testid="zoom-readout">
-        {scale > 0 ? `${Math.round((scale / PX_PER_PT) * 100)}%` : '—'}
+        {scale > 0 ? `${Math.round((scale / PX_PER_PT) * 100)}%` : '–'}
       </span>
       <QButton
         variant="ghost"

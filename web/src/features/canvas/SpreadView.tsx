@@ -13,8 +13,8 @@ import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
 import type { PageDirection } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { collectLeafIds, findNodeSummary } from '@/state/structureTree';
-import { useStudio } from '@/state/studioStore';
-import { QBadge, QButton, QDialog, QSegmentedControl } from '@/ui';
+import { useStudioShallow } from '@/state/studioStore';
+import { QBadge, QButton } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './SpreadView.module.css';
 import {
@@ -42,6 +42,7 @@ import {
   spreadIndex,
   spreadStart,
 } from './spreadMath';
+import { TestPrintDialog } from './TestPrintDialog';
 
 const A5_PT = { width: 419.53, height: 595.28 };
 
@@ -258,7 +259,7 @@ function SpreadIndicator({
   const { t } = useI18n();
   const spread = singlePage ? singlePageSpread(page, numPages, dir) : spreadFor(page, numPages, dir);
   if (!spread) {
-    return <span className={studioStyles.pageIndicator}>—</span>;
+    return <span className={studioStyles.pageIndicator}>–</span>;
   }
   const start = visibleMin !== undefined ? Math.max(spread.start, visibleMin) : spread.start;
   const end = visibleMax !== undefined ? Math.min(spread.end, visibleMax) : spread.end;
@@ -283,6 +284,15 @@ function SpreadIndicator({
         : t('canvas.spreadPages', { left: safeStart, right: safeEnd, total })}
     </span>
   );
+}
+
+/**
+ * The pager labels name the arrow key of a left-bound book. A right-bound book turns the other
+ * way (see `usePageTurnKeys`), so its labels swap the two arrows.
+ */
+function withTurnKeyHint(label: string, dir: PageDirection): string {
+  if (dir !== 'rtl') return label;
+  return label.replace(/[←→]/g, (arrow) => (arrow === '←' ? '→' : '←'));
 }
 
 /** Previous / indicator / next, in physical order (a right-bound book turns the other way). */
@@ -312,6 +322,8 @@ function SpreadPager({
   onNext: () => void;
 }) {
   const { t } = useI18n();
+  const prevLabel = withTurnKeyHint(t('canvas.prevSpread'), dir);
+  const nextLabel = withTurnKeyHint(t('canvas.nextSpread'), dir);
   const prevAllowed =
     canPrev ?? (singlePage ? prevSinglePage(page, numPages) !== null : prevSpreadStart(page, numPages) !== null);
   const nextAllowed =
@@ -322,8 +334,8 @@ function SpreadPager({
         variant="ghost"
         size="xs"
         icon={<ChevronLeft />}
-        ariaLabel={t('canvas.prevSpread')}
-        title={t('canvas.prevSpread')}
+        ariaLabel={prevLabel}
+        title={prevLabel}
         disabled={!prevAllowed}
         testId="btn-prev-spread"
         onClick={onPrev}
@@ -341,126 +353,13 @@ function SpreadPager({
         variant="ghost"
         size="xs"
         icon={<ChevronRight />}
-        ariaLabel={t('canvas.nextSpread')}
-        title={t('canvas.nextSpread')}
+        ariaLabel={nextLabel}
+        title={nextLabel}
         disabled={!nextAllowed}
         testId="btn-next-spread"
         onClick={onNext}
       />
     </>
-  );
-}
-
-function TestPrintDialog({
-  open,
-  onOpenChange,
-  visiblePages,
-  blankPages,
-  nodeId,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  visiblePages: number[];
-  blankPages?: number[];
-  nodeId?: number;
-}) {
-  const { t } = useI18n();
-  const { downloadTestPrint, volumeSettings } = useStudio();
-  const choices = visiblePages.length > 0 ? visiblePages : [1];
-  const blankSet = useMemo(() => new Set(blankPages ?? []), [blankPages]);
-  const [selectedPage, setSelectedPage] = useState<number | null>(null);
-  const activePage =
-    selectedPage !== null && choices.includes(selectedPage) ? selectedPage : choices[0];
-  const isBlankActive = blankSet.has(activePage);
-
-  const imp = volumeSettings?.imposition;
-  const sheetDesc = imp
-    ? `${Math.round(imp.sheet_width_mm)}×${Math.round(imp.sheet_height_mm)} mm`
-    : 'A4';
-  return (
-    <QDialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title={t('canvas.testPrintTitle')}
-      description={t('canvas.testPrintDesc', { page: activePage })}
-      size="sm"
-      testId="test-print-dialog"
-      footer={
-        <QButton variant="secondary" size="sm" onClick={() => onOpenChange(false)}>
-          {t('common.close')}
-        </QButton>
-      }
-    >
-      <div className={styles.testPrintChoices}>
-        {choices.length > 1 && (
-          <div className={styles.testPrintPickerRow}>
-            <span className={studioStyles.optLabel}>{t('canvas.testPrintPickPage')}</span>
-            <QSegmentedControl<string>
-              value={String(activePage)}
-              ariaLabel={t('canvas.testPrintPickPage')}
-              testId="test-print-page-picker"
-              options={choices.map((p) => ({
-                value: String(p),
-                label: blankSet.has(p)
-                  ? t('canvas.pageNumBlank', { page: p })
-                  : t('canvas.pageNum', { page: p }),
-                testId: `test-print-pick-p${p}`,
-              }))}
-              onChange={(val) => setSelectedPage(Number(val))}
-            />
-          </div>
-        )}
-        {isBlankActive && (
-          <p
-            className={`${studioStyles.optHint} ${styles.testPrintCardHint}`}
-            style={{ color: 'var(--q-warn)' }}
-            data-testid="test-print-blank-note"
-          >
-            {t('canvas.testPrintBlankNote', { page: activePage })}
-          </p>
-        )}
-
-        <div className={studioStyles.blockCard}>
-          <h3 className={studioStyles.optSectionTitle}>{t('canvas.testPrintSingleTitle')}</h3>
-          <p className={`${studioStyles.optHint} ${styles.testPrintCardHint}`}>
-            {t('canvas.testPrintSingleHint')}
-          </p>
-          <QButton
-            variant="secondary"
-            size="sm"
-            icon={<Printer size={13} />}
-            testId="btn-test-print-single"
-            onClick={() => {
-              onOpenChange(false);
-              void downloadTestPrint({ page: activePage, imposedSheet: false, nodeId });
-            }}
-          >
-            {t('canvas.testPrintSingleAction', { page: activePage })}
-          </QButton>
-        </div>
-
-        <div className={studioStyles.blockCard}>
-          <h3 className={studioStyles.optSectionTitle}>
-            {t('canvas.testPrintSheetTitle', { sheet: sheetDesc })}
-          </h3>
-          <p className={`${studioStyles.optHint} ${styles.testPrintCardHint}`}>
-            {t('canvas.testPrintSheetHint')}
-          </p>
-          <QButton
-            variant="primary"
-            size="sm"
-            icon={<Printer size={13} />}
-            testId="btn-test-print-sheet"
-            onClick={() => {
-              onOpenChange(false);
-              void downloadTestPrint({ page: activePage, imposedSheet: true, nodeId });
-            }}
-          >
-            {t('canvas.testPrintSheetAction')}
-          </QButton>
-        </div>
-      </div>
-    </QDialog>
   );
 }
 
@@ -517,7 +416,19 @@ function SpreadLayoutToggle({
 
 export function SpreadView() {
   const { t } = useI18n();
-  const { compiledPdfBytes, isPdfProject, structure, selectedNodeId, chapterPreview } = useStudio();
+  const {
+    compiledPdfBytes,
+    isPdfProject,
+    structure,
+    selectedNodeId,
+    chapterPreview,
+  } = useStudioShallow((s) => ({
+    compiledPdfBytes: s.compiledPdfBytes,
+    isPdfProject: s.isPdfProject,
+    structure: s.structure,
+    selectedNodeId: s.selectedNodeId,
+    chapterPreview: s.chapterPreview,
+  }));
   const { doc, numPages, error } = usePdfDocument(compiledPdfBytes);
   const selectedExcluded = useMemo(() => {
     if (isPdfProject || !structure || selectedNodeId === null) return false;
@@ -563,7 +474,15 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
     setActiveSpreadPage,
     jumpToPageChapter,
     setPageDesignTarget,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    isPdfProject: s.isPdfProject,
+    volumeSettings: s.volumeSettings,
+    diagnostics: s.diagnostics,
+    activeSpreadPage: s.activeSpreadPage,
+    setActiveSpreadPage: s.setActiveSpreadPage,
+    jumpToPageChapter: s.jumpToPageChapter,
+    setPageDesignTarget: s.setPageDesignTarget,
+  }));
   const [testPrintOpen, setTestPrintOpen] = useState(false);
   const [layoutOverride, setLayoutOverride] = useState<'single' | 'spread' | null>(null);
   const zoomState = useFitZoom();
@@ -735,7 +654,20 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     toggleNodeExcluded,
     setPageDesignTarget,
     memoryProfile,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    structure: s.structure,
+    volumeSettings: s.volumeSettings,
+    selectedNodeId: s.selectedNodeId,
+    chapterPreview: s.chapterPreview,
+    previewSpreadPage: s.previewSpreadPage,
+    setPreviewSpreadPage: s.setPreviewSpreadPage,
+    selectNode: s.selectNode,
+    loadPreviewWindow: s.loadPreviewWindow,
+    compileActiveVolume: s.compileActiveVolume,
+    toggleNodeExcluded: s.toggleNodeExcluded,
+    setPageDesignTarget: s.setPageDesignTarget,
+    memoryProfile: s.memoryProfile,
+  }));
   const [testPrintOpen, setTestPrintOpen] = useState(false);
   const [layoutOverride, setLayoutOverride] = useState<'single' | 'spread' | null>(null);
   const [dismissedExcludedNodeId, setDismissedExcludedNodeId] = useState<number | null>(null);
@@ -1060,6 +992,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           <QButton
             variant="ghost"
             size="xs"
+            ariaLabel={t('canvas.previewPrevWindow')}
             title={t('canvas.previewPrevWindow')}
             testId="pill-preview-prev-window"
             onClick={() => loadPrevWindow()}

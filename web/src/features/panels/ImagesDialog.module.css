@@ -38,6 +38,12 @@
   padding-block-end: 28px;
 }
 
+/* The list item; its one child is the card button, stretched to the rail's width. */
+.imageRailEntry {
+  display: grid;
+  flex-shrink: 0;
+}
+
 .imageRailItem {
   display: flex;
   align-items: center;
@@ -495,7 +501,7 @@
     padding-block-end: 4px;
   }
 
-  .imageRailItem {
+  .imageRailEntry {
     flex: 0 0 auto;
     min-width: 150px;
   }

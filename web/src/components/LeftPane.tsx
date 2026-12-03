@@ -1,14 +1,11 @@
 import { Book, ChevronRight, Eye, EyeOff, FileText, FolderTree, Layers, X } from '@/ui/icons';
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/types';
-import {
-  encodeOutputSide,
-  formatPageRuns,
-  resolveSelectedPages,
-} from '@/features/canvas/spreadMath';
-import { useI18n } from '@/i18n';
+import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
+import { encodeOutputSide, resolveSelectedPages } from '@/features/canvas/spreadMath';
+import { pageRefFormatter, useI18n } from '@/i18n';
 import { collectLeafIds, findAncestorIds, isBareBookNumber } from '@/state/structureTree';
-import { type LeftPaneTab, useStudio } from '@/state/studioStore';
+import { type LeftPaneTab, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './LeftPane.module.css';
 
@@ -172,7 +169,12 @@ type BookFolders = ReturnType<typeof useBookFolders>;
  * a visit to the Books tab keeps it; a new project or a new split starts it over.
  */
 function useBookFolders(structure: StructureReport | null) {
-  const { activeVolumeId, selectedNodeId, lastGroupedNode, projectGen } = useStudio();
+  const { activeVolumeId, selectedNodeId, lastGroupedNode, projectGen } = useStudioShallow((s) => ({
+    activeVolumeId: s.activeVolumeId,
+    selectedNodeId: s.selectedNodeId,
+    lastGroupedNode: s.lastGroupedNode,
+    projectGen: s.projectGen,
+  }));
   const tree = structure?.tree;
   const volumes = structure?.volumes;
   const shelves = useMemo(
@@ -262,7 +264,21 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     setActiveSpreadPage,
     setActiveSheetIndex,
     selectVolume,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    structure: s.structure,
+    isPdfProject: s.isPdfProject,
+    diagnostics: s.diagnostics,
+    imposedOutput: s.imposedOutput,
+    volumeSettings: s.volumeSettings,
+    canvasView: s.canvasView,
+    leftPaneTab: s.leftPaneTab,
+    activeVolumeId: s.activeVolumeId,
+    projectGen: s.projectGen,
+    setLeftPaneTab: s.setLeftPaneTab,
+    setActiveSpreadPage: s.setActiveSpreadPage,
+    setActiveSheetIndex: s.setActiveSheetIndex,
+    selectVolume: s.selectVolume,
+  }));
   const folders = useBookFolders(structure);
 
   const pdfSigPlan =
@@ -276,53 +292,20 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     const imp = volumeSettings?.imposition;
     const duplexMode = imp?.duplex_mode ?? 'duplex';
     const reverseBacks = imp?.reverse_manual_backs ?? true;
-    const pps = pdfSigPlan?.pages_per_sheet ?? 4;
-    const contentOffset =
-      (pdfSigPlan?.front_flyleaf_pages ?? 0) + (pdfSigPlan?.leading_blank_pages ?? 0);
     const selectedSourcePages = resolveSelectedPages(imp?.page_range, info.page_count);
     const totalLogical = Math.min(
       pdfSigPlan?.logical_pages ?? selectedSourcePages.length,
       selectedSourcePages.length,
     );
-    const sigItems: Array<{
-      sig: number;
-      sheets: number;
-      firstSheet: number;
-      startPage: number | null;
-      rangeLabel: string;
-    }> = [];
-    if (pdfSigPlan && totalLogical > 0) {
-      let sheetCursor = 0;
-      let pageCursor = 0;
-      for (let i = 0; i < pdfSigPlan.sheets_per_sig.length; i++) {
-        const sheets = pdfSigPlan.sheets_per_sig[i];
-        const sigPages = sheets * pps;
-        const rawStart = pageCursor - contentOffset + 1;
-        const rawEnd = pageCursor + sigPages - contentOffset;
-        if (rawEnd < 1 || rawStart > totalLogical) {
-          sigItems.push({
-            sig: i + 1,
-            sheets,
-            firstSheet: sheetCursor,
-            startPage: null,
-            rangeLabel: t('pane.pdfSigFlyleaves'),
-          });
-        } else {
-          const firstLogical = Math.max(1, rawStart);
-          const lastLogical = Math.min(totalLogical, rawEnd);
-          const slice = selectedSourcePages.slice(firstLogical - 1, lastLogical);
-          sigItems.push({
-            sig: i + 1,
-            sheets,
-            firstSheet: sheetCursor,
-            startPage: slice[0] ?? null,
-            rangeLabel: formatPageRuns(slice),
-          });
-        }
-        sheetCursor += sheets;
-        pageCursor += sigPages;
-      }
-    }
+    const sigItems =
+      pdfSigPlan && totalLogical > 0
+        ? buildSignatureRuns(pdfSigPlan, {
+            sourcePages: selectedSourcePages,
+            emptyLabel: t('pane.pdfSigFlyleaves'),
+            pageRef: pageRefFormatter(t),
+            clampToSourcePages: true,
+          })
+        : [];
 
     return (
       <aside className={styles.leftPane} aria-label={t('pane.pdfSource')} data-testid="left-pane">
@@ -561,7 +544,15 @@ function ChaptersView({
     toggleNodeExcluded,
     loadMoreTreeNodes,
     loadAllTreeNodes,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    activeVolumeId: s.activeVolumeId,
+    selectedNodeId: s.selectedNodeId,
+    selectNode: s.selectNode,
+    selectVolume: s.selectVolume,
+    toggleNodeExcluded: s.toggleNodeExcluded,
+    loadMoreTreeNodes: s.loadMoreTreeNodes,
+    loadAllTreeNodes: s.loadAllTreeNodes,
+  }));
   const { shelves, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen } =
     folders;
 

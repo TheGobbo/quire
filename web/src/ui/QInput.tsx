@@ -4,9 +4,13 @@ import { useId } from 'react';
 import styles from './ui.module.css';
 
 export interface QInputProps {
+  /** Id for the input, for a `<label htmlFor>` the caller renders itself. */
+  id?: string;
   label?: string;
   value: string;
   onChange: (value: string) => void;
+  /** Called when Enter is pressed in the field, outside IME composition. */
+  onEnter?: () => void;
   placeholder?: string;
   disabled?: boolean;
   type?: 'text' | 'search' | 'url' | 'password';
@@ -17,9 +21,11 @@ export interface QInputProps {
 }
 
 export function QInput({
+  id: idProp,
   label,
   value,
   onChange,
+  onEnter,
   placeholder,
   disabled = false,
   type = 'text',
@@ -28,7 +34,8 @@ export function QInput({
   testId,
   className,
 }: QInputProps) {
-  const id = useId();
+  const generatedId = useId();
+  const id = idProp ?? generatedId;
   return (
     <div
       className={`${styles.field} ${className ?? ''}`}
@@ -51,6 +58,15 @@ export function QInput({
         data-testid={testId}
         className={styles.input}
         onValueChange={(next) => onChange(next)}
+        onKeyDown={
+          onEnter
+            ? (e) => {
+                if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                onEnter();
+              }
+            : undefined
+        }
       />
     </div>
   );

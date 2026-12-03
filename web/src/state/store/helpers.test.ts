@@ -12,6 +12,7 @@ import {
   sniffDroppedFileKind,
   typographyNeedsStructureInspect,
 } from './helpers';
+import { remapDeletedBlockKey } from './runtimeHelpers';
 import { makeTestVolumeSettings } from './testFixtures';
 
 describe('studioStore helpers', () => {
@@ -172,5 +173,19 @@ describe('studioStore helpers', () => {
       can_preview_chapter: false,
       can_nudge_trailing_pages: false,
     });
+  });
+
+  it('remaps deleted block keys while leaving unrelated chapters untouched', () => {
+    const sortedDeleted = [1, 4];
+    const deletedSet = new Set(sortedDeleted);
+    expect(remapDeletedBlockKey('1:0', 1, sortedDeleted, deletedSet)).toBe('1:0');
+    expect(remapDeletedBlockKey('1:1', 1, sortedDeleted, deletedSet)).toBeNull();
+    expect(remapDeletedBlockKey('1:2', 1, sortedDeleted, deletedSet)).toBe('1:1');
+    expect(remapDeletedBlockKey('1:4', 1, sortedDeleted, deletedSet)).toBeNull();
+    expect(remapDeletedBlockKey('1:6', 1, sortedDeleted, deletedSet)).toBe('1:4');
+    expect(remapDeletedBlockKey('2:4', 1, sortedDeleted, deletedSet)).toBe('2:4');
+    expect(remapDeletedBlockKey('10:1', 1, sortedDeleted, deletedSet)).toBe('10:1');
+    expect(remapDeletedBlockKey('1:', 1, sortedDeleted, deletedSet)).toBeNull();
+    expect(remapDeletedBlockKey('1:-1', 1, sortedDeleted, deletedSet)).toBeNull();
   });
 });

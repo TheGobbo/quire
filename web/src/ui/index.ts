@@ -17,6 +17,7 @@ export { QInput, QTextarea, type QInputProps, type QTextareaProps } from './QInp
 export { QNumberInput, type QNumberInputProps } from './QNumberInput';
 export {
   dialogExitButton,
+  modalDialogOpen,
   flushFocusedNumberInput,
   QDialog,
   QLightbox,

@@ -1,0 +1,297 @@
+import { vi } from 'vitest';
+import type {
+  ChapterPreview,
+  ChapterView,
+  QuireClient,
+  StructureReport,
+  VolumeSettingsView,
+} from '@/client/types';
+import { applyOptimisticTypography } from './helpers';
+import {
+  BASE_SIGNATURE_PLAN,
+  makeTestImageDiagnostic,
+  makeTestVolumeSettings,
+} from './testFixtures';
+
+export function makeEpubReport(overrides?: Partial<StructureReport>): StructureReport {
+  return {
+    quire_version: '2026.11.25',
+    source_kind: 'epub',
+    capabilities: {
+      can_edit_structure: true,
+      can_edit_text: true,
+      can_typeset: true,
+      can_impose: true,
+      can_configure_images: true,
+      can_split_volumes: true,
+      can_preview_chapter: true,
+      can_nudge_trailing_pages: true,
+    },
+    title: 'Bindery Test Book',
+    authors: ['Jane Binder'],
+    total_nodes: 2,
+    chapter_count: 2,
+    total_words: 1200,
+    asset_count: 0,
+    asset_bytes: 0,
+    loaded_font_families: ['EB Garamond'],
+    undo_depth: 0,
+    redo_depth: 0,
+    volumes: [
+      {
+        volume_id: 1,
+        title: 'Bindery Test Book',
+        chapter_count: 2,
+        node_count: 2,
+        word_count: 1200,
+        estimated_pages: 8,
+        estimated_spine_mm: 1.2,
+        literary_containers: [],
+        estimated_signature_plan: BASE_SIGNATURE_PLAN,
+        first_node: 1,
+        last_node: 2,
+        node_ids: [1, 2],
+      },
+    ],
+    boilerplate_candidates: [],
+    tree_truncated: false,
+    tree: [
+      { id: 1, kind: 'chapter', title: 'Chapter 1', word_count: 600, block_count: 3, children: [] },
+      { id: 2, kind: 'chapter', title: 'Chapter 2', word_count: 600, block_count: 3, children: [] },
+    ],
+    ...overrides,
+  };
+}
+
+export function makeChapter(nodeId: number): ChapterView {
+  return {
+    node_id: nodeId,
+    title: `Chapter ${nodeId}`,
+    kind: 'chapter',
+    word_count: 600,
+    total_blocks: 2,
+    blocks: [
+      { index: 0, kind: 'paragraph', text: 'First paragraph.' },
+      { index: 1, kind: 'paragraph', text: 'Second paragraph.' },
+    ],
+  };
+}
+
+export function makePreview(nodeId: number): ChapterPreview {
+  return {
+    node_id: nodeId,
+    title: `Chapter ${nodeId}`,
+    format: 'svg',
+    page_offset: 0,
+    rendered_pages: 1,
+    total_chapter_pages: 1,
+    total_pages_estimated: false,
+    truncated: false,
+    svgs: ['<svg></svg>'],
+    warnings: [],
+  };
+}
+
+export function createMockClient(overrides?: Partial<QuireClient>): QuireClient {
+  let currentSettings: VolumeSettingsView = makeTestVolumeSettings();
+  let currentReport = makeEpubReport();
+
+  const info = {
+    mode: 'browser_wasm' as const,
+    version: '2026.11.25',
+    capabilities: {
+      bookshelf: false,
+      localAssets: false,
+      localMcp: false,
+      customThemeCss: false,
+      canShutdown: false,
+      draftRecovery: false,
+      canOverrideCompileLimit: true,
+    },
+  };
+
+  const client: QuireClient = {
+    info,
+    init: vi.fn(async () => info),
+    importEpub: vi.fn(async () => currentReport),
+    importPdf: vi.fn(async () =>
+      makeEpubReport({
+        source_kind: 'pdf',
+        capabilities: {
+          can_edit_structure: false,
+          can_edit_text: false,
+          can_typeset: false,
+          can_impose: true,
+          can_configure_images: false,
+          can_split_volumes: false,
+          can_preview_chapter: false,
+          can_nudge_trailing_pages: false,
+        },
+        pdf_source: {
+          page_count: 8,
+          page_width_mm: 140,
+          page_height_mm: 210,
+          mixed_page_sizes: false,
+        },
+      }),
+    ),
+    loadProjectArchive: vi.fn(async () => currentReport),
+    exportProjectArchive: vi.fn(async () => new Uint8Array([1, 2, 3])),
+    inspectStructure: vi.fn(async () => currentReport),
+    readChapter: vi.fn(async (nodeId: number) => makeChapter(nodeId)),
+    editBlock: vi.fn(async () => ({ changed: true, warnings: [] })),
+    deleteBlock: vi.fn(async () => undefined),
+    deleteBlocks: vi.fn(async (_n: number, indices: number[]) => indices.length),
+    replaceText: vi.fn(async () => ({
+      dry_run: true,
+      replacements: 0,
+      affected_nodes: [],
+      by_node: [],
+      samples: [],
+      samples_total: 0,
+    })),
+    applySmartTypography: vi.fn(async () => ({
+      dry_run: true,
+      substitutions: 0,
+      blocks_modified: 0,
+      titles_modified: 0,
+      affected_nodes: [],
+      by_rule: {},
+      by_node: [],
+      samples: [],
+      samples_total: 0,
+    })),
+    undo: vi.fn(async () => {
+      currentReport = { ...currentReport, undo_depth: Math.max(0, currentReport.undo_depth - 1) };
+      return {
+        reverted_action: 'set_typography',
+        remaining_undo_depth: currentReport.undo_depth,
+        redo_depth: 1,
+      };
+    }),
+    redo: vi.fn(async () => {
+      currentReport = { ...currentReport, undo_depth: currentReport.undo_depth + 1 };
+      return {
+        reapplied_action: 'set_typography',
+        undo_depth: currentReport.undo_depth,
+        remaining_redo_depth: 0,
+      };
+    }),
+    autoSplitVolumes: vi.fn(async () => currentReport.volumes),
+    setPhysicalSplits: vi.fn(async () => currentReport.volumes),
+    toggleNodeExcluded: vi.fn(async () => true),
+    organizeLiteraryGroup: vi.fn(async () => 99),
+    ungroupLiterary: vi.fn(async () => 2),
+    updateNode: vi.fn(async () => undefined),
+    getVolumeSettings: vi.fn(async () => currentSettings),
+    setTypography: vi.fn(async (_volId, patch) => {
+      currentSettings = applyOptimisticTypography(currentSettings, patch);
+      currentReport = { ...currentReport, undo_depth: Math.min(30, currentReport.undo_depth + 1) };
+      return currentSettings;
+    }),
+    setImposition: vi.fn(async () => currentSettings),
+    inspectImages: vi.fn(async () => []),
+    configureImage: vi.fn(async () => undefined),
+    replaceBookAsset: vi.fn(async (assetId: string) =>
+      makeTestImageDiagnostic({ asset_id: assetId }),
+    ),
+    exportBookAssetsZip: vi.fn(async () => new Uint8Array([0x50, 0x4b, 0x03, 0x04])),
+    getAssetBytes: vi.fn(async () => ({ mime: 'image/png', bytes: new Uint8Array([1]) })),
+    previewChapterSvg: vi.fn(async (_volId, nodeId) => makePreview(nodeId ?? 1)),
+    compileBook: vi.fn(async () => ({
+      diagnostics: {
+        total_pages: 8,
+        blank_verso_pages: [],
+        estimated_spine_mm: 1.2,
+        signature_plan: BASE_SIGNATURE_PLAN,
+        chapters: [],
+        short_trailing_pages: [],
+        widows_and_orphans: [],
+        image_warnings: [],
+        warnings: [],
+        structured_warnings: [],
+      },
+      pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+    })),
+    imposePdf: vi.fn(async () => ({
+      pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+      warnings: [],
+      outputPdfPages: 4,
+      plan: BASE_SIGNATURE_PLAN,
+    })),
+    previewImposition: vi.fn(async () => ({
+      sheet: {
+        sheet_w: 297,
+        sheet_h: 210,
+        cols: 2,
+        rows: 1,
+        margin: 5,
+        cells: [],
+        rotate_180: false,
+        off_x: 0,
+        off_y: 0,
+        vertical_folds: [148.5],
+        horizontal_folds: [],
+        marks: {
+          fold: [],
+          trim: [],
+          spine_bounds: [],
+          collation: [],
+          sewing_lines: [],
+          sewing_dots: [],
+        },
+      },
+      plan: BASE_SIGNATURE_PLAN,
+      feed_order: [],
+      summary: {
+        pages_per_sheet: 4,
+        spine_fold_layers: 1,
+        max_sewing_stations: 5,
+        back_needs_180: false,
+        centerfold_is_back: true,
+        vertical_fold_fracs: [0.5],
+        horizontal_fold_fracs: [],
+        trim_suppressed: false,
+        trim_clearance_mm: 5,
+        trim_min_margin_mm: 3,
+        suggested_creep_mm: 0,
+      },
+    })),
+    exportAllSignaturesZip: vi.fn(async () => new Uint8Array([0x50, 0x4b])),
+    exportTestPrintPdf: vi.fn(async () => new Uint8Array([0x25, 0x50, 0x44, 0x46])),
+    calibrationSheetPdf: vi.fn(async () => new Uint8Array([0x25, 0x50, 0x44, 0x46])),
+    nudgeTrailingPages: vi.fn(async () => ({
+      dry_run: true,
+      volume_id: 1,
+      before_pages: 8,
+      after_pages: 8,
+      before_sheets: 2,
+      after_sheets: 2,
+      before_short_trailing: 0,
+      after_short_trailing: 0,
+      actions: [],
+    })),
+    listLocalAssets: vi.fn(async () => ({
+      fonts: [],
+      initials: [],
+      ornaments: [],
+      pages: [],
+      loaded_font_families: ['EB Garamond'],
+    })),
+    registerUserFont: vi.fn(async (filename: string) => ({
+      families: ['EB Garamond'],
+      filenames: [filename],
+      skippedVariableCount: 0,
+    })),
+    registerCraftAsset: vi.fn(async () => undefined),
+    getTraces: vi.fn(async () => []),
+    dispose: vi.fn(async () => undefined),
+    ...overrides,
+  };
+  return client;
+}
+
+export function makeFile(name: string, bytes: number[] | string): File {
+  const buf = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : new Uint8Array(bytes);
+  return new File([buf.buffer], name);
+}

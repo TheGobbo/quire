@@ -1,8 +1,12 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   CALIPER_MAX_MM,
   CALIPER_MIN_MM,
   caliperFromStack,
+  DEFAULT_PAPER_CALIPER_MM,
   DEFAULT_STACK_SHEETS,
   stackHeightForCaliper,
 } from './caliperStack';
@@ -32,5 +36,18 @@ describe('caliperStack', () => {
     expect(stackHeightForCaliper(0.105, DEFAULT_STACK_SHEETS)).toBe(52.5);
     expect(stackHeightForCaliper(0.103, 500)).toBe(51.5);
     expect(stackHeightForCaliper(0.105, 100)).toBe(10.5);
+  });
+
+  it('keeps the default caliper equal to the core constant it mirrors', () => {
+    const rust = readFileSync(
+      path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        '../../../../crates/quire-core/src/model/mod.rs',
+      ),
+      'utf8',
+    );
+    const match = /pub const DEFAULT_PAPER_CALIPER_MM: f64 = ([0-9.]+);/.exec(rust);
+    expect(match).not.toBeNull();
+    expect(Number(match![1])).toBe(DEFAULT_PAPER_CALIPER_MM);
   });
 });

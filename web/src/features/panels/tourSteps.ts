@@ -65,7 +65,26 @@ export interface ResolvedStep {
   autoAdvance?: boolean;
 }
 
-export const VIEW_ORDER: readonly CanvasViewMode[] = ['edit', 'spread', 'imposed'];
+/**
+ * Regions the floating card never covers: the navigation pane (view tabs, tree, exclude
+ * toggles), the Text view manuscript (markup toggle, block action bars), the canvas pill (page
+ * and zoom controls), and the empty-state Impose card of an un-imposed Sheets view. Every step
+ * leaves the user free to work in all four. When a floating position cannot clear a region
+ * without colliding with the ribbon, the card becomes the top banner (see `computeLayout`).
+ */
+export const TOUR_KEEP_CLEAR: readonly string[] = [
+  '[data-testid="left-pane"]',
+  '[data-testid="manuscript-column"]',
+  '[data-q-canvas-pill]',
+  '[data-q-empty-card]',
+];
+
+/** Keep-clear regions active for a step: Step 1 (Spread intro) only guards the left pane so exploring the Edit tab never shifts the ribbon down. */
+export function keepClearForStep(stepIndex: number): readonly string[] {
+  return stepIndex === STEP.turnPage ? ['[data-testid="left-pane"]'] : TOUR_KEEP_CLEAR;
+}
+
+const VIEW_ORDER: readonly CanvasViewMode[] = ['edit', 'spread', 'imposed'];
 
 const VIEW_LABELS: Record<CanvasViewMode, MessageKey> = {
   edit: 'topbar.viewEdit',
@@ -132,7 +151,7 @@ export type TourStudioSlice = Pick<
   | 'setCanvasView'
 >;
 
-export function draftChapterId(studio: Pick<StudioStore, 'structure'>): number | null {
+function draftChapterId(studio: Pick<StudioStore, 'structure'>): number | null {
   const tree = studio.structure?.tree ?? [];
   const found = tree.find((n) => /\(draft\)/i.test(n.title));
   return found?.id ?? tree[tree.length - 1]?.id ?? null;

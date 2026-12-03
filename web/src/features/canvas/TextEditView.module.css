@@ -67,6 +67,12 @@
   }
 }
 
+@container canvas-area (max-width: 480px) {
+  .manuscriptStage {
+    padding-inline: 8px;
+  }
+}
+
 .manuscriptSheet {
   display: flex;
   flex-direction: column;
@@ -79,9 +85,12 @@
 }
 
 .msBlock {
+  /* Equal side margins keep a centered paragraph on the sheet's center line. The width fits the
+     three-button tool rail; the selection gutter and accent rule sit against the text edge. */
+  --ms-side: 104px;
   position: relative;
   padding-block: 3px;
-  padding-inline: 44px 104px;
+  padding-inline: var(--ms-side);
   border-radius: var(--q-radius-sm);
   scroll-margin-top: 72px;
   transition: background-color 120ms ease;
@@ -96,7 +105,7 @@
   content: '';
   position: absolute;
   inset-block: 6px;
-  inset-inline-start: 30px;
+  inset-inline-start: calc(var(--ms-side) - 14px);
   width: 3px;
   border-radius: 2px;
   background: transparent;
@@ -152,7 +161,7 @@
 .msGutter {
   position: absolute;
   inset-block-start: 10px;
-  inset-inline-start: 10px;
+  inset-inline-start: calc(var(--ms-side) - 34px);
   opacity: 0;
   transition: opacity 120ms ease;
 }
@@ -182,8 +191,8 @@
   pointer-events: auto;
 }
 
-/* Declared after base rules so mid-narrow desktop panes keep icon tools in the right gutter while
-   unpinning wrapped headers so stacked panels never occlude active block controls. */
+/* Declared after base rules so compact panes keep symmetric prose margins, lift icon tools
+   onto an active top shelf, and unpin wrapped headers so stacked panels never occlude controls. */
 @container manuscript (max-width: 600px) {
   .editorHeader {
     position: static;
@@ -194,7 +203,12 @@
   }
 
   .msBlock {
-    padding-inline: 36px 96px;
+    --ms-side: 36px;
+  }
+
+  .msBlock:is(:focus-within, .msBlockEditing, .msBlockDirty, .msBlockKeepWithNext),
+  .msBlock:has(.msImageCard):hover {
+    padding-block-start: 34px;
   }
 
   .msBlock::before {
@@ -206,32 +220,27 @@
   }
 
   .msTools {
-    inset-inline-end: 6px;
-  }
-}
-
-/* Narrow phone widths reclaim the right tools gutter so the textarea keeps >= 280px usable width. */
-@container manuscript (max-width: 400px) {
-  .manuscriptSheet {
-    padding: 14px 6px 20px 6px;
-  }
-
-  .msBlock {
-    padding-inline: 36px 10px;
-  }
-
-  .msBlock:is(:focus-within, .msBlockEditing, .msBlockDirty, .msBlockKeepWithNext),
-  .msBlock:has(.msImageCard):hover {
-    padding-block-start: 34px;
-  }
-
-  .msTools {
     inset-block-start: 4px;
     inset-inline-end: 6px;
     padding: 2px;
     border-radius: var(--q-radius-sm);
     background: var(--q-bg-surface);
     box-shadow: var(--q-shadow-sm);
+  }
+}
+
+/* Narrow phone widths tighten symmetric gutters so the textarea keeps >= 280px usable width. */
+@container manuscript (max-width: 400px) {
+  .manuscriptSheet {
+    padding: 14px 4px 20px 4px;
+  }
+
+  .msBlock {
+    --ms-side: 30px;
+  }
+
+  .msBlock::before {
+    inset-inline-start: 25px;
   }
 }
 
@@ -587,7 +596,7 @@
     gap: 8px;
   }
 
-  @container manuscript (max-width: 400px) {
+  @container manuscript (max-width: 600px) {
     .msBlock:is(:focus-within, .msBlockEditing, .msBlockDirty, .msBlockKeepWithNext),
     .msBlock:has(.msImageCard):hover {
       padding-block-start: 46px;

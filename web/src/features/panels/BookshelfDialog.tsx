@@ -2,34 +2,84 @@ import { BookMarked, FolderOpen, History, RefreshCw, Save, Trash2 } from '@/ui/i
 import { useEffect, useRef, useState } from 'react';
 import type { BookshelfEntry } from '@/client/types';
 import styles from '@/components/studio.module.css';
-import { useDirtyGuard } from '@/features/useDirtyGuard';
-import { useI18n } from '@/i18n';
-import { useStudio } from '@/state/studioStore';
+import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
+import { type Translate, useI18n } from '@/i18n';
+import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput } from '@/ui';
 
-export function formatCheckpointLabel(raw: string, includeSeconds = false): string {
+/** Locale and time zone for checkpoint times. Both default to the viewer's own. */
+export interface CheckpointTimeOptions {
+  locale?: string;
+  timeZone?: string;
+}
+
+type StampFormat = (unixSeconds: number, includeSeconds: boolean) => string | null;
+
+/** Formats like the entry's saved time (`dateFormat` in `@/i18n`), with seconds on request. */
+function checkpointStampFormat({ locale, timeZone }: CheckpointTimeOptions): StampFormat {
+  const build = (timeStyle: 'short' | 'medium') =>
+    new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle, timeZone });
+  const minutes = build('short');
+  const seconds = build('medium');
+  return (unixSeconds, includeSeconds) => {
+    const date = new Date(unixSeconds * 1000);
+    if (Number.isNaN(date.getTime())) return null;
+    return (includeSeconds ? seconds : minutes).format(date);
+  };
+}
+
+/** Checkpoint names carry a UTC time: `YYYYMMDD-HHMMSS[-tag]` or `cp-<unix>[-<seq>]-<tag>`. */
+function parseCheckpointName(base: string): { unixSeconds: number; tag: string | null } | null {
+  const dated = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-(.+))?$/.exec(base);
+  if (dated) {
+    const [y, mo, d, h, mi, sec] = dated.slice(1, 7).map(Number);
+    return { unixSeconds: Date.UTC(y, mo - 1, d, h, mi, sec) / 1000, tag: dated[7] ?? null };
+  }
+  const cp = /^cp-(\d+)-(?:\d+-)?(.+)$/.exec(base);
+  if (cp) return { unixSeconds: Number(cp[1]), tag: cp[2] === 'auto' ? null : cp[2] };
+  return null;
+}
+
+function formatCheckpointLabel(raw: string, includeSeconds: boolean, stamp: StampFormat): string {
   const base = raw.replace(/\.quire$/i, '');
-  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-(.+))?$/.exec(base);
-  if (!m) return base;
-  const [, y, mo, d, h, mi, sec, tag] = m;
-  const stamp = includeSeconds ? `${y}-${mo}-${d} ${h}:${mi}:${sec}` : `${y}-${mo}-${d} ${h}:${mi}`;
-  return tag ? `${tag} (${stamp})` : stamp;
+  const parsed = parseCheckpointName(base);
+  const time = parsed ? stamp(parsed.unixSeconds, includeSeconds) : null;
+  if (!parsed || time === null) return base;
+  return parsed.tag ? `${parsed.tag} (${time})` : time;
+}
+
+/** Body of the delete confirmation. A book with no checkpoints does not mention them. */
+export function deleteConfirmBody(
+  t: Translate,
+  entry: Pick<BookshelfEntry, 'title' | 'checkpoints'>,
+): string {
+  return entry.checkpoints.length > 0
+    ? t('bookshelf.deleteConfirmBody', {
+        title: entry.title,
+        checkpoints: entry.checkpoints.length,
+      })
+    : t('bookshelf.deleteConfirmBodyNoCheckpoints', { title: entry.title });
 }
 
 /**
- * Formats checkpoint button labels for one book. Uses compact minute precision when unique,
- * adds seconds when multiple checkpoints fall in the same minute, and appends an ordinal only if
- * timestamps still collide to the second.
+ * Formats checkpoint button labels for one book, in the viewer's locale and time zone like the
+ * entry's saved time. Uses compact minute precision when unique, adds seconds when multiple
+ * checkpoints fall in the same minute, and appends an ordinal only if timestamps still collide to
+ * the second.
  */
-export function formatCheckpointLabels(checkpoints: readonly string[]): string[] {
-  const minuteLabels = checkpoints.map((cp) => formatCheckpointLabel(cp, false));
+export function formatCheckpointLabels(
+  checkpoints: readonly string[],
+  options: CheckpointTimeOptions = {},
+): string[] {
+  const stamp = checkpointStampFormat(options);
+  const minuteLabels = checkpoints.map((cp) => formatCheckpointLabel(cp, false, stamp));
   const minuteCounts = new Map<string, number>();
   for (const label of minuteLabels) {
     minuteCounts.set(label, (minuteCounts.get(label) ?? 0) + 1);
   }
   const secondLabels = checkpoints.map((cp, idx) =>
     (minuteCounts.get(minuteLabels[idx]) ?? 0) > 1
-      ? formatCheckpointLabel(cp, true)
+      ? formatCheckpointLabel(cp, true, stamp)
       : minuteLabels[idx],
   );
   const secondCounts = new Map<string, number>();
@@ -46,7 +96,7 @@ export function formatCheckpointLabels(checkpoints: readonly string[]): string[]
 }
 
 export function BookshelfDialog() {
-  const { t, formatDate, formatNumber } = useI18n();
+  const { t, locale, formatDate, formatNumber } = useI18n();
   const {
     runtime,
     structure,
@@ -59,10 +109,27 @@ export function BookshelfDialog() {
     deleteFromBookshelf,
     exportArchive,
     setRoute,
-  } = useStudio();
+  } = useStudioShallow((s) => ({
+    runtime: s.runtime,
+    structure: s.structure,
+    bookshelfOpen: s.bookshelfOpen,
+    setBookshelfOpen: s.setBookshelfOpen,
+    bookshelf: s.bookshelf,
+    refreshBookshelf: s.refreshBookshelf,
+    saveToBookshelf: s.saveToBookshelf,
+    openFromBookshelf: s.openFromBookshelf,
+    deleteFromBookshelf: s.deleteFromBookshelf,
+    exportArchive: s.exportArchive,
+    setRoute: s.setRoute,
+  }));
 
-  const [label, setLabel] = useState('');
-  const dirtyGuard = useDirtyGuard(label.trim().length > 0, () => setLabel(''));
+  const [label, setLabelText] = useState('');
+  const [labelDirty, setLabelDirty, isLabelDirty] = useDirtyState();
+  const setLabel = (next: string) => {
+    setLabelText(next);
+    setLabelDirty(next.trim().length > 0);
+  };
+  const dirtyGuard = useDirtyGuard(labelDirty, () => setLabel(''), isLabelDirty);
   const [pendingDelete, setPendingDelete] = useState<BookshelfEntry | null>(null);
   // The ref stops a double-click from saving two checkpoints before the disabled state renders.
   const [saving, setSaving] = useState(false);
@@ -97,13 +164,13 @@ export function BookshelfDialog() {
               {t('common.refresh')}
             </QButton>
           )}
-          <QButton variant="secondary" size="sm" onClick={requestClose}>
+          <QButton variant="primary" size="sm" onClick={requestClose}>
             {t('common.close')}
           </QButton>
         </>
       )}
     >
-      {!canBookshelf ? (
+      {({ requestGuard }) => !canBookshelf ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className={`${styles.banner} ${styles.bannerWarn}`}>
             <span>{t('bookshelf.browserNotice')}</span>
@@ -150,8 +217,8 @@ export function BookshelfDialog() {
                   savingRef.current = true;
                   setSaving(true);
                   try {
-                    await saveToBookshelf(undefined, label.trim() || undefined);
-                    setLabel('');
+                    const ok = await saveToBookshelf(undefined, label.trim() || undefined);
+                    if (ok) setLabel('');
                   } finally {
                     savingRef.current = false;
                     setSaving(false);
@@ -193,7 +260,7 @@ export function BookshelfDialog() {
                         size="xs"
                         icon={<FolderOpen size={13} />}
                         testId={`bookshelf-open-${entry.project_id}`}
-                        onClick={() => void openFromBookshelf(entry.project_id)}
+                        onClick={() => requestGuard(() => void openFromBookshelf(entry.project_id))}
                       >
                         {t('bookshelf.openLatest')}
                       </QButton>
@@ -227,7 +294,7 @@ export function BookshelfDialog() {
                   </div>
 
                   {entry.checkpoints.length > 0 && (() => {
-                    const checkpointLabels = formatCheckpointLabels(entry.checkpoints);
+                    const checkpointLabels = formatCheckpointLabels(entry.checkpoints, { locale });
                     return (
                       <div className={styles.formRow}>
                         <span
@@ -239,7 +306,8 @@ export function BookshelfDialog() {
                             gap: 4,
                           }}
                         >
-                          <History size={12} /> {t('bookshelf.checkpoints')}:
+                          <History size={12} />{' '}
+                          {t('common.colonLabel', { a: t('bookshelf.checkpoints') })}
                         </span>
                         {entry.checkpoints.map((cp, idx) => (
                           <QButton
@@ -247,9 +315,14 @@ export function BookshelfDialog() {
                             variant="ghost"
                             size="xs"
                             title={cp}
-                            onClick={() => void openFromBookshelf(entry.project_id, cp)}
+                            onClick={() =>
+                              requestGuard(() => void openFromBookshelf(entry.project_id, cp))
+                            }
                           >
-                            {t('bookshelf.restoreCheckpoint')}: {checkpointLabels[idx]}
+                            {t('common.colonPair', {
+                              a: t('bookshelf.restoreCheckpoint'),
+                              b: checkpointLabels[idx],
+                            })}
                           </QButton>
                         ))}
                       </div>
@@ -270,6 +343,7 @@ export function BookshelfDialog() {
       }}
       title={t('bookshelf.deleteConfirmTitle')}
       size="sm"
+      confirm
       testId="bookshelf-delete-confirm"
       footer={
         pendingDelete && (
@@ -295,10 +369,7 @@ export function BookshelfDialog() {
     >
       {pendingDelete && (
         <p className={styles.preflightLead}>
-          {t('bookshelf.deleteConfirmBody', {
-            title: pendingDelete.title,
-            checkpoints: pendingDelete.checkpoints.length,
-          })}
+          {deleteConfirmBody(t, pendingDelete)}
         </p>
       )}
     </QDialog>

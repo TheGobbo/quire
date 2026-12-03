@@ -2,7 +2,7 @@ import { ChevronDown, ChevronRight } from '@/ui/icons';
 import { useEffect, useState } from 'react';
 import type { DiffSegment, TypographyDiffSample } from '@/client/types';
 import { useI18n } from '@/i18n';
-import { useStudio } from '@/state/studioStore';
+import { useStudioShallow } from '@/state/studioStore';
 import { QButton } from '@/ui';
 import styles from './EditToolPanel.module.css';
 
@@ -136,7 +136,10 @@ function ResultGroup({
   dir: 'ltr' | 'rtl';
 }) {
   const { t, tp } = useI18n();
-  const { diagnostics, jumpToBlock } = useStudio();
+  const { diagnostics, jumpToBlock } = useStudioShallow((s) => ({
+    diagnostics: s.diagnostics,
+    jumpToBlock: s.jumpToBlock,
+  }));
   const [page, setPage] = useState<{ query: LoadGroupPage; items: TypographyDiffSample[]; total: number } | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
 
@@ -162,8 +165,8 @@ function ResultGroup({
   const metric = diagnostics?.chapters.find((c) => c.node_id === row.nodeId);
   const pageRange = metric
     ? metric.start_page === metric.end_page
-      ? `p. ${metric.start_page}`
-      : `pp. ${metric.start_page}–${metric.end_page}`
+      ? t('canvas.pageNum', { page: metric.start_page })
+      : t('canvas.pageRange', { pages: `${metric.start_page}–${metric.end_page}` })
     : null;
   // A page from an older query stays on screen until the new one lands, so the list never blinks.
   const items = page?.items ?? [];
@@ -201,7 +204,7 @@ function ResultGroup({
           variant="ghost"
           size="xs"
           disabled={applying}
-          ariaLabel={`${t('common.apply')}: ${title}`}
+          ariaLabel={t('common.colonPair', { a: t('common.apply'), b: title })}
           testId={`edit-group-apply-${row.nodeId}`}
           onClick={onApply}
         >

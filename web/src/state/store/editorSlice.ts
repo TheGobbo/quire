@@ -16,6 +16,7 @@ import {
 } from '@/features/canvas/readingSync';
 import {
   encodeOutputSide,
+  resolveSelectedPages,
   sheetIndexForPage,
   sheetLocationForPage,
 } from '@/features/canvas/spreadMath';
@@ -27,6 +28,7 @@ import {
 import type { MessageKey, Translate } from '@/i18n';
 import { collectLeafIds, findNodeSummary, firstLeafIdOf } from '@/state/structureTree';
 import {
+  ENGINE_MAX_UNDO_DEPTH,
   STUDIO_READ_CHAPTER_OPTS,
   readChapterBlocks,
   slugFile,
@@ -149,16 +151,20 @@ export function createEditorSlice(
   // page), so the paragraphs on screen show the new text.
   const refreshLoadedChapter = async (client: QuireClient) => {
     const gen = get().projectGen;
+    const nodeSeq = rt.selectNodeSeq;
     const loaded = get().activeChapter;
     const nodeId = get().selectedNodeId;
     if (loaded) {
       const ch = await readChapterBlocks(client, loaded.node_id, Math.max(80, loaded.blocks.length));
-      if (get().projectGen === gen) set({ activeChapter: ch });
+      if (get().projectGen === gen && nodeSeq === rt.selectNodeSeq) set({ activeChapter: ch });
     } else if (nodeId !== null) {
       const ch = await client.readChapter(nodeId, 0, 80, STUDIO_READ_CHAPTER_OPTS);
-      if (get().projectGen === gen) set({ activeChapter: ch });
+      if (get().projectGen === gen && nodeSeq === rt.selectNodeSeq) set({ activeChapter: ch });
     }
   };
+
+  const matchesHistoryAction = (recorded: string, actual: string): boolean =>
+    recorded === actual || (recorded === 'edit_block' && actual === 'edit_block_align');
 
   const runHistoryStep = (direction: 'undo' | 'redo'): Promise<void> => {
     // Serialize Ctrl+Z / Ctrl+Y: a press made while a step is in flight runs once that step
@@ -186,15 +192,57 @@ export function createEditorSlice(
       const gen = get().projectGen;
       const pdfImpose = { seq: null as number | null, volId: 0 };
       const done = await h.runAction(async (client) => {
-        const actionName =
-          direction === 'undo'
-            ? (await client.undo()).reverted_action
-            : (await client.redo()).reapplied_action;
-        if (gen !== get().projectGen) return;
-        // Only drop open text drafts when the undone/redone action mutated block text or block
-        // indices; undoing block alignment or layout settings keeps active drafts intact.
+        let actionName: string;
+        let affectedNodeIds: readonly number[] | null = null;
+        if (direction === 'undo') {
+          const report = await client.undo();
+          if (gen !== get().projectGen) return;
+          actionName = report.reverted_action;
+          const top = rt.undoScopes[rt.undoScopes.length - 1];
+          if (
+            top &&
+            rt.undoScopes.length >= report.remaining_undo_depth + 1 &&
+            matchesHistoryAction(top.action, actionName)
+          ) {
+            rt.undoScopes.pop();
+            const synced = { action: actionName, nodeIds: top.nodeIds };
+            rt.redoScopes.push(synced);
+            if (rt.redoScopes.length > ENGINE_MAX_UNDO_DEPTH) rt.redoScopes.shift();
+            affectedNodeIds = synced.nodeIds;
+          } else {
+            // Engine history diverged from local scope tracking (e.g. external MCP edit).
+            rt.undoScopes.length = 0;
+            rt.redoScopes.length = 0;
+          }
+        } else {
+          const report = await client.redo();
+          if (gen !== get().projectGen) return;
+          actionName = report.reapplied_action;
+          const top = rt.redoScopes[rt.redoScopes.length - 1];
+          if (
+            top &&
+            rt.redoScopes.length >= report.remaining_redo_depth + 1 &&
+            matchesHistoryAction(top.action, actionName)
+          ) {
+            rt.redoScopes.pop();
+            const synced = { action: actionName, nodeIds: top.nodeIds };
+            rt.undoScopes.push(synced);
+            if (rt.undoScopes.length > ENGINE_MAX_UNDO_DEPTH) rt.undoScopes.shift();
+            affectedNodeIds = synced.nodeIds;
+          } else {
+            rt.undoScopes.length = 0;
+            rt.redoScopes.length = 0;
+          }
+        }
+        // Only drop open text drafts in chapters mutated by the undone/redone action so
+        // unsaved drafts in unrelated chapters survive; fall back to clearing all drafts
+        // when the affected chapter scope is unknown (e.g. external MCP mutations).
         if (TEXT_MUTATING_HISTORY_ACTIONS.has(actionName)) {
-          h.clearTextDrafts();
+          if (affectedNodeIds !== null) {
+            h.clearTextDrafts(affectedNodeIds);
+          } else {
+            h.clearTextDrafts();
+          }
         }
         const refreshed = await internals.refreshStructureAndSettings(
           get().activeVolumeId,
@@ -648,13 +696,20 @@ export function createEditorSlice(
         if (targetPage !== undefined && s.imposedOutput?.plan) {
           const duplexMode = s.volumeSettings?.imposition.duplex_mode ?? 'duplex';
           const reverseBacks = s.volumeSettings?.imposition.reverse_manual_backs ?? true;
-          const loc = sheetLocationForPage(s.imposedOutput.plan, targetPage);
-          const sheetIdx = sheetIndexForPage(
-            s.imposedOutput.plan,
-            targetPage,
-            duplexMode,
-            reverseBacks,
-          );
+          const pageRange = s.volumeSettings?.imposition.page_range;
+          const totalPages = s.diagnostics?.total_pages ?? s.imposedOutput.plan.logical_pages;
+          let logicalPage: number | null = targetPage;
+          if (pageRange?.trim()) {
+            const selected = resolveSelectedPages(pageRange, totalPages);
+            const selectedIdx = selected.indexOf(targetPage);
+            logicalPage = selectedIdx >= 0 ? selectedIdx + 1 : null;
+          }
+          const loc =
+            logicalPage !== null ? sheetLocationForPage(s.imposedOutput.plan, logicalPage) : null;
+          const sheetIdx =
+            logicalPage !== null
+              ? sheetIndexForPage(s.imposedOutput.plan, logicalPage, duplexMode, reverseBacks)
+              : null;
           const labelTitle = dividerMarker?.title ?? chapterMetric?.title ?? summary?.title ?? '';
           if (sheetIdx !== null && loc) {
             set({ activeSheetIndex: sheetIdx });
@@ -698,13 +753,13 @@ export function createEditorSlice(
                 shownSide,
               }),
             );
-          } else if (s.volumeSettings?.imposition.page_range) {
+          } else if (pageRange?.trim()) {
             h.pushToast(
               'neutral',
               deps.i18n.t('toast.sheetJumpOutOfRange', {
                 title: labelTitle,
                 page: targetPage,
-                range: s.volumeSettings.imposition.page_range,
+                range: pageRange,
               }),
             );
           }
@@ -766,40 +821,61 @@ export function createEditorSlice(
     },
 
     jumpToBlock: async (nodeId: number, blockIndex: number) => {
+      const nodeSeq = ++rt.selectNodeSeq;
+      const gen = get().projectGen;
       rt.textReadingBlockByNode.set(nodeId, Math.max(0, blockIndex));
       rt.textNavSeq += 1;
       rt.lastNavSource = 'text';
       set({ selectedNodeId: nodeId, pendingTextScrollBlock: null });
       get().switchCanvasView('edit', { syncPosition: false });
-      const gen = get().projectGen;
       await h.runAction(async (client) => {
         const ch = await readChapterBlocks(client, nodeId, Math.max(80, blockIndex + 20));
-        if (get().projectGen === gen) set({ activeChapter: ch });
+        if (nodeSeq !== rt.selectNodeSeq || get().projectGen !== gen) return;
+        set({
+          activeChapter: ch,
+          focusedBlock: { nodeId, blockIndex, token: Date.now(), scrolled: false },
+        });
       });
-      if (get().projectGen === gen) {
-        set({ focusedBlock: { nodeId, blockIndex, token: Date.now(), scrolled: false } });
-      }
     },
 
     loadMoreBlocks: async () => {
-      const ch = get().activeChapter;
-      if (!ch) return;
-      const gen = get().projectGen;
-      await h.runAction(async (client) => {
-        const next = await client.readChapter(
-          ch.node_id,
-          ch.blocks.length,
-          80,
-          STUDIO_READ_CHAPTER_OPTS,
-        );
-        if (get().projectGen !== gen) return;
-        set((s) => ({
-          activeChapter:
-            s.activeChapter && s.activeChapter.node_id === next.node_id
-              ? { ...next, blocks: [...s.activeChapter.blocks, ...next.blocks] }
-              : next,
-        }));
-      });
+      const s = get();
+      const ch = s.activeChapter;
+      if (!ch || ch.blocks.length >= ch.total_blocks) return;
+      const gen = s.projectGen;
+      const nodeId = ch.node_id;
+      const offset = ch.blocks.length;
+      const nodeSeq = rt.selectNodeSeq;
+      const initialSelectedNodeId = s.selectedNodeId;
+      const inFlightKey = `${gen}:${nodeId}:${offset}`;
+      if (rt.loadingMoreBlocks.has(inFlightKey)) return;
+      rt.loadingMoreBlocks.add(inFlightKey);
+      try {
+        await h.runAction(async (client) => {
+          const next = await client.readChapter(nodeId, offset, 80, STUDIO_READ_CHAPTER_OPTS);
+          if (
+            get().projectGen !== gen ||
+            nodeSeq !== rt.selectNodeSeq ||
+            get().selectedNodeId !== initialSelectedNodeId
+          ) {
+            return;
+          }
+          set((cur) => {
+            if (
+              !cur.activeChapter ||
+              cur.activeChapter.node_id !== nodeId ||
+              cur.activeChapter.blocks.length !== offset
+            ) {
+              return cur;
+            }
+            return {
+              activeChapter: { ...next, blocks: [...cur.activeChapter.blocks, ...next.blocks] },
+            };
+          });
+        });
+      } finally {
+        rt.loadingMoreBlocks.delete(inFlightKey);
+      }
     },
 
     editBlock: async (
@@ -811,6 +887,11 @@ export function createEditorSlice(
       const draftKey = `${nodeId}:${blockIndex}`;
       return h.runAction(async (client) => {
         const gen = get().projectGen;
+        const initialSelectedNodeId = get().selectedNodeId;
+        const isStillViewingNode = () =>
+          get().selectedNodeId === nodeId ||
+          (get().activeChapter?.node_id === nodeId &&
+            get().selectedNodeId === initialSelectedNodeId);
         let res;
         try {
           res = await client.editBlock(nodeId, blockIndex, opts);
@@ -837,16 +918,22 @@ export function createEditorSlice(
           });
         }
         if (!res.changed) return res;
-        const ch = await readChapterBlocks(
-          client,
-          nodeId,
-          Math.max(80, get().activeChapter?.blocks.length ?? 80),
+        h.recordUndoScope(
+          opts.newText !== undefined ? 'edit_block' : 'edit_block_align',
+          opts.newText !== undefined ? [nodeId] : [],
         );
-        if (gen !== get().projectGen) return res;
-        set({ activeChapter: ch });
+        if (isStillViewingNode()) {
+          const loadedCount =
+            get().activeChapter?.node_id === nodeId ? get().activeChapter!.blocks.length : 80;
+          const ch = await readChapterBlocks(client, nodeId, Math.max(80, loadedCount));
+          if (gen !== get().projectGen) return res;
+          if (isStillViewingNode()) {
+            set({ activeChapter: ch });
+          }
+        }
         await internals.refreshStructureAndSettings();
         if (gen !== get().projectGen) return res;
-        await internals.invalidateCompiled(true, get().activeVolumeId, nodeId);
+        await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
         if (res.warnings && res.warnings.length > 0) {
           h.pushToast('warn', humanizeWarningText(res.warnings[0], deps.i18n.t));
         }
@@ -857,48 +944,64 @@ export function createEditorSlice(
     deleteBlock: async (nodeId: number, blockIndex: number) => {
       await h.runAction(async (client) => {
         const gen = get().projectGen;
+        const initialSelectedNodeId = get().selectedNodeId;
+        const isStillViewingNode = () =>
+          get().selectedNodeId === nodeId ||
+          (get().activeChapter?.node_id === nodeId &&
+            get().selectedNodeId === initialSelectedNodeId);
         await client.deleteBlock(nodeId, blockIndex);
         if (gen !== get().projectGen) return;
-        let ch;
-        try {
-          ch = await readChapterBlocks(
-            client,
-            nodeId,
-            Math.max(80, get().activeChapter?.blocks.length ?? 80),
-          );
-        } catch (err) {
-          if (gen === get().projectGen) h.remapChapterTextDrafts(nodeId, [blockIndex]);
-          throw err;
+        h.recordUndoScope('delete_block', [nodeId]);
+        if (isStillViewingNode()) {
+          let ch;
+          try {
+            const loadedCount =
+              get().activeChapter?.node_id === nodeId ? get().activeChapter!.blocks.length : 80;
+            ch = await readChapterBlocks(client, nodeId, Math.max(80, loadedCount));
+          } catch (err) {
+            if (gen === get().projectGen) h.remapChapterTextDrafts(nodeId, [blockIndex]);
+            throw err;
+          }
+          if (gen !== get().projectGen) return;
+          h.remapChapterTextDrafts(nodeId, [blockIndex], isStillViewingNode() ? ch : undefined);
+        } else {
+          h.remapChapterTextDrafts(nodeId, [blockIndex]);
         }
-        if (gen !== get().projectGen) return;
-        h.remapChapterTextDrafts(nodeId, [blockIndex], ch);
         await internals.refreshStructureAndSettings();
         if (gen !== get().projectGen) return;
-        await internals.invalidateCompiled(true, get().activeVolumeId, nodeId);
+        await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
       });
     },
 
     deleteBlocks: async (nodeId: number, indices: number[]) => {
       await h.runAction(async (client) => {
         const gen = get().projectGen;
+        const initialSelectedNodeId = get().selectedNodeId;
+        const isStillViewingNode = () =>
+          get().selectedNodeId === nodeId ||
+          (get().activeChapter?.node_id === nodeId &&
+            get().selectedNodeId === initialSelectedNodeId);
         const n = await client.deleteBlocks(nodeId, indices);
         if (gen !== get().projectGen) return;
-        let ch;
-        try {
-          ch = await readChapterBlocks(
-            client,
-            nodeId,
-            Math.max(80, get().activeChapter?.blocks.length ?? 80),
-          );
-        } catch (err) {
-          if (gen === get().projectGen) h.remapChapterTextDrafts(nodeId, indices);
-          throw err;
+        h.recordUndoScope('delete_blocks', [nodeId]);
+        if (isStillViewingNode()) {
+          let ch;
+          try {
+            const loadedCount =
+              get().activeChapter?.node_id === nodeId ? get().activeChapter!.blocks.length : 80;
+            ch = await readChapterBlocks(client, nodeId, Math.max(80, loadedCount));
+          } catch (err) {
+            if (gen === get().projectGen) h.remapChapterTextDrafts(nodeId, indices);
+            throw err;
+          }
+          if (gen !== get().projectGen) return;
+          h.remapChapterTextDrafts(nodeId, indices, isStillViewingNode() ? ch : undefined);
+        } else {
+          h.remapChapterTextDrafts(nodeId, indices);
         }
-        if (gen !== get().projectGen) return;
-        h.remapChapterTextDrafts(nodeId, indices, ch);
         await internals.refreshStructureAndSettings();
         if (gen !== get().projectGen) return;
-        await internals.invalidateCompiled(true, get().activeVolumeId, nodeId);
+        await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
         h.pushToast('ok', deps.i18n.tp('toast.deletedBlocks', n));
       });
     },
@@ -914,6 +1017,7 @@ export function createEditorSlice(
               dryRunSummary: `replace_text dry-run: ${report.replacements} replacement(s) across ${report.affected_nodes.length} chapter(s)`,
             });
           } else if (report.replacements > 0) {
+            h.recordUndoScope('replace_text', report.affected_nodes);
             set({ dryRunSummary: null });
             await internals.refreshStructureAndSettings();
             if (gen !== get().projectGen) return report;
@@ -940,6 +1044,10 @@ export function createEditorSlice(
               dryRunSummary: `smart_typography dry-run: ${report.blocks_modified} block(s), ${report.titles_modified} title(s)`,
             });
           } else if (report.blocks_modified > 0 || report.titles_modified > 0) {
+            h.recordUndoScope(
+              'apply_smart_typography',
+              report.by_node.map((n) => n.node_id),
+            );
             set((s) => ({
               dryRunSummary: null,
               // Any real pass counts for the tour, whether it covered the book or one chapter.
@@ -974,7 +1082,7 @@ export function createEditorSlice(
       const next = has
         ? existing.filter((i) => i !== blockIndex)
         : [...existing, blockIndex].sort((a, b) => a - b);
-      await get().updateTypography(
+      const ok = await get().updateTypography(
         {
           keep_with_next_blocks: {
             [String(nodeId)]: next.length > 0 ? next : null,
@@ -982,29 +1090,35 @@ export function createEditorSlice(
         },
         false,
       );
-      h.pushToast(
-        'neutral',
-        deps.i18n.t(has ? 'toast.keepWithNextRemoved' : 'toast.keepWithNextAdded'),
-      );
+      if (ok) {
+        h.pushToast(
+          'neutral',
+          deps.i18n.t(has ? 'toast.keepWithNextRemoved' : 'toast.keepWithNextAdded'),
+        );
+      }
     },
 
     undo: () => runHistoryStep('undo'),
     redo: () => runHistoryStep('redo'),
 
-    configureImage: async (assetId: string, patch: ImageSpecPatch) => {
-      await h.runAction(async (client) => {
+    configureImage: async (assetId: string, patch: ImageSpecPatch): Promise<boolean> => {
+      const ok = await h.runAction(async (client) => {
         const gen = get().projectGen;
         const volId = get().activeVolumeId;
+        const prevUndoDepth = get().structure?.undo_depth ?? 0;
         await client.configureImage(assetId, patch);
-        if (gen !== get().projectGen) return;
+        if (gen !== get().projectGen) return false;
         const [imgs, struct] = await Promise.all([
           client.inspectImages(volId),
           client.inspectStructure(0, get().treeLimit),
         ]);
-        if (gen !== get().projectGen) return;
+        if (gen !== get().projectGen) return false;
+        if (struct.undo_depth > prevUndoDepth || prevUndoDepth >= ENGINE_MAX_UNDO_DEPTH) {
+          h.recordUndoScope('configure_image', []);
+        }
         set({ images: imgs, ...structureSlicePatch(struct) });
         if (patch.caption_override !== undefined) await refreshLoadedChapter(client);
-        if (gen !== get().projectGen) return;
+        if (gen !== get().projectGen) return false;
         h.markUnsaved();
         const s = get();
         if (s.imagesModalOpen) {
@@ -1014,7 +1128,9 @@ export function createEditorSlice(
           await internals.invalidateCompiled(true, volId, s.selectedNodeId);
         }
         h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);
+        return true;
       });
+      return ok === true;
     },
 
     replaceBookAsset: async (assetId: string, file: File) => {
@@ -1022,6 +1138,7 @@ export function createEditorSlice(
         async (client) => {
           const gen = get().projectGen;
           const volId = get().activeVolumeId;
+          const prevUndoDepth = get().structure?.undo_depth ?? 0;
           const bytes = new Uint8Array(await file.arrayBuffer());
           const updated = await client.replaceBookAsset(
             assetId,
@@ -1036,6 +1153,9 @@ export function createEditorSlice(
             client.getVolumeSettings(volId),
           ]);
           if (gen !== get().projectGen) return updated;
+          if (struct.undo_depth > prevUndoDepth || prevUndoDepth >= ENGINE_MAX_UNDO_DEPTH) {
+            h.recordUndoScope('replace_book_asset', []);
+          }
           set((s) => ({
             images: imgs,
             volumeSettings: h.withQueuedOptimistic(volId, settings),

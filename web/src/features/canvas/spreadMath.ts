@@ -233,8 +233,19 @@ export function resolveSelectedPages(
   return selected.length > 0 ? selected : all();
 }
 
-/** Formats an ordered list of 1-based page numbers into compact runs (e.g. `"pp. 10–20, 25"`). */
-export function formatPageRuns(pages: number[]): string {
+/**
+ * Wraps joined page runs in a page reference: `p. 5`, `pp. 2–4, 7`, or a locale's own form.
+ * `plural` is true for anything other than one single page.
+ */
+export type PageRefFormatter = (runs: string, plural: boolean) => string;
+
+const bareRuns: PageRefFormatter = (runs) => runs;
+
+/**
+ * Formats an ordered list of 1-based page numbers into compact runs (e.g. `"10–20, 25"`).
+ * `pageRef` adds the page reference around them; UI callers pass `pageRefFormatter(t)`.
+ */
+export function formatPageRuns(pages: number[], pageRef: PageRefFormatter = bareRuns): string {
   if (pages.length === 0) return '';
   const runs: string[] = [];
   let start = pages[0];
@@ -250,5 +261,5 @@ export function formatPageRuns(pages: number[]): string {
     }
   }
   runs.push(start === prev ? `${start}` : `${start}–${prev}`);
-  return runs.length === 1 && !runs[0].includes('–') ? `p. ${runs[0]}` : `pp. ${runs.join(', ')}`;
+  return pageRef(runs.join(', '), runs.length > 1 || runs[0].includes('–'));
 }

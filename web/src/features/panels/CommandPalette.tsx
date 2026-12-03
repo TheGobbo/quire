@@ -1,5 +1,5 @@
 import { Search } from '@/ui/icons';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
@@ -92,6 +92,8 @@ export function CommandPalette() {
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listId = useId();
+  const optionId = (commandId: string) => `${listId}-${commandId}`;
 
   useEffect(() => {
     if (!commandPaletteOpen) return;
@@ -622,6 +624,15 @@ export function CommandPalette() {
   }, [commands, haystacks, query, hasBook, capabilities]);
 
   const clampedIdx = Math.min(activeIdx, Math.max(0, filtered.length - 1));
+  const activeItem = filtered[clampedIdx];
+
+  /** Moves the keyboard highlight and keeps it inside the scrolling list. */
+  const moveActive = (step: number) => {
+    const next = Math.max(0, Math.min(filtered.length - 1, clampedIdx + step));
+    setActiveIdx(next);
+    const item = filtered[next];
+    if (item) document.getElementById(optionId(item.id))?.scrollIntoView({ block: 'nearest' });
+  };
 
   const runItem = (item: CommandItem | undefined) => {
     if (!item) return;
@@ -644,7 +655,12 @@ export function CommandPalette() {
           type="search"
           value={query}
           placeholder={t('palette.placeholder')}
+          role="combobox"
           aria-label={t('palette.placeholder')}
+          aria-autocomplete="list"
+          aria-expanded="true"
+          aria-controls={listId}
+          aria-activedescendant={activeItem ? optionId(activeItem.id) : undefined}
           data-testid="command-palette-input"
           className={styles.paletteInput}
           onChange={(e) => {
@@ -655,25 +671,26 @@ export function CommandPalette() {
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown') {
               e.preventDefault();
-              setActiveIdx((i) => Math.min(filtered.length - 1, i + 1));
+              moveActive(1);
             } else if (e.key === 'ArrowUp') {
               e.preventDefault();
-              setActiveIdx((i) => Math.max(0, i - 1));
+              moveActive(-1);
             } else if (e.key === 'Enter') {
               e.preventDefault();
-              runItem(filtered[clampedIdx]);
+              runItem(activeItem);
             }
           }}
         />
       </div>
 
-      <div className={styles.paletteList} role="listbox" aria-label={t('palette.title')}>
+      <div id={listId} className={styles.paletteList} role="listbox" aria-label={t('palette.title')}>
         {filtered.length === 0 ? (
           <div className={styles.paletteEmpty}>{t('palette.empty')}</div>
         ) : (
           filtered.map((item, idx) => (
             <button
               key={item.id}
+              id={optionId(item.id)}
               type="button"
               role="option"
               aria-selected={idx === clampedIdx}

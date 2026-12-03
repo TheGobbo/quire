@@ -11,6 +11,7 @@ import type {
 } from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
 import styles from './OptionsDialog.module.css';
+import { inferInitialLetter } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QDialog, QInput, QNumberInput, QScrollCue, QSelect, QSwitch, useRevealScroll, useVerticalScrollEdges } from '@/ui';
@@ -202,7 +203,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                   min={0}
                   max={80}
                   step={2}
-                  unit="mm"
+                  unit={t('unit.mm')}
                   testId="input-chapter-top-space"
                   onChange={(chapter_top_space_mm) => {
                     setPreviewMode('chapter');
@@ -218,7 +219,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                     min={0}
                     max={60}
                     step={2}
-                    unit="mm"
+                    unit={t('unit.mm')}
                     testId="input-chapter-break-space"
                     onChange={(chapter_break_space_mm) => {
                       setPreviewMode('chapter');
@@ -253,8 +254,8 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                           ? { ...layout.drop_cap.assets_by_letter }
                           : {};
                       for (const id of localAssets?.initials ?? []) {
-                        const match = /(?:^|[-_])([a-zA-Z])$/.exec(id) ?? /^([a-zA-Z])/.exec(id);
-                        if (match) byLetter[match[1].toUpperCase()] = id;
+                        const letter = inferInitialLetter(id);
+                        if (letter) byLetter[letter] = id;
                       }
                       void updateTypography({
                         drop_cap: {
@@ -310,7 +311,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                       min={0}
                       max={8}
                       step={0.5}
-                      unit="mm"
+                      unit={t('unit.mm')}
                       width={52}
                       testId="input-drop-cap-gap"
                       onChange={(gap_mm) => {
@@ -378,7 +379,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                     min={4}
                     max={35}
                     step={1}
-                    unit="mm"
+                    unit={t('unit.mm')}
                     testId="input-scene-break-height"
                     onChange={(scene_break_height_mm) => {
                       setPreviewMode('body');
