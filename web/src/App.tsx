@@ -454,8 +454,9 @@ function StudioShell() {
   // Global drag-and-drop for .epub / .pdf / .quire anywhere on the Studio window
   useEffect(() => {
     const windowDropBlocked = (): boolean =>
+      route !== 'studio' ||
       document.querySelector(
-        '[role="alertdialog"], [data-q-confirm="true"], [data-testid="assets-dialog"], [data-testid="images-dialog"], [data-testid="page-design-dialog"]',
+        '[role="alertdialog"], [data-q-confirm="true"], [data-q-dirty="true"], [data-testid="assets-dialog"], [data-testid="images-dialog"], [data-testid="page-design-dialog"], [data-testid="settings-dialog"], [data-testid="bookshelf-dialog"], [data-testid="impose-options-dialog"], [data-testid="explicit-splits-dialog"], [data-testid="auto-split-dialog"]',
       ) !== null;
     const onDragOver = (e: DragEvent) => {
       if (e.dataTransfer?.types?.includes('Files')) {
@@ -472,7 +473,8 @@ function StudioShell() {
     const onDrop = (e: DragEvent) => {
       e.preventDefault();
       setWindowDragOver(false);
-      // Do not replace the book behind a confirmation alert or an asset/artwork upload dialog.
+      // Do not replace the book behind non-studio routes, dirty dialogs, confirmation alerts,
+      // or modal dialogs that own their own workflow.
       if (windowDropBlocked()) return;
       const file = e.dataTransfer?.files?.[0];
       if (!file) return;
@@ -486,7 +488,7 @@ function StudioShell() {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [importDroppedFile]);
+  }, [importDroppedFile, route]);
 
   if (serverStopped) {
     return (

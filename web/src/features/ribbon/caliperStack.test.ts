@@ -38,16 +38,30 @@ describe('caliperStack', () => {
     expect(stackHeightForCaliper(0.105, 100)).toBe(10.5);
   });
 
-  it('keeps the default caliper equal to the core constant it mirrors', () => {
-    const rust = readFileSync(
-      path.resolve(
-        path.dirname(fileURLToPath(import.meta.url)),
-        '../../../../crates/quire-core/src/model/mod.rs',
-      ),
+  it('keeps the default caliper and bounds equal to the core constants they mirror', () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
+    const modelRust = readFileSync(path.join(repoRoot, 'crates/quire-core/src/model/mod.rs'), 'utf8');
+    const defaultMatch = /pub const DEFAULT_PAPER_CALIPER_MM: f64 = ([0-9.]+);/.exec(modelRust);
+    expect(defaultMatch).not.toBeNull();
+    expect(Number(defaultMatch![1])).toBe(DEFAULT_PAPER_CALIPER_MM);
+
+    const modelBoundsMatch = /!\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&vol\.paper_caliper_mm\)/.exec(
+      modelRust,
+    );
+    expect(modelBoundsMatch).not.toBeNull();
+    expect(Number(modelBoundsMatch![1])).toBe(CALIPER_MIN_MM);
+    expect(Number(modelBoundsMatch![2])).toBe(CALIPER_MAX_MM);
+
+    const layoutOpsRust = readFileSync(
+      path.join(repoRoot, 'crates/quire-core/src/session/layout_ops.rs'),
       'utf8',
     );
-    const match = /pub const DEFAULT_PAPER_CALIPER_MM: f64 = ([0-9.]+);/.exec(rust);
-    expect(match).not.toBeNull();
-    expect(Number(match![1])).toBe(DEFAULT_PAPER_CALIPER_MM);
+    const opsBoundsMatch =
+      /patch\.paper_caliper_mm[\s\S]*?!\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&v\)/.exec(
+        layoutOpsRust,
+      );
+    expect(opsBoundsMatch).not.toBeNull();
+    expect(Number(opsBoundsMatch![1])).toBe(CALIPER_MIN_MM);
+    expect(Number(opsBoundsMatch![2])).toBe(CALIPER_MAX_MM);
   });
 });

@@ -1,5 +1,6 @@
 import { parseOversizeError } from '@/client/humanizeError';
 import type { MemoryProfile } from '@/client/types';
+import { DEFAULT_PAPER_CALIPER_MM } from '@/features/ribbon/caliperStack';
 import {
   isDownloadPathname,
   writeCompileLimitOverride,
@@ -114,7 +115,11 @@ export function createUiSlice(
       set((s) => ({
         maxCompilePagesOverride: maxPages,
         dismissedOversize: null,
-        lastError: s.lastError && parseOversizeError(s.lastError) ? null : s.lastError,
+        lastOversizeError: null,
+        lastError:
+          s.lastOversizeError || (s.lastError && parseOversizeError(s.lastError))
+            ? null
+            : s.lastError,
       }));
     },
 
@@ -307,7 +312,7 @@ export function createUiSlice(
         if (rt.pendingReimpose) {
           rt.pendingReimpose = false;
           if (s.imposedOutput !== null) {
-            const caliper = s.volumeSettings?.paper_caliper_mm ?? 0.105;
+            const caliper = s.volumeSettings?.paper_caliper_mm ?? DEFAULT_PAPER_CALIPER_MM;
             internals.scheduleAutoImpose(s.activeVolumeId, caliper, 0);
           }
         }
@@ -341,7 +346,7 @@ export function createUiSlice(
         if (rt.pendingReimpose) {
           rt.pendingReimpose = false;
           if (s.imposedOutput !== null) {
-            const caliper = s.volumeSettings?.paper_caliper_mm ?? 0.105;
+            const caliper = s.volumeSettings?.paper_caliper_mm ?? DEFAULT_PAPER_CALIPER_MM;
             internals.scheduleAutoImpose(s.activeVolumeId, caliper, 0);
           }
         }

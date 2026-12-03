@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ChapterView, VolumeEstimate } from '@/client/types';
+import { QuireError, type ChapterView, type VolumeEstimate } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
 import { createMockClient, makeChapter, makeEpubReport, makeFile } from './testHarness';
@@ -593,6 +593,48 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     expect(store.getState().projectGen).toBe(genBefore + 1);
     expect(store.getState().compileState).toBe('error');
     expect(store.getState().recoveredDraft?.title).toBe('Bindery Test Book');
+
+    handle.dispose();
+  });
+
+  it('invokes client.closeProject on closeProject and stores structured lastOversizeError without regex parsing', async () => {
+    const mockClient = createMockClient({
+      compileBook: vi.fn(async () => {
+        throw new QuireError('reworded oversize failure with no numbers', 'volume_too_large', {
+          volume_id: 1,
+          words: 600_000,
+          estimated_pages: 2_000,
+          max_words: 450_000,
+          max_pages: 1_500,
+        });
+      }),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    await store.getState().compileActiveVolume();
+    expect(store.getState().compileState).toBe('error');
+    expect(store.getState().lastOversizeError).toEqual({
+      volumeId: 1,
+      words: 600_000,
+      estimatedPages: 2_000,
+      maxWords: 450_000,
+      maxPages: 1_500,
+    });
+
+    const genBeforeClose = store.getState().projectGen;
+    store.getState().closeProject();
+    expect(mockClient.closeProject).toHaveBeenCalledTimes(1);
+    expect(store.getState().structure).toBeNull();
+    expect(store.getState().lastOversizeError).toBeNull();
+    expect(store.getState().projectGen).toBe(genBeforeClose + 1);
 
     handle.dispose();
   });

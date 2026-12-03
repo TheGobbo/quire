@@ -88,6 +88,7 @@ export function spreadIndex(page: number, numPages: number): number {
  * logical `pageNumber` under Folio (4 pp/sheet), Quarto (8 pp/sheet), Octavo (16 pp/sheet),
  * or Sextodecimo (32 pp/sheet), independent of duplex output filtering, or null if out of range.
  */
+// mirrors crates/quire-core/src/impose/fold.rs (FoldCellTemplate::sig_page, FOLIO/QUARTO/OCTAVO/SEXTODECIMO tables)
 export function sheetLocationForPage(
   plan: SignaturePlan,
   pageNumber: number,
@@ -150,6 +151,7 @@ export function sheetIndexForPage(
  * Decodes a 0-based output PDF page index into its physical 1-based sheet number and side ('front' | 'back')
  * under the active `duplexMode` and `reverseManualBacks`.
  */
+// mirrors crates/quire-core/src/impose/fold.rs (order_sides_for_output)
 export function decodeOutputSide(
   pdfSideIdx: number,
   totalSheets: number,
@@ -178,6 +180,7 @@ export function decodeOutputSide(
 }
 
 /** Returns the 0-based output PDF index for `(sheetNum 1-based, side)` under `duplexMode`. */
+// mirrors crates/quire-core/src/impose/fold.rs (order_sides_for_output)
 export function encodeOutputSide(
   sheetNum: number,
   side: 'front' | 'back',
@@ -200,8 +203,9 @@ export function encodeOutputSide(
 /**
  * Resolves a 1-based page-range expression (e.g. `"10-20, 25"`) against `totalPages` into
  * the ordered list of selected source page numbers. Falls back to `1..totalPages` on empty or
- * invalid input (matching engine parsing in `crates/quire-core/src/impose/plan.rs`).
+ * invalid input.
  */
+// mirrors crates/quire-core/src/impose/plan.rs (parse_page_range)
 export function resolveSelectedPages(
   pageRange: string | null | undefined,
   totalPages: number,

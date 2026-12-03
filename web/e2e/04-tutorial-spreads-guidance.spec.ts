@@ -1011,13 +1011,14 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     // Compiling anyway surfaces bindery language, never raw MCP tool names.
     await page.getByTestId('ribbon-compile-book').click();
     await expect(page.getByTestId('toast-warn')).toContainText('Split it into physical books');
-    await expect(studio).toHaveAttribute('data-quire-last-error', /set_physical_splits/);
+    await expect(studio).toHaveAttribute('data-quire-last-error', /too large for a single compile/);
     await expect(page.locator('body')).not.toContainText('set_physical_splits');
 
     // The notice's "Details" opens Settings → Diagnostics, which keeps the raw engine text.
     await page.getByTestId('toast-action-warn').click();
     await expect(page.getByTestId('settings-diagnostics')).toBeVisible();
-    await expect(page.getByTestId('settings-problem-log')).toContainText('set_physical_splits');
+    await expect(page.getByTestId('settings-problem-log')).toContainText('too large for a single compile');
+    await expect(page.getByTestId('settings-problem-log')).not.toContainText('set_physical_splits');
 
     // Prefilling a GitHub issue with an open book must keep book counts and omit the book title.
     const context = page.context();

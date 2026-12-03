@@ -2,6 +2,7 @@ import type {
   BlockAlignPatch,
   BookDiagnostics as CoreBookDiagnostics,
   ChapterPreview as CoreChapterPreview,
+  ErrorCode,
   ImpositionPreviewQuery,
   ImpositionPreviewResult,
   ImpositionPatch,
@@ -11,6 +12,7 @@ import type {
   MemoryProfile,
   NodeKind,
   NudgeReport,
+  OversizeErrorDetails,
   PhysicalSplitSpec,
   RedoReport,
   ReplaceReport,
@@ -82,6 +84,7 @@ export type {
   NodeTypographyCount,
   NudgeAction,
   NudgeReport,
+  OversizeErrorDetails,
   PageDirection,
   PagePositioning,
   PdfSourceInfo,
@@ -229,10 +232,50 @@ export interface RuntimeCapabilities {
   lanEnabled?: boolean;
 }
 
+export class QuireError extends Error {
+  readonly code?: ErrorCode | string;
+  readonly oversize?: OversizeErrorDetails;
+
+  constructor(message: string, code?: ErrorCode | string, oversize?: OversizeErrorDetails) {
+    super(message);
+    this.name = 'QuireError';
+    this.code = code;
+    this.oversize = oversize;
+  }
+}
+
+/** Validates an untrusted wire object against `OversizeErrorDetails`. */
+export function extractOversizeErrorDetails(value: unknown): OversizeErrorDetails | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const v = value as Record<string, unknown>;
+  if (
+    typeof v.volume_id === 'number' &&
+    Number.isFinite(v.volume_id) &&
+    typeof v.words === 'number' &&
+    Number.isFinite(v.words) &&
+    typeof v.estimated_pages === 'number' &&
+    Number.isFinite(v.estimated_pages) &&
+    typeof v.max_words === 'number' &&
+    Number.isFinite(v.max_words) &&
+    typeof v.max_pages === 'number' &&
+    Number.isFinite(v.max_pages)
+  ) {
+    return {
+      volume_id: v.volume_id,
+      words: v.words,
+      estimated_pages: v.estimated_pages,
+      max_words: v.max_words,
+      max_pages: v.max_pages,
+    };
+  }
+  return undefined;
+}
+
 export interface RuntimeInfo {
   mode: RuntimeMode;
   version: string;
   capabilities: RuntimeCapabilities;
+  authRequired?: boolean;
   localMcpUrl?: string;
   lanMcpUrl?: string | null;
   customThemeCssPresent?: boolean;
@@ -247,6 +290,7 @@ export interface AssetBinary {
 export interface QuireClient {
   readonly info: RuntimeInfo;
   init(): Promise<RuntimeInfo>;
+  closeProject(): Promise<void>;
   dispose(): Promise<void>;
 
   importEpub(filename: string, bytes: Uint8Array): Promise<StructureReport>;
@@ -298,6 +342,7 @@ export interface QuireClient {
     filename: string,
     bytes: Uint8Array,
     mime?: string,
+    volumeId?: number,
   ): Promise<ImageDiagnostic>;
   exportBookAssetsZip(): Promise<Uint8Array>;
   getAssetBytes(assetId: string, category?: 'initials' | 'ornaments' | 'pages'): Promise<AssetBinary>;

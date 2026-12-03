@@ -6,6 +6,7 @@ import type {
   PageArtworkFraming,
 } from '@/client/types';
 
+// mirrors crates/quire-core/src/model/layout.rs (PageArtworkFraming::default)
 export const DEFAULT_PAGE_FRAMING: PageArtworkFraming = {
   fit: 'contain',
   rotation: 'deg0',
@@ -13,6 +14,20 @@ export const DEFAULT_PAGE_FRAMING: PageArtworkFraming = {
   offset_x: 0,
   offset_y: 0,
 };
+
+// mirrors crates/quire-core/src/images.rs (compute_framed_geometry, estimate_caption_lines, plate_frame_mm_with_caption)
+export const ARTWORK_MAX_ZOOM = 3;
+export const ARTWORK_COVER_MIN_ZOOM = 1;
+export const ARTWORK_OFFSET_MIN = -1;
+export const ARTWORK_OFFSET_MAX = 1;
+export const CAPTION_MM_PER_CHAR = 1.65;
+export const CAPTION_MIN_CPL = 8;
+export const CAPTION_FONT_PT = 8.5;
+export const CAPTION_MIN_LEADING_GAP_PT = 1.5;
+export const PLATE_MARGINS_NO_CAPTION_FILL = 0.94;
+export const PLATE_MARGINS_BASELINE_RESERVE_FRAC = 0.14;
+export const PLATE_MAX_RESERVE_FRAC = 0.55;
+export const PLATE_MIN_HEIGHT_MM = 20;
 
 const ROTATION_ORDER: readonly ImageRotation[] = ['deg0', 'deg90', 'deg180', 'deg270'];
 
@@ -105,9 +120,10 @@ export interface PreviewFramePlacement {
 }
 
 /**
- * Mirrors `quire_core::images::compute_framed_geometry` in CSS preview pixels so dialog previews
- * match Typst output 1:1.
+ * CSS-pixel geometry for placing a rotated, zoomed, and focal-positioned image so dialog
+ * previews match Typst output 1:1.
  */
+// mirrors crates/quire-core/src/images.rs (compute_framed_geometry)
 export function computePreviewPlacement(params: {
   srcW: number;
   srcH: number;
@@ -139,7 +155,7 @@ export function computePreviewPlacement(params: {
       baseW = frameH / aspect;
       baseH = frameH;
     }
-    effZoom = Math.max(1, Math.min(3, zoom));
+    effZoom = Math.max(ARTWORK_COVER_MIN_ZOOM, Math.min(ARTWORK_MAX_ZOOM, zoom));
   } else {
     if (frameW * aspect <= frameH) {
       baseW = frameW;
@@ -148,15 +164,15 @@ export function computePreviewPlacement(params: {
       baseW = frameH / aspect;
       baseH = frameH;
     }
-    effZoom = Math.max(minZoom, Math.min(3, zoom));
+    effZoom = Math.max(minZoom, Math.min(ARTWORK_MAX_ZOOM, zoom));
   }
 
   const visW = baseW * effZoom;
   const visH = baseH * effZoom;
   const preW = swapped ? visH : visW;
   const preH = swapped ? visW : visH;
-  const clampedX = Math.max(-1, Math.min(1, offsetX));
-  const clampedY = Math.max(-1, Math.min(1, offsetY));
+  const clampedX = Math.max(ARTWORK_OFFSET_MIN, Math.min(ARTWORK_OFFSET_MAX, offsetX));
+  const clampedY = Math.max(ARTWORK_OFFSET_MIN, Math.min(ARTWORK_OFFSET_MAX, offsetY));
   const panRangeX = frameW - visW;
   const panRangeY = frameH - visH;
   const dx = panRangeX * ((clampedX + 1) * 0.5);
@@ -242,13 +258,14 @@ export function rectoMarginRectPx(
 }
 
 /**
- * Mirrors `quire_core::images::estimate_caption_lines` so the live plate preview reserves the
- * same caption height as the compiled PDF.
+ * Conservative line-count estimate so the live plate preview reserves the same caption height as
+ * the compiled PDF.
  */
+// mirrors crates/quire-core/src/images.rs (estimate_caption_lines)
 export function estimateCaptionLines(caption: string, bodyWidthMm: number): number {
   const trimmed = caption.trim();
   if (!trimmed) return 0;
-  const cpl = Math.max(8, Math.floor(bodyWidthMm / 1.65));
+  const cpl = Math.max(CAPTION_MIN_CPL, Math.floor(bodyWidthMm / CAPTION_MM_PER_CHAR));
   let totalLines = 0;
   for (const rawLine of trimmed.split('\n')) {
     let lineLen = 0;
@@ -271,9 +288,8 @@ export function estimateCaptionLines(caption: string, bodyWidthMm: number): numb
   return Math.max(1, totalLines);
 }
 
-/**
- * Mirrors `quire_core::images::plate_frame_mm_with_caption` for `FullPagePlate` preview sizing.
- */
+/** Frame height in mm for `FullPagePlate` preview sizing. */
+// mirrors crates/quire-core/src/images.rs (plate_frame_mm_with_caption)
 export function plateFrameHeightMm(
   layout: Pick<
     LayoutSpec,
@@ -289,28 +305,34 @@ export function plateFrameHeightMm(
   fit: PageArtworkFit,
   caption: string | null | undefined,
 ): number {
-  const bodyW = Math.max(20, layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm);
-  const bodyH = Math.max(20, layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm);
+  const bodyW = Math.max(
+    PLATE_MIN_HEIGHT_MM,
+    layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm,
+  );
+  const bodyH = Math.max(
+    PLATE_MIN_HEIGHT_MM,
+    layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm,
+  );
   const text = (caption ?? '').trim();
   if (!text) {
-    return fit === 'margins' ? bodyH * 0.94 : layout.trim_height_mm;
+    return fit === 'margins' ? bodyH * PLATE_MARGINS_NO_CAPTION_FILL : layout.trim_height_mm;
   }
   const lines = estimateCaptionLines(text, bodyW);
-  const leadingGapPt = Math.max(1.5, layout.leading_pt - layout.font_size_pt);
-  const linePitchMm = ((8.5 + leadingGapPt) * 25.4) / 72;
+  const leadingGapPt = Math.max(CAPTION_MIN_LEADING_GAP_PT, layout.leading_pt - layout.font_size_pt);
+  const linePitchMm = ((CAPTION_FONT_PT + leadingGapPt) * 25.4) / 72;
   const textH = lines * linePitchMm;
   if (fit === 'margins') {
-    const baselineReserve = bodyH * 0.14;
+    const baselineReserve = bodyH * PLATE_MARGINS_BASELINE_RESERVE_FRAC;
     const needed = textH + 2.5 + 3.0;
-    const maxReserve = bodyH * 0.55;
+    const maxReserve = bodyH * PLATE_MAX_RESERVE_FRAC;
     const reserve = Math.min(maxReserve, Math.max(baselineReserve, needed));
-    return Math.max(20, bodyH - reserve);
+    return Math.max(PLATE_MIN_HEIGHT_MM, bodyH - reserve);
   }
   const baselineReserve = Math.max(24, layout.margin_bottom_mm + 14);
   const needed = layout.margin_bottom_mm + 2.5 + textH + 4.0;
-  const maxReserve = layout.trim_height_mm * 0.55;
+  const maxReserve = layout.trim_height_mm * PLATE_MAX_RESERVE_FRAC;
   const reserve = Math.min(maxReserve, Math.max(baselineReserve, needed));
-  return Math.max(20, layout.trim_height_mm - reserve);
+  return Math.max(PLATE_MIN_HEIGHT_MM, layout.trim_height_mm - reserve);
 }
 
 /** The layout fields the Images dialog page mockup reads. */
@@ -328,6 +350,7 @@ export type ImagePreviewLayout = Pick<
 >;
 
 /** The active layout, or A5 defaults while no volume settings are loaded. */
+// mirrors crates/quire-core/src/model/layout.rs (LayoutSpec::default)
 export function imagePreviewLayout(
   layout: ImagePreviewLayout | null | undefined,
 ): ImagePreviewLayout {
@@ -339,8 +362,8 @@ export function imagePreviewLayout(
     margin_top_mm: layout?.margin_top_mm ?? 16,
     margin_bottom_mm: layout?.margin_bottom_mm ?? 18,
     page_direction: layout?.page_direction ?? 'ltr',
-    font_size_pt: layout?.font_size_pt ?? 10.5,
-    leading_pt: layout?.leading_pt ?? 14.5,
+    font_size_pt: layout?.font_size_pt ?? 10,
+    leading_pt: layout?.leading_pt ?? 13.5,
   };
 }
 

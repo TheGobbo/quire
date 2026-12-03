@@ -49,7 +49,7 @@ export interface RuntimeHelpers {
     action?: ToastNotice['action'],
   ) => void;
   dismissToast: (id: number) => void;
-  reportProblem: (raw: string, context: string | null, shown?: string) => void;
+  reportProblem: (errOrRaw: unknown, context: string | null, shown?: string) => void;
   syncDirtyFlag: (committedDirty?: boolean) => void;
   markUnsaved: () => void;
   markSaved: (revAtSave: number, undoDepthAtSave: number) => void;
@@ -169,13 +169,14 @@ export function createRuntimeHelpers(
     }
   };
 
-  const reportProblem = (raw: string, context: string | null, shown?: string) => {
+  const reportProblem = (errOrRaw: unknown, context: string | null, shown?: string) => {
+    const raw = errOrRaw instanceof Error ? errOrRaw.message : String(errOrRaw);
     const now = Date.now();
     if (rt.lastProblem && rt.lastProblem.raw === raw && now - rt.lastProblem.at < 2000) {
       return;
     }
     rt.lastProblem = { raw, at: now };
-    const human = humanizeError(raw, deps.i18n.t);
+    const human = humanizeError(errOrRaw, deps.i18n.t);
     const message = shown ?? human.message;
     console.warn(`[quire] ${context ?? 'operation'} failed: ${raw}`);
     set((s) => {
@@ -184,7 +185,7 @@ export function createRuntimeHelpers(
         ...s.problemLog,
       ].slice(0, MAX_PROBLEMS);
       writeStoredProblems(deps.sessionStorage, next);
-      return { lastError: raw, problemLog: next };
+      return { lastError: raw, lastOversizeError: human.oversize ?? null, problemLog: next };
     });
     pushToast(human.kind === 'oversize' ? 'warn' : 'danger', message, {
       label: deps.i18n.t('diagnostics.toastDetails'),
@@ -201,10 +202,10 @@ export function createRuntimeHelpers(
     if (!client) return null;
     const exec = async (): Promise<T | null> => {
       try {
-        set({ lastError: null });
+        set({ lastError: null, lastOversizeError: null });
         return await fn(client);
       } catch (err) {
-        reportProblem(err instanceof Error ? err.message : String(err), busy ?? null);
+        reportProblem(err, busy ?? null);
         return null;
       }
     };

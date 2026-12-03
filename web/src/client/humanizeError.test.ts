@@ -5,7 +5,7 @@ import esMessages from '@/i18n/locales/es.json';
 import frMessages from '@/i18n/locales/fr.json';
 import ptBrMessages from '@/i18n/locales/pt-BR.json';
 import { formatSmartTypographyToast } from '@/state/store/editorSlice';
-import { humanizeError, humanizeMarkupError, humanizeWarningText } from './humanizeError';
+import { humanizeError, humanizeMarkupError, humanizeWarningText, QuireError } from './humanizeError';
 
 const en = createTranslator('en', null);
 const pt = createTranslator('pt-BR', ptBrMessages);
@@ -411,6 +411,85 @@ describe('humanizeError', () => {
     expect(humanizeError('request body exceeds 262144 byte limit', en.t).message).toBe(
       'This file is too large to send. The limit is 256 KB.',
     );
+  });
+  it('classifies structured QuireError codes across all locales even when core prose changes completely', () => {
+    const oversizeErr = new QuireError(
+      'completely reworded engine message without numbers',
+      'volume_too_large',
+      {
+        volume_id: 2,
+        words: 610_000,
+        estimated_pages: 2_100,
+        max_words: 450_000,
+        max_pages: 1_500,
+      },
+    );
+    const oversizeEn = humanizeError(oversizeErr, en.t);
+    expect(oversizeEn.localized).toBe(true);
+    expect(oversizeEn.oversize).toEqual({
+      volumeId: 2,
+      words: 610_000,
+      estimatedPages: 2_100,
+      maxWords: 450_000,
+      maxPages: 1_500,
+    });
+    expect(oversizeEn.message).toContain('Book 2');
+    expect(oversizeEn.message).toContain('2,100');
+    expect(oversizeEn.message).toContain('1,500');
+    for (const { code, tr } of NON_ENGLISH) {
+      const res = humanizeError(oversizeErr, tr.t);
+      expect(res.localized).toBe(true);
+      expect(res.oversize).toEqual(oversizeEn.oversize);
+      expect(res.message, `${code} must translate volume_too_large`).not.toBe(oversizeEn.message);
+      expectCleanTranslated(code, res.message);
+    }
+
+    const codeCases: Array<{
+      code: string;
+      expected: (tr: typeof en.t) => string;
+    }> = [
+      { code: 'archive_failed', expected: (tr) => tr('errors.archiveFailed') },
+      {
+        code: 'import_failed',
+        expected: (tr) => tr('errors.importFailed', { cause: tr('errors.inspectDetails') }),
+      },
+      {
+        code: 'pdf_import_failed',
+        expected: (tr) => tr('errors.pdfImportFailed', { cause: tr('errors.inspectDetails') }),
+      },
+      { code: 'no_project', expected: (tr) => tr('errors.noProject') },
+      { code: 'unsupported_for_pdf', expected: (tr) => tr('errors.epubOnly') },
+      { code: 'nothing_to_undo', expected: (tr) => tr('errors.nothingToUndo') },
+      { code: 'nothing_to_redo', expected: (tr) => tr('errors.nothingToRedo') },
+      { code: 'empty_volume', expected: (tr) => tr('errors.emptyVolume', { id: '?' }) },
+      { code: 'volume_not_found', expected: (tr) => tr('errors.volumeNotFound', { id: '?' }) },
+      { code: 'node_not_found', expected: (tr) => tr('errors.nodeNotFound') },
+      { code: 'asset_not_found', expected: (tr) => tr('errors.assetNotFound') },
+      {
+        code: 'typeset_failed',
+        expected: (tr) => tr('errors.typesetFailed', { cause: tr('errors.inspectDetails') }),
+      },
+      {
+        code: 'impose_failed',
+        expected: (tr) => tr('errors.imposeFailed', { cause: tr('errors.inspectDetails') }),
+      },
+    ];
+
+    for (const tc of codeCases) {
+      const err = new QuireError('reworded core error prose that matches no regex', tc.code);
+      const resEn = humanizeError(err, en.t);
+      expect(resEn.localized, tc.code).toBe(true);
+      expect(resEn.raw, tc.code).toBe(err.message);
+      expect(resEn.message, tc.code).toBe(tc.expected(en.t));
+
+      for (const { code, tr } of NON_ENGLISH) {
+        const res = humanizeError(err, tr.t);
+        expect(res.localized, `${code}:${tc.code}`).toBe(true);
+        expect(res.message, `${code}:${tc.code}`).toBe(tc.expected(tr.t));
+        expect(res.message, `${code}:${tc.code}`).not.toBe(resEn.message);
+        expectCleanTranslated(code, res.message);
+      }
+    }
   });
 });
 

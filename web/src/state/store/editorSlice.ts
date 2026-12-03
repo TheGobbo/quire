@@ -1145,6 +1145,7 @@ export function createEditorSlice(
             file.name,
             bytes,
             file.type || undefined,
+            volId,
           );
           if (gen !== get().projectGen) return updated;
           const [imgs, struct, settings] = await Promise.all([

@@ -167,6 +167,7 @@ export function createProjectSlice(
     imposedOutput: null,
     chapterPreview: null,
     lastError: null,
+    lastOversizeError: null,
     activeSpreadPage: 1,
     activeSheetIndex: 0,
     textDrafts: {},
@@ -245,7 +246,7 @@ export function createProjectSlice(
       } catch (err) {
         if (get().projectGen !== nextGen) return false;
         set({ compileState: 'error' });
-        h.reportProblem(err instanceof Error ? err.message : String(err), null);
+        h.reportProblem(err, null);
         return false;
       }
       h.scheduleDraftSnapshot(report.title, report.asset_bytes);
@@ -283,7 +284,7 @@ export function createProjectSlice(
       }
     } catch (err) {
       if (get().projectGen !== nextGen) return false;
-      h.reportProblem(err instanceof Error ? err.message : String(err), null);
+      h.reportProblem(err, null);
       return false;
     }
     h.scheduleDraftSnapshot(report.title, report.asset_bytes);
@@ -607,7 +608,13 @@ export function createProjectSlice(
     },
 
     closeProject: async () => {
+      const client = get().client;
       resetWorkspaceState('idle');
+      if (client) {
+        void client.closeProject().catch(() => {
+          // Best-effort engine cleanup after UI workspace reset.
+        });
+      }
     },
 
     requestCloseProject: () => {
@@ -1211,7 +1218,7 @@ export function createProjectSlice(
             file = await deps.fetchTutorialFile();
           } catch (err) {
             h.reportProblem(
-              err instanceof Error ? err.message : String(err),
+              err,
               deps.i18n.t('busy.tutorial'),
               deps.i18n.t('tour.loadFailed'),
             );

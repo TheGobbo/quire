@@ -1424,6 +1424,7 @@
   "settings.mcpProviderJson": "JSON genérico",
   "settings.mcpCodexTomlHint": "Ou adicione a ~/.codex/config.toml:",
   "settings.mcpAntigravityHint": "Adicione a ~/.gemini/antigravity/mcp_config.json:",
+  "settings.mcpAuthTokenHint": "Este servidor exige um token de acesso. Substitua <YOUR_TOKEN> pelo valor de --token.",
   "settings.clipboardUnavailable": "Área de transferência indisponível",
   "settings.versionTitle": "Versão",
   "settings.currentVersion": "v{version}",

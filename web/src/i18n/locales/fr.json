@@ -1424,6 +1424,7 @@
   "settings.mcpProviderJson": "JSON générique",
   "settings.mcpCodexTomlHint": "Ou ajoutez à ~/.codex/config.toml :",
   "settings.mcpAntigravityHint": "Ajoutez à ~/.gemini/antigravity/mcp_config.json :",
+  "settings.mcpAuthTokenHint": "Ce serveur exige un jeton d'accès. Remplacez <YOUR_TOKEN> par la valeur de --token.",
   "settings.clipboardUnavailable": "Presse-papiers indisponible",
   "settings.versionTitle": "Version",
   "settings.currentVersion": "v{version}",

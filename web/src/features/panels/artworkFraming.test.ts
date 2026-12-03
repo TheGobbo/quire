@@ -4,12 +4,26 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   applyDragDeltaToOffsets,
+  ARTWORK_COVER_MIN_ZOOM,
+  ARTWORK_MAX_ZOOM,
+  ARTWORK_OFFSET_MAX,
+  ARTWORK_OFFSET_MIN,
+  CAPTION_FONT_PT,
+  CAPTION_MIN_CPL,
+  CAPTION_MIN_LEADING_GAP_PT,
+  CAPTION_MM_PER_CHAR,
   computePreviewPlacement,
+  DEFAULT_PAGE_FRAMING,
   estimateCaptionLines,
+  imagePreviewLayout,
+  imageTonePreview,
+  PLATE_MARGINS_BASELINE_RESERVE_FRAC,
+  PLATE_MARGINS_NO_CAPTION_FILL,
+  PLATE_MAX_RESERVE_FRAC,
+  PLATE_MIN_HEIGHT_MM,
   plateFrameHeightMm,
   rectoMarginRectPx,
   stepRotation,
-  imageTonePreview,
 } from './artworkFraming';
 
 describe('artworkFraming', () => {
@@ -184,5 +198,68 @@ describe('artworkFraming', () => {
     expect(prepare).toContain(
       'if !needs_processing || asset.mime.eq_ignore_ascii_case("image/svg+xml") {',
     );
+  });
+
+  it('keeps framing, caption, plate, and fallback layout constants aligned with quire-core', () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
+    const imagesRust = readFileSync(path.join(repoRoot, 'crates/quire-core/src/images.rs'), 'utf8');
+    const layoutRust = readFileSync(
+      path.join(repoRoot, 'crates/quire-core/src/model/layout.rs'),
+      'utf8',
+    );
+
+    const framedFn = imagesRust.slice(
+      imagesRust.indexOf('pub fn compute_framed_geometry'),
+      imagesRust.indexOf('pub fn page_artwork_frame_mm'),
+    );
+    expect(framedFn).toContain(
+      `zoom.clamp(${ARTWORK_COVER_MIN_ZOOM}.0, ${ARTWORK_MAX_ZOOM}.0)`,
+    );
+    expect(framedFn).toContain(`zoom.clamp(min_zoom, ${ARTWORK_MAX_ZOOM}.0)`);
+    expect(framedFn).toContain(
+      `offset_x.clamp(${ARTWORK_OFFSET_MIN}.0, ${ARTWORK_OFFSET_MAX}.0)`,
+    );
+    expect(framedFn).toContain(
+      `offset_y.clamp(${ARTWORK_OFFSET_MIN}.0, ${ARTWORK_OFFSET_MAX}.0)`,
+    );
+
+    const captionFn = imagesRust.slice(
+      imagesRust.indexOf('pub fn estimate_caption_lines'),
+      imagesRust.indexOf('pub fn plate_frame_mm_with_caption'),
+    );
+    expect(captionFn).toContain(`(body_w_mm / ${CAPTION_MM_PER_CHAR}).floor().max(${CAPTION_MIN_CPL}.0)`);
+    expect(captionFn).toContain(`max(${CAPTION_MIN_LEADING_GAP_PT})`);
+    expect(captionFn).toContain(`(${CAPTION_FONT_PT} + leading_gap_pt)`);
+
+    const plateFn = imagesRust.slice(
+      imagesRust.indexOf('pub fn plate_frame_mm_with_caption'),
+      imagesRust.indexOf('pub fn plate_frame_mm('),
+    );
+    expect(plateFn).toContain(`body_h * ${PLATE_MARGINS_NO_CAPTION_FILL}`);
+    expect(plateFn).toContain(`body_h * ${PLATE_MARGINS_BASELINE_RESERVE_FRAC}`);
+    expect(plateFn).toContain(`body_h * ${PLATE_MAX_RESERVE_FRAC}`);
+    expect(plateFn).toContain(`trim_height_mm * ${PLATE_MAX_RESERVE_FRAC}`);
+    expect(plateFn).toContain(`.max(${PLATE_MIN_HEIGHT_MM}.0)`);
+
+    const framingDefault = layoutRust.slice(
+      layoutRust.indexOf('impl Default for PageArtworkFraming'),
+      layoutRust.indexOf('pub struct PageArtworkFramingPatch'),
+    );
+    expect(framingDefault).toContain('fit: PageArtworkFit::Contain');
+    expect(framingDefault).toContain('rotation: ImageRotation::Deg0');
+    expect(framingDefault).toContain(`zoom: ${DEFAULT_PAGE_FRAMING.zoom}.0`);
+    expect(framingDefault).toContain(`offset_x: ${DEFAULT_PAGE_FRAMING.offset_x}.0`);
+    expect(framingDefault).toContain(`offset_y: ${DEFAULT_PAGE_FRAMING.offset_y}.0`);
+
+    const fallback = imagePreviewLayout(null);
+    const layoutDefault = layoutRust.slice(layoutRust.indexOf('impl Default for LayoutSpec'));
+    expect(layoutDefault).toContain(`trim_width_mm: ${fallback.trim_width_mm}.0`);
+    expect(layoutDefault).toContain(`trim_height_mm: ${fallback.trim_height_mm}.0`);
+    expect(layoutDefault).toContain(`margin_inner_mm: ${fallback.margin_inner_mm}.0`);
+    expect(layoutDefault).toContain(`margin_outer_mm: ${fallback.margin_outer_mm}.0`);
+    expect(layoutDefault).toContain(`margin_top_mm: ${fallback.margin_top_mm}.0`);
+    expect(layoutDefault).toContain(`margin_bottom_mm: ${fallback.margin_bottom_mm}.0`);
+    expect(layoutDefault).toContain(`font_size_pt: ${fallback.font_size_pt}.0`);
+    expect(layoutDefault).toContain(`leading_pt: ${fallback.leading_pt}`);
   });
 });

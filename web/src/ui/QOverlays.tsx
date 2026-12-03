@@ -265,6 +265,7 @@ export function QDialog({
         data-testid={testId}
         data-q-slot="dialog"
         data-q-confirm={confirm ? 'true' : undefined}
+        data-q-dirty={dirty ? 'true' : undefined}
         className={`${styles.dialogContent} ${sizeClass}`}
       >
         <div className={styles.dialogHeader}>

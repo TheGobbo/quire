@@ -43,7 +43,8 @@ type Patch = (patch: ImpositionPatch) => void;
 
 type SigPresetId = 'standard' | 'booklet' | 'perfect' | 'custom';
 
-const DEFAULT_SEWING = {
+// mirrors crates/quire-core/src/model/imposition.rs (SewingMarksSpec::default)
+export const DEFAULT_SEWING = {
   mode: 'none' as SewingMarksMode,
   stations: 5,
   margin_mm: 15,
@@ -796,7 +797,8 @@ function ImposeOptionsBody({
  * default paper caliper). Only the values this dialog shows: sheet size, format and
  * fold/trim/collation marks live on the Impose ribbon and keep their values.
  */
-const IMPOSE_DIALOG_DEFAULTS: ImpositionPatch = {
+// mirrors crates/quire-core/src/model/imposition.rs (ImpositionSpec::default)
+export const IMPOSE_DIALOG_DEFAULTS: ImpositionPatch = {
   sheets_per_signature: 4,
   custom_signatures: null,
   page_range: null,

@@ -49,6 +49,8 @@ function writeStoredAuthToken(token: string | null): void {
   }
 }
 
+const PROBE_TIMEOUTS_MS = [1200, 2000] as const;
+
 /**
  * Automatically selects Local Native HTTP mode when served by `quire serve` (detected via
  * `GET /api/info`), prompts for a Bearer token instead of silently falling back when the
@@ -64,62 +66,70 @@ export async function createQuireClient(
   const token = explicitToken?.trim() || readStoredAuthToken();
 
   if (forcedMode !== 'wasm') {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 1200);
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
     let confirmedLocalNative = false;
-    try {
-      const headers: Record<string, string> = { Accept: 'application/json' };
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-      const resp = await fetch('/api/info', {
-        signal: controller.signal,
-        headers,
-      });
-      const ct = resp.headers.get('Content-Type') ?? '';
-      if (resp.status === 401 && ct.includes('application/json')) {
-        const data = (await resp.json().catch(() => null)) as ProbeInfo | null;
-        if (data?.name === 'quire' && data.mode === 'local_native' && data.auth_required) {
-          if (token) {
-            writeStoredAuthToken(null);
+    for (let attempt = 0; attempt < PROBE_TIMEOUTS_MS.length; attempt += 1) {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), PROBE_TIMEOUTS_MS[attempt]);
+      try {
+        const resp = await fetch('/api/info', {
+          signal: controller.signal,
+          headers,
+        });
+        const ct = resp.headers.get('Content-Type') ?? '';
+        if (resp.status === 401 && ct.includes('application/json')) {
+          const data = (await resp.json().catch(() => null)) as ProbeInfo | null;
+          if (data?.name === 'quire' && data.mode === 'local_native' && data.auth_required) {
+            if (token) {
+              writeStoredAuthToken(null);
+            }
+            throw new NativeAuthRequiredError(Boolean(token));
           }
-          throw new NativeAuthRequiredError(Boolean(token));
         }
-      }
-      if (resp.ok && ct.includes('application/json')) {
-        const data = (await resp.json()) as ProbeInfo;
-        if (data.name === 'quire' && data.mode === 'local_native') {
-          confirmedLocalNative = true;
-          onModeDetected?.('local_native');
-          if (explicitToken && explicitToken.trim()) {
-            writeStoredAuthToken(explicitToken);
+        if (resp.ok && ct.includes('application/json')) {
+          const data = (await resp.json()) as ProbeInfo;
+          if (data.name === 'quire' && data.mode === 'local_native') {
+            confirmedLocalNative = true;
+            onModeDetected?.('local_native');
+            if (explicitToken && explicitToken.trim()) {
+              writeStoredAuthToken(explicitToken);
+            }
+            const client = new LocalHttpQuireClient(
+              '',
+              {
+                mode: data.mode,
+                version: data.version ?? APP_VERSION,
+                auth_required: data.auth_required,
+                can_shutdown: data.can_shutdown,
+                can_override_compile_limit: data.can_override_compile_limit,
+                lan_enabled: data.lan_enabled,
+                custom_theme_css_present: data.custom_theme_css_present,
+                custom_theme_css_path: data.custom_theme_css_path,
+                local_mcp_url: data.local_mcp_url,
+                lan_mcp_url: data.lan_mcp_url,
+              },
+              token,
+            );
+            await client.init();
+            return client;
           }
-          const client = new LocalHttpQuireClient(
-            '',
-            {
-              mode: data.mode,
-              version: data.version ?? APP_VERSION,
-              can_shutdown: data.can_shutdown,
-              can_override_compile_limit: data.can_override_compile_limit,
-              lan_enabled: data.lan_enabled,
-              custom_theme_css_present: data.custom_theme_css_present,
-              custom_theme_css_path: data.custom_theme_css_path,
-              local_mcp_url: data.local_mcp_url,
-              lan_mcp_url: data.lan_mcp_url,
-            },
-            token,
-          );
-          await client.init();
-          return client;
+          break;
         }
+        // Only retry transient 5xx responses; a clean 404 or HTML fallback means static hosting.
+        if (resp.status < 500) {
+          break;
+        }
+      } catch (err) {
+        if (err instanceof NativeAuthRequiredError || confirmedLocalNative) {
+          throw err;
+        }
+        // Retry once on transient timeout or network hiccup before falling back to Browser WASM.
+      } finally {
+        window.clearTimeout(timer);
       }
-    } catch (err) {
-      if (err instanceof NativeAuthRequiredError || confirmedLocalNative) {
-        throw err;
-      }
-      // Not served by Local Native binary; proceed with Browser WASM mode.
-    } finally {
-      window.clearTimeout(timer);
     }
   }
 

@@ -259,6 +259,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
       'upscaled.png',
       new Uint8Array([137, 80, 78, 71]),
       'image/png',
+      1,
     );
     expect(store.getState().assetVersion).toBe(verBefore + 1);
     expect(store.getState().images[0].severity).toBe('ok');

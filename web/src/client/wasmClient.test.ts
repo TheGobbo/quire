@@ -8,6 +8,7 @@ const browserAssetMocks = vi.hoisted(() => ({
 
 vi.mock('./browserAssetStore', () => browserAssetMocks);
 
+import { QuireError } from './types';
 import { WasmWorkerQuireClient } from './wasmClient';
 
 interface PostedMessage {
@@ -180,6 +181,88 @@ describe('WasmWorkerQuireClient', () => {
       const second = await client.registerUserFont('mystery.ttf', new Uint8Array([9, 8]), true);
       expect(rebuildCalls).toEqual([[{ id: 'mystery.ttf', bytes: [9, 8] }]]);
       expect(second.families).toEqual(['Family B', 'Liberation Serif']);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reconstructs QuireError with code and oversize details, routes closeProject, and forwards volumeId on replaceBookAsset', async () => {
+    const sentMessages: PostedMessage[] = [];
+
+    class FakeWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: ErrorEvent) => void) | null = null;
+      constructor(_url: string | URL, _opts?: WorkerOptions) {}
+      postMessage(data: PostedMessage) {
+        sentMessages.push(data);
+        if (data.method === 'init') {
+          this.onmessage?.({
+            data: { id: data.id, ok: true, result: { version: '2026.11.25' } },
+          } as MessageEvent);
+        } else if (data.method === 'compileBook') {
+          this.onmessage?.({
+            data: {
+              id: data.id,
+              ok: false,
+              error: 'reworded wasm oversize message',
+              errorCode: 'volume_too_large',
+              errorOversize: {
+                volume_id: 3,
+                words: 510_000,
+                estimated_pages: 1_750,
+                max_words: 450_000,
+                max_pages: 1_500,
+              },
+            },
+          } as MessageEvent);
+        } else if (data.method === 'replaceBookAsset') {
+          this.onmessage?.({
+            data: { id: data.id, ok: true, result: { asset_id: 'fig-1' } },
+          } as MessageEvent);
+        } else if (data.method === 'closeProject') {
+          this.onmessage?.({
+            data: { id: data.id, ok: true, result: null },
+          } as MessageEvent);
+        }
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', FakeWorker);
+    try {
+      const client = new WasmWorkerQuireClient();
+      // Calling closeProject before worker initialization is a safe no-op.
+      await client.closeProject();
+      expect(sentMessages).toHaveLength(0);
+
+      await client.init();
+
+      let caught: unknown;
+      try {
+        await client.compileBook(3);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(QuireError);
+      expect((caught as QuireError).code).toBe('volume_too_large');
+      expect((caught as QuireError).oversize).toEqual({
+        volume_id: 3,
+        words: 510_000,
+        estimated_pages: 1_750,
+        max_words: 450_000,
+        max_pages: 1_500,
+      });
+
+      await client.replaceBookAsset('fig-1', 'fig.png', new Uint8Array([1, 2, 3]), 'image/png', 2);
+      const replaceCall = sentMessages.find((m) => m.method === 'replaceBookAsset');
+      expect(replaceCall?.args[0]).toBe('fig-1');
+      expect(replaceCall?.args[1]).toBe('image/png');
+      expect(replaceCall?.args[3]).toBe(2);
+
+      await client.closeProject();
+      expect(sentMessages.some((m) => m.method === 'closeProject')).toBe(true);
 
       await client.dispose();
     } finally {

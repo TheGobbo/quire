@@ -8,6 +8,7 @@ import type {
   TextDirection,
   TocConfig,
   TocStyle,
+  TypographyPatch,
 } from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
 import styles from './OptionsDialog.module.css';
@@ -20,6 +21,30 @@ import {
   type BookPreviewTab,
   hasBookContainers,
 } from './BookOptionsPreview';
+
+// mirrors crates/quire-core/src/model/layout.rs (LayoutSpec::default, TocConfig::default)
+export const BOOK_OPTIONS_DEFAULTS = {
+  chapter_start: 'recto',
+  chapter_heading_style: 'centered',
+  page_direction: 'ltr',
+  text_direction: 'ltr',
+  page_number_position: 'bottom_center',
+  scene_break_glyph: '* * *',
+  scene_break_asset: null,
+  scene_break_height_mm: 10,
+  chapter_top_space_mm: 14,
+  chapter_break_space_mm: 12,
+  drop_cap: { mode: 'none' },
+  running_headers: true,
+  include_title_page: true,
+  include_end_page: false,
+  toc: {
+    enabled: false,
+    title: 'Contents',
+    style: 'classic',
+    depth: 1,
+  },
+} satisfies TypographyPatch & { toc: TocConfig };
 
 /** Book Options: spacious 2-column studio with large live Spread + TOC preview. */
 export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) {
@@ -75,25 +100,10 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
             testId="book-options-reset"
             onClick={() =>
               void updateTypography({
-                chapter_start: 'recto',
-                chapter_heading_style: 'centered',
-                page_direction: 'ltr',
-                text_direction: 'ltr',
-                page_number_position: 'bottom_center',
-                scene_break_glyph: '* * *',
-                scene_break_asset: null,
-                scene_break_height_mm: 10,
-                chapter_top_space_mm: 14,
-                chapter_break_space_mm: 12,
-                drop_cap: { mode: 'none' },
-                running_headers: true,
-                include_title_page: true,
-                include_end_page: false,
+                ...BOOK_OPTIONS_DEFAULTS,
                 toc: {
-                  enabled: false,
-                  title: 'Contents',
-                  style: 'classic',
-                  depth: bookHasGroups ? 2 : 1,
+                  ...BOOK_OPTIONS_DEFAULTS.toc,
+                  depth: bookHasGroups ? 2 : BOOK_OPTIONS_DEFAULTS.toc.depth,
                 },
               })
             }

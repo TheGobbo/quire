@@ -24,19 +24,21 @@ export function useOversizeInfo(): OversizeInfo | null {
     structure,
     activeVolumeId,
     lastError,
+    lastOversizeError,
     memoryProfile,
     maxCompilePagesOverride,
   } = useStudioShallow((s) => ({
     structure: s.structure,
     activeVolumeId: s.activeVolumeId,
     lastError: s.lastError,
+    lastOversizeError: s.lastOversizeError,
     memoryProfile: s.memoryProfile,
     maxCompilePagesOverride: s.maxCompilePagesOverride,
   }));
   if (structure?.source_kind === 'pdf') return null;
   if (maxCompilePagesOverride === 0) return null;
   const vol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
-  const fromError = lastError ? parseOversizeError(lastError) : null;
+  const fromError = lastOversizeError ?? (lastError ? parseOversizeError(lastError) : null);
   const errorForVol = fromError && fromError.volumeId === activeVolumeId ? fromError : null;
   const limits = MEMORY_PROFILE_LIMITS[memoryProfile];
   // Match `QuireSession::compile_limits` (`n.max(base_pages)`): an override can raise, not lower, the floor.

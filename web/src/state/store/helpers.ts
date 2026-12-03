@@ -23,7 +23,8 @@ export const TUTORIAL_BOOK_COVER_URL = '/samples/little-gingerbread-man-cover.jp
 export const TUTORIAL_STEP_COUNT = 10;
 /** Problems kept in the in-memory Diagnostics log. */
 export const MAX_PROBLEMS = 50;
-/** Mirrors the engine's MAX_UNDO_DEPTH so locally tracked undo depth never overshoots it. */
+/** Local undo depth ceiling so locally tracked undo depth never overshoots the engine. */
+// mirrors crates/quire-core/src/session/mod.rs (MAX_UNDO_DEPTH)
 export const ENGINE_MAX_UNDO_DEPTH = 30;
 
 const RIBBON_COLLAPSED_KEY = 'quire.ribbonCollapsed';

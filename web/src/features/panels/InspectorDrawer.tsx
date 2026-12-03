@@ -48,6 +48,7 @@ export function InspectorDrawer() {
     setInspectorOpen,
     inspectorTab,
     setInspectorTab,
+    projectGen,
     structure,
     capabilities,
     isPdfProject,
@@ -75,6 +76,7 @@ export function InspectorDrawer() {
     setInspectorOpen: s.setInspectorOpen,
     inspectorTab: s.inspectorTab,
     setInspectorTab: s.setInspectorTab,
+    projectGen: s.projectGen,
     structure: s.structure,
     capabilities: s.capabilities,
     isPdfProject: s.isPdfProject,
@@ -141,7 +143,7 @@ export function InspectorDrawer() {
     [chapterEntries],
   );
 
-  const projectKey = `${structure?.title ?? ''}:${activeVolumeId}:${structure?.total_nodes ?? 0}`;
+  const projectKey = `${projectGen}:${activeVolumeId}`;
   const activePickedNodeId =
     pickedOverride &&
     pickedOverride.forSelected === selectedNodeId &&

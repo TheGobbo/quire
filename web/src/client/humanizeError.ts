@@ -1,5 +1,7 @@
-import type { MemoryProfile } from '@/client/types';
+import { QuireError, type MemoryProfile } from '@/client/types';
 import { defaultTranslator, type Translate } from '@/i18n';
+
+export { QuireError };
 
 /** Parsed numbers from the engine's single-volume size guard (`SessionError::VolumeTooLarge`). */
 export interface OversizeDetails {
@@ -22,6 +24,7 @@ export interface HumanError {
   oversize?: OversizeDetails;
 }
 
+// mirrors crates/quire-core/src/typeset/mod.rs (MAX_COMPILE_WORDS, MAX_COMPILE_EST_PAGES, MemoryProfile)
 export const MEMORY_PROFILE_LIMITS: Record<
   MemoryProfile,
   { maxWords: number; maxPages: number; previewPages: number; maxCanvasDpr: number }
@@ -203,11 +206,130 @@ function importCause(raw: string, t: Translate): string {
   return t('errors.inspectDetails');
 }
 
+function extractVolumeIdFromText(raw: string): string {
+  const m = /(?:physical\s+)?volume\s+(\d+)/i.exec(raw) ?? /\b(\d+)\b/.exec(raw);
+  return m ? m[1] : '?';
+}
+
+function classifyByQuireCode(
+  err: QuireError,
+  raw: string,
+  t: Translate,
+  generic: (message: string, localized?: boolean) => HumanError,
+): HumanError | null {
+  switch (err.code) {
+    case 'volume_too_large': {
+      const oversize: OversizeDetails | null = err.oversize
+        ? {
+            volumeId: err.oversize.volume_id,
+            words: err.oversize.words,
+            estimatedPages: err.oversize.estimated_pages,
+            maxWords: err.oversize.max_words,
+            maxPages: err.oversize.max_pages,
+          }
+        : parseOversizeError(raw);
+      if (oversize) {
+        return {
+          kind: 'oversize',
+          raw,
+          localized: true,
+          oversize,
+          message: t('errors.oversize', {
+            id: oversize.volumeId,
+            pages: oversize.estimatedPages.toLocaleString(),
+            maxPages: oversize.maxPages.toLocaleString(),
+          }),
+        };
+      }
+      return null;
+    }
+    case 'no_project':
+      return generic(t('errors.noProject'));
+    case 'volume_not_found':
+      return generic(t('errors.volumeNotFound', { id: extractVolumeIdFromText(raw) }));
+    case 'node_not_found':
+      return generic(t('errors.nodeNotFound'));
+    case 'asset_not_found':
+      return generic(t('errors.assetNotFound'));
+    case 'empty_volume':
+      return generic(t('errors.emptyVolume', { id: extractVolumeIdFromText(raw) }));
+    case 'nothing_to_undo':
+      return generic(t('errors.nothingToUndo'));
+    case 'nothing_to_redo':
+      return generic(t('errors.nothingToRedo'));
+    case 'unsupported_for_pdf':
+      return generic(t('errors.epubOnly'));
+    case 'archive_failed': {
+      const cause = archiveCause(raw, t);
+      return generic(
+        cause ? t('errors.archiveFailedWithCause', { cause }) : t('errors.archiveFailed'),
+      );
+    }
+    case 'pdf_import_failed': {
+      if (/encrypted or password-protected/i.test(raw)) return generic(t('errors.pdfEncrypted'));
+      if (/source PDF contains no pages/i.test(raw)) return generic(t('errors.pdfEmpty'));
+      if (/exceeds|size limit|too large|maximum.*pages/i.test(raw)) {
+        return generic(t('errors.pdfImportFailed', { cause: t('errors.pdfCauseTooLarge') }));
+      }
+      if (
+        /not a valid PDF document|failed to parse source PDF|invalid PDF structure|missing PDF catalog|MediaBox|corrupt|parse/i.test(
+          raw,
+        )
+      ) {
+        return generic(t('errors.pdfInvalid'));
+      }
+      return generic(t('errors.pdfImportFailed', { cause: t('errors.inspectDetails') }));
+    }
+    case 'import_failed': {
+      if (/named \.quire|cannot be imported as a source book/i.test(raw)) {
+        return generic(t('errors.quireAsSource'));
+      }
+      if (/unsupported source format/i.test(raw)) return generic(t('errors.unsupportedFormat'));
+      if (/empty upload body|0 bytes/i.test(raw)) return generic(t('errors.emptyFile'));
+      return generic(t('errors.importFailed', { cause: importCause(raw, t) }));
+    }
+    case 'typeset_failed': {
+      const cause = /no fonts loaded/i.test(raw)
+        ? t('errors.typesetCauseNoFonts')
+        : t('errors.inspectDetails');
+      return generic(t('errors.typesetFailed', { cause }));
+    }
+    case 'impose_failed': {
+      if (/empty|no pages/i.test(raw)) return generic(t('errors.pdfEmpty'));
+      if (/encrypted/i.test(raw)) return generic(t('errors.pdfEncrypted'));
+      const cause =
+        /invalid imposition option|page_range|custom_signatures|sheet_width|sheet_height|sheets_per_signature|creep|signature_index/i.test(
+          raw,
+        )
+          ? t('errors.imposeCauseInvalidOption')
+          : t('errors.inspectDetails');
+      return generic(t('errors.imposeFailed', { cause }));
+    }
+    default:
+      return null;
+  }
+}
+
 /**
  * Turns a raw engine or transport error into bindery-language guidance for the Studio UI.
- * The raw text stays available in `raw` for Settings → Diagnostics.
+ * Prefers structured `QuireError` codes/details over prose matching; the raw text stays available
+ * in `raw` for Settings -> Diagnostics.
  */
-export function humanizeError(raw: string, t: Translate): HumanError {
+export function humanizeError(errOrRaw: unknown, t: Translate): HumanError {
+  const raw = errOrRaw instanceof Error ? errOrRaw.message : String(errOrRaw);
+
+  const generic = (message: string, localized = true): HumanError => ({
+    kind: 'generic',
+    raw,
+    localized,
+    message,
+  });
+
+  if (errOrRaw instanceof QuireError && errOrRaw.code) {
+    const structured = classifyByQuireCode(errOrRaw, raw, t, generic);
+    if (structured) return structured;
+  }
+
   const oversize = parseOversizeError(raw);
   if (oversize) {
     return {
@@ -222,13 +344,6 @@ export function humanizeError(raw: string, t: Translate): HumanError {
       }),
     };
   }
-
-  const generic = (message: string, localized = true): HumanError => ({
-    kind: 'generic',
-    raw,
-    localized,
-    message,
-  });
 
   if (/too many concurrent connections/i.test(raw)) {
     return generic(t('errors.tooManyConnections'));

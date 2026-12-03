@@ -5,7 +5,7 @@ import {
   buildGithubIssueDiagnostics,
   type DiagnosticReportInput,
 } from '@/client/diagnosticReport';
-import type { MemoryProfile } from '@/client/types';
+import type { MemoryProfile, RuntimeInfo } from '@/client/types';
 import {
   APP_VERSION,
   buildGithubIssueUrl,
@@ -23,6 +23,88 @@ import { QBadge, QButton, QDialog, QSegmentedControl, QSelect, QSeparator, scrol
 import styles from './SettingsDialog.module.css';
 
 type McpProviderId = 'codex' | 'antigravity' | 'claude' | 'json';
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+const AUTH_TOKEN_PLACEHOLDER = '<YOUR_TOKEN>';
+
+export function isLoopbackHostname(hostname: string): boolean {
+  return LOOPBACK_HOSTS.has(hostname.trim().toLowerCase());
+}
+
+export interface McpConnectionConfig {
+  mcpUrl: string;
+  authRequired: boolean;
+  codexCmd: string;
+  codexToml: string;
+  antigravityJson: string;
+  claudeCmd: string;
+  mcpJsonSnippet: string;
+}
+
+export function buildMcpConnectionConfig(
+  runtime: Pick<RuntimeInfo, 'localMcpUrl' | 'lanMcpUrl' | 'authRequired'> | null | undefined,
+  hostname: string,
+): McpConnectionConfig {
+  const useLanUrl = Boolean(runtime?.lanMcpUrl) && !isLoopbackHostname(hostname);
+  const mcpUrl =
+    (useLanUrl ? runtime?.lanMcpUrl : runtime?.localMcpUrl) ?? 'http://127.0.0.1:7420/mcp';
+  const authRequired = Boolean(runtime?.authRequired);
+  const authHeaderValue = `Bearer ${AUTH_TOKEN_PLACEHOLDER}`;
+
+  const codexCmd = `codex mcp add quire --url ${mcpUrl}`;
+  const codexToml = authRequired
+    ? `[mcp_servers.quire]\nurl = "${mcpUrl}"\nhttp_headers = { Authorization = "${authHeaderValue}" }`
+    : `[mcp_servers.quire]\nurl = "${mcpUrl}"`;
+  const antigravityJson = JSON.stringify(
+    {
+      mcpServers: {
+        quire: authRequired
+          ? {
+              serverUrl: mcpUrl,
+              headers: {
+                Authorization: authHeaderValue,
+              },
+            }
+          : {
+              serverUrl: mcpUrl,
+            },
+      },
+    },
+    null,
+    2,
+  );
+  const claudeCmd = authRequired
+    ? `claude mcp add --transport http --header "Authorization: ${authHeaderValue}" quire ${mcpUrl}`
+    : `claude mcp add --transport http quire ${mcpUrl}`;
+  const mcpJsonSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        quire: authRequired
+          ? {
+              url: mcpUrl,
+              headers: {
+                Authorization: authHeaderValue,
+              },
+            }
+          : {
+              url: mcpUrl,
+            },
+      },
+    },
+    null,
+    2,
+  );
+
+  return {
+    mcpUrl,
+    authRequired,
+    codexCmd,
+    codexToml,
+    antigravityJson,
+    claudeCmd,
+    mcpJsonSnippet,
+  };
+}
 
 const STARTER_THEME_CSS = `/* Quire Custom Theme Starter
  * Override Studio design tokens for light (:root) or dark (:root[data-theme='dark']).
@@ -140,31 +222,17 @@ export function SettingsDialog() {
   const effectiveCompileLimit = compileLimitLocked ? null : maxCompilePagesOverride;
   const currentVersion = runtime?.version ?? APP_VERSION;
   const customHex = customAccentHex(accent);
-  const mcpUrl = runtime?.localMcpUrl ?? 'http://127.0.0.1:7420/mcp';
-  const codexCmd = `codex mcp add quire --url ${mcpUrl}`;
-  const codexToml = `[mcp_servers.quire]\nurl = "${mcpUrl}"`;
-  const antigravityJson = JSON.stringify(
-    {
-      mcpServers: {
-        quire: {
-          serverUrl: mcpUrl,
-        },
-      },
-    },
-    null,
-    2,
-  );
-  const claudeCmd = `claude mcp add --transport http quire ${mcpUrl}`;
-  const mcpJsonSnippet = JSON.stringify(
-    {
-      mcpServers: {
-        quire: {
-          url: mcpUrl,
-        },
-      },
-    },
-    null,
-    2,
+  const {
+    mcpUrl,
+    authRequired: mcpAuthRequired,
+    codexCmd,
+    codexToml,
+    antigravityJson,
+    claudeCmd,
+    mcpJsonSnippet,
+  } = buildMcpConnectionConfig(
+    runtime,
+    typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1',
   );
 
   const handleDownloadThemeTemplate = () => {
@@ -639,7 +707,9 @@ export function SettingsDialog() {
                     onClick={() => {
                       const snippet =
                         mcpProvider === 'codex'
-                          ? codexCmd
+                          ? mcpAuthRequired
+                            ? codexToml
+                            : codexCmd
                           : mcpProvider === 'antigravity'
                             ? antigravityJson
                             : mcpProvider === 'claude'
@@ -649,7 +719,9 @@ export function SettingsDialog() {
                     }}
                   >
                     {mcpProvider === 'codex'
-                      ? t('settings.copyCodexCli')
+                      ? mcpAuthRequired
+                        ? t('settings.copyConfig')
+                        : t('settings.copyCodexCli')
                       : mcpProvider === 'claude'
                         ? t('settings.copyClaudeCmd')
                         : t('settings.copyConfig')}
@@ -707,6 +779,12 @@ export function SettingsDialog() {
                 <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
                   {mcpJsonSnippet}
                 </pre>
+              )}
+
+              {mcpAuthRequired && (
+                <span className={studioStyles.optHint} data-testid="settings-mcp-auth-hint">
+                  {t('settings.mcpAuthTokenHint')}
+                </span>
               )}
             </section>
           </>

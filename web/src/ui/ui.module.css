@@ -1685,6 +1685,18 @@
   }
 }
 
+/* Keep notices off desktop modal footers and top-right dismiss buttons while a centered dialog is
+   open. Compact/mobile dialogs pin their watched preview directly under the header, so they keep
+   the raised bottom-start position above the footer instead. */
+@media (min-width: 901px) and (min-height: 501px) {
+  :global(body:has([data-q-slot="dialog"])) .toastStack {
+    inset-block-start: calc(var(--q-tour-dock-top, 0px) + 8px);
+    inset-block-end: auto;
+    inset-inline-start: 12px;
+    max-width: min(320px, calc(100vw - 88px));
+  }
+}
+
 .toastStack::backdrop {
   display: none;
 }

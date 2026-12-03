@@ -1,5 +1,6 @@
 import type { ProblemEntry } from '@/client/diagnosticReport';
 import type { StoredDraft, StoredDraftMeta } from '@/client/draftStore';
+import type { OversizeDetails } from '@/client/humanizeError';
 import type {
   BookDiagnostics,
   BookshelfEntry,
@@ -164,6 +165,7 @@ export interface StudioState {
 
   compileState: CompileState;
   lastError: string | null;
+  lastOversizeError: OversizeDetails | null;
   lastToast: string | null;
   dryRunSummary: string | null;
   diagnostics: BookDiagnostics | null;

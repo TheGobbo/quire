@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { makeTestVolumeSettings } from '@/state/store/testFixtures';
 import { isSessionExpiredError, LocalHttpQuireClient } from './httpClient';
+import { QuireError } from './types';
 
 function jsonResponse(
   body: unknown,
@@ -275,6 +276,215 @@ describe('LocalHttpQuireClient', () => {
       // Project-scoped tool fires onSessionLost and rejects.
       await expect(client.inspectStructure()).rejects.toThrow(/session expired/i);
       expect(onSessionLost).toHaveBeenCalledTimes(1);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('throws structured QuireError from MCP _meta.quire_error and JSON-RPC error.data.quire_error', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      const req = JSON.parse(String(init?.body ?? '{}')) as {
+        id: number;
+        method: string;
+        params?: { name?: string };
+      };
+      if (req.method === 'initialize') {
+        return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+          'Mcp-Session-Id': 'sid-err',
+        });
+      }
+      if (req.params?.name === 'compile_book') {
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            isError: true,
+            content: [{ type: 'text', text: 'reworded oversize failure' }],
+            _meta: {
+              quire_error: {
+                code: 'volume_too_large',
+                message: 'reworded oversize failure',
+                oversize: {
+                  volume_id: 1,
+                  words: 520_000,
+                  estimated_pages: 1_800,
+                  max_words: 450_000,
+                  max_pages: 1_500,
+                },
+              },
+            },
+          },
+        });
+      }
+      return jsonResponse({
+        jsonrpc: '2.0',
+        id: req.id,
+        error: {
+          code: -32000,
+          message: 'reworded missing project',
+          data: {
+            quire_error: {
+              code: 'no_project',
+              message: 'reworded missing project',
+            },
+          },
+        },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      await client.init();
+
+      let caughtCompile: unknown;
+      try {
+        await client.compileBook(1);
+      } catch (err) {
+        caughtCompile = err;
+      }
+      expect(caughtCompile).toBeInstanceOf(QuireError);
+      expect((caughtCompile as QuireError).code).toBe('volume_too_large');
+      expect((caughtCompile as QuireError).oversize).toEqual({
+        volume_id: 1,
+        words: 520_000,
+        estimated_pages: 1_800,
+        max_words: 450_000,
+        max_pages: 1_500,
+      });
+
+      let caughtInspect: unknown;
+      try {
+        await client.inspectStructure();
+      } catch (err) {
+        caughtInspect = err;
+      }
+      expect(caughtInspect).toBeInstanceOf(QuireError);
+      expect((caughtInspect as QuireError).code).toBe('no_project');
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('guards sessionId against non-initialize overwrites, closes projects via POST /api/close, forwards volume_id on replaceBookAsset, and extracts JSON shutdown errors', async () => {
+    const seenSessions: string[] = [];
+    const seenToolCalls: Array<{ name: string; arguments: Record<string, unknown> }> = [];
+    let closeCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/mcp')) {
+        const req = JSON.parse(String(init?.body ?? '{}')) as {
+          id: number;
+          method: string;
+          params?: { name?: string; arguments?: Record<string, unknown> };
+        };
+        if (req.method === 'initialize') {
+          return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+            'Mcp-Session-Id': 'sid-original',
+          });
+        }
+        seenSessions.push(headers.get('Mcp-Session-Id') ?? '');
+        if (req.params?.name) {
+          seenToolCalls.push({
+            name: req.params.name,
+            arguments: req.params.arguments ?? {},
+          });
+        }
+        // Return a different header on a non-initialize call; the client must ignore it.
+        const payload =
+          req.params?.name === 'replace_book_asset'
+            ? {
+                asset_id: 'fig-1',
+                mime: 'image/png',
+                width_px: 1200,
+                height_px: 900,
+                placement: 'inline',
+                width_percent: 85,
+                cap_to_natural_size: true,
+                grayscale: false,
+                contrast: 1,
+                brightness: 0,
+                rotation: 'deg0',
+                alignment: 'center',
+                plate_fit: 'margins',
+                zoom: 1,
+                offset_x: 0,
+                offset_y: 0,
+                effective_dpi: 300,
+                severity: 'ok',
+                used_in_node_ids: [1],
+                message: 'ok',
+              }
+            : { title: 'Test' };
+        return jsonResponse(
+          {
+            jsonrpc: '2.0',
+            id: req.id,
+            result: { content: [{ type: 'text', text: JSON.stringify(payload) }] },
+          },
+          200,
+          { 'Mcp-Session-Id': 'sid-rogue' },
+        );
+      }
+      if (url.includes('/api/upload')) {
+        return jsonResponse({ upload_id: 'up-img' });
+      }
+      if (url.endsWith('/api/close')) {
+        closeCalls += 1;
+        seenSessions.push(headers.get('Mcp-Session-Id') ?? '');
+        return closeCalls === 1
+          ? jsonResponse({ closed: true })
+          : new Response('Unknown or expired Mcp-Session-Id', { status: 404 });
+      }
+      if (url.endsWith('/api/shutdown')) {
+        return jsonResponse({ error: 'Shutdown is only allowed from localhost' }, 403);
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = new LocalHttpQuireClient('http://127.0.0.1:7420', {
+        mode: 'local_native',
+        version: '2026.11.25',
+        auth_required: true,
+        local_mcp_url: 'http://127.0.0.1:7420/mcp',
+      });
+      expect(client.info.authRequired).toBe(true);
+      await client.init();
+
+      await client.inspectStructure();
+      await client.replaceBookAsset('fig-1', 'fig.png', new Uint8Array([1, 2]), 'image/png', 2);
+      await client.closeProject();
+      // Second closeProject tolerates 404 from an already-expired session.
+      await client.closeProject();
+
+      expect(seenSessions).toEqual(['sid-original', 'sid-original', 'sid-original', 'sid-original']);
+      expect(seenToolCalls[1]).toEqual({
+        name: 'replace_book_asset',
+        arguments: {
+          asset_id: 'fig-1',
+          upload_id: 'up-img',
+          filename: 'fig.png',
+          mime: 'image/png',
+          volume_id: 2,
+        },
+      });
+      expect(closeCalls).toBe(2);
+
+      await expect(client.shutdownServer()).rejects.toThrow(
+        'Shutdown is only allowed from localhost',
+      );
 
       await client.dispose();
     } finally {

@@ -4,38 +4,41 @@ import {
   loadBrowserAssets,
   saveBrowserAsset,
 } from './browserAssetStore';
-import type {
-  AssetBinary,
-  BookDiagnostics,
-  BootProgress,
-  ChapterPreview,
-  ChapterView,
-  EditBlockResult,
-  FontRegisterResult,
-  ImageDiagnostic,
-  ImageSpecPatch,
-  ImposedOutput,
-  ImpositionPatch,
-  ImpositionPreviewQuery,
-  ImpositionPreviewResult,
-  ImpositionSpec,
-  LocalAssetListing,
-  MemoryProfile,
-  NodeKind,
-  NudgeReport,
-  PhysicalSplitSpec,
-  QuireClient,
-  RedoReport,
-  ReplaceReport,
-  ReplaceTextOptions,
-  SmartTypographyOptions,
-  RuntimeInfo,
-  StructureReport,
-  TypographyCleanReport,
-  TypographyPatch,
-  UndoReport,
-  VolumeEstimate,
-  VolumeSettingsView,
+import {
+  extractOversizeErrorDetails,
+  QuireError,
+  type AssetBinary,
+  type BookDiagnostics,
+  type BootProgress,
+  type ChapterPreview,
+  type ChapterView,
+  type EditBlockResult,
+  type FontRegisterResult,
+  type ImageDiagnostic,
+  type ImageSpecPatch,
+  type ImposedOutput,
+  type ImpositionPatch,
+  type ImpositionPreviewQuery,
+  type ImpositionPreviewResult,
+  type ImpositionSpec,
+  type LocalAssetListing,
+  type MemoryProfile,
+  type NodeKind,
+  type NudgeReport,
+  type OversizeErrorDetails,
+  type PhysicalSplitSpec,
+  type QuireClient,
+  type RedoReport,
+  type ReplaceReport,
+  type ReplaceTextOptions,
+  type SmartTypographyOptions,
+  type RuntimeInfo,
+  type StructureReport,
+  type TypographyCleanReport,
+  type TypographyPatch,
+  type UndoReport,
+  type VolumeEstimate,
+  type VolumeSettingsView,
 } from './types';
 
 interface PendingCall {
@@ -148,7 +151,14 @@ export class WasmWorkerQuireClient implements QuireClient {
     this.worker.onmessage = (
       event: MessageEvent<
         | ({ type: 'boot-progress' } & BootProgress)
-        | { id: number; ok: boolean; result?: unknown; error?: string }
+        | {
+            id: number;
+            ok: boolean;
+            result?: unknown;
+            error?: string;
+            errorCode?: string;
+            errorOversize?: OversizeErrorDetails;
+          }
       >,
     ) => {
       const data = event.data;
@@ -162,7 +172,7 @@ export class WasmWorkerQuireClient implements QuireClient {
         }
         return;
       }
-      const { id, ok, result, error } = data;
+      const { id, ok, result, error, errorCode, errorOversize } = data;
       const entry = this.pending.get(id);
       if (!entry) return;
       this.pending.delete(id);
@@ -170,7 +180,9 @@ export class WasmWorkerQuireClient implements QuireClient {
         entry.resolve(result);
       } else {
         const msg = error || 'WASM worker call failed';
-        const err = new Error(msg);
+        const err = errorCode
+          ? new QuireError(msg, errorCode, extractOversizeErrorDetails(errorOversize))
+          : new Error(msg);
         if (FATAL_WASM_ERROR_RE.test(msg)) {
           // A WASM memory trap leaves linear memory / borrow state poisoned; recycle cleanly.
           entry.reject(err);
@@ -249,6 +261,11 @@ export class WasmWorkerQuireClient implements QuireClient {
       throw err;
     });
     return this.initPromise;
+  }
+
+  async closeProject(): Promise<void> {
+    if (!this.worker || !this.initialized) return;
+    await this.rawCall('closeProject');
   }
 
   async dispose(): Promise<void> {
@@ -410,10 +427,11 @@ export class WasmWorkerQuireClient implements QuireClient {
     filename: string,
     bytes: Uint8Array,
     mime?: string,
+    volumeId?: number,
   ): Promise<ImageDiagnostic> {
     const resolvedMime = mime?.trim() || guessImageMimeOptional(filename);
     const copy = new Uint8Array(bytes);
-    return this.call('replaceBookAsset', [assetId, resolvedMime, copy], [copy.buffer]);
+    return this.call('replaceBookAsset', [assetId, resolvedMime, copy, volumeId], [copy.buffer]);
   }
 
   exportBookAssetsZip(): Promise<Uint8Array> {

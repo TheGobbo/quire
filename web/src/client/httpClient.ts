@@ -1,38 +1,46 @@
-import type {
-  AssetBinary,
-  BookDiagnostics,
-  BookshelfEntry,
-  ChapterPreview,
-  ChapterView,
-  EditBlockResult,
-  FontRegisterResult,
-  ImageDiagnostic,
-  ImageSpecPatch,
-  ImposedOutput,
-  ImpositionPatch,
-  ImpositionPreviewQuery,
-  ImpositionPreviewResult,
-  ImpositionSpec,
-  LocalAssetListing,
-  MemoryProfile,
-  NodeKind,
-  NudgeReport,
-  PhysicalSplitSpec,
-  QuireClient,
-  RedoReport,
-  ReplaceReport,
-  ReplaceTextOptions,
-  SmartTypographyOptions,
-  RuntimeInfo,
-  StructuredWarning,
-  StructureReport,
-  TypographyCleanReport,
-  TypographyPatch,
-  UndoReport,
-  VolumeEstimate,
-  VolumeSettingsView,
+import {
+  extractOversizeErrorDetails,
+  QuireError,
+  type AssetBinary,
+  type BookDiagnostics,
+  type BookshelfEntry,
+  type ChapterPreview,
+  type ChapterView,
+  type EditBlockResult,
+  type FontRegisterResult,
+  type ImageDiagnostic,
+  type ImageSpecPatch,
+  type ImposedOutput,
+  type ImpositionPatch,
+  type ImpositionPreviewQuery,
+  type ImpositionPreviewResult,
+  type ImpositionSpec,
+  type LocalAssetListing,
+  type MemoryProfile,
+  type NodeKind,
+  type NudgeReport,
+  type PhysicalSplitSpec,
+  type QuireClient,
+  type RedoReport,
+  type ReplaceReport,
+  type ReplaceTextOptions,
+  type SmartTypographyOptions,
+  type RuntimeInfo,
+  type StructuredWarning,
+  type StructureReport,
+  type TypographyCleanReport,
+  type TypographyPatch,
+  type UndoReport,
+  type VolumeEstimate,
+  type VolumeSettingsView,
 } from './types';
 import { APP_VERSION } from './version';
+
+interface StructuredErrorMeta {
+  code?: unknown;
+  message?: unknown;
+  oversize?: unknown;
+}
 
 interface JsonRpcResponse {
   jsonrpc: string;
@@ -40,14 +48,20 @@ interface JsonRpcResponse {
   result?: {
     content?: Array<{ type: string; text?: string }>;
     isError?: boolean;
+    _meta?: { quire_error?: StructuredErrorMeta };
     [key: string]: unknown;
   };
-  error?: { code: number; message: string };
+  error?: {
+    code: number;
+    message: string;
+    data?: { quire_error?: StructuredErrorMeta };
+  };
 }
 
 interface RawApiInfo {
   mode: string;
   version: string;
+  auth_required?: boolean;
   can_shutdown?: boolean;
   can_override_compile_limit?: boolean;
   lan_enabled?: boolean;
@@ -76,6 +90,14 @@ function isRecoverableTool(name: string, args: Record<string, unknown>): boolean
   if (STATELESS_RECOVERABLE_TOOLS.has(name)) return true;
   if (name === 'project_archive' && args.action === 'load') return true;
   return false;
+}
+
+function buildQuireError(fallbackMessage: string, meta?: StructuredErrorMeta): Error {
+  const code = typeof meta?.code === 'string' && meta.code ? meta.code : undefined;
+  const metaMsg = typeof meta?.message === 'string' ? meta.message.trim() : '';
+  const message = fallbackMessage || metaMsg;
+  const oversize = extractOversizeErrorDetails(meta?.oversize);
+  return code ? new QuireError(message, code, oversize) : new Error(message);
 }
 
 function extractHttpErrorMessage(raw: string, fallback: string): string {
@@ -154,6 +176,7 @@ export class LocalHttpQuireClient implements QuireClient {
         canOverrideCompileLimit,
         lanEnabled,
       },
+      authRequired: Boolean(raw?.auth_required),
       localMcpUrl: raw?.local_mcp_url ?? `${window.location.origin}/mcp`,
       lanMcpUrl: raw?.lan_mcp_url ?? null,
       customThemeCssPresent: Boolean(raw?.custom_theme_css_present),
@@ -259,7 +282,8 @@ export class LocalHttpQuireClient implements QuireClient {
         return this.applyMemoryProfile(profile, false);
       }
       if (resp.status === 404) return;
-      throw new Error(`Memory profile update failed (${resp.status}): ${msg}`);
+      const detail = extractHttpErrorMessage(msg, resp.statusText);
+      throw new Error(`Memory profile update failed (${resp.status}): ${detail}`);
     }
   }
 
@@ -282,6 +306,20 @@ export class LocalHttpQuireClient implements QuireClient {
 
     await this.initializeSession();
     return this.info;
+  }
+
+  async closeProject(): Promise<void> {
+    this.compiledPdfUrls.clear();
+    if (!this.sessionId) return;
+    const resp = await fetch(`${this.baseUrl}/api/close`, {
+      method: 'POST',
+      headers: this.headers(),
+    });
+    if (!resp.ok && resp.status !== 404) {
+      const raw = await resp.text().catch(() => resp.statusText);
+      const detail = extractHttpErrorMessage(raw, resp.statusText);
+      throw new Error(`Close project failed (${resp.status}): ${detail}`);
+    }
   }
 
   async dispose(): Promise<void> {
@@ -319,7 +357,7 @@ export class LocalHttpQuireClient implements QuireClient {
       body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
     });
     const sid = resp.headers.get('Mcp-Session-Id');
-    if (sid) {
+    if (sid && (method === 'initialize' || this.sessionId === null)) {
       this.sessionId = sid;
     }
     if (!resp.ok) {
@@ -332,7 +370,7 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     const data = (await resp.json()) as JsonRpcResponse;
     if (data.error) {
-      throw new Error(data.error.message);
+      throw buildQuireError(data.error.message, data.error.data?.quire_error);
     }
     return { response: data };
   }
@@ -408,7 +446,10 @@ export class LocalHttpQuireClient implements QuireClient {
     const resp = outcome.response;
     const text = resp.result?.content?.[0]?.text ?? '';
     if (resp.result?.isError) {
-      throw new Error(text || `Tool '${name}' failed`);
+      throw buildQuireError(
+        text || `Tool '${name}' failed`,
+        resp.result._meta?.quire_error,
+      );
     }
     this.invalidateCompiledUrlsForTool(name, args);
     if (!text) return undefined as T;
@@ -638,6 +679,7 @@ export class LocalHttpQuireClient implements QuireClient {
     filename: string,
     bytes: Uint8Array,
     mime?: string,
+    volumeId?: number,
   ): Promise<ImageDiagnostic> {
     const uploadId = await this.uploadFile(filename, bytes);
     const args: Record<string, unknown> = {
@@ -646,6 +688,7 @@ export class LocalHttpQuireClient implements QuireClient {
       filename,
     };
     if (mime?.trim()) args.mime = mime.trim();
+    if (volumeId !== undefined) args.volume_id = volumeId;
     return this.callTool<ImageDiagnostic>('replace_book_asset', args);
   }
 
@@ -1062,8 +1105,9 @@ export class LocalHttpQuireClient implements QuireClient {
       headers: this.headers(),
     });
     if (!resp.ok) {
-      const msg = await resp.text().catch(() => resp.statusText);
-      throw new Error(`Shutdown refused (${resp.status}): ${msg}`);
+      const raw = await resp.text().catch(() => resp.statusText);
+      const detail = extractHttpErrorMessage(raw, resp.statusText);
+      throw new Error(`Shutdown refused (${resp.status}): ${detail}`);
     }
   }
 }

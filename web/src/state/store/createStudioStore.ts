@@ -233,6 +233,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
 
       compileState: 'idle',
       lastError: null,
+      lastOversizeError: null,
       lastToast: null,
       dryRunSummary: null,
       diagnostics: null,

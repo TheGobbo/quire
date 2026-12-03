@@ -1,7 +1,7 @@
 /** The caliper a new book starts with, for Reset Defaults and while no volume is loaded. */
 // mirrors crates/quire-core/src/model/mod.rs (DEFAULT_PAPER_CALIPER_MM)
 export const DEFAULT_PAPER_CALIPER_MM = 0.105;
-/** Core bounds for `paper_caliper_mm` (`crates/quire-core/src/session/layout_ops.rs`). */
+// mirrors crates/quire-core/src/model/mod.rs (paper_caliper_mm bounds)
 export const CALIPER_MIN_MM = 0.04;
 export const CALIPER_MAX_MM = 0.4;
 export const DEFAULT_STACK_SHEETS = 500;

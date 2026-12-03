@@ -1,6 +1,7 @@
 import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
 import type { QuireClient } from '@/client/types';
 import { activeImageWarnings, collectEngineWarnings } from '@/features/panels/inspectorWarnings';
+import { DEFAULT_PAPER_CALIPER_MM } from '@/features/ribbon/caliperStack';
 import { cacheCompiledVolume, imposedFilenameSuffix, sheetSizeSlug, slugFile } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
@@ -12,6 +13,11 @@ import type {
   StudioRuntime,
 } from './types';
 
+// mirrors crates/quire-core/src/structure.rs (estimate_spine_thickness_mm)
+export function estimateSpineThicknessMm(paddedPages: number, caliperMm: number): number {
+  return Math.round(Math.ceil(paddedPages / 2) * caliperMm * 10) / 10;
+}
+
 function resolveCompiledSpineMm(
   compiledSpineMm: number | null | undefined,
   diagnosticsSpineMm: number | undefined,
@@ -20,8 +26,7 @@ function resolveCompiledSpineMm(
 ): number {
   if (compiledSpineMm != null) return compiledSpineMm;
   if (diagnosticsSpineMm !== undefined) return diagnosticsSpineMm;
-  // mirrors crates/quire-core/src/structure.rs:estimate_spine_thickness_mm
-  return Math.round(Math.ceil(paddedPages / 2) * caliperMm * 10) / 10;
+  return estimateSpineThicknessMm(paddedPages, caliperMm);
 }
 
 export type RenderSliceActions = Pick<
@@ -170,7 +175,7 @@ export function createRenderSlice(
         } catch (err) {
           if (seq !== rt.imposeSeq) return;
           set({ compileState: 'error' });
-          h.reportProblem(err instanceof Error ? err.message : String(err), null);
+          h.reportProblem(err, null);
         }
       })();
     }, delayMs);
@@ -335,7 +340,7 @@ export function createRenderSlice(
                       s.volumeSettings?.compiled_spine_mm,
                       s.diagnostics.estimated_spine_mm,
                       imposed.plan.padded_pages,
-                      settings?.paper_caliper_mm ?? 0.105,
+                      settings?.paper_caliper_mm ?? DEFAULT_PAPER_CALIPER_MM,
                     ),
                   }
                 : s.diagnostics,

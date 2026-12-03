@@ -46,16 +46,16 @@ const RULE_EXAMPLES: Record<SmartRule, string> = {
  * Keyed by active book identity so inputs and previews reset cleanly across books.
  */
 export function EditToolPanel() {
-  const { rightToolPanel, structure } = useStudioShallow((s) => ({
+  const { rightToolPanel, structure, projectGen } = useStudioShallow((s) => ({
     rightToolPanel: s.rightToolPanel,
     structure: s.structure,
+    projectGen: s.projectGen,
   }));
   if (!rightToolPanel || !structure) return null;
-  const bookKey = `${structure.title}:${structure.total_nodes}`;
   return rightToolPanel === 'smart' ? (
-    <SmartTypographyPanel key={bookKey} />
+    <SmartTypographyPanel key={projectGen} />
   ) : (
-    <FindReplacePanel key={bookKey} />
+    <FindReplacePanel key={projectGen} />
   );
 }
 

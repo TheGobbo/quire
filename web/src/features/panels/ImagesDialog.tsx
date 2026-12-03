@@ -32,8 +32,22 @@ import { ImageInspectLightbox, ImagePreviewStage } from './ImagePreviewStage';
 import styles from './ImagesDialog.module.css';
 import { imageWarningHint } from './inspectorWarnings';
 
-/** `ImageSpec::default().width_percent` in quire-core. */
-const DEFAULT_WIDTH_PERCENT = 85;
+// mirrors crates/quire-core/src/model/layout.rs (ImageSpec::default)
+export const IMAGE_RESET_DEFAULTS = {
+  placement: 'inline',
+  grayscale: false,
+  contrast: 1.0,
+  brightness: 0.0,
+  width_percent: 85,
+  cap_to_natural_size: true,
+  rotation: 'deg0',
+  alignment: 'center',
+  plate_fit: 'margins',
+  zoom: 1.0,
+  offset_x: 0.0,
+  offset_y: 0.0,
+  caption_override: null,
+} satisfies ImageSpecPatch;
 
 /** Stage padding around the mock page; the bottom clears the zoom pill. */
 const IMAGE_STAGE_PAD = { top: 16, inline: 16, bottom: 52 };
@@ -253,7 +267,7 @@ function ImageInspectorPane({
     item.grayscale ||
     Math.abs(contrast - 1) > 0.01 ||
     Math.abs(brightness) > 0.01 ||
-    widthPercent !== DEFAULT_WIDTH_PERCENT ||
+    widthPercent !== IMAGE_RESET_DEFAULTS.width_percent ||
     !item.cap_to_natural_size ||
     rotation !== 'deg0' ||
     alignment !== 'center' ||
@@ -267,21 +281,7 @@ function ImageInspectorPane({
     cancelPendingPatch();
     clearSliderDrafts();
     setCaptionDraft(null);
-    await configureImage(item.asset_id, {
-      placement: 'inline',
-      grayscale: false,
-      contrast: 1.0,
-      brightness: 0.0,
-      width_percent: DEFAULT_WIDTH_PERCENT,
-      cap_to_natural_size: true,
-      rotation: 'deg0',
-      alignment: 'center',
-      plate_fit: 'margins',
-      zoom: 1.0,
-      offset_x: 0.0,
-      offset_y: 0.0,
-      caption_override: null,
-    });
+    await configureImage(item.asset_id, { ...IMAGE_RESET_DEFAULTS });
   };
 
   return (

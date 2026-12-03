@@ -5,7 +5,13 @@ import initWasm, {
   inspect_font_families,
   quire_version,
 } from '../wasm-pkg/quire_wasm.js';
-import type { ReplaceTextOptions, SmartTypographyOptions } from './types';
+import {
+  extractOversizeErrorDetails,
+  QuireError,
+  type OversizeErrorDetails,
+  type ReplaceTextOptions,
+  type SmartTypographyOptions,
+} from './types';
 
 interface ExtractedFontEntry {
   filename: string;
@@ -28,6 +34,8 @@ interface WorkerResponse {
   ok: boolean;
   result?: unknown;
   error?: string;
+  errorCode?: string;
+  errorOversize?: OversizeErrorDetails;
 }
 
 const DEFAULT_BROWSER_FONTS = [
@@ -254,6 +262,10 @@ async function handleCall(
       replayCustomAssetsIntoProject(s);
       return { value: undefined };
     }
+    case 'closeProject': {
+      s.close_project();
+      return { value: undefined };
+    }
     case 'importEpub': {
       const [filename, bytes] = args as [string, Uint8Array];
       const report = JSON.parse(s.import_source_named(filename, bytes));
@@ -393,8 +405,13 @@ async function handleCall(
       return { value: undefined };
     }
     case 'replaceBookAsset': {
-      const [assetId, mime, bytes] = args as [string, string, Uint8Array];
-      return { value: JSON.parse(s.replace_book_asset(assetId, mime, bytes)) };
+      const [assetId, mime, bytes, volumeId] = args as [
+        string,
+        string,
+        Uint8Array,
+        number | undefined,
+      ];
+      return { value: JSON.parse(s.replace_book_asset(assetId, mime, bytes, volumeId ?? undefined)) };
     }
     case 'exportBookAssetsZip': {
       const zipBytes = s.export_book_assets_zip();
@@ -436,7 +453,7 @@ async function handleCall(
                 registeredCustomAssets.ornaments.get(assetId) ??
                 registeredCustomAssets.pages.get(assetId));
       if (!entry) {
-        throw new Error(`Asset '${assetId}' not found`);
+        throw new QuireError(`Asset '${assetId}' not found`, 'asset_not_found');
       }
       const copy = new Uint8Array(entry.bytes);
       return { value: { mime: entry.mime, bytes: copy }, transfer: [copy.buffer] };
@@ -740,19 +757,41 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     g.__quireLastPanic = undefined;
     const rawMsg =
       err instanceof Error
-        ? err.name && err.message && !err.message.startsWith(err.name)
+        ? err.name &&
+          err.name !== 'Error' &&
+          err.name !== 'QuireError' &&
+          err.message &&
+          !err.message.startsWith(err.name)
           ? `${err.name}: ${err.message}`
           : err.message || err.name
         : String(err);
     let message = rawMsg;
+    let isFatalTrap = false;
     if (recordedPanic) {
       message = `WASM panic: ${recordedPanic}`;
+      isFatalTrap = true;
     } else if (/^(?:RuntimeError:\s*)?unreachable$/i.test(rawMsg.trim())) {
       // On wasm32, Rust's allocation failure handler aborts directly with an `unreachable` trap
       // without running the panic hook. No recorded panic + bare `unreachable` => real OOM.
       message = 'WASM out of memory (allocation aborted)';
+      isFatalTrap = true;
     }
-    const response: WorkerResponse = { id, ok: false, error: message };
+    const rawCode =
+      !isFatalTrap && err && typeof err === 'object'
+        ? (err as { code?: unknown }).code
+        : undefined;
+    const errorCode = typeof rawCode === 'string' && rawCode ? rawCode : undefined;
+    const errorOversize =
+      !isFatalTrap && err && typeof err === 'object'
+        ? extractOversizeErrorDetails((err as { oversize?: unknown }).oversize)
+        : undefined;
+    const response: WorkerResponse = {
+      id,
+      ok: false,
+      error: message,
+      ...(errorCode ? { errorCode } : {}),
+      ...(errorOversize ? { errorOversize } : {}),
+    };
     self.postMessage(response);
   }
 };
