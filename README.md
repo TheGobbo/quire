@@ -87,11 +87,11 @@ pnpm typecheck && pnpm test:unit && pnpm lint
 make e2e   # make wasm + make front + cargo build -p quire-cli, then pnpm test:e2e in web/
 ```
 
-CI runs the Rust and Web checks and builds `web/dist` on pull requests, pushes to `main`, and
-tagged releases (before native binaries are built or published). It gates the release WASM size
-on every push to `main` and release tag, and on pull requests when `crates/`, `Cargo.toml`,
-`Cargo.lock`, `web/scripts/build-wasm.mjs`, or `.github/workflows/ci.yml` change. CI does not
-run the E2E suite: run `make e2e` locally.
+CI runs the Rust and Web checks and builds `web/dist` on pull requests, manual runs, and tagged
+releases (before native binaries are built or published). It gates the release WASM size on every
+release tag and manual run, and on pull requests when `crates/`, `Cargo.toml`, `Cargo.lock`,
+`web/scripts/build-wasm.mjs`, or `.github/workflows/ci.yml` change. CI does not run the E2E suite:
+run `make e2e` locally.
 
 ### Optional Local Dev Accelerator (`blaze`)
 

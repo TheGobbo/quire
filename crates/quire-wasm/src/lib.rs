@@ -175,6 +175,10 @@ impl WasmQuireSession {
         self.inner.has_project()
     }
 
+    pub fn is_pdf(&self) -> bool {
+        self.inner.project().is_ok_and(|p| p.is_pdf())
+    }
+
     pub fn close_project(&mut self) {
         self.last_imposed = None;
         self.inner.close_project();
@@ -222,13 +226,13 @@ impl WasmQuireSession {
         id: &str,
         mime: &str,
         bytes: &[u8],
-    ) -> Result<(), JsValue> {
+    ) -> Result<bool, JsValue> {
         let clean_mime = sanitize_mime_type(mime, bytes);
         validate_image_bytes(&clean_mime, bytes)
             .map_err(|e| session_err(SessionError::InvalidInput(e)))?;
-        self.inner
-            .ensure_custom_asset(id, clean_mime, bytes.to_vec());
-        Ok(())
+        Ok(self
+            .inner
+            .ensure_custom_asset(id, clean_mime, bytes.to_vec()))
     }
 
     pub fn remove_custom_asset(&mut self, id: &str) -> bool {

@@ -202,27 +202,29 @@ impl FileStore {
         let now = Instant::now();
         let mut removed_paths = Vec::new();
         let ok = {
-            let Ok(mut inner) = self.inner.lock() else {
-                return false;
-            };
-            evict_expired(&mut inner, now, &mut removed_paths);
-            let Some(entry) = inner.entries.get_mut(token) else {
-                return false;
-            };
-            if entry.session_id != session_id {
-                return false;
-            }
-            if !entry.path.is_file() {
-                if let Some(removed) = inner.entries.remove(token) {
-                    inner.total_bytes = inner.total_bytes.saturating_sub(removed.size);
+            if let Ok(mut inner) = self.inner.lock() {
+                evict_expired(&mut inner, now, &mut removed_paths);
+                if let Some(entry) = inner.entries.get_mut(token) {
+                    if entry.session_id != session_id {
+                        false
+                    } else if !entry.path.is_file() {
+                        if let Some(removed) = inner.entries.remove(token) {
+                            inner.total_bytes = inner.total_bytes.saturating_sub(removed.size);
+                        }
+                        inner.order.retain(|t| t != token);
+                        false
+                    } else {
+                        entry.created_at = now;
+                        inner.order.retain(|t| t != token);
+                        inner.order.push_back(token.to_string());
+                        true
+                    }
+                } else {
+                    false
                 }
-                inner.order.retain(|t| t != token);
-                return false;
+            } else {
+                false
             }
-            entry.created_at = now;
-            inner.order.retain(|t| t != token);
-            inner.order.push_back(token.to_string());
-            true
         };
         for path in &removed_paths {
             let _ = fs::remove_file(path);

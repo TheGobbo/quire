@@ -486,10 +486,21 @@ fn validate_slug_id(id: &str, field: &str) -> Result<(), HostOpError> {
 }
 
 fn validate_checkpoint_name(name: &str) -> Result<(), HostOpError> {
+    let single_normal = {
+        let mut comps = Path::new(name).components();
+        matches!(
+            (comps.next(), comps.next()),
+            (Some(std::path::Component::Normal(_)), None)
+        )
+    };
     if name.is_empty()
+        || name.starts_with('.')
         || name.contains("..")
         || name.contains('/')
         || name.contains('\\')
+        || name.contains(':')
+        || name.chars().any(|c| c.is_control())
+        || !single_normal
         || !name.ends_with(".quire")
     {
         return Err(HostOpError::invalid_input("invalid checkpoint filename"));
@@ -1118,5 +1129,23 @@ mod tests {
         assert!(checkpoint_has_tag("cp-100-pre-print-10.quire", "pre-print"));
         assert_eq!(checkpoint_age_key("notes.quire"), (0, 0));
         assert_eq!(checkpoint_age_key("cp-abc-auto.quire"), (0, 0));
+    }
+
+    #[test]
+    fn validate_checkpoint_name_rejects_windows_colons_dots_and_controls() {
+        assert!(validate_checkpoint_name("cp-100-0001-auto.quire").is_ok());
+        for bad in [
+            "C:book.quire",
+            "D:nested.quire",
+            "cp-1.quire:stream.quire",
+            ".hidden.quire",
+            "../escape.quire",
+            "bad\nname.quire",
+        ] {
+            assert!(
+                validate_checkpoint_name(bad).is_err(),
+                "expected validate_checkpoint_name to reject {bad:?}"
+            );
+        }
     }
 }

@@ -182,6 +182,7 @@ export function AssetsDialog() {
 
   const isNative = runtime?.mode === 'local_native';
   const canRemove = Boolean(client?.removeLocalAsset);
+  const canTypeset = Boolean(structure?.capabilities.can_typeset);
   const activeOrnament = volumeSettings?.layout.scene_break_asset ?? null;
   const woodcutActive = volumeSettings?.layout.drop_cap.mode === 'woodcut_images';
   const artworkDiagnostics = volumeSettings?.artwork_diagnostics;
@@ -203,6 +204,7 @@ export function AssetsDialog() {
       : false;
 
   const findAssetUsages = (category: GuardedAssetCategory, assetId: string): string[] => {
+    if (!canTypeset) return [];
     const layout = volumeSettings?.layout;
     if (!layout) return [];
     const uses: string[] = [];
@@ -299,14 +301,15 @@ export function AssetsDialog() {
         }
       }
       if (Object.keys(patch).length > 0) {
-        await updateTypography(patch);
+        const updated = await updateTypography(patch);
+        if (!updated) return;
       }
     }
     await removeLocalAsset(target.category, target.assetId);
   };
 
   const syncActiveWoodcutLetters = async (allInitialIds: string[]) => {
-    if (!structure || !woodcutActive || volumeSettings?.layout.drop_cap.mode !== 'woodcut_images') {
+    if (!canTypeset || !woodcutActive || volumeSettings?.layout.drop_cap.mode !== 'woodcut_images') {
       return;
     }
     const byLetter: Record<string, string> = { ...volumeSettings.layout.drop_cap.assets_by_letter };
@@ -325,24 +328,27 @@ export function AssetsDialog() {
   };
 
   const applyWoodcutDropCaps = async () => {
+    if (!canTypeset) return;
     const byLetter: Record<string, string> = {};
     for (const id of initials) {
       const ch = inferInitialLetter(id);
       if (ch) byLetter[ch] = id;
     }
     if (Object.keys(byLetter).length === 0) return;
-    await updateTypography({
+    const ok = await updateTypography({
       drop_cap: woodcutActive
         ? { mode: 'none' }
         : { mode: 'woodcut_images', assets_by_letter: byLetter, lines: 3, gap_mm: 2.0 },
     });
+    if (!ok) return;
     pushToast('ok', woodcutActive ? t('assets.woodcutDisabled') : t('assets.woodcutEnabled'));
   };
 
   const commitInitialsUpload = async (items: InitialUploadItem[], overwrite: boolean) => {
     if (items.length === 0) return;
     if (items.length === 1) {
-      await registerCraftAsset('initials', items[0].assetId, items[0].file, overwrite);
+      const ok = await registerCraftAsset('initials', items[0].assetId, items[0].file, overwrite);
+      if (!ok) return;
       await syncActiveWoodcutLetters([...initials, items[0].assetId]);
     } else {
       const registered = await registerCraftAssetsBatch(
@@ -738,7 +744,7 @@ export function AssetsDialog() {
                         {dpiWarning && <ArtworkDpiBadge diagnostic={dpiWarning} />}
                       </div>
                       <div className={styles.ribbonRow}>
-                        {structure && isUsed && (
+                        {canTypeset && isUsed && (
                           <QNumberInput
                             ariaLabel={t('assets.ornamentHeightAria')}
                             title={t('assets.ornamentHeightTip')}
@@ -754,7 +760,7 @@ export function AssetsDialog() {
                             }
                           />
                         )}
-                        {structure && (
+                        {canTypeset && (
                           <QButton
                             variant={isUsed ? 'primary' : 'secondary'}
                             size="xs"
@@ -794,7 +800,7 @@ export function AssetsDialog() {
                 </h3>
                 <div className={styles.optHint}>{t('assets.initialsHint')}</div>
               </div>
-              {structure && initials.length > 0 && (
+              {canTypeset && initials.length > 0 && (
                 <QButton
                   variant={woodcutActive ? 'primary' : 'secondary'}
                   size="xs"

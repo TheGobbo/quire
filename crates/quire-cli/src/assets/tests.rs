@@ -375,6 +375,43 @@ fn asset_library_supports_concurrent_readers_and_writers() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn validate_asset_id_rejects_windows_drive_and_ads_colons_and_remove_preserves_embedded() {
+    for bad in [
+        "C:notes.txt",
+        "D:evil.ttf",
+        "orn:stream",
+        "../escape",
+        "bad\x00id",
+    ] {
+        assert!(
+            validate_asset_id(bad).is_err(),
+            "expected validate_asset_id to reject {bad:?}"
+        );
+    }
+
+    let tmp = std::env::temp_dir().join(format!("quire-assets-embed-guard-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let lib = AssetLibrary::with_system_fonts(tmp.clone(), Arc::new(FontRegistry::new()));
+    let mut s = session_with_project();
+    let mut library_ids = HashSet::new();
+
+    // Seed an archive-embedded custom asset directly in the session (not tracked in library_ids).
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"></svg>"#.to_vec();
+    s.add_custom_asset("embedded-orn", "image/svg+xml", svg)
+        .unwrap();
+
+    let (removed, _) = lib
+        .remove_asset(&mut s, &mut library_ids, "ornaments", "embedded-orn")
+        .unwrap();
+    assert!(!removed);
+    assert!(
+        s.get_asset(&AssetId("embedded-orn".to_string())).is_some(),
+        "removing a missing local library ID must never delete a same-ID archive-embedded asset"
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 pub(crate) fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     fn crc32(data: &[u8]) -> u32 {
         let mut crc = 0xFFFF_FFFFu32;

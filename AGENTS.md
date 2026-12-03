@@ -124,7 +124,7 @@ Run these before you report a change as done:
 |---|---|
 | `make check` | Rust fmt, clippy, tests, the `ts-rs` contract, the wasm32 typecheck, then TypeScript, Vitest, and ESLint (bootstraps dev WASM bindings if `web/src/wasm-pkg` is missing). |
 | `make ts-bindings` | Regenerates `web/src/client/generated/core.ts` after a contract change. |
-| `make wasm` | Builds the release WASM. Warns above `24.00 MiB` and fails above `24.50 MiB` (the Cloudflare Pages cap is `25 MiB`). CI runs the same gate on every push to `main` and release tag, and on PRs when `crates/`, `Cargo.toml`, `Cargo.lock`, `web/scripts/build-wasm.mjs`, or `.github/workflows/ci.yml` change. |
+| `make wasm` | Builds the release WASM. Warns above `24.00 MiB` and fails above `24.50 MiB` (the Cloudflare Pages cap is `25 MiB`). CI runs the same gate on release tags and manual runs, and on PRs when `crates/`, `Cargo.toml`, `Cargo.lock`, `web/scripts/build-wasm.mjs`, or `.github/workflows/ci.yml` change. |
 | `make front` | Builds `web/dist`. The native binary embeds it, so rebuild before native tests. |
 | `make e2e` | Rebuilds the WASM, `web/dist`, and the debug `quire`, then runs Playwright against Browser WASM and Local Native. Local only: CI does not run it. |
 | `make build` | Full build: WASM, Studio, and the release native binary. |

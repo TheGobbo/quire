@@ -161,6 +161,9 @@ const registeredCustomAssets: {
   ornaments: new Map(),
   pages: new Map(),
 };
+const CRAFT_CATEGORIES = ['initials', 'ornaments', 'pages'] as const;
+/** Craft asset IDs injected from browser storage into the current session (never archive-embedded). */
+const libraryCraftIds = new Set<string>();
 
 function requireSession(): WasmQuireSession {
   if (!session) {
@@ -170,7 +173,8 @@ function requireSession(): WasmQuireSession {
 }
 
 function replayCustomAssetsIntoProject(s: WasmQuireSession): void {
-  if (!s.has_project()) return;
+  libraryCraftIds.clear();
+  if (!s.has_project() || s.is_pdf()) return;
   for (const map of [
     registeredCustomAssets.initials,
     registeredCustomAssets.ornaments,
@@ -178,7 +182,9 @@ function replayCustomAssetsIntoProject(s: WasmQuireSession): void {
   ]) {
     for (const [assetId, entry] of map.entries()) {
       try {
-        s.ensure_custom_asset(assetId, entry.mime, entry.bytes);
+        if (s.ensure_custom_asset(assetId, entry.mime, entry.bytes)) {
+          libraryCraftIds.add(assetId);
+        }
       } catch {
         // Ignore invalid persisted entries rather than failing project load.
       }
@@ -263,6 +269,7 @@ async function handleCall(
       return { value: undefined };
     }
     case 'closeProject': {
+      libraryCraftIds.clear();
       s.close_project();
       return { value: undefined };
     }
@@ -274,6 +281,7 @@ async function handleCall(
     }
     case 'importPdf': {
       const [filename, bytes] = args as [string, Uint8Array];
+      libraryCraftIds.clear();
       const report = JSON.parse(s.import_source_named(filename, bytes));
       return { value: report };
     }
@@ -680,6 +688,13 @@ async function handleCall(
         Uint8Array,
         boolean?,
       ];
+      for (const otherCat of CRAFT_CATEGORIES) {
+        if (otherCat !== category && registeredCustomAssets[otherCat].has(assetId)) {
+          throw new Error(
+            `asset '${assetId}' already exists in ${otherCat}; craft asset IDs share one namespace across initials, ornaments, and pages. Remove it from ${otherCat} first`,
+          );
+        }
+      }
       if (!overwrite && registeredCustomAssets[category].has(assetId)) {
         throw new Error(
           `asset '${assetId}' already exists in ${category}; pass overwrite: true or remove it first`,
@@ -687,16 +702,20 @@ async function handleCall(
       }
       // Validate image upfront even before a book is open (matches Native local_assets).
       s.validate_image_asset(mime, bytes);
-      registeredCustomAssets[category].set(assetId, { mime, bytes });
-      if (s.has_project()) {
+      if (s.has_project() && !s.is_pdf()) {
         s.add_custom_asset(assetId, mime, bytes);
+        libraryCraftIds.add(assetId);
       }
+      registeredCustomAssets[category].set(assetId, { mime, bytes });
       return { value: undefined };
     }
     case 'removeLocalAsset': {
       const [category, assetId] = args as ['initials' | 'ornaments' | 'pages', string];
       const removedLocal = registeredCustomAssets[category].delete(assetId);
-      const removedSession = s.has_project() ? s.remove_custom_asset(assetId) : false;
+      const removedSession =
+        s.has_project() && !s.is_pdf() && libraryCraftIds.delete(assetId)
+          ? s.remove_custom_asset(assetId)
+          : false;
       return { value: removedLocal || removedSession };
     }
     case 'listLocalAssets': {

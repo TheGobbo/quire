@@ -676,15 +676,15 @@ impl AssetLibrary {
                     if library_craft_ids.contains(&stem) {
                         let _ = session.add_custom_asset(&stem, &mime, bytes);
                     }
-                } else {
-                    library_craft_ids.remove(&stem);
+                } else if library_craft_ids.remove(&stem) {
                     let _ = session.remove_custom_asset(&AssetId(stem));
                 }
             }
             Ok((true, new_rev))
         } else {
-            library_craft_ids.remove(name_or_id);
-            let _ = session.remove_custom_asset(&AssetId(name_or_id.to_string()));
+            if library_craft_ids.remove(name_or_id) {
+                let _ = session.remove_custom_asset(&AssetId(name_or_id.to_string()));
+            }
             Ok((false, st.craft_rev))
         }
     }
@@ -908,6 +908,13 @@ fn find_asset_file_by_id(dir: &Path, asset_id: &str) -> Option<PathBuf> {
 
 fn validate_asset_id(asset_id: &str) -> Result<(), HostOpError> {
     let trimmed = asset_id.trim();
+    let single_normal = {
+        let mut comps = Path::new(trimmed).components();
+        matches!(
+            (comps.next(), comps.next()),
+            (Some(std::path::Component::Normal(_)), None)
+        )
+    };
     if trimmed.is_empty()
         || trimmed != asset_id
         || trimmed.len() > 80
@@ -916,10 +923,12 @@ fn validate_asset_id(asset_id: &str) -> Result<(), HostOpError> {
         || trimmed.contains("..")
         || trimmed.contains('/')
         || trimmed.contains('\\')
+        || trimmed.contains(':')
         || trimmed.chars().any(|c| c.is_control())
+        || !single_normal
     {
         return Err(HostOpError::invalid_input(
-            "asset_id must be 1..=80 characters without leading '-' or '.', spaces at ends, path separators, '..', or control characters",
+            "asset_id must be 1..=80 characters without leading '-' or '.', spaces at ends, path separators, ':', '..', or control characters",
         ));
     }
     Ok(())
