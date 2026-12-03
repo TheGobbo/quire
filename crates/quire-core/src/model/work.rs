@@ -38,13 +38,8 @@ impl AssetStore {
         bytes: Vec<u8>,
     ) -> AssetId {
         let key = AssetId(id.into());
-        self.items.insert(
-            key.clone(),
-            Asset {
-                mime: mime.into(),
-                bytes,
-            },
-        );
+        let mime = crate::images::sanitize_mime_type(&mime.into(), &bytes);
+        self.items.insert(key.clone(), Asset { mime, bytes });
         key
     }
 
@@ -657,7 +652,7 @@ pub(crate) fn format_image_plain_text(
 ) -> String {
     let mut buf = format!("[Image: {}]", asset_id.0);
     if let Some(c) = caption {
-        buf.push_str(" — ");
+        buf.push_str(": ");
         buf.push_str(c);
     } else if !alt.is_empty() {
         buf.push_str(" (alt: ");

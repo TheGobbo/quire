@@ -57,7 +57,7 @@ pub(super) fn body_policy_for_route(method: &str, path: &str) -> RouteBodyPolicy
         ("POST", "/api/test-print") => required(4 * 1024),
         ("POST", "/api/impose/preview") => required(16 * 1024),
         ("POST", "/api/structure/toggle-exclude") => required(4 * 1024),
-        ("POST", "/api/shutdown") => RouteBodyPolicy {
+        ("POST", "/api/shutdown") | ("POST", "/api/close") => RouteBodyPolicy {
             max_bytes: 1024,
             require_content_length: false,
         },
@@ -172,7 +172,13 @@ fn is_local_network_host(host: &str) -> bool {
             }
         };
     }
+    if host.starts_with('[') {
+        return false;
+    }
     let lower = host.to_ascii_lowercase();
+    if lower.starts_with('.') {
+        return false;
+    }
     !lower.contains('.')
         || lower.ends_with(".local")
         || lower.ends_with(".lan")
@@ -183,13 +189,19 @@ pub(super) fn validate_host_header(host_header: &str, endpoints: &ServerEndpoint
     let Some((host, port)) = parse_host_and_port(host_header) else {
         return HostCheck::Invalid;
     };
-    if let Some(p) = port
-        && endpoints.port != 0
-        && p != endpoints.port
-    {
+    if endpoints.port != 0 && port.unwrap_or(80) != endpoints.port {
         return HostCheck::Forbidden;
     }
-    if !endpoints.lan_enabled && !is_loopback_host(host) {
+    if !endpoints.lan_enabled {
+        if !is_loopback_host(host) {
+            return HostCheck::Forbidden;
+        }
+    } else if !is_local_network_host(host)
+        && !endpoints
+            .lan_host
+            .as_deref()
+            .is_some_and(|lan_h| host.eq_ignore_ascii_case(lan_h))
+    {
         return HostCheck::Forbidden;
     }
     HostCheck::Ok

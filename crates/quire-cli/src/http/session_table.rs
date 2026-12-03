@@ -79,6 +79,49 @@ pub(super) struct SessionTable {
     pub map: HashMap<String, SessionEntry>,
 }
 
+impl SessionTable {
+    /// Reclaims expired sessions using two-tier TTL (short for empty sessions, long for loaded
+    /// projects). Uses `try_lock()` so creating a new session never blocks behind another
+    /// session's compile.
+    fn reap_expired(&mut self, now: Instant, verbose: bool, revoked_sids: &mut Vec<String>) {
+        self.map.retain(|sid, entry| {
+            let occ = session_occupancy(entry);
+            let keep = !is_expired(entry, occ, now);
+            if !keep {
+                if verbose {
+                    let has_project = occ == SessionOccupancy::Loaded;
+                    eprintln!("[quire session] expired sid={sid} has_project={has_project}");
+                }
+                revoked_sids.push(sid.clone());
+            }
+            keep
+        });
+    }
+
+    /// Picks the best eviction candidate when at capacity: oldest idle `Empty` session first so
+    /// bare `initialize` floods cannot lock out active books; otherwise oldest idle `Loaded`
+    /// session idle for at least `IDLE_LOADED_EVICT_AFTER`. Returns `(sid, is_empty)`.
+    fn find_eviction_candidate(&self, now: Instant) -> Option<(String, bool)> {
+        if let Some(id) = self
+            .map
+            .iter()
+            .filter(|(_, entry)| session_occupancy(entry) == SessionOccupancy::Empty)
+            .min_by_key(|(_, entry)| entry.last_active)
+            .map(|(k, _)| k.clone())
+        {
+            return Some((id, true));
+        }
+        self.map
+            .iter()
+            .filter(|(_, entry)| {
+                session_occupancy(entry) == SessionOccupancy::Loaded
+                    && now.saturating_duration_since(entry.last_active) >= IDLE_LOADED_EVICT_AFTER
+            })
+            .min_by_key(|(_, entry)| entry.last_active)
+            .map(|(k, _)| (k.clone(), false))
+    }
+}
+
 #[derive(Default)]
 struct LanConnState {
     total: usize,
@@ -220,65 +263,50 @@ impl HttpAppState {
         &self,
         now: Instant,
     ) -> Result<(String, SharedSession), CreateSessionError> {
-        // Initialize the session and load default/user fonts BEFORE locking `self.sessions` so
-        // disk/font I/O never stalls concurrent session lookups or health checks.
+        let verbose = self.verbose;
+
+        // Phase 1: reap expired sessions and verify capacity BEFORE constructing a new
+        // `QuireSession` + loading fonts so rejected requests do not waste CPU or memory on a
+        // throwaway session, while still keeping font disk I/O outside `self.sessions`.
+        let mut pre_revoked = Vec::new();
+        let has_capacity = {
+            let mut table = self.sessions.lock().map_err(|_| {
+                CreateSessionError::Internal("session table lock poisoned".to_string())
+            })?;
+            table.reap_expired(now, verbose, &mut pre_revoked);
+            table.map.len() < MAX_ACTIVE_SESSIONS || table.find_eviction_candidate(now).is_some()
+        };
+        for evicted in &pre_revoked {
+            self.files.revoke_session(evicted);
+        }
+        if !has_capacity {
+            return Err(CreateSessionError::AtCapacity);
+        }
+
+        let token = generate_opaque_token().map_err(CreateSessionError::Internal)?;
         let srv = Arc::new(Mutex::new(McpServer::with_host(
             Arc::clone(&self.host),
-            self.verbose,
+            verbose,
         )));
 
-        let mut table = self
-            .sessions
-            .lock()
-            .map_err(|_| CreateSessionError::Internal("session table lock poisoned".to_string()))?;
-
-        // 1. Reclaim expired sessions using two-tier TTL (short for empty sessions, long for loaded projects).
-        //    Uses `try_lock()` so creating a new session never blocks behind another session's compile.
-        let verbose = self.verbose;
+        // Phase 2: re-check capacity and evict if needed under the lock to stay race-free.
         let mut revoked_sids = Vec::new();
-        table.map.retain(|sid, entry| {
-            let occ = session_occupancy(entry);
-            let keep = !is_expired(entry, occ, now);
-            if !keep {
-                if verbose {
-                    let has_project = occ == SessionOccupancy::Loaded;
-                    eprintln!("[quire session] expired sid={sid} has_project={has_project}");
-                }
-                revoked_sids.push(sid.clone());
-            }
-            keep
-        });
-
-        // 2. If still at capacity, evict the oldest idle EMPTY (no-project) session first so bare
-        //    `initialize` floods can never lock out real users; if all slots hold loaded/busy sessions,
-        //    evict the oldest idle loaded session idle for >= 30 minutes before returning 503.
-        if table.map.len() >= MAX_ACTIVE_SESSIONS {
-            let oldest_empty = table
-                .map
-                .iter()
-                .filter(|(_, entry)| session_occupancy(entry) == SessionOccupancy::Empty)
-                .min_by_key(|(_, entry)| entry.last_active)
-                .map(|(k, _)| k.clone());
-            if let Some(evict_id) = oldest_empty {
-                if verbose {
-                    eprintln!("[quire session] evicted empty sid={evict_id} (capacity)");
-                }
-                table.map.remove(&evict_id);
-                revoked_sids.push(evict_id);
-            } else {
-                let oldest_idle_loaded = table
-                    .map
-                    .iter()
-                    .filter(|(_, entry)| {
-                        session_occupancy(entry) == SessionOccupancy::Loaded
-                            && now.saturating_duration_since(entry.last_active)
-                                >= IDLE_LOADED_EVICT_AFTER
-                    })
-                    .min_by_key(|(_, entry)| entry.last_active)
-                    .map(|(k, _)| k.clone());
-                if let Some(evict_id) = oldest_idle_loaded {
+        let sid = format!("quire-{token}");
+        {
+            let mut table = self.sessions.lock().map_err(|_| {
+                CreateSessionError::Internal("session table lock poisoned".to_string())
+            })?;
+            table.reap_expired(now, verbose, &mut revoked_sids);
+            if table.map.len() >= MAX_ACTIVE_SESSIONS {
+                if let Some((evict_id, is_empty)) = table.find_eviction_candidate(now) {
                     if verbose {
-                        eprintln!("[quire session] evicted idle loaded sid={evict_id} (capacity)");
+                        if is_empty {
+                            eprintln!("[quire session] evicted empty sid={evict_id} (capacity)");
+                        } else {
+                            eprintln!(
+                                "[quire session] evicted idle loaded sid={evict_id} (capacity)"
+                            );
+                        }
                     }
                     table.map.remove(&evict_id);
                     revoked_sids.push(evict_id);
@@ -290,18 +318,14 @@ impl HttpAppState {
                     return Err(CreateSessionError::AtCapacity);
                 }
             }
+            table.map.insert(
+                sid.clone(),
+                SessionEntry {
+                    server: Arc::clone(&srv),
+                    last_active: now,
+                },
+            );
         }
-
-        let token = generate_opaque_token().map_err(CreateSessionError::Internal)?;
-        let sid = format!("quire-{token}");
-        table.map.insert(
-            sid.clone(),
-            SessionEntry {
-                server: Arc::clone(&srv),
-                last_active: now,
-            },
-        );
-        drop(table);
         for evicted in &revoked_sids {
             self.files.revoke_session(evicted);
         }

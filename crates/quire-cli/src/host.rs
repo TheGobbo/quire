@@ -98,13 +98,49 @@ impl HostServices {
     }
 }
 
+/// Failure from a host-side store (`BookshelfStore`, `AssetLibrary`, `FileStore`) or filesystem
+/// write. Distinguishes caller input/validation mistakes from genuine host I/O errors (disk full,
+/// permissions, broken temp directories) so MCP maps them to `invalid_input` vs `io_error`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostOpError {
+    InvalidInput(String),
+    Io(String),
+}
+
+impl HostOpError {
+    pub fn invalid_input(msg: impl Into<String>) -> Self {
+        Self::InvalidInput(msg.into())
+    }
+
+    pub fn io(msg: impl Into<String>) -> Self {
+        Self::Io(msg.into())
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            Self::InvalidInput(m) | Self::Io(m) => m,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn contains(&self, pat: &str) -> bool {
+        self.message().contains(pat)
+    }
+}
+
+impl std::fmt::Display for HostOpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
 /// LAN policy a host-persistent write declares when it asks [`HostPeer::allows`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostWritePolicy {
     /// Under `--lan`, only the machine running the server may write (bookshelf, local asset
     /// library, compile limit).
     HostMachineUnderLan,
-    /// Under `--lan`, no HTTP peer may write (custom theme CSS).
+    /// Under `--lan`, no HTTP peer may write (custom theme CSS, HTTP shutdown).
     DisabledUnderLan,
 }
 
@@ -120,11 +156,14 @@ pub struct HostPeer {
 
 impl HostPeer {
     pub const fn allows(self, policy: HostWritePolicy) -> bool {
+        if !self.is_loopback {
+            return false;
+        }
         if !self.lan_enabled {
             return true;
         }
         match policy {
-            HostWritePolicy::HostMachineUnderLan => self.is_loopback,
+            HostWritePolicy::HostMachineUnderLan => true,
             HostWritePolicy::DisabledUnderLan => false,
         }
     }
@@ -133,6 +172,9 @@ impl HostPeer {
     pub fn require(self, policy: HostWritePolicy, action: &str) -> Result<(), String> {
         if self.allows(policy) {
             return Ok(());
+        }
+        if !self.lan_enabled {
+            return Err(format!("{action} is restricted to the host machine."));
         }
         Err(match policy {
             HostWritePolicy::HostMachineUnderLan => {
@@ -153,7 +195,7 @@ pub(crate) fn is_regular_non_symlink_file(path: &Path) -> bool {
 
 /// Atomically writes `bytes` to `dst` via an exclusive sibling PID+sequence temp file and rename,
 /// removing the temp file if writing or renaming fails.
-pub(crate) fn atomic_write(dst: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write(dst: &Path, bytes: &[u8]) -> Result<(), HostOpError> {
     let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
     let fname = dst
         .file_name()
@@ -164,16 +206,16 @@ pub(crate) fn atomic_write(dst: &Path, bytes: &[u8]) -> Result<(), String> {
         .write(true)
         .create_new(true)
         .open(&tmp)
-        .map_err(|e| format!("create temporary file: {e}"))?;
+        .map_err(|e| HostOpError::io(format!("create temporary file: {e}")))?;
     if let Err(e) = file.write_all(bytes) {
         drop(file);
         let _ = fs::remove_file(&tmp);
-        return Err(format!("write temporary file: {e}"));
+        return Err(HostOpError::io(format!("write temporary file: {e}")));
     }
     drop(file);
     fs::rename(&tmp, dst).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("commit file: {e}")
+        HostOpError::io(format!("commit file: {e}"))
     })
 }
 

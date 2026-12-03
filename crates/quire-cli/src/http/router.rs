@@ -11,13 +11,13 @@ use quire_core::command::{
     CoreCommand, CoreOutput, ExportTestPrintArgs, PreviewImpositionArgs, SetCompileLimitArgs,
     SetMemoryProfileArgs, ToggleNodeExcludedArgs, execute_preview_imposition,
 };
-use quire_core::error::SessionError;
+use quire_core::error::{ErrorCode, SessionError};
 use quire_core::model::{AssetId, QUIRE_VERSION};
 use quire_core::typeset::MemoryProfile;
 
 use crate::embedded_ui;
-use crate::host::{HostPeer, HostWritePolicy};
-use crate::mcp::{HttpContext, McpServer};
+use crate::host::{HostOpError, HostPeer, HostWritePolicy};
+use crate::mcp::{HttpContext, McpServer, json_rpc_error, panic_payload_message};
 
 use super::parser::{
     BODY_READ_BASE_DEADLINE, BODY_READ_MIN_BYTES_PER_SEC, HEADER_READ_DEADLINE, HeadParseError,
@@ -358,7 +358,8 @@ pub(super) fn handle_connection(
             handle_test_print(&mut stream, req_session_id, state, &body, cors_origin)
         }
         ("POST", "/api/impose/preview") => handle_impose_preview(&mut stream, &body, cors_origin),
-        ("POST", "/api/shutdown") => handle_shutdown(&mut stream, state, cors_origin),
+        ("POST", "/api/close") => handle_close(&mut stream, req_session_id, state, cors_origin),
+        ("POST", "/api/shutdown") => handle_shutdown(&mut stream, state, peer, cors_origin),
         ("POST", "/api/upload") => {
             let filename = query_param(query, "filename")
                 .or(head.x_filename)
@@ -461,11 +462,44 @@ fn require_session<'a>(
     Ok(Some((sid, srv)))
 }
 
-/// The one way an HTTP route reaches a session's state. Runs `f` with the session locked and
-/// isolates a panic inside it. If `f` panics (which poisons the lock for every other holder),
-/// or the lock is already poisoned, the session is removed from the table, its upload and
-/// download tokens are revoked, and the client gets a 500 (`Ok(None)`). The connection thread
-/// answers instead of dying, and a poisoned session never stays reachable.
+const SESSION_INVALIDATED_MSG: &str = "session state invalidated; re-initialize session";
+
+/// Single shared panic-isolated session lock wrapper used by every HTTP route that touches
+/// session state. If `f` panics (poisoning the lock for any concurrent holder) or the lock is
+/// already poisoned, removes the session from the table and revokes its upload/download tokens.
+fn lock_session_isolated<T>(
+    state: &HttpAppState,
+    sid: &str,
+    srv: &SharedSession,
+    f: impl FnOnce(&mut McpServer) -> T,
+) -> Result<T, Option<String>> {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut guard = srv.lock().ok()?;
+        Some(f(&mut guard))
+    }));
+    match outcome {
+        Ok(Some(value)) => Ok(value),
+        Ok(None) => {
+            state.delete_session(Some(sid));
+            if state.verbose {
+                eprintln!("[quire session] invalidated sid={sid} (poisoned lock)");
+            }
+            Err(None)
+        }
+        Err(panic_payload) => {
+            state.delete_session(Some(sid));
+            let detail = panic_payload_message(&*panic_payload);
+            if state.verbose {
+                eprintln!("[quire session] invalidated sid={sid} (panic: {detail})");
+            }
+            Err(Some(detail))
+        }
+    }
+}
+
+/// Runs `f` with the session locked via [`lock_session_isolated`]. On panic or poisoned lock,
+/// answers the client with a 500 JSON error (`Ok(None)`) after evicting the session and revoking
+/// its tokens.
 pub(super) fn with_session<T>(
     stream: &mut TcpStream,
     state: &HttpAppState,
@@ -474,25 +508,19 @@ pub(super) fn with_session<T>(
     cors_origin: Option<&str>,
     f: impl FnOnce(&mut McpServer) -> T,
 ) -> Result<Option<T>, String> {
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut guard = srv.lock().ok()?;
-        Some(f(&mut guard))
-    }));
-    if let Ok(Some(value)) = outcome {
-        return Ok(Some(value));
+    match lock_session_isolated(state, sid, srv, f) {
+        Ok(value) => Ok(Some(value)),
+        Err(_) => {
+            write_json(
+                stream,
+                "500 Internal Server Error",
+                &json!({ "error": SESSION_INVALIDATED_MSG }),
+                None,
+                cors_origin,
+            )?;
+            Ok(None)
+        }
     }
-    state.delete_session(Some(sid));
-    if state.verbose {
-        eprintln!("[quire session] invalidated sid={sid} (panic or poisoned lock)");
-    }
-    write_json(
-        stream,
-        "500 Internal Server Error",
-        &json!({ "error": "session state invalidated; re-initialize session" }),
-        None,
-        cors_origin,
-    )?;
-    Ok(None)
 }
 
 fn handle_root(
@@ -562,7 +590,7 @@ fn handle_info(
         "mode": "local_native",
         "version": QUIRE_VERSION,
         "ui_embedded": embedded_ui::has_ui(),
-        "can_shutdown": !endpoints.lan_enabled,
+        "can_shutdown": peer.allows(HostWritePolicy::DisabledUnderLan),
         "can_override_compile_limit": peer.allows(HostWritePolicy::HostMachineUnderLan),
         "custom_theme_css_present": theme_store.is_present(),
         "custom_theme_css_path": (!endpoints.lan_enabled).then(|| theme_store.path().display().to_string()),
@@ -737,8 +765,9 @@ fn handle_asset(
             },
         );
     };
+    let safe_mime = quire_core::sanitize_mime_type(&mime, &bytes);
     let opts = ResponseOptions {
-        content_type: Some(&mime),
+        content_type: Some(&safe_mime),
         session_id: Some(sid),
         cache_control: Some("no-store"),
         content_security_policy: Some(SANDBOXED_ASSET_CSP),
@@ -966,16 +995,47 @@ fn handle_impose_preview(
     }
 }
 
-fn handle_shutdown(
+fn handle_close(
     stream: &mut TcpStream,
+    req_session_id: Option<&str>,
     state: &HttpAppState,
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
-    if state.endpoints.lan_enabled {
+    let Some((sid, srv)) = require_session(stream, req_session_id, state, cors_origin)? else {
+        return Ok(());
+    };
+    let Some(result) = with_session(stream, state, sid, &srv, cors_origin, |server| {
+        server.close_project()
+    })?
+    else {
+        return Ok(());
+    };
+    match result {
+        Ok(()) => {
+            state.files.revoke_session(sid);
+            write_json(
+                stream,
+                "200 OK",
+                &json!({ "closed": true }),
+                Some(sid),
+                cors_origin,
+            )
+        }
+        Err(err) => write_session_error(stream, &err, Some(sid), cors_origin),
+    }
+}
+
+fn handle_shutdown(
+    stream: &mut TcpStream,
+    state: &HttpAppState,
+    peer: HostPeer,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    if let Err(msg) = peer.require(HostWritePolicy::DisabledUnderLan, "HTTP shutdown") {
         return write_json(
             stream,
             "403 Forbidden",
-            &json!({ "error": "HTTP shutdown is disabled in --lan mode" }),
+            &json!({ "error": msg }),
             None,
             cors_origin,
         );
@@ -1027,10 +1087,17 @@ fn handle_upload(
             Some(sid),
             cors_origin,
         ),
-        Err(e) => write_json(
+        Err(HostOpError::InvalidInput(msg)) => write_json(
+            stream,
+            "400 Bad Request",
+            &json!({ "error": msg }),
+            Some(sid),
+            cors_origin,
+        ),
+        Err(HostOpError::Io(msg)) => write_json(
             stream,
             "500 Internal Server Error",
-            &json!({ "error": e }),
+            &json!({ "error": msg }),
             Some(sid),
             cors_origin,
         ),
@@ -1123,20 +1190,13 @@ fn handle_mcp_post(
     let parsed_res = serde_json::from_slice::<serde_json::Value>(&body);
     drop(body);
     if matches!(parsed_res, Ok(serde_json::Value::Array(_))) {
-        return write_json(
-            stream,
-            "200 OK",
-            &json!({
-                "jsonrpc": "2.0",
-                "id": serde_json::Value::Null,
-                "error": {
-                    "code": -32600,
-                    "message": "invalid request: expected a single JSON-RPC object (batch arrays are not supported)"
-                }
-            }),
-            req_session_id,
-            cors_origin,
+        let payload = json_rpc_error(
+            serde_json::Value::Null,
+            -32600,
+            ErrorCode::InvalidInput.as_str(),
+            "invalid request: expected a single JSON-RPC object (batch arrays are not supported)",
         );
+        return write_json(stream, "200 OK", &payload, req_session_id, cors_origin);
     }
     let is_init_request = parsed_res
         .as_ref()
@@ -1218,34 +1278,44 @@ fn handle_mcp_post(
     let req_value = match parsed_res {
         Ok(v) => v,
         Err(e) => {
-            return write_json(
-                stream,
-                "200 OK",
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": serde_json::Value::Null,
-                    "error": {
-                        "code": -32700,
-                        "message": format!("parse error: {e}")
-                    }
-                }),
-                Some(&active_sid),
-                cors_origin,
+            let payload = json_rpc_error(
+                serde_json::Value::Null,
+                -32700,
+                ErrorCode::InvalidInput.as_str(),
+                &format!("parse error: {e}"),
             );
+            return write_json(stream, "200 OK", &payload, Some(&active_sid), cors_origin);
         }
     };
 
+    let req_id = req_value
+        .get("id")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
     let http_ctx = HttpContext {
         base_url,
         session_id: active_sid.clone(),
         files: Arc::clone(&state.files),
         peer,
     };
-    let Some(reply) = with_session(stream, state, &active_sid, &srv, cors_origin, |server| {
+    let reply = match lock_session_isolated(state, &active_sid, &srv, |server| {
         server.handle_parsed_value(req_value, Some(&http_ctx))
-    })?
-    else {
-        return Ok(());
+    }) {
+        Ok(reply) => reply,
+        Err(detail) => {
+            let message = match detail.as_deref().filter(|s| !s.is_empty()) {
+                Some(d) => format!("{SESSION_INVALIDATED_MSG}: {d}"),
+                None => SESSION_INVALIDATED_MSG.to_string(),
+            };
+            let payload = json_rpc_error(req_id, -32603, "internal", &message);
+            return write_json(
+                stream,
+                "500 Internal Server Error",
+                &payload,
+                None,
+                cors_origin,
+            );
+        }
     };
     match reply {
         Some(resp) => write_json(stream, "200 OK", &resp, Some(&active_sid), cors_origin),

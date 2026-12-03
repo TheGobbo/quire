@@ -143,9 +143,23 @@ fn run_mcp_config(args: &[String]) -> Result<(), String> {
     } else {
         "127.0.0.1".to_string()
     };
+    let output = render_mcp_config(&exe, &host, port, lan, token.as_deref())?;
+    print!("{output}");
+    Ok(())
+}
+
+fn render_mcp_config(
+    exe: &str,
+    host: &str,
+    port: u16,
+    lan: bool,
+    token: Option<&str>,
+) -> Result<String, String> {
+    use std::fmt::Write as _;
+
     let http_url = format!("http://{host}:{port}/mcp");
     let upload_url = format!("http://{host}:{port}/api/upload?filename=book.epub");
-    let http_json_obj = if let Some(ref tok) = token {
+    let http_json_obj = if let Some(tok) = token {
         serde_json::json!({
             "mcpServers": {
                 "quire": {
@@ -184,14 +198,16 @@ fn run_mcp_config(args: &[String]) -> Result<(), String> {
             .join("\n")
     };
 
-    let codex_toml = if let Some(ref tok) = token {
+    let escaped_url = toml_escape_basic_string(&http_url);
+    let codex_toml = if let Some(tok) = token {
+        let escaped_auth = toml_escape_basic_string(&format!("Bearer {tok}"));
         format!(
-            "[mcp_servers.quire]\nurl = \"{http_url}\"\nhttp_headers = {{ Authorization = \"Bearer {tok}\" }}"
+            "[mcp_servers.quire]\nurl = \"{escaped_url}\"\nhttp_headers = {{ Authorization = \"{escaped_auth}\" }}"
         )
     } else {
-        format!("[mcp_servers.quire]\nurl = \"{http_url}\"")
+        format!("[mcp_servers.quire]\nurl = \"{escaped_url}\"")
     };
-    let antigravity_json = serde_json::to_string_pretty(&if let Some(ref tok) = token {
+    let antigravity_json = serde_json::to_string_pretty(&if let Some(tok) = token {
         serde_json::json!({
             "mcpServers": {
                 "quire": {
@@ -213,64 +229,118 @@ fn run_mcp_config(args: &[String]) -> Result<(), String> {
     })
     .map_err(|e| e.to_string())?;
 
-    println!("=== Quire v{QUIRE_VERSION} MCP Client Setup ===\n");
+    let mut out = String::new();
+    let _ = writeln!(out, "=== Quire v{QUIRE_VERSION} MCP Client Setup ===\n");
     let token_flag = token
-        .as_deref()
         .map(|t| format!(" --token {}", shell_quote_hint(t)))
         .unwrap_or_default();
-    println!(
+    let _ = writeln!(
+        out,
         "1) Streamable HTTP (run `quire serve{} --port {port}{token_flag}` first):",
         if lan { " --lan" } else { "" }
     );
-    println!("   Codex CLI (recommended):");
+    let _ = writeln!(out, "   Codex CLI (recommended):");
     if token.is_some() {
-        println!("     # Add to ~/.codex/config.toml:");
-        println!("{}", indent_json(&codex_toml));
+        let _ = writeln!(out, "     # Add to ~/.codex/config.toml:");
+        let _ = writeln!(out, "{}", indent_json(&codex_toml));
     } else {
-        println!("     codex mcp add quire --url {http_url}");
-        println!("     # Or add to ~/.codex/config.toml:");
-        println!("{}", indent_json(&codex_toml));
+        let _ = writeln!(out, "     codex mcp add quire --url {http_url}");
+        let _ = writeln!(out, "     # Or add to ~/.codex/config.toml:");
+        let _ = writeln!(out, "{}", indent_json(&codex_toml));
     }
-    println!("\n   Antigravity (~/.gemini/antigravity/mcp_config.json):");
-    println!("{}", indent_json(&antigravity_json));
-    println!("\n   Claude Code CLI (available in all projects via --scope user):");
-    if let Some(ref tok) = token {
-        println!(
-            "     claude mcp add --scope user --transport http --header \"Authorization: Bearer {tok}\" quire {http_url}"
+    let _ = writeln!(
+        out,
+        "\n   Antigravity (~/.gemini/antigravity/mcp_config.json):"
+    );
+    let _ = writeln!(out, "{}", indent_json(&antigravity_json));
+    let _ = writeln!(
+        out,
+        "\n   Claude Code CLI (available in all projects via --scope user):"
+    );
+    if let Some(tok) = token {
+        let auth_hdr = shell_quote_hint(&format!("Authorization: Bearer {tok}"));
+        let _ = writeln!(
+            out,
+            "     claude mcp add --scope user --transport http --header {auth_hdr} quire {http_url}"
         );
     } else {
-        println!("     claude mcp add --scope user --transport http quire {http_url}");
+        let _ = writeln!(
+            out,
+            "     claude mcp add --scope user --transport http quire {http_url}"
+        );
     }
-    println!("     # Remove later: claude mcp remove --scope user quire\n");
-    println!("   Generic JSON (Claude Desktop / Cursor / T3 Code / generic MCP client):");
-    println!("{}", indent_json(&http_json));
-    println!(
+    let _ = writeln!(
+        out,
+        "     # Remove later: claude mcp remove --scope user quire\n"
+    );
+    let _ = writeln!(
+        out,
+        "   Generic JSON (Claude Desktop / Cursor / T3 Code / generic MCP client):"
+    );
+    let _ = writeln!(out, "{}", indent_json(&http_json));
+    let _ = writeln!(
+        out,
         "\n   LAN file upload helper (pass your Mcp-Session-Id; returns `upload_id` for `import_source`):"
     );
-    if let Some(ref tok) = token {
-        println!(
-            "     curl -X POST -H \"Authorization: Bearer {tok}\" -H \"Mcp-Session-Id: <session-id>\" --data-binary @book.epub \"{upload_url}\"\n"
+    if let Some(tok) = token {
+        let auth_hdr = shell_quote_hint(&format!("Authorization: Bearer {tok}"));
+        let _ = writeln!(
+            out,
+            "     curl -X POST -H {auth_hdr} -H 'Mcp-Session-Id: <session-id>' --data-binary @book.epub \"{upload_url}\"\n"
         );
     } else {
-        println!(
-            "     curl -X POST -H \"Mcp-Session-Id: <session-id>\" --data-binary @book.epub \"{upload_url}\"\n"
+        let _ = writeln!(
+            out,
+            "     curl -X POST -H 'Mcp-Session-Id: <session-id>' --data-binary @book.epub \"{upload_url}\"\n"
         );
     }
 
-    println!("2) Local stdio (no background server needed):");
-    println!("   Codex CLI:");
-    println!("     codex mcp add quire -- \"{exe}\" mcp\n");
-    println!("   Claude Code CLI (available in all projects via --scope user):");
-    println!("     claude mcp add --scope user quire -- \"{exe}\" mcp");
-    println!("     # Remove later: claude mcp remove --scope user quire\n");
-    println!("   Generic JSON:");
-    println!("{}", indent_json(&stdio_json));
-    Ok(())
+    let _ = writeln!(out, "2) Local stdio (no background server needed):");
+    let _ = writeln!(out, "   Codex CLI:");
+    let _ = writeln!(out, "     codex mcp add quire -- \"{exe}\" mcp\n");
+    let _ = writeln!(
+        out,
+        "   Claude Code CLI (available in all projects via --scope user):"
+    );
+    let _ = writeln!(
+        out,
+        "     claude mcp add --scope user quire -- \"{exe}\" mcp"
+    );
+    let _ = writeln!(
+        out,
+        "     # Remove later: claude mcp remove --scope user quire\n"
+    );
+    let _ = writeln!(out, "   Generic JSON:");
+    let _ = writeln!(out, "{}", indent_json(&stdio_json));
+    Ok(out)
+}
+
+fn toml_escape_basic_string(s: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\u{0008}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{000C}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 || c == '\x7f' => {
+                let _ = write!(&mut out, "\\u{:04X}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn shell_quote_hint(s: &str) -> String {
-    if s.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    if !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     {
         s.to_string()
     } else {
@@ -738,4 +808,138 @@ Usage:
 Environment:
   QUIRE_LOG=debug                                  Mirror privacy-safe trace logs to stderr"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_config_escapes_special_token_characters_for_toml_json_and_posix_shell() {
+        let token = r#"tok"with'quote\and$HOME$(id)"#;
+        let rendered = render_mcp_config(
+            "/usr/local/bin/quire",
+            "127.0.0.1",
+            7420,
+            false,
+            Some(token),
+        )
+        .expect("render mcp-config");
+
+        // 1. Codex TOML basic string escapes backslashes and double quotes cleanly.
+        let expected_toml_auth =
+            r#"http_headers = { Authorization = "Bearer tok\"with'quote\\and$HOME$(id)" }"#;
+        assert!(
+            rendered.contains(expected_toml_auth),
+            "expected escaped TOML header {expected_toml_auth}, got:\n{rendered}"
+        );
+
+        // 2. Shell snippets (quire serve --token, claude mcp add, curl) use POSIX single-quoting
+        //    so `"`, `\`, and `$` are never interpolated by the shell and `'` is escaped as `'\''`.
+        let expected_shell_hdr = r#"'Authorization: Bearer tok"with'\''quote\and$HOME$(id)'"#;
+        let expected_token_arg = r#"'tok"with'\''quote\and$HOME$(id)'"#;
+        assert!(
+            rendered.contains(&format!("--token {expected_token_arg}")),
+            "expected single-quoted --token flag, got:\n{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!(
+                "claude mcp add --scope user --transport http --header {expected_shell_hdr} quire http://127.0.0.1:7420/mcp"
+            )),
+            "expected single-quoted claude mcp add header, got:\n{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!("curl -X POST -H {expected_shell_hdr} -H")),
+            "expected single-quoted curl header, got:\n{rendered}"
+        );
+        // Must never emit a double-quoted Authorization header carrying an unescaped `$` or `"`.
+        assert!(
+            !rendered.contains("--header \"Authorization: Bearer "),
+            "claude snippet must not use double quotes for bearer token:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains("-H \"Authorization: Bearer "),
+            "curl snippet must not use double quotes for bearer token:\n{rendered}"
+        );
+
+        // 3. JSON snippets also serialize the exact raw token with standard JSON escaping.
+        let expected_json_auth = serde_json::to_string(&format!("Bearer {token}")).unwrap();
+        assert!(
+            rendered.contains(&format!("\"Authorization\": {expected_json_auth}")),
+            "expected JSON-escaped Authorization header:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn cli_production_sources_contain_no_em_dash() {
+        fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+            let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+                .expect("read src dir")
+                .map(|e| e.expect("dir entry").path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    if path.file_name().and_then(|n| n.to_str()) == Some("tests") {
+                        continue;
+                    }
+                    collect_rs_files(&path, out);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+                    && path.file_name().and_then(|n| n.to_str()) != Some("tests.rs")
+                {
+                    out.push(path);
+                }
+            }
+        }
+
+        let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        collect_rs_files(&src_root, &mut files);
+        assert!(
+            files.len() >= 15,
+            "expected to scan all quire-cli production sources, found only {}",
+            files.len()
+        );
+
+        let mut checked_mcp_mod = false;
+        let mut checked_router = false;
+        let mut checked_main = false;
+        for path in &files {
+            let rel = path.strip_prefix(&src_root).unwrap();
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            if rel_str == "mcp/mod.rs" {
+                checked_mcp_mod = true;
+            } else if rel_str == "http/router.rs" {
+                checked_router = true;
+            } else if rel_str == "main.rs" {
+                checked_main = true;
+            }
+            let src = fs::read_to_string(path).expect("read source file");
+            let lines: Vec<&str> = src.lines().collect();
+            let mut prod_end = lines.len();
+            for (idx, line) in lines.iter().enumerate() {
+                if line.trim() == "#[cfg(test)]"
+                    && let Some(next) = lines.get(idx + 1..)
+                    && let Some(first_non_empty) = next.iter().find(|l| !l.trim().is_empty())
+                {
+                    let trimmed = first_non_empty.trim();
+                    if trimmed.starts_with("mod ") && trimmed.ends_with('{') {
+                        prod_end = idx;
+                        break;
+                    }
+                }
+            }
+            for (idx, line) in lines[..prod_end].iter().enumerate() {
+                assert!(
+                    !line.contains('\u{2014}'),
+                    "src/{rel_str}:{} contains a literal em-dash in production source",
+                    idx + 1
+                );
+            }
+        }
+        assert!(
+            checked_mcp_mod && checked_router && checked_main,
+            "expected key production sources to be scanned"
+        );
+    }
 }

@@ -5,6 +5,7 @@ use base64::Engine as _;
 use quick_xml::events::BytesStart;
 use zip::ZipArchive;
 
+use quire_core::images::{sanitize_mime_essence, sanitize_mime_type};
 use quire_core::importer::ImportError;
 use quire_core::importer::postprocess::collapse_ws;
 use quire_core::model::{AssetId, AssetStore, Block, Work};
@@ -270,11 +271,17 @@ impl<R: Read + std::io::Seek> ImageImporter<'_, R> {
                     return Ok(());
                 }
             }
-            let mime = self
-                .manifest_by_path
-                .get(&path)
-                .cloned()
-                .unwrap_or_else(|| guess_mime(&path).to_string());
+            let mime = match self.manifest_by_path.get(&path) {
+                Some(mt) => sanitize_mime_type(mt, &img_bytes),
+                None => {
+                    let sniffed = sanitize_mime_type("", &img_bytes);
+                    if sniffed != "application/octet-stream" {
+                        sniffed
+                    } else {
+                        sanitize_mime_type(guess_mime(&path), &img_bytes)
+                    }
+                }
+            };
             let id = self.assets.insert(path.clone(), mime, img_bytes);
             self.seen_assets.insert(path, id.clone());
             id
@@ -298,8 +305,11 @@ fn decode_data_uri_image(uri: &str) -> Option<(String, Vec<u8>)> {
     let rest = uri.get(5..)?;
     let (meta, payload) = rest.split_once(',')?;
     let mut parts = meta.split(';');
-    let mime = parts.next()?.trim().to_ascii_lowercase();
-    if !mime.starts_with("image/") {
+    let raw_mime = parts.next()?.trim();
+    if !raw_mime
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("image/"))
+    {
         return None;
     }
     let is_base64 = parts.any(|p| p.trim().eq_ignore_ascii_case("base64"));
@@ -311,13 +321,14 @@ fn decode_data_uri_image(uri: &str) -> Option<(String, Vec<u8>)> {
         if bytes.is_empty() || bytes.len() > MAX_EPUB_ENTRY_BYTES {
             return None;
         }
+        let mime = sanitize_mime_type(raw_mime, &bytes);
         Some((mime, bytes))
-    } else if mime == "image/svg+xml" {
+    } else if sanitize_mime_essence(raw_mime).as_deref() == Some("image/svg+xml") {
         let decoded = percent_decode(payload);
         if decoded.is_empty() {
             return None;
         }
-        Some((mime, decoded.into_bytes()))
+        Some(("image/svg+xml".to_string(), decoded.into_bytes()))
     } else {
         None
     }

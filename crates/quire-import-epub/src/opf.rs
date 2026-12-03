@@ -6,6 +6,7 @@ use quick_xml::escape::unescape;
 use quick_xml::events::{BytesStart, Event};
 use zip::ZipArchive;
 
+use quire_core::images::sanitize_mime_essence;
 use quire_core::importer::ImportError;
 use quire_core::importer::postprocess::collapse_ws;
 use quire_core::model::{PageDirection, SourceWritingMode, WorkMetadata};
@@ -320,7 +321,8 @@ fn register_manifest_item(
     let Some(href) = attr_value(e, "href") else {
         return;
     };
-    let media_type = attr_value(e, "media-type").unwrap_or_default();
+    let raw_media_type = attr_value(e, "media-type").unwrap_or_default();
+    let media_type = sanitize_mime_essence(&raw_media_type).unwrap_or_default();
     let properties = attr_value(e, "properties").unwrap_or_default();
     let path = resolve_path(opf_dir, &percent_decode(&href));
 

@@ -1138,7 +1138,7 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                 let mut warnings = Vec::new();
                 if spine_mm > 40.0 {
                     warnings.push(format!(
-                        "estimated spine thickness ({spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; use Page range in Impose Options to bind in smaller volumes"
+                        "estimated spine thickness ({spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; use a page range to bind in smaller volumes"
                     ));
                 }
                 VolumeEstimate {

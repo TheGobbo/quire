@@ -6,19 +6,22 @@ mod tests;
 mod tools;
 mod validate;
 
+use std::any::Any;
 use std::collections::HashSet;
 use std::env;
 use std::io::{BufRead, Write};
 use std::sync::Arc;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
-use quire_core::error::{SessionError, StructuredError};
+use quire_core::command::{CoreCommand, CoreOutput};
+use quire_core::error::{ErrorCode, OversizeErrorDetails, SessionError};
 use quire_core::model::QUIRE_VERSION;
 use quire_core::session::QuireSession;
 
 use crate::files::FileStore;
-use crate::host::{HostPeer, HostServices, HostWritePolicy};
+use crate::host::{HostOpError, HostPeer, HostServices, HostWritePolicy};
 
 use self::schema::tool_definitions;
 
@@ -52,22 +55,70 @@ pub fn env_verbose_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// Structured MCP error payload serialized into `_meta.quire_error`.
+/// Mirrors `quire_core::error::StructuredError` (including optional `oversize` details) while
+/// adding CLI-layer error codes (`"io_error"` and `"internal"`) that do not belong in the core.
+#[derive(Debug, Serialize)]
+pub(crate) struct McpStructuredError {
+    pub code: &'static str,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub causes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oversize: Option<OversizeErrorDetails>,
+}
+
 /// Tool failure reported to the MCP client. The structured error is not optional, so every
 /// `tools/call` error result carries `_meta.quire_error`.
 #[derive(Debug)]
 struct McpToolError {
-    structured: StructuredError,
+    structured: McpStructuredError,
 }
 
 impl McpToolError {
     fn from_session(err: SessionError) -> Self {
+        let se = err.to_structured();
         Self {
-            structured: err.to_structured(),
+            structured: McpStructuredError {
+                code: se.code.as_str(),
+                message: se.message,
+                causes: se.causes,
+                oversize: se.oversize,
+            },
         }
     }
 
     fn invalid_input(msg: impl Into<String>) -> Self {
-        Self::from_session(SessionError::InvalidInput(msg.into()))
+        Self {
+            structured: McpStructuredError {
+                code: ErrorCode::InvalidInput.as_str(),
+                message: msg.into(),
+                causes: Vec::new(),
+                oversize: None,
+            },
+        }
+    }
+
+    fn io_error(msg: impl Into<String>) -> Self {
+        Self {
+            structured: McpStructuredError {
+                code: "io_error",
+                message: msg.into(),
+                causes: Vec::new(),
+                oversize: None,
+            },
+        }
+    }
+
+    fn internal(msg: impl Into<String>) -> Self {
+        Self {
+            structured: McpStructuredError {
+                code: "internal",
+                message: msg.into(),
+                causes: Vec::new(),
+                oversize: None,
+            },
+        }
     }
 
     #[cfg(test)]
@@ -82,17 +133,12 @@ impl From<SessionError> for McpToolError {
     }
 }
 
-/// Host-side failures (bookshelf, asset library, file store, filesystem) arrive as plain
-/// strings. The core taxonomy has no host I/O code, so they are reported as `invalid_input`.
-impl From<String> for McpToolError {
-    fn from(message: String) -> Self {
-        Self::invalid_input(message)
-    }
-}
-
-impl From<&str> for McpToolError {
-    fn from(message: &str) -> Self {
-        Self::invalid_input(message)
+impl From<HostOpError> for McpToolError {
+    fn from(err: HostOpError) -> Self {
+        match err {
+            HostOpError::InvalidInput(message) => Self::invalid_input(message),
+            HostOpError::Io(message) => Self::io_error(message),
+        }
     }
 }
 
@@ -114,7 +160,8 @@ fn require_host_write_allowed(
 ) -> Result<(), McpToolError> {
     if let Some(ctx) = http_ctx {
         ctx.peer
-            .require(HostWritePolicy::HostMachineUnderLan, action)?;
+            .require(HostWritePolicy::HostMachineUnderLan, action)
+            .map_err(McpToolError::invalid_input)?;
     }
     Ok(())
 }
@@ -124,6 +171,7 @@ fn require_host_write_allowed(
 pub struct McpServer {
     pub session: QuireSession,
     host: Arc<HostServices>,
+    verbose: bool,
     synced_font_rev: u64,
     synced_craft_rev: u64,
     /// Craft asset IDs injected into `self.session` from the shared local library (as opposed to
@@ -154,12 +202,32 @@ impl McpServer {
         Self {
             session,
             host,
+            verbose,
             synced_font_rev,
             synced_craft_rev,
             library_craft_ids: HashSet::new(),
             active_bookshelf_id: None,
             cached_source_pdf_token: None,
         }
+    }
+
+    /// Closes the active book project while preserving session-level fonts and settings.
+    pub(crate) fn close_project(&mut self) -> Result<(), SessionError> {
+        match self.session.execute(CoreCommand::CloseProject)? {
+            CoreOutput::Closed => {
+                self.library_craft_ids.clear();
+                self.active_bookshelf_id = None;
+                self.cached_source_pdf_token = None;
+                Ok(())
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    /// Rebuilds the session cleanly after a caught stdio tool panic so torn project state is
+    /// never left alive.
+    fn reset_after_panic(&mut self) {
+        *self = Self::with_host(Arc::clone(&self.host), self.verbose);
     }
 
     /// Synchronizes this session's fonts and local craft assets with any installations, overwrites,
@@ -191,6 +259,7 @@ impl McpServer {
                 return Some(json_rpc_error(
                     Value::Null,
                     -32700,
+                    ErrorCode::InvalidInput.as_str(),
                     &format!("parse error: {e}"),
                 ));
             }
@@ -199,8 +268,12 @@ impl McpServer {
     }
 
     /// Processes an already-parsed JSON-RPC 2.0 request `Value` (avoiding double parsing over HTTP).
-    /// Returns `None` for notifications. Any unexpected panic inside tool dispatch is caught and
-    /// converted to a JSON-RPC `-32603` internal error so neither stdio nor HTTP sessions crash.
+    /// Returns `None` for notifications.
+    ///
+    /// Over HTTP (`http_ctx.is_some()`), tool panics are NOT swallowed here so they unwind into
+    /// the HTTP session wrapper, which poisons and evicts the session and revokes its tokens.
+    /// Over stdio (`http_ctx.is_none()`), panics are caught so the stdio process survives, and
+    /// `self` is immediately rebuilt cleanly so torn project state is never left alive.
     pub fn handle_parsed_value(
         &mut self,
         req: Value,
@@ -210,13 +283,21 @@ impl McpServer {
             return Some(json_rpc_error(
                 Value::Null,
                 -32600,
+                ErrorCode::InvalidInput.as_str(),
                 "invalid request: expected a single JSON-RPC object (batch arrays are not supported)",
             ));
         }
 
         let id = req.get("id").cloned();
         let Some(method) = req.get("method").and_then(Value::as_str) else {
-            return id.map(|i| json_rpc_error(i, -32600, "invalid request: missing method"));
+            return id.map(|i| {
+                json_rpc_error(
+                    i,
+                    -32600,
+                    ErrorCode::InvalidInput.as_str(),
+                    "invalid request: missing method",
+                )
+            });
         };
         let params = req.get("params").cloned().unwrap_or(Value::Null);
 
@@ -244,6 +325,7 @@ impl McpServer {
                     return Some(json_rpc_error(
                         id,
                         -32602,
+                        ErrorCode::InvalidInput.as_str(),
                         "invalid params: expected JSON object with string field 'name'",
                     ));
                 }
@@ -251,6 +333,7 @@ impl McpServer {
                     return Some(json_rpc_error(
                         id,
                         -32602,
+                        ErrorCode::InvalidInput.as_str(),
                         "invalid params: missing required string field 'name'",
                     ));
                 };
@@ -262,39 +345,35 @@ impl McpServer {
                         return Some(json_rpc_ok(id, tool_error_result(&err)));
                     }
                 };
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.dispatch_tool(name, &args, http_ctx)
-                }));
-                match outcome {
-                    Ok(Ok(payload)) => {
-                        let text = serde_json::to_string_pretty(&payload)
-                            .unwrap_or_else(|_| payload.to_string());
-                        Some(json_rpc_ok(
-                            id,
-                            json!({
-                                "content": [{ "type": "text", "text": text }],
-                                "isError": false
-                            }),
-                        ))
+                if http_ctx.is_some() {
+                    match self.dispatch_tool(name, &args, http_ctx) {
+                        Ok(payload) => Some(tool_ok_result(id, &payload)),
+                        Err(err) => Some(json_rpc_ok(id, tool_error_result(&err))),
                     }
-                    Ok(Err(err)) => Some(json_rpc_ok(id, tool_error_result(&err))),
-                    Err(panic_payload) => {
-                        let detail = panic_payload
-                            .downcast_ref::<&str>()
-                            .copied()
-                            .or_else(|| panic_payload.downcast_ref::<String>().map(String::as_str))
-                            .unwrap_or("unexpected internal error");
-                        Some(json_rpc_error(
-                            id,
-                            -32603,
-                            &format!("internal error during '{name}': {detail}"),
-                        ))
+                } else {
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        self.dispatch_tool(name, &args, None)
+                    }));
+                    match outcome {
+                        Ok(Ok(payload)) => Some(tool_ok_result(id, &payload)),
+                        Ok(Err(err)) => Some(json_rpc_ok(id, tool_error_result(&err))),
+                        Err(panic_payload) => {
+                            self.reset_after_panic();
+                            let detail = panic_payload_message(&*panic_payload);
+                            Some(json_rpc_error(
+                                id,
+                                -32603,
+                                "internal",
+                                &format!("internal error during '{name}': {detail}"),
+                            ))
+                        }
                     }
                 }
             }
             other => Some(json_rpc_error(
                 id,
                 -32601,
+                ErrorCode::InvalidInput.as_str(),
                 &format!("method not found: {other}"),
             )),
         }
@@ -335,6 +414,7 @@ pub fn run_stdio(verbose: bool) -> Result<(), String> {
             Err(_) => Some(json_rpc_error(
                 Value::Null,
                 -32700,
+                ErrorCode::InvalidInput.as_str(),
                 "parse error: invalid UTF-8 input",
             )),
         };
@@ -347,8 +427,28 @@ pub fn run_stdio(verbose: bool) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn panic_payload_message(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("unexpected internal error")
+        .to_string()
+}
+
 fn to_json<T: serde::Serialize>(val: T) -> Result<Value, McpToolError> {
-    serde_json::to_value(val).map_err(|e| McpToolError::from(e.to_string()))
+    serde_json::to_value(val).map_err(|e| McpToolError::internal(e.to_string()))
+}
+
+fn tool_ok_result(id: Value, payload: &Value) -> Value {
+    let text = serde_json::to_string_pretty(payload).unwrap_or_else(|_| payload.to_string());
+    json_rpc_ok(
+        id,
+        json!({
+            "content": [{ "type": "text", "text": text }],
+            "isError": false
+        }),
+    )
 }
 
 fn tool_error_result(err: &McpToolError) -> Value {
@@ -367,13 +467,28 @@ fn json_rpc_ok(id: Value, result: Value) -> Value {
     })
 }
 
-fn json_rpc_error(id: Value, code: i32, message: &str) -> Value {
+pub(crate) fn json_rpc_error(
+    id: Value,
+    code: i32,
+    quire_code: &'static str,
+    message: &str,
+) -> Value {
+    let quire_error = json!({
+        "code": quire_code,
+        "message": message
+    });
     json!({
         "jsonrpc": "2.0",
         "id": id,
         "error": {
             "code": code,
-            "message": message
+            "message": message,
+            "data": {
+                "quire_error": quire_error
+            }
+        },
+        "_meta": {
+            "quire_error": quire_error
         }
     })
 }

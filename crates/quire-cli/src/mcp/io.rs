@@ -175,10 +175,16 @@ fn read_path_capped(path: &str, max_bytes: usize) -> Result<Vec<u8>, McpToolErro
             max_bytes / (1024 * 1024)
         ))
     };
-    let file = File::open(path).map_err(|e| format!("read '{path}': {e}"))?;
+    let file = File::open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            McpToolError::invalid_input(format!("read '{path}': {e}"))
+        } else {
+            McpToolError::io_error(format!("read '{path}': {e}"))
+        }
+    })?;
     let len = file
         .metadata()
-        .map_err(|e| format!("read '{path}': {e}"))?
+        .map_err(|e| McpToolError::io_error(format!("read '{path}': {e}")))?
         .len();
     if len > max_bytes as u64 {
         return Err(too_large());
@@ -186,7 +192,7 @@ fn read_path_capped(path: &str, max_bytes: usize) -> Result<Vec<u8>, McpToolErro
     let mut bytes = Vec::with_capacity(len as usize);
     file.take(max_bytes as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("read '{path}': {e}"))?;
+        .map_err(|e| McpToolError::io_error(format!("read '{path}': {e}")))?;
     if bytes.len() > max_bytes {
         return Err(too_large());
     }
@@ -261,12 +267,13 @@ pub(super) fn trim_size_slug(layout: &LayoutSpec) -> String {
     }
 }
 
-pub(super) fn ensure_parent_dir(path: &str) -> Result<(), String> {
+pub(super) fn ensure_parent_dir(path: &str) -> Result<(), McpToolError> {
     if let Some(parent) = Path::new(path).parent()
         && !parent.as_os_str().is_empty()
     {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("create dir '{}': {e}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|e| {
+            McpToolError::io_error(format!("create dir '{}': {e}", parent.display()))
+        })?;
     }
     Ok(())
 }
@@ -336,7 +343,7 @@ mod tests {
         assert!(over.contains("input limit"), "{over:?}");
         assert_eq!(
             over.structured.code,
-            quire_core::error::ErrorCode::InvalidInput
+            quire_core::error::ErrorCode::InvalidInput.as_str()
         );
 
         let missing = read_path_capped(tmp.join("absent.bin").to_str().unwrap(), 10)

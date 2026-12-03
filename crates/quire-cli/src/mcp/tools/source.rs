@@ -73,7 +73,8 @@ impl McpServer {
                 let bytes = self.session.export_project_archive()?;
                 if let Some(p) = path {
                     ensure_parent_dir(p)?;
-                    fs::write(p, &bytes).map_err(|e| format!("write '{p}': {e}"))?;
+                    fs::write(p, &bytes)
+                        .map_err(|e| McpToolError::io_error(format!("write '{p}': {e}")))?;
                 }
                 let download_url = if let Some(ctx) = http_ctx {
                     let fname = self.project_download_slug("project.quire");

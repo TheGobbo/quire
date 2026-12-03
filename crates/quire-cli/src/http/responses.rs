@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::Write;
 use std::net::TcpStream;
 
@@ -27,13 +28,13 @@ pub(super) fn write_session_error(
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
     let se = err.to_structured();
-    write_json(
-        stream,
-        "400 Bad Request",
-        &json!({ "error": se.message, "code": se.code, "causes": se.causes }),
-        session_id,
-        cors_origin,
-    )
+    let mut payload = json!({ "error": se.message, "code": se.code, "causes": se.causes });
+    if let Some(oversize) = se.oversize
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("oversize".into(), json!(oversize));
+    }
+    write_json(stream, "400 Bad Request", &payload, session_id, cors_origin)
 }
 
 pub(super) fn write_json(
@@ -130,11 +131,30 @@ pub(super) fn write_embedded_asset(
     }
 }
 
-fn build_response_headers(
+fn is_disallowed_header_char(c: char) -> bool {
+    c.is_ascii_control() && c != '\t'
+}
+
+/// Strips CR, LF, NUL, DEL, and all other ASCII control characters (except HTAB) from an HTTP
+/// response header value so no value can ever inject a header line or terminate the header block.
+fn sanitize_header_value(val: &str) -> Cow<'_, str> {
+    if !val.chars().any(is_disallowed_header_char) {
+        Cow::Borrowed(val)
+    } else {
+        Cow::Owned(
+            val.chars()
+                .filter(|&c| !is_disallowed_header_char(c))
+                .collect(),
+        )
+    }
+}
+
+pub(super) fn build_response_headers(
     status: &str,
     content_length: usize,
     opts: ResponseOptions<'_>,
 ) -> String {
+    let status = sanitize_header_value(status);
     let mut header = format!(
         "HTTP/1.1 {status}\r\n\
          X-Content-Type-Options: nosniff\r\n\
@@ -144,6 +164,7 @@ fn build_response_headers(
          Connection: close\r\n"
     );
     if let Some(orig) = opts.cors_origin {
+        let orig = sanitize_header_value(orig);
         header.push_str(&format!(
             "Access-Control-Allow-Origin: {orig}\r\n\
              Vary: Origin\r\n\
@@ -153,20 +174,77 @@ fn build_response_headers(
         ));
     }
     if let Some(ct) = opts.content_type {
+        let ct = sanitize_header_value(ct);
         header.push_str(&format!("Content-Type: {ct}\r\n"));
     }
     if let Some(sid) = opts.session_id {
+        let sid = sanitize_header_value(sid);
         header.push_str(&format!("Mcp-Session-Id: {sid}\r\n"));
     }
     if let Some(disp) = opts.content_disposition {
+        let disp = sanitize_header_value(disp);
         header.push_str(&format!("Content-Disposition: {disp}\r\n"));
     }
     if let Some(cc) = opts.cache_control {
+        let cc = sanitize_header_value(cc);
         header.push_str(&format!("Cache-Control: {cc}\r\n"));
     }
     if let Some(csp) = opts.content_security_policy {
+        let csp = sanitize_header_value(csp);
         header.push_str(&format!("Content-Security-Policy: {csp}\r\n"));
     }
     header.push_str("\r\n");
     header
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_response_headers_strips_crlf_and_control_bytes_from_all_fields() {
+        let raw = build_response_headers(
+            "200 OK\r\nX-Status-Inject: bad",
+            42,
+            ResponseOptions {
+                content_type: Some("image/png\r\nX-Injected: yes\r\nSet-Cookie: pwn=1\0\x7f"),
+                content_disposition: Some(
+                    "attachment; filename=\"a.pdf\"\r\nX-Disp-Inject: evil\x01\tkeep",
+                ),
+                cors_origin: Some("http://127.0.0.1:7420\r\nX-Cors: bad"),
+                session_id: Some("quire-1\r\nX-Sid: bad"),
+                cache_control: Some("no-store\nX-Cc: bad"),
+                content_security_policy: Some("default-src 'none'\rX-Csp: bad"),
+            },
+        );
+        // Header block must end with exactly one CRLFCRLF terminator (no split response body).
+        assert_eq!(raw.matches("\r\n\r\n").count(), 1, "{raw:?}");
+        assert!(raw.ends_with("\r\n\r\n"));
+
+        let lines: Vec<&str> = raw.trim_end_matches("\r\n\r\n").split("\r\n").collect();
+        for line in &lines {
+            assert!(
+                !line.starts_with("X-Injected:")
+                    && !line.starts_with("Set-Cookie:")
+                    && !line.starts_with("X-Status-Inject:")
+                    && !line.starts_with("X-Disp-Inject:")
+                    && !line.starts_with("X-Cors:")
+                    && !line.starts_with("X-Sid:")
+                    && !line.starts_with("X-Cc:")
+                    && !line.starts_with("X-Csp:"),
+                "injected header line survived sanitization: {line:?}"
+            );
+            assert!(
+                !line.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f),
+                "control byte survived sanitization: {line:?}"
+            );
+        }
+        // HTAB is preserved as valid HTTP OWS inside header field values.
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("Content-Disposition:") && l.contains("\tkeep")),
+            "expected HTAB to be preserved in Content-Disposition: {lines:?}"
+        );
+    }
 }

@@ -10,7 +10,7 @@ use quire_core::error::format_error_chain;
 use quire_core::model::SourceKind;
 use quire_core::session::{QuireSession, StructureReport};
 
-use crate::host::atomic_write;
+use crate::host::{HostOpError, atomic_write};
 
 const MAX_CHECKPOINTS: usize = 8;
 static SLUG_FALLBACK_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -57,11 +57,13 @@ impl BookshelfStore {
         session: &mut QuireSession,
         project_id: Option<&str>,
         label: Option<&str>,
-    ) -> Result<BookshelfEntry, String> {
+    ) -> Result<BookshelfEntry, HostOpError> {
         // Export archive bytes BEFORE taking the store write lock so compression never blocks
         // concurrent bookshelf reads or other sessions' listings.
         let (source_kind, page_count, title, authors, volume_count, total_words) = {
-            let p = session.project().map_err(|e| format_error_chain(&e))?;
+            let p = session
+                .project()
+                .map_err(|e| HostOpError::invalid_input(format_error_chain(&e)))?;
             (
                 p.source_kind(),
                 p.pdf_source().map(|info| info.page_count),
@@ -76,7 +78,7 @@ impl BookshelfStore {
         }
         let archive_bytes = session
             .export_project_archive()
-            .map_err(|e| format_error_chain(&e))?;
+            .map_err(|e| HostOpError::invalid_input(format_error_chain(&e)))?;
 
         let _guard = self.lock.write().unwrap_or_else(|e| e.into_inner());
         commit_bookshelf_save(
@@ -98,17 +100,17 @@ impl BookshelfStore {
         session: &mut QuireSession,
         project_id: &str,
         checkpoint: Option<&str>,
-    ) -> Result<StructureReport, String> {
+    ) -> Result<StructureReport, HostOpError> {
         let bytes = {
             let _guard = self.lock.read().unwrap_or_else(|e| e.into_inner());
             read_bookshelf_archive_in(&self.root, project_id, checkpoint)?
         };
         session
             .load_project_archive(&bytes)
-            .map_err(|e| format_error_chain(&e))
+            .map_err(|e| HostOpError::invalid_input(format_error_chain(&e)))
     }
 
-    pub fn delete(&self, project_id: &str) -> Result<bool, String> {
+    pub fn delete(&self, project_id: &str) -> Result<bool, HostOpError> {
         let _guard = self.lock.write().unwrap_or_else(|e| e.into_inner());
         delete_from_bookshelf_in(&self.root, project_id)
     }
@@ -152,7 +154,7 @@ fn commit_bookshelf_save(
     archive_bytes: &[u8],
     project_id: Option<&str>,
     label: Option<&str>,
-) -> Result<BookshelfEntry, String> {
+) -> Result<BookshelfEntry, HostOpError> {
     let now_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -185,7 +187,7 @@ fn commit_bookshelf_save_at(
     project_id: Option<&str>,
     label: Option<&str>,
     now_unix: u64,
-) -> Result<BookshelfEntry, String> {
+) -> Result<BookshelfEntry, HostOpError> {
     let pid = match project_id {
         Some(raw) => raw.to_string(),
         None => unique_bookshelf_slug(root, &slugify_id(&title)),
@@ -193,16 +195,17 @@ fn commit_bookshelf_save_at(
 
     let proj_dir = root.join(&pid);
     let cp_dir = proj_dir.join("checkpoints");
-    fs::create_dir_all(&cp_dir).map_err(|e| format!("create bookshelf dir: {e}"))?;
+    fs::create_dir_all(&cp_dir)
+        .map_err(|e| HostOpError::io(format!("create bookshelf dir: {e}")))?;
 
     let current_path = proj_dir.join("current.quire");
     let existing_bytes = match fs::read(&current_path) {
         Ok(bytes) => Some(bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => {
-            return Err(format!(
+            return Err(HostOpError::io(format!(
                 "read existing bookshelf project before checkpointing: {e}"
-            ));
+            )));
         }
     };
     let unchanged = existing_bytes.as_deref() == Some(archive_bytes);
@@ -252,7 +255,8 @@ fn commit_bookshelf_save_at(
         checkpoints,
     };
 
-    let meta_bytes = serde_json::to_vec_pretty(&entry).map_err(|e| e.to_string())?;
+    let meta_bytes =
+        serde_json::to_vec_pretty(&entry).map_err(|e| HostOpError::io(e.to_string()))?;
     atomic_write(&proj_dir.join("meta.json"), &meta_bytes)?;
     Ok(entry)
 }
@@ -261,7 +265,7 @@ fn read_bookshelf_archive_in(
     root: &Path,
     project_id: &str,
     checkpoint: Option<&str>,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, HostOpError> {
     validate_slug_id(project_id, "project_id")?;
     let proj_dir = root.join(project_id);
     let archive_path = match checkpoint {
@@ -271,17 +275,25 @@ fn read_bookshelf_archive_in(
         }
         None => proj_dir.join("current.quire"),
     };
-    fs::read(&archive_path)
-        .map_err(|_| format!("bookshelf project '{project_id}' (or checkpoint) not found"))
+    fs::read(&archive_path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            HostOpError::invalid_input(format!(
+                "bookshelf project '{project_id}' (or checkpoint) not found"
+            ))
+        } else {
+            HostOpError::io(format!("read bookshelf project '{project_id}': {e}"))
+        }
+    })
 }
 
-fn delete_from_bookshelf_in(root: &Path, project_id: &str) -> Result<bool, String> {
+fn delete_from_bookshelf_in(root: &Path, project_id: &str) -> Result<bool, HostOpError> {
     validate_slug_id(project_id, "project_id")?;
     let proj_dir = root.join(project_id);
     if !proj_dir.exists() {
         return Ok(false);
     }
-    fs::remove_dir_all(&proj_dir).map_err(|e| format!("delete bookshelf project: {e}"))?;
+    fs::remove_dir_all(&proj_dir)
+        .map_err(|e| HostOpError::io(format!("delete bookshelf project: {e}")))?;
     Ok(true)
 }
 
@@ -456,7 +468,7 @@ fn latest_checkpoint_matches(cp_dir: &Path, bytes: &[u8], expected_tag: Option<&
     })
 }
 
-fn validate_slug_id(id: &str, field: &str) -> Result<(), String> {
+fn validate_slug_id(id: &str, field: &str) -> Result<(), HostOpError> {
     let trimmed = id.trim();
     if trimmed.is_empty()
         || trimmed != id
@@ -466,21 +478,21 @@ fn validate_slug_id(id: &str, field: &str) -> Result<(), String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     {
-        return Err(format!(
+        return Err(HostOpError::invalid_input(format!(
             "{field} must be 1..=80 ASCII letters, digits, '-' or '_' (not starting with '-')"
-        ));
+        )));
     }
     Ok(())
 }
 
-fn validate_checkpoint_name(name: &str) -> Result<(), String> {
+fn validate_checkpoint_name(name: &str) -> Result<(), HostOpError> {
     if name.is_empty()
         || name.contains("..")
         || name.contains('/')
         || name.contains('\\')
         || !name.ends_with(".quire")
     {
-        return Err("invalid checkpoint filename".into());
+        return Err(HostOpError::invalid_input("invalid checkpoint filename"));
     }
     Ok(())
 }

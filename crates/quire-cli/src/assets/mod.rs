@@ -17,7 +17,7 @@ use quire_core::session::QuireSession;
 use quire_core::typeset::{FontRegistry, extract_fonts_from_zip, font_family_names, is_zip_bytes};
 
 use crate::files::sanitize_filename;
-use crate::host::{atomic_write, is_regular_non_symlink_file};
+use crate::host::{HostOpError, atomic_write, is_regular_non_symlink_file};
 
 pub use self::system_fonts::shared_system_fonts;
 
@@ -107,7 +107,7 @@ impl ThemeCssStore {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("create theme directory: {e}"))?;
         }
-        atomic_write(&self.path, bytes)
+        atomic_write(&self.path, bytes).map_err(|e| e.to_string())
     }
 
     /// Removes the custom `theme.css` override if present (refusing symlinks).
@@ -238,7 +238,7 @@ impl AssetLibrary {
     /// Loads user fonts from disk plus shared system fonts into a fresh session, returning the
     /// font revision snapshot that was loaded. Concurrent session creation acquires a shared read
     /// lock so `initialize` calls do not serialize behind one another.
-    pub fn load_fonts_into(&self, session: &mut QuireSession) -> Result<u64, String> {
+    pub fn load_fonts_into(&self, session: &mut QuireSession) -> Result<u64, HostOpError> {
         let st = self.read_state();
         let _ = load_user_fonts_from(&self.root, session)?;
         let _ = session.add_shared_fonts(&self.system_fonts);
@@ -248,7 +248,7 @@ impl AssetLibrary {
     /// Rebuilds a session's font registry from disk + shared system fonts so installations,
     /// overwrites, and removals from any session take effect immediately while keeping any
     /// archive-embedded fonts intact.
-    pub fn reload_fonts_into(&self, session: &mut QuireSession) -> Result<u64, String> {
+    pub fn reload_fonts_into(&self, session: &mut QuireSession) -> Result<u64, HostOpError> {
         let st = self.read_state();
         let disk_fonts = read_user_font_files(&self.root)?;
         session.clear_fonts();
@@ -338,9 +338,9 @@ impl AssetLibrary {
         raw_filename: &str,
         bytes: Vec<u8>,
         overwrite: bool,
-    ) -> Result<InstalledFontsReport, String> {
+    ) -> Result<InstalledFontsReport, HostOpError> {
         if raw_filename.to_ascii_lowercase().ends_with(".zip") || is_zip_bytes(&bytes) {
-            let extracted = extract_fonts_from_zip(&bytes)?;
+            let extracted = extract_fonts_from_zip(&bytes).map_err(HostOpError::invalid_input)?;
             let mut prepared: Vec<(String, Vec<u8>)> = Vec::with_capacity(extracted.fonts.len());
             let mut seen_lower: HashSet<String> = HashSet::with_capacity(extracted.fonts.len());
             let mut faces_added = 0usize;
@@ -367,7 +367,9 @@ impl AssetLibrary {
                 let mut probe = FontRegistry::new();
                 let faces = probe.add_font_bytes(font.bytes.clone());
                 if faces == 0 {
-                    return Err("no valid TTF/OTF/TTC font faces found in file".into());
+                    return Err(HostOpError::invalid_input(
+                        "no valid TTF/OTF/TTC font faces found in file",
+                    ));
                 }
                 faces_added = faces_added.saturating_add(faces);
                 prepared.push((safe_name, font.bytes));
@@ -382,9 +384,9 @@ impl AssetLibrary {
                 match fs::symlink_metadata(&dst) {
                     Ok(meta) => {
                         if !meta.file_type().is_file() {
-                            return Err(
-                                "refusing to overwrite non-regular file in fonts library".into()
-                            );
+                            return Err(HostOpError::invalid_input(
+                                "refusing to overwrite non-regular file in fonts library",
+                            ));
                         }
                         existed_any = true;
                         if !overwrite {
@@ -392,23 +394,24 @@ impl AssetLibrary {
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(format!("stat font destination: {e}")),
+                    Err(e) => return Err(HostOpError::io(format!("stat font destination: {e}"))),
                 }
             }
             if !conflicts.is_empty() {
                 if conflicts.len() == 1 {
-                    return Err(format!(
+                    return Err(HostOpError::invalid_input(format!(
                         "font '{}' already exists in local library; pass overwrite: true or remove it first",
                         conflicts[0]
-                    ));
+                    )));
                 }
-                return Err(format!(
+                return Err(HostOpError::invalid_input(format!(
                     "fonts ({}) already exist in local library; pass overwrite: true or remove them first",
                     conflicts.join(", ")
-                ));
+                )));
             }
 
-            fs::create_dir_all(&dst_dir).map_err(|e| format!("create fonts dir: {e}"))?;
+            fs::create_dir_all(&dst_dir)
+                .map_err(|e| HostOpError::io(format!("create fonts dir: {e}")))?;
             let mut written_paths: Vec<PathBuf> = Vec::with_capacity(prepared.len());
             let mut filenames: Vec<String> = Vec::with_capacity(prepared.len());
             let mut saved_paths: Vec<String> = Vec::with_capacity(prepared.len());
@@ -480,14 +483,16 @@ impl AssetLibrary {
         raw_filename: &str,
         bytes: Vec<u8>,
         overwrite: bool,
-    ) -> Result<(String, usize, u64), String> {
+    ) -> Result<(String, usize, u64), HostOpError> {
         let safe_name = normalize_font_filename(raw_filename, &bytes)?;
 
         // Validate font faces upfront before locking or touching disk/session state.
         let mut probe = FontRegistry::new();
         let faces = probe.add_font_bytes(bytes.clone());
         if faces == 0 {
-            return Err("no valid TTF/OTF/TTC font faces found in file".into());
+            return Err(HostOpError::invalid_input(
+                "no valid TTF/OTF/TTC font faces found in file",
+            ));
         }
 
         let mut st = self.write_state();
@@ -496,20 +501,23 @@ impl AssetLibrary {
         let existed = match fs::symlink_metadata(&dst) {
             Ok(meta) => {
                 if !meta.file_type().is_file() {
-                    return Err("refusing to overwrite non-regular file in fonts library".into());
+                    return Err(HostOpError::invalid_input(
+                        "refusing to overwrite non-regular file in fonts library",
+                    ));
                 }
                 true
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => return Err(format!("stat font destination: {e}")),
+            Err(e) => return Err(HostOpError::io(format!("stat font destination: {e}"))),
         };
         if !overwrite && existed {
-            return Err(format!(
+            return Err(HostOpError::invalid_input(format!(
                 "font '{safe_name}' already exists in local library; pass overwrite: true or remove it first"
-            ));
+            )));
         }
 
-        fs::create_dir_all(&dst_dir).map_err(|e| format!("create fonts dir: {e}"))?;
+        fs::create_dir_all(&dst_dir)
+            .map_err(|e| HostOpError::io(format!("create fonts dir: {e}")))?;
         atomic_write(&dst, &bytes)?;
 
         st.font_rev = st.font_rev.wrapping_add(1);
@@ -546,16 +554,17 @@ impl AssetLibrary {
         raw_filename: &str,
         bytes: Vec<u8>,
         overwrite: bool,
-    ) -> Result<(String, u64), String> {
+    ) -> Result<(String, u64), HostOpError> {
         if !CRAFT_CATEGORIES.contains(&category) {
-            return Err("category must be 'initials', 'ornaments', or 'pages'".into());
+            return Err(HostOpError::invalid_input(
+                "category must be 'initials', 'ornaments', or 'pages'",
+            ));
         }
         validate_asset_id(asset_id)?;
         if asset_id.contains('.') {
-            return Err(
-                "asset_id for initials/ornaments/pages should be an identifier without a file extension (e.g. 'fleuron', not 'fleuron.png')"
-                    .into(),
-            );
+            return Err(HostOpError::invalid_input(
+                "asset_id for initials/ornaments/pages should be an identifier without a file extension (e.g. 'fleuron', not 'fleuron.png')",
+            ));
         }
         let safe_upload = sanitize_filename(raw_filename);
         let ext = Path::new(&safe_upload)
@@ -566,28 +575,30 @@ impl AssetLibrary {
             .unwrap_or_else(|| "png".to_string());
         let stored_name = format!("{asset_id}.{ext}");
         let mime = guess_mime(Path::new(&stored_name));
-        validate_image_bytes(mime, &bytes)
-            .map_err(|reason| format!("invalid image asset '{asset_id}': {reason}"))?;
+        validate_image_bytes(mime, &bytes).map_err(|reason| {
+            HostOpError::invalid_input(format!("invalid image asset '{asset_id}': {reason}"))
+        })?;
 
         let mut st = self.write_state();
         for other_cat in CRAFT_CATEGORIES {
             if other_cat != category
                 && find_asset_file_by_id(&self.root.join(other_cat), asset_id).is_some()
             {
-                return Err(format!(
+                return Err(HostOpError::invalid_input(format!(
                     "asset '{asset_id}' already exists in {other_cat}; craft asset IDs share one namespace across initials, ornaments, and pages. Remove it from {other_cat} first"
-                ));
+                )));
             }
         }
         let dst_dir = self.root.join(category);
         let existing = find_asset_file_by_id(&dst_dir, asset_id);
         if !overwrite && existing.is_some() {
-            return Err(format!(
+            return Err(HostOpError::invalid_input(format!(
                 "asset '{asset_id}' already exists in {category}; pass overwrite: true or remove it first"
-            ));
+            )));
         }
 
-        fs::create_dir_all(&dst_dir).map_err(|e| format!("create {category} dir: {e}"))?;
+        fs::create_dir_all(&dst_dir)
+            .map_err(|e| HostOpError::io(format!("create {category} dir: {e}")))?;
         let dst = dst_dir.join(&stored_name);
         atomic_write(&dst, &bytes)?;
         if let Some(old_path) = existing
@@ -604,7 +615,7 @@ impl AssetLibrary {
         if session.has_project() && !session.project().is_ok_and(|p| p.is_pdf()) {
             session
                 .add_custom_asset(asset_id, mime, bytes)
-                .map_err(|e| format_error_chain(&e))?;
+                .map_err(|e| HostOpError::invalid_input(format_error_chain(&e)))?;
             library_craft_ids.insert(asset_id.to_string());
         }
         Ok((dst.display().to_string(), new_rev))
@@ -629,9 +640,11 @@ impl AssetLibrary {
         library_craft_ids: &mut HashSet<String>,
         category: &str,
         name_or_id: &str,
-    ) -> Result<(bool, u64), String> {
+    ) -> Result<(bool, u64), HostOpError> {
         if category != "fonts" && !CRAFT_CATEGORIES.contains(&category) {
-            return Err("category must be 'fonts', 'initials', 'ornaments', or 'pages'".into());
+            return Err(HostOpError::invalid_input(
+                "category must be 'fonts', 'initials', 'ornaments', or 'pages'",
+            ));
         }
         validate_asset_id(name_or_id)?;
 
@@ -732,16 +745,16 @@ fn scan_local_craft_assets(root: &Path) -> BTreeMap<String, (String, Vec<u8>)> {
     out
 }
 
-fn read_user_font_files(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+fn read_user_font_files(root: &Path) -> Result<Vec<(String, Vec<u8>)>, HostOpError> {
     let user_fonts_dir = root.join("fonts");
     let entries = match fs::read_dir(&user_fonts_dir) {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("read user fonts dir: {e}")),
+        Err(e) => return Err(HostOpError::io(format!("read user fonts dir: {e}"))),
     };
     let mut paths: Vec<PathBuf> = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|e| format!("read user fonts entry: {e}"))?;
+        let entry = entry.map_err(|e| HostOpError::io(format!("read user fonts entry: {e}")))?;
         paths.push(entry.path());
     }
     paths.sort();
@@ -750,7 +763,7 @@ fn read_user_font_files(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
         if is_dotfile(&path) || !is_regular_non_symlink_file(&path) || !is_font_file(&path) {
             continue;
         }
-        let bytes = fs::read(&path).map_err(|e| format!("read user font: {e}"))?;
+        let bytes = fs::read(&path).map_err(|e| HostOpError::io(format!("read user font: {e}")))?;
         let file_name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -761,7 +774,7 @@ fn read_user_font_files(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     Ok(out)
 }
 
-fn load_user_fonts_from(root: &Path, session: &mut QuireSession) -> Result<usize, String> {
+fn load_user_fonts_from(root: &Path, session: &mut QuireSession) -> Result<usize, HostOpError> {
     let mut loaded = 0usize;
     for (file_name, bytes) in read_user_font_files(root)? {
         loaded += session.add_user_font_bytes(file_name, bytes);
@@ -769,19 +782,20 @@ fn load_user_fonts_from(root: &Path, session: &mut QuireSession) -> Result<usize
     Ok(loaded)
 }
 
-fn normalize_font_filename(raw_filename: &str, bytes: &[u8]) -> Result<String, String> {
+fn normalize_font_filename(raw_filename: &str, bytes: &[u8]) -> Result<String, HostOpError> {
     let raw_base = raw_filename
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or(raw_filename)
         .trim();
     if raw_base.is_empty() || raw_base.starts_with('.') {
-        return Err(
-            "invalid font filename: must include a non-empty name before the file extension".into(),
-        );
+        return Err(HostOpError::invalid_input(
+            "invalid font filename: must include a non-empty name before the file extension",
+        ));
     }
-    let detected_ext = detect_font_ext(bytes)
-        .ok_or_else(|| "no valid TTF/OTF/TTC font faces found in file".to_string())?;
+    let detected_ext = detect_font_ext(bytes).ok_or_else(|| {
+        HostOpError::invalid_input("no valid TTF/OTF/TTC font faces found in file")
+    })?;
 
     let sanitized = sanitize_filename(raw_base);
     let raw_stem = Path::new(&sanitized)
@@ -790,9 +804,9 @@ fn normalize_font_filename(raw_filename: &str, bytes: &[u8]) -> Result<String, S
         .unwrap_or("")
         .trim_matches(|c: char| c == '.' || c == '-');
     if raw_stem.is_empty() {
-        return Err(
-            "invalid font filename: must include a non-empty name before the file extension".into(),
-        );
+        return Err(HostOpError::invalid_input(
+            "invalid font filename: must include a non-empty name before the file extension",
+        ));
     }
     let orig_ext = Path::new(&sanitized)
         .extension()
@@ -851,7 +865,7 @@ fn remove_local_asset_in(
     root: &Path,
     category: &str,
     name_or_id: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, HostOpError> {
     let dir = root.join(category);
     let exact = dir.join(name_or_id);
     if !is_dotfile(&exact) && is_regular_non_symlink_file(&exact) {
@@ -864,7 +878,7 @@ fn remove_local_asset_in(
                 .unwrap_or(name_or_id)
                 .to_string()
         };
-        fs::remove_file(&exact).map_err(|e| format!("remove asset: {e}"))?;
+        fs::remove_file(&exact).map_err(|e| HostOpError::io(format!("remove asset: {e}")))?;
         return Ok(Some(removed_key));
     }
     if category != "fonts"
@@ -875,7 +889,7 @@ fn remove_local_asset_in(
             .and_then(|s| s.to_str())
             .unwrap_or(name_or_id)
             .to_string();
-        fs::remove_file(&found).map_err(|e| format!("remove asset: {e}"))?;
+        fs::remove_file(&found).map_err(|e| HostOpError::io(format!("remove asset: {e}")))?;
         return Ok(Some(stem));
     }
     Ok(None)
@@ -892,7 +906,7 @@ fn find_asset_file_by_id(dir: &Path, asset_id: &str) -> Option<PathBuf> {
     })
 }
 
-fn validate_asset_id(asset_id: &str) -> Result<(), String> {
+fn validate_asset_id(asset_id: &str) -> Result<(), HostOpError> {
     let trimmed = asset_id.trim();
     if trimmed.is_empty()
         || trimmed != asset_id
@@ -904,10 +918,9 @@ fn validate_asset_id(asset_id: &str) -> Result<(), String> {
         || trimmed.contains('\\')
         || trimmed.chars().any(|c| c.is_control())
     {
-        return Err(
-            "asset_id must be 1..=80 characters without leading '-' or '.', spaces at ends, path separators, '..', or control characters"
-                .into(),
-        );
+        return Err(HostOpError::invalid_input(
+            "asset_id must be 1..=80 characters without leading '-' or '.', spaces at ends, path separators, '..', or control characters",
+        ));
     }
     Ok(())
 }

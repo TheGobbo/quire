@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::host::HostOpError;
+
 /// Maximum size of a single stored upload/download artifact (272 MiB; accommodates full
 /// 256 MiB `.quire` project archives and `export_book_assets_zip` bundles plus ZIP framing).
 pub const MAX_FILE_BYTES: usize = 272 * 1024 * 1024;
@@ -29,6 +31,8 @@ struct StoreInner {
 /// and bounded disk/TTL budgets.
 pub struct FileStore {
     root: PathBuf,
+    max_files: usize,
+    max_total_bytes: usize,
     inner: Mutex<StoreInner>,
 }
 
@@ -44,12 +48,18 @@ pub struct StoredFile {
 
 impl FileStore {
     pub fn new() -> Result<Self, String> {
+        Self::with_limits(MAX_STORED_FILES, MAX_STORE_TOTAL_BYTES)
+    }
+
+    fn with_limits(max_files: usize, max_total_bytes: usize) -> Result<Self, String> {
         prune_stale_temp_dirs();
         let nonce = generate_opaque_token()?;
         let root = std::env::temp_dir().join(format!("quire-srv-{}-{nonce}", std::process::id()));
         create_private_dir(&root)?;
         Ok(Self {
             root,
+            max_files,
+            max_total_bytes,
             inner: Mutex::new(StoreInner {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
@@ -75,29 +85,39 @@ impl FileStore {
         filename: &str,
         content_type: &str,
         bytes: &[u8],
-    ) -> Result<(String, StoredFile), String> {
+    ) -> Result<(String, StoredFile), HostOpError> {
+        self.put_at(session_id, filename, content_type, bytes, Instant::now())
+    }
+
+    fn put_at(
+        &self,
+        session_id: &str,
+        filename: &str,
+        content_type: &str,
+        bytes: &[u8],
+        now: Instant,
+    ) -> Result<(String, StoredFile), HostOpError> {
         if bytes.len() > MAX_FILE_BYTES {
-            return Err(format!(
+            return Err(HostOpError::invalid_input(format!(
                 "artifact exceeds maximum size ({} bytes)",
                 MAX_FILE_BYTES
-            ));
+            )));
         }
 
         let safe_name = sanitize_filename(filename);
-        let token = generate_opaque_token()?;
+        let token = generate_opaque_token().map_err(HostOpError::io)?;
         let disk_path = self.root.join(&token);
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&disk_path)
-            .map_err(|e| format!("create temp file: {e}"))?;
+            .map_err(|e| HostOpError::io(format!("create temp file: {e}")))?;
         if let Err(e) = file.write_all(bytes) {
             drop(file);
             let _ = fs::remove_file(&disk_path);
-            return Err(format!("store file: {e}"));
+            return Err(HostOpError::io(format!("store file: {e}")));
         }
 
-        let now = Instant::now();
         let entry = StoredFile {
             session_id: session_id.to_string(),
             filename: safe_name,
@@ -107,78 +127,119 @@ impl FileStore {
             created_at: now,
         };
 
-        let mut inner = match self.inner.lock() {
-            Ok(guard) => guard,
-            Err(_) => {
-                let _ = fs::remove_file(&entry.path);
-                return Err("file store lock poisoned".to_string());
-            }
-        };
-        evict_expired(&mut inner, now);
-        while inner.entries.len() >= MAX_STORED_FILES
-            || inner.total_bytes.saturating_add(entry.size) > MAX_STORE_TOTAL_BYTES
+        let mut removed_paths = Vec::new();
         {
-            let Some(oldest) = inner.order.pop_front() else {
-                break;
+            let mut inner = match self.inner.lock() {
+                Ok(guard) => guard,
+                Err(_) => {
+                    let _ = fs::remove_file(&entry.path);
+                    return Err(HostOpError::io("file store lock poisoned"));
+                }
             };
-            if let Some(removed) = inner.entries.remove(&oldest) {
-                inner.total_bytes = inner.total_bytes.saturating_sub(removed.size);
-                let _ = fs::remove_file(&removed.path);
+            evict_expired(&mut inner, now, &mut removed_paths);
+            while inner.entries.len() >= self.max_files
+                || inner.total_bytes.saturating_add(entry.size) > self.max_total_bytes
+            {
+                // Prefer evicting the oldest entry owned by the writing session so one noisy
+                // session cannot trivially clobber another session's active download tokens.
+                let victim_idx = inner
+                    .order
+                    .iter()
+                    .position(|tok| {
+                        inner
+                            .entries
+                            .get(tok)
+                            .is_some_and(|e| e.session_id == session_id)
+                    })
+                    .unwrap_or(0);
+                let Some(victim_tok) = inner.order.remove(victim_idx) else {
+                    break;
+                };
+                if let Some(removed) = inner.entries.remove(&victim_tok) {
+                    inner.total_bytes = inner.total_bytes.saturating_sub(removed.size);
+                    removed_paths.push(removed.path);
+                }
             }
+            inner.total_bytes = inner.total_bytes.saturating_add(entry.size);
+            inner.order.push_back(token.clone());
+            inner.entries.insert(token.clone(), entry.clone());
         }
-        inner.total_bytes = inner.total_bytes.saturating_add(entry.size);
-        inner.order.push_back(token.clone());
-        inner.entries.insert(token.clone(), entry.clone());
+        for path in &removed_paths {
+            let _ = fs::remove_file(path);
+        }
         Ok((token, entry))
     }
 
     pub fn get_for_session(&self, token: &str, session_id: &str) -> Option<StoredFile> {
-        let now = Instant::now();
-        let mut inner = self.inner.lock().ok()?;
-        evict_expired(&mut inner, now);
-        inner
-            .entries
-            .get(token)
-            .filter(|e| e.session_id == session_id)
-            .cloned()
+        self.get_for_session_at(token, session_id, Instant::now())
+    }
+
+    fn get_for_session_at(
+        &self,
+        token: &str,
+        session_id: &str,
+        now: Instant,
+    ) -> Option<StoredFile> {
+        let mut removed_paths = Vec::new();
+        let found = {
+            let mut inner = self.inner.lock().ok()?;
+            evict_expired(&mut inner, now, &mut removed_paths);
+            inner
+                .entries
+                .get(token)
+                .filter(|e| e.session_id == session_id)
+                .cloned()
+        };
+        for path in &removed_paths {
+            let _ = fs::remove_file(path);
+        }
+        found
     }
 
     /// Refreshes a token's TTL and moves it to the back of the eviction queue when it still exists
     /// for `session_id`. Returns `true` if the token is live for that session and was refreshed.
     pub fn touch_for_session(&self, token: &str, session_id: &str) -> bool {
         let now = Instant::now();
-        let Ok(mut inner) = self.inner.lock() else {
-            return false;
-        };
-        evict_expired(&mut inner, now);
-        let Some(entry) = inner.entries.get_mut(token) else {
-            return false;
-        };
-        if entry.session_id != session_id {
-            return false;
-        }
-        if !entry.path.is_file() {
-            if let Some(removed) = inner.entries.remove(token) {
-                inner.total_bytes = inner.total_bytes.saturating_sub(removed.size);
+        let mut removed_paths = Vec::new();
+        let ok = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return false;
+            };
+            evict_expired(&mut inner, now, &mut removed_paths);
+            let Some(entry) = inner.entries.get_mut(token) else {
+                return false;
+            };
+            if entry.session_id != session_id {
+                return false;
             }
+            if !entry.path.is_file() {
+                if let Some(removed) = inner.entries.remove(token) {
+                    inner.total_bytes = inner.total_bytes.saturating_sub(removed.size);
+                }
+                inner.order.retain(|t| t != token);
+                return false;
+            }
+            entry.created_at = now;
             inner.order.retain(|t| t != token);
-            return false;
+            inner.order.push_back(token.to_string());
+            true
+        };
+        for path in &removed_paths {
+            let _ = fs::remove_file(path);
         }
-        entry.created_at = now;
-        inner.order.retain(|t| t != token);
-        inner.order.push_back(token.to_string());
-        true
+        ok
     }
 
     pub fn read_bytes_for_session(
         &self,
         token: &str,
         session_id: &str,
-    ) -> Result<(StoredFile, Vec<u8>), String> {
-        let entry = self
-            .get_for_session(token, session_id)
-            .ok_or_else(|| "unknown or expired upload_id / file token".to_string())?;
-        let bytes = fs::read(&entry.path).map_err(|e| format!("read stored file: {e}"))?;
+    ) -> Result<(StoredFile, Vec<u8>), HostOpError> {
+        let entry = self.get_for_session(token, session_id).ok_or_else(|| {
+            HostOpError::invalid_input("unknown or expired upload_id / file token")
+        })?;
+        let bytes =
+            fs::read(&entry.path).map_err(|e| HostOpError::io(format!("read stored file: {e}")))?;
         Ok((entry, bytes))
     }
 
@@ -221,7 +282,7 @@ impl Drop for FileStore {
     }
 }
 
-fn evict_expired(inner: &mut StoreInner, now: Instant) {
+fn evict_expired(inner: &mut StoreInner, now: Instant, removed_paths: &mut Vec<PathBuf>) {
     while let Some(front_token) = inner.order.front() {
         let expired = inner
             .entries
@@ -235,7 +296,7 @@ fn evict_expired(inner: &mut StoreInner, now: Instant) {
             && let Some(removed) = inner.entries.remove(&tok)
         {
             inner.total_bytes = inner.total_bytes.saturating_sub(removed.size);
-            let _ = fs::remove_file(&removed.path);
+            removed_paths.push(removed.path);
         }
     }
 }
@@ -392,5 +453,171 @@ mod tests {
             b"beta"
         );
         store.cleanup();
+    }
+
+    #[test]
+    fn eviction_prefers_expired_then_same_session_before_other_sessions() {
+        // 1. Byte-budget fairness: noisy session A evicts its own oldest entries before touching
+        //    session B's active download token even though B's token was created earlier.
+        let store = FileStore::with_limits(16, 120).expect("bounded store");
+        let t0 = Instant::now();
+        let (tok_b, entry_b) = store
+            .put_at("sid-b", "b.pdf", "application/pdf", &[b'b'; 40], t0)
+            .unwrap();
+        let (tok_a1, entry_a1) = store
+            .put_at(
+                "sid-a",
+                "a1.pdf",
+                "application/pdf",
+                &[b'1'; 40],
+                t0 + Duration::from_secs(1),
+            )
+            .unwrap();
+        let (tok_a2, entry_a2) = store
+            .put_at(
+                "sid-a",
+                "a2.pdf",
+                "application/pdf",
+                &[b'2'; 40],
+                t0 + Duration::from_secs(2),
+            )
+            .unwrap();
+
+        // Pushing a3 (40 B) exceeds 120 B: must evict a1 (same session), NOT b!
+        let (tok_a3, _) = store
+            .put_at(
+                "sid-a",
+                "a3.pdf",
+                "application/pdf",
+                &[b'3'; 40],
+                t0 + Duration::from_secs(3),
+            )
+            .unwrap();
+        assert!(
+            store
+                .get_for_session_at(&tok_a1, "sid-a", t0 + Duration::from_secs(3))
+                .is_none()
+        );
+        assert!(
+            !entry_a1.path.exists(),
+            "evicted same-session file must be removed"
+        );
+        assert!(
+            store
+                .get_for_session_at(&tok_b, "sid-b", t0 + Duration::from_secs(3))
+                .is_some()
+        );
+        assert!(
+            entry_b.path.exists(),
+            "other session's active token must survive"
+        );
+        assert!(
+            store
+                .get_for_session_at(&tok_a2, "sid-a", t0 + Duration::from_secs(3))
+                .is_some()
+        );
+        assert!(
+            store
+                .get_for_session_at(&tok_a3, "sid-a", t0 + Duration::from_secs(3))
+                .is_some()
+        );
+
+        // Pushing a4 (40 B) evicts a2 (next oldest in sid-a), still preserving b.
+        let (tok_a4, _) = store
+            .put_at(
+                "sid-a",
+                "a4.pdf",
+                "application/pdf",
+                &[b'4'; 40],
+                t0 + Duration::from_secs(4),
+            )
+            .unwrap();
+        assert!(
+            store
+                .get_for_session_at(&tok_a2, "sid-a", t0 + Duration::from_secs(4))
+                .is_none()
+        );
+        assert!(!entry_a2.path.exists());
+        assert!(
+            store
+                .get_for_session_at(&tok_b, "sid-b", t0 + Duration::from_secs(4))
+                .is_some()
+        );
+        assert!(
+            store
+                .get_for_session_at(&tok_a3, "sid-a", t0 + Duration::from_secs(4))
+                .is_some()
+        );
+        assert!(
+            store
+                .get_for_session_at(&tok_a4, "sid-a", t0 + Duration::from_secs(4))
+                .is_some()
+        );
+
+        // 2. Fallback: a single 90 B write from sid-a exceeds remaining capacity even after
+        //    evicting all of sid-a's entries (a3, a4), so it falls back to evicting sid-b.
+        let (tok_big, _) = store
+            .put_at(
+                "sid-a",
+                "big.pdf",
+                "application/pdf",
+                &[b'X'; 90],
+                t0 + Duration::from_secs(5),
+            )
+            .unwrap();
+        assert!(
+            store
+                .get_for_session_at(&tok_a3, "sid-a", t0 + Duration::from_secs(5))
+                .is_none()
+        );
+        assert!(
+            store
+                .get_for_session_at(&tok_a4, "sid-a", t0 + Duration::from_secs(5))
+                .is_none()
+        );
+        assert!(
+            store
+                .get_for_session_at(&tok_b, "sid-b", t0 + Duration::from_secs(5))
+                .is_none()
+        );
+        assert!(!entry_b.path.exists());
+        assert!(
+            store
+                .get_for_session_at(&tok_big, "sid-a", t0 + Duration::from_secs(5))
+                .is_some()
+        );
+        store.cleanup();
+
+        // 3. Expired entries are evicted FIRST before touching live same-session entries,
+        //    and count-cap eviction also prefers same-session victims over other live sessions.
+        let count_store = FileStore::with_limits(2, 1024).expect("count store");
+        let (old_b, _) = count_store
+            .put_at("sid-b", "old.pdf", "application/pdf", b"old", t0)
+            .unwrap();
+        let t_later = t0 + Duration::from_secs(30);
+        let (live_a1, _) = count_store
+            .put_at("sid-a", "a1.pdf", "application/pdf", b"a1", t_later)
+            .unwrap();
+        // Advance past old_b's TTL while live_a1 is still fresh: old_b expires first so a1 survives!
+        let t_expire_b = t0 + MAX_FILE_AGE + Duration::from_secs(1);
+        let (live_a2, _) = count_store
+            .put_at("sid-a", "a2.pdf", "application/pdf", b"a2", t_expire_b)
+            .unwrap();
+        assert!(
+            count_store
+                .get_for_session_at(&old_b, "sid-b", t_expire_b)
+                .is_none()
+        );
+        assert!(
+            count_store
+                .get_for_session_at(&live_a1, "sid-a", t_expire_b)
+                .is_some()
+        );
+        assert!(
+            count_store
+                .get_for_session_at(&live_a2, "sid-a", t_expire_b)
+                .is_some()
+        );
+        count_store.cleanup();
     }
 }

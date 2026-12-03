@@ -217,7 +217,7 @@ fn mcp_schema_parity_nullable_enums_required_discriminators_and_numeric_bounds()
             .expect_err(&format!("tool '{tool_name}' with {{}} must fail"));
         assert_eq!(
             err.structured.code,
-            quire_core::error::ErrorCode::InvalidInput
+            quire_core::error::ErrorCode::InvalidInput.as_str()
         );
         assert!(
             err.structured

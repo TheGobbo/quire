@@ -1576,10 +1576,10 @@ fn read_chapter_keeps_image_text_in_sync_with_caption_override() {
     );
     assert_eq!(
         base.blocks[0].text,
-        "[Image: fig-map] — Original source caption"
+        "[Image: fig-map]: Original source caption"
     );
     assert_eq!(base.blocks[1].caption.as_deref(), Some("Source caption"));
-    assert_eq!(base.blocks[1].text, "[Image: fig-plain] — Source caption");
+    assert_eq!(base.blocks[1].text, "[Image: fig-plain]: Source caption");
 
     // 2. Custom caption_override updates BOTH caption and text.
     let mut overrides = BTreeMap::new();
@@ -1597,7 +1597,7 @@ fn read_chapter_keeps_image_text_in_sync_with_caption_override() {
     );
     assert_eq!(
         custom.blocks[0].text,
-        "[Image: fig-map] — Custom engraved plate"
+        "[Image: fig-map]: Custom engraved plate"
     );
 
     // 3. Hiding the caption with `""` clears caption and omits the caption suffix from text.

@@ -448,6 +448,112 @@ pub fn resolve_asset<'a>(
     work_assets.get(id).or_else(|| extra_assets.get(id))
 }
 
+/// Maximum length of the type or subtype token in a sanitized MIME essence.
+const MAX_MIME_TOKEN_LEN: usize = 64;
+
+fn is_mime_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'!' | b'#' | b'$' | b'&' | b'^' | b'_' | b'.' | b'+' | b'-'
+        )
+}
+
+fn looks_like_svg_bytes(bytes: &[u8]) -> bool {
+    let prefix = &bytes[..bytes.len().min(1024)];
+    let valid = match std::str::from_utf8(prefix) {
+        Ok(s) => s,
+        Err(e) => {
+            if e.error_len().is_some() {
+                return false;
+            }
+            match std::str::from_utf8(&prefix[..e.valid_up_to()]) {
+                Ok(s) => s,
+                Err(_) => return false,
+            }
+        }
+    };
+    let trimmed = valid.trim_start_matches('\u{feff}').trim_start();
+    if !trimmed.starts_with('<') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let has_svg_boundary = |rest: &str| {
+        rest.is_empty()
+            || rest
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_whitespace() || matches!(*b, b'>' | b'/'))
+    };
+    if let Some(rest) = lower.strip_prefix("<svg") {
+        return has_svg_boundary(rest);
+    }
+    if (lower.starts_with("<?xml") || lower.starts_with("<!doctype svg"))
+        && let Some(pos) = lower.find("<svg")
+    {
+        return has_svg_boundary(&lower[pos + 4..]);
+    }
+    false
+}
+
+fn sniff_safe_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if let Ok(fmt) = image::guess_format(bytes) {
+        return match fmt {
+            ImageFormat::Png => Some("image/png"),
+            ImageFormat::Jpeg => Some("image/jpeg"),
+            ImageFormat::Gif => Some("image/gif"),
+            ImageFormat::WebP => Some("image/webp"),
+            _ => None,
+        };
+    }
+    if looks_like_svg_bytes(bytes) {
+        return Some("image/svg+xml");
+    }
+    None
+}
+
+/// Extracts and lowercases a strict RFC 9110 `type/subtype` MIME essence (parameters after `;`
+/// stripped). Rejects any CR, LF, NUL, or other ASCII control byte anywhere in `raw`, empty or
+/// >64-byte tokens, and any character outside `[A-Za-z0-9!#$&^_.+-]`.
+pub fn sanitize_mime_essence(raw: &str) -> Option<String> {
+    if raw
+        .bytes()
+        .any(|b| b == b'\r' || b == b'\n' || b == b'\0' || (b < 0x20 && b != b'\t') || b == 0x7F)
+    {
+        return None;
+    }
+    let trimmed = raw.trim_matches(|c: char| matches!(c, ' ' | '\t'));
+    let essence = trimmed
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c: char| matches!(c, ' ' | '\t'));
+    let (ty, sub) = essence.split_once('/')?;
+    if ty.is_empty()
+        || sub.is_empty()
+        || ty.len() > MAX_MIME_TOKEN_LEN
+        || sub.len() > MAX_MIME_TOKEN_LEN
+    {
+        return None;
+    }
+    if !ty.bytes().all(is_mime_token_byte) || !sub.bytes().all(is_mime_token_byte) {
+        return None;
+    }
+    Some(essence.to_ascii_lowercase())
+}
+
+/// Sanitizes an untrusted MIME type into a strict lowercase RFC 9110 `type/subtype` essence.
+/// Falls back to safe image magic-byte sniffing (`image/png`, `image/jpeg`, `image/gif`,
+/// `image/webp`, `image/svg+xml`) or `"application/octet-stream"` when `raw` is empty or invalid.
+pub fn sanitize_mime_type(raw: &str, bytes: &[u8]) -> String {
+    if let Some(essence) = sanitize_mime_essence(raw) {
+        return essence;
+    }
+    sniff_safe_image_mime(bytes)
+        .unwrap_or("application/octet-stream")
+        .to_string()
+}
+
 /// Maps a canonical image MIME type to its lowercase file extension (`"bin"` if unrecognized).
 pub fn image_mime_to_ext(mime: &str) -> &'static str {
     match mime.trim().to_ascii_lowercase().as_str() {
@@ -488,12 +594,12 @@ pub fn canonical_image_mime(mime_hint: &str, bytes: &[u8]) -> Result<&'static st
         validate_image_bytes(canonical, bytes)?;
         return Ok(canonical);
     }
-    let trimmed_hint = mime_hint.trim();
-    if trimmed_hint.eq_ignore_ascii_case("image/svg+xml") {
+    let clean_hint = sanitize_mime_type(mime_hint, bytes);
+    if clean_hint == "image/svg+xml" {
         validate_image_bytes("image/svg+xml", bytes)?;
         return Ok("image/svg+xml");
     }
-    if trimmed_hint.is_empty() || trimmed_hint.eq_ignore_ascii_case("application/octet-stream") {
+    if clean_hint == "application/octet-stream" {
         let looks_like_markup = std::str::from_utf8(bytes).ok().is_some_and(|s| {
             s.trim_start_matches('\u{feff}')
                 .trim_start()
@@ -504,8 +610,8 @@ pub fn canonical_image_mime(mime_hint: &str, bytes: &[u8]) -> Result<&'static st
             return Ok("image/svg+xml");
         }
     }
-    validate_image_bytes(trimmed_hint, bytes)?;
-    match trimmed_hint.to_ascii_lowercase().as_str() {
+    validate_image_bytes(&clean_hint, bytes)?;
+    match clean_hint.as_str() {
         "image/png" => Ok("image/png"),
         "image/jpeg" | "image/jpg" => Ok("image/jpeg"),
         "image/gif" => Ok("image/gif"),
@@ -1215,5 +1321,104 @@ fn inspect_artwork(
         severity,
         note,
         ..base
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sanitize_mime_essence, sanitize_mime_type};
+
+    const PNG_MAGIC: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+    const JPEG_MAGIC: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
+    const GIF_MAGIC: &[u8] = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;";
+    const WEBP_MAGIC: &[u8] = b"RIFF\x1a\x00\x00\x00WEBPVP8 ";
+
+    #[test]
+    fn sanitize_mime_type_rejects_crlf_and_falls_back_safely() {
+        let injected = "image/png\r\nX-Injected: yes\r\nSet-Cookie: pwn=1";
+        assert_eq!(sanitize_mime_essence(injected), None);
+        assert_eq!(sanitize_mime_type(injected, PNG_MAGIC), "image/png");
+        assert_eq!(
+            sanitize_mime_type(injected, b"not-an-image"),
+            "application/octet-stream"
+        );
+
+        let injected_after_param = "image/png; charset=utf-8\r\nX-Injected: yes";
+        assert_eq!(sanitize_mime_essence(injected_after_param), None);
+        assert_eq!(
+            sanitize_mime_type(injected_after_param, PNG_MAGIC),
+            "image/png"
+        );
+        assert_eq!(
+            sanitize_mime_type(injected_after_param, b"raw"),
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn sanitize_mime_type_normalizes_valid_tokens_and_sniffs_fallbacks() {
+        assert_eq!(sanitize_mime_type("  IMAGE/PNG  ", b""), "image/png");
+        assert_eq!(
+            sanitize_mime_type("Image/SVG+XML ; charset=utf-8", b""),
+            "image/svg+xml"
+        );
+        assert_eq!(
+            sanitize_mime_type("application/x-dtbncx+xml", b""),
+            "application/x-dtbncx+xml"
+        );
+
+        // Rejects NUL, space, quote, extra slash, control chars, and >64-byte tokens.
+        let too_long = format!("image/{}", "a".repeat(65));
+        for bad in [
+            "",
+            "image",
+            "/png",
+            "image/",
+            "image/p ng",
+            "image/\"png\"",
+            "image/png/extra",
+            "image/png\0",
+            "image/png\n",
+            "\r\nimage/png",
+            "image/png\x07",
+            "image/png\x7f",
+            too_long.as_str(),
+        ] {
+            assert_eq!(
+                sanitize_mime_essence(bad),
+                None,
+                "must reject invalid MIME {bad:?}"
+            );
+            assert_eq!(
+                sanitize_mime_type(bad, b"opaque"),
+                "application/octet-stream",
+                "must fall back for invalid MIME {bad:?}"
+            );
+        }
+
+        // Exact 64-byte boundary is accepted.
+        let max_valid = format!("{}/{}", "a".repeat(64), "b".repeat(64));
+        assert_eq!(sanitize_mime_essence(&max_valid), Some(max_valid));
+
+        // Magic-byte sniffing for all supported safe image formats.
+        assert_eq!(sanitize_mime_type("", PNG_MAGIC), "image/png");
+        assert_eq!(sanitize_mime_type("", JPEG_MAGIC), "image/jpeg");
+        assert_eq!(sanitize_mime_type("", GIF_MAGIC), "image/gif");
+        assert_eq!(sanitize_mime_type("", WEBP_MAGIC), "image/webp");
+        assert_eq!(
+            sanitize_mime_type("", b"<svg xmlns='http://www.w3.org/2000/svg'></svg>"),
+            "image/svg+xml"
+        );
+        assert_eq!(
+            sanitize_mime_type(
+                "",
+                b"<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+            ),
+            "image/svg+xml"
+        );
+        assert_eq!(
+            sanitize_mime_type("", b"<html><body>not svg</body></html>"),
+            "application/octet-stream"
+        );
     }
 }

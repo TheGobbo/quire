@@ -859,7 +859,9 @@ export type StructuredWarning = { code: WarningCode, message: string, };
 
 export type ErrorCode = "no_project" | "volume_not_found" | "node_not_found" | "asset_not_found" | "empty_volume" | "volume_too_large" | "nothing_to_undo" | "nothing_to_redo" | "unsupported_for_pdf" | "invalid_input" | "import_failed" | "pdf_import_failed" | "typeset_failed" | "impose_failed" | "archive_failed";
 
-export type StructuredError = { code: ErrorCode, message: string, causes?: Array<string>, };
+export type OversizeErrorDetails = { volume_id: number, words: number, estimated_pages: number, max_words: number, max_pages: number, };
+
+export type StructuredError = { code: ErrorCode, message: string, causes?: Array<string>, oversize?: OversizeErrorDetails, };
 
 export type BookDiagnostics = { total_pages: number, blank_verso_pages: Array<number>, estimated_spine_mm: number, chapters: Array<ChapterMetrics>, 
 /**

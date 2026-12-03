@@ -101,10 +101,11 @@ impl McpServer {
                 let bytes = preview
                     .pdf_bytes
                     .as_deref()
-                    .ok_or_else(|| "preview did not produce PDF bytes".to_string())?;
+                    .ok_or_else(|| McpToolError::internal("preview did not produce PDF bytes"))?;
                 if let Some(path) = output_path {
                     ensure_parent_dir(path)?;
-                    fs::write(path, bytes).map_err(|e| format!("write '{path}': {e}"))?;
+                    fs::write(path, bytes)
+                        .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
                 }
                 let download_url = if let Some(ctx) = http_ctx {
                     let fname = self.volume_download_slug(
@@ -139,12 +140,14 @@ impl McpServer {
                 if let Some(path) = output_path {
                     let base = Path::new(path);
                     if base.is_dir() || path.ends_with('/') {
-                        fs::create_dir_all(base)
-                            .map_err(|e| format!("create dir '{path}': {e}"))?;
+                        fs::create_dir_all(base).map_err(|e| {
+                            McpToolError::io_error(format!("create dir '{path}': {e}"))
+                        })?;
                         for (idx, svg) in preview.svgs.iter().enumerate() {
                             let p = base.join(format!("page-{}.svg", idx + 1));
-                            fs::write(&p, svg)
-                                .map_err(|e| format!("write '{}': {e}", p.display()))?;
+                            fs::write(&p, svg).map_err(|e| {
+                                McpToolError::io_error(format!("write '{}': {e}", p.display()))
+                            })?;
                             written_paths.push(p.display().to_string());
                         }
                     } else {
@@ -156,7 +159,8 @@ impl McpServer {
                             } else {
                                 format!("{stem}-p{}.svg", idx + 1)
                             };
-                            fs::write(&p, svg).map_err(|e| format!("write '{p}': {e}"))?;
+                            fs::write(&p, svg)
+                                .map_err(|e| McpToolError::io_error(format!("write '{p}': {e}")))?;
                             written_paths.push(p);
                         }
                     }
@@ -229,7 +233,8 @@ impl McpServer {
         if let Some(pdf) = self.session.compiled_pdf(volume_id) {
             if let Some(out_path) = write_raw_pdf_path {
                 ensure_parent_dir(out_path)?;
-                fs::write(out_path, pdf).map_err(|e| format!("write '{out_path}': {e}"))?;
+                fs::write(out_path, pdf)
+                    .map_err(|e| McpToolError::io_error(format!("write '{out_path}': {e}")))?;
             }
             if let Some(ctx) = http_ctx {
                 let is_pdf = self.session.project().is_ok_and(|p| p.is_pdf());
@@ -310,7 +315,8 @@ impl McpServer {
             } => {
                 if let Some(path) = output_path {
                     ensure_parent_dir(path)?;
-                    fs::write(path, &zip_bytes).map_err(|e| format!("write '{path}': {e}"))?;
+                    fs::write(path, &zip_bytes)
+                        .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
                 }
                 let download_url = if let Some(ctx) = http_ctx {
                     let fname = self.volume_download_slug(volume_id, "signatures.zip");
@@ -335,7 +341,7 @@ impl McpServer {
                 if let Some(path) = output_path {
                     ensure_parent_dir(path)?;
                     fs::write(path, &imposed.pdf_bytes)
-                        .map_err(|e| format!("write '{path}': {e}"))?;
+                        .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
                 }
                 let download_url = if let Some(ctx) = http_ctx {
                     let sheet_tag = self
@@ -406,7 +412,8 @@ impl McpServer {
             };
         if let Some(path) = output_path {
             ensure_parent_dir(path)?;
-            fs::write(path, &pdf_bytes).map_err(|e| format!("write '{path}': {e}"))?;
+            fs::write(path, &pdf_bytes)
+                .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
         }
         let download_url = if let Some(ctx) = http_ctx {
             let suffix = if imposed_sheet {
@@ -456,7 +463,8 @@ impl McpServer {
         };
         if let Some(path) = output_path {
             ensure_parent_dir(path)?;
-            fs::write(path, &pdf).map_err(|e| format!("write '{path}': {e}"))?;
+            fs::write(path, &pdf)
+                .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
         }
         let download_url = if let Some(ctx) = http_ctx {
             let sheet_tag = volume_id

@@ -253,7 +253,7 @@ fn phase2_http_endpoints_serve_assets_theme_css_and_loopback_only_shutdown() {
     //    still reports custom_theme_css_present: false.
     let no_theme = send_raw_http(
         &state,
-        "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
     );
     assert!(no_theme.starts_with("HTTP/1.1 200 OK"), "{no_theme}");
     assert!(no_theme.contains("Content-Type: text/css; charset=utf-8"));
@@ -263,7 +263,7 @@ fn phase2_http_endpoints_serve_assets_theme_css_and_loopback_only_shutdown() {
 
     let no_theme_head = send_raw_http(
         &state,
-        "HEAD /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        "HEAD /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
     );
     assert!(
         no_theme_head.starts_with("HTTP/1.1 200 OK"),
@@ -274,7 +274,10 @@ fn phase2_http_endpoints_serve_assets_theme_css_and_loopback_only_shutdown() {
     assert!(no_theme_head.contains("Content-Length: 0"));
     assert_eq!(no_theme_head.split("\r\n\r\n").nth(1), Some(""));
 
-    let initial_info = send_raw_http(&state, "GET /api/info HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    let initial_info = send_raw_http(
+        &state,
+        "GET /api/info HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
+    );
     assert!(initial_info.contains("\"custom_theme_css_present\":false"));
 
     // 2. Present theme.css -> 200 OK with text/css body.
@@ -282,7 +285,7 @@ fn phase2_http_endpoints_serve_assets_theme_css_and_loopback_only_shutdown() {
     fs::write(&tmp_theme, ":root { --q-accent: #123456; }").unwrap();
     let has_theme = send_raw_http(
         &state,
-        "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
     );
     assert!(has_theme.starts_with("HTTP/1.1 200 OK"));
     assert!(has_theme.contains("Content-Type: text/css; charset=utf-8"));
@@ -293,7 +296,7 @@ fn phase2_http_endpoints_serve_assets_theme_css_and_loopback_only_shutdown() {
     let post_theme = send_raw_http(
         &state,
         &format!(
-            "POST /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/css\r\nContent-Length: {}\r\n\r\n{new_css}",
+            "POST /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: text/css\r\nContent-Length: {}\r\n\r\n{new_css}",
             new_css.len()
         ),
     );
@@ -301,19 +304,19 @@ fn phase2_http_endpoints_serve_assets_theme_css_and_loopback_only_shutdown() {
     assert!(post_theme.contains("\"custom_theme_css_present\":true"));
     let updated_theme = send_raw_http(
         &state,
-        "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
     );
     assert!(updated_theme.contains("--q-accent: #abcdef"));
 
     let del_theme = send_raw_http(
         &state,
-        "DELETE /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        "DELETE /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
     );
     assert!(del_theme.starts_with("HTTP/1.1 200 OK"));
     assert!(del_theme.contains("\"removed\":true"));
     let cleared_theme = send_raw_http(
         &state,
-        "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
     );
     assert!(
         cleared_theme.starts_with("HTTP/1.1 200 OK"),
@@ -326,7 +329,7 @@ fn phase2_http_endpoints_serve_assets_theme_css_and_loopback_only_shutdown() {
 
     let cleared_theme_head = send_raw_http(
         &state,
-        "HEAD /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        "HEAD /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
     );
     assert!(
         cleared_theme_head.starts_with("HTTP/1.1 200 OK"),
@@ -366,14 +369,14 @@ fn phase2_http_endpoints_serve_assets_theme_css_and_loopback_only_shutdown() {
 
     let missing_sid = send_raw_http(
         &state,
-        "GET /api/asset?id=fig-1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        "GET /api/asset?id=fig-1 HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
     );
     assert!(missing_sid.starts_with("HTTP/1.1 400 Bad Request"));
 
     let asset_ok = send_raw_http(
         &state,
         &format!(
-            "GET /api/asset?id=fig-1 HTTP/1.1\r\nHost: 127.0.0.1\r\nMcp-Session-Id: {sid}\r\n\r\n"
+            "GET /api/asset?id=fig-1 HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
         ),
     );
     assert!(asset_ok.starts_with("HTTP/1.1 200 OK"));
@@ -383,16 +386,26 @@ fn phase2_http_endpoints_serve_assets_theme_css_and_loopback_only_shutdown() {
     let custom_ok = send_raw_http(
         &state,
         &format!(
-            "GET /api/asset?id=orn-1 HTTP/1.1\r\nHost: 127.0.0.1\r\nMcp-Session-Id: {sid}\r\n\r\n"
+            "GET /api/asset?id=orn-1 HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
         ),
     );
     assert!(custom_ok.starts_with("HTTP/1.1 200 OK"));
 
-    // 4. Loopback POST /api/shutdown triggers shutdown flag.
+    // 4. Non-loopback peer is denied shutdown even on a loopback server; loopback triggers shutdown.
+    let remote_peer: IpAddr = "192.168.1.42".parse().unwrap();
+    let remote_shut = send_raw_http_from(
+        &state,
+        Some(remote_peer),
+        "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 0\r\n\r\n",
+    );
+    assert!(
+        remote_shut.starts_with("HTTP/1.1 403 Forbidden"),
+        "{remote_shut}"
+    );
     assert!(!shutdown_flag.load(Ordering::SeqCst));
     let shut_ok = send_raw_http(
         &state,
-        "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
+        "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 0\r\n\r\n",
     );
     assert!(shut_ok.starts_with("HTTP/1.1 200 OK"));
     assert!(shutdown_flag.load(Ordering::SeqCst));
@@ -1581,6 +1594,7 @@ fn session_wrapper_drops_panicked_and_poisoned_sessions_on_every_route() {
 
     // 2. Every route that touches a session applies the same policy to a poisoned lock.
     let routes = [
+        ("POST", "/api/close", ""),
         ("POST", "/api/test-print", "{}"),
         ("POST", "/api/structure/toggle-exclude", r#"{"node_id":1}"#),
         ("POST", "/api/compile-limit", r#"{"max_pages":1200}"#),
@@ -1853,6 +1867,501 @@ fn get_session_expires_idle_sessions_past_their_ttl() {
         state
             .get_session_at(&busy_sid, t0 + minutes(60) + minutes(15))
             .is_none()
+    );
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+fn send_raw_http_bytes(state: &Arc<HttpAppState>, raw_req: &[u8]) -> Vec<u8> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let st = Arc::clone(state);
+    let srv_handle = std::thread::spawn(move || {
+        let (stream, peer) = listener.accept().unwrap();
+        handle_connection(stream, peer.ip(), &st).unwrap();
+    });
+    let mut client = TcpStream::connect(addr).unwrap();
+    client.write_all(raw_req).unwrap();
+    client.flush().unwrap();
+    let mut resp = Vec::new();
+    client.read_to_end(&mut resp).unwrap();
+    srv_handle.join().unwrap();
+    resp
+}
+
+fn build_test_epub_with_crlf_mime() -> Vec<u8> {
+    let png_bytes: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE,
+    ];
+    let container_xml = br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+    let opf = br#"<?xml version="1.0"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>CRLF MIME Book</dc:title></metadata>
+  <manifest>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="i1" href="images/fig.png" media-type="image/png&#13;&#10;X-Injected: yes&#13;&#10;Set-Cookie: pwn=1"/>
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>"#;
+    let ch1 = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body><p><img src="images/fig.png" alt="Fig"/></p><p>Body text.</p></body></html>"#;
+    crate::assets::tests::build_stored_zip(&[
+        ("mimetype", b"application/epub+zip"),
+        ("META-INF/container.xml", container_xml),
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/ch1.xhtml", ch1),
+        ("OEBPS/images/fig.png", png_bytes),
+    ])
+}
+
+#[test]
+fn epub_crlf_mime_injection_is_sanitized_end_to_end_over_http() {
+    let (tmp_root, host) = temp_host("crlf-epub");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(false),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+
+    let (sid, _) = state.create_session().unwrap();
+    let epub = build_test_epub_with_crlf_mime();
+    let mut upload_req = format!(
+        "POST /api/upload?filename=crlf.epub HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Length: {}\r\n\r\n",
+        epub.len()
+    )
+    .into_bytes();
+    upload_req.extend_from_slice(&epub);
+    let upload_raw = String::from_utf8(send_raw_http_bytes(&state, &upload_req)).unwrap();
+    assert!(upload_raw.starts_with("HTTP/1.1 200 OK"), "{upload_raw}");
+    let upload_json: serde_json::Value =
+        serde_json::from_str(upload_raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let upload_id = upload_json["upload_id"].as_str().unwrap();
+
+    let import_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "import_source",
+            "arguments": { "upload_id": upload_id }
+        }
+    })
+    .to_string();
+    let import_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{import_body}",
+            import_body.len()
+        ),
+    );
+    assert!(import_resp.starts_with("HTTP/1.1 200 OK"), "{import_resp}");
+    assert!(import_resp.contains("\"isError\":false"), "{import_resp}");
+
+    // `inspect_images` reports a clean `image/png` MIME without any injected CR/LF headers.
+    let inspect_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": "inspect_images", "arguments": {} }
+    })
+    .to_string();
+    let inspect_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{inspect_body}",
+            inspect_body.len()
+        ),
+    );
+    assert!(
+        inspect_resp.starts_with("HTTP/1.1 200 OK"),
+        "{inspect_resp}"
+    );
+    let inspect_rpc: serde_json::Value =
+        serde_json::from_str(inspect_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let images: serde_json::Value = serde_json::from_str(
+        inspect_rpc["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let first_img = &images[0];
+    assert_eq!(first_img["mime"], "image/png", "{images}");
+    let asset_id = first_img["asset_id"].as_str().unwrap();
+
+    // `GET /api/asset` emits a clean `Content-Type: image/png` and NO injected headers.
+    let asset_req = format!(
+        "GET /api/asset?id={asset_id} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+    );
+    let asset_bytes = send_raw_http_bytes(&state, asset_req.as_bytes());
+    let header_end = asset_bytes
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("HTTP header separator");
+    let headers_str = std::str::from_utf8(&asset_bytes[..header_end]).unwrap();
+    assert!(
+        headers_str.starts_with("HTTP/1.1 200 OK\r\n"),
+        "{headers_str}"
+    );
+    assert!(
+        headers_str.contains("\r\nContent-Type: image/png\r\n")
+            || headers_str.ends_with("\r\nContent-Type: image/png"),
+        "expected clean Content-Type: image/png, got:\n{headers_str}"
+    );
+    assert!(
+        !headers_str.to_ascii_lowercase().contains("x-injected"),
+        "X-Injected header must never appear:\n{headers_str}"
+    );
+    assert!(
+        !headers_str.to_ascii_lowercase().contains("set-cookie"),
+        "Set-Cookie header must never appear:\n{headers_str}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn http_mcp_tool_panic_evicts_session_revokes_tokens_and_returns_structured_error() {
+    let (tmp_root, host) = temp_host("mcp-panic-evict");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(false),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+
+    let (sid, srv) = state.create_session().unwrap();
+    srv.lock()
+        .unwrap()
+        .session
+        .load_project_archive(&one_chapter_archive())
+        .unwrap();
+    let (tok, stored) = state
+        .files
+        .put(&sid, "artifact.pdf", "application/pdf", b"%PDF-1.4")
+        .unwrap();
+    assert!(stored.path.exists());
+
+    // Invoking a panicking tool over HTTP POST /mcp must unwind into the session wrapper,
+    // poison + evict the session, revoke its tokens, and answer with JSON-RPC -32603 carrying
+    // both `error.data.quire_error` and `_meta.quire_error` while preserving request `id`.
+    let panic_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 77,
+        "method": "tools/call",
+        "params": { "name": "__test_panic", "arguments": {} }
+    })
+    .to_string();
+    let resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{panic_body}",
+            panic_body.len()
+        ),
+    );
+    assert!(
+        resp.starts_with("HTTP/1.1 500 Internal Server Error"),
+        "{resp}"
+    );
+    assert!(
+        !resp.contains("Mcp-Session-Id:"),
+        "evicted session id must not be echoed: {resp}"
+    );
+    let rpc: serde_json::Value =
+        serde_json::from_str(resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(rpc["jsonrpc"], "2.0");
+    assert_eq!(rpc["id"], 77);
+    assert_eq!(rpc["error"]["code"], -32603);
+    assert_eq!(rpc["_meta"]["quire_error"]["code"], "internal");
+    assert_eq!(rpc["error"]["data"]["quire_error"]["code"], "internal");
+    assert_eq!(
+        rpc["_meta"]["quire_error"]["message"],
+        rpc["error"]["message"]
+    );
+    assert!(
+        rpc["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("simulated tool panic"),
+        "{rpc}"
+    );
+
+    // Session is gone from SessionTable, lock is poisoned, and tokens are revoked on disk.
+    assert!(state.get_session(&sid).is_none());
+    assert!(srv.lock().is_err(), "panic must poison the session mutex");
+    assert!(state.files.get_for_session(&tok, &sid).is_none());
+    assert!(!stored.path.exists());
+
+    // Subsequent request with the evicted Mcp-Session-Id returns 404 Not Found.
+    let follow_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 78,
+        "method": "tools/call",
+        "params": { "name": "inspect_structure", "arguments": {} }
+    })
+    .to_string();
+    let follow_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{follow_body}",
+            follow_body.len()
+        ),
+    );
+    assert!(
+        follow_resp.starts_with("HTTP/1.1 404 Not Found"),
+        "evicted session must fail with 404 on reuse: {follow_resp}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn lan_host_header_validation_rejects_public_domains_and_wrong_ports() {
+    let (tmp_root, host) = temp_host("lan-host-header");
+    let mut custom_lan_ep = test_endpoints(true);
+    custom_lan_ep.lan_host = Some("bindery.corp.example".into());
+    let lan_state = Arc::new(
+        HttpAppState::new(
+            custom_lan_ep,
+            false,
+            Arc::new(AtomicBool::new(false)),
+            Arc::clone(&host),
+        )
+        .unwrap(),
+    );
+
+    // Reject arbitrary public domains, missing ports on non-80 servers, wrong ports, and public IPs.
+    for bad_host in [
+        "attacker.example:7420",
+        "evil.com:7420",
+        "attacker.example",
+        "192.168.1.10",
+        "127.0.0.1",
+        "192.168.1.10:8080",
+        "127.0.0.1:8080",
+        "8.8.8.8:7420",
+        "[2001:db8::1]:7420",
+        "[evil]:7420",
+        ".local:7420",
+    ] {
+        let resp = send_raw_http(
+            &lan_state,
+            &format!("GET /health HTTP/1.1\r\nHost: {bad_host}\r\n\r\n"),
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 for Host={bad_host}, got: {resp}"
+        );
+    }
+
+    // Accept loopback, RFC 1918, link-local, CGNAT, IPv6 ULA/link-local, local DNS suffixes,
+    // single-label LAN hostnames, and the configured `endpoints.lan_host` on the matching port.
+    for good_host in [
+        "127.0.0.1:7420",
+        "localhost:7420",
+        "[::1]:7420",
+        "10.0.0.5:7420",
+        "172.16.0.9:7420",
+        "192.168.1.10:7420",
+        "169.254.10.5:7420",
+        "100.64.0.1:7420",
+        "[fd00::1]:7420",
+        "[fe80::1]:7420",
+        "studio.local:7420",
+        "press.lan:7420",
+        "shelf.home.arpa:7420",
+        "bindery:7420",
+        "bindery.corp.example:7420",
+    ] {
+        let resp = send_raw_http(
+            &lan_state,
+            &format!("GET /health HTTP/1.1\r\nHost: {good_host}\r\n\r\n"),
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 200 OK"),
+            "expected 200 for Host={good_host}, got: {resp}"
+        );
+    }
+
+    // When listening on port 80, portless local hosts are accepted while public domains stay 403.
+    let mut port80_ep = test_endpoints(true);
+    port80_ep.port = 80;
+    let port80_state = Arc::new(
+        HttpAppState::new(port80_ep, false, Arc::new(AtomicBool::new(false)), host).unwrap(),
+    );
+    let ok_p80 = send_raw_http(
+        &port80_state,
+        "GET /health HTTP/1.1\r\nHost: 192.168.1.10\r\n\r\n",
+    );
+    assert!(ok_p80.starts_with("HTTP/1.1 200 OK"), "{ok_p80}");
+    let bad_p80 = send_raw_http(
+        &port80_state,
+        "GET /health HTTP/1.1\r\nHost: attacker.example\r\n\r\n",
+    );
+    assert!(bad_p80.starts_with("HTTP/1.1 403 Forbidden"), "{bad_p80}");
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn api_close_closes_project_revokes_tokens_and_resets_session_to_idle_ttl() {
+    let (tmp_root, host) = temp_host("api-close");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(false),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+
+    // Missing or unknown session id returns 400 / 404.
+    let no_sid = send_raw_http(
+        &state,
+        "POST /api/close HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 0\r\n\r\n",
+    );
+    assert!(no_sid.starts_with("HTTP/1.1 400 Bad Request"), "{no_sid}");
+    let bad_sid = send_raw_http(
+        &state,
+        "POST /api/close HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: quire-missing\r\nContent-Length: 0\r\n\r\n",
+    );
+    assert!(bad_sid.starts_with("HTTP/1.1 404 Not Found"), "{bad_sid}");
+
+    // Create a session, upload and import an EPUB, and generate a download token.
+    let (sid, _) = state.create_session().unwrap();
+    let epub = build_test_epub_with_crlf_mime();
+    let mut upload_req = format!(
+        "POST /api/upload?filename=close.epub HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Length: {}\r\n\r\n",
+        epub.len()
+    )
+    .into_bytes();
+    upload_req.extend_from_slice(&epub);
+    let upload_raw = String::from_utf8(send_raw_http_bytes(&state, &upload_req)).unwrap();
+    assert!(upload_raw.starts_with("HTTP/1.1 200 OK"), "{upload_raw}");
+    let upload_json: serde_json::Value =
+        serde_json::from_str(upload_raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let upload_id = upload_json["upload_id"].as_str().unwrap().to_string();
+
+    let import_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": "import_source", "arguments": { "upload_id": upload_id } }
+    })
+    .to_string();
+    let import_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{import_body}",
+            import_body.len()
+        ),
+    );
+    assert!(import_resp.starts_with("HTTP/1.1 200 OK"), "{import_resp}");
+    assert!(import_resp.contains("\"isError\":false"), "{import_resp}");
+
+    let cal_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": "generate_calibration_sheet", "arguments": {} }
+    })
+    .to_string();
+    let cal_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{cal_body}",
+            cal_body.len()
+        ),
+    );
+    assert!(cal_resp.starts_with("HTTP/1.1 200 OK"), "{cal_resp}");
+    let cal_rpc: serde_json::Value =
+        serde_json::from_str(cal_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let cal_payload: serde_json::Value =
+        serde_json::from_str(cal_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let dl_tok = cal_payload["download_url"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_string();
+    let dl_path = state
+        .files
+        .get_for_session(&dl_tok, &sid)
+        .expect("download token live before close")
+        .path;
+
+    // While loaded, session uses the 8-hour TTL (survives 16 idle minutes).
+    let before_close = Instant::now();
+    assert!(
+        state
+            .get_session_at(&sid, before_close + Duration::from_secs(16 * 60))
+            .is_some(),
+        "loaded session must survive past the 15-minute empty TTL"
+    );
+
+    // POST /api/close succeeds cleanly (also without Content-Length when empty).
+    let close_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/close HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+        ),
+    );
+    assert!(close_resp.starts_with("HTTP/1.1 200 OK"), "{close_resp}");
+    assert!(close_resp.contains("\"closed\":true"), "{close_resp}");
+
+    // Subsequent inspect_structure fails with `no_project`.
+    let struct_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": { "name": "inspect_structure", "arguments": {} }
+    })
+    .to_string();
+    let struct_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{struct_body}",
+            struct_body.len()
+        ),
+    );
+    assert!(struct_resp.starts_with("HTTP/1.1 200 OK"), "{struct_resp}");
+    let struct_rpc: serde_json::Value =
+        serde_json::from_str(struct_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(struct_rpc["result"]["isError"], true);
+    assert_eq!(
+        struct_rpc["result"]["_meta"]["quire_error"]["code"],
+        "no_project"
+    );
+
+    // Prior download token returns 404 and its file was removed from disk.
+    let dl_after = send_raw_http(
+        &state,
+        &format!(
+            "GET /api/files/{dl_tok} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+        ),
+    );
+    assert!(
+        dl_after.starts_with("HTTP/1.1 404 Not Found"),
+        "revoked download token must return 404: {dl_after}"
+    );
+    assert!(!dl_path.exists());
+
+    // Session is now idle/empty, so it drops back from the 8-hour loaded TTL to the 15-minute TTL.
+    let after_close = Instant::now();
+    assert!(
+        state
+            .get_session_at(&sid, after_close + Duration::from_secs(16 * 60))
+            .is_none(),
+        "closed session must revert to empty 15-minute idle TTL"
     );
 
     let _ = fs::remove_dir_all(&tmp_root);

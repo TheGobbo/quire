@@ -126,7 +126,7 @@ impl ImporterRegistry {
                 trace_message: "source file named .quire is a project archive, not a source book"
                     .to_string(),
                 user_message: format!(
-                    "file '{filename_display}' is named .quire (project archive) and cannot be imported as a source book; open it with load_project_archive"
+                    "file '{filename_display}' is named .quire (project archive) and cannot be imported as a source book; open it as a project archive instead"
                 ),
             });
         }
@@ -294,7 +294,8 @@ mod tests {
                 Ok(_) => panic!(".quire file must be rejected by source sniff"),
             };
             assert!(as_quire.user_message.contains("named .quire"));
-            assert!(as_quire.user_message.contains("load_project_archive"));
+            assert!(as_quire.user_message.contains("project archive"));
+            assert!(!as_quire.user_message.contains("load_project_archive"));
             assert!(!as_quire.trace_message.contains("fake"));
         }
 

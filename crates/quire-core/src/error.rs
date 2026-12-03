@@ -29,6 +29,41 @@ pub enum ErrorCode {
     ArchiveFailed,
 }
 
+impl ErrorCode {
+    /// Returns the canonical `snake_case` wire string matching `serde` serialization.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoProject => "no_project",
+            Self::VolumeNotFound => "volume_not_found",
+            Self::NodeNotFound => "node_not_found",
+            Self::AssetNotFound => "asset_not_found",
+            Self::EmptyVolume => "empty_volume",
+            Self::VolumeTooLarge => "volume_too_large",
+            Self::NothingToUndo => "nothing_to_undo",
+            Self::NothingToRedo => "nothing_to_redo",
+            Self::UnsupportedForPdf => "unsupported_for_pdf",
+            Self::InvalidInput => "invalid_input",
+            Self::ImportFailed => "import_failed",
+            Self::PdfImportFailed => "pdf_import_failed",
+            Self::TypesetFailed => "typeset_failed",
+            Self::ImposeFailed => "impose_failed",
+            Self::ArchiveFailed => "archive_failed",
+        }
+    }
+}
+
+/// Structured counts returned when a single volume exceeds the active compile guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct OversizeErrorDetails {
+    pub volume_id: u32,
+    pub words: usize,
+    pub estimated_pages: usize,
+    pub max_words: usize,
+    pub max_pages: usize,
+}
+
 /// Structured error payload accompanying user-readable error messages on transport boundaries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -38,6 +73,9 @@ pub struct StructuredError {
     pub message: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub causes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub oversize: Option<OversizeErrorDetails>,
 }
 
 /// Typed library error returned by `QuireSession` operations.
@@ -49,7 +87,7 @@ pub struct StructuredError {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum SessionError {
-    #[error("no project loaded; call import_source or project_archive load first")]
+    #[error("no project loaded; import a source or open a project archive first")]
     NoProject,
     #[error("physical volume {0} not found")]
     VolumeNotFound(u32),
@@ -60,7 +98,7 @@ pub enum SessionError {
     #[error("volume {0} has no chapters to preview")]
     EmptyVolume(u32),
     #[error(
-        "volume {volume_id} is too large for a single compile ({words} words, ~{estimated_pages} est. pages; limit {max_words} words / {max_pages} pages); run set_physical_splits (mode: 'auto') first"
+        "volume {volume_id} is too large for a single compile ({words} words, ~{estimated_pages} est. pages; limit {max_words} words / {max_pages} pages); split the project into multiple volumes first"
     )]
     VolumeTooLarge {
         volume_id: u32,
@@ -113,10 +151,27 @@ impl SessionError {
 
     /// Converts this error into a transport-ready structured error with full cause chain.
     pub fn to_structured(&self) -> StructuredError {
+        let oversize = match *self {
+            Self::VolumeTooLarge {
+                volume_id,
+                words,
+                estimated_pages,
+                max_words,
+                max_pages,
+            } => Some(OversizeErrorDetails {
+                volume_id,
+                words,
+                estimated_pages,
+                max_words,
+                max_pages,
+            }),
+            _ => None,
+        };
         StructuredError {
             code: self.code(),
             message: format_error_chain(self),
             causes: collect_error_causes(self),
+            oversize,
         }
     }
 }
@@ -143,4 +198,111 @@ pub fn collect_error_causes(err: &(dyn std::error::Error + 'static)) -> Vec<Stri
         cur = cause.source();
     }
     causes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ErrorCode, OversizeErrorDetails, SessionError};
+
+    #[test]
+    fn error_code_as_str_matches_serde_json() {
+        let all = [
+            ErrorCode::NoProject,
+            ErrorCode::VolumeNotFound,
+            ErrorCode::NodeNotFound,
+            ErrorCode::AssetNotFound,
+            ErrorCode::EmptyVolume,
+            ErrorCode::VolumeTooLarge,
+            ErrorCode::NothingToUndo,
+            ErrorCode::NothingToRedo,
+            ErrorCode::UnsupportedForPdf,
+            ErrorCode::InvalidInput,
+            ErrorCode::ImportFailed,
+            ErrorCode::PdfImportFailed,
+            ErrorCode::TypesetFailed,
+            ErrorCode::ImposeFailed,
+            ErrorCode::ArchiveFailed,
+        ];
+        for (idx, code) in all.into_iter().enumerate() {
+            // Exhaustive match guarantees every ErrorCode variant is listed once in `all`.
+            let expected_idx = match code {
+                ErrorCode::NoProject => 0,
+                ErrorCode::VolumeNotFound => 1,
+                ErrorCode::NodeNotFound => 2,
+                ErrorCode::AssetNotFound => 3,
+                ErrorCode::EmptyVolume => 4,
+                ErrorCode::VolumeTooLarge => 5,
+                ErrorCode::NothingToUndo => 6,
+                ErrorCode::NothingToRedo => 7,
+                ErrorCode::UnsupportedForPdf => 8,
+                ErrorCode::InvalidInput => 9,
+                ErrorCode::ImportFailed => 10,
+                ErrorCode::PdfImportFailed => 11,
+                ErrorCode::TypesetFailed => 12,
+                ErrorCode::ImposeFailed => 13,
+                ErrorCode::ArchiveFailed => 14,
+            };
+            assert_eq!(idx, expected_idx);
+            let json_str = serde_json::to_string(&code).unwrap();
+            assert_eq!(json_str, format!("\"{}\"", code.as_str()));
+        }
+    }
+
+    #[test]
+    fn structured_errors_are_adapter_neutral_and_carry_oversize_details() {
+        let no_proj = SessionError::NoProject.to_structured();
+        assert_eq!(no_proj.code, ErrorCode::NoProject);
+        assert_eq!(no_proj.oversize, None);
+        assert!(!no_proj.message.contains("import_source"));
+        assert!(!no_proj.message.contains("project_archive"));
+
+        let too_large = SessionError::VolumeTooLarge {
+            volume_id: 2,
+            words: 620_000,
+            estimated_pages: 1_950,
+            max_words: 450_000,
+            max_pages: 1_500,
+        }
+        .to_structured();
+        assert_eq!(too_large.code, ErrorCode::VolumeTooLarge);
+        assert!(!too_large.message.contains("set_physical_splits"));
+        assert_eq!(
+            too_large.oversize,
+            Some(OversizeErrorDetails {
+                volume_id: 2,
+                words: 620_000,
+                estimated_pages: 1_950,
+                max_words: 450_000,
+                max_pages: 1_500,
+            })
+        );
+
+        let serialized = serde_json::to_value(&too_large).unwrap();
+        assert_eq!(serialized["code"], "volume_too_large");
+        assert_eq!(serialized["oversize"]["volume_id"], 2);
+        assert_eq!(serialized["oversize"]["estimated_pages"], 1_950);
+
+        let no_proj_json = serde_json::to_value(&no_proj).unwrap();
+        assert!(no_proj_json.get("oversize").is_none());
+    }
+
+    #[test]
+    fn core_diagnostic_sources_contain_no_em_dash() {
+        let sources = [
+            ("src/error.rs", include_str!("error.rs")),
+            ("src/trace.rs", include_str!("trace.rs")),
+            ("src/diagnostics.rs", include_str!("diagnostics.rs")),
+            ("src/model/work.rs", include_str!("model/work.rs")),
+        ];
+        for (path, src) in sources {
+            let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+            for (idx, line) in prod.lines().enumerate() {
+                assert!(
+                    !line.contains('\u{2014}'),
+                    "{path}:{} contains a literal em-dash in production source",
+                    idx + 1
+                );
+            }
+        }
+    }
 }

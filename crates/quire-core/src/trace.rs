@@ -364,19 +364,19 @@ impl TraceBuffer {
             if let Some(ref err) = event.error {
                 if event.causes.is_empty() {
                     eprintln!(
-                        "[quire #{seq} {lvl}] {}{dur} — {} (error: {err})",
+                        "[quire #{seq} {lvl}] {}{dur}: {} (error: {err})",
                         event.op, event.summary
                     );
                 } else {
                     eprintln!(
-                        "[quire #{seq} {lvl}] {}{dur} — {} (error: {err}; causes: {})",
+                        "[quire #{seq} {lvl}] {}{dur}: {} (error: {err}; causes: {})",
                         event.op,
                         event.summary,
                         event.causes.join(" -> ")
                     );
                 }
             } else {
-                eprintln!("[quire #{seq} {lvl}] {}{dur} — {}", event.op, event.summary);
+                eprintln!("[quire #{seq} {lvl}] {}{dur}: {}", event.op, event.summary);
             }
         }
 

@@ -14,7 +14,7 @@ use quire_core::edit::{
     NodeMatchCount, NodeTypographyCount, ReadableBlock, ReplaceReport, SampleWindow, SmartRule,
     TextFormat, TypographyCleanReport, TypographyDiffSample,
 };
-use quire_core::error::{ErrorCode, StructuredError};
+use quire_core::error::{ErrorCode, OversizeErrorDetails, StructuredError};
 use quire_core::images::{DpiSeverity, ImageDiagnostic, ImageRole};
 use quire_core::impose::{
     BlankPlacement, DuplexMode, FeedToken, FeedTokenKind, FlipEdge, ImpositionFormat,
@@ -158,6 +158,7 @@ fn render_core_ts() -> String {
     export_decl::<WarningCode>(&cfg, &mut out);
     export_decl::<StructuredWarning>(&cfg, &mut out);
     export_decl::<ErrorCode>(&cfg, &mut out);
+    export_decl::<OversizeErrorDetails>(&cfg, &mut out);
     export_decl::<StructuredError>(&cfg, &mut out);
     export_decl::<BookDiagnostics>(&cfg, &mut out);
     export_decl::<MemoryProfile>(&cfg, &mut out);

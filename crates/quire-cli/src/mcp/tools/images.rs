@@ -97,7 +97,8 @@ impl McpServer {
             };
         if let Some(path) = write_path {
             ensure_parent_dir(path)?;
-            fs::write(path, &zip_bytes).map_err(|e| format!("write '{path}': {e}"))?;
+            fs::write(path, &zip_bytes)
+                .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
         }
         let download_url = if let Some(ctx) = http_ctx {
             let fname = self.project_download_slug("illustrations.zip");

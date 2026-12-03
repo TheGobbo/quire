@@ -5,7 +5,7 @@ use wasm_bindgen::prelude::*;
 use quire_core::diagnostics::classify_warnings;
 use quire_core::edit::{ReplaceOptions, SampleWindow, SmartTypographyOptions, TextFormat};
 use quire_core::error::{SessionError, format_error_chain};
-use quire_core::images::validate_image_bytes;
+use quire_core::images::{sanitize_mime_type, validate_image_bytes};
 use quire_core::importer::ImporterRegistry;
 use quire_core::impose::{ImpositionPreviewQuery, ImpositionSpec, preview_imposition};
 use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
@@ -26,6 +26,14 @@ extern "C" {
 export function record_last_panic(msg) {
   globalThis.__quireLastPanic = msg;
 }
+export function create_quire_error(code, message, oversize_json) {
+  const err = new Error(message);
+  err.code = code;
+  if (oversize_json) {
+    err.oversize = JSON.parse(oversize_json);
+  }
+  return err;
+}
 export function create_font_zip_result(skipped_variable_count) {
   return { fonts: [], skipped_variable_count };
 }
@@ -35,6 +43,7 @@ export function push_font_zip_entry(result, filename, bytes) {
 ")]
 extern "C" {
     fn record_last_panic(msg: &str);
+    fn create_quire_error(code: &str, message: &str, oversize_json: &str) -> JsValue;
     fn create_font_zip_result(skipped_variable_count: f64) -> JsValue;
     fn push_font_zip_entry(result: &JsValue, filename: &str, bytes: &[u8]);
 }
@@ -52,11 +61,28 @@ fn install_panic_hook() {
 }
 
 fn session_err(err: SessionError) -> JsValue {
-    JsValue::from_str(&format_error_chain(&err))
+    let code = err.code().as_str();
+    let msg = format_error_chain(&err);
+    match err {
+        SessionError::VolumeTooLarge {
+            volume_id,
+            words,
+            estimated_pages,
+            max_words,
+            max_pages,
+        } => {
+            let oversize = format!(
+                "{{\"volume_id\":{volume_id},\"words\":{words},\"estimated_pages\":{estimated_pages},\"max_words\":{max_words},\"max_pages\":{max_pages}}}"
+            );
+            create_quire_error(code, &msg, &oversize)
+        }
+        _ => create_quire_error(code, &msg, ""),
+    }
 }
 
 fn parse_json<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, JsValue> {
-    serde_json::from_slice(raw.as_bytes()).map_err(|e| JsValue::from_str(&e.to_string()))
+    serde_json::from_slice(raw.as_bytes())
+        .map_err(|e| create_quire_error("invalid_input", &e.to_string(), ""))
 }
 
 fn parse_scope(scope_node_ids_json: Option<String>) -> Result<Option<Vec<NodeId>>, JsValue> {
@@ -149,6 +175,11 @@ impl WasmQuireSession {
         self.inner.has_project()
     }
 
+    pub fn close_project(&mut self) {
+        self.last_imposed = None;
+        self.inner.close_project();
+    }
+
     pub fn set_memory_profile(&mut self, profile: &str) -> Result<(), JsValue> {
         let parsed = MemoryProfile::from_str_opt(profile).ok_or_else(|| {
             session_err(SessionError::InvalidInput(format!(
@@ -167,7 +198,8 @@ impl WasmQuireSession {
     }
 
     pub fn validate_image_asset(&self, mime: &str, bytes: &[u8]) -> Result<(), JsValue> {
-        validate_image_bytes(mime, bytes)
+        let clean_mime = sanitize_mime_type(mime, bytes);
+        validate_image_bytes(&clean_mime, bytes)
             .map(|_| ())
             .map_err(|e| session_err(SessionError::InvalidInput(e)))
     }
@@ -191,9 +223,11 @@ impl WasmQuireSession {
         mime: &str,
         bytes: &[u8],
     ) -> Result<(), JsValue> {
-        validate_image_bytes(mime, bytes)
+        let clean_mime = sanitize_mime_type(mime, bytes);
+        validate_image_bytes(&clean_mime, bytes)
             .map_err(|e| session_err(SessionError::InvalidInput(e)))?;
-        self.inner.ensure_custom_asset(id, mime, bytes.to_vec());
+        self.inner
+            .ensure_custom_asset(id, clean_mime, bytes.to_vec());
         Ok(())
     }
 
@@ -582,7 +616,8 @@ impl WasmQuireSession {
     pub fn preview_imposition(&self, spec_json: &str, query_json: &str) -> Result<String, JsValue> {
         let spec: ImpositionSpec = parse_json(spec_json)?;
         let query: ImpositionPreviewQuery = parse_json(query_json)?;
-        let result = preview_imposition(&spec, &query).map_err(|e| JsValue::from_str(&e))?;
+        let result = preview_imposition(&spec, &query)
+            .map_err(|e| create_quire_error("invalid_input", &e, ""))?;
         serde_json::to_string(&result).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 

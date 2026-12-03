@@ -716,7 +716,7 @@ fn smarten_block(block: &mut Block, pass: &mut SmartPass) -> usize {
         } => {
             pass.literal(&format!("[Image: {}]", asset_id.0));
             if let Some(c) = caption {
-                pass.literal(" — ");
+                pass.literal(": ");
                 pass.leaf(c)
             } else {
                 if !alt.is_empty() {

@@ -328,7 +328,7 @@ fn mcp_rejects_positional_arrays_and_reports_clean_field_path_errors() {
     let assert_clean_error = |err: &McpToolError, must_contain: &[&str]| {
         assert_eq!(
             err.structured.code,
-            quire_core::error::ErrorCode::InvalidInput,
+            quire_core::error::ErrorCode::InvalidInput.as_str(),
             "expected invalid_input code, got: {err:?}"
         );
         let msg = &err.structured.message;

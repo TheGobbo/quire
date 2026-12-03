@@ -595,3 +595,169 @@ fn compile_book_download_is_named_after_the_volume_trim_size() {
     files.cleanup();
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn stdio_panic_resets_session_and_returns_structured_internal_error() {
+    let (tmp, host) = temp_mcp_host("stdio-panic-reset");
+    let mut srv = McpServer::with_host(host, false);
+    srv.session
+        .load_project_archive(&sample_archive("Torn Book"))
+        .unwrap();
+
+    // Before the panic, the project is live and inspect_structure succeeds.
+    let before = call(&mut srv, "inspect_structure", json!({}), None);
+    assert_eq!(before["isError"], false, "{before}");
+
+    // A panicking stdio tool call is caught so the process stays alive, resets the session so
+    // torn project state is dropped, and returns JSON-RPC -32603 carrying `_meta.quire_error`.
+    let resp = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":88,"method":"tools/call","params":{"name":"__test_panic","arguments":{}}}"#,
+            None,
+        )
+        .expect("panic reply");
+    assert_eq!(resp["id"], 88);
+    assert_eq!(resp["error"]["code"], -32603);
+    assert_eq!(resp["_meta"]["quire_error"]["code"], "internal");
+    assert_eq!(resp["error"]["data"]["quire_error"]["code"], "internal");
+    assert_eq!(
+        resp["_meta"]["quire_error"]["message"],
+        resp["error"]["message"]
+    );
+    assert!(
+        resp["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("simulated tool panic"),
+        "{resp}"
+    );
+
+    // Torn project state is completely gone: inspect_structure now fails with `no_project`.
+    let after = call(&mut srv, "inspect_structure", json!({}), None);
+    let structured = assert_structured_error(&after, "post-panic inspect_structure");
+    assert_eq!(structured["code"], "no_project", "{structured}");
+    assert!(!srv.session.has_project());
+
+    // The reset server remains healthy for subsequent work.
+    srv.session
+        .load_project_archive(&sample_archive("Fresh Book"))
+        .unwrap();
+    let fresh = call(&mut srv, "inspect_structure", json!({}), None);
+    assert_eq!(fresh["isError"], false, "{fresh}");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn oversize_error_forwards_structured_details_in_meta_quire_error() {
+    let (tmp, host) = temp_mcp_host("oversize-meta");
+    let mut srv = McpServer::with_host(host, false);
+
+    // 320 tiny chapters with recto starts exceed LowMemory's 500-page compile guard (~640 est.
+    // pages) in milliseconds without allocating a huge text payload.
+    let chapters: Vec<LiteraryNode> = (1..=320u32)
+        .map(|i| LiteraryNode {
+            id: NodeId(i),
+            kind: NodeKind::Chapter,
+            title: format!("Chapter {i}"),
+            blocks: vec![Block::paragraph(vec![Inline::Text(
+                "Short chapter text.".into(),
+            )])],
+            children: Vec::new(),
+        })
+        .collect();
+    let long_work = Work {
+        metadata: WorkMetadata {
+            title: "Thick Tome".into(),
+            ..Default::default()
+        },
+        tree: chapters,
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let archive = export_project_archive(&Project::from_work(long_work)).unwrap();
+    srv.session.load_project_archive(&archive).unwrap();
+
+    let prof = call(
+        &mut srv,
+        "set_memory_profile",
+        json!({ "profile": "low_memory" }),
+        None,
+    );
+    assert_eq!(prof["isError"], false, "{prof}");
+
+    let compiled = call(&mut srv, "compile_book", json!({ "volume_id": 1 }), None);
+    let structured = assert_structured_error(&compiled, "oversize compile_book");
+    assert_eq!(structured["code"], "volume_too_large", "{structured}");
+    let oversize = &structured["oversize"];
+    assert_eq!(oversize["volume_id"], 1, "{structured}");
+    assert_eq!(oversize["max_pages"], 500, "{structured}");
+    assert!(
+        oversize["estimated_pages"].as_u64().unwrap_or(0) > 500,
+        "{structured}"
+    );
+    assert!(oversize["words"].as_u64().unwrap_or(0) > 0, "{structured}");
+    assert!(
+        oversize["max_words"].as_u64().unwrap_or(0) > 0,
+        "{structured}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn host_io_failures_map_to_io_error_code() {
+    let (tmp, host) = temp_mcp_host("host-io-error");
+    fs::create_dir_all(&tmp).unwrap();
+    // Place regular files where `bookshelf/` and `assets/ornaments/` directories would be created
+    // so `fs::create_dir_all` fails deterministically with a host filesystem I/O error.
+    fs::write(tmp.join("bookshelf"), b"blocker").unwrap();
+    fs::create_dir_all(tmp.join("assets")).unwrap();
+    fs::write(tmp.join("assets").join("ornaments"), b"blocker").unwrap();
+
+    let mut srv = McpServer::with_host(host, false);
+    srv.session
+        .load_project_archive(&sample_archive("IO Error Book"))
+        .unwrap();
+
+    let shelf_err = call(
+        &mut srv,
+        "bookshelf",
+        json!({ "action": "save", "project_id": "io-book" }),
+        None,
+    );
+    let shelf_structured = assert_structured_error(&shelf_err, "bookshelf I/O failure");
+    assert_eq!(shelf_structured["code"], "io_error", "{shelf_structured}");
+
+    let asset_err = call(
+        &mut srv,
+        "local_assets",
+        json!({
+            "action": "register_asset",
+            "category": "ornaments",
+            "asset_id": "blocked-orn",
+            "base64_data": encode_base64(ORNAMENT_SVG),
+            "filename": "orn.svg"
+        }),
+        None,
+    );
+    let asset_structured = assert_structured_error(&asset_err, "local_assets I/O failure");
+    assert_eq!(asset_structured["code"], "io_error", "{asset_structured}");
+
+    // Writing a project archive to a directory path fails with an I/O error, not invalid_input.
+    let dir_target = tmp.join("existing-dir");
+    fs::create_dir_all(&dir_target).unwrap();
+    let archive_err = call(
+        &mut srv,
+        "project_archive",
+        json!({ "action": "save", "path": dir_target.to_str().unwrap() }),
+        None,
+    );
+    let archive_structured = assert_structured_error(&archive_err, "project_archive write I/O");
+    assert_eq!(
+        archive_structured["code"], "io_error",
+        "{archive_structured}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

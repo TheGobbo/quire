@@ -448,7 +448,7 @@ pub(crate) fn edit_block_text_with_detail(
         Block::Image { caption, .. } => {
             if align_patch.is_some() {
                 return Err(
-                    "cannot set text alignment on an image block; use configure_image alignment instead"
+                    "cannot set text alignment on an image block; adjust image alignment instead"
                         .into(),
                 );
             }

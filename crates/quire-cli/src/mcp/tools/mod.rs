@@ -45,6 +45,10 @@ impl McpServer {
             "bookshelf" => self.tool_bookshelf(args, http_ctx),
             "local_assets" => self.tool_local_assets(args, http_ctx),
             "get_traces" => self.tool_get_traces(args),
+            #[cfg(test)]
+            "__test_panic" => {
+                std::panic::resume_unwind(Box::new("simulated tool panic"));
+            }
             other => Err(McpToolError::invalid_input(format!(
                 "unknown tool: {other}"
             ))),

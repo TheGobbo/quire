@@ -6,6 +6,7 @@ use thiserror::Error;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::images::sanitize_mime_type;
 use crate::model::{
     AssetId, AssetStore, ImageSpec, MAX_SOURCE_PDF_BYTES, PdfProject, PdfSourceInfo, PhysicalBook,
     Project, ProjectSource, SourceKind, Work, WorkMetadata,
@@ -225,14 +226,17 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
 
     for (id, asset) in &mut manifest.work.assets.items {
         asset.bytes = read_archive_asset(&mut archive, "assets", id, &mut remaining_total)?;
+        asset.mime = sanitize_mime_type(&asset.mime, &asset.bytes);
     }
 
     for (id, asset) in &mut manifest.custom_assets.items {
         asset.bytes = read_archive_asset(&mut archive, "custom_assets", id, &mut remaining_total)?;
+        asset.mime = sanitize_mime_type(&asset.mime, &asset.bytes);
     }
 
     for (id, font) in &mut manifest.custom_fonts.items {
         font.bytes = read_archive_asset(&mut archive, "custom_fonts", id, &mut remaining_total)?;
+        font.mime = sanitize_mime_type(&font.mime, &font.bytes);
     }
 
     let source = match manifest.source_kind {
@@ -440,5 +444,88 @@ mod tests {
                 .bytes,
             literal_bytes
         );
+    }
+
+    #[test]
+    fn import_project_archive_sanitizes_crafted_crlf_mime_values() {
+        use std::io::{Cursor, Read};
+
+        use crate::model::Asset;
+
+        let png_bytes = vec![
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+        ];
+        let raw_bytes = b"not-a-valid-image".to_vec();
+        let svg_bytes =
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>".to_vec();
+
+        let mut work = Work {
+            metadata: WorkMetadata {
+                title: "Crafted MIME".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch 1".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Body.".into())])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let injected = "image/png\r\nX-Injected: yes\r\nSet-Cookie: pwn=1";
+        work.assets.items.insert(
+            AssetId("fig-png".into()),
+            Asset {
+                mime: injected.into(),
+                bytes: png_bytes,
+            },
+        );
+        work.assets.items.insert(
+            AssetId("fig-bin".into()),
+            Asset {
+                mime: injected.into(),
+                bytes: raw_bytes,
+            },
+        );
+        let mut project = Project::from_work(work);
+        project.custom_assets.items.insert(
+            AssetId("orn-svg".into()),
+            Asset {
+                mime: "image/svg+xml\r\nX-Header: bad".into(),
+                bytes: svg_bytes,
+            },
+        );
+
+        let crafted_zip = export_project_archive(&project).unwrap();
+        // Verify the exported manifest literally carries the poisoned CRLF MIME before load.
+        {
+            let mut reader = zip::ZipArchive::new(Cursor::new(&crafted_zip)).unwrap();
+            let mut manifest = String::new();
+            reader
+                .by_name("project.json")
+                .unwrap()
+                .read_to_string(&mut manifest)
+                .unwrap();
+            assert!(manifest.contains("X-Injected: yes"));
+        }
+
+        let restored = import_project_archive(&crafted_zip).unwrap();
+        let rw = restored.work().unwrap();
+
+        let fig_png = rw.assets.get(&AssetId("fig-png".into())).unwrap();
+        assert_eq!(fig_png.mime, "image/png");
+        assert!(!fig_png.mime.contains('\r') && !fig_png.mime.contains('\n'));
+
+        let fig_bin = rw.assets.get(&AssetId("fig-bin".into())).unwrap();
+        assert_eq!(fig_bin.mime, "application/octet-stream");
+        assert!(!fig_bin.mime.contains('\r') && !fig_bin.mime.contains('\n'));
+
+        let orn_svg = restored
+            .custom_assets
+            .get(&AssetId("orn-svg".into()))
+            .unwrap();
+        assert_eq!(orn_svg.mime, "image/svg+xml");
+        assert!(!orn_svg.mime.contains('\r') && !orn_svg.mime.contains('\n'));
     }
 }

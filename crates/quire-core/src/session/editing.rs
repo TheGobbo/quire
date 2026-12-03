@@ -99,7 +99,7 @@ impl QuireSession {
                             || vol.layout.page_direction == PageDirection::Ltr
                         {
                             warnings.push(format!(
-                                "book language '{eff_lang}' is right-to-left, but volume {} is set to text_direction='{}', page_direction='{}'; update with set_typography if loaded from an older archive",
+                                "book language '{eff_lang}' is right-to-left, but volume {} is set to text_direction='{}', page_direction='{}'; update typography settings if loaded from an older archive",
                                 vol.id,
                                 if vol.layout.text_direction == TextDirection::Rtl { "rtl" } else { "ltr" },
                                 if vol.layout.page_direction == PageDirection::Rtl { "rtl" } else { "ltr" },
@@ -639,7 +639,7 @@ impl QuireSession {
         self.require_editable_work("read_chapter")?;
         if limit > MAX_READ_CHAPTER_BLOCKS {
             return Err(SessionError::InvalidInput(format!(
-                "read_chapter limit must be <= {MAX_READ_CHAPTER_BLOCKS} blocks per call (got {limit}; paginate with offset)"
+                "chapter read limit must be <= {MAX_READ_CHAPTER_BLOCKS} blocks per call (got {limit}; paginate with offset)"
             )));
         }
         let project = self.project()?;

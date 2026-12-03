@@ -9,7 +9,7 @@ use typst::Library;
 use typst::utils::LazyHash;
 
 use crate::error::SessionError;
-use crate::images::validate_image_bytes;
+use crate::images::{sanitize_mime_type, validate_image_bytes};
 use crate::impose::{ImpositionSpec, SourceRotation};
 use crate::model::{
     Asset, AssetId, AssetStore, ImageSpec, LiteraryNode, NodeId, PhysicalBook, Project,
@@ -226,6 +226,29 @@ impl QuireSession {
         self.project.is_some()
     }
 
+    /// Closes the active project and frees its compiled PDFs, preview caches, undo/redo stacks,
+    /// and archive-only fonts, while preserving session-level fonts, memory profile, and compile
+    /// limit settings. Calling this when no project is loaded is a no-op.
+    pub fn close_project(&mut self) {
+        let had_state =
+            self.project.is_some() || !self.compiled_cache.is_empty() || self.nudge_cache.is_some();
+        let had_project = self.project.take().is_some();
+        self.invalidate_compiled_all();
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        if !self.archive_fonts.is_empty() {
+            self.archive_fonts.clear();
+            self.rebuild_fonts();
+        }
+        if had_state {
+            evict_typst_cache();
+        }
+        if had_project {
+            self.traces
+                .record_ok("close_project", None, "closed active project");
+        }
+    }
+
     /// Looks up raw binary asset bytes (imported EPUB image or custom initial/ornament)
     /// by `AssetId`, returning `(mime, bytes)` for thumbnail previews and client inspection.
     pub fn get_asset(&self, id: &AssetId) -> Option<(&str, &[u8])> {
@@ -268,7 +291,8 @@ impl QuireSession {
             } else {
                 let key = AssetId(id.into());
                 if project.custom_assets.get(&key).is_none() {
-                    project.custom_assets.insert(key.0, mime, bytes);
+                    let clean_mime = sanitize_mime_type(&mime.into(), &bytes);
+                    project.custom_assets.insert(key.0, clean_mime, bytes);
                     true
                 } else {
                     false
@@ -757,9 +781,10 @@ impl QuireSession {
     ) -> Result<AssetId, SessionError> {
         let sw = Stopwatch::start();
         let byte_len = bytes.len();
-        let mime = mime.into();
+        let raw_mime = mime.into();
         let res = (|| {
             self.require_editable_work("add_custom_asset")?;
+            let mime = sanitize_mime_type(&raw_mime, &bytes);
             validate_image_bytes(&mime, &bytes).map_err(SessionError::InvalidInput)?;
             let project = self.project_mut()?;
             let aid = project.custom_assets.insert(id, mime, bytes);
@@ -1015,5 +1040,100 @@ mod tests {
             redo_session.redo(),
             Err(SessionError::NothingToRedo)
         ));
+    }
+
+    #[test]
+    fn close_project_clears_book_state_while_preserving_session_fonts_and_settings() {
+        use std::path::PathBuf;
+
+        use crate::command::{CoreCommand, CoreOutput, InspectStructureArgs};
+
+        let fig = AssetId("fig.svg".into());
+        let mut session = make_session_with_asset("Hello world.", &fig.0, make_svg(120));
+
+        // Register a real user font (from the workspace's bundled Liberation Serif) and tune
+        // session-level settings that must survive closing the book.
+        let font_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web/public/fonts/LiberationSerif-Regular.ttf");
+        let font_bytes = std::fs::read(&font_path).expect("read LiberationSerif-Regular.ttf");
+        let added_faces = session.add_user_font_bytes("LiberationSerif-Regular.ttf", font_bytes);
+        assert!(added_faces > 0);
+        let families_before = session.font_families();
+        assert!(!families_before.is_empty());
+
+        session.set_memory_profile(MemoryProfile::Fast);
+        session.set_max_compile_pages_override(Some(2500));
+
+        // Populate undo/redo stacks and compile cache.
+        session
+            .edit_block(NodeId(1), 0, "Edited text.".into())
+            .unwrap();
+        session
+            .edit_block(NodeId(1), 0, "Edited twice.".into())
+            .unwrap();
+        session.undo().unwrap();
+        assert_eq!(session.undo_depth(), 1);
+        assert_eq!(session.redo_depth(), 1);
+
+        session.compile_and_inspect(1).unwrap();
+        assert!(session.compiled_pdf(1).is_some());
+        assert!(session.has_project());
+
+        // Execute close via the Layer 2 CoreCommand bus.
+        let out = session.execute(CoreCommand::CloseProject).unwrap();
+        assert!(matches!(out, CoreOutput::Closed));
+
+        assert!(!session.has_project());
+        assert_eq!(session.undo_depth(), 0);
+        assert_eq!(session.redo_depth(), 0);
+        assert!(session.compiled_pdf(1).is_none());
+        assert!(session.compiled_cache.is_empty());
+        assert!(session.nudge_cache.is_none());
+        assert!(session.archive_fonts.is_empty());
+        assert!(session.get_asset(&fig).is_none());
+        assert!(session.custom_asset_ids().is_empty());
+
+        // Session-level fonts and settings remain intact.
+        assert_eq!(session.font_families(), families_before);
+        assert_eq!(session.user_fonts.len(), 1);
+        assert_eq!(session.memory_profile(), MemoryProfile::Fast);
+        assert_eq!(session.max_compile_pages_override(), Some(2500));
+
+        // Subsequent project commands fail cleanly with SessionError::NoProject.
+        assert!(matches!(
+            session.execute(CoreCommand::InspectStructure(
+                InspectStructureArgs::default()
+            )),
+            Err(SessionError::NoProject)
+        ));
+        assert!(matches!(session.undo(), Err(SessionError::NoProject)));
+        assert!(matches!(session.redo(), Err(SessionError::NoProject)));
+        assert!(matches!(
+            session.compile_and_inspect(1),
+            Err(SessionError::NoProject)
+        ));
+
+        // Closing again when idle is an idempotent no-op.
+        session.close_project();
+        assert!(!session.has_project());
+        assert_eq!(session.font_families(), families_before);
+    }
+
+    #[test]
+    fn custom_asset_registration_sanitizes_crlf_mime_inputs() {
+        let fig = AssetId("fig.svg".into());
+        let mut session = make_session_with_asset("Hello.", &fig.0, make_svg(100));
+        let svg = make_svg(64);
+        let injected_svg_mime = "image/svg+xml\r\nX-Injected: yes\r\nSet-Cookie: pwn=1";
+
+        let aid = session
+            .add_custom_asset("orn-1", injected_svg_mime, svg.clone())
+            .expect("valid SVG with poisoned MIME sanitizes cleanly");
+        let (stored_mime, _) = session.get_asset(&aid).unwrap();
+        assert_eq!(stored_mime, "image/svg+xml");
+
+        assert!(session.ensure_custom_asset("orn-2", injected_svg_mime, svg));
+        let (ensured_mime, _) = session.get_asset(&AssetId("orn-2".into())).unwrap();
+        assert_eq!(ensured_mime, "image/svg+xml");
     }
 }

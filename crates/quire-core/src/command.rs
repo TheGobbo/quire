@@ -824,6 +824,7 @@ pub enum CoreCommand {
     SetMemoryProfile(SetMemoryProfileArgs),
     SetCompileLimit(SetCompileLimitArgs),
     GetTraces(GetTracesArgs),
+    CloseProject,
 }
 
 /// Typed result payload returned by `QuireSession::execute`.
@@ -882,6 +883,7 @@ pub enum CoreOutput {
     MemoryProfileSet(MemoryProfileReport),
     CompileLimitSet(CompileLimitReport),
     Traces(DiagnosticBundle),
+    Closed,
 }
 
 /// Executes a stateless imposition geometry preview with full validation.
@@ -1143,6 +1145,10 @@ impl QuireSession {
                     self.clear_traces();
                 }
                 Ok(CoreOutput::Traces(bundle))
+            }
+            CoreCommand::CloseProject => {
+                self.close_project();
+                Ok(CoreOutput::Closed)
             }
         }
     }

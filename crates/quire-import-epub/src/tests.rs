@@ -1720,3 +1720,106 @@ fn cdata_text_survives_in_xhtml_body_and_footnotes() {
         "Marker in CDATA"
     );
 }
+
+#[test]
+fn epub_import_sanitizes_crlf_injected_manifest_and_data_uri_mimes() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    // Valid 1x1 PNG magic + minimal payload, plus non-image opaque bytes.
+    let png_bytes: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE,
+    ];
+    let opaque_bytes: &[u8] = b"opaque-non-image-payload";
+    let png_b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
+    let opaque_b64 = base64::engine::general_purpose::STANDARD.encode(opaque_bytes);
+
+    let opf = r#"<?xml version="1.0"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>CRLF MIME</dc:title></metadata>
+  <manifest>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="i1" href="images/good.png" media-type="image/png&#13;&#10;X-Injected: yes&#13;&#10;Set-Cookie: pwn=1"/>
+    <item id="i2" href="images/opaque.png" media-type="image/png&#13;&#10;X-Injected: yes&#13;&#10;Set-Cookie: pwn=1"/>
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>"#;
+
+    let ch1 = format!(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body>
+        <p><img src="images/good.png" alt="Good"/></p>
+        <p><img src="images/opaque.png" alt="Opaque"/></p>
+        <p><img src="data:image/png&#13;&#10;X-Injected: yes;base64,{png_b64}" alt="DataPng"/></p>
+        <p><img src="data:image/png&#13;&#10;X-Injected: yes;base64,{opaque_b64}" alt="DataBin"/></p>
+        </body></html>"#
+    );
+
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default();
+        let files: &[(&str, &[u8])] = &[
+            (
+                "META-INF/container.xml",
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            ),
+            ("OEBPS/content.opf", opf.as_bytes()),
+            ("OEBPS/ch1.xhtml", ch1.as_bytes()),
+            ("OEBPS/images/good.png", png_bytes),
+            ("OEBPS/images/opaque.png", opaque_bytes),
+        ];
+        for (name, content) in files {
+            zw.start_file(*name, opts).unwrap();
+            zw.write_all(content).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    let epub = buf.into_inner();
+
+    let work = EpubImporter.import(&epub).expect("import succeeds");
+    assert_eq!(work.assets.len(), 4);
+    for asset in work.assets.items.values() {
+        assert!(
+            !asset.mime.contains('\r') && !asset.mime.contains('\n'),
+            "stored MIME must not contain CR/LF: {:?}",
+            asset.mime
+        );
+    }
+
+    assert_eq!(
+        work.assets
+            .get(&quire_core::model::AssetId("OEBPS/images/good.png".into()))
+            .unwrap()
+            .mime,
+        "image/png"
+    );
+    assert_eq!(
+        work.assets
+            .get(&quire_core::model::AssetId(
+                "OEBPS/images/opaque.png".into()
+            ))
+            .unwrap()
+            .mime,
+        "application/octet-stream"
+    );
+    assert_eq!(
+        work.assets
+            .get(&quire_core::model::AssetId(
+                "embedded/data-image-0001.png".into()
+            ))
+            .unwrap()
+            .mime,
+        "image/png"
+    );
+    assert_eq!(
+        work.assets
+            .get(&quire_core::model::AssetId(
+                "embedded/data-image-0002.bin".into()
+            ))
+            .unwrap()
+            .mime,
+        "application/octet-stream"
+    );
+}

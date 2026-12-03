@@ -84,7 +84,7 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
     assert!(typo_err.contains("only available for EPUB"));
     assert_eq!(
         typo_err.structured.code,
-        quire_core::error::ErrorCode::UnsupportedForPdf
+        quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
     );
 
     // Imposition + compile + bookshelf save/reopen succeed cleanly.

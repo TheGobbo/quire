@@ -499,7 +499,7 @@ pub fn analyze_document(
     {
         let cell_desc = imposition.format.layout().cell_desc_long;
         warnings.push(format!(
-            "trim size ({:.1}×{:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); impose_pdf will scale pages down instead of printing 1:1",
+            "trim size ({:.1}×{:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); imposition will scale pages down instead of printing 1:1",
             book.layout.trim_width_mm,
             book.layout.trim_height_mm,
         ));
@@ -551,7 +551,7 @@ pub fn pdf_oversize_warning(
     }
     let cell_desc = imposition.format.layout().cell_desc_long;
     Some(format!(
-        "PDF page size ({max_w:.1}×{max_h:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); impose_pdf will scale pages down instead of printing 1:1"
+        "PDF page size ({max_w:.1}×{max_h:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); imposition will scale pages down instead of printing 1:1"
     ))
 }
 
@@ -588,7 +588,7 @@ pub fn analyze_pdf_document(
     warnings.extend(imposition_plan_warnings(total_pages, imposition));
     if estimated_spine_mm > 40.0 {
         warnings.push(format!(
-            "estimated spine thickness ({estimated_spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; use Page range in Impose Options to bind in smaller volumes"
+            "estimated spine thickness ({estimated_spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; use a page range to bind in smaller volumes"
         ));
     }
     if let Some(w) = pdf_oversize_warning(pdf_info, imposition) {
@@ -674,7 +674,7 @@ pub fn refresh_imposition_diagnostics(
     if diag.estimated_spine_mm > 40.0 {
         let msg = if pdf_source.is_some() {
             format!(
-                "estimated spine thickness ({:.1} mm) exceeds 40 mm hand-binding comfort limit; use Page range in Impose Options to bind in smaller volumes",
+                "estimated spine thickness ({:.1} mm) exceeds 40 mm hand-binding comfort limit; use a page range to bind in smaller volumes",
                 diag.estimated_spine_mm
             )
         } else {
@@ -710,7 +710,7 @@ pub fn refresh_imposition_diagnostics(
             diag.push_warning(
                 WarningCode::PagesScaledDown,
                 format!(
-                    "trim size ({:.1}×{:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); impose_pdf will scale pages down instead of printing 1:1",
+                    "trim size ({:.1}×{:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); imposition will scale pages down instead of printing 1:1",
                     layout.trim_width_mm, layout.trim_height_mm,
                 ),
             );
@@ -980,7 +980,7 @@ fn node_looks_like_static_index(node: &LiteraryNode) -> bool {
                 && last_tok.chars().any(|c| c.is_ascii_digit())
                 && last_tok
                     .chars()
-                    .all(|c| c.is_ascii_digit() || matches!(c, '-' | '–' | '—'))
+                    .all(|c| c.is_ascii_digit() || matches!(c, '-' | '\u{2013}' | '\u{2014}'))
             {
                 numeric_entries += 1;
                 if numeric_entries >= 3 {
