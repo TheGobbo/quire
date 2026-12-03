@@ -33,10 +33,13 @@ To contribute, read [CONTRIBUTING.md](.github/CONTRIBUTING.md). Coding and QA ag
 
 ## Prerequisites (Building from Source)
 
-- **Rust stable** with the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`)
-- **`wasm-bindgen-cli`** matching the `wasm-bindgen` version in `Cargo.lock`
-- **`binaryen` (`wasm-opt`)** (optional, recommended to shrink the `.wasm` artifact)
-- **Node.js 22+** and **pnpm 10+**
+| Tool | Install | Notes |
+|---|---|---|
+| Rust stable + `wasm32-unknown-unknown` | `rustup target add wasm32-unknown-unknown` | |
+| `wasm-bindgen-cli` | `cargo install wasm-bindgen-cli --version <version> --locked` | Must match the `wasm-bindgen` version in `Cargo.lock`. `make wasm` prints the exact command when the CLI is missing. |
+| `binaryen` (`wasm-opt`) | Your package manager, or a [Binaryen release](https://github.com/WebAssembly/binaryen/releases) | Optional for local builds, required by CI and the Pages deploy. Without it `make wasm` skips the size pass, and the size budget still applies. |
+| Node.js 22+ | [nodejs.org](https://nodejs.org/) | |
+| pnpm 10+ | [pnpm.io](https://pnpm.io/installation) | |
 
 ## Building & Testing
 
@@ -45,36 +48,46 @@ To contribute, read [CONTRIBUTING.md](.github/CONTRIBUTING.md). Coding and QA ag
 ```bash
 make build       # Full build: quire-wasm + Studio UI (web/dist) + release native binary
 make front       # Rebuild Studio Web UI only (web/dist)
-make wasm        # Rebuild quire-wasm (web/src/wasm-pkg)
+make wasm        # Rebuild release quire-wasm (web/src/wasm-pkg); fails above the 24.50 MiB size budget
 make back        # Rebuild native executable only (add DEV=1 for fast debug build)
 make native      # Rebuild Studio UI + native executable (skips WASM)
 make dev         # Fast debug native build + serve on loopback (or make dev-lan for --lan)
 make serve       # Run ./target/release/quire serve (or make serve-lan for --lan)
-make check       # Run all Rust + Web CI checks
-make e2e         # Run dual-runtime Playwright E2E suite (or make e2e-record for videos)
+make check       # Run make check-rust and make check-web
+make e2e         # Rebuild WASM + UI + debug binary, then run the dual-runtime Playwright E2E suite (or make e2e-record for videos)
 make report      # Open the Playwright HTML report & recordings
 make release     # Stamp today's CalVer, run make check, commit and tag (DRY_RUN=1, VERSION=, PUSH=1)
 ```
 
-### Rust Workspace
+### Rust Workspace (`make check-rust`)
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --all --workspace --all-targets -- -D warnings
+cargo clippy -p quire-core --features ts-rs,schemars --all-targets -- -D warnings
 cargo test --all --workspace
+cargo test -p quire-core --features ts-rs --test ts_bindings
 cargo check --target wasm32-unknown-unknown -p quire-wasm
-cargo build --release -p quire-cli
 ```
 
-### Studio Web UI
+### Studio Web UI (`make check-web`)
 
 ```bash
 cd web
-pnpm install
-pnpm build:wasm
-pnpm typecheck && pnpm lint && pnpm build
-pnpm test       # Playwright dual-runtime E2E (Browser WASM + Local Native)
+pnpm install --frozen-lockfile
+pnpm build:wasm   # the typecheck reads web/src/wasm-pkg; rerun after a change under crates/
+pnpm typecheck && pnpm test:unit && pnpm lint
 ```
+
+### Dual-Runtime E2E (`make e2e`)
+
+```bash
+make e2e   # make wasm + make front + cargo build -p quire-cli, then pnpm test:e2e in web/
+```
+
+PR CI runs the Rust and Web checks, builds `web/dist`, and gates the release WASM size when
+`crates/`, `Cargo.toml`, `Cargo.lock`, or `web/scripts/build-wasm.mjs` change. It does not run
+the E2E suite: run `make e2e` locally.
 
 ### Optional Local Dev Accelerator (`blaze`)
 
@@ -88,6 +101,7 @@ quire
 
 # Run embedded Studio UI + Streamable HTTP MCP server (loopback-only without --lan)
 quire serve --open --port 7420
+# --lan binds 0.0.0.0; --token (or QUIRE_TOKEN) requires a bearer token on /mcp and /api/*
 quire serve --lan --port 7420 --token <secret> --verbose
 
 # Print ready-to-paste Claude Code (--scope user) and JSON MCP setup snippets
@@ -104,6 +118,8 @@ quire calibrate --out calibration-a4.pdf --flip short
 quire stress path/to/book.epub --chapters 1..20 --out-dir ./out
 ```
 
+`--lan` does not require a token. Without `--token`, every device on your network can use the server with no authentication, and Quire prints a warning at startup. In `--lan` mode the server refuses custom theme CSS edits and HTTP shutdown for every client, and it keeps the compile page limit override for requests from the host machine. Host file paths are never accepted over HTTP.
+
 Set `QUIRE_LOG=debug` (or pass `--verbose`) to mirror privacy-safe structured trace events to `stderr`, or call the `get_traces` MCP tool for a zero-book-text diagnostic bundle.
 
 ### First-Run Notes for Unsigned Desktop Binaries
@@ -118,7 +134,7 @@ Release binaries are currently community-built without paid code-signing certifi
 
 Guided by the [No AI Slop Manifesto](https://www.slopmanifesto.com/):
 
-- **Not a cloud service or multi-tenant SaaS.** Local-first and single-user; `--lan` is opt-in bearer-token access to your own machine.
+- **Not a cloud service or multi-tenant SaaS.** Local-first and single-user; `--lan` is opt-in access from your own network, with a bearer token when you pass `--token`.
 - **Not InDesign, Scribus, or a full HTML/CSS-to-PDF engine.** EPUBs are normalized into a canonical book AST for consistent book typography: no CSS floats, fixed-layout comics, MathML, or raw Typst injection.
 - **Not a prepress CMYK RIP or printer driver.** No PDF/X-4 or spot-color separations and no CUPS/IPP integration; grayscale and levels are opt-in for raster images.
 - **Not a cover/case designer or non-folded specialty binding tool.** Focuses on sewn folded signatures: Folio, Quarto, Octavo, and Sextodecimo.

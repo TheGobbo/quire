@@ -65,6 +65,9 @@ if (checkBindgen.status !== 0) {
 console.log(`[quire-wasm] Using ${checkBindgen.stdout.trim()}`);
 
 fs.mkdirSync(outDir, { recursive: true });
+// wasm-bindgen names each `inline_js` snippet directory after a crate hash and never deletes the
+// previous one, so a hash change would leave an orphan beside the live directory.
+fs.rmSync(path.join(outDir, 'snippets'), { recursive: true, force: true });
 run('wasm-bindgen', [
   '--target',
   'web',
@@ -97,9 +100,11 @@ const checkWasmOpt = skipOpt
   : spawnSync('wasm-opt', ['--version'], { encoding: 'utf8' });
 if (checkWasmOpt.status === 0) {
   const beforeBytes = fs.statSync(bgWasmPath).size;
-  console.log(`[quire-wasm] Optimizing with ${checkWasmOpt.stdout.trim()} (-Oz)...`);
+  console.log(`[quire-wasm] Optimizing with ${checkWasmOpt.stdout.trim()} (-Oz --converge)...`);
   run('wasm-opt', [
     '-Oz',
+    // Repeat the pass pipeline until the module stops shrinking.
+    '--converge',
     '--strip-debug',
     '--strip-producers',
     // wasm-opt takes the enabled features from the module's `target_features` section, which

@@ -22,7 +22,7 @@ web/node_modules: web/pnpm-lock.yaml
 install: ## Install frontend dependencies (pnpm --frozen-lockfile)
 	cd web && pnpm install --frozen-lockfile
 
-wasm: web/node_modules ## Build quire-wasm (wasm32-unknown-unknown -> web/src/wasm-pkg)
+wasm: web/node_modules ## Build release quire-wasm into web/src/wasm-pkg (fails above the 24.50 MiB size budget)
 	cd web && pnpm build:wasm
 
 front: web/node_modules ## Build Studio Web UI only (web/dist)
@@ -64,7 +64,7 @@ dev-web: web/node_modules ## Run Vite dev server for Studio frontend
 ts-bindings: ## Regenerate TypeScript contracts in web/src/client/generated/core.ts from quire-core
 	QUIRE_UPDATE_TS_BINDINGS=1 cargo test -p quire-core --features ts-rs --test ts_bindings
 
-check-rust: ## Run Rust fmt check, clippy (-D warnings), tests, TS contract check, and wasm32 check
+check-rust: ## Run Rust fmt check, clippy (-D warnings), tests, TS contract check, and wasm32 typecheck (no release WASM build)
 	cargo fmt --all -- --check
 	cargo clippy --all --workspace --all-targets -- -D warnings
 	cargo clippy -p quire-core --features ts-rs,schemars --all-targets -- -D warnings
@@ -75,13 +75,13 @@ check-rust: ## Run Rust fmt check, clippy (-D warnings), tests, TS contract chec
 check-web: web/node_modules ## Run TypeScript typecheck, Vitest unit tests, and ESLint
 	cd web && pnpm typecheck && pnpm test:unit && pnpm lint
 
-check: check-rust check-web ## Run all Rust and Web checks (mirrors CI)
+check: check-rust check-web ## Run all Rust and Web checks (CI also builds web/dist and gates the release WASM size)
 
-e2e: front ## Run full dual-runtime Playwright E2E suite (Browser WASM + Local Native)
+e2e: wasm front ## Rebuild WASM + Studio UI + debug binary, then run the dual-runtime Playwright E2E suite
 	cargo build -p quire-cli
 	cd web && pnpm test:e2e
 
-e2e-record: front ## Run full dual-runtime E2E suite with video recordings + HTML report
+e2e-record: wasm front ## Same as e2e, with video recordings + HTML report
 	cargo build -p quire-cli
 	cd web && pnpm test:e2e:record
 

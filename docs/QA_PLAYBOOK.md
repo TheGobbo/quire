@@ -170,7 +170,9 @@ const changes = await page.evaluate(() => { window.__qaStop(); return window.__q
 // (Text), or `imposed` (Sheets). `volumeId` is `null` until a book is open. The snapshot also
 // has `hasUnsavedChanges`, `textDraftCount`, `activeSpreadPage` (the Spread view's left page, or
 // its right page when the left slot is empty), and `textScrollTop` (`null` unless the Text view
-// is on screen).
+// is on screen). `waitForCompile()` reads the state as it is now: after a change that re-imposes
+// on a short debounce, the earlier `ready` is still showing, so compare a telemetry value that
+// the change must move (`pages`, `sheets`, `signatures`) instead of trusting the first `ready`.
 const telemetry = await page.evaluate(() => window.__quireAgent.getCraftTelemetry());
 const compiled = await page.evaluate(() => window.__quireAgent.waitForCompile(60_000));
 
@@ -216,6 +218,8 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
   Sheets. Images opens from the Edit tab, which switches it to Text.
 - `waitForCompile()` resolves on `ready` or `error` only. The `idle` state right after an
   import never resolves it. On timeout it returns the current telemetry without throwing.
+  It can also resolve too early: a setting change that re-imposes after a short debounce leaves
+  the earlier `ready` in place until the timer fires.
 - In the Text view, `setValue` creates a draft only. Press `Ctrl+S` or Save to apply it.
 - `setValue` on the structure tree (`QTree`) is a known gap. Click
   `getByRole('treeitem')` instead.
@@ -361,7 +365,7 @@ Start a fresh native server for this charter (the Setup section) and talk to it 
 ```bash
 mcp() { curl -s -X POST "$NATIVE_URL/mcp" -H 'Content-Type: application/json' ${SID:+-H "Mcp-Session-Id: $SID"} -d "$1"; }
 SID=$(curl -s -D - -o /dev/null -X POST "$NATIVE_URL/mcp" -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"qa","version":"0"}}}' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"qa","version":"0"}}}' \
   | awk 'tolower($1)=="mcp-session-id:"{print $2}' | tr -d '\r')
 mcp '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' > "$QA/tools.json"
 UPLOAD=$(curl -s -X POST -H "Mcp-Session-Id: $SID" --data-binary @"$QA/corpus/illustrated.epub" "$NATIVE_URL/api/upload?filename=illustrated.epub")
@@ -393,10 +397,14 @@ For stdio, pipe one JSON-RPC message per line into `"$REPO/target/debug/quire" m
    peers without starving loopback clients.
 5. **Auth and LAN.** Restart with `--token <random>` and check `/mcp`, `/api/*`, and the
    Studio without a token, with a wrong one, and with the right one. Over HTTP, host file paths
-   (`path`, `write_raw_pdf_path`) must be refused. With `--lan`, check that host-changing
-   endpoints such as `POST /api/theme.css` are refused. These guards look at the TCP peer, so
-   start with `--lan --token <random>` and connect through the machine's LAN IP, not
-   `127.0.0.1`. Stop a `--lan` server as soon as the probe ends.
+   (`path`, `write_raw_pdf_path`) must be refused. `--lan` adds two kinds of guard. Mode gates
+   depend on `lan_enabled` alone: `POST` and `DELETE /api/theme.css` and `POST /api/shutdown`
+   are refused for every client, `127.0.0.1` included. Peer-IP gates depend on the TCP peer: the
+   compile page limit override (`set_compile_limit`, `POST /api/compile-limit`) is refused for
+   LAN peers and allowed from loopback, and `GET /api/info` reports it as
+   `can_override_compile_limit`. Test the peer-IP gates through the machine's LAN IP, not
+   `127.0.0.1`, on a server started with `--lan --token <random>`. Stop a `--lan` server as
+   soon as the probe ends.
 6. **Undo/redo walks.** From a fresh import, apply 20 to 50 random mutating calls, saving
    `inspect_structure` and `get_volume_settings` after each. Undo all of them and compare with
    the start, then redo all and compare with the end. Interleave failed calls: a call that

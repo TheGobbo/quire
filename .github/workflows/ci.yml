@@ -11,6 +11,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Same Binaryen pin as pages.yml, so the size measured here is the size that deploys.
+  BINARYEN_VERSION: version_133
+  BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
+
 jobs:
   rust:
     runs-on: ubuntu-latest
@@ -84,3 +89,80 @@ jobs:
           # `! cmd` never trips `bash -e`, so each guard exits explicitly.
           if grep -qE '^/studio[[:space:]]+/studio\.html' dist/_redirects; then exit 1; fi
           if grep -qE '[[:space:]]404[[:space:]]*$' dist/_redirects; then exit 1; fi
+
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      wasm: ${{ steps.diff.outputs.wasm }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # A pull_request run checks out the merge commit; its first parent is the base branch.
+          fetch-depth: 2
+      - name: Detect changes that can move the release WASM size
+        id: diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "wasm=true" >> "$GITHUB_OUTPUT"
+          elif git diff --quiet HEAD^1 HEAD -- crates Cargo.toml Cargo.lock \
+              web/scripts/build-wasm.mjs .github/workflows/ci.yml; then
+            echo "wasm=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "wasm=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  wasm-budget:
+    needs: changes
+    if: needs.changes.outputs.wasm == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Detect wasm-bindgen version
+        id: wbg
+        run: |
+          WBG_VER=$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/, "", $3); print $3; exit}' Cargo.lock)
+          echo "version=$WBG_VER" >> "$GITHUB_OUTPUT"
+      - name: Cache wasm-bindgen-cli
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-cli-${{ runner.os }}-${{ steps.wbg.outputs.version }}
+      - name: Install wasm-bindgen-cli
+        run: |
+          # rust-cache may restore another version into ~/.cargo/bin; the CLI must match Cargo.lock.
+          if ! wasm-bindgen --version 2>/dev/null | grep -qxF "wasm-bindgen ${{ steps.wbg.outputs.version }}"; then
+            cargo install --locked --force wasm-bindgen-cli --version "${{ steps.wbg.outputs.version }}"
+          fi
+      - name: Cache Binaryen
+        id: binaryen-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.local/binaryen
+          key: binaryen-${{ runner.os }}-${{ env.BINARYEN_VERSION }}
+      - name: Install Binaryen (wasm-opt)
+        if: steps.binaryen-cache.outputs.cache-hit != 'true'
+        run: |
+          TARBALL="binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$TARBALL" \
+            "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/${TARBALL}"
+          echo "${BINARYEN_SHA256}  $RUNNER_TEMP/$TARBALL" | sha256sum -c -
+          mkdir -p ~/.local/binaryen
+          tar -xzf "$RUNNER_TEMP/$TARBALL" -C ~/.local/binaryen --strip-components=1
+      - name: Add Binaryen to PATH
+        run: |
+          echo "$HOME/.local/binaryen/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/binaryen/bin/wasm-opt" --version
+      - name: Build release WASM and enforce the size budget
+        # build-wasm.mjs owns the budget: it fails above 24.50 MiB and without wasm-opt.
+        run: QUIRE_REQUIRE_WASM_OPT=1 node web/scripts/build-wasm.mjs
+      - name: Report optimized WASM size
+        run: |
+          awk -v sz="$(stat -c%s web/src/wasm-pkg/quire_wasm_bg.wasm)" \
+            'BEGIN { printf "Release WASM after wasm-opt: %.2f MiB (%d bytes)\n", sz / 1048576, sz }' \
+            | tee -a "$GITHUB_STEP_SUMMARY"

@@ -10,3 +10,5 @@
 - [ ] **Parity:** behaves the same in Browser WASM and Local Native.
 - [ ] **UI diffs:** checked across shipped locales (`en`, `pt-BR`, `es`, `fr`, `de`) and in Light and Dark.
 - [ ] **Proof:** an invariant test, or screenshots for visual changes.
+- [ ] **WASM budget:** for changes under `crates/` or to `Cargo.lock`, `make wasm` stays at or below `24.50 MiB`.
+- [ ] **Hygiene:** modules split by responsibility, no unused locale keys or CSS module keys, no `#[allow(dead_code)]`.

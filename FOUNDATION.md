@@ -7,7 +7,7 @@
 Guided by the [No AI Slop Manifesto](https://www.slopmanifesto.com/):
 - **Foundation before bricks:** Prove the hardest technical risks (Typst WASM + vector imposition + real EPUB/PDF corpus) before adding surface polish.
 - **Subtraction over addition:** Every layer, dependency, and UI control must justify its existence.
-- **Single source of truth:** One headless Rust engine serves the CLI, MCP server, WASM worker, automated tests, and the browser UI via shared commands (`CoreCommand`/`CoreOutput`), generated TypeScript contracts (`ts-rs`), and derived MCP schemas (`schemars`), with zero duplicated domain logic.
+- **Single source of truth:** One headless Rust engine serves the CLI, MCP server, WASM worker, automated tests, and the browser UI via one session API (`QuireSession` with `CoreCommand`/`CoreOutput`), generated TypeScript contracts (`ts-rs`), and derived MCP schemas (`schemars`), with zero duplicated domain logic.
 - **Human taste, automated plumbing:** Show exact layout facts (lines on chapter's final page, signature waste, image DPI) and offer reversible levers instead of hidden heuristics.
 
 ## 2. Three-Layer Architecture (Rust Core, Dual-Target)
@@ -20,10 +20,12 @@ Guided by the [No AI Slop Manifesto](https://www.slopmanifesto.com/):
 │  │     • Embedded inside `quire` binary (calls local Rust HTTP API)  │
 │  └── CLI & MCP Adapter (stdio `quire mcp` + Streamable HTTP `/mcp`)  │
 ├──────────────────────────────────────────────────────────────────────┤
-│  Layer 2: Typed Action & Query Boundary (`CoreCommand`/`CoreOutput`) │
-│  import_source · inspect_structure · edit_text · set_physical_splits │
-│  set_typography · compile_book · preview_imposition · impose_pdf     │
-│  Contracts: `ts-rs` → `web/src/client/generated/core.ts`             │
+│  Layer 2: Typed Session Boundary (`QuireSession`)                    │
+│  `CoreCommand`/`CoreOutput`: inspect_structure · edit_text ·         │
+│  set_physical_splits · set_typography · compile_book · impose_pdf    │
+│  Session methods: import, `.quire` archives, fonts, custom assets    │
+│  CLI/HTTP/MCP route `CoreCommand`; `quire-wasm` binds the session    │
+│  Contracts: `ts-rs` → `web/src/client/generated/core.ts` (DTOs)      │
 │             `schemars` → live MCP tool input schemas                 │
 ├──────────────────────────────────────────────────────────────────────┤
 │  Layer 1: Headless Rust Core (`quire-core`, format- & UI-agnostic)   │
@@ -41,7 +43,7 @@ One Rust core compiles to two targets with identical behavior:
 2. **Local Native Binary (`quire` for Linux / macOS / Windows):** Single executable embedding the static frontend + native Rust core + local web server (`http://127.0.0.1:<port>`) + **Local MCP server** (`http://127.0.0.1:<port>/mcp` and `quire mcp` stdio). Handles 3,000+ chapter books at native memory/speed, persists work in a `.quire`-backed **Local Bookshelf** with checkpoint history, saves reusable fonts/initials/ornaments/custom page artwork locally, and exposes copyable MCP snippets in Settings.
 
 ### Download, Updates & Date Versioning
-- **Versioning:** ISO CalVer **`YYYY.MM.DD`** (e.g., `2026.11.25`, with `.2` only for same-day hotfixes). Cargo/npm package manifests strip leading zeros where required for toolchain compatibility while user-facing tags and `/release.json` use `YYYY.MM.DD`.
+- **Versioning:** ISO CalVer **`YYYY.MM.DD`** (e.g., `2026.11.25`, with `.2` only for same-day hotfixes). The root `Cargo.toml` `[workspace.package]` version is the single source; it strips leading zeros where Cargo requires it, while user-facing tags and `/release.json` use `YYYY.MM.DD`. `web/package.json` has no `version` field.
 - **Download & Check for Updates:** Static `/download` view links to GitHub Release binaries + checksums. An explicit, user-triggered **Check for Updates** button fetches a static `/release.json` from `quire.magician.party` (no silent phone-home) and compares `YYYY.MM.DD` strings.
 
 ## 3. Core Domain Model (The Secret Sauce)
@@ -78,10 +80,10 @@ Instead of a multi-step wizard, Quire uses a focused desktop studio workspace bu
 
 ## 5. Verification & Release Discipline
 
-- **Rust Core & Adapters (`make check-rust`):** `cargo fmt`, `cargo clippy --all-targets -D warnings`, workspace unit/integration tests (`quire-core`, `quire-import-epub`, `quire-cli`), `ts-rs` TypeScript contract generation check, and `wasm32-unknown-unknown` build verification.
+- **Rust Core & Adapters (`make check-rust`):** `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` (run again on `quire-core` with `--features ts-rs,schemars`), workspace unit/integration tests (`quire-core`, `quire-import-epub`, `quire-cli`), `ts-rs` TypeScript contract generation check, and a `wasm32-unknown-unknown` typecheck (`cargo check`, no release build).
 - **Frontend (`make check-web`):** Strict TypeScript build (`tsc -b`), Vitest unit test suite (`pnpm test:unit`), and ESLint (`pnpm lint`).
-- **Dual-Runtime E2E (`cd web && pnpm test:e2e`):** Full Playwright suite executed against both the **Browser WASM** build and the embedded **Local Native** `quire` binary.
-- **Packaging:** Static Cloudflare Pages build (keeping `quire_wasm_bg.wasm` under the 25 MiB per-file limit) + single-file native release binaries tagged with `YYYY.MM.DD`.
+- **Dual-Runtime E2E (`make e2e`):** Full Playwright suite executed against both the **Browser WASM** build and the embedded **Local Native** `quire` binary. It is a local gate: PR CI does not run it.
+- **Packaging:** Static Cloudflare Pages build + single-file native release binaries tagged with `YYYY.MM.DD`. `make wasm` and PR CI fail when `quire_wasm_bg.wasm` exceeds `24.50 MiB`, which keeps it under the Cloudflare Pages `25 MiB` per-file limit.
 
 ## 6. Deliberate Tradeoffs
 
