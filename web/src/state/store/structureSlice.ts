@@ -188,24 +188,24 @@ export function createStructureSlice(
       );
     },
 
-    toggleNodeExcluded: async (nodeId: number) => {
+    toggleNodeExcluded: async (nodeId: number): Promise<boolean> => {
       const state = get();
       const cur = state.structure;
-      if (!cur || !state.capabilities.can_split_volumes) return;
-      if (rt.togglingExclude.has(nodeId)) return;
+      if (!cur || !state.capabilities.can_split_volumes) return false;
+      if (rt.togglingExclude.has(nodeId)) return false;
       rt.togglingExclude.add(nodeId);
       const nodeTitle =
         findNodeSummary(cur.tree, nodeId)?.title ??
         deps.i18n.t('structure.sectionFallback', { id: nodeId });
       try {
-        await h.runAction(
+        const ok = await h.runAction(
           async (client) => {
             const gen = get().projectGen;
             const excluded = await client.toggleNodeExcluded(nodeId);
-            if (gen !== get().projectGen) return;
+            if (gen !== get().projectGen) return false;
             h.recordUndoScope('toggle_node_excluded', []);
             const refreshed = await internals.refreshStructureAndSettings(get().activeVolumeId);
-            if (!refreshed) return;
+            if (!refreshed) return false;
             await internals.invalidateCompiled(
               true,
               refreshed.volumeId,
@@ -217,10 +217,12 @@ export function createStructureSlice(
                 title: nodeTitle,
               }),
             );
+            return true;
           },
           deps.i18n.t('busy.splits'),
           'structural',
         );
+        return ok === true;
       } finally {
         rt.togglingExclude.delete(nodeId);
       }

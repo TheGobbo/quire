@@ -610,11 +610,21 @@ export function createProjectSlice(
     closeProject: async () => {
       const client = get().client;
       resetWorkspaceState('idle');
-      if (client) {
-        void client.closeProject().catch(() => {
+      if (!client) return;
+      // Advance `importSeq` so any earlier queued import is skipped, and serialize backend close
+      // through `rt.importQueue` so a subsequent import/open always starts after `POST /api/close`
+      // completes instead of racing with `FileStore::revoke_session`.
+      ++rt.importSeq;
+      const run = async (): Promise<void> => {
+        try {
+          await client.closeProject();
+        } catch {
           // Best-effort engine cleanup after UI workspace reset.
-        });
-      }
+        }
+      };
+      const next = rt.importQueue.then(run, run);
+      rt.importQueue = next;
+      await next;
     },
 
     requestCloseProject: () => {

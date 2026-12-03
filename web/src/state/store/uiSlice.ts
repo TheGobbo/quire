@@ -278,7 +278,10 @@ export function createUiSlice(
       if (!client) return;
       client.inspectImages(activeVolumeId).then(
         (imgs) => {
-          if (get().projectGen === projectGen) set({ images: imgs });
+          const cur = get();
+          if (cur.projectGen === projectGen && cur.activeVolumeId === activeVolumeId) {
+            set({ images: imgs });
+          }
         },
         () => {
           // Keep the last known list if the engine cannot re-read it.

@@ -325,4 +325,47 @@ describe('quire-core mirror parity', () => {
     expect(imposeDefault).toContain('mark_tone: MarkTone::Black');
     expect(imposeDefault).toContain('mark_line_style: MarkLineStyle::Solid');
   });
+
+  it('keeps release.yml WASM stubs aligned with every quire.worker.ts import', () => {
+    const workerSrc = readRust('web/src/client/quire.worker.ts');
+    const releaseYml = readRust('.github/workflows/release.yml');
+
+    const importMatch = /import\s+\w+\s*,\s*\{([\s\S]*?)\}\s+from\s+['"]\.\.\/wasm-pkg\/quire_wasm\.js['"]/.exec(
+      workerSrc,
+    );
+    expect(importMatch).not.toBeNull();
+    const namedImports = importMatch![1]
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    expect(namedImports.length).toBeGreaterThanOrEqual(4);
+
+    const jsStubMatch = /cat <<'EOF' > src\/wasm-pkg\/quire_wasm\.js\n([\s\S]*?)\n\s*EOF/.exec(
+      releaseYml,
+    );
+    const dtsStubMatch = /cat <<'EOF' > src\/wasm-pkg\/quire_wasm\.d\.ts\n([\s\S]*?)\n\s*EOF/.exec(
+      releaseYml,
+    );
+    expect(jsStubMatch).not.toBeNull();
+    expect(dtsStubMatch).not.toBeNull();
+
+    for (const sym of namedImports) {
+      const exportRe = new RegExp(`export\\s+(?:function|class|const)\\s+${sym}\\b`);
+      expect(jsStubMatch![1], `quire_wasm.js stub missing export ${sym}`).toMatch(exportRe);
+      expect(dtsStubMatch![1], `quire_wasm.d.ts stub missing export ${sym}`).toMatch(exportRe);
+    }
+  });
+
+  it('keeps browser craft asset_id validation aligned with crates/quire-cli/src/host.rs', () => {
+    const workerSrc = readRust('web/src/client/quire.worker.ts');
+    const hostRust = readRust('crates/quire-cli/src/host.rs');
+    const assetsRust = readRust('crates/quire-cli/src/assets/mod.rs');
+
+    expect(assetsRust).toContain('validate_safe_path_segment(asset_id, 80, false)');
+    expect(workerSrc).toContain('// mirrors crates/quire-cli/src/host.rs::validate_safe_path_segment');
+    expect(workerSrc).toContain('trimmed.length > 80');
+    expect(hostRust).toContain('base.eq_ignore_ascii_case("CON")');
+    expect(hostRust).toContain('base.eq_ignore_ascii_case("NUL")');
+    expect(workerSrc).toContain('con|prn|aux|nul|conin\\$|conout\\$|com[0-9]|lpt[0-9]');
+  });
 });

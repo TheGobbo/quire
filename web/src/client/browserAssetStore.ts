@@ -36,7 +36,12 @@ function openDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_NAME, { keyPath: 'key' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+    req.onblocked = () => reject(new Error('IndexedDB upgrade blocked by another tab'));
     req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB'));
   });
 }
@@ -44,16 +49,20 @@ function openDb(): Promise<IDBDatabase> {
 export async function loadBrowserAssets(): Promise<StoredBrowserAsset[]> {
   try {
     const db = await openDb();
-    const rows = await new Promise<StoredBrowserAsset[]>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).getAll();
-      req.onsuccess = () => resolve((req.result as StoredBrowserAsset[]) ?? []);
-      req.onerror = () => reject(req.error ?? new Error('Failed to load browser assets'));
-    });
-    db.close();
-    return rows.filter(
-      (r) => r && r.bytes instanceof Uint8Array && r.bytes.byteLength > 0 && Boolean(r.id),
-    );
+    try {
+      const rows = await new Promise<StoredBrowserAsset[]>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).getAll();
+        req.onsuccess = () => resolve((req.result as StoredBrowserAsset[]) ?? []);
+        req.onerror = () => reject(req.error ?? new Error('Failed to load browser assets'));
+        tx.onabort = () => reject(tx.error ?? new Error('Asset load aborted'));
+      });
+      return rows.filter(
+        (r) => r && r.bytes instanceof Uint8Array && r.bytes.byteLength > 0 && Boolean(r.id),
+      );
+    } finally {
+      db.close();
+    }
   } catch {
     return [];
   }
@@ -67,19 +76,23 @@ export async function saveBrowserAsset(
 ): Promise<void> {
   try {
     const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put({
-        key: assetKey(category, id),
-        category,
-        id,
-        mime,
-        bytes: new Uint8Array(bytes),
-      } satisfies StoredBrowserAsset);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error('Asset save failed'));
-    });
-    db.close();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put({
+          key: assetKey(category, id),
+          category,
+          id,
+          mime,
+          bytes: new Uint8Array(bytes),
+        } satisfies StoredBrowserAsset);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('Asset save failed'));
+        tx.onabort = () => reject(tx.error ?? new Error('Asset save aborted'));
+      });
+    } finally {
+      db.close();
+    }
   } catch {
     // Best-effort only.
   }
@@ -91,13 +104,17 @@ export async function deleteBrowserAsset(
 ): Promise<void> {
   try {
     const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).delete(assetKey(category, id));
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error('Asset delete failed'));
-    });
-    db.close();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).delete(assetKey(category, id));
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('Asset delete failed'));
+        tx.onabort = () => reject(tx.error ?? new Error('Asset delete aborted'));
+      });
+    } finally {
+      db.close();
+    }
   } catch {
     // Best-effort only.
   }

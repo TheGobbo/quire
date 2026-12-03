@@ -456,7 +456,7 @@ function StudioShell() {
     const windowDropBlocked = (): boolean =>
       route !== 'studio' ||
       document.querySelector(
-        '[role="alertdialog"], [data-q-confirm="true"], [data-q-dirty="true"], [data-testid="assets-dialog"], [data-testid="images-dialog"], [data-testid="page-design-dialog"], [data-testid="settings-dialog"], [data-testid="bookshelf-dialog"], [data-testid="impose-options-dialog"], [data-testid="explicit-splits-dialog"], [data-testid="auto-split-dialog"]',
+        '[role="alertdialog"], [data-q-confirm="true"], [data-q-dirty="true"], [role="dialog"]:not([data-testid="typeset-craft-dialog"])',
       ) !== null;
     const onDragOver = (e: DragEvent) => {
       if (e.dataTransfer?.types?.includes('Files')) {

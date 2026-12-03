@@ -279,9 +279,10 @@ function ImageInspectorPane({
 
   const resetDefaults = async () => {
     cancelPendingPatch();
+    const ok = await configureImage(item.asset_id, { ...IMAGE_RESET_DEFAULTS });
+    if (!ok) return;
     clearSliderDrafts();
     setCaptionDraft(null);
-    await configureImage(item.asset_id, { ...IMAGE_RESET_DEFAULTS });
   };
 
   return (

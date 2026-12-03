@@ -1116,16 +1116,22 @@ export function createEditorSlice(
         if (struct.undo_depth > prevUndoDepth || prevUndoDepth >= ENGINE_MAX_UNDO_DEPTH) {
           h.recordUndoScope('configure_image', []);
         }
-        set({ images: imgs, ...structureSlicePatch(struct) });
+        const sameVol = get().activeVolumeId === volId;
+        set({
+          ...(sameVol ? { images: imgs } : {}),
+          ...structureSlicePatch(struct),
+        });
         if (patch.caption_override !== undefined) await refreshLoadedChapter(client);
         if (gen !== get().projectGen) return false;
         h.markUnsaved();
         const s = get();
-        if (s.imagesModalOpen) {
-          rt.pendingPreviewRefresh = true;
-          await internals.invalidateCompiled(false, volId, s.selectedNodeId);
-        } else {
-          await internals.invalidateCompiled(true, volId, s.selectedNodeId);
+        if (s.activeVolumeId === volId) {
+          if (s.imagesModalOpen) {
+            rt.pendingPreviewRefresh = true;
+            await internals.invalidateCompiled(false, volId, s.selectedNodeId);
+          } else {
+            await internals.invalidateCompiled(true, volId, s.selectedNodeId);
+          }
         }
         h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);
         return true;
@@ -1157,19 +1163,26 @@ export function createEditorSlice(
           if (struct.undo_depth > prevUndoDepth || prevUndoDepth >= ENGINE_MAX_UNDO_DEPTH) {
             h.recordUndoScope('replace_book_asset', []);
           }
+          const sameVol = get().activeVolumeId === volId;
           set((s) => ({
-            images: imgs,
-            volumeSettings: h.withQueuedOptimistic(volId, settings),
+            ...(sameVol
+              ? {
+                  images: imgs,
+                  volumeSettings: h.withQueuedOptimistic(volId, settings),
+                }
+              : {}),
             ...structureSlicePatch(struct),
             assetVersion: s.assetVersion + 1,
           }));
           h.markUnsaved();
           const s = get();
-          if (s.imagesModalOpen) {
-            rt.pendingPreviewRefresh = true;
-            await internals.invalidateCompiled(false, volId, s.selectedNodeId);
-          } else {
-            await internals.invalidateCompiled(true, volId, s.selectedNodeId);
+          if (s.activeVolumeId === volId) {
+            if (s.imagesModalOpen) {
+              rt.pendingPreviewRefresh = true;
+              await internals.invalidateCompiled(false, volId, s.selectedNodeId);
+            } else {
+              await internals.invalidateCompiled(true, volId, s.selectedNodeId);
+            }
           }
           h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);
           h.pushToast('ok', deps.i18n.t('toast.imageReplaced', { name: shortAssetName(assetId) }));

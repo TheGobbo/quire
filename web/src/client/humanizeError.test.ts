@@ -541,6 +541,8 @@ describe('formatSmartTypographyToast', () => {
       "unescaped '<' at byte 3; escape literal '<' as '&lt;'",
       "unsupported entity '&bogus;' at byte 2; use literal UTF-8 characters or &amp;, &lt;, &gt;, &quot;, &apos;, or numeric references",
       '<ruby> base text before <rt> at byte 6 must not be empty',
+      'markup exceeds 512 KiB block limit',
+      'block text exceeds maximum size of 524288 bytes',
     ];
     for (const raw of samples) {
       const enText = humanizeMarkupError(raw, en.t);
@@ -551,5 +553,11 @@ describe('formatSmartTypographyToast', () => {
         expect(localized, `${code} must not leak raw byte offset`).not.toContain('at byte');
       }
     }
+    expect(humanizeMarkupError('markup exceeds 512 KiB block limit', en.t)).toBe(
+      en.t('errors.markupTooLarge'),
+    );
+    expect(humanizeMarkupError('block text exceeds maximum size of 524288 bytes', en.t)).toBe(
+      en.t('errors.markupTooLarge'),
+    );
   });
 });

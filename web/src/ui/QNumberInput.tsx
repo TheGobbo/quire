@@ -15,7 +15,9 @@ const formatCache = new Map<number, Intl.NumberFormatOptions>();
 function formatForFractionDigits(maxFractionDigits: number): Intl.NumberFormatOptions {
   let cached = formatCache.get(maxFractionDigits);
   if (!cached) {
-    cached = { maximumFractionDigits: maxFractionDigits };
+    // Disable thousands grouping inside editable inputs so Backspace on values >= 1000 never leaves
+    // an ambiguous separator (`1,19` / `1.19`) that parses as a decimal and clamps to `min`.
+    cached = { maximumFractionDigits: maxFractionDigits, useGrouping: false };
     formatCache.set(maxFractionDigits, cached);
   }
   return cached;
@@ -325,6 +327,21 @@ export function QNumberInput({
           }}
           onBlur={(e) => {
             commitTyped(e.currentTarget.value);
+          }}
+          onKeyDownCapture={(e) => {
+            if (e.key === 'End' && max !== undefined && !disabled && !e.nativeEvent.isComposing) {
+              // Reach exact `max` on ARIA spinbutton End instead of snapping down to the step grid.
+              e.preventDefault();
+              e.stopPropagation();
+              isTypingRef.current = false;
+              rawTextRef.current = null;
+              handledTypedCommitRef.current = true;
+              queueMicrotask(() => {
+                handledTypedCommitRef.current = false;
+              });
+              onPendingChange?.(false);
+              if (max !== value) onChange(max);
+            }
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.nativeEvent.isComposing) {

@@ -388,6 +388,7 @@ export function createRenderSlice(
             set({
               diagnostics: compiled.diagnostics,
               compiledPdfBytes: compiled.pdfBytes,
+              compileState: 'ready',
             });
             await refreshCompiledVolumeSettings(client, volId, () => h.isStillActive(gen, volId));
             if (!h.isStillActive(gen, volId)) return;
@@ -422,6 +423,7 @@ export function createRenderSlice(
             set({
               diagnostics: compiled.diagnostics,
               compiledPdfBytes: compiled.pdfBytes,
+              compileState: 'ready',
             });
             await refreshCompiledVolumeSettings(client, volId, () => h.isStillActive(gen, volId));
             if (!h.isStillActive(gen, volId)) return;

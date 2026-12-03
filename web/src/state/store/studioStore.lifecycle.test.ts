@@ -331,6 +331,12 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     vi.mocked(mockClient.updateNode).mockRejectedValueOnce(new Error('rename failed'));
     expect(await store.getState().updateNode(1, 'Broken')).toBe(false);
 
+    expect(await store.getState().toggleNodeExcluded(1)).toBe(true);
+    vi.mocked(mockClient.toggleNodeExcluded).mockRejectedValueOnce(
+      new Error('cannot exclude the only printed chapter'),
+    );
+    expect(await store.getState().toggleNodeExcluded(1)).toBe(false);
+
     handle.dispose();
   });
 
@@ -630,11 +636,53 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     });
 
     const genBeforeClose = store.getState().projectGen;
-    store.getState().closeProject();
+    await store.getState().closeProject();
     expect(mockClient.closeProject).toHaveBeenCalledTimes(1);
     expect(store.getState().structure).toBeNull();
     expect(store.getState().lastOversizeError).toBeNull();
     expect(store.getState().projectGen).toBe(genBeforeClose + 1);
+
+    handle.dispose();
+  });
+
+  it('serializes closeProject before an immediately queued importEpub so close cannot race or revoke the new session', async () => {
+    const order: string[] = [];
+    let releaseClose!: () => void;
+    const mockClient = createMockClient({
+      closeProject: vi.fn(async () => {
+        order.push('close:start');
+        await new Promise<void>((resolve) => {
+          releaseClose = resolve;
+        });
+        order.push('close:end');
+      }),
+      importEpub: vi.fn(async (filename: string) => {
+        order.push(`import:${filename}`);
+        return makeEpubReport();
+      }),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('first.epub', [0x50, 0x4b, 0x03, 0x04]));
+    order.length = 0;
+
+    // Trigger closeProject and immediately drop a new EPUB before closeProject finishes.
+    const closeP = store.getState().closeProject();
+    const importP = store.getState().importEpub(makeFile('second.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(order).toEqual(['close:start']);
+
+    releaseClose();
+    await Promise.all([closeP, importP]);
+    expect(order).toEqual(['close:start', 'close:end', 'import:second.epub']);
+    expect(store.getState().structure?.title).toBe('Bindery Test Book');
 
     handle.dispose();
   });

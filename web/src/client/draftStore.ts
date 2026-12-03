@@ -53,26 +53,29 @@ function openDb(): Promise<IDBDatabase> {
 export async function saveBrowserDraft(title: string, archiveBytes: Uint8Array): Promise<void> {
   try {
     const db = await openDb();
-    const savedAtUnix = Math.floor(Date.now() / 1000);
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_NAME, META_STORE_NAME], 'readwrite');
-      tx.objectStore(STORE_NAME).put({
-        id: ACTIVE_KEY,
-        title,
-        savedAtUnix,
-        bytes: archiveBytes,
-      } satisfies StoredDraft);
-      tx.objectStore(META_STORE_NAME).put({
-        id: ACTIVE_KEY,
-        title,
-        savedAtUnix,
-        sizeBytes: archiveBytes.byteLength,
-      } satisfies StoredDraftMeta);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error('Draft save failed'));
-      tx.onabort = () => reject(tx.error ?? new Error('Draft save aborted'));
-    });
-    db.close();
+    try {
+      const savedAtUnix = Math.floor(Date.now() / 1000);
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction([STORE_NAME, META_STORE_NAME], 'readwrite');
+        tx.objectStore(STORE_NAME).put({
+          id: ACTIVE_KEY,
+          title,
+          savedAtUnix,
+          bytes: archiveBytes,
+        } satisfies StoredDraft);
+        tx.objectStore(META_STORE_NAME).put({
+          id: ACTIVE_KEY,
+          title,
+          savedAtUnix,
+          sizeBytes: archiveBytes.byteLength,
+        } satisfies StoredDraftMeta);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('Draft save failed'));
+        tx.onabort = () => reject(tx.error ?? new Error('Draft save aborted'));
+      });
+    } finally {
+      db.close();
+    }
   } catch {
     // Best-effort only; never crash user workflows on quota/private-mode errors.
   }
@@ -81,18 +84,21 @@ export async function saveBrowserDraft(title: string, archiveBytes: Uint8Array):
 export async function loadBrowserDraft(): Promise<StoredDraft | null> {
   try {
     const db = await openDb();
-    const record = await new Promise<StoredDraft | null>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).get(ACTIVE_KEY);
-      req.onsuccess = () => resolve((req.result as StoredDraft | undefined) ?? null);
-      req.onerror = () => reject(req.error ?? new Error('Draft read failed'));
-      tx.onabort = () => reject(tx.error ?? new Error('Draft read aborted'));
-    });
-    db.close();
-    if (!record || !(record.bytes instanceof Uint8Array) || record.bytes.byteLength === 0) {
-      return null;
+    try {
+      const record = await new Promise<StoredDraft | null>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).get(ACTIVE_KEY);
+        req.onsuccess = () => resolve((req.result as StoredDraft | undefined) ?? null);
+        req.onerror = () => reject(req.error ?? new Error('Draft read failed'));
+        tx.onabort = () => reject(tx.error ?? new Error('Draft read aborted'));
+      });
+      if (!record || !(record.bytes instanceof Uint8Array) || record.bytes.byteLength === 0) {
+        return null;
+      }
+      return record;
+    } finally {
+      db.close();
     }
-    return record;
   } catch {
     return null;
   }
@@ -171,15 +177,18 @@ export async function loadBrowserDraftMeta(afterOom = false): Promise<StoredDraf
 export async function clearBrowserDraft(): Promise<void> {
   try {
     const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_NAME, META_STORE_NAME], 'readwrite');
-      tx.objectStore(STORE_NAME).delete(ACTIVE_KEY);
-      tx.objectStore(META_STORE_NAME).delete(ACTIVE_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error('Draft clear failed'));
-      tx.onabort = () => reject(tx.error ?? new Error('Draft clear aborted'));
-    });
-    db.close();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction([STORE_NAME, META_STORE_NAME], 'readwrite');
+        tx.objectStore(STORE_NAME).delete(ACTIVE_KEY);
+        tx.objectStore(META_STORE_NAME).delete(ACTIVE_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('Draft clear failed'));
+        tx.onabort = () => reject(tx.error ?? new Error('Draft clear aborted'));
+      });
+    } finally {
+      db.close();
+    }
   } catch {
     // Best-effort only.
   }

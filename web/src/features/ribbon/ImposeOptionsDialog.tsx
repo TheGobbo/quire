@@ -892,7 +892,7 @@ export function ImposeOptionsDialog() {
       size="xl"
       testId="impose-options-dialog"
       dirtyGuard={dirtyGuard}
-      footer={({ requestClose }) => (
+      footer={({ requestClose, requestGuard }) => (
         <div className={studioStyles.dialogFooterSpread}>
           <QButton
             variant="ghost"
@@ -900,10 +900,14 @@ export function ImposeOptionsDialog() {
             icon={<RotateCcw size={13} />}
             testId="impose-options-reset"
             onClick={() => {
-              setCustomSigsDirty(false);
-              setPageRangeDirty(false);
-              setResetNonce((n) => n + 1);
-              void updateImposition(IMPOSE_DIALOG_DEFAULTS);
+              requestGuard(() => {
+                void updateImposition(IMPOSE_DIALOG_DEFAULTS).then((ok) => {
+                  if (!ok) return;
+                  setCustomSigsDirty(false);
+                  setPageRangeDirty(false);
+                  setResetNonce((n) => n + 1);
+                });
+              });
             }}
           >
             {t('impose.resetDefaults')}

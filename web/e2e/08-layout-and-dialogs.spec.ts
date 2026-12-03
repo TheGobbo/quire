@@ -487,7 +487,14 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.keyboard.press('Escape');
     await expect(autoSplit.getByTestId('dialog-dirty-guard')).toBeVisible();
     await autoSplit.getByTestId('dialog-dirty-keep').click();
-    await expect(targetPages).toHaveValue('1,200');
+    await expect(targetPages).toHaveValue('1200');
+    // Editing a 4-digit value with Backspace never leaves an ambiguous grouping separator.
+    await targetPages.focus();
+    await page.keyboard.press('End');
+    await expect(targetPages).toHaveValue('1200');
+    await page.keyboard.press('Backspace');
+    await targetPages.blur();
+    await expect(targetPages).toHaveValue('120');
     await targetPages.fill('100');
     await targetPages.blur();
     await expect(targetPages).toHaveValue('100');

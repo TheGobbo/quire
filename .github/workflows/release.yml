@@ -59,12 +59,16 @@ jobs:
           cat <<'EOF' > src/wasm-pkg/quire_wasm.js
           export default async function init() {}
           export function quire_version() { return ''; }
+          export function extract_fonts_from_zip() { return { fonts: [], skipped_variable_count: 0 }; }
+          export function inspect_font_families() { return []; }
           export class WasmQuireSession {}
           EOF
           cat <<'EOF' > src/wasm-pkg/quire_wasm.d.ts
           export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
           export default function init(input?: InitInput | { module_or_path?: InitInput }): Promise<unknown>;
           export function quire_version(): string;
+          export function extract_fonts_from_zip(bytes: Uint8Array): unknown;
+          export function inspect_font_families(bytes: Uint8Array): string[];
           export class WasmQuireSession { [key: string]: any; }
           EOF
           pnpm build

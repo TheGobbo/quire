@@ -88,12 +88,12 @@ function usePanelShell(panel: 'smart' | 'find') {
     applyingRef.current = true;
     setApplying(true);
     try {
-      await apply();
+      const result = await apply();
+      return result !== null && result !== false;
     } finally {
       applyingRef.current = false;
       setApplying(false);
     }
-    return true;
   }, []);
 
   // The chapter being edited starts open; every other group starts collapsed.

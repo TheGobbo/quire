@@ -165,6 +165,40 @@ const CRAFT_CATEGORIES = ['initials', 'ornaments', 'pages'] as const;
 /** Craft asset IDs injected from browser storage into the current session (never archive-embedded). */
 const libraryCraftIds = new Set<string>();
 
+// mirrors crates/quire-cli/src/host.rs::is_windows_reserved_name
+const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9]|lpt[0-9])$/i;
+
+// mirrors crates/quire-cli/src/host.rs::validate_safe_path_segment
+function validateBrowserAssetId(assetId: string): void {
+  const trimmed = assetId.trim();
+  const baseStem = trimmed.split('.')[0]?.replace(/ +$/, '') ?? '';
+  let hasControl = false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      hasControl = true;
+      break;
+    }
+  }
+  if (
+    trimmed.length === 0 ||
+    trimmed !== assetId ||
+    trimmed.length > 80 ||
+    trimmed.startsWith('-') ||
+    trimmed.startsWith('.') ||
+    trimmed.endsWith('.') ||
+    trimmed.includes('..') ||
+    /[<>:"/\\|?*]/.test(trimmed) ||
+    hasControl ||
+    WINDOWS_RESERVED_NAME_RE.test(baseStem)
+  ) {
+    throw new QuireError(
+      "asset_id must be 1..=80 characters without leading '-' or '.', trailing '.', spaces at ends, Windows-illegal or reserved filename characters, path separators, '..', or control characters",
+      'invalid_input',
+    );
+  }
+}
+
 function requireSession(): WasmQuireSession {
   if (!session) {
     throw new Error('WASM session is not initialized');
@@ -600,13 +634,17 @@ async function handleCall(
             }
           }
           if (conflicts.length === 1) {
-            throw new Error(
+            // mirrors crates/quire-cli/src/assets/mod.rs
+            throw new QuireError(
               `font '${conflicts[0]}' already exists in local library; pass overwrite: true or remove it first`,
+              'invalid_input',
             );
           }
           if (conflicts.length > 1) {
-            throw new Error(
+            // mirrors crates/quire-cli/src/assets/mod.rs
+            throw new QuireError(
               `fonts (${conflicts.join(', ')}) already exist in local library; pass overwrite: true or remove them first`,
+              'invalid_input',
             );
           }
         }
@@ -650,8 +688,10 @@ async function handleCall(
 
       const existing = findRegisteredFontName(filename);
       if (!overwrite && existing) {
-        throw new Error(
+        // mirrors crates/quire-cli/src/assets/mod.rs
+        throw new QuireError(
           `font '${filename}' already exists in local library; pass overwrite: true or remove it first`,
+          'invalid_input',
         );
       }
       const faces = s.add_user_font_bytes(filename, bytes);
@@ -688,16 +728,21 @@ async function handleCall(
         Uint8Array,
         boolean?,
       ];
+      validateBrowserAssetId(assetId);
       for (const otherCat of CRAFT_CATEGORIES) {
         if (otherCat !== category && registeredCustomAssets[otherCat].has(assetId)) {
-          throw new Error(
+          // mirrors crates/quire-cli/src/assets/mod.rs
+          throw new QuireError(
             `asset '${assetId}' already exists in ${otherCat}; craft asset IDs share one namespace across initials, ornaments, and pages. Remove it from ${otherCat} first`,
+            'invalid_input',
           );
         }
       }
       if (!overwrite && registeredCustomAssets[category].has(assetId)) {
-        throw new Error(
+        // mirrors crates/quire-cli/src/assets/mod.rs
+        throw new QuireError(
           `asset '${assetId}' already exists in ${category}; pass overwrite: true or remove it first`,
+          'invalid_input',
         );
       }
       // Validate image upfront even before a book is open (matches Native local_assets).

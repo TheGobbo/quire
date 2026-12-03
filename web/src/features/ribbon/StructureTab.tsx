@@ -246,7 +246,8 @@ export function StructureTab() {
         if (!ok) return;
       }
       if (!was.container && renameIncluded !== was.included) {
-        await toggleNodeExcluded(selectedNodeId);
+        const ok = await toggleNodeExcluded(selectedNodeId);
+        if (!ok) return;
       }
       setRenameOpen(false);
     });

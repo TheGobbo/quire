@@ -87,6 +87,8 @@ test.describe('Pass 3 — Bindery Marks, Test Print, Signatures Map Dialog & Bat
     await page.getByTestId('input-custom-signatures').fill('999-bad');
     await page.getByTestId('input-page-range').fill('999-bad');
     await page.getByTestId('impose-options-reset').click();
+    await expect(impDialog.getByTestId('dialog-dirty-guard')).toBeVisible();
+    await impDialog.getByTestId('dialog-dirty-discard').click();
     await expect(page.getByTestId('input-custom-signatures')).toHaveCount(1);
     await expect(page.getByTestId('input-page-range')).toHaveCount(1);
     await expect(page.getByTestId('input-custom-signatures')).toHaveValue('');

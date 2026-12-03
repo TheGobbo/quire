@@ -586,7 +586,11 @@ export function humanizeMarkupError(raw: string, t: Translate = defaultTranslato
   m = /markup nesting exceeds maximum depth of (\d+)/i.exec(raw);
   if (m) return t('errors.markupTooDeep', { max: m[1] });
 
-  if (/markup exceeds maximum size|must not contain NUL bytes/i.test(raw)) {
+  if (
+    /markup exceeds (?:maximum size|\d+\s*KiB block limit)|block text exceeds maximum size|must not contain NUL bytes/i.test(
+      raw,
+    )
+  ) {
     return t('errors.markupTooLarge');
   }
 

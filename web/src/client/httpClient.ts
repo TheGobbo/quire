@@ -86,6 +86,9 @@ const STATELESS_RECOVERABLE_TOOLS = new Set([
 ]);
 
 function isRecoverableTool(name: string, args: Record<string, unknown>): boolean {
+  // Upload tokens are session-scoped and revoked when a session expires, so blindly retrying a
+  // tool call with a stale `upload_id` on a fresh session can never succeed.
+  if (typeof args.upload_id === 'string' && args.upload_id.length > 0) return false;
   if (name === 'bookshelf' && args.action === 'save') return false;
   if (STATELESS_RECOVERABLE_TOOLS.has(name)) return true;
   if (name === 'project_archive' && args.action === 'load') return true;
@@ -98,6 +101,29 @@ function buildQuireError(fallbackMessage: string, meta?: StructuredErrorMeta): E
   const message = fallbackMessage || metaMsg;
   const oversize = extractOversizeErrorDetails(meta?.oversize);
   return code ? new QuireError(message, code, oversize) : new Error(message);
+}
+
+function buildHttpQuireError(raw: string, fallback: string, messagePrefix?: string): Error {
+  const trimmed = raw.trim();
+  if (trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        error?: unknown;
+        code?: unknown;
+        oversize?: unknown;
+      };
+      const detail =
+        typeof parsed?.error === 'string' && parsed.error.trim() ? parsed.error.trim() : fallback;
+      const message = messagePrefix ? `${messagePrefix}${detail}` : detail;
+      const code = typeof parsed?.code === 'string' && parsed.code ? parsed.code : undefined;
+      const oversize = extractOversizeErrorDetails(parsed?.oversize);
+      return code ? new QuireError(message, code, oversize) : new Error(message);
+    } catch {
+      // Plain-text response body.
+    }
+    return new Error(messagePrefix ? `${messagePrefix}${trimmed}` : trimmed);
+  }
+  return new Error(messagePrefix ? `${messagePrefix}${fallback}` : fallback);
 }
 
 function extractHttpErrorMessage(raw: string, fallback: string): string {
@@ -254,8 +280,11 @@ export class LocalHttpQuireClient implements QuireClient {
         return this.applyCompileLimit(maxPages, false);
       }
       if (resp.status === 404) return;
-      const detail = extractHttpErrorMessage(raw, resp.statusText);
-      throw new Error(`Compile limit update failed (${resp.status}): ${detail}`);
+      throw buildHttpQuireError(
+        raw,
+        resp.statusText,
+        `Compile limit update failed (${resp.status}): `,
+      );
     }
   }
 
@@ -282,8 +311,11 @@ export class LocalHttpQuireClient implements QuireClient {
         return this.applyMemoryProfile(profile, false);
       }
       if (resp.status === 404) return;
-      const detail = extractHttpErrorMessage(msg, resp.statusText);
-      throw new Error(`Memory profile update failed (${resp.status}): ${detail}`);
+      throw buildHttpQuireError(
+        msg,
+        resp.statusText,
+        `Memory profile update failed (${resp.status}): `,
+      );
     }
   }
 
@@ -758,7 +790,7 @@ export class LocalHttpQuireClient implements QuireClient {
     });
     if (!resp.ok) {
       const raw = await resp.text().catch(() => resp.statusText);
-      throw new Error(extractHttpErrorMessage(raw, `Imposition preview failed (${resp.status})`));
+      throw buildHttpQuireError(raw, `Imposition preview failed (${resp.status})`);
     }
     return (await resp.json()) as ImpositionPreviewResult;
   }
@@ -886,14 +918,14 @@ export class LocalHttpQuireClient implements QuireClient {
       this.notifySessionLost(sentSid, SESSION_EXPIRED_MESSAGE);
       throw new Error(SESSION_EXPIRED_MESSAGE);
     }
-    let payload: { excluded?: boolean; error?: string } = {};
+    if (!resp.ok) {
+      throw buildHttpQuireError(text, `HTTP ${resp.status}`);
+    }
+    let payload: { excluded?: boolean } = {};
     try {
-      payload = JSON.parse(text) as { excluded?: boolean; error?: string };
+      payload = JSON.parse(text) as { excluded?: boolean };
     } catch {
       // handled below
-    }
-    if (!resp.ok) {
-      throw new Error(payload.error || text || `HTTP ${resp.status}`);
     }
     this.compiledPdfUrls.clear();
     return Boolean(payload.excluded);
@@ -922,7 +954,7 @@ export class LocalHttpQuireClient implements QuireClient {
         this.notifySessionLost(sentSid, SESSION_EXPIRED_MESSAGE);
         throw new Error(SESSION_EXPIRED_MESSAGE);
       }
-      throw new Error(extractHttpErrorMessage(raw, `Test print failed (${resp.status})`));
+      throw buildHttpQuireError(raw, `Test print failed (${resp.status})`);
     }
     return new Uint8Array(await resp.arrayBuffer());
   }
@@ -1032,14 +1064,14 @@ export class LocalHttpQuireClient implements QuireClient {
       headers: this.headers({ 'Content-Type': 'text/css; charset=utf-8' }),
       body: cssText,
     });
-    const data = (await resp.json().catch(() => ({}))) as {
-      error?: string;
+    const raw = await resp.text().catch(() => '');
+    if (!resp.ok) {
+      throw buildHttpQuireError(raw, `Failed to save theme.css (${resp.status})`);
+    }
+    const data = (raw ? JSON.parse(raw) : {}) as {
       custom_theme_css_present?: boolean;
       custom_theme_css_path?: string;
     };
-    if (!resp.ok) {
-      throw new Error(data.error ?? `Failed to save theme.css (${resp.status})`);
-    }
     this.info = {
       ...this.info,
       customThemeCssPresent: true,
@@ -1056,10 +1088,11 @@ export class LocalHttpQuireClient implements QuireClient {
       method: 'DELETE',
       headers: this.headers(),
     });
-    const data = (await resp.json().catch(() => ({}))) as { error?: string; removed?: boolean };
+    const raw = await resp.text().catch(() => '');
     if (!resp.ok) {
-      throw new Error(data.error ?? `Failed to reset theme.css (${resp.status})`);
+      throw buildHttpQuireError(raw, `Failed to reset theme.css (${resp.status})`);
     }
+    const data = (raw ? JSON.parse(raw) : {}) as { removed?: boolean };
     this.info = {
       ...this.info,
       customThemeCssPresent: false,
@@ -1106,8 +1139,7 @@ export class LocalHttpQuireClient implements QuireClient {
     });
     if (!resp.ok) {
       const raw = await resp.text().catch(() => resp.statusText);
-      const detail = extractHttpErrorMessage(raw, resp.statusText);
-      throw new Error(`Shutdown refused (${resp.status}): ${detail}`);
+      throw buildHttpQuireError(raw, resp.statusText, `Shutdown refused (${resp.status}): `);
     }
   }
 }

@@ -491,4 +491,95 @@ describe('LocalHttpQuireClient', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('preserves structured QuireError on HTTP endpoints and never retries stale upload_id after session expiry', async () => {
+    let initCalls = 0;
+    let importToolCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/mcp')) {
+        const req = JSON.parse(String(init?.body ?? '{}')) as {
+          id: number;
+          method: string;
+          params?: { name?: string };
+        };
+        if (req.method === 'initialize') {
+          initCalls += 1;
+          return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+            'Mcp-Session-Id': `sid-${initCalls}`,
+          });
+        }
+        if (req.params?.name === 'import_source') {
+          importToolCalls += 1;
+          return new Response('Unknown or expired Mcp-Session-Id', { status: 404 });
+        }
+      }
+      if (url.includes('/api/upload')) {
+        return jsonResponse({ upload_id: 'up-revoked' });
+      }
+      if (url.endsWith('/api/structure/toggle-exclude')) {
+        return jsonResponse(
+          { error: 'cannot exclude the only printed chapter', code: 'invalid_input' },
+          400,
+        );
+      }
+      if (url.endsWith('/api/test-print')) {
+        return jsonResponse({ error: 'unsupported for pdf', code: 'unsupported_for_pdf' }, 400);
+      }
+      if (url.endsWith('/api/impose/preview')) {
+        return jsonResponse({ error: 'invalid sheet dims', code: 'invalid_input' }, 400);
+      }
+      if (url.endsWith('/api/compile-limit')) {
+        return jsonResponse({ error: 'host only in --lan mode', code: 'invalid_input' }, 403);
+      }
+      if (url.endsWith('/api/memory-profile')) {
+        return jsonResponse({ error: 'bad profile', code: 'invalid_input' }, 400);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      const onSessionLost = vi.fn();
+      client.onSessionLost(onSessionLost);
+      await client.init();
+
+      const assertCoded = async (p: Promise<unknown>, expectedCode: string) => {
+        try {
+          await p;
+          expect.unreachable('expected coded QuireError');
+        } catch (err) {
+          expect(err).toBeInstanceOf(QuireError);
+          expect((err as QuireError).code).toBe(expectedCode);
+        }
+      };
+
+      await assertCoded(client.toggleNodeExcluded(1), 'invalid_input');
+      await assertCoded(
+        client.exportTestPrintPdf(1, { page: 1, imposedSheet: false }),
+        'unsupported_for_pdf',
+      );
+      await assertCoded(
+        client.previewImposition(makeTestVolumeSettings().imposition, {}),
+        'invalid_input',
+      );
+      await assertCoded(client.setMaxCompilePagesOverride(1000), 'invalid_input');
+      await assertCoded(client.setMemoryProfile('balanced'), 'invalid_input');
+
+      // import_source carries a session-scoped upload_id; on session expiry it must fail instead
+      // of retrying with the revoked upload token.
+      await expect(client.importEpub('book.epub', new Uint8Array([1, 2]))).rejects.toThrow(
+        /session expired/i,
+      );
+      expect(importToolCalls).toBe(1);
+      expect(onSessionLost).toHaveBeenCalledTimes(1);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
