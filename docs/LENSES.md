@@ -114,21 +114,29 @@ To converge cleanly without stepping on earlier wins, Quire separates four disti
 - **Judgment surface:** Charter 2 adversarial MCP/HTTP/LAN/malformed-input probing in
   [docs/QA_PLAYBOOK.md](QA_PLAYBOOK.md) and cross-OS path/process reasoning.
 
-### L6. UI Physics, Accessibility & Surface Matrix
+### L6. UI Physics, Visual Grammar & Surface Matrix
 
 - **Minimizes:** Clipped controls, overlapping chrome, occluded targets, hidden below-fold
   conditional reveals, WCAG AA contrast failures, clipped focus rings, raw hex colors bypassing
-  `web/src/styles/tokens.css`, and untranslated or overflowing strings across
-  `{Browser WASM, Local Native} x {light, dark} x {en, pt-BR, es, fr, de} x {1366x768, 1024x768, 760x700, 390x844} x {Chromium, Firefox, WebKit}`.
+  `web/src/styles/tokens.css`, untranslated or overflowing strings across
+  `{Browser WASM, Local Native} x {light, dark} x {en, pt-BR, es, fr, de} x {1366x768, 1024x768, 760x700, 390x844} x {Chromium, Firefox, WebKit}`,
+  inconsistent visual grammar across sibling figures or dialogs (paper surface, dotted baseline vs
+  solid ink, stroke weights, section headers, off-palette fills), static documentation clutter
+  inside live previews, silent no-op controls without an inline reason, settings detached from the
+  preview they drive, and broken live-interaction physics (loading flicker on fast replies, coupled
+  axis scaling, jarring layout animations, tips anchored far from the pointer).
 - **Opposing tensions:** Compact desktop density vs long German/French/Portuguese strings vs phone
-  (`390x844`) clearance; fixing one corner of the matrix can break the opposite corner.
+  (`390x844`) clearance; visual clarity vs packing every metric into a figure; fixing one corner of
+  the matrix can break the opposite corner.
 - **Automated ratchets:** `window.__quireAgent.auditLayout()`, `locales.test.ts`,
-  `accents.test.ts`, `cssModules.test.ts`, `cssAnimations.test.ts`,
-  `web/e2e/08-layout-and-dialogs.spec.ts`, `13-ribbon-layout.spec.ts`, `14-i18n-locale.spec.ts`,
+  `accents.test.ts`, `layoutAudit.test.ts`, `cssModules.test.ts`, `cssAnimations.test.ts`,
+  `exaggeration.test.ts`, `web/e2e/08-layout-and-dialogs.spec.ts`,
+  `10-bindery-imposition-exports.spec.ts`, `13-ribbon-layout.spec.ts`, `14-i18n-locale.spec.ts`,
   `15-focus-rings.spec.ts`, `18-mobile-phone-ux.spec.ts`.
-- **Judgment surface:** Charter 1A/1B visual hierarchy critique, Light/Dark before-and-after
-  screenshots on visual or animation changes, Firefox/WebKit rendering edges, and non-English
-  bookbinding terminology.
+- **Judgment surface:** Mock-first HTML alignment before editing source on new or redesigned visual
+  previews and layout patterns, Charter 1A/1B visual hierarchy critique and 4-state Light/Dark
+  screenshot self-critique (resting, stepped/extreme/non-default palette, hover/focus, live
+  transition), Firefox/WebKit rendering edges, and non-English bookbinding terminology.
 
 ### L7. State Integrity, Concurrency & Sibling Symmetry
 

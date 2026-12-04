@@ -359,6 +359,20 @@ previews, and anything a bookbinder would not trust.
 7. **Workflow Dead-End Check.** For every warning or diagnostic Quire shows, verify the user has
    a clear, actionable path to resolve it inside or out of the app rather than hitting a dead
    end.
+8. **Four-State Visual Grammar & Interactive Clarity Check (on visual or preview changes).**
+   Before handing off a new or redesigned visual surface, capture and personally inspect Light and
+   Dark screenshots at `1366x768` and `390x844` across four states:
+   - **Resting:** every primary tab or mode of the surface (never skip the main tab).
+   - **Stepped / extreme / non-default palette:** `+1` step, max value, tightest fold (Sextodecimo),
+     and a non-default accent preset (such as Ochre or Indigo).
+   - **Hover / focus:** pointer over linked figure parts and focus on form fields (verify tips sit
+     near the pointer and focus rings stay clean).
+   - **Live transition:** step a numeric control and inspect intermediate frames (verify no
+     fast-reply dimming flicker, decoupled X/Y scaling, and instant swap rather than awkward
+     rotation on layout changes).
+   Also verify setting-to-preview causality: every preview-linked dialog control either visibly
+   updates the figure or shows an inline reason why it has no effect, and no dialog figure depends
+   on a control missing from that dialog.
 
 ## 4. Charter 2: Backend MCP, HTTP, and Core
 

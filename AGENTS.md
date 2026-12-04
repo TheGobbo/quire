@@ -78,7 +78,7 @@ coupled one.
 | **L3. Contracts & Single Truth** | `ts-rs`/`schemars` parity, Mirror Rule, `QuireError.code`, `@ui-sdk/*` boundary, honest docs/CI/Makefile. |
 | **L4. Runtime & Capability Parity** | Browser WASM == Local Native; EPUB (`can_typeset: true`) vs PDF (`can_typeset: false`) gated everywhere. |
 | **L5. Security & Cross-OS Safety** | CRLF/MIME/Typst safety, POSIX + Windows path checks, panic session wrapper, `HostPeer` LAN gates, isolation. |
-| **L6. UI Physics & Surface Matrix** | `auditLayout()` cleanliness, AA contrast, focus rings, tokens, 5 locales, desktop/compact/phone, 3 browsers. |
+| **L6. UI Physics, Visual Grammar & Matrix** | `auditLayout()`, AA contrast, focus rings, tokens, consistent figure/dialog grammar, flicker-free interactions, 5 locales, desktop/compact/phone, 3 browsers. |
 | **L7. State & Sibling Symmetry** | Sibling Sweep, checked mutating returns, `projectGen`/seq race guards, `useDirtyState`, modal keyboard/drop guards. |
 | **L8. Budgets & Performance** | `quire_wasm_bg.wasm <= 24.50 MiB`, 3,000-chapter linear scaling, bounded undo/files memory, deterministic E2E. |
 
@@ -92,7 +92,7 @@ When your diff touches an area below, verify every listed lens before reporting 
 | `crates/quire-cli/` (HTTP, MCP, bookshelf, files, assets) | **L3, L4, L5**: panic-isolated wrapper, `HostPeer`, cross-OS path validator, `_meta.quire_error`, check `web/src/client/quire.worker.ts` parity. |
 | `crates/quire-wasm/`, `web/src/client/` | **L3, L4, L8**: WASM/Native + PDF parity, structured `QuireError.code`, `make wasm` size budget. |
 | `web/src/styles/`, `*.module.css`, `web/src/i18n/` | **L2, L6**: verify opposing extremes (`en`/`de`/`fr`, `390x844` + `1024x768` + `1366x768`, Light + Dark), tokens only, all 5 catalogs. |
-| Dialogs, panels, `web/src/state/store/` | **L4, L7**: Sibling Sweep, `can_typeset` PDF gating, checked return values before toast/clear, `useDirtyState`, `projectGen`, `useStudioSelector`/`useStudioShallow`. |
+| Dialogs, panels, previews, `web/src/state/store/` | **L4, L6, L7**: Sibling Sweep, visual grammar & setting-to-preview causality (mock first on visual redesigns), `can_typeset` PDF gating, checked return values before toast/clear, `useDirtyState`, `projectGen`, `useStudioSelector`/`useStudioShallow`. |
 | `.github/workflows/`, `Makefile`, `AGENTS.md`, `FOUNDATION.md`, `docs/` | **L3 + Decision Anchors**: check `git log -n 5 -- <file>` and [FOUNDATION.md §6](FOUNDATION.md#6-deliberate-tradeoffs--decision-anchors) before reversing prior policy; never change rules mid-stabilization. |
 
 ## Engineering Rules & Hard Contracts
@@ -108,6 +108,15 @@ When your diff touches an area below, verify every listed lens before reporting 
 - **Preview Fidelity Rule (L1).** A live preview in a dialog matches what the core outputs, or it
   says clearly that it is approximate. Mark preview regions with `data-agent-watch=""` so
   `auditLayout()` reports overlays that cover them.
+- **Visual Grammar & Interactive Clarity Rule (L6).** Live previews explain what a setting does
+  visually rather than repeating form numbers or static documentation. Sibling figures and dialogs
+  share one visual grammar (flat paper surface, dotted baseline vs solid shifted ink, palette
+  accents, explicit "Not to scale" cue when enlarged or compressed, consistent section headers, and
+  click/hover binding to controls in the same dialog). Every dialog control tied to a preview
+  either visibly updates the figure without fast-reply flicker or shows an inline reason why it has
+  no effect. Before editing source for a new or redesigned visual preview or layout pattern, align
+  on an interactive HTML mock first, then inspect Light and Dark screenshots across resting,
+  stepped/extreme, and hovered states before handoff (see [docs/QA_PLAYBOOK.md](docs/QA_PLAYBOOK.md)).
 - **Invariant-Over-Ball-of-Mud Test Rule (L2).** Test invariants: state-machine transitions,
   contract round trips, and layout grammar (see `web/e2e/13-ribbon-layout.spec.ts`). Do not mock
   large parts of the app to pin one output. A visual or animation change needs screenshots in
